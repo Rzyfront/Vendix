@@ -148,6 +148,57 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'inventory_movements' });
   });
 
+  /** Third review: forms that slipped past, with the rows the reviewers used. */
+  const two = (a: string[], b: string[]) => [a, b];
+  it.each([
+    [['SKU', 'F. Movimiento', 'Tipo Mov', 'Cantidad'], two(['A1', '01/11', 'ENT', '10'], ['A1', '02/11', 'SAL', '3'])],
+    [['Código', 'Producto', 'Tipo Mov', 'Cantidad', 'Bodega'], two(['A1', 'Café', 'ENT', '10', 'P'], ['A1', 'Café', 'SAL', '3', 'P'])],
+    [['SKU', 'Día', 'Tipo Mov', 'Cantidad'], two(['A1', '1', 'ENT', '10'], ['A1', '2', 'SAL', '3'])],
+    [['SKU', 'Movimiento', 'Cantidad'], two(['A1', '+', '10'], ['A1', '-', '3'])],
+    [['SKU', 'Signo', 'Cantidad'], two(['A1', '+', '10'], ['A1', '-', '3'])],
+    [['SKU', 'Dcto', 'Cantidad'], two(['A1', 'EN-001', '10'], ['A1', 'SA-001', '3'])],
+    [['SKU', 'Dcto', 'Cantidad'], two(['A1', 'EN001', '10'], ['A1', 'SA001', '3'])],
+    [['SKU', 'Clase', 'Cantidad'], two(['A1', 'Positivo', '10'], ['A1', 'Negativo', '3'])],
+    [['SKU', 'Clase', 'Cantidad'], two(['A1', 'Positivo', '10'], ['B2', 'Positivo', '3'])],
+    [['SKU', 'Cantidad'], two(['A1', '+10'], ['A1', '-3'])],
+    [['Fecha de transacción', 'SKU', 'Tipo', 'Cantidad', 'Bodega'], two(['2025-11-01', 'A1', 'Compra', '10', 'P'], ['2025-11-01', 'A1', 'Venta', '3', 'P'])],
+    ...['Fecha de creación', 'F. Mov', 'Fecha contable', 'Fecha del documento', 'Fecha de proceso', 'Fecha efectiva', 'Día'].map(
+      (date): [string[], string[][]] => [[date, 'SKU', 'Producto', 'Detalle', 'Cantidad'], two(['2025-11-01', 'A1', 'Café', 'FC-120', '10'], ['2025-11-02', 'A1', 'Café', 'FV-88', '3'])],
+    ),
+    [['SKU', 'Detalle', 'Cantidad'], two(['A1', 'Compra', '10'], ['B2', 'Venta', '3'])],
+    [['Fecha', 'SKU', 'Cantidad', 'Existencia anterior', 'Existencia nueva', 'Bodega'], two(['2025-11-01', 'A1', '3', '10', '13', 'P'], ['2025-11-01', 'A1', '2', '13', '15', 'P'])],
+    [['Fecha', 'Código', 'Bodega', 'Stock anterior', 'Cantidad', 'Stock final'], two(['2025-11-01', 'A1', 'P', '10', '3', '13'], ['2025-11-01', 'A1', 'P', '13', '2', '15'])],
+    [['Código', 'Producto', 'Stock inicial', 'Compras', 'Ventas', 'Stock final'], two(['A1', 'Café', '10', '5', '2', '13'], ['B2', 'Té', '1', '1', '1', '1'])],
+    [['SKU', 'Movimiento', 'Cantidad', 'Bodega'], two(['A1', 'EN', '10', 'P'], ['A1', 'SA', '3', 'P'])],
+    [['SKU', 'Mov.', 'Cantidad'], two(['A1', 'ENT', '10'], ['A1', 'SAL', '3'])],
+    [['SKU', 'Tipo', 'Cantidad'], two(['A1', 'ENT', '10'], ['A1', 'SAL', '3'])],
+    [['Fecha', 'SKU', 'Cantidad', 'Observación'], two(['2025-11-01', 'A1', '1', 'Merma'], ['2025-11-01', 'B2', '2', 'Daño'])],
+    [['SKU', 'Tipo', 'Existencias'], two(['A1', 'Entrada', '10'], ['A1', 'Salida', '3'])],
+    [['Fecha', 'SKU', 'Tipo', 'Existencias'], two(['2025-11-01', 'A1', 'Entrada', '10'], ['2025-11-01', 'A1', 'Salida', '3'])],
+    [['Fecha', 'SKU', 'Producto', 'Cantidad'], two(['2025-11-01', 'A1', 'Café', '10'], ['2025-11-01', 'A1', 'Café', '3'])],
+    [['SKU', 'Producto', 'No. documento', 'Cantidad'], two(['A1', 'Café', '1001', '10'], ['A1', 'Café', '1002', '3'])],
+  ])('kardex de la tercera revisión: %j', (headers, rows) => {
+    expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'inventory_movements' });
+  });
+
+  it.each([
+    ['existencias a una fecha', ['Fecha de corte', 'SKU', 'Producto', 'Existencias'], two(['2025-11-01', 'A1', 'Café', '10'], ['2025-11-02', 'A1', 'Café', '3'])],
+    ['saldos a hoy', ['Fecha', 'SKU', 'Producto', 'Saldo'], two(['2025-11-01', 'A1', 'Café', '10'], ['2025-11-01', 'B2', 'Té', '3'])],
+    ['lotes del mismo producto', ['Fecha', 'SKU', 'Lote', 'Cantidad'], two(['2025-11-01', 'A1', 'L1', '10'], ['2025-11-01', 'A1', 'L2', '3'])],
+    ['fila repetida', ['Fecha', 'SKU', 'Cantidad'], two(['2025-11-01', 'A1', '10'], ['2025-11-01', 'A1', '10'])],
+    ['último movimiento', ['SKU', 'Producto', 'Existencia', 'Fecha último movimiento'], two(['A1', 'Café', '10', '2025-11-01'], ['B2', 'Té', '3', '2025-11-02'])],
+    ['vencimientos', ['SKU', 'Cantidad', 'F. vencimiento'], two(['A1', '10', '2026-11-01'], ['A1', '3', '2026-12-01'])],
+    ['categorías y bodegas con esas palabras', ['SKU', 'Categoría', 'Bodega', 'Cantidad'], two(['A1', 'Consumo', 'Ventas', '10'], ['B2', 'Consumo', 'Ventas', '3'])],
+    ['SKU que empiezan por E y S', ['SKU', 'Cantidad'], two(['E-001', '10'], ['S-002', '3'])],
+    ['existencias en negativo', ['SKU', 'Producto', 'Existencias'], two(['A1', 'Café', '10'], ['B2', 'Té', '-3'])],
+    ['stock mínimo y actual', ['SKU', 'Producto', 'Stock mínimo', 'Stock actual'], two(['A1', 'Café', '5', '10'], ['B2', 'Té', '1', '3'])],
+    ['clientes con saldo', ['Código', 'Nombre', 'Documento', 'Fecha de ingreso', 'Saldo'], two(['C1', 'Ana', '52', '2025-11-01', '10'], ['C2', 'Luis', '79', '2025-11-02', '3'])],
+    ['clientes con compras', ['Nombre', 'Documento', 'Teléfono', 'Cantidad de compras'], two(['Ana', '52', '300', '10'], ['Luis', '79', '301', '3'])],
+    ['productos con fecha, proveedor y precio de venta', ['Fecha', 'SKU', 'Nombre', 'Proveedor', 'Costo', 'Precio de venta', 'Cantidad'], two(['2025-11-01', 'A1', 'Café', 'X', '5', '9', '10'], ['2025-11-02', 'B2', 'Té', 'X', '5', '9', '3'])],
+  ])('no es historial: %s', (_name, headers, rows) => {
+    expect(decisiveHeaderSignature(headers, undefined, rows)).toBeNull();
+  });
+
   it.each([
     ['conteo de un día', ['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], [['2025-11-01', 'A1', 'Café', '10', 'P'], ['2025-11-01', 'A1', 'Café', '3', 'Norte']]],
     ['tipo de producto en una lista con precio', ['Nombre', 'SKU', 'Tipo', 'Precio', 'Cantidad', 'Fecha'], [['Café', 'A1', 'Producto', '900', '4', '2025-11-01'], ['Corte', 'B2', 'Servicio', '800', '1', '2025-11-02']]],
@@ -178,6 +229,8 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     expect(offModuleSignature(['Cliente', 'Documento', 'Teléfono', 'Factura', 'Saldo'], off)).toBe('receivables_opening');
     expect(offModuleSignature(['Proveedor', 'Factura', 'Vencimiento', 'Valor'], off)).toBe('payables_opening');
     expect(offModuleSignature(['Código', 'Nombre', 'Precio', 'Cuenta contable'], off)).toBeNull();
+    expect(offModuleSignature(['Código', 'Nombre', 'Cuenta contable', 'IVA', 'Categoría'], off)).toBeNull();
+    expect(offModuleSignature(['Código cuenta', 'Nombre cuenta', 'Categoría'], off)).toBe('chart_of_accounts');
     expect(offModuleSignature(['Nombre', 'Apellido', 'Dirección', 'Ciudad', 'Cuenta contable'], off)).toBeNull();
     expect(offModuleSignature(['Proveedor', 'NIT', 'Banco', 'Cuenta bancaria', 'Crédito'], off)).toBeNull();
     expect(offModuleSignature(['Código cuenta', 'Nombre cuenta'], () => false)).toBeNull();

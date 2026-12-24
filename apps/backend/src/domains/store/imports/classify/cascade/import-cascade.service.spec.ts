@@ -1,5 +1,8 @@
 import { ClassifierClientService } from '../../../../../ai-engine/classifier/classifier-client.service';
 import { INVENTORY_ADJUSTMENT_IMPORT_FIELDS } from '../../adapters/inventory-adjustments.import-target';
+import { MENU_ITEMS_IMPORT_FIELDS } from '../../adapters/menu-items-import-target.adapter';
+import { PRODUCTS_IMPORT_FIELDS } from '../../adapters/products-import-target.adapter';
+import { SERVICES_IMPORT_FIELDS } from '../../adapters/services-import-target.adapter';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import { IMPORT_DEFERRED_KINDS, type ImportDeferredKind, type ImportDeferredKindEntry } from '../../contracts/imports-contract';
@@ -12,6 +15,7 @@ import type { CascadeTableInput, CascadeTableResult } from './cascade.types';
 import { IMPORT_CASCADE_MAX_K_CALLS, cascadeTableRef } from './cascade.types';
 import { formatDoubts, formatOpForChoice } from './format-ops';
 import { ImportCascadeService } from './import-cascade.service';
+import { decisiveHeaderSignature } from './signatures';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import {
   CascadeTargetCatalog,
@@ -1300,6 +1304,77 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
       expect(products).toMatchObject({ target: { key: 'products' }, stock_history: true });
       expect(products.column_map.map((c) => c.field)).not.toContain('stock_quantity');
       expect(products.decisions.filter((d) => d.kind === 'column_movement')).toEqual([]);
+    });
+  });
+
+  it('la firma del kardex reconoce cada nombre que Ajustes toma como su cantidad', () => {
+    const quantity = INVENTORY_ADJUSTMENT_IMPORT_FIELDS.find((f) => f.key === 'quantity')!;
+    for (const name of [quantity.label, ...(quantity.synonyms ?? [])]) {
+      expect([name, decisiveHeaderSignature(['SKU', 'Tipo Mov', name])?.kind]).toEqual([name, 'inventory_movements']);
+    }
+  });
+
+  describe('una lista de productos sin columnas propias de servicio o plato (columnas reales)', () => {
+    const fieldsOf: Partial<Record<string, CascadeTargetSpec['fields']>> = {
+      products: PRODUCTS_IMPORT_FIELDS,
+      services: SERVICES_IMPORT_FIELDS,
+      menu_items: MENU_ITEMS_IMPORT_FIELDS,
+    };
+    const profiles = new RegistryCascadeTargetCatalog().list();
+    const real = profiles.map((s): CascadeTargetSpec => {
+      const fields = fieldsOf[s.key];
+      return fields ? { ...s, fields, required_groups: fields.filter((f) => f.required).map((f) => [f.key]) } : s;
+    });
+    const rows = (headers: string[]) => [
+      headers,
+      ...['Café', 'Té'].map((name, i) =>
+        headers.map((h) => (/precio|costo/i.test(h) ? `${1000 * (i + 1)}` : /nombre/i.test(h) ? name : /duraci/i.test(h) ? '30' : `${h} ${i}`)),
+      ),
+    ];
+    const run = async (specs: readonly CascadeTargetSpec[], headers: string[], context_hint: 'products' | null, sheet_name?: string) =>
+      table(
+        await harness({ deferredKinds: IMPORT_DEFERRED_KINDS, catalog: new StaticCascadeTargetCatalog(specs) }).service.classify({
+          ...RUN,
+          ai_disabled: true,
+          context_hint,
+          tables: [sheet('s1', rows(headers), sheet_name ? { sheet_name } : {})],
+        }),
+        's1',
+      );
+
+    it.each([
+      [['Nombre', 'Descripción', 'Precio']],
+      [['Descripción', 'Nombre', 'Precio']],
+      [['Nombre', 'Descripción', 'Precio', 'Categoría']],
+      [['Nombre', 'Descripción', 'Precio', 'Costo']],
+      [['Nombre', 'Descripción', 'Precio', 'Estado']],
+    ])('%j carga en Productos, con el nombre en su campo', async (headers) => {
+      for (const specs of [real, profiles]) {
+        for (const [hint, name] of [[null, undefined], ['products', undefined], ['products', 'Productos']] as const) {
+          // Without its handler, «Estado» ties Products with Customers: the context decides.
+          if (specs !== real && !hint && headers.includes('Estado')) continue;
+          const t = await run(specs, headers, hint, name);
+          expect(t).toMatchObject({ status: 'classified', target: { key: 'products' } });
+          // The legacy profile (no handler registered) has no «Descripción» of its own.
+          if (specs !== real) continue;
+          const field = (h: string) => t.column_map.find((c) => c.column === h)?.field;
+          expect([field('Nombre'), field('Descripción'), field('Precio')]).toEqual(['name', 'description', 'base_price']);
+        }
+      }
+    });
+
+    it('solo «Descripción», sin «Nombre», sigue siendo el nombre del producto', async () => {
+      const t = await run(real, ['Código', 'Descripción', 'Precio'], null);
+      expect(t.column_map.map((c) => c.field)).toEqual(['sku', 'name', 'base_price']);
+    });
+
+    it('con una señal propia, o si la hoja lo dice, sigue en su módulo apagado', async () => {
+      expect(await run(real, ['Servicio', 'Duración en días', 'Precio'], 'products')).toMatchObject({ deferred_kind: 'services' });
+      expect(await run(real, ['Menú', 'Sección', 'Plato', 'Precio'], 'products')).toMatchObject({ deferred_kind: 'menu_items' });
+      const named = await run(real, ['Nombre', 'Descripción', 'Precio'], 'products', 'Servicios');
+      expect(named).toMatchObject({ deferred_kind: 'services' });
+      // …and the person can still move it to Products.
+      expect(named.decisions[0].options.map((o) => o.value)).toContain('products');
     });
   });
 

@@ -141,6 +141,19 @@ function score(
   const withData = columns.filter((c) => hasData(c.index, rows) && !(ofProducts && isSupplierDataHeader(c.header)));
   const byHeader = new Map(withData.map((c) => [c.header, c.index]));
   const synonyms = synonymsOf(spec);
+  const present = new Set(withData.map((c) => headerKey(c.header)));
+  // «Descripción» also names a product, but next to «Nombre» it is the
+  // description: a header equal to the label of its own field stays there
+  // when the other field has a header of its own.
+  for (const field of spec.fields) {
+    const label = headerKey(field.label);
+    if (!present.has(label)) continue;
+    for (const [key, list] of Object.entries(synonyms)) {
+      const keys = list.map((s) => headerKey(s));
+      if (key === field.key || !keys.includes(label) || !keys.some((k) => k !== label && present.has(k))) continue;
+      synonyms[key] = list.filter((s) => headerKey(s) !== label);
+    }
+  }
   const names = new Set(Object.values(synonyms).flatMap((list) => list.map((s) => headerKey(s))));
   // «Precio proveedor» holds the word «precio» but it is not the sale price:
   // next to a supplier word only a whole known name maps; the rest is asked.
@@ -202,21 +215,65 @@ function profileFormatOps(
   return ops;
 }
 
+/** Names of a sheet that say which kind of product its rows are. */
+const PRODUCT_SHEET_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
+  services: /\bservicios?\b/,
+  menu_items: /\b(menus?|carta|platos)\b/,
+};
+/** Fields any list may have («Estado», «Orden»): they do not tell a service or a dish from a product. */
+const GENERIC_FIELDS: ReadonlySet<string> = new Set(['status', 'is_active', 'sort_order', 'record_kind']);
+
+/**
+ * All a specialized target explains apart from its `base` are headers `base`
+ * also knows («Nombre» and «Descripción» both name a product) or generic ones.
+ */
+function lacksOwnSignal(
+  candidate: RuleCandidate,
+  base: RuleCandidate,
+  options: RuleLevelOptions,
+  columns: readonly NormalizedColumn[],
+): boolean {
+  const known = new Set(Object.values(synonymsOf(options.catalog.find((s) => s.key === base.key)!)).flat().map(headerKey));
+  return [...candidate.columns].every(
+    ([index, field]) =>
+      base.columns.has(index) || GENERIC_FIELDS.has(field) || known.has(headerKey(columns.find((c) => c.index === index)!.header)),
+  );
+}
+
 /**
  * The deferred target a table belongs to, or `null` when an enabled one
  * explains it as well: it wins alone (no strong enabled target), by R's own
  * margin, as its Vendix template, or in a tie the person's context names it.
+ * A service or a dish without a column of its own is a product, as when both
+ * targets are on, unless the name of its sheet says otherwise.
  */
 function bestDeferred(
   scored: readonly RuleCandidate[],
   options: RuleLevelOptions,
   columns: readonly NormalizedColumn[],
+  sheetName: string | undefined,
 ): ImportTargetKey | null {
-  const strong = scored.filter(isStrongCandidate);
   const isOff = (c: RuleCandidate) => !!options.deferredKinds[c.key];
+  const enabled = scored.find((c) => isStrongCandidate(c) && !isOff(c));
+  /** The enabled module it specializes, when that one explains the table too. */
+  const baseOf = (c: RuleCandidate) =>
+    scored.find((b) => b.key === IMPORT_TARGET_SPECIALIZES[c.key] && isStrongCandidate(b) && !isOff(b));
+  const sheet = headerKey(sheetName ?? '');
+  const named = scored.find(
+    (c) =>
+      isOff(c) &&
+      c.required_ok &&
+      c.coverage >= RULE_MIN_COVERAGE &&
+      !!baseOf(c) &&
+      PRODUCT_SHEET_NAMES[c.key]?.test(sheet),
+  );
+  if (named) return named.key;
+  const strong = scored.filter((c) => {
+    const base = baseOf(c);
+    return isStrongCandidate(c) && !(base && lacksOwnSignal(c, base, options, columns));
+  });
   const best = strong.find(isOff);
   if (!best) return null;
-  const enabled = strong.find((c) => !isOff(c));
   if (!enabled || best.score - enabled.score >= RULE_MIN_MARGIN) return best.key;
   const isTemplate = (c: RuleCandidate) => isVendixTemplate(options.catalog.find((s) => s.key === c.key)!, columns);
   if (isTemplate(best) && !isTemplate(enabled)) return best.key;
@@ -360,7 +417,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   const decisive = contentSignature(input);
   const offKind = decisive
     ? null
-    : (offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ?? bestDeferred(scored, options, table.columns));
+    : (offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ?? bestDeferred(scored, options, table.columns, input.sheet_name));
   if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
   const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
   const headerSig = decisive ?? (supported ? null : headerSignature(headers));
