@@ -156,7 +156,7 @@ interface VariantView {
                   @if (view.variant.image_url) {
                     <img
                       [appImage]="view.variant.image_url"
-                      display="(max-width: 767px) 112px, 240px"
+                      display="(max-width: 767px) 112px, (max-width: 1023px) 300px, 240px"
                       [alt]="view.label"
                       class="w-full h-full object-cover"
                       [class.grayscale]="view.stockState === 'sold-out'"
