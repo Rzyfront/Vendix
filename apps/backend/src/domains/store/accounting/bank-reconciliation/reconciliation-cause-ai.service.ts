@@ -10,14 +10,12 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
-import {
-  AiReadingStatus,
-  hidePersonalData,
-} from './statement-ai-reader.service';
+import { AiReadingStatus } from './statement-ai-reader.service';
 import {
   BANK_CONCEPTS,
   BankConcept,
   fitsDirection,
+  withoutNames,
 } from './statement-causes.util';
 import { StatementLine } from './statement-matching.util';
 
@@ -86,7 +84,10 @@ export class ReconciliationCauseAiService {
 
   /** ¿Vale la pena preguntar por este movimiento? */
   canAsk(line: Pick<StatementLine, 'description'>): boolean {
-    return !NAMES_SOMEONE.test(line.description);
+    return (
+      !NAMES_SOMEONE.test(line.description) &&
+      withoutNames(line.description) !== null
+    );
   }
 
   /** Una causa por movimiento preguntado; ante la duda, `unknown`. */
@@ -121,9 +122,7 @@ export class ReconciliationCauseAiService {
               movements: asked.map((line) => ({
                 id: line.id,
                 type: line.type,
-                description: hidePersonalData(line.description)
-                  .replace(/\d{5,}/g, '[oculto]')
-                  .slice(0, 160),
+                description: withoutNames(line.description)?.slice(0, 160),
               })),
             }),
           },

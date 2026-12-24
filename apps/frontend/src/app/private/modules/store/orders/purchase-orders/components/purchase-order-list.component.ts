@@ -7,6 +7,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { tap } from 'rxjs';
 
 import {
   TableColumn,
@@ -25,6 +26,8 @@ import {
   EmptyStateComponent,
   CardComponent,
 } from '../../../../../../shared/components/index';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { PurchaseTaxConfirmService } from '../../../../../../shared/components/purchase-tax-confirm-modal';
 
 import { PurchaseOrdersService } from '../../../inventory/services';
 import { SuppliersService } from '../../../inventory/services';
@@ -321,6 +324,8 @@ export class PurchaseOrderListComponent {
     ],
   };
 
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
+
   constructor(
     private purchaseOrdersService: PurchaseOrdersService,
     private suppliersService: SuppliersService,
@@ -594,19 +599,27 @@ export class PurchaseOrderListComponent {
     });
     if (!confirmed) return;
 
-    this.purchaseOrdersService
-      .approvePurchaseOrder(order.id)
+    let taxesSaved = false;
+    this.purchaseTaxConfirm
+      .approve(
+        () => this.purchaseOrdersService.approvePurchaseOrder(order.id),
+        (lines) =>
+          this.purchaseOrdersService
+            .confirmLineTaxes(order.id, lines)
+            .pipe(tap(() => (taxesSaved = true))),
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (approved) => {
+          if (!approved) return;
           this.toastService.success('Orden aprobada exitosamente');
           this.loadOrders();
         },
         error: (error: any) => {
           console.error('Error approving purchase order:', error);
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al aprobar la orden.',
-          );
+          this.toastService.error(parseApiError(error).userMessage);
+          // El IVA ya cambió el total aunque la aprobación no pasara.
+          if (taxesSaved) this.loadOrders();
         },
       });
   }

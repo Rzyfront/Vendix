@@ -7,7 +7,10 @@ import { BankAccountsService } from './bank-accounts.service';
 import { StatementParserFactory } from './parsers/statement-parser.factory';
 import { Prisma } from '@prisma/client';
 import { BankReconciliationAccessService } from './bank-reconciliation-access.service';
-import { BankStatementsService, StatementOptions } from './bank-statements.service';
+import {
+  BankStatementsService,
+  StatementOptions,
+} from './bank-statements.service';
 
 @Injectable()
 export class BankTransactionsService {
@@ -65,7 +68,7 @@ export class BankTransactionsService {
       ...(own_lines && { AND: [own_lines] }),
     };
 
-    const [data, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.bank_transactions.findMany({
         where,
         skip,
@@ -81,7 +84,12 @@ export class BankTransactionsService {
               match_type: true,
               confidence_score: true,
               accounting_entry: {
-                select: { id: true, entry_number: true, description: true },
+                select: {
+                  id: true,
+                  entry_number: true,
+                  description: true,
+                  store_id: true,
+                },
               },
             },
           },
@@ -90,8 +98,25 @@ export class BankTransactionsService {
       this.prisma.bank_transactions.count({ where }),
     ]);
 
+    const own_store_id = own_lines
+      ? RequestContextService.getContext()?.store_id
+      : null;
     return {
-      data,
+      // Quien no concilia la cuenta compartida no recibe el registro de otra
+      // tienda, aunque el movimiento sea de la suya.
+      data: rows.map((row) => ({
+        ...row,
+        bank_reconciliation_matches: row.bank_reconciliation_matches.map(
+          ({ accounting_entry, ...match }) => {
+            const { store_id: entry_store_id, ...entry } =
+              accounting_entry ?? {};
+            const visible =
+              accounting_entry !== null &&
+              (own_store_id === null || entry_store_id === own_store_id);
+            return { ...match, accounting_entry: visible ? entry : null };
+          },
+        ),
+      })),
       meta: {
         total,
         page: page || 1,

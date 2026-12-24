@@ -660,6 +660,8 @@ export interface ReconciliationCause {
   label: string;
   reason: string;
   source: 'rules' | 'ai';
+  /** Un gasto registrado por el mismo valor: puede ser este pago. */
+  notice?: string;
   /** Ventas o cartera por el mismo valor: decide una persona (P8). */
   candidates: { kind: 'order' | 'receivable'; id: number; label: string }[];
 }
@@ -744,6 +746,14 @@ export interface AdjustmentApproval extends AdjustmentChoice {
   account_id?: number;
   amount: number;
   parts?: { concept: string; account_id: number; amount: number }[];
+  /** Obligatorio si alguna parte es una retención. */
+  withheld_by?: WithheldBy;
+}
+
+/** Quien practicó la retención: el banco o la pasarela. */
+export interface WithheldBy {
+  tax_id: string;
+  name: string;
 }
 
 export interface ReconciliationReview {

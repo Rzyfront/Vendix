@@ -1172,6 +1172,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
+      # Renovar un plan en el mostrador: caja, asiento, comisión, factura y
+      # reembolso con el motor contable real; con mocks no se ve si cuadra.
+      - name: Jest — renovación de planes en contabilidad contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
@@ -1406,6 +1413,9 @@ jobs:
           --include='**/store/orders/utils/order-date-range.util.spec.ts'
           --include='**/store/orders/services/store-orders.date-range.spec.ts'
           --include='**/store/orders/purchase-orders/components/purchase-order-list.date-range.spec.ts'
+          --include='**/shared/components/purchase-tax-confirm-modal/purchase-tax-confirm.service.spec.ts'
+          --include='**/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts'
+          --include='**/store/orders/purchase-orders/purchase-order-approve-tax.spec.ts'
           --include='**/store/inventory/movements/movements.date-range.spec.ts'
           --include='**/organization/inventory/pages/movements/movements.server-filters.spec.ts'
           --include='**/store/invoicing/components/invoice-list/invoice-list.component.spec.ts'
