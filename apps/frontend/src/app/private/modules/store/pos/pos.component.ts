@@ -423,6 +423,7 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
               [canCreateCustomItems]="canCreateCustomItems()"
               [excludePlans]="isEditMode()"
               [isReservationOpen]="showReservationModal"
+              (codeEntered)="onDocumentCodeEntered($event)"
               (productSelected)="onProductSelected($event)"
               (productAddedToCart)="onProductAddedToCart($event)"
               (bookingRequired)="onBookingRequired($event)"
@@ -2327,14 +2328,37 @@ export class PosComponent {
     if (!this.barcodeService.enabled()) {
       return;
     }
+    this.addByBarcode(code);
+  }
 
+  /**
+   * QUI-1224 — código leído en la vista en tabla con el lector apagado: entra
+   * igual que una lectura. Si nadie tiene ese código quedan los resultados de
+   * la búsqueda, como con cualquier texto.
+   */
+  onDocumentCodeEntered(code: string): void {
+    const search = this.documentSearch();
+    if (!search) return;
+    this.addByBarcode(code, {
+      settled: () => search.codeSettled(),
+      showsCode: () => search.holdsCode(code),
+    });
+  }
+
+  private addByBarcode(
+    code: string,
+    typed?: { settled: () => void; showsCode: () => boolean },
+  ): void {
+    const settled = () => typed?.settled();
     const child = this.productSelectionList()[0];
     if (!child) {
+      settled();
       return;
     }
     // QUI-1006 — "Bodega de la caja" sin caja abierta: el escaneo no agrega
     // nada (ni consulta), igual que tocar un producto.
     if (child.blockedWithoutRegister()) {
+      settled();
       return;
     }
 
@@ -2343,7 +2367,8 @@ export class PosComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((result: BarcodeLookupResult) => {
         if (result.status === 'not_found') {
-          this.tryVariableBarcodeFallback(code, child);
+          if (typed) settled();
+          else this.tryVariableBarcodeFallback(code, child);
           return;
         }
 
@@ -2354,12 +2379,16 @@ export class PosComponent {
             `El código ${code} está repetido en: ${result.matches.join(', ')}. ` +
               'Búscalo por nombre para agregar el correcto y corrige el código en Productos.',
           );
+          settled();
           return;
         }
 
         const product = result.product;
 
-        this.visibleProductSelection()?.showScannedProduct(product.name);
+        // Con otra lectura ya entrando en la barra no se le escribe encima.
+        if (!typed || typed.showsCode()) {
+          this.visibleProductSelection()?.showScannedProduct(product.name);
+        }
 
         const variants = product.product_variants ?? [];
 
@@ -2369,17 +2398,15 @@ export class PosComponent {
           );
 
           if (matchedVariant) {
-            // Exact variant scanned: add that variant directly. The child reads
-            // `selectedProductForVariant` inside onVariantSelected, so seed it
-            // before invoking the existing variant-add path.
-            child.selectedProductForVariant.set(product);
-            void child.onVariantSelected(matchedVariant);
+            // Exact variant scanned: add one unit of it, without touching the
+            // variant selector the cashier may have open.
+            void child.onVariantSelected(matchedVariant, product).finally(settled);
             return;
           }
 
           // Product-level barcode on a variant product: let the child open its
           // existing variant-selection modal so the cashier picks the variant.
-          void child.onAddToCart(product);
+          void child.onAddToCart(product).finally(settled);
           return;
         }
 
@@ -2390,7 +2417,7 @@ export class PosComponent {
         // `onAddToCart` lo agrega con esa presentación ya aplicada. No se
         // ramifica acá a propósito: todo add sigue pasando por el hijo, que es
         // el que valida stock y emite los toasts.
-        void child.onAddToCart(product);
+        void child.onAddToCart(product).finally(settled);
       });
   }
 

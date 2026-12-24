@@ -112,7 +112,11 @@ ${POP_CART_LINE_QUANTITY}
                   (blur)="commitCost(item, costField)"
                   (keydown.enter)="leaveCell($event)"
                   [attr.aria-label]="'Costo unitario de ' + item.product.name"
+                  [attr.aria-describedby]="item.unit_cost > 0 ? null : 'sin-costo-' + item.id"
                 />
+                @if (!(item.unit_cost > 0)) {
+                  <small class="line__pending" [id]="'sin-costo-' + item.id">Sin costo</small>
+                }
               </div>
               <div class="line__discount" role="cell">
 ${POP_CART_LINE_DISCOUNT}

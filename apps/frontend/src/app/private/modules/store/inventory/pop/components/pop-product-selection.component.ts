@@ -25,6 +25,7 @@ import { BadgeComponent } from '../../../../../../shared/components/badge/badge.
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 
+import type { PopProductVariant } from '../interfaces/pop-cart.interface';
 import { PopCartService } from '../services/pop-cart.service';
 import { ProductsService } from '../../../products/services/products.service';
 import {
@@ -450,6 +451,15 @@ export class PopProductSelectionComponent {
     this.addingToCart.delete(product.id);
   }
 
+  /** QUI-1224: costo con el que entra la línea. La vista en tabla cuida el escrito a mano. */
+  protected lineUnitCost(
+    proposed: number,
+    _result: PopProductConfigResult,
+    _variant?: PopProductVariant | null,
+  ): number {
+    return proposed;
+  }
+
   onProductConfigConfirmed(result: PopProductConfigResult): void {
     if (!this.configModalProduct()) return;
 
@@ -467,7 +477,7 @@ export class PopProductSelectionComponent {
             product,
             variant,
             quantity: 1,
-            unit_cost: variantPurchaseUnitCost(variant, result),
+            unit_cost: this.lineUnitCost(variantPurchaseUnitCost(variant, result), result, variant),
             lot_info: result.lot_info,
             // QUI-978: sin esto «Compra = kg» se perdía y 1000 kg entraban como 1000 g.
             ...configResultCartFields(result),
@@ -488,7 +498,7 @@ export class PopProductSelectionComponent {
           product,
           variant: result.variant,
           quantity: result.quantity,
-          unit_cost: result.unit_cost,
+          unit_cost: this.lineUnitCost(result.unit_cost, result, result.variant),
           lot_info: result.lot_info,
           // QUI-978: unidad de compra/inventario y configuración de venta del modal.
           ...configResultCartFields(result),

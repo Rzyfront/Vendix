@@ -6,6 +6,7 @@ import {
   forwardRef,
   inject,
   input,
+  output,
   signal,
   untracked,
   viewChild,
@@ -26,6 +27,7 @@ import type {
   PosProductVariant,
   Product,
 } from '../../services/pos-product.service';
+import { PosBarcodeService } from '../../services/pos-barcode.service';
 import { posProductNeedsSchedule } from '../../utils/pos-service-schedule.util';
 import { PosOptionSelectorComponent } from '../pos-option-selector/pos-option-selector.component';
 import { POS_PRODUCT_PICKER_MODALS } from '../pos-product-picker-modals.template';
@@ -40,6 +42,9 @@ export const DOCUMENT_SEARCH_IMAGES_KEY = 'vendix.pos.documentSearch.showImages'
 const SUGGESTION_LIMIT = 7;
 /** Cada cuánto se revisa si el cajero terminó la ventana del producto anterior. */
 const PICKER_POLL_MS = 50;
+
+/** Un código: sin espacios y con algún número. Los nombres se buscan como siempre. */
+const CODE_PATTERN = /^(?=.*\d)\S{4,}$/;
 
 interface PickedProduct {
   product: Product;
@@ -375,6 +380,13 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
    */
   readonly isReservationOpen = input<() => boolean>(() => false);
 
+  /**
+   * Código leído con el lector apagado en Configuración: llega como texto con
+   * Enter antes de que cargue la búsqueda. La pantalla lo resuelve igual que
+   * una lectura y avisa con `codeSettled`.
+   */
+  readonly codeEntered = output<string>();
+
   readonly pickerOpen = signal(false);
   readonly suggestionsOpen = signal(false);
   readonly showImages = signal(readShowImages());
@@ -384,6 +396,7 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
   private readonly picked = signal<ReadonlyMap<string, PickedProduct>>(new Map());
   private readonly pickerInput = viewChild<InputsearchComponent>('pickerInput');
   private readonly documentHost = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly barcodeService = inject(PosBarcodeService);
   /** Altas con variante que siguen en curso (consultan adiciones o balanza). */
   private pendingVariantAdds = 0;
   private destroyed = false;
@@ -435,6 +448,33 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
   onInlineText(text: string): void {
     this.searchQuery.set(text);
     this.suggestionsOpen.set(text.trim().length > 0);
+  }
+
+  override onSearchEnter(): void {
+    const code = this.searchQuery().trim();
+    if (
+      this.barcodeService.enabled() ||
+      code === this.lastLoadedQuery ||
+      this.consumedQuery.blocks(code) ||
+      !CODE_PATTERN.test(code)
+    ) {
+      super.onSearchEnter();
+      return;
+    }
+    // Otro Enter con este código no agrega de nuevo; la siguiente lectura lo reemplaza.
+    this.consumedQuery.beginAdd(code);
+    this.inlineField()?.select();
+    this.onSearch(code);
+    this.codeEntered.emit(code);
+  }
+
+  /** ¿La barra sigue mostrando ese código? (`false`: ya se está leyendo otro). */
+  holdsCode(code: string): boolean {
+    return this.inlineField()?.value.trim() === code;
+  }
+
+  codeSettled(): void {
+    this.consumedQuery.endAdd();
   }
 
   onSuggestionPicked(product: Product): void {
@@ -611,10 +651,13 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
     }
   }
 
-  override async onVariantSelected(variant: PosProductVariant): Promise<void> {
+  override async onVariantSelected(
+    variant: PosProductVariant,
+    scannedProduct?: Product,
+  ): Promise<void> {
     this.pendingVariantAdds++;
     try {
-      await super.onVariantSelected(variant);
+      await super.onVariantSelected(variant, scannedProduct);
     } finally {
       this.pendingVariantAdds--;
     }

@@ -515,4 +515,44 @@ describe('Venta en tabla (QUI-1224)', () => {
     expect(doc.handleShortcut(new KeyboardEvent('keydown', { key: 'Delete', repeat: true }))).toBeTrue();
     expect(TestBed.inject(PosCartService).getCurrentState().items.length).toBe(1);
   });
+
+  it('leer otra variante con el selector abierto entra de a una y no pierde lo elegido', async () => {
+    const fixture = await mount(SaleHost);
+    const search = fixture.componentInstance.search();
+    const cart = TestBed.inject(PosCartService);
+    const variant = (id: number) => ({ id, name: `Talla ${id}`, sku: `V-${id}`, stock: 50, final_price: 9000, attributes: [] });
+    const shirt = { ...product(3, 'Camisa', 9000), has_variants: true, product_variants: [variant(31)] };
+    const pants = { ...product(4, 'Pantalón', 9000), has_variants: true, product_variants: [variant(41)] };
+    await search.onAddToCart(shirt, 5);
+    await search.onVariantSelected(variant(41) as never, pants as never);
+    expect(cart.getCurrentState().items.map((item) => item.quantity)).toEqual([1]);
+    expect(search.showVariantSelector()).toBeTrue();
+    expect(search.selectedProductForVariant()?.id).toBe('3');
+    await search.onVariantSelected(variant(31) as never);
+    expect(cart.getCurrentState().items.map((item) => [item.product.id, item.quantity])).toEqual([['3', 5], ['4', 1]]);
+    expect(search.showVariantSelector()).toBeFalse();
+  });
+
+  it('con el lector apagado, un código con Enter se resuelve como lectura; un nombre se busca como siempre', async () => {
+    const fixture = await mount(SaleHost);
+    const search = fixture.componentInstance.search();
+    const codes: string[] = [];
+    search.codeEntered.subscribe((code) => codes.push(code));
+    const field = fixture.nativeElement.querySelector('.doc-search__input input') as HTMLInputElement;
+    const enter = async (text: string) => {
+      field.value = text;
+      search.onInlineText(text);
+      search.onSearchEnter();
+      await Promise.resolve();
+    };
+    await enter('arroz');
+    expect(codes).toEqual([]);
+    await enter('7700001');
+    search.onSearchEnter(); // segundo Enter: ni otra lectura ni el primer resultado
+    expect(codes).toEqual(['7700001']);
+    expect(TestBed.inject(PosCartService).getCurrentState().items.length).toBe(0);
+    search.codeSettled();
+    await enter('7700002');
+    expect(codes).toEqual(['7700001', '7700002']);
+  });
 });

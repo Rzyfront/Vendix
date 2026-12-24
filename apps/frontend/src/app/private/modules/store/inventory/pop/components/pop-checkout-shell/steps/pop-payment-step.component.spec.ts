@@ -518,6 +518,14 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
       expect(component.isValid()).toBeTrue();
     });
 
+    it('al pasar a pago inmediato no viaja el vencimiento; en abono sí', () => {
+      withTerms('30 Días');
+      setMode('immediate');
+      expect(component.plan().payment_due_date).toBeUndefined();
+      setMode('partial');
+      expect(component.plan().payment_due_date).toBe('2099-02-09');
+    });
+
     it('no cambia lo que el operador ya eligió, y en cuotas no viaja la fecha propuesta', () => {
       withTerms('30 Días');
       const option = (Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[])

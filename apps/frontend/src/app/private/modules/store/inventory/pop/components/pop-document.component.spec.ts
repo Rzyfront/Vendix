@@ -329,4 +329,61 @@ describe('Compra en tabla (QUI-1224)', () => {
     expect(doc.handleShortcut(new KeyboardEvent('keydown', { key: 'Delete', repeat: true }))).toBeTrue();
     expect(cart.currentState.items.length).toBe(1);
   });
+
+  it('volver a leer un producto suma cantidad y conserva el costo escrito a mano', async () => {
+    const { fixture, host, cart } = await mount();
+    const search = host.search();
+    scan(search, '770001');
+    await settle(fixture);
+    host.document().updateCost(cart.currentState.items[0].id, 3000);
+    scan(search, '770001');
+    await settle(fixture);
+    search.setPicked(RICE, 4);
+    search.confirmPicked();
+    await settle(fixture);
+    expect(cart.currentState.items.map((item) => [item.quantity, item.unit_cost])).toEqual([[6, 3000]]);
+    expect(cart.currentState.items[0].subtotal).toBe(18000);
+  });
+
+  it('repetir una variante conserva su costo, salvo que se escriba otro en su ventana', async () => {
+    const { host, cart } = await mount();
+    const search = host.search();
+    const variant = { id: 31, sku: 'CAM-S', cost_price: 30000 };
+    const add = (unit_cost: number, single = false) => {
+      search.onAddToCart(SHIRT);
+      search.onProductConfigConfirmed({
+        quantity: 1, unit_cost, pricing_type: 'unit', ...(single ? { variant } : { variants: [variant] }),
+      });
+    };
+    add(30000);
+    host.document().updateCost(cart.currentState.items[0].id, 28000);
+    add(30000);
+    expect(cart.currentState.items.map((item) => [item.quantity, item.unit_cost])).toEqual([[2, 28000]]);
+    add(31000, true);
+    expect(cart.currentState.items[0].unit_cost).toBe(31000);
+  });
+
+  it('sin costo de catálogo: nunca usa el precio de venta, entra marcado y avisa', async () => {
+    const bread: PopSearchProduct = { id: 4, name: 'Pan', sku: 'PAN-1', barcode: '770004', cost_price: null, price: 4000 };
+    const { fixture, host, el, cart } = await mount();
+    getProducts.and.callFake(() => page([bread]));
+    host.search().onInlineText('pan');
+    host.search().onTermSearch();
+    await settle(fixture);
+    expect(el.querySelector('.doc-search__price')?.textContent?.trim()).toBe('Sin costo');
+    scan(host.search(), '770004');
+    await settle(fixture);
+    expect(cart.currentState.items[0].unit_cost).toBe(0);
+    expect(el.querySelector('.line__pending')?.textContent).toBe('Sin costo');
+    expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('Pan no tiene costo'));
+    host.document().updateCost(cart.currentState.items[0].id, 1500);
+    scan(host.search(), '770004');
+    await settle(fixture);
+    expect(cart.currentState.items.map((item) => [item.quantity, item.unit_cost])).toEqual([[2, 1500]]);
+    expect(el.querySelector('.line__pending')).toBeNull();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    // Con ventana (lote): tampoco propone el precio de venta.
+    host.search().onAddToCart({ ...bread, id: 5, requires_batch_tracking: true });
+    expect(host.search().configModalProduct().cost).toBe(0);
+  });
 });

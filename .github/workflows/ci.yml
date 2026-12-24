@@ -1037,9 +1037,10 @@ jobs:
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.frontend == 'true'
     # Medido en develop (dic-2026): npm ci ~1m45s + build AOT ~3 min + Karma
     # ~4m30s = 9m15s-9m20s; con 10 min el job se cancelaba con todos los specs
-    # en verde. 15 min deja margen sin abrir la puerta a la suite global: se
-    # conserva el subconjunto zoneless ya acotado.
-    timeout-minutes: 15
+    # en verde. Con ~9.400 specs (24-dic-2026) Karma ya pasa de 10 min en los
+    # runners lentos y 15 min volvía a cancelarlo sin fallos. 20 min deja margen
+    # sin abrir la puerta a la suite global: se conserva el subconjunto acotado.
+    timeout-minutes: 20
     # El build AOT de producción supera el heap por defecto de Node desde
     # #1871 («Worker terminated due to reaching memory limit: JS heap out of
     # memory» en todos los PR). Mismo tope que los demás jobs.
@@ -1129,6 +1130,8 @@ jobs:
           --include='**/shared/directives/currency-input.directive.spec.ts'
           --include='**/shared/components/quantity-control/quantity-control.component.spec.ts'
           --include='**/pos/components/pos-document/pos-document.component.spec.ts'
+          --include='**/inventory/pop/components/pop-document.component.spec.ts'
+          --include='**/inventory/pop/components/pop-checkout-shell/steps/pop-payment-step.component.spec.ts'
           --include='**/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts'
           --include='**/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts'
           --include='**/pos/components/pos-cart-modal.component.spec.ts'

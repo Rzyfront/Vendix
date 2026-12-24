@@ -2536,12 +2536,17 @@ export class PosProductSelectionComponent {
       });
   }
 
-  async onVariantSelected(variant: PosProductVariant): Promise<void> {
-    const quantity = this.variantQuantity;
-    this.variantQuantity = 1;
-    this.showVariantSelector.set(false);
-    const product = this.selectedProductForVariant();
-    this.selectedProductForVariant.set(null);
+  /**
+   * `scannedProduct`: la variante la leyó el lector. Entra una unidad y la
+   * elección que el cajero tenga abierta en la ventana sigue esperando.
+   */
+  async onVariantSelected(
+    variant: PosProductVariant,
+    scannedProduct?: Product,
+  ): Promise<void> {
+    const quantity = scannedProduct ? 1 : this.variantQuantity;
+    const product = scannedProduct ?? this.selectedProductForVariant();
+    if (!scannedProduct) this.onVariantSelectorClosed();
 
     if (!product) return;
     if (this.blockedWithoutRegister()) return;

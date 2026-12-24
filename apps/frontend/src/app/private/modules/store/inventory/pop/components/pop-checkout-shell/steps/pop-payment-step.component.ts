@@ -203,11 +203,12 @@ export class PopPaymentStepComponent {
       // no lleva pago de hoy (un abono residual de otro modo duplicaría el pago).
       down_payment_amount:
         paymentMode === 'partial' ? this.downPaymentAmount() : 0,
-      // Con cuotas mandan sus fechas: la propuesta para el diferido no viaja.
+      // Solo vence lo que queda debiendo en una fecha: el pago inmediato no
+      // deja saldo y con cuotas mandan sus fechas.
       payment_due_date:
-        paymentMode === 'installments'
-          ? undefined
-          : this.form.controls.dueDate.value || undefined,
+        paymentMode === 'deferred' || paymentMode === 'partial'
+          ? this.form.controls.dueDate.value || undefined
+          : undefined,
       payment_installments:
         paymentMode === 'installments'
           ? this.installmentGroups().map((g) => ({

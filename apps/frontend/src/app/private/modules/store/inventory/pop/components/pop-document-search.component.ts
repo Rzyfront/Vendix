@@ -17,7 +17,12 @@ import { OptionsDropdownComponent } from '../../../../../../shared/components/op
 import { QuantityControlComponent } from '../../../../../../shared/components/quantity-control/quantity-control.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { PopBulkDataModalComponent } from './pop-bulk-data-modal.component';
-import { PopProductConfigModalComponent } from './pop-product-config-modal.component';
+import type { PopCartItem, PopProductVariant } from '../interfaces/pop-cart.interface';
+import { variantPurchaseUnitCost } from '../utils/config-result-cart-fields.util';
+import {
+  PopProductConfigModalComponent,
+  PopProductConfigResult,
+} from './pop-product-config-modal.component';
 import { PopProductSelectionComponent } from './pop-product-selection.component';
 
 /** Preferencia de este equipo: mostrar u ocultar las fotos en la ventana. */
@@ -165,7 +170,13 @@ export function matchesCode(product: PopSearchProduct, code: string): boolean {
                 <span class="doc-search__code">{{ product.sku || '—' }}</span>
                 <span class="doc-search__name">{{ product.name }}</span>
                 <span class="doc-search__stock">{{ stockText(product) }}</span>
-                <span class="doc-search__price">{{ costOf(product) | currency }}</span>
+                <span class="doc-search__price">
+                  @if (costOf(product); as cost) {
+                    {{ cost | currency }}
+                  } @else {
+                    Sin costo
+                  }
+                </span>
               </button>
             }
           }
@@ -256,7 +267,13 @@ export function matchesCode(product: PopSearchProduct, code: string): boolean {
                   }
                 </span>
                 <span class="picker__stock" role="cell">{{ stockText(product) }}</span>
-                <span class="picker__price num" role="cell">{{ costOf(product) | currency }}</span>
+                <span class="picker__price num" role="cell">
+                  @if (costOf(product); as cost) {
+                    {{ cost | currency }}
+                  } @else {
+                    Sin costo
+                  }
+                </span>
                 <span class="picker__qty" role="cell">
                   @if (quantity === 0) {
                     <button
@@ -452,8 +469,9 @@ export class PopDocumentSearchComponent extends PopProductSelectionComponent {
     return `${Number(product.stock_quantity ?? 0).toLocaleString('es-CO')} en stock`;
   }
 
+  /** Costo de catálogo; 0 = no tiene. El precio de venta nunca se ofrece como costo. */
   costOf(product: PopSearchProduct): number {
-    return Number(product.cost_price || product.price || 0);
+    return Number(product.cost_price || 0);
   }
 
   addsDirectly(product: PopSearchProduct): boolean {
@@ -549,20 +567,59 @@ export class PopDocumentSearchComponent extends PopProductSelectionComponent {
     });
   }
 
+  /** Sin costo de catálogo la línea entra en 0 y marcada, no con el precio de venta. */
+  override onAddToCart(product: PopSearchProduct): void {
+    super.onAddToCart(product);
+    this.configModalProduct.update((prepared) => ({ ...prepared, cost: this.costOf(product) }));
+  }
+
+  /**
+   * Aquí nadie confirma el costo: repetir un producto suma cantidad y conserva
+   * el costo de su línea. Solo lo cambia uno escrito en «Configurar producto»
+   * (distinto al de catálogo) o en otra unidad de compra.
+   */
+  protected override lineUnitCost(
+    proposed: number,
+    result: PopProductConfigResult,
+    variant?: PopProductVariant | null,
+  ): number {
+    const product = this.configModalProduct();
+    const line = this.lineOf(product.id, variant?.id);
+    if (!line) return proposed;
+    const lineUom = line.purchase_uom_id ?? null;
+    if ((result.purchase_uom_id ?? lineUom) !== lineUom) return proposed;
+    const catalogCost = variantPurchaseUnitCost(
+      { cost_price: variant?.cost_price || product.cost_price },
+      { ...result, unit_cost: 0 },
+    );
+    return proposed === catalogCost ? line.unit_cost : proposed;
+  }
+
   private addProduct(product: PopSearchProduct, quantity: number): void {
     // Prepara el producto y abre su ventana, como el catálogo gráfico.
     this.onAddToCart(product);
     if (!canAddWithoutConfig(product)) return;
     // Sin nada que decidir se confirma en el acto con lo que la ventana propone.
-    const prepared = this.configModalProduct();
     this.onProductConfigConfirmed({
       quantity,
-      unit_cost: Number(prepared?.cost || prepared?.cost_price || 0),
+      unit_cost: this.costOf(product),
       pricing_type: 'unit',
       lot_info: undefined,
       purchase_uom_id: null,
       stock_uom_id: null,
     });
+    if (this.lineOf(product.id)?.unit_cost === 0) {
+      this.toastService.warning(`${product.name} no tiene costo: escríbelo en la línea.`);
+    }
+  }
+
+  private lineOf(productId: number, variantId: number | null = null): PopCartItem | undefined {
+    return this.cartService.currentState.items.find(
+      (item) =>
+        !item.is_prebulk &&
+        item.product.id === productId &&
+        (item.variant?.id ?? null) === variantId,
+    );
   }
 
   private async untilConfigured(): Promise<void> {

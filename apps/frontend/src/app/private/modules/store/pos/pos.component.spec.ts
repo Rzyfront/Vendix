@@ -453,8 +453,8 @@ describe('POS escáner con código repetido (QUI-1118)', () => {
     const component = Object.create(PosComponent.prototype) as any;
     const child = {
       blockedWithoutRegister: () => false,
-      onAddToCart: jasmine.createSpy('onAddToCart'),
-      onVariantSelected: jasmine.createSpy('onVariantSelected'),
+      onAddToCart: jasmine.createSpy('onAddToCart').and.resolveTo(),
+      onVariantSelected: jasmine.createSpy('onVariantSelected').and.resolveTo(),
     };
     const visible = { showScannedProduct: jasmine.createSpy('showScannedProduct') };
     const productService = {
@@ -505,5 +505,32 @@ describe('POS escáner con código repetido (QUI-1118)', () => {
 
     expect(component.toastService.error).not.toHaveBeenCalled();
     expect(child.onAddToCart).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1224: la variante leída no toca la elección pendiente del selector', () => {
+    const variant = { id: 9, barcode: '7700000000003' };
+    const product = { id: 6, name: 'Camisa', product_variants: [variant] };
+    const { component, child } = harness({ status: 'found', product });
+    component.handleBarcodeScan('7700000000003');
+    expect(child.onVariantSelected).toHaveBeenCalledOnceWith(variant, product);
+  });
+
+  it('QUI-1224: con el lector apagado, el código escrito en la tabla entra; si no existe queda la búsqueda', async () => {
+    const product = { id: 5, name: 'Gaseosa', product_variants: [] };
+    for (const result of [{ status: 'found', product }, { status: 'not_found' }]) {
+      const { component, child, visible } = harness(result);
+      const search = { codeSettled: jasmine.createSpy('codeSettled'), holdsCode: () => false };
+      Object.assign(component, { barcodeService: { enabled: () => false }, documentSearch: () => search });
+      component.handleBarcodeScan('7700000000002');
+      expect(child.onAddToCart).not.toHaveBeenCalled();
+      component.onDocumentCodeEntered('7700000000002');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(child.onAddToCart).toHaveBeenCalledTimes(result.status === 'found' ? 1 : 0);
+      expect(component.tryVariableBarcodeFallback).not.toHaveBeenCalled();
+      // Otra lectura ya está entrando en la barra: no se le escribe encima.
+      expect(visible.showScannedProduct).not.toHaveBeenCalled();
+      expect(search.codeSettled).toHaveBeenCalledTimes(1);
+    }
   });
 });
