@@ -136,7 +136,11 @@ interface PickedProduct {
       </div>
 
       @if (showSuggestions()) {
-        <div class="doc-search__suggestions" data-testid="document-suggestions">
+        <div
+          class="doc-search__suggestions"
+          data-testid="document-suggestions"
+          (mousedown)="$event.preventDefault()"
+        >
           @if (loadError(); as err) {
             <p class="doc-search__hint" role="alert">
               {{ err.message }}

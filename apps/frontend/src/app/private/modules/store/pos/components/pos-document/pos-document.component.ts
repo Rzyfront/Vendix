@@ -7,6 +7,7 @@ import {
   inject,
   input,
   model,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -28,6 +29,7 @@ import {
 } from '../../../../../../shared/components/selector/selector.component';
 import { StationDepositLegendComponent } from '../../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
 import { CurrencyInputDirective } from '../../../../../../shared/directives/currency-input.directive';
+import { listenLineCellKeys } from '../../../../../../shared/utils/line-cell-keys.util';
 import { restoreNgModel } from '../../../../../../shared/utils/restore-ng-model.util';
 import { PriceTierSelectorComponent } from '../../../price-tiers';
 import { POS_CART_MODALS } from '../../cart/pos-cart-modals.template';
@@ -62,6 +64,7 @@ export const DOCUMENT_HEADER_KEY = 'vendix.pos.document.headerOpen';
 export const DOCUMENT_TIER_KEY = 'vendix.pos.document.tier';
 const CUSTOMER_LOOKUP_DELAY_MS = 250;
 const CUSTOMER_LOOKUP_LIMIT = 6;
+const CART_SAVE_POLL_MS = 50;
 
 /**
  * QUI-1224 — la venta como documento: arriba los datos de la orden (cliente, tipo
@@ -230,7 +233,11 @@ const CUSTOMER_LOOKUP_LIMIT = 6;
                     <app-icon name="user-plus" [size]="15"></app-icon>
                   </button>
                   @if (customerLookupOpen()) {
-                    <div class="lookup" data-testid="document-customer-results">
+                    <div
+                      class="lookup"
+                      data-testid="document-customer-results"
+                      (mousedown)="$event.preventDefault()"
+                    >
                       @if (customerSearching()) {
                         <p class="lookup__hint" role="status">Buscando…</p>
                       } @else if (customerSearchFailed()) {
@@ -435,10 +442,12 @@ ${POS_CART_LINE_QUANTITY}
                     [ngModelOptions]="{ standalone: true }"
                     (ngModelChange)="onPriceTyped(item, $event)"
                     (blur)="commitTypedPrice(item, priceField)"
-                    (keydown.enter)="leaveCell($event)"
                     (keydown.escape)="discardTypedPrice($event, item, priceField)"
-                    [attr.aria-label]="'Precio de ' + item.product.name"
+                    [attr.aria-label]="'Precio de ' + item.product.name + unitPriceSuffix(item)"
                   />
+                  @if (unitPriceSuffix(item); as suffix) {
+                    <small class="line__per">por {{ suffix.slice(1) }}</small>
+                  }
                   @if (item.isPriceOverridden && item.itemType !== 'custom') {
                     <button
                       type="button"
@@ -557,6 +566,9 @@ export class PosDocumentComponent extends PosCartComponent {
   /** `null` = sin elegir: el cobro preselecciona el de siempre. */
   readonly paymentMethodId = model<string | null>(null);
 
+  /** Código leído con el cursor dentro de una celda de la tabla. */
+  readonly codeScanned = output<string>();
+
   readonly headerOpen = signal(readHeaderOpen());
   readonly activeLineId = signal<string | null>(null);
   readonly headerTierId = signal<number | null>(null);
@@ -570,6 +582,8 @@ export class PosDocumentComponent extends PosCartComponent {
 
   private readonly paymentMethods = signal<PaymentMethod[]>([]);
   private typedPrice: { itemId: string; value: number | null } | null = null;
+  /** Líneas que el cajero dejó en precio normal aunque la orden tenga lista. */
+  private readonly normalPriceLines = new Set<string>();
 
   readonly documentTitle = computed(() => {
     if (this.isQuotationMode()) return 'Cotización';
@@ -626,6 +640,15 @@ export class PosDocumentComponent extends PosCartComponent {
   constructor() {
     super();
 
+    this.destroyRef.onDestroy(
+      listenLineCellKeys(this.documentHost.nativeElement, {
+        getDraft: () => this.typedPrice,
+        setDraft: (draft) => (this.typedPrice = draft),
+        onScan: (code) => void this.emitScannedCode(code),
+        onArrow: (step) => this.moveActiveLine(step),
+      }),
+    );
+
     this.paymentCatalog
       .getPaymentMethods()
       .pipe(
@@ -661,6 +684,7 @@ export class PosDocumentComponent extends PosCartComponent {
         if (items.length > 0 && !hadItems) this.restoreHeaderTier(items);
         else if (items.length === 0 && hadItems) this.setHeaderTier(null);
         hadItems = items.length > 0;
+        this.forgetNormalPriceLines(items);
         if (items.length === 0) {
           this.activeLineId.set(null);
         } else if (!items.some((item) => item.id === this.activeLineId())) {
@@ -790,8 +814,41 @@ export class PosDocumentComponent extends PosCartComponent {
     if (notices.length > 0) this.toastService.info(notices.join(' '));
   }
 
+  /** El POS aplicó o quitó la lista del cliente en las líneas: arriba se ve igual. */
+  onCustomerTierApplied(tierId: number | null): void {
+    const items = this.cartState().items.filter((item) => !item.isPriceOverridden);
+    const current = this.headerTierId();
+    if (tierId === null) {
+      if (!items.some((item) => item.applied_price_tier_id === current)) this.setHeaderTier(null);
+      return;
+    }
+    // Si el cajero la aplicó solo a algunas líneas, no es la lista de toda la orden.
+    const pending = items.some(
+      (item) => item.applied_price_tier_id !== tierId && this.acceptsTier(item, tierId),
+    );
+    if (!pending && this.availableTiers().some((tier) => tier.id === tierId)) {
+      this.setHeaderTier(tierId);
+    }
+  }
+
+  override onTierChange(item: CartItem, tierId: number | null): void {
+    super.onTierChange(item, tierId);
+    if (tierId === null) this.normalPriceLines.add(lineKey(item));
+  }
+
+  /** Se olvida al quitar la línea o al ponerle una lista. */
+  private forgetNormalPriceLines(items: CartItem[]): void {
+    const normal = new Set(
+      items.filter((item) => item.applied_price_tier_id == null).map(lineKey),
+    );
+    for (const key of this.normalPriceLines) {
+      if (!normal.has(key)) this.normalPriceLines.delete(key);
+    }
+  }
+
   private setHeaderTier(tierId: number | null): void {
     this.headerTierId.set(tierId);
+    this.normalPriceLines.clear();
     try {
       if (tierId === null) localStorage.removeItem(DOCUMENT_TIER_KEY);
       else localStorage.setItem(DOCUMENT_TIER_KEY, String(tierId));
@@ -807,6 +864,11 @@ export class PosDocumentComponent extends PosCartComponent {
       const saved = Number(localStorage.getItem(DOCUMENT_TIER_KEY)) || null;
       if (saved !== null && items.some((item) => item.applied_price_tier_id === saved)) {
         this.headerTierId.set(saved);
+        for (const item of items) {
+          if (item.applied_price_tier_id == null && !item.isPriceOverridden) {
+            this.normalPriceLines.add(lineKey(item));
+          }
+        }
       }
     } catch {
       // Sin almacenamiento empieza en precio normal.
@@ -815,8 +877,9 @@ export class PosDocumentComponent extends PosCartComponent {
 
   /**
    * El POS avisa que entró un producto (barra, ventana o lector): su línea toma
-   * la lista de precios de la orden. No toca un precio escrito a mano ni la
-   * presentación que trajo el código de barras.
+   * la lista de precios de la orden. No toca un precio escrito a mano, la
+   * presentación que trajo el código de barras ni una línea que el cajero dejó
+   * en precio normal.
    */
   onProductAdded(productId: string | number): void {
     const tierId = this.headerTierId();
@@ -826,6 +889,7 @@ export class PosDocumentComponent extends PosCartComponent {
         (item) =>
           String(item.product.id) === String(productId) &&
           !item.isPriceOverridden &&
+          !this.normalPriceLines.has(lineKey(item)) &&
           (item.applied_price_tier_id == null || item.applied_price_tier_id === tierId) &&
           this.acceptsTier(item, tierId),
       ),
@@ -878,7 +942,10 @@ export class PosDocumentComponent extends PosCartComponent {
   commitTypedPrice(item: CartItem, field: NgModel): void {
     const typed = this.typedPrice;
     this.typedPrice = null;
-    if (!typed || typed.itemId !== item.id) return;
+    if (!typed || typed.itemId !== item.id) {
+      this.showRealPrice(item, field);
+      return;
+    }
     if (typed.value === null || typed.value < 0 || typed.value === item.finalPrice) {
       this.showRealPrice(item, field);
       return;
@@ -901,10 +968,13 @@ export class PosDocumentComponent extends PosCartComponent {
     restoreNgModel(field, line.finalPrice);
   }
 
-  leaveCell(event: Event): void {
-    event.preventDefault();
-    event.stopPropagation();
-    (event.target as HTMLElement).blur();
+  /** En una orden guardada, el precio que se acaba de escribir se guarda primero. */
+  private async emitScannedCode(code: string): Promise<void> {
+    while (this.cartService.loading()) {
+      await new Promise((resolve) => setTimeout(resolve, CART_SAVE_POLL_MS));
+      if (this.destroyRef.destroyed) return;
+    }
+    this.codeScanned.emit(code);
   }
 
   // ── Teclado ──────────────────────────────────────────────────────────────
@@ -1013,6 +1083,12 @@ export class PosDocumentComponent extends PosCartComponent {
     const lines = this.documentHost.nativeElement.querySelectorAll<HTMLElement>('.line');
     return Array.from(lines).find((line) => line.dataset['lineId'] === lineId) ?? null;
   }
+}
+
+/** La misma línea aunque cambie su id: al guardar una orden, el carrito se recarga. */
+function lineKey(item: CartItem): string {
+  const options = [...(item.option_ids ?? [])].sort().join(',');
+  return [item.product.id, item.variant_id ?? '', options].join('|');
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {

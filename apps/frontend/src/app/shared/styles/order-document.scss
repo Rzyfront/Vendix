@@ -378,6 +378,12 @@
   height: 32px;
 }
 
+.line__per {
+  display: block;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
 .line__pending {
   display: block;
   color: var(--color-warning-700, #b45309);

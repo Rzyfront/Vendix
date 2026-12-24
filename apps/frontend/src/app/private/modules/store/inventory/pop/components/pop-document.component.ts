@@ -1,5 +1,5 @@
 import { DecimalPipe } from '@angular/common';
-import { Component, ElementRef, forwardRef, inject, signal } from '@angular/core';
+import { Component, ElementRef, forwardRef, inject, output, signal } from '@angular/core';
 import { FormsModule, NgModel } from '@angular/forms';
 
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -9,6 +9,7 @@ import { QuantityControlComponent } from '../../../../../../shared/components/qu
 import { ToggleComponent } from '../../../../../../shared/components/toggle/toggle.component';
 import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
 import { CurrencyInputDirective } from '../../../../../../shared/directives/currency-input.directive';
+import { listenLineCellKeys } from '../../../../../../shared/utils/line-cell-keys.util';
 import { restoreNgModel } from '../../../../../../shared/utils/restore-ng-model.util';
 import type { PopCartItem } from '../services/pop-cart.service';
 import { LineTaxesEditorComponent } from './line-taxes-editor/line-taxes-editor.component';
@@ -97,7 +98,7 @@ ${POP_CART_LINE_COSTS}
                   {{ getConfigDisplayText(item) }}
                 </button>
               </div>
-              <div class="line__qty" role="cell">
+              <div class="line__qty" role="cell" (focusout)="showRealQuantity($event, item)">
 ${POP_CART_LINE_QUANTITY}
               </div>
               <div class="line__price num" role="cell">
@@ -110,7 +111,6 @@ ${POP_CART_LINE_QUANTITY}
                   [ngModelOptions]="{ standalone: true }"
                   (ngModelChange)="onCostTyped($event)"
                   (blur)="commitCost(item, costField)"
-                  (keydown.enter)="leaveCell($event)"
                   [attr.aria-label]="'Costo unitario de ' + item.product.name"
                   [attr.aria-describedby]="item.unit_cost > 0 ? null : 'sin-costo-' + item.id"
                 />
@@ -207,7 +207,21 @@ export class PopDocumentComponent extends PopCartComponent {
 
   readonly activeLineId = signal<string | null>(null);
   readonly openTaxesId = signal<string | null>(null);
+  /** Código leído con el cursor dentro de una celda de la tabla. */
+  readonly codeScanned = output<string>();
   private typedCost: number | null = null;
+
+  constructor() {
+    super();
+    this.destroyRef.onDestroy(
+      listenLineCellKeys(this.documentHost.nativeElement, {
+        getDraft: () => this.typedCost,
+        setDraft: (draft) => (this.typedCost = draft),
+        onScan: (code) => this.codeScanned.emit(code),
+        onArrow: (step) => this.moveActiveLine(step),
+      }),
+    );
+  }
 
   lineCode(item: PopCartItem): string {
     // El listado trae `sku`; una compra guardada o escaneada, `code`.
@@ -234,9 +248,17 @@ export class PopDocumentComponent extends PopCartComponent {
     this.updateCost(item.id, cost);
   }
 
-  leaveCell(event: Event): void {
-    event.preventDefault();
-    (event.target as HTMLElement).blur();
+  /** El peso se guarda con cada tecla: el «0» de «0,5» o de un código no borra la línea. */
+  override updateQuantity(itemId: string, quantity: number): void {
+    if (quantity > 0) super.updateQuantity(itemId, quantity);
+  }
+
+  /** Un peso vacío o en cero no se guardó: vuelve el que tiene la línea. */
+  showRealQuantity(event: Event, item: PopCartItem): void {
+    const field = event.target as HTMLInputElement;
+    if (field.type !== 'number' || Number(field.value) > 0) return;
+    field.value = String(item.quantity);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   /** Atajos de la compra; la pantalla ya comprobó que no hay ventanas abiertas. */

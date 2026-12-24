@@ -30,6 +30,11 @@ export const PURCHASE_SEARCH_IMAGES_KEY = 'vendix.pop.documentSearch.showImages'
 const SUGGESTION_LIMIT = 7;
 const PICKER_POLL_MS = 50;
 
+type PopSearchVariant = Partial<Omit<PopProductVariant, 'sku'>> & {
+  sku?: string | null;
+  barcode?: string | null;
+};
+
 /** Lo que el listado de productos trae y este buscador usa. */
 export interface PopSearchProduct {
   id: number;
@@ -48,12 +53,14 @@ export interface PopSearchProduct {
   is_ingredient?: boolean;
   is_sellable?: boolean;
   has_variants?: boolean;
-  product_variants?: Array<{ sku?: string | null; barcode?: string | null }> | null;
+  product_variants?: PopSearchVariant[] | null;
 }
 
 interface PickedProduct {
   product: PopSearchProduct;
   quantity: number;
+  /** La variante dueña del código leído: su ventana abre con ella elegida. */
+  variant?: PopProductVariant | null;
 }
 
 /**
@@ -74,12 +81,26 @@ export function canAddWithoutConfig(product: PopSearchProduct): boolean {
 
 /** Coincidencia exacta de código o código de barras, propia o de una variante. */
 export function matchesCode(product: PopSearchProduct, code: string): boolean {
-  const wanted = code.trim().toLowerCase();
-  if (!wanted) return false;
   return [product, ...(product.product_variants ?? [])].some((candidate) =>
-    [candidate.sku, candidate.barcode].some(
-      (value) => value?.trim().toLowerCase() === wanted,
-    ),
+    ownsCode(candidate, code),
+  );
+}
+
+/** La variante dueña del código; `null` si el código es del producto. */
+export function variantOfCode(product: PopSearchProduct, code: string): PopProductVariant | null {
+  if (ownsCode(product, code)) return null;
+  const variant = product.product_variants?.find((candidate) => ownsCode(candidate, code));
+  return variant?.id != null ? (variant as PopProductVariant) : null;
+}
+
+function ownsCode(
+  candidate: { sku?: string | null; barcode?: string | null },
+  code: string,
+): boolean {
+  const wanted = code.trim().toLowerCase();
+  return (
+    !!wanted &&
+    [candidate.sku, candidate.barcode].some((value) => value?.trim().toLowerCase() === wanted)
   );
 }
 
@@ -149,7 +170,11 @@ export function matchesCode(product: PopSearchProduct, code: string): boolean {
       </div>
 
       @if (showSuggestions()) {
-        <div class="doc-search__suggestions" data-testid="purchase-suggestions">
+        <div
+          class="doc-search__suggestions"
+          data-testid="purchase-suggestions"
+          (mousedown)="$event.preventDefault()"
+        >
           @if (searching()) {
             <p class="doc-search__hint" role="status">Buscando…</p>
           } @else if (suggestions().length === 0) {
@@ -342,6 +367,7 @@ export function matchesCode(product: PopSearchProduct, code: string): boolean {
     <app-pop-product-config-modal
       [isOpen]="configModalOpen()"
       [product]="configModalProduct()"
+      [initialVariant]="configModalVariant()"
       (confirmed)="onProductConfigConfirmed($event)"
       (closed)="configModalOpen.set(false)"
     ></app-pop-product-config-modal>
@@ -352,6 +378,7 @@ export class PopDocumentSearchComponent extends PopProductSelectionComponent {
   readonly pickerOpen = signal(false);
   readonly suggestionsOpen = signal(false);
   readonly showImages = signal(readShowImages());
+  readonly configModalVariant = signal<PopProductVariant | null>(null);
   /** Texto al que corresponden los productos que ya llegaron. */
   private readonly loadedTerm = signal<string | null>(this.loading() ? null : '');
   private readonly searchFailed = signal(false);
@@ -418,9 +445,14 @@ export class PopDocumentSearchComponent extends PopProductSelectionComponent {
   onSearchEnter(): void {
     const code = this.term().trim();
     if (!code) return;
-    this.scanQueue.push(code);
     this.term.set('');
     this.suggestionsOpen.set(false);
+    this.readCode(code);
+  }
+
+  /** También llega aquí un código leído con el cursor en una celda de la tabla. */
+  readCode(code: string): void {
+    this.scanQueue.push(code);
     if (this.scanQueue.length === 1) this.processScans(true);
   }
 
@@ -559,10 +591,10 @@ export class PopDocumentSearchComponent extends PopProductSelectionComponent {
 
   private enqueue(lines: PickedProduct[]): void {
     this.addChain = this.addChain.then(async () => {
-      for (const { product, quantity } of lines) {
+      for (const { product, quantity, variant } of lines) {
         await this.untilConfigured();
         if (this.destroyed) return;
-        this.addProduct(product, quantity);
+        this.addProduct(product, quantity, variant);
       }
     });
   }
@@ -595,7 +627,12 @@ export class PopDocumentSearchComponent extends PopProductSelectionComponent {
     return proposed === catalogCost ? line.unit_cost : proposed;
   }
 
-  private addProduct(product: PopSearchProduct, quantity: number): void {
+  private addProduct(
+    product: PopSearchProduct,
+    quantity: number,
+    variant: PopProductVariant | null = null,
+  ): void {
+    this.configModalVariant.set(variant);
     // Prepara el producto y abre su ventana, como el catálogo gráfico.
     this.onAddToCart(product);
     if (!canAddWithoutConfig(product)) return;
@@ -651,7 +688,7 @@ export class PopDocumentSearchComponent extends PopProductSelectionComponent {
     const exact = products.find((product) => matchesCode(product, code));
     const found = exact ?? (products.length === 1 ? products[0] : undefined);
     if (found) {
-      this.enqueue([{ product: found, quantity: 1 }]);
+      this.enqueue([{ product: found, quantity: 1, variant: variantOfCode(found, code) }]);
       return;
     }
     if (products.length === 0) {

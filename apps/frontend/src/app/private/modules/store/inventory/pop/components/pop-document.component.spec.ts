@@ -42,7 +42,7 @@ const OIL: PopSearchProduct = {
 };
 const SHIRT: PopSearchProduct = {
   id: 3, name: 'Camisa', sku: 'CAM', cost_price: 30000,
-  product_variants: [{ sku: 'CAM-S', barcode: '770003' }],
+  product_variants: [{ id: 31, sku: 'CAM-S', barcode: '770003' }],
 };
 
 @Component({
@@ -51,7 +51,10 @@ const SHIRT: PopSearchProduct = {
   template: `
     <app-pop-document-header></app-pop-document-header>
     <app-pop-document-search></app-pop-document-search>
-    <app-pop-document (createAndReceive)="created = created + 1"></app-pop-document>
+    <app-pop-document
+      (createAndReceive)="created = created + 1"
+      (codeScanned)="search().readCode($event)"
+    ></app-pop-document>
   `,
 })
 class PurchaseHost {
@@ -105,7 +108,7 @@ describe('Compra en tabla (QUI-1224)', () => {
             currencyFormatStyle: () => 'dot_comma',
           },
         },
-        { provide: StoreSettingsFacade, useValue: { settings: signal({ inventory: {} }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: signal({ inventory: {} }), pos: () => ({}) } },
         {
           provide: SuppliersService,
           useValue: {
@@ -314,6 +317,95 @@ describe('Compra en tabla (QUI-1224)', () => {
     expect(host.created).toBe(1);
     expect(press('a')).toBeFalse();
     el.remove();
+  });
+
+  /** Teclea como un lector: seguido, y cada tecla escribe solo si el campo la deja. */
+  function readInto(cell: HTMLInputElement, text: string): void {
+    for (const key of [...text, 'Enter']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      const allowed = cell.dispatchEvent(event);
+      if (!allowed || key.length > 1) continue;
+      cell.value = cell.value + key;
+      cell.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+  it('leer con el cursor en la cantidad o el costo agrega el producto y no cambia la celda', async () => {
+    const { fixture, host, cart, el } = await mount();
+    document.body.appendChild(el);
+    scan(host.search(), '770001');
+    await settle(fixture);
+    const rice = () => cart.currentState.items.find((item) => item.product.id === 1)!;
+    const field = (cell: string) =>
+      el.querySelector(`[data-line-id="${rice().id}"] ${cell} input`) as HTMLInputElement;
+
+    host.document().handleShortcut(new KeyboardEvent('keydown', { key: 'F8' }));
+    const quantity = document.activeElement as HTMLInputElement;
+    quantity.value = '';
+    readInto(quantity, '3');
+    await settle(fixture);
+    expect(rice().quantity).toBe(3);
+    expect(document.activeElement).toBe(document.body);
+
+    quantity.focus();
+    await pause();
+    readInto(quantity, '770002');
+    await settle(fixture);
+    expect(rice().quantity).toBe(3);
+    expect(cart.currentState.items.map((item) => item.product.name)).toEqual(['Aceite', 'Arroz']);
+
+    const cost = field('.line__price');
+    cost.focus();
+    cost.value = '3000';
+    cost.dispatchEvent(new Event('input', { bubbles: true }));
+    await pause();
+    readInto(cost, '770002');
+    await settle(fixture);
+    expect(rice().unit_cost).toBe(3000);
+    expect(field('.line__price').value).toBe('3.000');
+    expect(cart.currentState.items.map((item) => item.quantity)).toEqual([2, 3]);
+    el.remove();
+  });
+
+  it('por peso: un código que empieza en 0 no borra la línea ni cambia su cantidad', async () => {
+    const { fixture, host, cart, el } = await mount();
+    document.body.appendChild(el);
+    host.search().onAddToCart({ ...RICE, pricing_type: 'weight' });
+    host.search().onProductConfigConfirmed({ quantity: 2.5, unit_cost: 2500, pricing_type: 'weight' });
+    await settle(fixture);
+    const cell = el.querySelector('.line__qty input') as HTMLInputElement;
+    cell.focus();
+    await pause();
+    const code = '0770002';
+    cell.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true, cancelable: true }));
+    cell.value = '0'; // seleccionada: el primer dígito reemplaza el valor
+    cell.dispatchEvent(new Event('input', { bubbles: true }));
+    readInto(cell, code.slice(1));
+    await settle(fixture);
+    expect(cart.currentState.items.map((item) => Number(item.quantity))).toEqual([2.5]);
+    cell.focus();
+    cell.value = '';
+    cell.dispatchEvent(new Event('input', { bubbles: true }));
+    cell.blur();
+    await settle(fixture);
+    expect(cell.value).toBe('2.5');
+    expect(cart.currentState.items.length).toBe(1);
+    el.remove();
+  });
+
+  it('leer el código de una variante abre su ventana con esa variante elegida', async () => {
+    const { fixture, host } = await mount();
+    const search = host.search();
+    scan(search, '770003');
+    await settle(fixture);
+    expect(search.configModalOpen()).toBeTrue();
+    expect(search.configModalVariant()?.id).toBe(31);
+    search.configModalOpen.set(false);
+    scan(search, 'CAM');
+    await settle(fixture);
+    expect(search.configModalOpen()).toBeTrue();
+    expect(search.configModalVariant()).toBeNull();
   });
 
   it('Supr sostenida borra una sola línea', async () => {

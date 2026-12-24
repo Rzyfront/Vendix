@@ -210,6 +210,7 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
             <app-pop-document
               class="flex-1 lg:min-h-0"
               [readOnly]="readOnlyOrder()"
+              (codeScanned)="documentSearch()?.readCode($event)"
               (saveDraft)="onSaveAsDraft()"
               (submitOrder)="onSubmitOrder()"
               (createAndReceive)="onCreateAndReceive()"
@@ -596,7 +597,7 @@ export class PopComponent implements OnInit, OnDestroy {
   /** El pie y la ventana del carrito en celular son de la vista gráfica. */
   readonly usesMobileCart = computed(() => this.isMobile() && !this.tableLayout());
   private readonly documentView = viewChild(PopDocumentComponent);
-  private readonly documentSearch = viewChild(PopDocumentSearchComponent);
+  protected readonly documentSearch = viewChild(PopDocumentSearchComponent);
   showCartModal = signal(false);
   isProcessingOrder = signal(false);
 

@@ -386,6 +386,7 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
             [defaultSaleType]="defaultSaleType()"
             [(saleType)]="saleType"
             [(paymentMethodId)]="preferredPaymentMethodId"
+            (codeScanned)="addByBarcode($event)"
             [isEditMode]="isEditMode()"
             [isQuotationMode]="isQuotationMode()"
             [isLayawayMode]="isLayawayMode()"
@@ -2090,6 +2091,9 @@ export class PosComponent {
             ? 'Precio regular restaurado'
             : `Tarifa "${prompt.tier.name}" aplicada a ${itemIds.length} producto(s)`,
         );
+        this.documentView()?.onCustomerTierApplied(
+          prompt.mode === 'restore' ? null : prompt.tier.id,
+        );
         if (followUp) this.customerTierPromptState.set(followUp);
       }),
       catchError((error: Error) => {
@@ -2345,7 +2349,7 @@ export class PosComponent {
     });
   }
 
-  private addByBarcode(
+  addByBarcode(
     code: string,
     typed?: { settled: () => void; showsCode: () => boolean },
   ): void {

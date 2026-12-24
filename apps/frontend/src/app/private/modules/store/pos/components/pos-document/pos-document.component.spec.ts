@@ -95,6 +95,7 @@ const tiered = (base: ReturnType<typeof product>, ...tierIds: number[]) => ({
       [(saleType)]="saleType"
       [(paymentMethodId)]="paymentMethodId"
       (checkout)="charged = charged + 1"
+      (codeScanned)="codes.push($event)"
     >
       <app-pos-document-search></app-pos-document-search>
     </app-pos-document>
@@ -108,6 +109,7 @@ class SaleHost {
   readonly saleType = signal<'mesa' | 'llevar' | 'enviar' | null>(null);
   readonly paymentMethodId = signal<string | null>(null);
   charged = 0;
+  readonly codes: string[] = [];
 }
 
 describe('Venta en tabla (QUI-1224)', () => {
@@ -502,6 +504,160 @@ describe('Venta en tabla (QUI-1224)', () => {
     await settle(second);
     expect(doc.headerTierId()).toBeNull();
     expect(localStorage.getItem(DOCUMENT_TIER_KEY)).toBeNull();
+  });
+
+  /** Teclea como un lector: seguido, y cada tecla escribe solo si el campo la deja. */
+  function readInto(cell: HTMLInputElement, text: string): void {
+    for (const key of [...text, 'Enter']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      const allowed = cell.dispatchEvent(event);
+      if (!allowed || key.length > 1) continue;
+      cell.setRangeText(key, cell.selectionStart ?? 0, cell.selectionEnd ?? 0, 'end');
+      cell.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+  it('F8, 3 y Enter guarda la cantidad y suelta la celda; una lectura dentro no la cambia', async () => {
+    const fixture = await mount(SaleHost);
+    const host = fixture.componentInstance;
+    const cart = TestBed.inject(PosCartService);
+    document.body.appendChild(fixture.nativeElement);
+    await host.search().onAddToCart(RICE);
+    await settle(fixture);
+    const quantity = () => cart.getCurrentState().items[0].quantity;
+    const press = (key: string) => host.document().handleShortcut(new KeyboardEvent('keydown', { key }));
+    press('F8');
+    const cell = document.activeElement as HTMLInputElement;
+    expect(cell.closest('.line__qty')).not.toBeNull();
+    readInto(cell, '3');
+    await settle(fixture);
+    expect(quantity()).toBe(3);
+    expect(document.activeElement).toBe(document.body);
+    expect(host.codes).toEqual([]);
+
+    // Sin Enter: escribe 5 y lee el siguiente producto con el cursor en la cantidad.
+    press('F8');
+    cell.setRangeText('5', 0, cell.value.length, 'end');
+    cell.dispatchEvent(new Event('input', { bubbles: true }));
+    await pause();
+    readInto(cell, '7701234567890');
+    await settle(fixture);
+    expect(quantity()).toBe(5);
+    expect(cell.value).toBe('5');
+    expect(host.codes).toEqual(['7701234567890']);
+
+    // Recién seleccionada, el primer dígito reemplaza el valor: vuelve igual.
+    press('F8');
+    await pause();
+    readInto(cell, 'ABC-1234');
+    await settle(fixture);
+    expect(quantity()).toBe(5);
+    expect(host.codes[1]).toBe('ABC-1234');
+    fixture.nativeElement.remove();
+  });
+
+  it('una lectura en la celda del precio no se cobra: queda el real o el que se escribió', async () => {
+    const fixture = await mount(SaleHost);
+    const host = fixture.componentInstance;
+    const cart = TestBed.inject(PosCartService);
+    spyOn(host.document(), 'canOverridePrices').and.returnValue(true);
+    document.body.appendChild(fixture.nativeElement);
+    await host.search().onAddToCart({ ...OIL, allow_pos_price_override: true });
+    await settle(fixture);
+    const cell = priceCell(fixture);
+    cell.focus();
+    await pause();
+    readInto(cell, '7701234567890');
+    await settle(fixture);
+    expect(cart.getCurrentState().items[0].finalPrice).toBe(11900);
+    expect(cart.getCurrentState().items[0].isPriceOverridden).not.toBeTrue();
+    expect(cell.value).toBe('11.900');
+
+    cell.focus();
+    typePrice(cell, '9000');
+    await pause();
+    readInto(cell, '7701234567890');
+    await settle(fixture);
+    expect(cart.getCurrentState().items[0].finalPrice).toBe(9000);
+    expect(cell.value).toBe('9.000');
+    expect(host.codes).toEqual(['7701234567890', '7701234567890']);
+    fixture.nativeElement.remove();
+  });
+
+  it('↑ y ↓ cambian de línea también con el cursor en una celda', async () => {
+    const fixture = await mount(SaleHost);
+    const host = fixture.componentInstance;
+    document.body.appendChild(fixture.nativeElement);
+    await host.search().onAddToCart(RICE);
+    await host.search().onAddToCart(OIL);
+    await settle(fixture);
+    const [first, second] = TestBed.inject(PosCartService).getCurrentState().items;
+    host.document().handleShortcut(new KeyboardEvent('keydown', { key: 'F8' }));
+    expect(host.document().activeLineId()).toBe(first.id);
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    );
+    expect(host.document().activeLineId()).toBe(second.id);
+    fixture.nativeElement.remove();
+  });
+
+  it('el precio editable dice por qué unidad es', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    spyOn(doc, 'canOverridePrices').and.returnValue(true);
+    spyOn(doc, 'unitPriceSuffix').and.returnValue('/kg');
+    await fixture.componentInstance.search().onAddToCart({ ...OIL, allow_pos_price_override: true });
+    await settle(fixture);
+    expect(fixture.nativeElement.querySelector('.line__per')?.textContent).toBe('por kg');
+    expect(priceCell(fixture).getAttribute('aria-label')).toBe('Precio de Aceite/kg');
+  });
+
+  it('una línea que el cajero dejó en precio normal no vuelve a la lista al leer otra unidad', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    const cart = TestBed.inject(PosCartService);
+    const rice = tiered(RICE, WHOLESALE.id);
+    const add = async () => {
+      await fixture.componentInstance.search().onAddToCart(rice);
+      doc.onProductAdded(rice.id);
+      await settle(fixture);
+    };
+    const line = () => cart.getCurrentState().items[0];
+    doc.onHeaderTierChange(WHOLESALE.id);
+    await add();
+    await add();
+    expect([line().quantity, line().finalPrice]).toEqual([2, 4500]);
+    doc.onTierChange(line(), null);
+    await settle(fixture);
+    await add();
+    expect([line().quantity, line().finalPrice]).toEqual([3, 5000]);
+    // Quitada y vuelta a agregar, es una línea nueva de la orden.
+    await firstValueFrom(cart.addToCart({ product: OIL as never, quantity: 1 }));
+    doc.removeFromCart(cart.getCurrentState().items.find((item) => item.product.id === rice.id)!.id);
+    await settle(fixture);
+    await add();
+    expect(line().finalPrice).toBe(4500);
+  });
+
+  it('la lista del cliente se ve arriba y se puede volver a precio normal', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    const cart = TestBed.inject(PosCartService);
+    await fixture.componentInstance.search().onAddToCart(tiered(RICE, WHOLESALE.id));
+    await fixture.componentInstance.search().onAddToCart(tiered(OIL, WHOLESALE.id));
+    await settle(fixture);
+    const [oil, rice] = cart.getCurrentState().items.map((item) => item.id);
+    // Solo a una línea: no es la lista de la orden.
+    await firstValueFrom(cart.applyTierToCartItems([oil], WHOLESALE as never));
+    doc.onCustomerTierApplied(WHOLESALE.id);
+    expect(doc.headerTierId()).toBeNull();
+    await firstValueFrom(cart.applyTierToCartItems([rice], WHOLESALE as never));
+    doc.onCustomerTierApplied(WHOLESALE.id);
+    expect(doc.headerTierId()).toBe(WHOLESALE.id);
+    doc.onHeaderTierChange(0);
+    await settle(fixture);
+    expect(cart.getCurrentState().items.map((item) => item.finalPrice)).toEqual([11900, 5000]);
   });
 
   it('Supr sostenida borra una sola línea', async () => {
