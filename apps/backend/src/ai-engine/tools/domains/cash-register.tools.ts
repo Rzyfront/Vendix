@@ -376,6 +376,11 @@ export function createCashRegisterTools(
       version: '1',
       domain: 'cash-register',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_cash_session_status',
+        preset: { view: 'open_session' },
+        when: (args) => args.view === 'open_session',
+      },
       description:
         'Dice si hay una caja abierta y muestra su sesión: caja, quién la abrió, base y hora. Úsala para «¿hay caja abierta?» o antes de record_cash_movement y close_cash_session. No la uses para el efectivo esperado de hoy (get_cash_session_status) ni para el historial de turnos (list_cash_sessions). No tiene requisitos. Devuelve en session solo la abierta más reciente, o null; si puede haber varias cajas abiertas, míralas con list_cash_sessions y status=open.',
       parameters: {
@@ -744,7 +749,7 @@ export function createCashRegisterTools(
               caja: saved.register?.name ?? null,
               base: Number(saved.opening_amount),
             }),
-            'get_active_cash_session',
+            'get_cash_session_status',
           )),
         };
       }),
@@ -756,7 +761,7 @@ export function createCashRegisterTools(
       version: '1',
       domain: 'cash-register',
       description:
-        'Cierra una sesión de caja con el efectivo contado. Úsala para «cierra la caja, conté 850.000». No la uses para ver el arqueo (get_cash_session_close_report) ni para sacar plata sin cerrar (record_cash_movement). Requiere una sesión abierta (get_active_cash_session), decidir las órdenes pendientes y no tener reembolsos ni pagos sin su movimiento de caja. IRREVERSIBLE: no se reabre y el descuadre queda registrado. Si el conteo no coincide, el cierre no se propone hasta revisar la diferencia con la persona; luego reintenta con discrepancy_reviewed=true y el motivo en discrepancy_reason. Con cierre de caja ciego no hay comparación: se cierra solo con el conteo, sin esperado ni diferencia, y no se pide volver a contar. Devuelve el resumen del cierre. Ejemplo: {"session_id":12,"actual_closing_amount":850000}',
+        'Cierra una sesión de caja con el efectivo contado. Úsala para «cierra la caja, conté 850.000». No la uses para ver el arqueo (get_cash_session_close_report) ni para sacar plata sin cerrar (record_cash_movement). Requiere una sesión abierta (get_cash_session_status), decidir las órdenes pendientes y no tener reembolsos ni pagos sin su movimiento de caja. IRREVERSIBLE: no se reabre y el descuadre queda registrado. Si el conteo no coincide, el cierre no se propone hasta revisar la diferencia con la persona; luego reintenta con discrepancy_reviewed=true y el motivo en discrepancy_reason. Con cierre de caja ciego no hay comparación: se cierra solo con el conteo, sin esperado ni diferencia, y no se pide volver a contar. Devuelve el resumen del cierre. Ejemplo: {"session_id":12,"actual_closing_amount":850000}',
       parameters: {
         type: 'object',
         properties: {
@@ -800,7 +805,7 @@ export function createCashRegisterTools(
         if (id === null) {
           return previewError(
             'Cerrar caja',
-            'El id de la sesión no es válido: consíguelo con get_active_cash_session.',
+            'El id de la sesión no es válido: consíguelo con get_cash_session_status (view=open_session).',
           );
         }
         const actual = Number(args?.actual_closing_amount);
@@ -822,7 +827,7 @@ export function createCashRegisterTools(
         if (session.status !== 'open') {
           return previewError(
             sessionLabel(session),
-            `Solo se puede cerrar desde open; está en "${session.status}". Mira la caja abierta con get_active_cash_session.`,
+            `Solo se puede cerrar desde open; está en "${session.status}". Mira la caja abierta con get_cash_session_status (view=open_session).`,
           );
         }
         if (
@@ -924,7 +929,7 @@ export function createCashRegisterTools(
         if (id === null) {
           return {
             error: 'session_id inválido.',
-            next_step: 'Consíguelo con get_active_cash_session.',
+            next_step: 'Consíguelo con get_cash_session_status (view=open_session).',
           };
         }
         const actual = Number(args?.actual_closing_amount);
@@ -952,7 +957,7 @@ export function createCashRegisterTools(
         if (session.status !== 'open') {
           return {
             error: `${sessionLabel(session)} ya no está abierta (está en "${session.status}").`,
-            next_step: 'Lee la sesión activa con get_active_cash_session.',
+            next_step: 'Lee la sesión activa con get_cash_session_status (view=open_session).',
           };
         }
         if (
@@ -1080,7 +1085,7 @@ export function createCashRegisterTools(
       domain: 'cash-register',
       irreversible: true,
       description:
-        'Registra un ingreso o egreso manual de efectivo en una caja abierta. Úsala para «saqué 20.000 para el domiciliario» o «metí cambio a la caja». No la uses para cobrar o devolver una venta (se hace desde la orden) ni para abrir o cerrar la caja (open_cash_session, close_cash_session). Requiere la sesión abierta (get_active_cash_session), que sea tu caja salvo que seas dueño o administrador, un monto mayor que cero y, en un egreso (cash_out), el motivo en notes: pregúntalo si no lo dijeron. Devuelve el movimiento registrado con tipo, monto, motivo y referencia.',
+        'Registra un ingreso o egreso manual de efectivo en una caja abierta. Úsala para «saqué 20.000 para el domiciliario» o «metí cambio a la caja». No la uses para cobrar o devolver una venta (se hace desde la orden) ni para abrir o cerrar la caja (open_cash_session, close_cash_session). Requiere la sesión abierta (get_cash_session_status), que sea tu caja salvo que seas dueño o administrador, un monto mayor que cero y, en un egreso (cash_out), el motivo en notes: pregúntalo si no lo dijeron. Devuelve el movimiento registrado con tipo, monto, motivo y referencia.',
       parameters: {
         type: 'object',
         properties: {
@@ -1112,7 +1117,7 @@ export function createCashRegisterTools(
         if (id === null) {
           return previewError(
             'Movimiento de caja',
-            'El id de la sesión no es válido: consíguelo con get_active_cash_session.',
+            'El id de la sesión no es válido: consíguelo con get_cash_session_status (view=open_session).',
           );
         }
         if (
@@ -1141,7 +1146,7 @@ export function createCashRegisterTools(
         if (session.status !== 'open') {
           return previewError(
             sessionLabel(session),
-            `Solo se mueve en sesiones open; está en "${session.status}". Mira la caja abierta con get_active_cash_session.`,
+            `Solo se mueve en sesiones open; está en "${session.status}". Mira la caja abierta con get_cash_session_status (view=open_session).`,
           );
         }
         const notes = typeof args?.notes === 'string' ? args.notes.trim() : '';
@@ -1178,7 +1183,7 @@ export function createCashRegisterTools(
         if (id === null) {
           return {
             error: 'session_id inválido.',
-            next_step: 'Consíguelo con get_active_cash_session.',
+            next_step: 'Consíguelo con get_cash_session_status (view=open_session).',
           };
         }
         if (
@@ -1207,7 +1212,7 @@ export function createCashRegisterTools(
         if (session.status !== 'open') {
           return {
             error: `${sessionLabel(session)} ya no está abierta (está en "${session.status}").`,
-            next_step: 'Lee la sesión activa con get_active_cash_session.',
+            next_step: 'Lee la sesión activa con get_cash_session_status (view=open_session).',
           };
         }
         const movement = await deps.movementsService.createManualMovement(id, {

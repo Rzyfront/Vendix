@@ -34,6 +34,7 @@ import {
 } from '../../../domains/store/taxes/dto';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageArgs, pageParameters, pageRows } from '../tool-page';
+import { givenArg } from '../tool-args.validator';
 
 export interface WithholdingToolDeps {
   withholdingTaxService: WithholdingTaxService;
@@ -1007,7 +1008,7 @@ export function createWithholdingTools(
       domain: 'withholding',
       readOnly: true,
       description:
-        'Lista los reportes de información exógena (1001 practicadas, 1003 que te practicaron) con su estado. Úsala para «ya generé la exógena del 2025» o «qué reportes tengo». No la uses para ver qué formatos están configurados (list_exogenous_configs) ni para revisar errores antes de presentar (get_exogenous_status). No tiene requisitos. Devuelve por páginas año, formato, estado, registros, valor total y fecha de presentación. Ejemplo: {"fiscal_year":2025}',
+        'Lista los reportes de información exógena (1001 practicadas, 1003 que te practicaron) con su estado, o revisa uno con report_id. Úsala para «ya generé la exógena del 2025» o, con report_id, «está listo el reporte para presentar». No la uses para ver qué formatos están configurados (list_exogenous_configs) ni para marcarlo presentado (submit_exogenous_report). No tiene requisitos. Devuelve por páginas año, formato, estado, registros, valor total y fecha de presentación; de uno solo, sus líneas, totales y los errores del año que impedirían presentarlo. Ejemplo: {"fiscal_year":2025}',
       parameters: {
         type: 'object',
         properties: {
@@ -1027,6 +1028,10 @@ export function createWithholdingTools(
           limit: {
             type: 'number',
             description: 'Filas por página (por defecto 20, máximo 100).',
+          },
+          report_id: {
+            type: 'number',
+            description: 'Revisar solo este reporte: sus líneas y lo que le falta.',
           },
         },
         required: [],
@@ -1089,6 +1094,10 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       readOnly: true,
+      mergedInto: {
+        tool: 'list_exogenous_reports',
+        when: (args) => givenArg(args.report_id),
+      },
       description:
         'Muestra un reporte exógeno y los errores del año que impedirían presentarlo. Úsala para «está listo el reporte para presentar» o «qué le falta a la exógena». No la uses para listar reportes (list_exogenous_reports) ni para marcarlo presentado (submit_exogenous_report). Requiere report_id (sácalo de list_exogenous_reports). Devuelve formato, estado, líneas, totales y la lista de errores de completitud.',
       parameters: {
@@ -1158,7 +1167,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Genera o vuelve a generar el reporte exógeno 1001 (retenciones que practicaste) o 1003 (las que te practicaron, crédito a favor y nunca saldo a pagar). Úsala para «genera la exógena del 2025». No la uses para descargar el archivo (export_exogenous_report) ni para marcarlo presentado (submit_exogenous_report). Requiere fiscal_year y format_code, y que no lo haya generado otra tienda u organización; si ya existe se rehace, incluso si estaba presentado. Antes mira list_exogenous_reports y get_exogenous_status. Devuelve id, estado, registros y valor. Ejemplo: {"fiscal_year":2025,"format_code":"1001"}',
+        'Genera o vuelve a generar el reporte exógeno 1001 (retenciones que practicaste) o 1003 (las que te practicaron, crédito a favor y nunca saldo a pagar). Úsala para «genera la exógena del 2025». No la uses para descargar el archivo (export_exogenous_report) ni para marcarlo presentado (submit_exogenous_report). Requiere fiscal_year y format_code, y que no lo haya generado otra tienda u organización; si ya existe se rehace, incluso si estaba presentado. Antes mira list_exogenous_reports, y con report_id lo que falta. Devuelve id, estado, registros y valor. Ejemplo: {"fiscal_year":2025,"format_code":"1001"}',
       parameters: {
         type: 'object',
         properties: {
@@ -1277,7 +1286,7 @@ export function createWithholdingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo generar el reporte: ${toolErrorMessage(error)}`,
-            'Revisa la completitud del año con get_exogenous_status.',
+            'Revisa la completitud del año con list_exogenous_reports (report_id).',
           );
         }
         return JSON.stringify({
@@ -1302,7 +1311,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Marca un reporte exógeno como ya presentado ante la DIAN; es solo el registro interno, no lo envía. Úsala para «ya presenté la exógena, márcala». No la uses para generar el reporte (generate_exogenous_report) ni para descargar el archivo (export_exogenous_report). Requiere report_id de un reporte en estado generated: verifícalo antes con get_exogenous_status. Devuelve formato, año, estado y fecha de presentación.',
+        'Marca un reporte exógeno como ya presentado ante la DIAN; es solo el registro interno, no lo envía. Úsala para «ya presenté la exógena, márcala». No la uses para generar el reporte (generate_exogenous_report) ni para descargar el archivo (export_exogenous_report). Requiere report_id de un reporte en estado generated: verifícalo antes con list_exogenous_reports (report_id). Devuelve formato, año, estado y fecha de presentación.',
       parameters: {
         type: 'object',
         properties: {
@@ -1395,7 +1404,7 @@ export function createWithholdingTools(
         if (report?.status !== 'generated') {
           return writeToolError(
             `El reporte ${reportId} está en '${report?.status ?? 'desconocido'}' y ya no admite presentación.`,
-            'Verifica su estado con get_exogenous_status.',
+            'Verifica su estado con list_exogenous_reports (report_id).',
           );
         }
         let submitted: any;
@@ -1404,7 +1413,7 @@ export function createWithholdingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo marcar el reporte ${reportId}: ${toolErrorMessage(error)}`,
-            'Verifica su estado con get_exogenous_status.',
+            'Verifica su estado con list_exogenous_reports (report_id).',
           );
         }
         return JSON.stringify({

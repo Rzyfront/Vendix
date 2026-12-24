@@ -122,7 +122,7 @@ export function createCashRegisterListTools(
     read: {
       tool: 'list_cash_registers',
       description:
-        'Lista las cajas registradoras con su código, bodega, base sugerida y si están abiertas ahora. Úsala para «¿cuáles cajas tengo?» o para saber el cash_register_id antes de abrir turno. No la uses para los turnos y cuadres pasados (list_cash_sessions) ni para tu turno abierto (get_active_cash_session). No tiene requisitos. Devuelve cada caja y quién la tiene abierta.',
+        'Lista las cajas registradoras con su código, bodega, base sugerida y si están abiertas ahora. Úsala para «¿cuáles cajas tengo?» o para saber el cash_register_id antes de abrir turno. No la uses para los turnos y cuadres pasados (list_cash_sessions) ni para tu turno abierto (get_cash_session_status). No tiene requisitos. Devuelve cada caja y quién la tiene abierta.',
       permissions: ['store:cash_registers:read'],
       synonyms: ['cajas registradoras', 'puntos de caja', 'qué cajas hay'],
       isActive: (row) => row.is_active !== false,

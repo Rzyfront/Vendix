@@ -241,7 +241,7 @@ function buildPromotionDraft(
     return {
       problem:
         scope === 'product'
-          ? 'Falta decir a qué productos aplica: pasa product_ids (consíguelos con find_product).'
+          ? 'Falta decir a qué productos aplica: pasa product_ids (consíguelos con find_products).'
           : scope === 'category'
             ? 'Falta decir a qué categorías aplica: pasa category_ids (consíguelas con list_categories).'
             : 'Con scope=order la promoción vale para toda la compra y los productos o categorías nombrados no contarían: usa scope product o category.',
@@ -254,7 +254,7 @@ function buildPromotionDraft(
     };
   }
   if (ids.some((id) => toPositiveInt(id) === null)) {
-    return { problem: 'Hay productos o categorías con un número inválido: consíguelos con find_product o list_categories.' };
+    return { problem: 'Hay productos o categorías con un número inválido: consíguelos con find_products o list_categories.' };
   }
   const dto: Record<string, unknown> = {
     name: args.name.trim(),
@@ -386,7 +386,7 @@ export function createMarketingTools(
       version: '1',
       domain: 'marketing',
       description:
-        'Crea una promoción de descuento, sin activar. Úsala para «pon 20 % en bebidas este fin de semana» o «haz una promo de apertura». No la uses para un cupón que el cliente canjea (create_coupon) ni para activar una ya creada (activate_promotion) ni para cambiar el precio de un producto (update_product_price). Requiere nombre, tipo, valor (porcentaje máximo 100), fecha de inicio y, si lleva código, que no lo use otra promoción ni un cupón. Para que valga solo en ciertos productos pasa product_ids (máximo 100, de find_product o list_products); en ciertas categorías, category_ids (de list_categories); sin ninguno vale para toda la compra, y no se mezclan. Los que no sirvan se apartan con su razón y se crea con el resto. Se activa con activate_promotion. Devuelve el id y lo que quedó guardado.',
+        'Crea una promoción de descuento, sin activar. Úsala para «pon 20 % en bebidas este fin de semana» o «haz una promo de apertura». No la uses para un cupón que el cliente canjea (create_coupon) ni para activar una ya creada (activate_promotion) ni para cambiar el precio de un producto (update_product_price). Requiere nombre, tipo, valor (porcentaje máximo 100), fecha de inicio y, si lleva código, que no lo use otra promoción ni un cupón. Para que valga solo en ciertos productos pasa product_ids (máximo 100, de find_products o list_products); en ciertas categorías, category_ids (de list_categories); sin ninguno vale para toda la compra, y no se mezclan. Los que no sirvan se apartan con su razón y se crea con el resto. Se activa con activate_promotion. Devuelve el id y lo que quedó guardado.',
       parameters: {
         type: 'object',
         properties: {

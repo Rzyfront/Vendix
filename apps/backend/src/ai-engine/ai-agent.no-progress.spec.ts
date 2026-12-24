@@ -4,19 +4,18 @@ import {
 } from './tools/tool-result.normalizer';
 import {
   AIAgentService,
-  DISCOVERY_BUDGET_CLOSING,
-  VEX_DISCOVERY_BUDGET_PER_TURN,
+  NO_PROGRESS_CLOSING,
+  NO_PROGRESS_NUDGE,
 } from './ai-agent.service';
 import { RequestContextService } from '../common/context/request-context.service';
 import { AIStreamChunk } from './interfaces/ai-provider.interface';
 import { VendixHttpException } from '../common/errors';
 
 /**
- * T8 — exploration budget of a Vex turn. Conversation 309: page after page of
- * list_products and no write. Past the budget the turn stops reading and
- * closes with what it knows and the fact it lacks; it never loops.
+ * E6 — a Vex turn stops when it goes in circles, not after 10 reads: a count
+ * of 34 products needs its 34 answers. It never loops.
  */
-describe('Vex T8: presupuesto de exploración por turno', () => {
+describe('Vex E6: freno de «no avanza»', () => {
   const def = (name: string) => ({
     type: 'function' as const,
     function: { name, description: name, parameters: {} },
@@ -41,6 +40,7 @@ describe('Vex T8: presupuesto de exploración por turno', () => {
       getAvailableDefinitions: jest.fn(() => names.map(def)),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) =>
         names.includes(n) ? { name: n, domain: 'products' } : undefined,
@@ -114,61 +114,81 @@ describe('Vex T8: presupuesto de exploración por turno', () => {
   const page = (n: number) =>
     ok({ tool_calls: [call(`c${n}`, 'list_products', { page: n })] });
 
-  it('12 list_products simulados: corta en el tope y responde sin bucle', async () => {
-    expect(VEX_DISCOVERY_BUDGET_PER_TURN).toBe(10);
-    const f = build();
-    f.executeTool.mockResolvedValue('{"data":[{"id":1,"name":"Producto 1"}]}');
-    // The model would keep paging forever (12+ list_products); only the
-    // tool-free closing gets a text answer.
+  /** The model never stops by itself; only the tool-free closing gets text. */
+  const stubborn = (next: (n: number) => any) => {
     let n = 0;
-    f.chat.mockImplementation(async (messages: any[]) =>
-      messages[messages.length - 1]?.content === DISCOVERY_BUDGET_CLOSING
-        ? ok({
-            content:
-              'Revisé 10 páginas de productos; me falta el id de la tarifa Manaure.',
-          })
-        : page(++n),
+    return async (messages: any[]) =>
+      messages[messages.length - 1]?.content === NO_PROGRESS_CLOSING
+        ? ok({ content: 'Me falta el id de la tarifa Manaure.' })
+        : next(++n);
+  };
+
+  it('34 consultas distintas con datos nuevos no se frenan', async () => {
+    const f = build();
+    f.executeTool.mockImplementation(async (_: string, args: any) =>
+      JSON.stringify({ data: [{ id: args.page }] }),
     );
+    for (let n = 1; n <= 34; n++) f.chat.mockResolvedValueOnce(page(n));
+    f.chat.mockResolvedValueOnce(ok({ content: 'Estos son los 34.' }));
+    const { chunks } = await f.drain({ agent_key: 'vex', max_iterations: 40 });
+    expect(f.executeTool).toHaveBeenCalledTimes(34);
+    expect(finalText(chunks)).toBe('Estos son los 34.');
+  });
 
-    const { chunks, result } = await f.drain({ agent_key: 'vex', max_iterations: 40 });
-
-    // Exactly the budget ran; the 11th page was never executed.
-    expect(f.executeTool).toHaveBeenCalledTimes(VEX_DISCOVERY_BUDGET_PER_TURN);
-    // 11 loop rounds + 1 tool-free closing; nothing after it.
-    expect(f.chat).toHaveBeenCalledTimes(VEX_DISCOVERY_BUDGET_PER_TURN + 2);
-    const closing = f.chat.mock.calls[VEX_DISCOVERY_BUDGET_PER_TURN + 1][0] as any[];
-    expect(closing[closing.length - 1]).toEqual({
-      role: 'user',
-      content: DISCOVERY_BUDGET_CLOSING,
+  it('la misma consulta con la misma respuesta: avisa y luego cierra', async () => {
+    const f = build();
+    f.executeTool.mockResolvedValue('{"data":[{"id":1}]}');
+    f.chat.mockImplementation(
+      stubborn((n) =>
+        ok({ tool_calls: [call(`c${n}`, 'list_products', { page: 1 })] }),
+      ),
+    );
+    const { chunks, result } = await f.drain({
+      agent_key: 'vex',
+      max_iterations: 40,
+      // An open task must not start another turn that would do the same.
+      plan: { snapshot: async () => ({ steps: [], deliverables: [] }) },
     });
-    // The unrun call never reached the history.
-    expect(
-      closing.some((m) => m.tool_calls?.some((c: any) => c.id === 'c11')),
-    ).toBe(false);
-    expect(finalText(chunks)).toBe(
-      'Revisé 10 páginas de productos; me falta el id de la tarifa Manaure.',
-    );
+    // 1 useful + 3 repeated, then one closing.
+    expect(f.executeTool).toHaveBeenCalledTimes(4);
+    expect(f.chat).toHaveBeenCalledTimes(5);
+    const seen = f.chat.mock.calls[4][0] as any[];
+    expect(seen.filter((m) => m.content === NO_PROGRESS_NUDGE)).toHaveLength(1);
+    expect(finalText(chunks)).toBe('Me falta el id de la tarifa Manaure.');
+    expect(chunks.some((c) => c.type === 'plan_continue')).toBe(false);
     expect((result as any).success).toBe(true);
   });
 
-  it('propose_write_batch no gasta el presupuesto', async () => {
+  it('una respuesta grande que viaja resumida también cuenta como repetida', async () => {
     const f = build();
-    f.executeTool.mockResolvedValue('{"ok":true}');
-    for (let n = 1; n <= VEX_DISCOVERY_BUDGET_PER_TURN; n++)
-      f.chat.mockResolvedValueOnce(page(n));
-    f.chat
-      .mockResolvedValueOnce(
-        ok({ tool_calls: [call('b1', 'propose_write_batch', { goal: 'g', steps: [] })] }),
-      )
-      .mockResolvedValueOnce(ok({ content: 'Revisa la tarjeta.' }));
-    const { chunks } = await f.drain({ agent_key: 'vex', max_iterations: 40 });
-    expect(f.executeTool).toHaveBeenCalledTimes(VEX_DISCOVERY_BUDGET_PER_TURN + 1);
-    expect(finalText(chunks)).toBe('Revisa la tarjeta.');
+    f.executeTool.mockResolvedValue(
+      JSON.stringify({ data: { text: 'x'.repeat(9000) } }),
+    );
+    f.chat.mockImplementation(
+      stubborn((n) =>
+        ok({ tool_calls: [call(`c${n}`, 'list_products', { page: 1 })] }),
+      ),
+    );
+    let saved = 0;
+    await f.drain({
+      agent_key: 'vex',
+      max_iterations: 40,
+      conversation_id: 7,
+      block_sink: { save: async () => `block-${++saved}` },
+    });
+    expect(saved).toBe(4);
+    expect(f.executeTool).toHaveBeenCalledTimes(4);
   });
 
-  // Vexi público F1: Vexi ya no tiene tools internas (catálogo cerrado), así
-  // que el alcance «solo Vex» se fija con un turno sin agente.
-  it('un turno sin agente no tiene este presupuesto (alcance: Vex)', async () => {
+  it('consultas distintas que siempre responden lo mismo también cierran', async () => {
+    const f = build();
+    f.executeTool.mockResolvedValue('{"data":[]}');
+    f.chat.mockImplementation(stubborn(page));
+    await f.drain({ agent_key: 'vex', max_iterations: 40 });
+    expect(f.executeTool).toHaveBeenCalledTimes(7);
+  });
+
+  it('un turno sin agente no tiene este freno (alcance: Vex)', async () => {
     const f = build();
     f.executeTool.mockResolvedValue('{"data":[]}');
     for (let n = 1; n <= 12; n++) f.chat.mockResolvedValueOnce(page(n));

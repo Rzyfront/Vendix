@@ -146,7 +146,7 @@ describe('T62: AI_TOOL_DISCOVERY_STUBS in the agent turn', () => {
       attrs: stable,
     });
     expect(createHash('sha256').update(snapshot).digest('hex')).toBe(
-      '0bbdab0216090031407a7299a4093f4456388077f42d20d39aa1b50f8be9e79b',
+      '82f88e2709a838d822ab8260bc9b8810317591a5288208db3f64770ce13c9aea',
     );
   });
 

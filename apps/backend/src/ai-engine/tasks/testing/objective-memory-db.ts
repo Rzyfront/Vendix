@@ -417,7 +417,9 @@ export class ObjectiveMemoryDatabase {
     }
     if (q.sql.includes("tool_name <> 'agent_recovery_checkpoint'"))
       selected = selected.filter(
-        (r) => r.tool_name !== 'agent_recovery_checkpoint',
+        (r) =>
+          r.tool_name !== 'agent_recovery_checkpoint' &&
+          r.tool_name !== 'agent_task_memory',
       );
     if (q.sql.includes('ORDER BY created_at,id')) {
       selected.sort(

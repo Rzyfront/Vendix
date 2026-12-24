@@ -3,7 +3,7 @@
   "name": "trasladar-inventario",
   "description": "Trasladar existencias entre ubicaciones válidas con una transición elegida y verificar stock/tránsito del traslado.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -12,10 +12,6 @@
     "tool_contracts": [
       {
         "name": "get_inventory_locations",
-        "version": "1"
-      },
-      {
-        "name": "check_stock_availability",
         "version": "1"
       },
       {
@@ -113,7 +109,7 @@
       {
         "id": "availability",
         "section": "steps",
-        "tool": "check_stock_availability",
+        "tool": "get_stock_levels",
         "instruction": "Comprobar disponibles en origen, no físico reservado.",
         "depends_on": [
           "locations"
@@ -347,7 +343,7 @@ No mover entre tiendas si scope STORE lo prohíbe. Cada acción conserva costo/v
 
 ## steps
 - `locations` (inicio) → `get_inventory_locations` v1: Resolver ubicaciones y alcance operativo.
-- `availability` (locations) → `check_stock_availability` v1: Comprobar disponibles en origen, no físico reservado.
+- `availability` (locations) → `get_stock_levels` v1: Comprobar disponibles en origen, no físico reservado.
 - `transfer` (availability) → `create_stock_transfer` v1: Preparar el traslado completo con varias líneas; la persona confirma antes de mover inventario.
 - `stock` (transfer) → `get_stock_levels` v1: Releer existencias origen/destino conservando producto/variante.
 Las dependencias son orden lógico, no scheduler automático. Reutilizar IDs/evidencia del objetivo sin repetir descubrimiento; revalidar stock, saldo y estado antes de proponer cambios. Una tool resuelta con error/pending/unknown nunca prueba éxito.

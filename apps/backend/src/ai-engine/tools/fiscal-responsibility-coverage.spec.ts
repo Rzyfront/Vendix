@@ -96,6 +96,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/expenses.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory-transfers.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory.tools.ts': 'operation',
+  'ai-engine/tools/domains/stock-adjust.tools.ts': 'operation',
   'ai-engine/tools/domains/kitchen.tools.ts': 'operation',
   'ai-engine/tools/domains/lodging.tools.ts': 'operation',
   'ai-engine/tools/domains/marketing.tools.ts': 'operation',
@@ -511,7 +512,7 @@ describe('fiscal-responsibility-coverage · FV1 (TV1) en el catálogo real', () 
   const registry = buildRegistry();
 
   it('las cuatro herramientas de FV1 están en el catálogo con su contrato', () => {
-    const pending = registry.get('get_fiscal_wizard_pending_items');
+    const pending = registry.get('get_fiscal_overview');
     const diagnose = registry.get('diagnose_tax_obligations_by_regime');
     const configure = registry.get('configure_withholding_and_ica');
     const record = registry.get('record_fiscal_payment_or_evidence');
@@ -553,7 +554,7 @@ describe('fiscal-responsibility-coverage · FV2 (TV2) en el catálogo real', () 
 
   it('trazabilidad, libro auxiliar y exportaciones son consultas: sin tarjeta ni aviso (R8)', () => {
     for (const name of [
-      'trace_journal_entry_origin',
+      'get_journal_entry',
       'find_journal_entries_by_source',
       'get_subsidiary_ledger',
       'export_journal_entries',

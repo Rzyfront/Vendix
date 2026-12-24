@@ -665,6 +665,11 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       version: '1',
       domain: 'fiscal',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_fiscal_overview',
+        preset: { view: 'pending' },
+        when: (args) => args.view === 'pending',
+      },
       description:
         'Lista lo que el asistente fiscal marca como pendiente, con los mismos textos que ve el usuario en pantalla. Úsala para «¿qué me falta para facturar?» o «¿por qué no puedo emitir?». No la uses para el estado de cada área fiscal (get_fiscal_status) ni para obligaciones por vencer (list_fiscal_obligations). No tiene requisitos. Devuelve si ya puedes facturar, un resumen, el aviso de plan si no incluye emisión y, por área, cada pendiente con su nombre, detalle, si bloquea y la pantalla donde se resuelve.',
       parameters: { type: 'object', properties: { ...pageParameters(30) } },

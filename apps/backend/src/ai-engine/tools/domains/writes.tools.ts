@@ -287,7 +287,7 @@ export function createProductWriteTools(
       return failure(
         label,
         'product_id inválido.',
-        'Usa find_product para obtener el product_id antes de cambiar un precio.',
+        'Usa find_products para obtener el product_id antes de cambiar un precio.',
       );
     }
 
@@ -331,7 +331,7 @@ export function createProductWriteTools(
       return failure(
         label,
         `No existe un producto con id ${productId} en esta tienda.`,
-        'Usa find_product para obtener el product_id correcto.',
+        'Usa find_products para obtener el product_id correcto.',
       );
     }
 
@@ -726,13 +726,13 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Cambia el precio de venta de un producto o de una variante. Úsala para «sube el café a 4.500» o «bájale 15 % a las camisetas talla M». No la uses para descuentos por promoción (create_promotion) ni para precios por volumen o empaque (manage_product_price_tiers). Requiere el product_id (de find_product); si una variante tiene precio propio hay que indicar cuál; no puede haber stock apartado por pedidos en curso; la oferta debe ser menor que el precio normal. Acepta precio exacto (new_price) o porcentaje (percent_change); apply_to "sale" cambia la oferta y activa la promoción. Los precios van SIN impuestos. Devuelve el precio anterior, el nuevo y el precio al público. Ejemplo: product_id 12, percent_change 5.',
+        'Cambia el precio de venta de un producto o de una variante. Úsala para «sube el café a 4.500» o «bájale 15 % a las camisetas talla M». No la uses para descuentos por promoción (create_promotion) ni para precios por volumen o empaque (manage_product_price_tiers). Requiere el product_id (de find_products); si una variante tiene precio propio hay que indicar cuál; no puede haber stock apartado por pedidos en curso; la oferta debe ser menor que el precio normal. Acepta precio exacto (new_price) o porcentaje (percent_change); apply_to "sale" cambia la oferta y activa la promoción. Los precios van SIN impuestos. Devuelve el precio anterior, el nuevo y el precio al público. Ejemplo: product_id 12, percent_change 5.',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'ID del producto, obtenido con find_product.',
+            description: 'ID del producto, obtenido con find_products.',
           },
           product_variant_id: {
             type: 'number',
@@ -965,7 +965,7 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Crea un producto, artículo o servicio nuevo en el catálogo, con stock inicial si quieres. Úsala para «crea la hamburguesa especial a 18.000». No la uses para sumar cantidad a uno que ya existe (adjust_stock) ni para cambiarle el precio (update_product_price). Requiere nombre y precio de venta SIN impuestos (pídelos siempre) y que no haya otro con un nombre equivalente: búscalo antes con find_product, porque los duplicados rompen los informes. Lo demás es opcional. Un insumo de receta va con is_ingredient true, is_sellable false, base_price 0 y su unidad en stock_unit (g, kg, ml, L, unit, lb). initial_stock carga existencias en la bodega principal. No crea variantes ni asigna impuestos. Devuelve el producto creado. Ejemplo: name "Gaseosa 400 ml", base_price 3000, initial_stock 24.',
+        'Crea un producto, artículo o servicio nuevo en el catálogo, con stock inicial si quieres. Úsala para «crea la hamburguesa especial a 18.000». No la uses para sumar cantidad a uno que ya existe (adjust_stock) ni para cambiarle el precio (update_product_price). Requiere nombre y precio de venta SIN impuestos (pídelos siempre) y que no haya otro con un nombre equivalente: búscalo antes con find_products, porque los duplicados rompen los informes. Lo demás es opcional. Un insumo de receta va con is_ingredient true, is_sellable false, base_price 0 y su unidad en stock_unit (g, kg, ml, L, unit, lb). initial_stock carga existencias en la bodega principal. No crea variantes ni asigna impuestos. Devuelve el producto creado. Ejemplo: name "Gaseosa 400 ml", base_price 3000, initial_stock 24.',
       parameters: {
         type: 'object',
         properties: {
@@ -1200,7 +1200,7 @@ export function createProductWriteTools(
           const { message } = describeError(error);
           return toolError(
             `No se pudo crear el producto: ${message}`,
-            'Comprueba con find_product si quedó creado antes de proponerlo otra vez.',
+            'Comprueba con find_products si quedó creado antes de proponerlo otra vez.',
           );
         }
       },

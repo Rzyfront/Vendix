@@ -233,7 +233,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
     it('solo F-1 declara requerido (entry_id)', () => {
       const { tools } = buildTools();
-      expect(getTool(tools, 'get_journal_entry').parameters.required).toEqual([
+      expect(getTool(tools, 'get_journal_entry').requiredAlone).toEqual([
         'entry_id',
       ]);
       expect(

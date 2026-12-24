@@ -642,7 +642,7 @@ export function createReservationsTools(
       domain: 'reservations',
       readOnly: true,
       description:
-        'Consulta los horarios libres de un servicio. Úsala para «¿hay cupo el viernes a las 3?» o «¿qué horarios libres hay esta semana?». No la uses para ver las citas ya agendadas (list_bookings) ni para productos en bodega (check_stock_availability). Requiere product_id y date_from; para revisar un horario concreto pasa start_time y end_time juntos. Es el paso obligatorio antes de manage_bookings: nunca propongas una reserva sin confirmar que el horario está libre. Devuelve si ese horario está libre (con alternativas si no) o la lista de horarios libres con su total; usa la duración de la variante si pasas product_variant_id.',
+        'Consulta los horarios libres de un servicio. Úsala para «¿hay cupo el viernes a las 3?» o «¿qué horarios libres hay esta semana?». No la uses para ver las citas ya agendadas (list_bookings) ni para productos en bodega (get_stock_levels). Requiere product_id y date_from; para revisar un horario concreto pasa start_time y end_time juntos. Es el paso obligatorio antes de manage_bookings: nunca propongas una reserva sin confirmar que el horario está libre. Devuelve si ese horario está libre (con alternativas si no) o la lista de horarios libres con su total; usa la duración de la variante si pasas product_variant_id.',
       parameters: {
         type: 'object',
         properties: {

@@ -446,7 +446,7 @@ export function createFinanceOpsTools(
       domain: 'finance-ops',
       readOnly: true,
       description:
-        'Lista las conciliaciones bancarias con su saldo de extracto, saldo conciliado y diferencia. Úsala para «¿qué conciliaciones hay pendientes?» y antes de proponer auto_match_bank. No la uses para cruzar los movimientos (auto_match_bank) ni para el libro de la cuenta del banco (get_account_ledger). No tiene requisitos. Devuelve todas las que coincidan, con la cuenta bancaria (sin su número), el periodo, el estado y los saldos.',
+        'Lista las conciliaciones bancarias con su saldo de extracto, saldo conciliado y diferencia. Úsala para «¿qué conciliaciones hay pendientes?» y antes de proponer auto_match_bank. No la uses para cruzar los movimientos (auto_match_bank) ni para el libro de la cuenta del banco (get_subsidiary_ledger). No tiene requisitos. Devuelve todas las que coincidan, con la cuenta bancaria (sin su número), el periodo, el estado y los saldos.',
       parameters: {
         type: 'object',
         properties: {
@@ -600,6 +600,7 @@ export function createFinanceOpsTools(
       version: '1',
       domain: 'finance-ops',
       readOnly: true,
+      orgPanelOnly: true,
       description:
         'Muestra en qué va la consolidación contable entre tiendas. Úsala para «¿en qué va la consolidación?» o «¿qué ajustes tiene la sesión 3?». No la uses para los estados financieros de una sola tienda (get_balance_sheet) ni para crear o cerrar sesiones, que se hace en Organización → Contabilidad → Consolidación. Requiere entrar desde el panel de la organización y que tenga varias tiendas. Devuelve con session_id el estado, el periodo y los ajustes de esa sesión; sin él, las 5 sesiones más recientes (máximo 100 con limit; sigue con page) y el total.',
       parameters: {

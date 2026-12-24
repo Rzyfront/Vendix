@@ -104,7 +104,7 @@ describe('customers.tools · contrato T4', () => {
     it('declara requeridos y enums del JSON Schema', () => {
       const { tools } = buildTools();
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
-      expect(byName.get('find_customer')!.parameters.required).toEqual([
+      expect(byName.get('find_customer')!.requiredAlone).toEqual([
         'query',
       ]);
       // Uno (customer_id) o varios (customer_ids): el handler exige que llegue alguno.
