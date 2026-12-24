@@ -288,7 +288,13 @@ export class OrgAdjustmentsService {
         const created: InventoryAdjustment[] = [];
         // Todo el lote antes del primer ajuste: cada uno abre su transacción.
         await this.storeAdjustments.assertInventoryControl(dto.items);
-        for (const item of dto.items) {
+        // Primero los que encienden el control: si falta el permiso, falla antes
+        // de mover existencias de los demás.
+        const ordered = [
+          ...dto.items.filter((item) => item.enable_inventory_control),
+          ...dto.items.filter((item) => !item.enable_inventory_control),
+        ];
+        for (const item of ordered) {
           const row = await this.storeAdjustments.createAdjustment(
             this.toStoreCreateDto(
               { ...item, location_id: dto.location_id, auto_approve: dto.auto_approve },
@@ -459,6 +465,9 @@ export class OrgAdjustmentsService {
       quantity_after: src.quantity_after,
       reason_code: src.reason_code,
       description: src.description,
+      ...(src.enable_inventory_control
+        ? { enable_inventory_control: true }
+        : {}),
     };
   }
 

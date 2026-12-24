@@ -1,6 +1,5 @@
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import type { ConfirmData } from '../../../../../shared/components/dialog/dialog.service';
-import type { BatchCreateAdjustmentsRequest } from '../interfaces';
 
 /** Producto (o variante) con el control de inventario apagado. */
 export interface InventoryControlOffItem {
@@ -68,10 +67,15 @@ export function buildInventoryControlPrompt(
 }
 
 /** El mismo lote, encendiendo el control solo en los productos reportados. */
-export function withInventoryControlEnabled(
-  dto: BatchCreateAdjustmentsRequest,
-  off: InventoryControlOffItem[],
-): BatchCreateAdjustmentsRequest {
+export function withInventoryControlEnabled<
+  T extends {
+    items: Array<{
+      product_id: number;
+      product_variant_id?: number | null;
+      enable_inventory_control?: boolean;
+    }>;
+  },
+>(dto: T, off: InventoryControlOffItem[]): T {
   const key = (productId: number, variantId?: number | null) =>
     `${productId}:${variantId ?? ''}`;
   const keys = new Set(

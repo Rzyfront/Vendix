@@ -107,6 +107,27 @@ export function describeOff(off: readonly StockControlState[]): string {
   return `No manejan inventario y sus existencias NO cambian: ${detail}${more}.`;
 }
 
+/** Cómo lograr que cuenten; vacía si a ninguno se le puede encender. */
+export function offNextStep(off: readonly StockControlState[]): string {
+  const possible = off.filter((state) => state.can_enable);
+  return possible.length
+    ? `Para que ${names(possible)} ${possible.length === 1 ? 'cuente' : 'cuenten'}, se carga su cantidad real con adjust_stock: esa misma aprobación enciende el control.`
+    : '';
+}
+
+/** Si una línea es de un producto (o variante) que sigue apagado. */
+export function isOff(
+  plan: StockControlPlan,
+  line: { product_id: unknown; product_variant_id?: unknown },
+): boolean {
+  return plan.off.some(
+    (state) =>
+      state.product_id === Number(line.product_id) &&
+      (state.product_variant_id ?? null) ===
+        (line.product_variant_id ? Number(line.product_variant_id) : null),
+  );
+}
+
 /** Campos explícitos para el resultado de la herramienta. */
 export function stockControlResult(plan: StockControlPlan) {
   return {

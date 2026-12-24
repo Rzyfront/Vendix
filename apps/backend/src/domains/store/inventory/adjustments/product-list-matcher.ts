@@ -71,6 +71,9 @@ const UNIT_WORDS = new Set([
   'presentacion',
 ]);
 
+/** Dos envases distintos son dos productos: «botella» nunca es «lata». */
+const CONTAINERS = ['botella', 'lata'];
+
 const MAX_OPTIONS = 5;
 const MIN_COVERAGE = 0.5;
 
@@ -112,6 +115,57 @@ interface Candidate<P extends MatchableProduct> {
   words: string[];
   joined: string;
   codes: string[];
+}
+
+/** Palabras seguidas pegadas: «coca cola» → «cocacola». */
+function glued(words: readonly string[]): Map<string, string[]> {
+  const runs = new Map<string, string[]>();
+  for (let start = 0; start < words.length; start++) {
+    for (const size of [2, 3]) {
+      const run = words.slice(start, start + size);
+      if (run.length === size) runs.set(run.join(''), run);
+    }
+  }
+  return runs;
+}
+
+/**
+ * La misma palabra de verdad: igual, plural, pegada («cocacola») o con un error
+ * de escritura. «agua» dentro de «aguardiente» solo es un parecido.
+ */
+function sameWord(
+  word: string,
+  words: readonly string[],
+  query: readonly string[],
+): boolean {
+  if (words.includes(word)) return true;
+  if (/^\d+$/.test(word)) return false;
+  if (glued(words).has(word)) return true;
+  for (const [run, parts] of glued(query)) {
+    if (parts.includes(word) && words.includes(run)) return true;
+  }
+  return words.some(
+    (other) =>
+      !/^\d+$/.test(other) &&
+      // «tomates» queda en «tomat»: es el plural de «tomate».
+      (other === `${word}e` ||
+        word === `${other}e` ||
+        (word.length >= 5 && other.length >= 5 && oneTypoApart(word, other))),
+  );
+}
+
+/** Se pidió un envase y el candidato nombra otro. */
+function otherContainer(
+  query: readonly string[],
+  words: readonly string[],
+): boolean {
+  const asked = CONTAINERS.filter((word) => query.includes(word));
+  const own = CONTAINERS.filter((word) => words.includes(word));
+  return (
+    asked.length > 0 &&
+    own.length > 0 &&
+    !asked.some((word) => own.includes(word))
+  );
 }
 
 function wordMatches(word: string, candidate: Candidate<any>): boolean {
@@ -165,16 +219,7 @@ export function matchProductList<P extends MatchableProduct>(
         const extra = candidate.words.filter(
           (word) =>
             !UNIT_WORDS.has(word) &&
-            !query.some(
-              (own) =>
-                own === word ||
-                (!/^\d+$/.test(word) &&
-                  wordMatches(own, {
-                    ...candidate,
-                    words: [word],
-                    joined: word,
-                  })),
-            ) &&
+            !query.some((own) => sameWord(own, [word], query)) &&
             !(
               word.length >= 3 &&
               !/^\d+$/.test(word) &&
@@ -186,6 +231,9 @@ export function matchProductList<P extends MatchableProduct>(
           coverage: meaningful.length ? covered.length / meaningful.length : 0,
           hasName: covered.some((word) => !/^\d+$/.test(word)),
           extra: extra.length,
+          sure:
+            !otherContainer(query, candidate.words) &&
+            covered.every((word) => sameWord(word, candidate.words, query)),
         };
       })
       .filter((row) => row.hasName && row.coverage >= MIN_COVERAGE)
@@ -193,9 +241,10 @@ export function matchProductList<P extends MatchableProduct>(
 
     if (!scored.length) return { status: 'not_found', input };
     const complete = scored.filter((row) => row.coverage === 1);
-    const exact = complete.filter((row) => row.extra === 0);
+    const exact = complete.filter((row) => row.sure && row.extra === 0);
     if (exact.length === 1) return decide(input, [exact[0].candidate]);
-    if (!exact.length && complete.length === 1) {
+    // Un único parecido que no es la misma palabra se pregunta, no se asume.
+    if (!exact.length && complete.length === 1 && complete[0].sure) {
       return decide(input, [complete[0].candidate]);
     }
     const pool = exact.length ? exact : complete.length ? complete : scored;

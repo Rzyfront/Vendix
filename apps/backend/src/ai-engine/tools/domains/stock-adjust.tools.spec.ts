@@ -208,6 +208,23 @@ describe('find_products · junta todas las dudas', () => {
     expect(out.next_step).toContain('UNA sola ronda');
   });
 
+  it('en varias bodegas dice el total y cuánto hay en cada una, no 0', async () => {
+    const { find } = setup([product(1, 'Pepsi', { track_inventory: true })], {
+      locations: [
+        { id: 4, name: 'Central', is_active: true },
+        { id: 5, name: 'Barra', is_active: true },
+      ],
+      levels: [level(1, 20), level(1, 7, { location_id: 5 })],
+    });
+    const out = JSON.parse(
+      await asOwner(() => find.handler!({ items: [{ name: 'pepsi' }] }, ctx)),
+    );
+    expect(out.found[0]).toContain(27);
+    expect(out.stock_by_location).toEqual([
+      'Pepsi: Central (id 4) 20; Barra (id 5) 7',
+    ]);
+  });
+
   it('dos nombres para el mismo producto se preguntan, no se pisan', async () => {
     const { find } = setup([product(1, 'Pepsi 400 ml')]);
     const out = JSON.parse(
@@ -399,6 +416,68 @@ describe('adjust_stock · listas con problemas', () => {
     await asOwner(() => adjust.handler!(args, ctx));
     for (const [dto] of service.createAdjustment.mock.calls)
       expect(dto.description).toBe('Ventas sin registrar');
+  });
+
+  it('las diferencias grandes van primero y marcadas; las chicas no', async () => {
+    const { adjust } = setup(
+      [tracked(1, 'A'), tracked(2, 'B'), tracked(3, 'C')],
+      { levels: [level(1, 20), level(2, 20), level(3, 500)] },
+    );
+    const preview = await asOwner(() =>
+      adjust.preview!(
+        {
+          items: [
+            { product_id: 1, quantity_after: 17 },
+            { product_id: 2, quantity_after: 25 },
+            { product_id: 3, quantity_after: 5 },
+          ],
+          discrepancy_reviewed: true,
+          discrepancy_reason: 'Conteo del lunes',
+        },
+        ctx,
+      ),
+    );
+    expect(preview.status).toBe('warning');
+    expect(preview.changes[0]).toMatchObject({
+      label: 'C',
+      to: expect.stringContaining('diferencia grande: -495'),
+    });
+    expect(
+      preview.changes.filter((c) => String(c.to).includes('grande')),
+    ).toHaveLength(1);
+    expect(preview.message).toContain('C (500 → 5)');
+  });
+
+  it('una venta entre proponer y aprobar aparta ese producto, no la lista', async () => {
+    const over = {
+      levels: [level(1, 10), level(2, 8)],
+      movements: [
+        { product_id: 1, product_variant_id: null },
+        { product_id: 2, product_variant_id: null },
+      ],
+    };
+    const { adjust, service } = setup(
+      [tracked(1, 'A'), tracked(2, 'B'), product(3, 'D')],
+      over,
+    );
+    const args = {
+      items: [
+        { product_id: 1, quantity_after: 10 },
+        { product_id: 2, quantity_after: 8 },
+        { product_id: 3, quantity_after: 5 },
+      ],
+    };
+    expect((await asOwner(() => adjust.preview!(args, ctx))).status).toBe(
+      'warning',
+    );
+    over.levels[0].quantity_on_hand = 9;
+    const out = JSON.parse(await asOwner(() => adjust.handler!(args, ctx)));
+    expect(out.error).toBeUndefined();
+    expect(
+      service.createAdjustment.mock.calls.map(([dto]) => dto.product_id),
+    ).toEqual([3]);
+    expect(out.data.set_aside.join()).toContain('"A" cambió después');
+    expect(out.summary).toContain('NO cambi');
   });
 
   it('dice cuáles quedaron esperando aprobación o fallaron, nunca «listo» parejo', async () => {

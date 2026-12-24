@@ -1,4 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
+import type { BatchCreateAdjustmentsRequest } from '../interfaces';
 import {
   buildInventoryControlPrompt,
   InventoryControlOffItem,
@@ -61,7 +62,7 @@ describe('inventory-control-prompt', () => {
   });
 
   it('enciende solo lo reportado, distinguiendo la variante', () => {
-    const dto = {
+    const dto: BatchCreateAdjustmentsRequest = {
       location_id: 7,
       items: [
         { product_id: 1, type: 'count_variance' as const, quantity_after: 5 },

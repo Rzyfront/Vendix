@@ -1,6 +1,8 @@
 import { createInventoryTools } from './inventory.tools';
 import { createInventoryTransferTools } from './inventory-transfers.tools';
+import { createProductionTools } from './menus.tools';
 import { createPurchasingTools } from './purchasing.tools';
+import { createReturnTools } from './returns.tools';
 import { createVariantTools } from './variants.tools';
 
 /**
@@ -277,5 +279,122 @@ describe('get_stock_levels', () => {
       await setup().handler({ untracked_with_stock: true }, ctx),
     );
     expect(answer.data.map((r: any) => r.product)).toEqual(['Pepsi']);
+  });
+});
+
+describe('completar una producción', () => {
+  const setup = (adjustmentsService: any) => {
+    const productionOrdersService = {
+      findOne: jest.fn(async () => ({
+        id: 8,
+        status: 'in_progress',
+        product_id: 9,
+        product_variant_id: null,
+        planned_qty: 10,
+        product: { name: 'Café 500g' },
+        recipe: { items: [{ component_product_id: 20 }] },
+      })),
+      complete: jest.fn(async () => ({ produced_qty: 10 })),
+    };
+    return {
+      productionOrdersService,
+      tool: pick(
+        createProductionTools({
+          productionOrdersService,
+          adjustmentsService,
+        } as any),
+        'manage_production_order',
+      ),
+    };
+  };
+  const args = { action: 'complete', order_id: 8, produced_qty: 10 };
+
+  it('avisa antes y no afirma un alta que no ocurrió', async () => {
+    const service = control(
+      state(),
+      state({ product_id: 20, name: 'Grano', manages_inventory: true }),
+    );
+    const { tool, productionOrdersService } = setup(service);
+    const preview = await tool.preview(args, ctx);
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('NO cambian');
+    expect(preview.message).toContain('Café 500g');
+    expect(service.loadStockControlForAgent).toHaveBeenCalledWith([
+      { product_id: 9, product_variant_id: null },
+      { product_id: 20, product_variant_id: null },
+    ]);
+
+    const answer = JSON.parse(await tool.handler(args, ctx));
+    expect(productionOrdersService.complete).toHaveBeenCalledTimes(1);
+    expect(answer.resumen).toContain('NO cambian');
+    expect(answer.resumen).not.toContain('alta de terminado');
+    expect(answer.manages_inventory).toBe(false);
+    expect(answer.next_step).toContain('adjust_stock');
+    // Solo informa: encender aquí podría dejar el producto agotado.
+    expect(service.enableInventoryControl).not.toHaveBeenCalled();
+  });
+
+  it('si todo maneja inventario, el texto de siempre', async () => {
+    const { tool } = setup(control(state({ manages_inventory: true })));
+    const answer = JSON.parse(await tool.handler(args, ctx));
+    expect(answer.resumen).toContain('alta de terminado');
+    expect(answer.manages_inventory).toBe(true);
+    expect(answer.next_step).toBeUndefined();
+  });
+});
+
+describe('procesar una devolución a proveedor', () => {
+  const setup = (adjustmentsService: any) => {
+    const returnOrdersService = {
+      findOne: jest.fn(async () => ({
+        id: 301,
+        type: 'purchase_return',
+        status: 'draft',
+        return_order_items: [
+          {
+            id: 1,
+            product_id: 9,
+            products: { name: 'Café 500g' },
+            quantity: 2,
+          },
+          { id: 2, product_id: 10, products: { name: 'Té' }, quantity: 1 },
+        ],
+      })),
+      process: jest.fn(async () => ({ status: 'processed' })),
+    };
+    return {
+      returnOrdersService,
+      tool: pick(
+        createReturnTools({ returnOrdersService, adjustmentsService } as any),
+        'manage_return_orders',
+      ),
+    };
+  };
+  const args = {
+    action: 'process',
+    return_id: 301,
+    process_items: [
+      { id: 1, action: 'write_off' },
+      { id: 2, action: 'write_off' },
+    ],
+  };
+
+  it('cuenta solo las líneas que movieron existencias y nombra las otras', async () => {
+    const service = control(
+      state(),
+      state({ product_id: 10, name: 'Té', manages_inventory: true }),
+    );
+    const { tool, returnOrdersService } = setup(service);
+    const preview = await tool.preview(args, ctx);
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('Café 500g');
+    expect(preview.message).toContain('NO cambian');
+
+    const answer = JSON.parse(await tool.handler(args, ctx));
+    expect(returnOrdersService.process).toHaveBeenCalledTimes(1);
+    expect(answer.resumen).toContain('1 línea(s) con stock movido');
+    expect(answer.resumen).toContain('Café 500g');
+    expect(answer.manages_inventory).toBe(false);
+    expect(service.enableInventoryControl).not.toHaveBeenCalled();
   });
 });

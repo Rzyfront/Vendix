@@ -72,6 +72,30 @@ describe('cruce de una lista dictada contra el catálogo', () => {
     expect(match('coca cola 250').status).toBe('doubtful');
   });
 
+  // Un parecido no es el producto: cargarle existencias al equivocado es peor
+  // que preguntar.
+  it.each([
+    ['agua', ['Aguardiente Antioqueño']],
+    ['agua', ['Aguardiente Antioqueño', 'Agua Cristal']],
+    ['sal', ['Salsa de tomate']],
+    ['ron', ['Ronda familiar']],
+    ['cerveza poker botella', ['Cerveza Poker lata']],
+  ])('«%s» contra %j se pregunta', (input, names) => {
+    const catalog = names.map((name, i) => product(i + 1, name));
+    expect(matchProductList([input], catalog)[0].status).toBe('doubtful');
+  });
+
+  it.each([
+    ['cerveza poker botella', ['Cerveza Poker lata', 'Cerveza Poker botella']],
+    ['tomate', ['Salsa', 'Tomates']],
+    ['coca cola', ['Agua', 'Cocacola']],
+  ])('«%s» elige el segundo de %j', (input, names) => {
+    const catalog = names.map((name, i) => product(i + 1, name));
+    const result = matchProductList([input], catalog)[0];
+    expect(result.status).toBe('found');
+    if (result.status === 'found') expect(result.match.product.id).toBe(2);
+  });
+
   it.each(['whisky', '400', '¿?'])('«%s» no existe', (input) => {
     expect(match(input).status).toBe('not_found');
   });

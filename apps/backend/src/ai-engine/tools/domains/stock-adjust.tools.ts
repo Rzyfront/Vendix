@@ -285,6 +285,19 @@ function resolveType(
   return requested ?? 'manual_correction';
 }
 
+/**
+ * Diferencia grande: al menos 5 unidades y el 30 % de lo que había. La carga
+ * inicial no cuenta: ahí no había nada con qué comparar.
+ */
+function isLargeDifference(line: StockLine): boolean {
+  const gap = Math.abs(line.delta);
+  return (
+    line.type !== 'initial_load' &&
+    gap >= 5 &&
+    gap >= Math.abs(line.before) * 0.3
+  );
+}
+
 /** Señal de conteo que no cuadra, para el ajuste de un solo producto. */
 function stockDiscrepancy(line: StockLine): DiscrepancySignal {
   const shortage = line.delta < 0;
@@ -619,6 +632,18 @@ export function createInventoryWriteTools(
         : rows.map((row) => row.label).join(', ');
     const warnings: string[] = [];
 
+    const large = lines.filter(isLargeDifference);
+    if (large.length) {
+      warnings.push(
+        `${large.length === 1 ? 'Diferencia grande' : `${large.length} diferencias grandes`}, revisa antes de aprobar: ${large
+          .slice(0, 10)
+          .map((line) => `${line.label} (${line.before} → ${line.after})`)
+          .join(
+            ', ',
+          )}${large.length > 10 ? ` y ${large.length - 10} más` : ''}.`,
+      );
+    }
+
     const enabled = lines.filter((line) => line.enable);
     if (enabled.length) {
       warnings.push(
@@ -844,11 +869,23 @@ export function createInventoryWriteTools(
 
         const warnings = planWarnings(plan);
         const changes: ToolPreview['changes'] = plan.isList
-          ? plan.lines.map((line) => ({
+          ? // Las diferencias grandes van de primeras: en 100 filas se perderían.
+            [
+              ...plan.lines.filter(isLargeDifference),
+              ...plan.lines.filter((line) => !isLargeDifference(line)),
+            ].map((line) => ({
               field: `quantity_on_hand:${key(line.product.id, line.variant?.id ?? null)}`,
               label: line.label,
               from: quantityText(line, line.before),
-              to: `${quantityText(line, line.after)}${line.enable ? ' (enciende el control de inventario)' : ''}`,
+              to: [
+                quantityText(line, line.after),
+                line.enable ? '(enciende el control de inventario)' : '',
+                isLargeDifference(line)
+                  ? `⚠ diferencia grande: ${line.delta > 0 ? '+' : ''}${line.delta}`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' '),
             }))
           : [
               {
@@ -900,7 +937,19 @@ export function createInventoryWriteTools(
           const { plan } = resolved;
           const ack = readDiscrepancyAck(args);
           const missing = missingReason(plan, ack);
-          if (missing) {
+          if (missing && plan.discrepancies.length < plan.lines.length) {
+            // Dejaron de coincidir después de aprobar (por una venta, por
+            // ejemplo): se apartan esas y se aplica el resto de la lista.
+            const changed = new Set(plan.discrepancies);
+            plan.lines = plan.lines.filter((line) => !changed.has(line));
+            plan.aside.push(
+              ...plan.discrepancies.map((line) => ({
+                label: line.label,
+                message: `"${line.label}" cambió después de aprobar: el sistema tiene ${line.before} y se contaron ${line.after}. Falta el motivo de la diferencia.`,
+              })),
+            );
+            plan.discrepancies = [];
+          } else if (missing) {
             return JSON.stringify({
               error: missing.message,
               ...(missing.discrepancy && { discrepancy: missing.discrepancy }),
@@ -1043,6 +1092,9 @@ export function createInventoryWriteTools(
         enabled ? `a ${enabled} se les encendió el control` : '',
         pending.length ? `${pending.length} esperan aprobación` : '',
         failed.length ? `${failed.length} fallaron y NO cambiaron` : '',
+        plan.aside.length
+          ? `${plan.aside.length} ${plan.aside.length === 1 ? 'se apartó y NO cambió' : 'se apartaron y NO cambiaron'}`
+          : '',
       ]
         .filter(Boolean)
         .join('; ')
@@ -1189,6 +1241,9 @@ function findProductsTool(
         const usable = rows.filter((row) => !row.problem);
         const off = usable.filter((row) => !row.target.manages);
         const questions = buildQuestions(usable);
+        const spread = rows.filter((row) =>
+          row.target.locationOptions.some((option) => option.onHand !== null),
+        );
         const open = doubtful.length + notFound.length + questions.length;
         return {
           summary: `${rows.length} de ${items.length} encontrados; ${doubtful.length} dudosos; ${notFound.length} no existen; ${off.length} encontrados no manejan inventario.`,
@@ -1206,11 +1261,25 @@ function findProductsTool(
           found: rows.map((row) => [
             row.input,
             ...describe(row.match),
-            row.target.before,
+            // Sin bodega elegida, el total de todas (detalle en stock_by_location).
+            row.target.location
+              ? row.target.before
+              : row.target.locationOptions.reduce(
+                  (sum, option) => sum + (option.onHand ?? 0),
+                  0,
+                ),
             row.target.location?.id ?? null,
             row.problem ? 'no_puede' : row.target.manages,
             row.quantity,
           ]),
+          ...(spread.length && {
+            stock_by_location: spread.map(
+              ({ target }) =>
+                `${target.label}: ${target.locationOptions
+                  .map((row) => `${row.name} (id ${row.id}) ${row.onHand}`)
+                  .join('; ')}`,
+            ),
+          }),
           ...(doubtful.length && {
             doubtful_columns: [
               'product_id',
