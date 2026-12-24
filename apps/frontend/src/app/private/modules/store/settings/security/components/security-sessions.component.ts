@@ -23,13 +23,15 @@ import {
   CloseSessionsResult,
   SECURITY_PAGE_LIMIT,
   SecurityMeta,
+  WithPlace,
   StaffSession,
-  placeText,
   securityLoadError,
+  withPlace,
 } from '../store-security.interface';
 
 /** La última actividad se guarda cada minuto: dentro de este margen es «Ahora». */
 const NOW_MARGIN_MS = 2 * 60_000;
+const HOUR_MS = 60 * 60_000;
 const CURRENT_LABEL = 'Esta sesión';
 const OPEN_LABEL = 'Abierta';
 const stateColor = (current: boolean): string =>
@@ -118,7 +120,7 @@ export class SecuritySessionsComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly limit = SECURITY_PAGE_LIMIT;
-  readonly rows = signal<StaffSession[]>([]);
+  readonly rows = signal<WithPlace<StaffSession>[]>([]);
   readonly meta = signal<SecurityMeta>({});
   readonly loading = signal(false);
   readonly closing = signal(false);
@@ -130,11 +132,11 @@ export class SecuritySessionsComponent {
 
   private readonly activity = (value: string | null): string => {
     if (!value) return '—';
-    if (Date.now() - new Date(value).getTime() < NOW_MARGIN_MS) return 'Ahora';
+    const elapsed = Date.now() - new Date(value).getTime();
+    if (elapsed < NOW_MARGIN_MS) return 'Ahora';
+    if (elapsed < HOUR_MS) return `Hace ${Math.floor(elapsed / 60_000)} min`;
     return formatStoreDateTime(value, this.settings.timezone());
   };
-  private readonly place = (_: unknown, row: StaffSession): string =>
-    placeText(row);
   private readonly state = (current: boolean): string =>
     current ? CURRENT_LABEL : OPEN_LABEL;
   private readonly person = (row: StaffSession): string =>
@@ -149,7 +151,7 @@ export class SecuritySessionsComponent {
       transform: (_: unknown, row: StaffSession) => this.person(row),
     },
     { key: 'device', label: 'Dispositivo' },
-    { key: 'location', label: 'Lugar', transform: this.place },
+    { key: 'place', label: 'Lugar' },
     {
       key: 'last_activity',
       label: 'Última actividad',
@@ -173,7 +175,7 @@ export class SecuritySessionsComponent {
     badgeTransform: this.state,
     badgeConfig: { type: 'custom', size: 'sm', colorFn: stateColor },
     detailKeys: [
-      { key: 'location', label: 'Lugar', icon: 'map-pin', transform: this.place },
+      { key: 'place', label: 'Lugar', icon: 'map-pin' },
       {
         key: 'last_activity',
         label: 'Última actividad',
@@ -219,7 +221,7 @@ export class SecuritySessionsComponent {
             this.onPageChange(1);
             return;
           }
-          this.rows.set(data);
+          this.rows.set(data.map(withPlace));
           this.meta.set(meta);
           this.loading.set(false);
         },

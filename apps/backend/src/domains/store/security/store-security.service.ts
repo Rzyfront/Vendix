@@ -31,6 +31,7 @@ import {
 import { QueryStoreAuditDto, SecurityPageDto } from './dto';
 import {
   ACCESS_ACTIONS,
+  AUDIT_LISTED_ACTIONS,
   AUDIT_NOISE_ACTIONS,
   SECURITY_CLOSE_PERMISSION,
   STAFF_SESSION_APP_TYPES,
@@ -287,7 +288,7 @@ export class StoreSecurityService {
     const created_at = await this.createdAtFilter(scope.storeId, query);
     const where = withVendixActor({
       store_id: scope.storeId,
-      action: query.action ? query.action : { notIn: AUDIT_NOISE_ACTIONS },
+      action: this.actionFilter(query.action),
       ...(query.user_id ? { user_id: query.user_id } : {}),
       ...(created_at ? { created_at } : {}),
     });
@@ -319,6 +320,7 @@ export class StoreSecurityService {
         },
       }),
     ]);
+    const orderNumbers = await this.orderNumbersOf(scope, rows);
     const data = rows.map((row) => ({
       id: row.id,
       user_name: !row.users
@@ -328,7 +330,8 @@ export class StoreSecurityService {
           : personName(row.users),
       action: row.action,
       resource: row.resource,
-      resource_id: row.resource_id,
+      has_resource: row.resource_id !== null,
+      order_number: orderNumbers.get(this.auditedOrderId(row) ?? 0) ?? null,
       detail:
         row.action === AuditAction.SESSION_CLOSED
           ? this.closedDetail(row.metadata)
@@ -337,6 +340,59 @@ export class StoreSecurityService {
       created_at: row.created_at,
     }));
     return { data, total, page, limit };
+  }
+
+  private actionFilter(action?: string): Prisma.audit_logsWhereInput['action'] {
+    if (!action) return { notIn: AUDIT_NOISE_ACTIONS };
+    if (action === AuditAction.CUSTOM) {
+      return { notIn: [...AUDIT_NOISE_ACTIONS, ...AUDIT_LISTED_ACTIONS] };
+    }
+    return action;
+  }
+
+  /**
+   * Venta de una fila, solo si es segura. `resource_id` por sí solo no sirve:
+   * las órdenes de compra (`store/orders/purchase-orders/:id`) y las
+   * devoluciones también se guardan como `orders`, con su propio id.
+   */
+  private auditedOrderId(row: {
+    resource: string;
+    resource_id: number | null;
+    metadata: Prisma.JsonValue;
+  }): number | null {
+    const { metadata } = row;
+    if (
+      (row.resource !== AuditResource.ORDERS &&
+        row.resource !== AuditResource.PAYMENTS) ||
+      !metadata ||
+      typeof metadata !== 'object' ||
+      Array.isArray(metadata)
+    ) {
+      return null;
+    }
+    // `store/orders/:orderId/flow/...`: aquí el id sí es el de la venta.
+    if (metadata.method === 'FLOW') return row.resource_id;
+    return typeof metadata.order_id === 'number' ? metadata.order_id : null;
+  }
+
+  /** Número de venta que conoce la persona, siempre de esta tienda. */
+  private async orderNumbersOf(
+    { storeId }: StoreScope,
+    rows: Parameters<typeof this.auditedOrderId>[0][],
+  ): Promise<Map<number, string>> {
+    const ids = [
+      ...new Set(
+        rows
+          .map((row) => this.auditedOrderId(row))
+          .filter((id): id is number => id !== null),
+      ),
+    ];
+    if (ids.length === 0) return new Map();
+    const orders = await this.prisma.orders.findMany({
+      where: { id: { in: ids }, store_id: storeId },
+      select: { id: true, order_number: true },
+    });
+    return new Map(orders.map((order) => [order.id, order.order_number]));
   }
 
   /** Personal de la tienda, para el filtro de la auditoría. */

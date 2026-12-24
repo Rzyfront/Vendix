@@ -16,9 +16,10 @@ import {
   AccessAttempt,
   SECURITY_PAGE_LIMIT,
   SecurityMeta,
+  WithPlace,
   auditActionLabel,
-  placeText,
   securityLoadError,
+  withPlace,
 } from '../store-security.interface';
 
 const RESULT_COLORS: Record<string, string> = {
@@ -101,7 +102,7 @@ export class SecurityAccessComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly limit = SECURITY_PAGE_LIMIT;
-  readonly rows = signal<AccessAttempt[]>([]);
+  readonly rows = signal<WithPlace<AccessAttempt>[]>([]);
   readonly meta = signal<SecurityMeta>({});
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
@@ -111,8 +112,6 @@ export class SecurityAccessComponent {
 
   private readonly when = (value: string): string =>
     formatStoreDateTime(value, this.settings.timezone());
-  private readonly place = (_: unknown, row: AccessAttempt): string =>
-    placeText(row);
 
   readonly columns: TableColumn[] = [
     { key: 'user_name', label: 'Persona' },
@@ -124,7 +123,7 @@ export class SecurityAccessComponent {
       transform: auditActionLabel,
     },
     { key: 'device', label: 'Dispositivo' },
-    { key: 'location', label: 'Lugar', transform: this.place },
+    { key: 'place', label: 'Lugar' },
     { key: 'created_at', label: 'Fecha', transform: this.when },
   ];
 
@@ -135,7 +134,7 @@ export class SecurityAccessComponent {
     badgeConfig: { type: 'custom', size: 'sm', colorMap: RESULT_COLORS },
     badgeTransform: auditActionLabel,
     detailKeys: [
-      { key: 'location', label: 'Lugar', icon: 'map-pin', transform: this.place },
+      { key: 'place', label: 'Lugar', icon: 'map-pin' },
       { key: 'created_at', label: 'Fecha', icon: 'clock', transform: this.when },
     ],
   };
@@ -152,7 +151,7 @@ export class SecurityAccessComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ data, meta }) => {
-          this.rows.set(data);
+          this.rows.set(data.map(withPlace));
           this.meta.set(meta);
           this.loading.set(false);
         },

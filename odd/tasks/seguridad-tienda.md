@@ -38,3 +38,9 @@ Como dueño o administrador en el panel de la tienda, quiero ver quién tiene se
 - Decisión: el filtro de auditoría solo ofrece acciones que se guardan con la tienda; salir, cambiar contraseña y cambiar permisos hoy se guardan sin ella.
 - Decisión: cerrar sesiones funciona con la suscripción bloqueada (`@SkipSubscriptionGate`).
 - Decisión: «Seguridad» solo sale en el menú con `store:security:read`; el gerente veía la entrada y habría recibido un rechazo.
+- Corrección 1 (revisión r1): la auditoría traduce los códigos de texto libre y deja «Otra acción» / «Otro» para los desconocidos; el filtro «Otra acción» trae todo lo que no tiene opción propia; `payment.attempt` no se muestra porque duplica cada cobro.
+- Corrección 1: la tarjeta del celular usa `place`, ya escrito en la fila, porque no llama al `transform` de un valor nulo.
+- Decisión: el número de orden solo sale de `metadata.order_id` o de rutas `/flow/`. `resource_id` no sirve: las órdenes de compra también se guardan como `orders`.
+- Decisión: «Apariencia» se oculta del editor de módulos (`retired`) y su valor guardado se conserva.
+- Límite: entrar a la tienda desde otra tienda o desde la organización no sale en Intentos de acceso; ese ingreso se guarda sin tienda desde antes.
+- Límite: la última actividad de un repartidor cambia al entrar o renovar. Tocar `last_used` en cada uso haría fallar la renovación, que se rechaza si hubo uso en los últimos 30 s.

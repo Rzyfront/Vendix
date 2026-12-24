@@ -153,7 +153,7 @@ export class SecurityAuditComponent {
     titleKey: 'user_name',
     subtitleKey: 'action',
     subtitleTransform: (row: AuditEntry) =>
-      `${auditActionLabel(row.action)} · ${auditSubject(row)}`,
+      `${auditActionLabel(row.action, row)} · ${auditSubject(row)}`,
     detailKeys: [
       { key: 'created_at', label: 'Fecha', icon: 'clock', transform: this.when },
       { key: 'ip_address', label: 'IP', icon: 'map-pin', transform: this.orDash },

@@ -26,7 +26,10 @@ export interface AuditEntry {
   user_name: string;
   action: string;
   resource: string;
-  resource_id: number | null;
+  /** La acción dejó un registro (por ejemplo, un cobro). */
+  has_resource: boolean;
+  /** Número de la venta, si se conoce con certeza. */
+  order_number: string | null;
   detail: string | null;
   ip_address: string | null;
   created_at: string;
@@ -83,6 +86,18 @@ export function placeText(row: {
   return row.location || (row.ip_address ? `IP ${row.ip_address}` : '—');
 }
 
+export type WithPlace<T> = T & { place: string };
+
+/**
+ * Fila con el lugar ya escrito. La tarjeta del celular no llama al
+ * `transform` de un valor nulo: con `location` mostraría «-» y no la IP.
+ */
+export function withPlace<
+  T extends { location: string | null; ip_address: string | null },
+>(row: T): WithPlace<T> {
+  return { ...row, place: placeText(row) };
+}
+
 const AUDIT_ACTION_LABELS: Record<string, string> = {
   CREATE: 'Creó',
   UPDATE: 'Editó',
@@ -100,9 +115,52 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   ONBOARDING_COMPLETE: 'Terminó la configuración inicial',
   SUSPICIOUS_ACTIVITY: 'Actividad sospechosa',
   CUSTOM: 'Otra acción',
+  ACTIVATE: 'Activó',
+  DEACTIVATE: 'Desactivó',
+  CLONE: 'Duplicó',
+  SET_DEFAULT: 'Marcó como predeterminado',
+  PRODUCT_ARCHIVE: 'Archivó',
+  PRODUCT_ARCHIVE_BULK: 'Archivó varios',
+  POS_SMART_SEARCH_TOGGLE: 'Cambió la búsqueda inteligente',
+  PO_CREATED: 'Creó',
+  PO_APPROVED: 'Aprobó',
+  PO_CANCELLED: 'Canceló',
+  PO_RECEIVED: 'Recibió',
+  PO_PARTIALLY_RECEIVED: 'Recibió una parte',
+  PO_PAYMENT_REGISTERED: 'Registró un pago',
+  PO_ATTACHMENT_ADDED: 'Adjuntó un archivo',
+  AI_FISCAL_WRITE_APPLIED: 'Aplicó un cambio con Vex',
+  AI_WRITE_BATCH_EXECUTED: 'Aplicó cambios con Vex',
+  AI_WRITE_BATCH_STEP_UNDONE: 'Deshizo un cambio de Vex',
+  'bulk_inventory.row_committed': 'Ajustó existencias',
+  'import.started': 'Inició una importación',
+  'import.cancelled': 'Canceló una importación',
+  'inventory.reservation.released': 'Liberó una reserva',
+  'order_item.prepared_disposition': 'Decidió qué hacer con un plato preparado',
+  'order_item.prepared_disposition_partial':
+    'Decidió qué hacer con un plato preparado',
+  'order_item.refund_dish_disposition':
+    'Decidió qué hacer con un plato devuelto',
+  'payment.succeeded': 'Cobró una venta',
+  'payment.failed': 'No se completó la venta',
+  'payment.validated': 'Validó un pago',
+  'payment.rejected': 'Rechazó un pago',
+  'payment.cancel.cash_reversal_issue': 'Devolución de efectivo por revisar',
+  'refund.non_cash_movement_skipped': 'Devolución sin movimiento de caja',
+  'payment_assistant.ai_analysis_completed': 'Analizó un comprobante',
+  'payment_assistant.gmail_code_revealed': 'Vio el código de Gmail',
+  'payment_assistant.mailbox_rotated': 'Cambió el buzón de avisos',
+  'payment_assistant.settings_updated': 'Editó',
+  'payment_notice.discarded': 'Descartó un aviso',
+  'payment_notice.raw_downloaded': 'Descargó un aviso',
+  'payment_validation.reverted': 'Deshizo una validación',
 };
 
-/** Solo acciones que se guardan con la tienda; las demás saldrían vacías. */
+/**
+ * Solo acciones que se guardan con la tienda; las demás saldrían vacías.
+ * «Otra acción» trae el resto: el servidor usa esta misma lista
+ * (`AUDIT_LISTED_ACTIONS`).
+ */
 export const AUDIT_FILTER_ACTIONS: string[] = [
   'CREATE',
   'UPDATE',
@@ -139,19 +197,57 @@ const AUDIT_RESOURCE_LABELS: Record<string, string> = {
   templates: 'Plantillas',
   system: 'Sistema',
   custom: 'Otro',
+  addresses: 'Direcciones',
+  domain_settings: 'Dominios',
+  invoice_profiles: 'Perfiles de facturación',
+  purchase_orders: 'Órdenes de compra',
+  bulk_inventory_session: 'Ajustes de inventario',
+  inventory_adjustments: 'Ajustes de inventario',
+  stock_reservations: 'Reservas de inventario',
+  cost_centers: 'Centros de costo',
+  import_run: 'Importaciones',
+  stored_files: 'Archivos',
+  store_users: 'Clientes',
+  customer_crm_profile: 'Clientes',
+  crm_campaigns: 'Campañas',
+  crm_conversations: 'Conversaciones',
+  crm_messages: 'Mensajes',
+  crm_opportunities: 'Oportunidades',
+  crm_opportunity_attachments: 'Archivos de oportunidades',
+  crm_pipelines: 'Embudos de ventas',
+  crm_segments: 'Segmentos de clientes',
+  crm_stage_templates: 'Plantillas de etapas',
+  social_channels: 'Canales de mensajes',
+  notification_flow_whatsapp_test: 'Prueba de WhatsApp',
+  bank_payment_notices: 'Avisos del banco',
+  payment_ai_analyses: 'Comprobantes de pago',
+  payment_assistant_settings: 'Asistente de pagos',
+  payment_validation_records: 'Validación de pagos',
+  document_reception_connections: 'Recepción de documentos',
+  document_reception_email_inboxes: 'Recepción de documentos',
+  document_reception_email_messages: 'Recepción de documentos',
+  document_reception_runs: 'Recepción de documentos',
+  received_buyer_event_enablements: 'Recepción de documentos',
+  ai_agent_write_batches: 'Vex',
+  ai_fiscal_action: 'Vex',
 };
 
-function humanize(value: string): string {
-  const words = value.replace(/[_-]+/g, ' ').trim().toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-export function auditActionLabel(action: string): string {
-  return AUDIT_ACTION_LABELS[action] ?? humanize(action);
+/** `action` es texto libre: un código sin traducir nunca llega a la pantalla. */
+export function auditActionLabel(
+  action: string,
+  row?: { has_resource?: boolean },
+): string {
+  // Sin cobro asociado, la venta se guardó pero no se cobró.
+  if (action === 'payment.succeeded' && row?.has_resource === false) {
+    return 'Guardó una venta sin cobro';
+  }
+  return AUDIT_ACTION_LABELS[action] ?? AUDIT_ACTION_LABELS['CUSTOM'];
 }
 
 export function auditSubject(row: AuditEntry): string {
   if (row.detail) return row.detail;
-  const label = AUDIT_RESOURCE_LABELS[row.resource] ?? humanize(row.resource);
-  return row.resource_id ? `${label} n.º ${row.resource_id}` : label;
+  if (row.order_number) return `Orden ${row.order_number}`;
+  // Algunos recursos llevan un id pegado: `bulk_inventory_session:<id>`.
+  const resource = row.resource.split(':')[0];
+  return AUDIT_RESOURCE_LABELS[resource] ?? AUDIT_RESOURCE_LABELS['custom'];
 }

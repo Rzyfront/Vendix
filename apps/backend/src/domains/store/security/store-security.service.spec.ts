@@ -39,7 +39,11 @@ const session = (
   ...extra,
 });
 
-function build(rows: unknown[] = [], place: string | null = null) {
+function build(
+  rows: unknown[] = [],
+  place: string | null = null,
+  orders: { id: number; order_number: string }[] = [],
+) {
   const prisma = {
     stores: {
       findUnique: jest
@@ -48,6 +52,7 @@ function build(rows: unknown[] = [], place: string | null = null) {
     },
     store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     users: { findMany: jest.fn().mockResolvedValue([]) },
+    orders: { findMany: jest.fn().mockResolvedValue(orders) },
     refresh_tokens: {
       count: jest.fn().mockResolvedValue(rows.length),
       findMany: jest.fn().mockResolvedValue(rows),
@@ -378,12 +383,67 @@ describe('StoreSecurityService', () => {
       ).toEqual({ gte: new Date('2026-12-01T05:00:00.000Z') });
     });
 
-    it('sin acción omite las consultas de pantalla', async () => {
+    it('sin acción omite las consultas de pantalla y el intento de cobro', async () => {
       const { service, prisma } = build();
       await service.auditTrail(actor(1, 'owner'), {});
       expect(prisma.audit_logs.findMany.mock.calls[0][0].where.action).toEqual({
-        notIn: ['VIEW', 'SEARCH'],
+        notIn: ['VIEW', 'SEARCH', 'payment.attempt'],
       });
+    });
+
+    it('«Otra acción» trae todo lo que no tiene opción propia', async () => {
+      const { service, prisma } = build();
+      await service.auditTrail(actor(1, 'owner'), { action: 'CUSTOM' });
+      const { notIn } =
+        prisma.audit_logs.findMany.mock.calls[0][0].where.action;
+      expect(notIn).toEqual(
+        expect.arrayContaining(['VIEW', 'payment.attempt', 'UPDATE', 'LOGIN']),
+      );
+      for (const action of ['CUSTOM', 'payment.succeeded', 'CODIGO_NUEVO']) {
+        expect(notIn).not.toContain(action);
+      }
+    });
+
+    it('da el número de venta solo cuando el id es de una venta', async () => {
+      const { service, prisma } = build(
+        [
+          row({
+            action: 'payment.succeeded',
+            resource: 'payments',
+            resource_id: 900,
+            metadata: { order_id: 40 },
+          }),
+          row({
+            resource: 'orders',
+            resource_id: 41,
+            metadata: { method: 'FLOW' },
+          }),
+          // Orden de compra 40: se guarda como `orders`, pero no es la venta 40.
+          row({
+            resource: 'orders',
+            resource_id: 40,
+            metadata: { method: 'UPDATE' },
+          }),
+          row({ resource: 'purchase_orders', metadata: { order_id: 40 } }),
+        ],
+        null,
+        [
+          { id: 40, order_number: 'POS-2026-0040' },
+          { id: 41, order_number: 'POS-2026-0041' },
+        ],
+      );
+      const { data } = await service.auditTrail(actor(1, 'owner'), {});
+      expect(prisma.orders.findMany.mock.calls[0][0].where).toEqual({
+        id: { in: [40, 41] },
+        store_id: STORE,
+      });
+      expect(data.map((r) => r.order_number)).toEqual([
+        'POS-2026-0040',
+        'POS-2026-0041',
+        null,
+        null,
+      ]);
+      expect(data[0]).not.toHaveProperty('resource_id');
     });
 
     it('no expone valores guardados ni metadatos, y nombra a soporte sin su nombre', async () => {
