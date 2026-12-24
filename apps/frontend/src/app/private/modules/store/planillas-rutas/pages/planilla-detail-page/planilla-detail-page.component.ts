@@ -34,6 +34,7 @@ import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pi
 import { StopSettleModalComponent } from '../../components/stop-settle-modal/stop-settle-modal.component';
 import { StopReleaseModalComponent } from '../../components/stop-release-modal/stop-release-modal.component';
 import { PlanillaCloseModalComponent } from '../../components/planilla-close-modal/planilla-close-modal.component';
+import { PlanillaQuickCloseComponent } from '../../components/planilla-quick-close/planilla-quick-close.component';
 import { PlanillaPdfViewerComponent } from '../../components/planilla-pdf-viewer/planilla-pdf-viewer.component';
 import { VoidDispatchRouteModalComponent } from '../../components/void-dispatch-route-modal/void-dispatch-route-modal.component';
 import { AssignCarrierModalComponent } from '../../components/assign-carrier-modal/assign-carrier-modal.component';
@@ -88,6 +89,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
     StopSettleModalComponent,
     StopReleaseModalComponent,
     PlanillaCloseModalComponent,
+    PlanillaQuickCloseComponent,
     PlanillaPdfViewerComponent,
     RouteSheetScannerModalComponent,
     VoidDispatchRouteModalComponent,
@@ -407,6 +409,15 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
       ></app-planilla-close-modal>
     }
 
+    @if (showQuickClose() && route()) {
+      <app-planilla-quick-close
+        [routeId]="route()!.id"
+        [routeNumber]="route()!.route_number"
+        (close)="showQuickClose.set(false)"
+        (closed)="onQuickClosed()"
+      ></app-planilla-quick-close>
+    }
+
     @if (showAssignCarrierModal() && route()) {
       <app-assign-carrier-modal
         [isOpen]="true"
@@ -648,6 +659,8 @@ export class PlanillaDetailPageComponent {
   readonly settleStop = signal<DispatchRouteStop | null>(null);
   readonly releaseStop = signal<DispatchRouteStop | null>(null);
   readonly showCloseModal = signal(false);
+  /** QUI-1376 — the whole route delivered and collected in one step. */
+  readonly showQuickClose = signal(false);
   readonly showPdfViewer = signal(false);
   readonly showVoidModal = signal(false);
   /** QUI-660 — modal to assign the route to a carrier (Repartos app). */
@@ -784,6 +797,13 @@ export class PlanillaDetailPageComponent {
         variant: 'primary',
         icon: 'check-circle',
         loading: busy,
+        disabled: busy,
+      });
+      actions.push({
+        id: 'quick-close',
+        label: 'Cierre rápido',
+        variant: 'outline',
+        icon: 'list-checks',
         disabled: busy,
       });
     }
@@ -1165,6 +1185,9 @@ export class PlanillaDetailPageComponent {
       case 'close':
         this.openClose();
         break;
+      case 'quick-close':
+        this.showQuickClose.set(true);
+        break;
       case 'void':
         this.openVoid();
         break;
@@ -1172,6 +1195,11 @@ export class PlanillaDetailPageComponent {
         this.showAssignCarrierModal.set(true);
         break;
     }
+  }
+
+  onQuickClosed(): void {
+    this.showQuickClose.set(false);
+    this.load();
   }
 
   /** QUI-660 — refresh the route after assigning/removing its carrier. */

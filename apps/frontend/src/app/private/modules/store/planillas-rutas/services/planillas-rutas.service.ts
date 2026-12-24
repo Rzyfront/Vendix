@@ -26,6 +26,9 @@ import {
   MapStopsResponse,
   PaginatedDispatchRoutesResponse,
   PaginatedMonitorResponse,
+  QuickCloseDto,
+  QuickClosePreview,
+  QuickCloseStopDto,
   RouteCloseOptions,
   ReleaseStopDto,
   ReorderStopEntry,
@@ -295,6 +298,29 @@ export class PlanillasRutasService {
     return this.http
       .get<any>(`${this.apiUrl}/store/dispatch-routes/${id}/close-options`)
       .pipe(map((r) => r.data as RouteCloseOptions));
+  }
+
+  /**
+   * QUI-1376 — figures of closing the whole route with these choices. Reads
+   * only. Both calls keep the HttpErrorResponse: the modal reacts by code.
+   */
+  previewQuickClose(id: number, stops: QuickCloseStopDto[]): Observable<QuickClosePreview> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/dispatch-routes/${id}/quick-close/preview`, { stops })
+      .pipe(map((r) => r.data as QuickClosePreview));
+  }
+
+  /** QUI-1376 — settles every remisión and closes the route, all or nothing. */
+  quickClose(
+    id: number,
+    dto: QuickCloseDto,
+  ): Observable<{ already_closed: boolean; route: DispatchRoute }> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/dispatch-routes/${id}/quick-close`, dto)
+      .pipe(
+        map((r) => r.data as { already_closed: boolean; route: DispatchRoute }),
+        tap(() => this.invalidateStatsCache()),
+      );
   }
 
   void(id: number, dto: VoidDispatchRouteDto): Observable<DispatchRoute> {
