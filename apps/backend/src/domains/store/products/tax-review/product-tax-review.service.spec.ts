@@ -168,16 +168,38 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
       expect(item).toMatchObject({ change: null, doubt_for: 'tienda' });
     });
 
-    it('un plato de restaurante sin impuesto recibe consumo', async () => {
-      const store = fakeStore(
-        [product(1, 'Bandeja de la casa', null, { product_type: 'prepared' })],
-        { industries: ['restaurant'] },
-      );
-      const [item] = (await store.review.review()).items;
-      expect(item.suggestion?.code).toBe('RESTAURANTE');
-      expect(
-        item.change?.after.assignments[0].tax_category_id ?? item.doubt,
-      ).toBeTruthy();
+    describe('un plato de restaurante sin impuesto', () => {
+      const dish = () =>
+        fakeStore(
+          [product(1, 'Bandeja de la casa', null, { product_type: 'prepared' })],
+          { industries: ['restaurant'] },
+        );
+
+      it('pregunta antes por la franquicia y no lo cambia', async () => {
+        const [item] = (await dish().review.review()).items;
+        expect(item).toMatchObject({
+          suggestion: { code: 'RESTAURANTE' },
+          change: null,
+          doubt_for: 'tienda',
+          asks_business: true,
+        });
+        expect(item.doubt).toContain('franquicia');
+      });
+
+      it('confirmado, recibe consumo del 8 %', async () => {
+        const { items } = await dish().review.evaluateProposals([
+          {
+            product_id: 1,
+            fiscal_category_code: 'RESTAURANTE',
+            confidence: 'media',
+            condition_ok: true,
+          },
+        ]);
+        expect(items[0].doubt).toBeNull();
+        expect(items[0].change?.after.assignments).toEqual([
+          expect.objectContaining({ tax_category_id: INC_8.id }),
+        ]);
+      });
     });
   });
 
