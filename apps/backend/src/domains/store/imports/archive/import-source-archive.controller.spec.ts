@@ -5,6 +5,11 @@ import * as request from 'supertest';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
+import { ImportCascadePersistenceService } from '../classify/cascade/cascade-persistence.service';
+import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
+import { RegistryCascadeTargetCatalog } from '../classify/cascade/target-catalog';
+import { TableNormalizer } from '../normalize/table-normalizer';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportSourceArchiveController, originalDisposition } from './import-source-archive.controller';
 import { ImportSourceArchiveService } from './import-source-archive.service';
 import { ARCHIVE_FILE as FILE, buildArchiveWorld, sha } from './import-archive.world-spec';
@@ -166,50 +171,119 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
   });
 
   describe('Nómina', () => {
-    const employees = { target_key: 'employees' };
-    const payroll = { unsupported_kind: 'payroll_history' };
-    // «Cambiar de módulo» leaves no trace of what the table was; its columns do.
-    const moved = {
-      target_key: 'customers',
-      column_map: [{ header: 'Cédula' }, { header: 'Nombre' }, { header: 'Salario base' }],
-    };
-    const movedPayroll = {
-      target_key: 'customers',
-      column_map: [{ header: 'Empleado' }, { header: 'Total devengado' }, { header: 'Neto a pagar' }],
-    };
+    const EMPLOYEES = 'store:payroll:employees:read';
+    const PAYROLL = 'store:payroll:runs:read';
+    const PRODUCTS = [['Nombre', 'SKU', 'Precio'], ['Café', 'A-1', '5000']];
+    const STAFF = [['Nombre', 'Cédula', 'Cargo', 'Salario', 'EPS'], ['Ana Ruiz', '1020304050', 'Cajera', '1800000', 'Sura']];
+    // Recognized by the names the employees module takes, none of them «Salario».
+    const STAFF_BASIC = [['Nombre', 'Cédula', 'Cargo', 'Básico', 'Fecha ingreso'], ['Ana Ruiz', '1020304050', 'Cajera', '1800000', '2024-02-01']];
+    const STAFF_AFP = [['Empleado', 'Documento', 'Cargo', 'Básico', 'AFP', 'Banco', 'Numero cuenta'], ['Ana Ruiz', '1020304050', 'Cajera', '1800000', 'Porvenir', 'Bancolombia', '123456']];
+    const STAFF_EN = [['Full name', 'Document number', 'Position', 'Salary', 'Hire date'], ['Ana Ruiz', '1020304050', 'Cashier', '1800000', '2024-02-01']];
+
+    /** The real cascade and its real persistence: the row a download finds is the one the analysis writes. */
+    async function analyze(run: any, source: any, sheets: string[][][]) {
+      const cascade = new ImportCascadeService(
+        new RegistryCascadeTargetCatalog(),
+        {} as any,
+        { check: jest.fn(async () => ({ allowed: false })), charge: jest.fn() } as any,
+        undefined,
+        undefined,
+        undefined,
+        new ImportCascadePersistenceService(w.prisma),
+      );
+      const tables = sheets.map((rows, i) => {
+        const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: `s${i}`, locator: `Hoja${i}`, rows });
+        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: `Hoja${i}`, format: 'sheet' as const, table };
+      });
+      const { store_id, organization_id, id: run_id, public_id: run_public_id, user_id } = run;
+      await cascade.run({ store_id, organization_id, run_id, run_public_id, user_id, revision: 1, tables });
+      return w.mem.tables.import_tables.filter((t) => t.source_id === source.id);
+    }
+
+    /** What the download answers to an administrator with those extra permissions. */
+    async function status(run: any, source: any, ...extra: string[]) {
+      who.permissions = [...ADMIN, ...extra];
+      return (await get(run, source)).status;
+    }
 
     it.each([
-      ['hoja de empleados', employees, 'store:payroll:employees:read'],
-      ['nómina liquidada', payroll, 'store:payroll:runs:read'],
-      ['empleados que alguien pasó a Clientes', moved, 'store:payroll:employees:read'],
-      ['nómina que alguien pasó a Clientes', movedPayroll, 'store:payroll:runs:read'],
-    ])('%s: el administrador sin ese permiso recibe 403; con él, 200', async (_what, sheet, permission) => {
-      const { run, source } = await loaded([{ target_key: 'products' }, sheet]);
-      who.permissions = [...ADMIN, permission === 'store:payroll:runs:read' ? 'store:payroll:employees:read' : 'store:payroll:runs:read'];
-      const denied = await get(run, source);
-      expect(denied.status).toBe(403);
+      ['Salario y EPS', STAFF],
+      ['Básico', STAFF_BASIC],
+      ['Básico y AFP', STAFF_AFP],
+      ['en inglés', STAFF_EN],
+    ])('una hoja que el análisis reconoce como Empleados (%s): 403 sin su permiso, 200 con él', async (_what, rows) => {
+      const { run, source } = await loaded();
+      const [, staff] = await analyze(run, source, [PRODUCTS, rows]);
+      // What B1 really writes for it: no module and no columns.
+      expect(staff).toMatchObject({ status: 'deferred', deferred_kind: 'employees', target_key: null, column_map: [] });
+      expect(await status(run, source, PAYROLL)).toBe(403);
       expect(w.audit.log).not.toHaveBeenCalled();
-      who.permissions = [...ADMIN, permission];
-      expect((await get(run, source)).status).toBe(200);
+      expect(await status(run, source, EMPLOYEES)).toBe(200);
     });
 
     it('en un reintento se miran las tablas de todo el archivo, no solo las suyas', async () => {
-      const { run, source } = await loaded([{ target_key: 'products' }, employees]);
+      const { run, source } = await loaded();
+      await analyze(run, source, [PRODUCTS, STAFF_BASIC]);
       const child = retry(run, source);
       table(child.run, child.source, { target_key: 'products' });
-      who.permissions = ADMIN;
-      expect((await get(child.run, child.source)).status).toBe(403);
-      who.permissions = OWNER;
-      expect((await get(child.run, child.source)).status).toBe(200);
+      expect(await status(child.run, child.source)).toBe(403);
+      expect(await status(child.run, child.source, EMPLOYEES)).toBe(200);
     });
 
-    it('un libro sin nómina no pide nada más', async () => {
+    it('si alguien pasa la hoja a Clientes, el permiso se sigue pidiendo, también después de analizar otra vez', async () => {
+      // Nothing in these headers says it is about employees once it is moved.
+      const rows = [['Nombre', 'Cédula', 'Teléfono', 'Observación'], ['Ana Ruiz', '1020304050', '3001234567', 'Turno A']];
+      const { run, source } = await loaded();
+      const [staff] = await analyze(run, source, [STAFF_BASIC]);
+      const cards = new ImportStagingDecisionsService(w.prisma);
+      const card = await cards.find(run.id, staff.id, 'target');
+      // What `applyMove` leaves on the table and on its card.
+      await cards.choose(run.id, card!.id, 'customers');
+      await w.prisma.import_tables.updateMany({
+        where: { id: staff.id },
+        data: { target_key: 'customers', deferred_kind: null, decided_by: { target: { key: 'customers', decided_by: 'user' } } },
+      });
+      expect(await status(run, source)).toBe(403);
+      const [again] = await analyze(run, source, [rows]);
+      expect(again).toMatchObject({ target_key: 'customers', deferred_kind: null });
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES)).toBe(200);
+    });
+
+    it.each([
+      ['Empleados ya encendido (O5)', { target_key: 'employees' }, EMPLOYEES],
+      ['nómina liquidada', { unsupported_kind: 'payroll_history' }, PAYROLL],
+      // Moved before there was a card: only its columns say what it was.
+      ['empleados pasados a Clientes', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'Básico' }] }, EMPLOYEES],
+      ['pensión', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'AFP' }] }, EMPLOYEES],
+      [
+        'nómina pasada a Clientes',
+        { target_key: 'customers', column_map: [{ header: 'Empleado' }, { header: 'Total devengado' }, { header: 'Neto a pagar' }] },
+        PAYROLL,
+      ],
+    ])('%s: 403 sin ese permiso; con él, 200', async (_what, sheet, permission) => {
+      const { run, source } = await loaded([{ target_key: 'products' }, sheet]);
+      expect(await status(run, source, permission === PAYROLL ? EMPLOYEES : PAYROLL)).toBe(403);
+      expect(w.audit.log).not.toHaveBeenCalled();
+      expect(await status(run, source, permission)).toBe(200);
+    });
+
+    it('un libro sin nómina no pide nada más, aunque la IA haya dudado', async () => {
       const { run, source } = await loaded([
-        { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'Nombre' }, { header: 'Teléfono' }] },
-        { target_key: 'inventory_adjustments', column_map: [{ header: 'SKU' }, { header: 'Saldo' }] },
+        { target_key: 'inventory_adjustments', column_map: [{ header: 'SKU' }, { header: 'Caja' }, { header: 'Precio básico' }] },
       ]);
-      who.permissions = ADMIN;
-      expect((await get(run, source)).status).toBe(200);
+      await analyze(run, source, [PRODUCTS, [['Nombre', 'Cédula', 'Teléfono'], ['Ana Ruiz', '1020304050', '3001234567']]]);
+      const doubted = table(run, source, { target_key: 'customers' });
+      w.mem.insert('import_decisions', {
+        run_id: run.id,
+        store_id: run.store_id,
+        table_id: doubted.id,
+        kind: 'target',
+        status: 'resolved',
+        suggested: { value: 'deferred:employees', details: { reason: 'low_confidence' } },
+        chosen: { value: 'customers' },
+      });
+      expect(await status(run, source)).toBe(200);
     });
   });
 

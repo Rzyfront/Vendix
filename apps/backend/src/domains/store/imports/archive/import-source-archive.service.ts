@@ -19,7 +19,7 @@ import { importSourceDisposalReason } from '../cleanup/import-source-disposal.se
 import { importScopedQueryRaw, importScopedSql, importScopedTx } from '../common/import-tenant-sql';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
-import { importArchivePayrollPermissions, type ImportArchiveTable } from './import-archive-payroll';
+import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
 
 /** Files copied at once: a run holds up to 10, of up to 50 MB each. */
 const COPY_CONCURRENCY = 3;
@@ -268,10 +268,15 @@ export class ImportSourceArchiveService {
     });
     const tables = (await this.prisma.import_tables.findMany({
       where: { store_id: run.store_id, source_id: { in: holders.map((h) => h.id) } },
-      select: { target_key: true, unsupported_kind: true, column_map: true },
-    })) as ImportArchiveTable[];
+      select: { id: true, target_key: true, deferred_kind: true, unsupported_kind: true, column_map: true },
+    })) as (ImportArchiveTable & { id: bigint })[];
+    // Every card, obsolete too: a new analysis replaces them and never deletes them.
+    const cards = (await this.prisma.import_decisions.findMany({
+      where: { store_id: run.store_id, kind: 'target', table_id: { in: tables.map((t) => t.id) } },
+      select: { suggested: true, chosen: true },
+    })) as ImportArchiveTargetCard[];
     const granted = ctx.permissions ?? [];
-    const missing = importArchivePayrollPermissions(tables).filter((permission) => !granted.includes(permission));
+    const missing = importArchivePayrollPermissions(tables, cards).filter((permission) => !granted.includes(permission));
     if (missing.length === 0) return;
     throw new VendixHttpException(
       ErrorCodes.SYS_FORBIDDEN_001,
