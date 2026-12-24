@@ -2,7 +2,7 @@ import { providerDisplayName } from '../../../../../shared/utils/provider-displa
 import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
-import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
+import { Observable, ReplaySubject, defer, of, throwError, forkJoin } from 'rxjs';
 import { linesMissingStationCharge, stationLineAmount } from '../utils/pos-station-deposit.util';
 import {
   catchError,
@@ -130,6 +130,14 @@ export class PosCartService {
 
   readonly cartState = signal<CartState>(this.getInitialState());
   readonly loading = signal<boolean>(false);
+  /** Listas de precios que esperan los precios del servidor (`applyTierToCartItems`). */
+  private readonly pendingTiers = signal(0);
+  readonly applyingTier = computed(() => this.pendingTiers() > 0);
+
+  /** Cambios de una orden guardada que esperan su turno (ver `inSaveOrder`). */
+  private readonly saveQueue: Array<() => void> = [];
+  private saving = false;
+  private rejectedSaves = 0;
   /**
    * QUI-1164 — per-person package lines being re-quoted after + / −: line id → people
    * asked for. The cart shows that number and holds the stepper until the answer.
@@ -608,11 +616,14 @@ export class PosCartService {
    * Update cart item quantity
    */
   updateCartItem(request: UpdateCartItemRequest): Observable<CartState> {
-    return of(request).pipe(
-      map((req) => this.withUnsavedChanges(this.processUpdateCartItem(req))),
-      tap((newState) => this.cartState.set(newState)),
-      tap(() => this.requoteStationLine(request.itemId)),
-    );
+    const update = () =>
+      of(request).pipe(
+        map((req) => this.withUnsavedChanges(this.processUpdateCartItem(req))),
+        tap((newState) => this.cartState.set(newState)),
+        tap(() => this.requoteStationLine(request.itemId)),
+      );
+    // Con un guardado en curso, la recarga de la orden borraría la cantidad.
+    return this.saving ? this.inSaveOrder(update) : update();
   }
 
   /**
@@ -663,7 +674,9 @@ export class PosCartService {
    * Aplica (o quita, con `tier === null`) una tarifa en varias líneas a la vez:
    * la tarifa preferencial del cliente. Carga una vez los overrides de cada
    * producto y reutiliza `processApplyTierToCartItem`, el mismo cálculo del
-   * selector por línea. Las líneas que ya no están en el carrito se ignoran.
+   * selector por línea. Las líneas que ya no están en el carrito se ignoran, y
+   * también las que cambiaron de precio o de tarifa mientras se consultaba: vale
+   * lo último que hizo el cajero.
    */
   applyTierToCartItems(
     itemIds: string[],
@@ -692,12 +705,11 @@ export class PosCartService {
           )
         : of([] as ProductPriceTierOverride[]);
 
-    return overrides$.pipe(
+    const applied$ = overrides$.pipe(
       map((overrides) => {
         for (const item of items) {
-          if (!this.cartState().items.some((line) => line.id === item.id)) {
-            continue;
-          }
+          const line = this.cartState().items.find(({ id }) => id === item.id);
+          if (!line || this.repricedSince(item, line)) continue;
           const productId = Number(item.product.id);
           this.cartState.set(
             this.withUnsavedChanges(
@@ -714,6 +726,23 @@ export class PosCartService {
         return this.cartState();
       }),
     );
+    return defer(() => {
+      this.pendingTiers.update((count) => count + 1);
+      return applied$.pipe(
+        finalize(() => this.pendingTiers.update((count) => count - 1)),
+      );
+    });
+  }
+
+  /** El cajero escribió un precio o eligió otra tarifa en la línea desde `before`. */
+  private repricedSince(before: CartItem, now: CartItem): boolean {
+    const typedPrice =
+      now.isPriceOverridden === true &&
+      (before.isPriceOverridden !== true || now.finalPrice !== before.finalPrice);
+    return (
+      typedPrice ||
+      (now.applied_price_tier_id ?? null) !== (before.applied_price_tier_id ?? null)
+    );
   }
 
   updateCartItemPrice(
@@ -721,14 +750,10 @@ export class PosCartService {
   ): Observable<CartState> {
     const adoptedId = this.cartState().linkedOrderId;
     if (adoptedId != null) {
-      try {
-        return this.replaceAdoptedOrderItems(
-          adoptedId,
-          this.processUpdateCartItemPrice(request).items,
-        ).pipe(tap(() => this.requoteStationLine(request.itemId)));
-      } catch (error) {
-        return throwError(() => error);
-      }
+      return this.replaceAdoptedOrderItems(
+        adoptedId,
+        () => this.processUpdateCartItemPrice(request).items,
+      ).pipe(tap(() => this.requoteStationLine(request.itemId)));
     }
     return of(request).pipe(
       map((req) => this.processUpdateCartItemPrice(req)),
@@ -766,15 +791,16 @@ export class PosCartService {
    */
   clearCart(): Observable<CartState> {
     const adoptedId = this.cartState().linkedOrderId;
-    const adoptedNumber = this.cartState().linkedOrderNumber;
-    const reset$ = this.resetCartState();
+    if (adoptedId == null) return this.resetCartState();
+    return this.inSaveOrder(() => this.clearAdoptedCart(adoptedId));
+  }
 
-    if (adoptedId == null) {
-      return reset$;
-    }
-
-    return this.releaseAdoptedOrder(adoptedId, adoptedNumber).pipe(
-      switchMap(() => reset$),
+  private clearAdoptedCart(orderId: number): Observable<CartState> {
+    const { linkedOrderId, linkedOrderNumber } = this.cartState();
+    // Mientras esperaba su turno, el carrito pasó a otra venta: no se toca.
+    if (linkedOrderId !== orderId) return of(this.cartState());
+    return this.releaseAdoptedOrder(orderId, linkedOrderNumber).pipe(
+      switchMap(() => this.resetCartState()),
     );
   }
 
@@ -1522,6 +1548,7 @@ export class PosCartService {
         this.loading.set(false);
       }),
       catchError((err) => {
+        this.rejectedSaves += 1;
         this.loading.set(false);
         return throwError(() => err);
       }),
@@ -1543,8 +1570,59 @@ export class PosCartService {
     // just need its `items` serialized in the shape the backend expects.
     return this.replaceAdoptedOrderItems(
       orderId,
-      this.processAddToCart(request).items,
+      () => this.processAddToCart(request).items,
     );
+  }
+
+  /** Cuántos cambios de una orden guardada no se pudieron guardar. */
+  rejectedSaveCount(): number {
+    return this.rejectedSaves;
+  }
+
+  /**
+   * QUI-1224 — los cambios de una orden guardada van de a uno. Cada guardado
+   * manda la lista completa de líneas: si dos se cruzan, el segundo devuelve
+   * el precio viejo del primero. `work` se ejecuta cuando terminó el anterior
+   * y ahí lee el carrito. Un cambio ya pedido se guarda aunque la pantalla que
+   * lo pidió se cierre.
+   */
+  private inSaveOrder<T>(work: () => Observable<T>): Observable<T> {
+    return defer(() => {
+      const result = new ReplaySubject<T>();
+      this.saveQueue.push(() => {
+        defer(work)
+          .pipe(
+            tap({ error: () => (this.rejectedSaves += 1) }),
+            finalize(() => {
+              this.saving = false;
+              this.runNextSave();
+            }),
+          )
+          .subscribe(result);
+      });
+      this.runNextSave();
+      return result;
+    });
+  }
+
+  /**
+   * QUI-1224 — «Guardar» de una orden guardada: va en la misma fila que los
+   * precios, para que ninguno de los dos pise al otro.
+   */
+  saveOrder<T>(work: () => Observable<T>): Observable<T> {
+    return this.inSaveOrder(() => {
+      this.loading.set(true);
+      const done = () => this.loading.set(false);
+      return defer(work).pipe(tap({ error: done, complete: done }));
+    });
+  }
+
+  private runNextSave(): void {
+    if (this.saving) return;
+    const next = this.saveQueue.shift();
+    if (!next) return;
+    this.saving = true;
+    next();
   }
 
   /**
@@ -1554,8 +1632,22 @@ export class PosCartService {
    * and the scheduling of a service line. A new scheduled line carries its
    * `booking` block, so the server creates the reservation in the same
    * transaction (QUI-1089); on failure the cart state is left untouched.
+   * `buildItems` runs when its turn comes (`inSaveOrder`), over the cart the
+   * previous save left.
    */
   private replaceAdoptedOrderItems(
+    orderId: number,
+    buildItems: () => CartItem[],
+  ): Observable<CartState> {
+    return this.inSaveOrder(() => {
+      if (this.cartState().linkedOrderId !== orderId) {
+        return throwError(() => new Error('La orden ya no está abierta. El cambio no se guardó.'));
+      }
+      return this.putAdoptedOrderItems(orderId, buildItems());
+    });
+  }
+
+  private putAdoptedOrderItems(
     orderId: number,
     items: CartItem[],
   ): Observable<CartState> {
@@ -1580,7 +1672,7 @@ export class PosCartService {
             if (!freshOrder) {
               return throwError(() => new Error('No se pudo recargar la orden editada'));
             }
-            return this.loadFromOrder(freshOrder);
+            return this.hydrateOrderState(freshOrder, false);
           }),
           // QUI-649 (r4 P2-1) — the PUT is already saved: a transient
           // failure of the reload is retried before giving up.
@@ -1589,14 +1681,32 @@ export class PosCartService {
       }),
       // The order rows do not carry the station of a booking: keep it.
       map((fresh) =>
-        keepStationOfBookings(
-          fresh,
-          items.map((item) => item.booking),
+        keepLineIds(
+          keepStationOfBookings(
+            fresh,
+            items.map((item) => item.booking),
+          ),
+          items,
         ),
       ),
-      tap((newState) => {
-        this.cartState.set(newState);
+      map((fresh) => {
+        const current = this.cartState();
         this.loading.set(false);
+        // El cajero pasó a otra venta mientras se guardaba: no se le reemplaza.
+        if (current.linkedOrderId !== orderId) return current;
+        // El cliente y las notas del encabezado no viajan aquí: se conservan
+        // los que eligió el cajero, y la orden sigue marcada «sin guardar».
+        const customerPending =
+          (Number(current.customer?.id) || 0) !== (Number(fresh.customer?.id) || 0);
+        const next = {
+          ...fresh,
+          customer: current.customer,
+          ...(customerPending ? { hasUnsavedChanges: true } : {}),
+          notes: current.notes,
+          internalNotes: current.internalNotes,
+        };
+        this.cartState.set(next);
+        return next;
       }),
       catchError((err) => {
         this.loading.set(false);
@@ -1655,10 +1765,11 @@ export class PosCartService {
         }
         const adoptedId = this.cartState().linkedOrderId;
         if (adoptedId != null && request.replacesItemId) {
-          const items = this.cartState().items.map((item) =>
-            item.id === request.replacesItemId ? { ...item, booking } : item,
-          );
-          return this.replaceAdoptedOrderItems(adoptedId, items).pipe(
+          return this.replaceAdoptedOrderItems(adoptedId, () =>
+            this.cartState().items.map((item) =>
+              item.id === request.replacesItemId ? { ...item, booking } : item,
+            ),
+          ).pipe(
             map((state) => ({ state, bookingId: 0 })),
           );
         }
@@ -2164,13 +2275,14 @@ export class PosCartService {
     itemId: string,
     orderId: number,
   ): Observable<CartState> {
-    const remaining = this.cartState().items.filter(
-      (item) => item.id !== itemId,
-    );
-    if (remaining.length === 0) {
-      return this.clearCart();
-    }
-    return this.replaceAdoptedOrderItems(orderId, remaining);
+    return this.inSaveOrder(() => {
+      const current = this.cartState();
+      if (current.linkedOrderId !== orderId) return of(current);
+      const remaining = current.items.filter((item) => item.id !== itemId);
+      return remaining.length === 0
+        ? this.clearAdoptedCart(orderId)
+        : this.putAdoptedOrderItems(orderId, remaining);
+    });
   }
 
   /**
@@ -4449,6 +4561,37 @@ export function assignOrderBookingsToLines(
     if (productId > 0) take(i, (b) => Number(b?.product_id) === productId);
   });
   return assigned;
+}
+
+/**
+ * QUI-1224 — la orden recargada trae las mismas líneas con id nuevo. Cada una
+ * conserva el que tenía en pantalla: así no se pierde lo que el cajero escribe
+ * en otra celda ni el cambio que espera su turno. Entre líneas del mismo
+ * producto se empareja primero la que coincide en cita, precio y cantidad.
+ */
+export function keepLineIds(fresh: CartState, sources: ReadonlyArray<CartItem>): CartState {
+  const product = (item: CartItem) =>
+    item.itemType === 'custom'
+      ? `custom|${item.product.name}`
+      : `${item.product.id}|${item.variant_id ?? ''}`;
+  const slot = (item: CartItem) =>
+    `${product(item)}|${(item.booking?.date ?? '').slice(0, 10)}|${item.booking?.start_time ?? ''}`;
+  const exact = (item: CartItem) =>
+    `${slot(item)}|${Number(item.finalPrice).toFixed(2)}|${item.quantity}|${(item.notes ?? '').trim()}`;
+
+  const pending = [...sources];
+  const ids = new Map<number, string>();
+  for (const key of [exact, slot, product]) {
+    fresh.items.forEach((line, index) => {
+      if (ids.has(index)) return;
+      const at = pending.findIndex((source) => key(source) === key(line));
+      if (at >= 0) ids.set(index, pending.splice(at, 1)[0].id);
+    });
+  }
+  return {
+    ...fresh,
+    items: fresh.items.map((line, index) => ({ ...line, id: ids.get(index) ?? line.id })),
+  };
 }
 
 /**

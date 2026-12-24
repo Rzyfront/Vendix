@@ -685,7 +685,7 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
 }
 
 /* POS en oscuro: `neutral-*` no sigue el modo y quedaba negro sobre negro. */
-#{$dark} :is(app-pos-cart, app-pos-cart-modal, app-pos-checkout-shell, app-pos-product-selection, app-pos-header-dropdown) {
+#{$dark} :is(app-pos-cart, app-pos-cart-modal, app-pos-checkout-shell, app-pos-document, app-pos-document-search, app-pos-product-selection, app-pos-header-dropdown) {
   .text-neutral-500 {
     color: var(--color-text-muted);
   }
