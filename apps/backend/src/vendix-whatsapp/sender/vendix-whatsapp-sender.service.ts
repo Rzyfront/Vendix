@@ -2,6 +2,10 @@ import { randomBytes } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
+import {
+  WhatsappGraphError,
+  WhatsappTemplatesGraphClient,
+} from '../../domains/store/customers/crm/templates/whatsapp-templates-graph.client';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { OutboundTemplate, SendResult } from '../../messaging/interfaces/messaging.interface';
 import { MessagingService } from '../../messaging/messaging.service';
@@ -21,7 +25,7 @@ import {
 import { VendixWhatsappUsageService } from '../usage/vendix-whatsapp-usage.service';
 
 export type VendixWhatsappSendOutcome =
-  | { status: 'sent' }
+  | { status: 'sent'; provider_message_id?: string }
   /** Meta no confirmó: pudo llegar, así que no se repite (S15). */
   | { status: 'unknown' }
   | { status: 'duplicate' }
@@ -41,6 +45,8 @@ export interface VendixWhatsappNoticeMessage {
   variables: string[];
   /** Pantalla de Vendix que abre «Ver detalle». */
   path: string;
+  /** PDF que viaja en el mismo mensaje. */
+  document?: { filename: string; content: Buffer; mimetype: string };
 }
 
 export interface VendixWhatsappReply {
@@ -68,6 +74,7 @@ export class VendixWhatsappSenderService {
     private readonly usage: VendixWhatsappUsageService,
     private readonly messaging: MessagingService,
     env: ConfigService,
+    private readonly graph: WhatsappTemplatesGraphClient,
   ) {
     this.provider = new MetaCloudMessagingProvider(env);
   }
@@ -105,8 +112,37 @@ export class VendixWhatsappSenderService {
       return { status: 'limit' };
     }
 
+    const charge = { store_id: message.store_id, period, cost };
+    let media_id: string | undefined;
+    if (message.document) {
+      try {
+        media_id = await this.upload(runtime, message.document);
+      } catch (error) {
+        // El mensaje no salió: se puede repetir sin riesgo de duplicarlo.
+        return this.record(
+          id,
+          {
+            status: 'failed',
+            provider: 'meta_cloud',
+            error_message: (error as Error).message,
+            retryable: true,
+          },
+          charge,
+        );
+      }
+    }
     const result = await this.deliver(runtime, message.to, message.store_id, id, {
       template: {
+        ...(message.document
+          ? {
+              header_media: {
+                type: 'document' as const,
+                url: '',
+                media_id,
+                filename: message.document.filename,
+              },
+            }
+          : {}),
         name: VENDIX_WHATSAPP_TEMPLATES[message.template].name,
         language: VENDIX_WHATSAPP_TEMPLATE_LANGUAGE,
         variables: message.variables.map((value) => templateVariable(value)),
@@ -116,7 +152,27 @@ export class VendixWhatsappSenderService {
         ],
       },
     });
-    return this.record(id, result, { store_id: message.store_id, period, cost });
+    return this.record(id, result, charge);
+  }
+
+  /** Sube el archivo a Meta: así nunca necesita un enlace público. */
+  private async upload(
+    runtime: VendixWhatsappRuntime,
+    file: { filename: string; content: Buffer; mimetype: string },
+  ): Promise<string> {
+    if (this.messaging.isDryRun()) return 'dry-run';
+    if (!runtime.waba_id || !runtime.access_token || !runtime.phone_number_id) {
+      throw new WhatsappGraphError('Faltan datos de Meta.');
+    }
+    return this.graph.uploadMessageMedia(
+      {
+        waba_id: runtime.waba_id,
+        access_token: runtime.access_token,
+        graph_version: runtime.graph_version,
+      },
+      runtime.phone_number_id,
+      { buffer: file.content, mimetype: file.mimetype, filename: file.filename },
+    );
   }
 
   /**
@@ -218,7 +274,7 @@ export class VendixWhatsappSenderService {
         where: { id },
         data: { status: 'sent', provider_message_id: result.provider_message_id, ...charged },
       });
-      return { status: 'sent' };
+      return { status: 'sent', provider_message_id: result.provider_message_id };
     }
     const error = (result.error_message ?? result.error_code ?? 'unknown').slice(0, 500);
     if (isUncertain(result)) {

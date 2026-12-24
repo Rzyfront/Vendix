@@ -167,12 +167,16 @@ describe('Avisos', () => {
     for (const template of Object.values(VENDIX_WHATSAPP_TEMPLATES)) {
       expect(template.body).not.toMatch(/^\{\{|\}\}[.\s]*$/);
       expect(template.body.match(/\{\{\d\}\}/g)).toHaveLength(template.examples.length);
-      expect(toMetaComponents(template, 'https://x.co/r/')[1]).toMatchObject({
+      const components = toMetaComponents(template, 'https://x.co/r/', 'h');
+      expect(components.at(-1)).toMatchObject({
         buttons: [
           { type: 'URL', text: 'Ver detalle', url: 'https://x.co/r/{{1}}' },
-          { type: 'URL', text: 'Configurar avisos', url: 'https://x.co/r/{{1}}' },
+          { type: 'URL', text: template.settings_label ?? 'Configurar avisos', url: 'https://x.co/r/{{1}}' },
         ],
       });
+      expect(components.filter((c) => c.type === 'HEADER')).toEqual(
+        template.document ? [{ type: 'HEADER', format: 'DOCUMENT', example: { header_handle: ['h'] } }] : [],
+      );
     }
   });
 });

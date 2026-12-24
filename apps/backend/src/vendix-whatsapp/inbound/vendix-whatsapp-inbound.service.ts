@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { platform_whatsapp_links } from '@prisma/client';
+import { applyNoticeWhatsappStatus } from '../../domains/store/notifications/external/notice-delivery-status';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { INVALID_CODES_PER_HOUR } from '../vendix-whatsapp.constants';
 import { VendixWhatsappLinksService, WhatsappSender } from '../links/vendix-whatsapp-links.service';
@@ -186,6 +187,11 @@ export class VendixWhatsappInboundService {
       where: { provider_message_id: job.message_id },
     });
     if (!message) return false;
+    // El cierre de caja muestra en la tienda si llegó o falló (QUI-1379).
+    const matched =
+      message.kind !== 'notice:cash_close_report' ||
+      message.store_id === null ||
+      (await applyNoticeWhatsappStatus(this.prisma, message.store_id, job.message_id, job.status));
     const { count } = await this.prisma.platform_whatsapp_messages.updateMany({
       where: { id: message.id, status: { in: [...STATUS_FROM[job.status]] } },
       data: {
@@ -195,7 +201,7 @@ export class VendixWhatsappInboundService {
         ...(job.status === 'failed' ? { cost: 0 } : {}),
       },
     });
-    if (count === 0) return true;
+    if (count === 0) return matched;
     if (job.status === 'failed' && message.store_id && message.period_start) {
       // Meta no cobra lo que no entrega: se devuelve al cupo de la tienda.
       await this.usage.release(
@@ -215,7 +221,7 @@ export class VendixWhatsappInboundService {
         `Meta charged ${message.template_name ?? message.kind} as ${job.category}, expected ${message.category}`,
       );
     }
-    return true;
+    return matched;
   }
 }
 

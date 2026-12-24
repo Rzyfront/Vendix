@@ -7,7 +7,8 @@ export type VendixWhatsappTemplateKey =
   | 'low_stock'
   | 'payment_pending'
   | 'cash_discrepancy'
-  | 'digest';
+  | 'digest'
+  | 'cash_close';
 
 export interface VendixWhatsappTemplate {
   /** Nombre en Meta. Cambiar el texto exige un nombre nuevo. */
@@ -15,6 +16,10 @@ export interface VendixWhatsappTemplate {
   /** `{{1}}` siempre es la tienda: la persona puede tener varias. */
   body: string;
   examples: string[];
+  /** El mensaje lleva un PDF adjunto. */
+  document?: boolean;
+  /** Texto del segundo botón si no es «Configurar avisos». */
+  settings_label?: string;
 }
 
 /**
@@ -48,6 +53,14 @@ export const VENDIX_WHATSAPP_TEMPLATES: Record<VendixWhatsappTemplateKey, Vendix
     body: 'Avisos de {{1}} mientras no recibías mensajes: {{2}}. Puedes verlos en Vendix.',
     examples: ['Tienda Centro', '3 pedidos nuevos y 1 producto con poco inventario'],
   },
+  // Al final: pedir su aprobación exige subir antes un PDF de ejemplo.
+  cash_close: {
+    name: 'vendix_cierre_caja_pdf_v1',
+    body: 'Cierre de caja en {{1}}\nCaja: {{2}}\nCerró: {{3}}\nVentas: {{4}}\nContado: {{5}}\nDiferencia: {{6}}\nEl cierre completo va en el PDF.',
+    examples: ['Tienda Centro', 'Caja principal', 'Ana Torres', '$1.280.000', '$895.000', 'Faltante $5.000'],
+    document: true,
+    settings_label: 'Dejar de recibir',
+  },
 };
 
 export const TEMPLATE_BUTTONS = ['Ver detalle', 'Configurar avisos'] as const;
@@ -59,14 +72,19 @@ export const SETTINGS_BUTTON_PATH = MY_NOTIFICATIONS_PATH;
 export function toMetaComponents(
   template: VendixWhatsappTemplate,
   linkBase: string,
+  /** Identificador de Meta del PDF de ejemplo. */
+  document_handle?: string,
 ): Record<string, unknown>[] {
   return [
+    ...(template.document
+      ? [{ type: 'HEADER', format: 'DOCUMENT', example: { header_handle: [document_handle] } }]
+      : []),
     { type: 'BODY', text: template.body, example: { body_text: [template.examples] } },
     {
       type: 'BUTTONS',
       buttons: TEMPLATE_BUTTONS.map((text, index) => ({
         type: 'URL',
-        text,
+        text: index === 1 ? (template.settings_label ?? text) : text,
         url: `${linkBase}{{1}}`,
         example: [`${linkBase}ejemplo${index === 1 ? SETTINGS_BUTTON_SUFFIX : ''}`],
       })),

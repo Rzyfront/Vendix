@@ -60,6 +60,11 @@ export class CloseNoticeProvider implements ExternalNoticeProvider, OnModuleInit
   readonly flow_key = CASH_CLOSE_REPORT_FLOW;
   readonly what = 'el resumen de cada cierre de caja';
   readonly whatsapp_template = TEMPLATE;
+  readonly vendix_whatsapp = {
+    template: 'cash_close',
+    permission: 'store:cash_registers:reports',
+    path: '/admin/cash-registers',
+  } as const;
 
   constructor(
     private readonly registry: NoticeProviderRegistry,

@@ -5,6 +5,19 @@ import { Pool } from 'pg';
 import { VendixWhatsappLinkController } from '../domains/public/vendix-whatsapp/vendix-whatsapp-link.controller';
 import { MyNotificationsService } from '../domains/store/notifications/my-notifications.service';
 import { NotificationRecipientsService } from '../domains/store/notifications/notification-recipients.service';
+import { NoticeDeliveriesJob } from '../domains/store/notifications/external/notice-deliveries.job';
+import { NoticeDeliveriesService } from '../domains/store/notifications/external/notice-deliveries.service';
+import { NoticeLinksService } from '../domains/store/notifications/external/notice-links.service';
+import { NoticeRecipientsService } from '../domains/store/notifications/external/notice-recipients.service';
+import { NoticeSenderService } from '../domains/store/notifications/external/notice-sender.service';
+import {
+  NOTICE_BLOCKED,
+  NoticeTargetsService,
+} from '../domains/store/notifications/external/notice-targets.service';
+import {
+  VENDIX_NOTICE_BLOCKED,
+  VendixWhatsappNoticeChannel,
+} from '../domains/store/notifications/external/vendix-whatsapp-notice.channel';
 import { VendixWhatsappContentService } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-content.service';
 import {
   HELD_BY_QUIET_HOURS,
@@ -13,6 +26,7 @@ import {
 import { VendixWhatsappEligibilityService } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-eligibility.service';
 import { VendixWhatsappOutboxService } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-outbox.service';
 import { VendixWhatsappPreferencesService } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-preferences.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import { SendResult } from '../messaging/interfaces/messaging.interface';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../testing/destructive-e2e.guard';
@@ -63,6 +77,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
 
   // ── Dobles: Meta, correo, Redis y los flujos de la tienda ──
   const meta = { send: jest.fn<Promise<SendResult>, [any, any]>() };
+  const upload = jest.fn();
   const email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
   const admins = { createForStoreAdmins: jest.fn() };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -90,6 +105,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     usage,
     { isDryRun: () => false } as never,
     env as never,
+    { uploadMessageMedia: upload } as never,
   );
   Object.assign(sender, { provider: meta });
   const recipients = new NotificationRecipientsService(prisma);
@@ -125,6 +141,67 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     sender,
     usage,
     admins as never,
+  );
+
+  // ── «Enviar cada cierre» (QUI-1379) con su cola real; el contenido es un doble ──
+  const CLOSE = 'cash_close_report';
+  const provider = {
+    flow_key: CLOSE,
+    what: 'el resumen de cada cierre de caja',
+    whatsapp_template: {},
+    vendix_whatsapp: {
+      template: 'cash_close',
+      permission: 'store:cash_registers:reports',
+      path: '/admin/cash-registers',
+    },
+    normalizeFilters: async () => ({}),
+    filterOptions: async () => ({}),
+    loadSource: async () => ({ matches: () => true }),
+    resendPayload: async () => ({ blind_close: false }),
+    adminsOnly: (payload: any) => payload.blind_close === true,
+    content: async () => ({
+      subject: 'Cierre de caja',
+      attachments: [{ filename: 'cierre-caja-1.pdf', content: Buffer.from('%PDF'), contentType: 'application/pdf' }],
+      whatsapp_variables: ['Caja 1', 'Ana', '$100', '$98', 'Faltante $2'],
+    }),
+  };
+  const channel = new VendixWhatsappNoticeChannel(
+    prisma,
+    stores,
+    links,
+    templates,
+    sender,
+    { get: () => job } as never,
+  );
+  const targets = new NoticeTargetsService(prisma, recipients, channel);
+  const store_channel = { send: jest.fn(), status: async () => ({ state: 'not_connected', templates: [] }) };
+  const notice_links = new NoticeLinksService(env as never);
+  const notice_sender = new NoticeSenderService(
+    prisma,
+    email as never,
+    { getStoreBranding: async () => null } as never,
+    notice_links,
+    store_channel as never,
+    channel,
+  );
+  const closes = new NoticeDeliveriesService(
+    prisma,
+    { get: () => provider } as never,
+    targets,
+    notice_sender,
+    { resolveFlow: async () => ({ enabled: true }) } as never,
+    { runInStoreContext: (_store: number, action: () => unknown) => action() } as never,
+  );
+  const closes_job = new NoticeDeliveriesJob(prisma, closes);
+  const list = new NoticeRecipientsService(
+    prisma,
+    closes,
+    targets,
+    notice_sender,
+    store_channel as never,
+    redis as never,
+    audit as never,
+    channel,
   );
 
   let pool: Pool;
@@ -220,6 +297,21 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     return job.dispatchBatch();
   };
 
+  const dispatchCloses = async () => {
+    await db.notice_recipient_deliveries.updateMany({
+      where: { status: 'pending', next_attempt_at: { lte: new Date(Date.now() + 1000) } },
+      data: { next_attempt_at: new Date(Date.now() - 60_000) },
+    });
+    return closes_job.dispatchBatch();
+  };
+  const closeRows = (user_id: number) =>
+    db.notice_recipient_deliveries.findMany({
+      where: { recipient: { user_id } },
+      orderBy: { id: 'asc' },
+    });
+  const addToCloses = (user_id: number) =>
+    list.create({ flow_key: CLOSE, user_id, channel: 'whatsapp' } as never);
+
   const deliveries = (user_id: number) =>
     db.notification_deliveries.findMany({
       where: { user_id, channel: 'vendix_whatsapp' },
@@ -280,6 +372,11 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    upload.mockResolvedValue('media-1');
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockImplementation(() => ({ store_id: store, user_id: laura, permissions: ['store:settings:update'] }) as never);
+    await db.notice_recipient_deliveries.updateMany({ where: { status: 'pending' }, data: { status: 'skipped' } });
     counters.clear();
     // Cada caso parte con la bandeja vacía.
     await db.notification_deliveries.updateMany({
@@ -648,6 +745,191 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     });
   });
 
+  describe('cierre de caja con PDF, por la cola de QUI-1379 (S10, S11)', () => {
+    it('llega una vez al celular conectado, con el resumen y el PDF en el mismo mensaje', async () => {
+      const phone = newPhone();
+      await connect(laura, phone);
+      expect((await list.list(CLOSE)).vendix_whatsapp).toEqual({ available: true });
+      const added = await addToCloses(laura);
+      expect(added).toMatchObject({ channel: 'whatsapp', status: 'active', blocked: null });
+      expect(added.address).toBe(`***${phone.slice(-4)}`);
+
+      expect(await closes.enqueue(CLOSE, store, 1, { blind_close: false })).toBe(1);
+      expect(await closes.enqueue(CLOSE, store, 1, { blind_close: false })).toBe(0);
+      await dispatchCloses();
+      await dispatchCloses();
+
+      expect(notices()).toHaveLength(1);
+      const [message, from] = notices()[0];
+      expect(message.to).toBe(phone);
+      expect(from.phone_number_id).toBe(`1${run}`);
+      expect(message.template.header_media).toMatchObject({
+        type: 'document',
+        media_id: 'media-1',
+        filename: 'cierre-caja-1.pdf',
+      });
+      expect(message.template.variables).toEqual([
+        expect.stringMatching(/^Tienda centro/),
+        'Caja 1',
+        'Ana',
+        '$100',
+        '$98',
+        'Faltante $2',
+      ]);
+      expect(store_channel.send).not.toHaveBeenCalled();
+      expect((await usage.view(store)).messages).toBe(1);
+      // En la tienda el celular se ve enmascarado, también para quien administra.
+      expect((await closes.list(store, CLOSE, 1))[0].address).toBe(`***${phone.slice(-4)}`);
+    });
+
+    it('lo que Meta no entregó se ve como fallido en el cierre y se puede reenviar', async () => {
+      await connect(laura, newPhone());
+      await addToCloses(laura);
+      await closes.enqueue(CLOSE, store, 2, {});
+      await dispatchCloses();
+      const [row] = await closeRows(laura);
+      expect(row).toMatchObject({ status: 'sent', provider_message_id: expect.any(String) });
+      const done = await inbound.process(
+        { type: 'status', message_id: row.provider_message_id!, status: 'failed', category: null, error: 'x', opted_out: false },
+        false,
+      );
+      expect(done).toBe(true);
+      expect((await closeRows(laura))[0].status).toBe('failed');
+      expect((await usage.view(store)).messages).toBe(0);
+      expect(await closes.resend(CLOSE, store, 2, laura)).toBe(1);
+      await dispatchCloses();
+      expect(notices()).toHaveLength(2);
+    });
+
+    it('no le llega a quien no puede ver los valores ni en un cierre a ciegas a quien no administra', async () => {
+      const bare = await db.roles.create({ data: { name: `wa_vend_${++sequence}_${run}`, organization_id: org } as never });
+      const seller = await createUser([store], bare.id);
+      await connect(seller, newPhone());
+      expect((await addToCloses(seller)).blocked).toBe(VENDIX_NOTICE_BLOCKED.no_permission);
+      await connect(laura, newPhone());
+      await addToCloses(laura);
+
+      await closes.enqueue(CLOSE, store, 3, { blind_close: true });
+      expect((await closeRows(laura))[0]).toMatchObject({ status: 'skipped', error: NOTICE_BLOCKED.admins_only });
+      await closes.enqueue(CLOSE, store, 4, { blind_close: false });
+      expect((await closeRows(seller)).map((row) => row.status)).toEqual(['skipped', 'skipped']);
+      await dispatchCloses();
+      expect(notices()).toHaveLength(1);
+    });
+
+    it('se revisa al enviar: sin conexión, de baja o con el canal apagado no sale', async () => {
+      const changes = [
+        (user: number) => links.unlinkSelf(user),
+        (user: number) => links.setReceiving(user, false),
+        () => stores.setEnabled(store, false, 0),
+      ];
+      for (const [index, change] of changes.entries()) {
+        const user = await createUser([store]);
+        await connect(user, newPhone());
+        await addToCloses(user);
+        await closes.enqueue(CLOSE, store, 10 + index, {});
+        await change(user);
+        await dispatchCloses();
+        expect([index, (await closeRows(user)).at(-1)!.status]).toEqual([index, 'skipped']);
+      }
+      expect(notices()).toHaveLength(0);
+    });
+
+    it('sin celular conectado no se agrega, y nadie de otra tienda', async () => {
+      expect(await code(addToCloses(laura))).toBe('VENDIX_WHATSAPP_NOT_LINKED');
+      const outsider = await createUser([other_store]);
+      await connect(outsider, newPhone(), other_store);
+      expect(await code(addToCloses(outsider))).toBe('NOTICE_RECIPIENT_USER_INVALID');
+      await stores.setEnabled(store, false, 0);
+      expect(await code(addToCloses(laura))).toBe('VENDIX_WHATSAPP_UNAVAILABLE');
+    });
+
+    it('espera el fin del horario sin mensajes sin gastar intentos', async () => {
+      await connect(laura, newPhone());
+      await addToCloses(laura);
+      const clock = (ms: number) => new Date(Date.now() - 5 * 3_600_000 + ms).toISOString().slice(11, 16);
+      await links.setQuietHours(laura, { enabled: true, start: clock(-3_600_000), end: clock(3_600_000) });
+      await closes.enqueue(CLOSE, store, 5, {});
+      await dispatchCloses();
+      const [row] = await closeRows(laura);
+      expect(row).toMatchObject({ status: 'pending', attempts: 0, error: null });
+      expect(row.next_attempt_at.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+      expect(notices()).toHaveLength(0);
+    });
+
+    it('si el PDF no sube, reintenta y no gasta cupo ni duplica', async () => {
+      await connect(laura, newPhone());
+      await addToCloses(laura);
+      upload.mockRejectedValueOnce(new Error('Meta no respondió.'));
+      await closes.enqueue(CLOSE, store, 6, {});
+      await dispatchCloses();
+      expect((await closeRows(laura))[0]).toMatchObject({ status: 'pending', attempts: 1 });
+      expect((await usage.view(store)).messages).toBe(0);
+      await db.notice_recipient_deliveries.updateMany({
+        where: { status: 'pending' },
+        data: { next_attempt_at: new Date(0) },
+      });
+      await dispatchCloses();
+      expect(notices()).toHaveLength(1);
+      expect((await closeRows(laura))[0].status).toBe('sent');
+    });
+
+    it('quien recibe el cierre no recibe además el aviso de diferencia de esa caja', async () => {
+      await connect(laura, newPhone());
+      await wants(laura, 'cash_discrepancy');
+      await addToCloses(laura);
+      const register = await db.cash_registers.create({
+        data: { store_id: store, name: 'Caja 2', code: `C${++sequence}` } as never,
+      });
+      const session = await db.cash_register_sessions.create({
+        data: { store_id: store, cash_register_id: register.id, opened_by: laura, opening_amount: 0 } as never,
+      });
+      await closes.enqueue(CLOSE, store, session.id, {});
+      await outbox.enqueue({
+        store_id: store,
+        type: 'cash_session_discrepancy',
+        flow_key: 'cash_session_discrepancy',
+        data: { session_id: session.id, difference: -2000 },
+      });
+      expect(await deliveries(laura)).toHaveLength(1);
+      await dispatch();
+      await dispatchCloses();
+      expect((await deliveries(laura))[0].status).toBe('skipped');
+      expect(notices()).toHaveLength(1);
+    });
+
+    it('«Dejar de recibir» abre la página que lo quita; para volver acepta desde su correo', async () => {
+      await connect(laura, newPhone());
+      const { id } = await addToCloses(laura);
+      await closes.enqueue(CLOSE, store, 7, {});
+      await dispatchCloses();
+      const token = notices()[0][0].template.buttons[0].value;
+      const controller = new VendixWhatsappLinkController(prisma, env as never, notice_links);
+      const { url } = await controller.settings(token);
+      const link = notice_links.verify(new URL(url).searchParams.get('t'), ['stop']);
+      expect(link).toEqual({ kind: 'stop', store_id: store, id });
+      expect(await list.stop(link!)).toBe(true);
+      expect(await closes.enqueue(CLOSE, store, 8, {})).toBe(0);
+
+      email.sendEmail.mockClear();
+      expect(await addToCloses(laura)).toMatchObject({ status: 'pending' });
+      expect(email.sendEmail.mock.calls[0][0]).toMatch(/@example\.com$/);
+      expect(notices()).toHaveLength(1);
+    });
+
+    it('al llegar al tope el cierre no sale y se avisa una vez', async () => {
+      await stores.updateByVendix(store, { monthly_limit: 0 }, null);
+      await connect(laura, newPhone());
+      await addToCloses(laura);
+      await closes.enqueue(CLOSE, store, 9, {});
+      await closes.enqueue(CLOSE, store, 11, {});
+      await dispatchCloses();
+      expect(notices()).toHaveLength(0);
+      expect((await closeRows(laura)).map((row) => row.status)).toEqual(['failed', 'failed']);
+      expect(admins.createForStoreAdmins).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('tope mensual por tienda', () => {
     it('envíos simultáneos nunca lo pasan', async () => {
       await stores.updateByVendix(store, { monthly_limit: 5 }, null);
@@ -704,7 +986,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     await announce(order.id);
     await dispatch();
     const token = notices()[0][0].template.buttons[0].value;
-    const controller = new VendixWhatsappLinkController(prisma, env as never);
+    const controller = new VendixWhatsappLinkController(prisma, env as never, notice_links);
     expect(await controller.detail(token)).toMatchObject({ url: `https://${hostname}/admin/orders/${order.id}` });
     expect(await controller.settings(token)).toMatchObject({ url: `https://${hostname}/admin/my-notifications` });
     await db.platform_whatsapp_messages.updateMany({

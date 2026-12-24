@@ -252,7 +252,9 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
       } = message.template;
       const components: Record<string, unknown>[] = [];
       if (header_media) {
-        const media: Record<string, unknown> = { link: header_media.url };
+        const media: Record<string, unknown> = header_media.media_id
+          ? { id: header_media.media_id }
+          : { link: header_media.url };
         if (header_media.type === 'document' && header_media.filename) {
           media['filename'] = header_media.filename;
         }

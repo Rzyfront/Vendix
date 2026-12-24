@@ -21,6 +21,8 @@ export interface VendixWhatsappRuntime {
   app_secret: string | null;
   verify_token: string | null;
   access_token: string | null;
+  /** Aplicación de Meta: solo hace falta para subir el PDF de ejemplo. */
+  app_id: string | null;
   waba_id: string | null;
   phone_number_id: string | null;
   display_phone_number: string | null;
@@ -72,6 +74,7 @@ export class VendixWhatsappConfigService {
       app_secret,
       verify_token,
       access_token,
+      app_id: stored.app_id ?? null,
       waba_id: stored.waba_id ?? null,
       phone_number_id: stored.phone_number_id ?? null,
       display_phone_number: stored.display_phone_number ?? null,

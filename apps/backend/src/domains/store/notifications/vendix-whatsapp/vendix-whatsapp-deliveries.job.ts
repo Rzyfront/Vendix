@@ -178,6 +178,9 @@ export class VendixWhatsappDeliveriesJob {
     if (!(await this.stores.isOn(row.store_id))) return this.skip(row, 'Canal apagado');
     const eligible = await this.eligibility.check(row.store_id, row.user_id, notice, payload.flow_key);
     if (!eligible.ok) return this.skip(row, eligible.reason);
+    if (notice.key === 'cash_discrepancy' && (await this.receivesClose(row, payload.data))) {
+      return this.skip(row, 'Ya recibe el cierre completo por aquí');
+    }
 
     if (!eligible.always) {
       const store = await this.prisma.stores.findUnique({
@@ -206,6 +209,23 @@ export class VendixWhatsappDeliveriesJob {
       status: 'ready',
       ready: { row, notice, ...content, link_id: eligible.link.id, to: eligible.link.phone },
     };
+  }
+
+  /** El cierre de QUI-1379 por este canal ya dice la diferencia: no van dos mensajes. */
+  private async receivesClose(row: ClaimedRow, data: Record<string, unknown>): Promise<boolean> {
+    const session_id = Number(data.session_id) || 0;
+    if (!session_id) return false;
+    const count = await this.prisma.notice_recipient_deliveries.count({
+      where: {
+        store_id: row.store_id,
+        flow_key: 'cash_close_report',
+        source_id: session_id,
+        channel: 'whatsapp',
+        status: { in: ['pending', 'sent'] },
+        recipient: { address: `user:${row.user_id}` },
+      },
+    });
+    return count > 0;
   }
 
   private async send(ready: ReadyRow[]): Promise<VendixWhatsappSendOutcome> {
@@ -258,7 +278,7 @@ export class VendixWhatsappDeliveriesJob {
   }
 
   /** Un solo aviso por tienda y mes; correo y campana siguen igual. */
-  private async announceLimit(store_id: number): Promise<void> {
+  async announceLimit(store_id: number): Promise<void> {
     try {
       if (!(await this.usage.claimLimitNotice(store_id))) return;
       const { monthly_limit } = await this.usage.view(store_id);

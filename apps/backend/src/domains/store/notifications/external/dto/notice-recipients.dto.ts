@@ -20,13 +20,16 @@ export class QueryNoticeRecipientsDto {
 }
 
 export class CreateNoticeRecipientDto extends QueryNoticeRecipientsDto {
-  /** Persona de la tienda; sin ella, `address` es un correo o un número. */
+  /**
+   * Persona de la tienda: por correo, o con `channel: 'whatsapp'` por el
+   * WhatsApp de Vendix. Sin ella, `address` es un correo o un número.
+   */
   @IsOptional()
   @IsInt()
   @Min(1)
   user_id?: number;
 
-  @ValidateIf((dto: CreateNoticeRecipientDto) => dto.user_id === undefined || dto.user_id === null)
+  @ValidateIf((dto: CreateNoticeRecipientDto) => dto.user_id === undefined || dto.user_id === null || dto.channel !== undefined)
   @IsIn(['email', 'whatsapp'])
   channel?: 'email' | 'whatsapp';
 

@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { template_channel_enum } from '@prisma/client';
 import { EmailService } from '../../../../email/email.service';
 import { EmailBrandingService } from '../../../../email/services/email-branding.service';
@@ -10,6 +10,7 @@ import {
   noticeEmailHtml,
 } from './notice-messages';
 import type { ExternalNoticeProvider, NoticeContent } from './notice-provider.registry';
+import { VendixWhatsappNoticeChannel, type VendixNoticeDestination } from './vendix-whatsapp-notice.channel';
 import {
   NOTICE_WHATSAPP_CHANNEL,
   type NoticeWhatsappChannel,
@@ -21,6 +22,8 @@ export interface NoticeSendTarget {
   recipient_id: number;
   channel: template_channel_enum;
   address: string;
+  /** Por el WhatsApp de Vendix y no por el de la tienda. */
+  vendix?: VendixNoticeDestination;
 }
 
 /**
@@ -36,6 +39,7 @@ export class NoticeSenderService {
     private readonly branding: EmailBrandingService,
     private readonly links: NoticeLinksService,
     @Inject(NOTICE_WHATSAPP_CHANNEL) private readonly whatsapp: NoticeWhatsappChannel,
+    @Optional() private readonly vendix?: VendixWhatsappNoticeChannel,
   ) {}
 
   /** El aviso con su contenido; `link` abre el detalle. */
@@ -46,6 +50,21 @@ export class NoticeSenderService {
     link: NoticeLinkPayload,
     options: { test?: boolean } = {},
   ): Promise<NoticeWhatsappResult> {
+    if (target.vendix) {
+      const reference = `notice:${provider.flow_key}:${link.kind}:${link.id}`;
+      return this.vendix
+        ? this.vendix.send({
+            store_id: target.store_id,
+            to: target.address,
+            destination: target.vendix,
+            provider,
+            content,
+            // Cada prueba es un mensaje nuevo; un envío real nunca sale dos veces.
+            reference: options.test ? `${reference}:${Date.now()}` : reference,
+            test: options.test === true,
+          })
+        : { sent: false, retryable: false, error: 'El WhatsApp de Vendix no está disponible.' };
+    }
     const stop = this.stopLink(target);
     if (target.channel === 'whatsapp') {
       return this.whatsapp.send({
@@ -80,6 +99,7 @@ export class NoticeSenderService {
   async sendConfirmation(
     provider: ExternalNoticeProvider,
     target: NoticeSendTarget,
+    options: { by_whatsapp?: boolean } = {},
   ): Promise<NoticeWhatsappResult> {
     const confirm: NoticeLinkPayload = {
       kind: 'confirm',
@@ -99,7 +119,7 @@ export class NoticeSenderService {
       });
     }
     const title = `${store_name} quiere enviarte ${provider.what}`;
-    const note = `Confirma para empezar a recibirlo en este correo. El enlace vence en ${NOTICE_LINK_DAYS} días.`;
+    const note = `Confirma para empezar a recibirlo ${options.by_whatsapp ? 'por WhatsApp' : 'en este correo'}. El enlace vence en ${NOTICE_LINK_DAYS} días.`;
     const result = await this.email.sendEmail(
       target.address,
       title.replace(/\s+/g, ' '),

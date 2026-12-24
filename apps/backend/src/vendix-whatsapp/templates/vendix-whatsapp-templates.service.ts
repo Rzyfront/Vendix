@@ -3,9 +3,11 @@ import { ConfigService } from '@nestjs/config';
 import { ErrorCodes, VendixHttpException } from '../../common/errors';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import {
+  WhatsappGraphCredentials,
   WhatsappGraphError,
   WhatsappTemplatesGraphClient,
 } from '../../domains/store/customers/crm/templates/whatsapp-templates-graph.client';
+import { closePdf } from '../../domains/store/cash-registers/close-notice/close-notice.content';
 import { publicApiBaseUrl } from '../../domains/store/template-flows/email-asset-url.service';
 import { VendixWhatsappConfigService } from '../config/vendix-whatsapp-config.service';
 import {
@@ -70,12 +72,13 @@ export class VendixWhatsappTemplatesService {
     for (const key of templateKeys()) {
       if (known.has(key)) continue;
       const template = VENDIX_WHATSAPP_TEMPLATES[key];
+      const handle = template.document ? await this.sampleDocument(creds) : undefined;
       const result = await this.meta(() =>
         this.graph.create(creds, {
           name: template.name,
           language: VENDIX_WHATSAPP_TEMPLATE_LANGUAGE,
           category: 'UTILITY',
-          components: toMetaComponents(template, this.linkBase()),
+          components: toMetaComponents(template, this.linkBase(), handle),
         }),
       );
       await this.store({
@@ -141,6 +144,25 @@ export class VendixWhatsappTemplatesService {
       create: { name: row.name, language: VENDIX_WHATSAPP_TEMPLATE_LANGUAGE, ...data },
       update: data,
     });
+  }
+
+  /** PDF de ejemplo que Meta pide para revisar una plantilla con archivo. */
+  private async sampleDocument(creds: WhatsappGraphCredentials): Promise<string> {
+    const { app_id } = await this.config.runtime();
+    if (!app_id) throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_NOT_CONFIGURED);
+    const buffer = await closePdf('Cierre de caja', [
+      { kind: 'value', label: 'Caja', value: 'Caja principal' },
+      { kind: 'value', label: 'Ventas', value: '$1.280.000' },
+      { kind: 'value', label: 'Contado', value: '$895.000' },
+      { kind: 'value', label: 'Diferencia', value: 'Faltante $5.000' },
+    ]);
+    return this.meta(() =>
+      this.graph.uploadMedia(creds, app_id, {
+        buffer,
+        mimetype: 'application/pdf',
+        filename: 'cierre-caja.pdf',
+      }),
+    );
   }
 
   private linkBase(): string {

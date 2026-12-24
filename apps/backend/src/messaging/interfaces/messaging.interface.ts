@@ -28,7 +28,13 @@ export interface OutboundTemplate {
   language: string;
   /** Positional body variables (`{{1}}`, `{{2}}`…), in order. */
   variables: string[];
-  header_media?: { type: 'image' | 'document' | 'video'; url: string; filename?: string };
+  header_media?: {
+    type: 'image' | 'document' | 'video';
+    url: string;
+    filename?: string;
+    /** File already uploaded to Meta; when present it replaces `url`. */
+    media_id?: string;
+  };
   /** Value of the header text `{{1}}`, when the template has one. */
   header_text?: string;
   /** Dynamic part of a button: URL suffix, coupon code or quick reply payload, by button index. */
