@@ -46,13 +46,15 @@ function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
  * are still in the file, so its cards and its headers count too.
  *
  * `is_payroll` (hidden sheets, u6-21a) does not say which of the two it was:
- * it asks for both.
+ * it asks for both. So does `unread`: an import kept the file without reading
+ * any table of it, so nobody knows what it holds.
  */
 export function importArchivePayrollPermissions(
   tables: readonly ImportArchiveTable[],
   cards: readonly ImportArchiveTargetCard[] = [],
+  opts: { unread?: boolean } = {},
 ): string[] {
-  const needed = new Set<string>();
+  const needed = new Set<string>(opts.unread ? [EMPLOYEES_READ, PAYROLL_RUNS_READ] : []);
   for (const table of tables) {
     const headers = headersOf(table.column_map);
     const payroll = table.unsupported_kind === PAYROLL_KIND || isPayroll(headers);

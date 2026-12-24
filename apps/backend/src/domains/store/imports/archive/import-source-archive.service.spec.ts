@@ -20,6 +20,8 @@ import { ARCHIVE_FILE as FILE, T0, buildArchiveWorld as build, hours, refused, s
  * `runs/import-run-control.service.spec.ts`.
  */
 
+const INCOMPLETE = { code: 'upload_incomplete', message: expect.stringContaining('no terminó de subir') };
+
 describe('Copia del original al confirmar (u6-01, D21)', () => {
   afterEach(() => {
     jest.useRealTimers();
@@ -186,9 +188,10 @@ describe('Copia del original al confirmar (u6-01, D21)', () => {
     const run = w.run();
     const src = w.source(run, FILE);
     const pending = w.source(run, Buffer.from('x'), { s3_key: 'imports/2/4/nunca/llego', storage_status: 'pending_upload' });
-    await w.confirm(run);
+    const res = await w.confirm(run);
     expect(w.archiveKeys()).toEqual([importSourceArchiveKey(run, src.id)]);
     expect(w.rowOf('import_sources', pending.id).archive_key).toBeNull();
+    expect(res.notices).toEqual([INCOMPLETE]);
   });
 
   it('una que llegó pero no pasó su verificación tampoco: el análisis no la leyó (u6-21a)', async () => {
@@ -196,9 +199,54 @@ describe('Copia del original al confirmar (u6-01, D21)', () => {
     const run = w.run();
     const src = w.source(run, FILE);
     const other = w.source(run, Buffer.from('otro archivo'), { sha256: '0'.repeat(64), storage_status: 'pending_upload' });
-    await w.confirm(run);
+    const res = await w.confirm(run);
+    expect(res).toMatchObject({ status: 'queued', notices: [INCOMPLETE] });
     expect(w.archiveKeys()).toEqual([importSourceArchiveKey(run, src.id)]);
     expect(w.rowOf('import_sources', other.id).archive_key).toBeNull();
+    expect(w.alerts.capture).not.toHaveBeenCalled();
+  });
+
+  describe('la copia heredada de un reintento', () => {
+    const child = () => {
+      const w = build();
+      const parent = w.run({ status: 'completed' });
+      const run = w.run({ parent_run_id: parent.id });
+      const archive_key = importSourceArchiveKey(parent, 77);
+      const src = w.source(run, FILE, { s3_key: null, storage_status: 'deleted', archive_key, archived_at: T0 });
+      return { w, run, src, archive_key };
+    };
+
+    it('ya no existe en S3: dice qué hacer y alerta una sola vez, aunque se intente tres', async () => {
+      const { w, run } = child();
+      for (let i = 0; i < 3; i++) {
+        const error = await refused(w.confirm(run), 409, 'IMPORT_RUN_STATE_CONFLICT');
+        const { message } = error.getResponse() as any;
+        expect(message).toContain('elimine su archivo original');
+        expect(message).not.toContain('Intenta de nuevo');
+      }
+      expect(w.rowOf('import_runs', run.id)).toMatchObject({ status: 'ready', revision: 3 });
+      expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    });
+
+    it('cuando el dueño elimina el original de la importación de origen, se carga con aviso', async () => {
+      const { w, run, src } = child();
+      await refused(w.confirm(run), 409);
+      w.rowOf('import_sources', src.id).archive_deleted_at = new Date();
+      expect(await w.confirm(run)).toMatchObject({ status: 'queued', notices: [expect.objectContaining({ code: 'original_deleted' })] });
+    });
+
+    it('S3 no responde: es otro problema, «Intenta de nuevo»', async () => {
+      const { w, run, archive_key } = child();
+      w.bucket.seed(archive_key, FILE);
+      w.hooks.before = () => {
+        throw new Error('S3 unavailable');
+      };
+      const error = await refused(w.confirm(run), 503, 'IMPORT_INFRA_UNAVAILABLE');
+      expect((error.getResponse() as any).message).toContain('Intenta de nuevo');
+      w.hooks.before = undefined;
+      expect(await w.confirm(run)).toMatchObject({ status: 'queued' });
+      expect(w.bucket.versionsOf(archive_key)).toHaveLength(1);
+    });
   });
 });
 
