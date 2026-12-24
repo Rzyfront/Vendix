@@ -257,21 +257,35 @@ export class PlantSettingsPageComponent implements OnInit {
       });
   }
 
-  private patch(s: ManufacturingSettings): void {
-    this.form.reset({
+  /** `sent`: what a save carried. A field changed since then keeps its new value, unsaved. */
+  private patch(s: ManufacturingSettings, sent = this.form.getRawValue()): void {
+    const saved = {
       default_input_location_id: s.default_input_location_id ?? null,
       default_output_location_id: s.default_output_location_id ?? null,
       cost_method: s.cost_method ?? 'fifo',
       lot_required: !!s.lot_required,
+    };
+    const now = this.form.getRawValue();
+    this.savedValue.set(saved);
+    this.form.reset({
+      default_input_location_id:
+        now.default_input_location_id === sent.default_input_location_id
+          ? saved.default_input_location_id
+          : now.default_input_location_id,
+      default_output_location_id:
+        now.default_output_location_id === sent.default_output_location_id
+          ? saved.default_output_location_id
+          : now.default_output_location_id,
+      cost_method: now.cost_method === sent.cost_method ? saved.cost_method : now.cost_method,
+      lot_required: now.lot_required === sent.lot_required ? saved.lot_required : now.lot_required,
     });
-    this.savedValue.set(this.form.getRawValue());
   }
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'save') void this.save();
   }
 
-  /** `true` when the server kept the values. */
+  /** `true` when the server kept everything on screen. */
   async save(): Promise<boolean> {
     if (this.isSaving()) return false;
     const raw = this.form.getRawValue();
@@ -287,9 +301,9 @@ export class PlantSettingsPageComponent implements OnInit {
           lot_required: raw.lot_required,
         }),
       );
-      this.patch(saved);
+      this.patch(saved, raw);
       this.toastService.success('Configuración de planta guardada');
-      return true;
+      return !this.dirty();
     } catch (error) {
       this.toastService.error(
         typeof error === 'string' ? error : 'Error al guardar la configuración',

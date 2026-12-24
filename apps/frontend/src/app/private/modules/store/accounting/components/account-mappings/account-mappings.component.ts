@@ -237,6 +237,8 @@ export class AccountMappingsComponent {
   readonly flows_loaded = signal(false);
 
   private readonly injector = inject(Injector);
+  /** The choices of the last save: the reloaded list already has them. */
+  private sentMappings: ReadonlyMap<string, number> | null = null;
   /** Only for the common bar of Configuración: the list has its own loading. */
   private readonly savingDraft = signal(false);
   /** In Configuración the common bar saves; here, the button of the card. */
@@ -266,8 +268,7 @@ export class AccountMappingsComponent {
         // del sistema» (its dialog says it erases the accounts you chose);
         // rows stored by the wizard proposal or the backfill are the system's.
         this.has_custom_mappings.set(mappings.some((m) => m.origin === 'user'));
-        this.changed_mappings.set(new Map());
-        this.has_changes.set(false);
+        this.keepUnsent();
       });
 
     // Filters are remembered for the session, and a new search reopens every
@@ -488,7 +489,18 @@ export class AccountMappingsComponent {
         origin: 'user' as const,
       }),
     );
+    this.sentMappings = this.changed_mappings();
     this.store.dispatch(saveAccountMappings({ mappings }));
+  }
+
+  /** What was chosen while it was saving is still unsaved. */
+  private keepUnsent(): void {
+    const sent = this.sentMappings;
+    const pending = new Map(
+      [...this.changed_mappings()].filter(([key, account_id]) => sent && sent.get(key) !== account_id),
+    );
+    this.changed_mappings.set(pending);
+    this.has_changes.set(pending.size > 0);
   }
 
   /** The same save, waiting for the answer. */
@@ -503,9 +515,11 @@ export class AccountMappingsComponent {
       );
       this.saveMappings();
       const saved = (await answer).type === saveAccountMappingsSuccess.type;
+      if (!saved) return false;
       // The rows keep the choice on screen until the list comes back.
-      if (saved) this.has_changes.set(false);
-      return saved;
+      const sent = this.sentMappings;
+      this.has_changes.set([...this.changed_mappings()].some(([key, id]) => sent?.get(key) !== id));
+      return !this.has_changes();
     } finally {
       this.savingDraft.set(false);
     }
@@ -522,6 +536,7 @@ export class AccountMappingsComponent {
       confirmVariant: 'danger',
     });
     if (confirmed) {
+      this.sentMappings = null;
       this.store.dispatch(resetAccountMappings({}));
     }
   }

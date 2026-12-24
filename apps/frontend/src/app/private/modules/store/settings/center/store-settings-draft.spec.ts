@@ -98,6 +98,32 @@ describe('StoreSettingsDraft', () => {
     expect(draft.dirty()).toBeTrue();
   });
 
+  it('volver al valor anterior mientras guarda también queda pendiente', async () => {
+    const draft = await open();
+    draft.update('membership', { max_capacity: 50 });
+    api.saveSettingsNow.and.callFake((patch) => {
+      draft.update('membership', { max_capacity: 40 });
+      stored = { ...stored, ...patch };
+      return of(answer());
+    });
+    expect(await draft.save()).toBeFalse();
+    expect(stored.membership?.max_capacity).toBe(50);
+    expect(draft.membership().max_capacity).toBe(40);
+    expect(draft.dirty()).toBeTrue();
+  });
+
+  it('volver al valor anterior mientras un guardado falla no deja nada pendiente', async () => {
+    const draft = await open();
+    draft.update('membership', { max_capacity: 50 });
+    api.saveSettingsNow.and.callFake(() => {
+      draft.update('membership', { max_capacity: 40 });
+      return throwError(() => new Error('sin conexión'));
+    });
+    expect(await draft.save()).toBeFalse();
+    expect(draft.membership().max_capacity).toBe(40);
+    expect(draft.dirty()).toBeFalse();
+  });
+
   it('volver al valor guardado retira el cambio; Descartar restaura todo', async () => {
     const draft = await open();
     draft.update('membership', { max_capacity: 50 });

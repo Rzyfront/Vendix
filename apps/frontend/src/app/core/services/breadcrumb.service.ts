@@ -1575,6 +1575,25 @@ export class BreadcrumbService {
       parent: 'Facturación',
       icon: 'hash',
     },
+    // Its tabs (QUI-1228, `TAX_SETUP_TABS`).
+    {
+      path: '/admin/invoicing/resolutions/impuestos',
+      title: 'Impuestos',
+      parent: 'Impuestos y numeración',
+      icon: 'hash',
+    },
+    {
+      path: '/admin/invoicing/resolutions/retenciones',
+      title: 'Retenciones',
+      parent: 'Impuestos y numeración',
+      icon: 'hash',
+    },
+    {
+      path: '/admin/invoicing/resolutions/ica',
+      title: 'ICA',
+      parent: 'Impuestos y numeración',
+      icon: 'hash',
+    },
     {
       path: '/admin/invoicing/dian-config',
       title: 'Configuración DIAN',
@@ -2087,6 +2106,7 @@ export class BreadcrumbService {
     // Configuración (QUI-1228): the section name is in the page header.
     { path: '/admin/configuracion', title: 'Configuración', icon: 'settings' },
     { path: '/admin/configuracion/:section', title: 'Configuración', icon: 'settings' },
+    { path: '/admin/configuracion/:section/:page', title: 'Configuración', icon: 'settings' },
 
     // Settings
     {

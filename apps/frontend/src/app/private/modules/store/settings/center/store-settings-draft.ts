@@ -68,6 +68,8 @@ export class StoreSettingsDraft {
   private readonly stored = signal<StoreSettings | null>(null);
   private readonly changes = signal<Partial<Record<DraftSection, Block>>>({});
   private readonly invalid = signal<ReadonlySet<string>>(new Set());
+  /** What is being saved now; `null` = nothing. */
+  private sent: Partial<Record<DraftSection, Block>> | null = null;
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -105,7 +107,8 @@ export class StoreSettingsDraft {
     const saved = this.savedBlock(section, this.stored());
     const block: Record<string, unknown> = { ...this.changes()[section] };
     for (const [key, value] of Object.entries(patch)) {
-      if (sameValue(value, saved[key])) delete block[key];
+      // While it saves, going back to the old value is a change over what was sent.
+      if (sameValue(value, saved[key]) && !(key in (this.sent?.[section] ?? {}))) delete block[key];
       else block[key] = value;
     }
     this.changes.update(({ [section]: _previous, ...others }) =>
@@ -129,6 +132,7 @@ export class StoreSettingsDraft {
     if (this.saving()) return false;
     this.saving.set(true);
     const changes = this.changes();
+    this.sent = changes;
     try {
       const current = await this.read({ latest: true });
       const payload = Object.fromEntries(
@@ -141,13 +145,10 @@ export class StoreSettingsDraft {
       this.stored.set(data ?? { ...current, ...payload });
       // What was changed while it was saving is still unsaved. The notice comes
       // from `updateStoreSettingsSuccess$`, as in every save of store settings.
-      const latest = this.changes();
-      this.changes.set({});
-      if (latest !== changes) {
-        for (const [section, block] of Object.entries(latest)) this.update(section as DraftSection, block);
-      }
+      this.settle(changes);
       return this.changesCount() === 0;
     } catch (error) {
+      this.settle({});
       this.toast.error(parseApiError(error).userMessage);
       return false;
     } finally {
@@ -159,6 +160,22 @@ export class StoreSettingsDraft {
     this.changes.set({});
     this.invalid.set(new Set());
     this.revision.update((revision) => revision + 1);
+  }
+
+  /** Ends a save: keeps only the changes that are not among the `kept` by the server. */
+  private settle(kept: Partial<Record<DraftSection, Block>>): void {
+    const latest = Object.entries(this.changes()) as [DraftSection, Block][];
+    this.sent = null;
+    this.changes.set({});
+    for (const [section, block] of latest) {
+      const done = kept[section] ?? {};
+      this.update(
+        section,
+        Object.fromEntries(
+          Object.entries(block).filter(([key, value]) => !(key in done) || !sameValue(value, done[key])),
+        ),
+      );
+    }
   }
 
   private changesCount(): number {

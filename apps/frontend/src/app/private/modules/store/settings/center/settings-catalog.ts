@@ -1207,6 +1207,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: GENERAL,
         route: `${GENERAL}/reservas`,
         fragment: 'section-reservations',
+        industryModule: 'orders_reservations',
         former: ['General › Reservas'],
         settings: [
           {
@@ -1241,6 +1242,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-dispatch',
+        industryModule: 'dispatch',
         former: ['General › Logística', 'Despacho y Logística'],
         settings: [
           {
@@ -1261,6 +1263,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-reparto',
+        industryModule: 'dispatch',
         former: ['General › Logística'],
         settings: [
           {

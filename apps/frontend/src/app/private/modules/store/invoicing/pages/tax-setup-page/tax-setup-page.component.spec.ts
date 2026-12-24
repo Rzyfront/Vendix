@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
+import { BreadcrumbService } from '../../../../../../core/services/breadcrumb.service';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { TaxSetupPageComponent } from './tax-setup-page.component';
 import { TAX_SETUP_ROUTE, TAX_SETUP_ROUTES, TAX_SETUP_TABS, taxSetupTabGuard } from './tax-setup.routes';
@@ -53,6 +54,16 @@ describe('Facturación · Impuestos y numeración', () => {
     await harness.fixture.whenStable();
     expect(TestBed.inject(Router).url).toBe(`${TAX_SETUP_ROUTE}/retenciones`);
     expect(active()).toBe('Retenciones');
+  });
+
+  it('la cabecera nombra la pestaña abierta', async () => {
+    const { harness } = await openWith(TAX_SETUP_ROUTE);
+    const crumbs = TestBed.inject(BreadcrumbService);
+    for (const tab of TAX_SETUP_TABS.slice(1)) {
+      await harness.navigateByUrl(tab.route);
+      expect(crumbs.breadcrumb().title).toBe(tab.label);
+      expect(crumbs.breadcrumb().parent?.label).toBe('Impuestos y numeración');
+    }
   });
 
   it('quien no abre Impuestos en su módulo tampoco lo abre aquí, ni con la dirección', async () => {

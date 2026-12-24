@@ -8,10 +8,11 @@ import {
   provideRouter,
 } from '@angular/router';
 
+import { BreadcrumbService } from '../../../../../core/services/breadcrumb.service';
 import { SETTINGS_ENTRIES, SETTINGS_SECTIONS } from './settings-catalog';
 import { SettingsCenterService } from './settings-center.service';
 import { SETTINGS_HOSTED_ROUTES } from './settings-hosted.routes';
-import { settingLink, settingsTabs } from './settings-link';
+import { settingLink, settingsTabOf, settingsTabRoute, settingsTabs } from './settings-link';
 import { settingsTabGuard } from './settings-tab.guard';
 
 describe('Ajustes que se editan en Configuración', () => {
@@ -36,6 +37,24 @@ describe('Ajustes que se editan en Configuración', () => {
       queryParams: { ajuste: 'modo-cocina' },
     });
     expect(link('numeraciones').route).toBe('/admin/invoicing/resolutions');
+  });
+
+  it('la cabecera dice «Configuración» en cada página, no «Panel Principal»', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([{ path: '**', children: [] }]),
+      ],
+    });
+    const crumbs = TestBed.inject(BreadcrumbService);
+    const router = TestBed.inject(Router);
+    for (const { sectionId, group } of SETTINGS_ENTRIES.filter((entry) => entry.group.hosted)) {
+      const url = settingsTabRoute(sectionId, settingsTabOf(group).id);
+      // From a page without a title, so a missing one is not hidden by the previous.
+      await router.navigateByUrl('/sin-titulo');
+      await router.navigateByUrl(url);
+      expect(crumbs.breadcrumb().title).withContext(url).toBe('Configuración');
+    }
   });
 
   describe('settingsTabGuard', () => {
