@@ -24,6 +24,8 @@ export interface AttendanceStatus {
   closed_reason: 'not_workday' | 'too_early' | 'too_late' | null;
   needs_consent: boolean;
   server_time: string;
+  /** La del servidor: con ella se muestran y corrigen las horas. */
+  timezone: string;
   next_change_at: string | null;
   workday: {
     work_date: string;
@@ -109,6 +111,7 @@ export interface AttendanceQuery {
 export interface AttendanceLive {
   enabled: boolean;
   server_time: string;
+  timezone: string;
   work_date: string | null;
   present: AttendanceRow[];
   finished: AttendanceRow[];

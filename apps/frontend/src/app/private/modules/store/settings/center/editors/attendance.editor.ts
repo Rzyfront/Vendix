@@ -20,7 +20,10 @@ import { ToggleComponent } from '../../../../../../shared/components/toggle/togg
 import { roleLabel } from '../../../../../../shared/utils/role-label.util';
 import { AddressMapPickerComponent } from '../../../../ecommerce/components/address-map-picker/address-map-picker.component';
 import { GeocodingService } from '../../../../ecommerce/services/geocoding.service';
-import { GeolocationError, GeolocationService } from '../../../../ecommerce/services/geolocation.service';
+import {
+  GeolocationError,
+  GeolocationService,
+} from '../../../../ecommerce/services/geolocation.service';
 import { AttendanceExclusionsComponent } from '../../../attendance/components/attendance-exclusions.component';
 import { distanceText } from '../../../attendance/attendance-format';
 import { gpsHelp } from '../../../attendance/attendance-gps-help';
@@ -30,7 +33,11 @@ import type {
   AttendanceSettingsView,
 } from '../../../attendance/attendance.models';
 import { AttendanceApiService } from '../../../attendance/services/attendance-api.service';
-import { positionBody } from '../../../attendance/services/attendance-session.service';
+import {
+  AttendanceSessionService,
+  onDeviceClock,
+  positionBody,
+} from '../../../attendance/services/attendance-session.service';
 import { SettingChoiceComponent } from '../components/setting-choice.component';
 import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsGroupComponent } from '../components/settings-group.component';
@@ -39,6 +46,7 @@ import { SettingsDraftService } from '../settings-draft.service';
 
 const WEEKDAYS = ['', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 const MAX_TOLERANCE = 720;
+const MAX_LABEL = 255;
 /** Error del GPS que el servidor siempre acepta, aunque el rango sea menor. */
 const GPS_MARGIN_M = 100;
 
@@ -105,10 +113,18 @@ function wholeNumber(text: unknown, min: number, max: number): number | null {
                     [ngModel]="query()"
                     (ngModelChange)="query.set($event)"
                   />
-                  <app-button type="submit" variant="outline" [disabled]="!query().trim()" [loading]="searching()">Buscar</app-button>
+                  <app-button
+                    type="submit"
+                    variant="outline"
+                    [disabled]="!query().trim()"
+                    [loading]="searching()"
+                    >Buscar</app-button
+                  >
                 </form>
                 @if (suggested(); as place) {
-                  <app-button variant="outline" size="sm" (clicked)="usePlace(place)">Usar la dirección de la tienda</app-button>
+                  <app-button variant="outline" size="sm" (clicked)="usePlace(place)"
+                    >Usar la dirección de la tienda</app-button
+                  >
                 }
                 <app-address-map-picker
                   [center]="center()"
@@ -135,11 +151,21 @@ function wholeNumber(text: unknown, min: number, max: number): number | null {
                   [ngModel]="radiusText()"
                   (ngModelChange)="onRadius($event)"
                 />
-                <app-setting-choice ariaLabel="Unidad del rango" [options]="units" [value]="unit()" (changed)="onUnit($event)" />
+                <app-setting-choice
+                  ariaLabel="Unidad del rango"
+                  [options]="units"
+                  [value]="unit()"
+                  (changed)="onUnit($event)"
+                />
               </div>
             </app-setting-row>
 
-            <app-setting-row settingId="asistencia-probar" name="Probar mi ubicación" [hint]="testText()" layout="field">
+            <app-setting-row
+              settingId="asistencia-probar"
+              name="Probar mi ubicación"
+              [hint]="testText()"
+              layout="field"
+            >
               <app-button
                 variant="outline"
                 size="sm"
@@ -177,15 +203,30 @@ function wholeNumber(text: unknown, min: number, max: number): number | null {
                   />
                   @if (row.works) {
                     <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-                      <app-input label="Entrada" type="time" [ngModel]="row.start" (ngModelChange)="patchDay(row.weekday, { start: $event })" />
+                      <app-input
+                        label="Entrada"
+                        type="time"
+                        [ngModel]="row.start"
+                        (ngModelChange)="patchDay(row.weekday, { start: $event })"
+                      />
                       <app-input
                         label="Tolerancia (min)"
                         inputMode="numeric"
                         [ngModel]="toleranceText(row)"
                         (ngModelChange)="onTolerance(row.weekday, $event)"
                       />
-                      <app-input label="Marcar desde" type="time" [ngModel]="row.mark_from" (ngModelChange)="patchDay(row.weekday, { mark_from: $event })" />
-                      <app-input label="Marcar hasta" type="time" [ngModel]="row.mark_until" (ngModelChange)="patchDay(row.weekday, { mark_until: $event })" />
+                      <app-input
+                        label="Marcar desde"
+                        type="time"
+                        [ngModel]="row.mark_from"
+                        (ngModelChange)="patchDay(row.weekday, { mark_from: $event })"
+                      />
+                      <app-input
+                        label="Marcar hasta"
+                        type="time"
+                        [ngModel]="row.mark_until"
+                        (ngModelChange)="patchDay(row.weekday, { mark_until: $event })"
+                      />
                     </div>
                     <button
                       type="button"
@@ -283,6 +324,7 @@ function wholeNumber(text: unknown, min: number, max: number): number | null {
 export class AttendanceEditor {
   private readonly api = inject(AttendanceApiService);
   private readonly auth = inject(AuthFacade);
+  private readonly session = inject(AttendanceSessionService);
   private readonly geo = inject(GeolocationService);
   private readonly geocoding = inject(GeocodingService);
   private readonly toast = inject(ToastService);
@@ -317,7 +359,9 @@ export class AttendanceEditor {
   protected readonly suggested = computed(() => {
     const place = this.view()?.suggested_place;
     const center = this.center();
-    return place && (center?.lat !== place.latitude || center?.lng !== place.longitude) ? place : null;
+    return place && (center?.lat !== place.latitude || center?.lng !== place.longitude)
+      ? place
+      : null;
   });
   protected readonly radiusValid = computed(() => {
     const radius = this.form()?.radius_m ?? NaN;
@@ -407,7 +451,9 @@ export class AttendanceEditor {
       (form) =>
         form && {
           ...form,
-          schedule: form.schedule.map((row) => (row.weekday === weekday ? { ...row, ...change } : row)),
+          schedule: form.schedule.map((row) =>
+            row.weekday === weekday ? { ...row, ...change } : row,
+          ),
         },
     );
   }
@@ -419,7 +465,13 @@ export class AttendanceEditor {
       (form) =>
         form && {
           ...form,
-          schedule: form.schedule.map((row) => ({ ...row, start, tolerance_minutes, mark_from, mark_until })),
+          schedule: form.schedule.map((row) => ({
+            ...row,
+            start,
+            tolerance_minutes,
+            mark_from,
+            mark_until,
+          })),
         },
     );
   }
@@ -444,13 +496,16 @@ export class AttendanceEditor {
     if (!limits) return;
     this.autoCloseText.set(text);
     this.patch({
-      auto_close_hours: wholeNumber(text, limits.auto_close_min_hours, limits.auto_close_max_hours) ?? NaN,
+      auto_close_hours:
+        wholeNumber(text, limits.auto_close_min_hours, limits.auto_close_max_hours) ?? NaN,
     });
   }
 
   protected onRadius(text: string): void {
     this.radiusText.set(text);
-    const clean = String(text ?? '').trim().replace(',', '.');
+    const clean = String(text ?? '')
+      .trim()
+      .replace(',', '.');
     const value = /^\d+(\.\d+)?$/.test(clean) ? Number(clean) : NaN;
     this.patch({ radius_m: Math.round(this.unit() === 'km' ? value * 1_000 : value) });
     this.clearTest();
@@ -466,12 +521,18 @@ export class AttendanceEditor {
   protected toggleRole(id: number): void {
     const { role_ids = [] } = this.form() ?? {};
     this.patch({
-      role_ids: role_ids.includes(id) ? role_ids.filter((other) => other !== id) : [...role_ids, id],
+      role_ids: role_ids.includes(id)
+        ? role_ids.filter((other) => other !== id)
+        : [...role_ids, id],
     });
   }
 
   protected usePlace(place: { label: string; latitude: number; longitude: number }): void {
-    this.patch({ place_label: place.label, latitude: place.latitude, longitude: place.longitude });
+    this.patch({
+      place_label: place.label.slice(0, MAX_LABEL),
+      latitude: place.latitude,
+      longitude: place.longitude,
+    });
     this.clearTest();
   }
 
@@ -486,7 +547,7 @@ export class AttendanceEditor {
           const center = this.center();
           // El pin se pudo mover otra vez mientras respondía.
           if (address?.address_line1 && center?.lat === lat && center.lng === lng) {
-            this.patch({ place_label: address.address_line1 });
+            this.patch({ place_label: address.address_line1.slice(0, MAX_LABEL) });
           }
         },
         // Sin nombre el punto sirve igual.
@@ -527,7 +588,9 @@ export class AttendanceEditor {
     try {
       const fix = await this.geo.getPreciseFix({ targetAccuracyM: 30 });
       const place = { latitude: center.lat, longitude: center.lng, radius_m };
-      const { message } = await firstValueFrom(this.api.testLocation(positionBody(fix), place));
+      const { message } = await firstValueFrom(
+        this.api.testLocation(positionBody(onDeviceClock(fix)), place),
+      );
       this.testText.set(message);
     } catch (error) {
       if (!(error instanceof GeolocationError)) {
@@ -559,10 +622,15 @@ export class AttendanceEditor {
         this.api.saveSettings(form.enabled ? form : { ...saved, enabled: false }),
       );
       this.show(view);
+      // Ya encendida, quien configura puede quedar o dejar de estar en la lista.
+      if (saved.enabled && view.settings.enabled) void this.session.refresh();
       // La sesión ya abierta empieza o deja de pedir la marca sin volver a entrar.
       const session = this.auth.storeSettings();
       if (session) {
-        this.auth.updateStoreSettings({ ...session, attendance: { enabled: view.settings.enabled } });
+        this.auth.updateStoreSettings({
+          ...session,
+          attendance: { enabled: view.settings.enabled },
+        });
       }
       this.toast.success('Asistencia guardada');
       return true;

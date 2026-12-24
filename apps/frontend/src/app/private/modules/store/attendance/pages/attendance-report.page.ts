@@ -10,7 +10,6 @@ import {
 import { rxResource } from '@angular/core/rxjs-interop';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
-import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   CardComponent,
@@ -112,9 +111,24 @@ interface ReportRow {
         <app-attendance-live (picked)="open($event)" />
       } @else {
         <div class="stats-container">
-          <app-stats title="Registros" [value]="summary()?.total ?? 0" iconName="users" [loading]="loading()" />
-          <app-stats title="Tarde" [value]="summary()?.late ?? 0" iconName="clock" [loading]="loading()" />
-          <app-stats title="Ausencias" [value]="summary()?.absent ?? 0" iconName="user-x" [loading]="loading()" />
+          <app-stats
+            title="Registros"
+            [value]="summary()?.total ?? 0"
+            iconName="users"
+            [loading]="loading()"
+          />
+          <app-stats
+            title="Tarde"
+            [value]="summary()?.late ?? 0"
+            iconName="clock"
+            [loading]="loading()"
+          />
+          <app-stats
+            title="Ausencias"
+            [value]="summary()?.absent ?? 0"
+            iconName="user-x"
+            [loading]="loading()"
+          />
           <app-stats title="Horas" [value]="worked()" iconName="timer" [loading]="loading()" />
         </div>
 
@@ -135,14 +149,20 @@ interface ReportRow {
               (filterChange)="onFilters($event)"
               (clearAllFilters)="onFilters({})"
             />
-            <vendix-export-button [loading]="exporting()" [disabled]="loading()" (export)="download()" />
+            <vendix-export-button
+              [loading]="exporting()"
+              [disabled]="loading()"
+              (export)="download()"
+            />
           </div>
 
           <div class="px-2 pb-2 md:px-4 md:pb-4">
             @if (error()) {
               <div class="flex flex-col items-center gap-3 p-8 text-center" role="alert">
                 <p class="text-sm text-text-secondary">{{ error() }}</p>
-                <app-button variant="outline" size="sm" (clicked)="page$.reload()">Reintentar</app-button>
+                <app-button variant="outline" size="sm" (clicked)="page$.reload()"
+                  >Reintentar</app-button
+                >
               </div>
             } @else {
               <app-responsive-data-view
@@ -184,7 +204,6 @@ interface ReportRow {
 export class AttendanceReportPage {
   private readonly api = inject(AttendanceApiService);
   private readonly auth = inject(AuthFacade);
-  private readonly settings = inject(StoreSettingsFacade);
   private readonly downloads = inject(ReportDownloadService);
   private readonly live = viewChild(AttendanceLiveComponent);
 
@@ -205,7 +224,7 @@ export class AttendanceReportPage {
   protected readonly range = signal<DateRangeFilter>({
     start_date: '',
     end_date: '',
-    ...resolvePresetRange('thisMonth', storeToday(this.settings.timezone())),
+    ...resolvePresetRange('thisMonth', storeToday(this.api.timezone())),
   });
   protected readonly person = signal<number | null>(null);
   protected readonly status = signal<RowFilter | null>(null);
@@ -223,7 +242,8 @@ export class AttendanceReportPage {
   protected readonly page = linkedSignal({ source: this.query, computation: () => 1 });
 
   protected readonly page$ = rxResource({
-    params: () => (this.tab() === 'reporte' ? { ...this.query(), page: this.page(), limit: LIMIT } : undefined),
+    params: () =>
+      this.tab() === 'reporte' ? { ...this.query(), page: this.page(), limit: LIMIT } : undefined,
     stream: ({ params }) => this.api.records(params),
   });
   private readonly people$ = rxResource({ stream: () => this.api.people() });
@@ -309,7 +329,12 @@ export class AttendanceReportPage {
     ],
   };
   protected readonly actions: TableAction[] = [
-    { label: 'Ver', icon: 'eye', variant: 'ghost', action: (row: ReportRow) => this.open(row.source) },
+    {
+      label: 'Ver',
+      icon: 'eye',
+      variant: 'ghost',
+      action: (row: ReportRow) => this.open(row.source),
+    },
   ];
 
   protected onRange(range: DateRangeFilter): void {
@@ -344,6 +369,6 @@ export class AttendanceReportPage {
   }
 
   private at(iso: string | null): string {
-    return iso ? formatStoreDateTime(iso, this.settings.timezone()) : EMPTY;
+    return iso ? formatStoreDateTime(iso, this.api.timezone()) : EMPTY;
   }
 }

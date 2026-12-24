@@ -9,7 +9,6 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
@@ -28,15 +27,27 @@ const REFRESH_MS = 60_000;
   host: { class: 'block' },
   imports: [BadgeComponent, ButtonComponent, SpinnerComponent],
   template: `
-    @if (live(); as value) {
+    @if (live()) {
+      @if (error()) {
+        <p class="mb-3 rounded-xl bg-error/10 px-3 py-2 text-sm text-error" role="alert">
+          {{ error() }}
+        </p>
+      }
       <div class="mb-3 flex items-center justify-between gap-3">
         <p class="text-sm text-text-secondary first-letter:uppercase">{{ today() }}</p>
-        <app-button variant="outline" size="sm" [loading]="loading()" (clicked)="load()">Actualizar</app-button>
+        <app-button variant="outline" size="sm" [loading]="loading()" (clicked)="load()"
+          >Actualizar</app-button
+        >
       </div>
       <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         @for (group of groups(); track group.label) {
-          <section class="rounded-2xl border border-border bg-surface" [attr.aria-label]="group.label">
-            <h2 class="flex items-center justify-between border-b border-border px-4 py-3 text-sm font-bold text-text-primary">
+          <section
+            class="rounded-2xl border border-border bg-surface"
+            [attr.aria-label]="group.label"
+          >
+            <h2
+              class="flex items-center justify-between border-b border-border px-4 py-3 text-sm font-bold text-text-primary"
+            >
               {{ group.label }}
               <span class="tabular-nums" data-testid="live-count">{{ group.rows.length }}</span>
             </h2>
@@ -49,13 +60,17 @@ const REFRESH_MS = 60_000;
                     (click)="picked.emit(row)"
                   >
                     <span class="min-w-0">
-                      <span class="block truncate text-sm font-semibold text-text-primary">{{ row.user_name }}</span>
+                      <span class="block truncate text-sm font-semibold text-text-primary">{{
+                        row.user_name
+                      }}</span>
                       @if (times(row); as text) {
                         <span class="block text-xs text-text-secondary">{{ text }}</span>
                       }
                     </span>
                     @if (row.late_minutes > 0) {
-                      <app-badge variant="warning" size="xs">{{ row.late_minutes }} min tarde</app-badge>
+                      <app-badge variant="warning" size="xs"
+                        >{{ row.late_minutes }} min tarde</app-badge
+                      >
                     }
                   </button>
                 </li>
@@ -78,7 +93,6 @@ const REFRESH_MS = 60_000;
 })
 export class AttendanceLiveComponent {
   private readonly api = inject(AttendanceApiService);
-  private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly picked = output<AttendanceRow>();
@@ -99,6 +113,8 @@ export class AttendanceLiveComponent {
       : [];
   });
 
+  private again = false;
+
   constructor() {
     this.load();
     const timer = setInterval(() => {
@@ -108,7 +124,11 @@ export class AttendanceLiveComponent {
   }
 
   load(): void {
-    if (this.loading()) return;
+    if (this.loading()) {
+      this.again = true;
+      return;
+    }
+    this.again = false;
     this.loading.set(true);
     this.error.set('');
     this.api
@@ -118,6 +138,8 @@ export class AttendanceLiveComponent {
         next: (live) => {
           this.live.set(live);
           this.loading.set(false);
+          // Algo cambió mientras llegaba.
+          if (this.again) this.load();
         },
         error: (error) => {
           this.error.set(parseApiError(error).userMessage);
@@ -127,7 +149,7 @@ export class AttendanceLiveComponent {
   }
 
   protected times(row: AttendanceRow): string {
-    const tz = this.settings.timezone();
+    const tz = this.api.timezone();
     const entry = clock(row.check_in_at, tz);
     const exit = clock(row.check_out_at, tz);
     return exit ? `${entry} – ${exit}` : entry && `Desde ${entry}`;

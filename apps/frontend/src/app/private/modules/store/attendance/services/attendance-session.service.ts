@@ -12,7 +12,12 @@ import {
   GeolocationService,
 } from '../../../ecommerce/services/geolocation.service';
 import { judge } from '../attendance-format';
-import type { AttendanceConsent, AttendanceStatus, MarkKind, PositionBody } from '../attendance.models';
+import type {
+  AttendanceConsent,
+  AttendanceStatus,
+  MarkKind,
+  PositionBody,
+} from '../attendance.models';
 import { AttendanceApiService } from './attendance-api.service';
 
 /** Cada cuánto se mira si la persona ya llegó, con la app a la vista. */
@@ -25,7 +30,8 @@ const WORK_CHECK_MS = 3_000;
 const FRESH_FIX_MS = 60_000;
 const STALE_STATUS_MS = 60_000;
 const RETRY_STATUS_MS = 5 * 60_000;
-const MAX_TIMER_MS = 6 * 3_600_000;
+/** Otro equipo pudo cambiar la configuración: un panel siempre abierto se entera. */
+const MAX_TIMER_MS = 3_600_000;
 /** Lecturas imprecisas seguidas antes de sugerir el teléfono. */
 const IMPRECISE_LIMIT = 3;
 
@@ -46,6 +52,17 @@ const NEEDS_HELP: readonly GeolocationErrorReason[] = [
   'unsupported',
   'insecure_context',
 ];
+
+/**
+ * La lectura se pide de hace máximo 30 s; una hora muy distinta es del reloj
+ * del GPS, no de una ubicación vieja.
+ */
+export function onDeviceClock(reading: GeoFix): GeoFix {
+  const now = Date.now();
+  return Math.abs(now - reading.timestamp) > FRESH_FIX_MS
+    ? { ...reading, timestamp: now }
+    : reading;
+}
 
 export function positionBody(fix: GeoFix): PositionBody {
   return {
@@ -132,7 +149,9 @@ export class AttendanceSessionService {
   /** Ya se le pidió o explicó la ubicación en esta jornada. */
   private asked = false;
   private located = false;
-  private timers: Partial<Record<'status' | 'arrival' | 'work', ReturnType<typeof setTimeout>>> = {};
+  private reader: AbortController | null = null;
+  private timers: Partial<Record<'status' | 'arrival' | 'work', ReturnType<typeof setTimeout>>> =
+    {};
 
   /** Hora del servidor. */
   now(): number {
@@ -151,6 +170,7 @@ export class AttendanceSessionService {
     this.active = false;
     this.doc.removeEventListener('visibilitychange', this.onVisible);
     this.clear('status', 'arrival', 'work');
+    this.reader?.abort();
     this.isOpen.set(false);
     this.locating.set(false);
     this.sending.set(false);
@@ -165,7 +185,11 @@ export class AttendanceSessionService {
     try {
       const status = await firstValueFrom(this.api.status());
       if (run !== this.run) return;
-      this.apply(status);
+      // Una consulta lenta no deshace lo que se marcó mientras llegaba.
+      const current = this.status();
+      if (!current || Date.parse(status.server_time) >= Date.parse(current.server_time)) {
+        this.apply(status);
+      }
     } catch {
       if (run !== this.run) return;
       this.failed.set(true);
@@ -196,8 +220,8 @@ export class AttendanceSessionService {
     this.marked.set(null);
     this.message.set(null);
     if (this.kind() !== 'check_in') return;
-    // Lejos del local no la descartó: se le ofrece al llegar.
-    this.dismissed = this.position()?.verdict !== 'out_of_range';
+    // Solo la descarta quien ya está en el local; a los demás se les ofrece al llegar.
+    this.dismissed = this.position()?.verdict === 'in_range';
     this.asked = true;
     if (this.located) this.after('arrival', ARRIVAL_CHECK_MS, () => this.consider());
   }
@@ -251,7 +275,9 @@ export class AttendanceSessionService {
     try {
       const fix = this.freshFix() ?? (await this.locate());
       if (!fix || run !== this.run) return;
-      const { already_marked, status } = await firstValueFrom(this.api.mark(kind, positionBody(fix)));
+      const { already_marked, status } = await firstValueFrom(
+        this.api.mark(kind, positionBody(fix)),
+      );
       if (run !== this.run) return;
       this.apply(status);
       this.imprecise.set(0);
@@ -267,8 +293,9 @@ export class AttendanceSessionService {
     const text = errorText(error);
     const code = parseApiError(error).errorCode;
     if (code === 'ATTENDANCE_LOW_ACCURACY_001') {
+      // Si la lectura ya se vio imprecisa, `locate` la contó.
+      if (this.position()?.verdict !== 'low_accuracy') this.imprecise.update((count) => count + 1);
       this.fix.set(null);
-      this.imprecise.update((count) => count + 1);
       this.message.set(text);
       return;
     }
@@ -324,16 +351,18 @@ export class AttendanceSessionService {
   private async consider(): Promise<void> {
     this.clear('arrival');
     const status = this.status();
-    if (!this.active || status?.state !== 'can_check_in' || this.isOpen() || this.doc.hidden) return;
+    if (!this.active || status?.state !== 'can_check_in' || this.isOpen() || this.doc.hidden)
+      return;
     if (status.needs_consent) {
       // Sin aceptar el aviso no se consulta la ubicación, ni siquiera para saber si llegó.
-      if (!this.dismissed) this.offer();
+      if (!this.asked) this.offer();
       return;
     }
     if (!(await this.canLocateSilently())) {
       if (!this.dismissed && !this.asked) this.offer();
       return;
     }
+    if (this.doc.hidden) return;
     const run = this.run;
     await this.locate();
     if (run !== this.run || this.isOpen() || this.kind() !== 'check_in') return;
@@ -382,15 +411,13 @@ export class AttendanceSessionService {
 
   private async locate(): Promise<GeoFix | null> {
     const run = this.run;
+    const reader = new AbortController();
+    this.reader = reader;
     this.locating.set(true);
     try {
-      const reading = await this.geo.getPreciseFix({ targetAccuracyM: 30 });
+      const reading = await this.geo.getPreciseFix({ targetAccuracyM: 30, signal: reader.signal });
       if (run !== this.run) return null;
-      // Se pidió una lectura de hace máximo 30 s; una hora muy distinta es del
-      // reloj del GPS, no de una ubicación vieja.
-      const now = Date.now();
-      const fix =
-        Math.abs(now - reading.timestamp) > FRESH_FIX_MS ? { ...reading, timestamp: now } : reading;
+      const fix = onDeviceClock(reading);
       this.fix.set(fix);
       this.problem.set(null);
       this.located = true;
@@ -398,7 +425,8 @@ export class AttendanceSessionService {
       this.imprecise.update((count) => (verdict === 'low_accuracy' ? count + 1 : 0));
       return fix;
     } catch (error) {
-      if (run !== this.run) return null;
+      // Se cortó porque la app quedó en segundo plano: no es una falla del GPS.
+      if (run !== this.run || reader.signal.aborted) return null;
       const reason = error instanceof GeolocationError ? error.reason : 'position_unavailable';
       this.fix.set(null);
       this.problem.set(reason);
@@ -422,6 +450,7 @@ export class AttendanceSessionService {
   private readonly onVisible = (): void => {
     if (this.doc.hidden) {
       this.clear('arrival', 'work');
+      this.reader?.abort();
       return;
     }
     if (Date.now() - this.statusAt > STALE_STATUS_MS) void this.refresh();
@@ -446,4 +475,3 @@ function errorText(error: unknown): string {
     ? 'Sin conexión. Intenta de nuevo.'
     : parseApiError(error).userMessage;
 }
-

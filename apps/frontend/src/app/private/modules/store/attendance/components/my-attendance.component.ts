@@ -8,8 +8,10 @@ import {
 } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
 
-import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
-import { BadgeComponent, type BadgeVariant } from '../../../../../shared/components/badge/badge.component';
+import {
+  BadgeComponent,
+  type BadgeVariant,
+} from '../../../../../shared/components/badge/badge.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { DateRangeFilterComponent } from '../../../../../shared/components/date-range-filter/date-range-filter.component';
 import { PaginationComponent } from '../../../../../shared/components/pagination/pagination.component';
@@ -35,7 +37,13 @@ const BADGE: Record<RowStatus, BadgeVariant> = {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
-  imports: [BadgeComponent, ButtonComponent, DateRangeFilterComponent, PaginationComponent, SpinnerComponent],
+  imports: [
+    BadgeComponent,
+    ButtonComponent,
+    DateRangeFilterComponent,
+    PaginationComponent,
+    SpinnerComponent,
+  ],
   template: `
     <vendix-date-range-filter
       class="mb-3 block w-full md:max-w-md"
@@ -54,9 +62,14 @@ const BADGE: Record<RowStatus, BadgeVariant> = {
     } @else {
       <ul class="divide-y divide-border rounded-2xl border border-border bg-surface">
         @for (row of data()?.rows; track row.work_date) {
-          <li class="flex items-center justify-between gap-3 px-4 py-3" data-testid="my-attendance-row">
+          <li
+            class="flex items-center justify-between gap-3 px-4 py-3"
+            data-testid="my-attendance-row"
+          >
             <div class="min-w-0">
-              <p class="text-sm font-semibold text-text-primary first-letter:uppercase">{{ longDay(row.work_date) }}</p>
+              <p class="text-sm font-semibold text-text-primary first-letter:uppercase">
+                {{ longDay(row.work_date) }}
+              </p>
               <p class="text-xs text-text-secondary">{{ detail(row) }}</p>
             </div>
             <app-badge [variant]="badge[row.status]" size="xs">
@@ -64,7 +77,9 @@ const BADGE: Record<RowStatus, BadgeVariant> = {
             </app-badge>
           </li>
         } @empty {
-          <li class="px-4 py-8 text-center text-sm text-text-secondary">Aún no tienes registros.</li>
+          <li class="px-4 py-8 text-center text-sm text-text-secondary">
+            Aún no tienes registros.
+          </li>
         }
       </ul>
       <app-pagination
@@ -79,7 +94,6 @@ const BADGE: Record<RowStatus, BadgeVariant> = {
 })
 export class MyAttendanceComponent {
   private readonly api = inject(AttendanceApiService);
-  private readonly settings = inject(StoreSettingsFacade);
 
   protected readonly limit = LIMIT;
   protected readonly labels = STATUS_LABELS;
@@ -104,7 +118,7 @@ export class MyAttendanceComponent {
 
   protected detail(row: AttendanceRow): string {
     if (!row.check_in_at) return 'Sin entrada';
-    const tz = this.settings.timezone();
+    const tz = this.api.timezone();
     const exit = row.check_out_at
       ? `Salida ${clock(row.check_out_at, tz)}${row.automatic_check_out ? ' (automática)' : ''}`
       : 'Sin salida';

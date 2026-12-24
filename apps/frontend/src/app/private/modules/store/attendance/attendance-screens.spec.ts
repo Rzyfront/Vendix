@@ -4,7 +4,6 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
-import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
@@ -57,21 +56,25 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
     permitted = true;
     downloads = { download: jasmine.createSpy('download') };
     userUi = { openProfile: jasmine.createSpy('openProfile') };
-    api = jasmine.createSpyObj<AttendanceApiService>('api', [
-      'status',
-      'consent',
-      'mark',
-      'myRecords',
-      'records',
-      'export',
-      'live',
-      'people',
-      'history',
-      'correct',
-      'exclusions',
-      'exclude',
-      'removeExclusion',
-    ]);
+    api = jasmine.createSpyObj<AttendanceApiService>(
+      'api',
+      [
+        'status',
+        'consent',
+        'mark',
+        'myRecords',
+        'records',
+        'export',
+        'live',
+        'people',
+        'history',
+        'correct',
+        'exclusions',
+        'exclude',
+        'removeExclusion',
+      ],
+      { timezone: signal('America/Bogota') },
+    );
     const page = {
       rows: [ROW],
       total: 1,
@@ -87,6 +90,7 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
       of({
         enabled: true,
         server_time: '',
+        timezone: 'America/Bogota',
         work_date: '2027-05-03',
         present: [ROW],
         finished: [],
@@ -151,7 +155,6 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
           useValue: { currencyDecimals: () => 0, currencyFormatStyle: () => 'comma_dot' },
         },
         { provide: AuthFacade, useValue: { hasPermission: () => permitted } },
-        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
         { provide: ReportDownloadService, useValue: downloads },
         { provide: UserUiService, useValue: userUi },
         {
@@ -362,6 +365,7 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
       closed_reason: null,
       needs_consent: false,
       server_time: '2027-05-03T13:00:00Z',
+      timezone: 'America/Bogota',
       next_change_at: null,
       workday: {
         work_date: '2027-05-03',

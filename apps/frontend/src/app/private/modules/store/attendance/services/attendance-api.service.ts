@@ -1,8 +1,9 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Injectable, inject } from '@angular/core';
-import { Observable, map } from 'rxjs';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { Observable, map, tap } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import type {
   AttendanceConsent,
   AttendanceCorrection,
@@ -27,7 +28,7 @@ import type {
 
 interface Envelope<T> {
   data: T;
-  meta?: { total?: number; totalPages?: number; summary?: AttendanceSummary };
+  meta?: { total?: number; totalPages?: number; summary?: AttendanceSummary; timezone?: string };
 }
 
 const PATH: Record<MarkKind, string> = { check_in: 'check-in', check_out: 'check-out' };
@@ -46,8 +47,17 @@ export class AttendanceApiService {
   private readonly http = inject(HttpClient);
   private readonly url = `${environment.apiUrl}/store/attendance`;
 
+  private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly serverTimezone = signal<string | null>(null);
+
+  /**
+   * Zona horaria con la que el servidor cuenta los días y lee las correcciones.
+   * La de la sesión puede venir distinta al iniciar.
+   */
+  readonly timezone = computed(() => this.serverTimezone() ?? this.settingsFacade.timezone());
+
   status(): Observable<AttendanceStatus> {
-    return this.get('me/status');
+    return this.get<AttendanceStatus>('me/status').pipe(this.keepTimezone());
   }
 
   consent(): Observable<AttendanceConsent> {
@@ -78,7 +88,7 @@ export class AttendanceApiService {
   }
 
   live(): Observable<AttendanceLive> {
-    return this.get('live');
+    return this.get<AttendanceLive>('live').pipe(this.keepTimezone());
   }
 
   people(): Observable<AttendancePerson[]> {
@@ -121,6 +131,12 @@ export class AttendanceApiService {
       .pipe(map(({ data }) => data));
   }
 
+  private keepTimezone<T extends { timezone?: string }>() {
+    return tap<T>(({ timezone }) => {
+      if (timezone) this.serverTimezone.set(timezone);
+    });
+  }
+
   private get<T>(path: string): Observable<T> {
     return this.http.get<Envelope<T>>(`${this.url}/${path}`).pipe(map(({ data }) => data));
   }
@@ -133,6 +149,9 @@ export class AttendanceApiService {
     return this.http
       .get<Envelope<AttendanceRow[]>>(`${this.url}/${path}`, { params: params(query) })
       .pipe(
+        tap(({ meta }) => {
+          if (meta?.timezone) this.serverTimezone.set(meta.timezone);
+        }),
         map(({ data, meta }) => ({
           rows: data ?? [],
           total: meta?.total ?? 0,

@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 
-import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { clock } from '../attendance-format';
+import { AttendanceApiService } from '../services/attendance-api.service';
 import { AttendanceSessionService } from '../services/attendance-session.service';
 
 /** QUI-1375 · Acceso siempre a mano en la cabecera: marcar más tarde o marcar la salida. */
@@ -34,7 +34,7 @@ import { AttendanceSessionService } from '../services/attendance-session.service
 })
 export class AttendanceChipComponent {
   protected readonly session = inject(AttendanceSessionService);
-  private readonly settings = inject(StoreSettingsFacade);
+  private readonly api = inject(AttendanceApiService);
 
   protected readonly pending = computed(() => this.session.kind() === 'check_in');
   protected readonly icon = computed(() => {
@@ -47,7 +47,7 @@ export class AttendanceChipComponent {
     const kind = this.session.kind();
     if (kind) return kind === 'check_in' ? 'Marcar entrada' : 'Marcar salida';
     return status?.state === 'done'
-      ? `Salida ${clock(status.record?.check_out_at, this.settings.timezone())}`
+      ? `Salida ${clock(status.record?.check_out_at, this.api.timezone())}`
       : 'Sin entrada hoy';
   });
 }

@@ -4,13 +4,23 @@ import { TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
 
 import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
-import { type GeoFix, GeolocationError, GeolocationService } from '../../../ecommerce/services/geolocation.service';
+import {
+  type GeoFix,
+  GeolocationError,
+  GeolocationService,
+} from '../../../ecommerce/services/geolocation.service';
 import type { AttendanceStatus, MarkResult } from '../attendance.models';
 import { AttendanceApiService } from './attendance-api.service';
 import { AttendanceSessionService } from './attendance-session.service';
 
 const NOW = Date.parse('2027-05-03T13:00:00Z');
-const PLACE = { latitude: 4.6, longitude: -74.08, radius_m: 100, label: 'Calle 1', max_accuracy_m: 100 };
+const PLACE = {
+  latitude: 4.6,
+  longitude: -74.08,
+  radius_m: 100,
+  label: 'Calle 1',
+  max_accuracy_m: 100,
+};
 
 function status(over: Partial<AttendanceStatus> = {}): AttendanceStatus {
   return {
@@ -19,6 +29,7 @@ function status(over: Partial<AttendanceStatus> = {}): AttendanceStatus {
     closed_reason: null,
     needs_consent: false,
     server_time: new Date(NOW).toISOString(),
+    timezone: 'America/Bogota',
     next_change_at: null,
     workday: {
       work_date: '2027-05-03',
@@ -33,13 +44,25 @@ function status(over: Partial<AttendanceStatus> = {}): AttendanceStatus {
   };
 }
 
-const inside = (over: Partial<GeoFix> = {}): GeoFix => ({ lat: 4.6, lng: -74.08, accuracy_m: 10, timestamp: Date.now(), ...over });
+const inside = (over: Partial<GeoFix> = {}): GeoFix => ({
+  lat: 4.6,
+  lng: -74.08,
+  accuracy_m: 10,
+  timestamp: Date.now(),
+  ...over,
+});
 const outside = (): GeoFix => inside({ lat: 4.7 });
 const marked = (already_marked = false): MarkResult => ({
   already_marked,
   status: status({
     state: 'can_check_out',
-    record: { id: 1, check_in_at: '2027-05-03T13:00:00Z', check_out_at: null, auto_close_at: null, late_minutes: 0 },
+    record: {
+      id: 1,
+      check_in_at: '2027-05-03T13:00:00Z',
+      check_out_at: null,
+      auto_close_at: null,
+      late_minutes: 0,
+    },
   }),
 });
 const refusal = (error_code: string, message: string) =>
@@ -69,9 +92,16 @@ describe('AttendanceSessionService (QUI-1375)', () => {
   beforeEach(() => {
     jasmine.clock().install().mockDate(new Date(NOW));
     hidden = spyOnProperty(document, 'hidden').and.returnValue(false);
-    api = jasmine.createSpyObj<AttendanceApiService>('api', ['status', 'consent', 'acceptConsent', 'mark']);
+    api = jasmine.createSpyObj<AttendanceApiService>('api', [
+      'status',
+      'consent',
+      'acceptConsent',
+      'mark',
+    ]);
     api.status.and.returnValue(of(status()));
-    api.consent.and.returnValue(of({ version: 'v2', title: 'Tu ubicación', text: 'a\n\nb', accepted: false }));
+    api.consent.and.returnValue(
+      of({ version: 'v2', title: 'Tu ubicación', text: 'a\n\nb', accepted: false }),
+    );
     api.acceptConsent.and.returnValue(of({ version: 'v2', title: '', text: '', accepted: true }));
     api.mark.and.returnValue(of(marked()));
     geo = jasmine.createSpyObj<GeolocationService>('geo', ['getPermissionState', 'getPreciseFix']);
@@ -193,6 +223,55 @@ describe('AttendanceSessionService (QUI-1375)', () => {
     expect(session.isOpen()).toBeTrue();
   });
 
+  it('«Ahora no» con la ubicación bloqueada en casa: al activarla en el local se ofrece', async () => {
+    geo.getPermissionState.and.resolveTo('denied');
+    await start();
+    session.close();
+    geo.getPermissionState.and.resolveTo('granted');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(session.isOpen()).toBeTrue();
+    expect(session.view()).toBe('mark');
+  });
+
+  it('una consulta lenta no deshace la marca', async () => {
+    await start();
+    const slow = new Subject<AttendanceStatus>();
+    api.status.and.returnValue(slow);
+    const pending = session.refresh();
+    const result = marked();
+    api.mark.and.returnValue(
+      of({
+        ...result,
+        status: { ...result.status, server_time: new Date(NOW + 5_000).toISOString() },
+      }),
+    );
+    await session.mark();
+    slow.next(status());
+    slow.complete();
+    await pending;
+    expect(session.kind()).toBe('check_out');
+  });
+
+  it('al ocultarse apaga el GPS que estaba leyendo, sin contarlo como falla', async () => {
+    let signal: AbortSignal | undefined;
+    geo.getPreciseFix.and.callFake(
+      (opts) =>
+        new Promise((_, reject) => {
+          signal = opts?.signal;
+          signal?.addEventListener('abort', () => reject(new GeolocationError('timeout', '')));
+        }),
+    );
+    await start();
+    expect(signal?.aborted).toBeFalse();
+    hidden.and.returnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(signal?.aborted).toBeTrue();
+    expect(session.problem()).toBeNull();
+    expect(session.locating()).toBeFalse();
+  });
+
   it('en segundo plano no lee la ubicación', async () => {
     geo.getPreciseFix.and.callFake(async () => outside());
     await start();
@@ -240,7 +319,9 @@ describe('AttendanceSessionService (QUI-1375)', () => {
     expect(api.mark).toHaveBeenCalledTimes(1);
     const [kind, body] = api.mark.calls.mostRecent().args;
     expect(kind).toBe('check_in');
-    expect(body).toEqual(jasmine.objectContaining({ latitude: 4.6, longitude: -74.08, accuracy_m: 10 }));
+    expect(body).toEqual(
+      jasmine.objectContaining({ latitude: 4.6, longitude: -74.08, accuracy_m: 10 }),
+    );
     expect(body.age_ms).toBeGreaterThanOrEqual(0);
     answer.next(marked());
     answer.complete();
@@ -321,12 +402,20 @@ describe('AttendanceSessionService (QUI-1375)', () => {
 
   it('en la renovación vuelve a preguntar', async () => {
     api.status.and.returnValue(
-      of(status({ ...marked().status, state: 'done', next_change_at: new Date(NOW + 60_000).toISOString() })),
+      of(
+        status({
+          ...marked().status,
+          state: 'done',
+          next_change_at: new Date(NOW + 60_000).toISOString(),
+        }),
+      ),
     );
     await start();
     expect(session.isOpen()).toBeFalse();
     const tomorrow = status({ server_time: new Date(NOW + 61_000).toISOString() });
-    api.status.and.returnValue(of({ ...tomorrow, workday: { ...tomorrow.workday!, work_date: '2027-05-04' } }));
+    api.status.and.returnValue(
+      of({ ...tomorrow, workday: { ...tomorrow.workday!, work_date: '2027-05-04' } }),
+    );
     await pass(61_000);
     expect(session.isOpen()).toBeTrue();
   });

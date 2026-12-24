@@ -28,6 +28,8 @@ interface PreciseOptions {
   maxWaitMs?: number;
   targetAccuracyM?: number;
   firstFixTimeoutMs?: number;
+  /** Turns the GPS off early, with the best reading so far if there is one. */
+  signal?: AbortSignal;
 }
 
 /** Typed reason so callers can branch (e.g. silent fallback vs. toast). */
@@ -220,6 +222,7 @@ export class GeolocationService {
         }
       };
 
+      opts?.signal?.addEventListener('abort', finish, { once: true });
       watchId = navigator.geolocation.watchPosition(
         (position) => {
           const isFirstFix = !best;

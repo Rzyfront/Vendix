@@ -8,7 +8,6 @@ import {
   signal,
 } from '@angular/core';
 
-import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../../shared/components/modal/modal.component';
@@ -16,6 +15,7 @@ import { SpinnerComponent } from '../../../../../shared/components/spinner/spinn
 import { UserUiService } from '../../../../../shared/services/user-ui.service';
 import { clock, distanceText, duration, longDay } from '../attendance-format';
 import { gpsHelp } from '../attendance-gps-help';
+import { AttendanceApiService } from '../services/attendance-api.service';
 import { AttendanceSessionService } from '../services/attendance-session.service';
 
 /** Tiempo para leer «Entrada registrada» antes de cerrarse sola. */
@@ -29,19 +29,29 @@ const DONE_MS = 4_000;
   imports: [ButtonComponent, IconComponent, ModalComponent, SpinnerComponent],
   template: `
     <app-modal [isOpen]="true" title="Asistencia" size="sm" (cancel)="session.close()">
-      <div class="flex flex-col items-center gap-4 text-center" data-testid="attendance-mark" [attr.data-view]="view()">
+      <div
+        class="flex flex-col items-center gap-4 text-center"
+        data-testid="attendance-mark"
+        [attr.data-view]="view()"
+      >
         @switch (view()) {
           @case ('loading') {
             <div class="py-10"><app-spinner size="md" /></div>
           }
 
           @case ('error') {
-            <p class="py-4 text-sm text-text-secondary" role="alert">No pudimos cargar tu asistencia.</p>
-            <app-button variant="primary" [fullWidth]="true" (clicked)="session.open()">Reintentar</app-button>
+            <p class="py-4 text-sm text-text-secondary" role="alert">
+              No pudimos cargar tu asistencia.
+            </p>
+            <app-button variant="primary" [fullWidth]="true" (clicked)="session.open()"
+              >Reintentar</app-button
+            >
           }
 
           @case ('consent') {
-            <span class="flex h-14 w-14 items-center justify-center rounded-full bg-primary/10 text-primary">
+            <span
+              class="flex h-14 w-14 items-center justify-center rounded-full bg-primary/10 text-primary"
+            >
               <app-icon name="map-pin" [size]="28" />
             </span>
             @if (session.consent(); as consent) {
@@ -61,22 +71,30 @@ const DONE_MS = 4_000;
                 >
                   Aceptar y continuar
                 </app-button>
-                <app-button variant="ghost" [fullWidth]="true" (clicked)="session.close()">Ahora no</app-button>
+                <app-button variant="ghost" [fullWidth]="true" (clicked)="session.close()"
+                  >Ahora no</app-button
+                >
               </div>
             } @else if (session.message()) {
-              <app-button variant="outline" (clicked)="session.loadConsent()">Reintentar</app-button>
+              <app-button variant="outline" (clicked)="session.loadConsent()"
+                >Reintentar</app-button
+              >
             } @else {
               <div class="py-6"><app-spinner size="md" /></div>
             }
           }
 
           @case ('help') {
-            <span class="flex h-14 w-14 items-center justify-center rounded-full bg-warning/10 text-warning">
+            <span
+              class="flex h-14 w-14 items-center justify-center rounded-full bg-warning/10 text-warning"
+            >
               <app-icon name="map-pin" [size]="28" />
             </span>
             <div>
               <h3 class="text-lg font-bold text-text-primary">Activa tu ubicación</h3>
-              <p class="text-sm text-text-secondary">La necesitas para marcar. Puedes seguir usando Vendix sin ella.</p>
+              <p class="text-sm text-text-secondary">
+                La necesitas para marcar. Puedes seguir usando Vendix sin ella.
+              </p>
             </div>
             <div class="w-full space-y-3 text-left">
               @for (group of helpSteps(); track group.title) {
@@ -100,12 +118,16 @@ const DONE_MS = 4_000;
               >
                 Ya la activé
               </app-button>
-              <app-button variant="ghost" [fullWidth]="true" (clicked)="session.close()">Ahora no</app-button>
+              <app-button variant="ghost" [fullWidth]="true" (clicked)="session.close()"
+                >Ahora no</app-button
+              >
             </div>
           }
 
           @case ('marked') {
-            <span class="flex h-20 w-20 items-center justify-center rounded-full bg-success/10 text-success">
+            <span
+              class="flex h-20 w-20 items-center justify-center rounded-full bg-success/10 text-success"
+            >
               <app-icon name="check" [size]="44" />
             </span>
             <div role="status">
@@ -115,19 +137,29 @@ const DONE_MS = 4_000;
                 <p class="mt-1 text-sm text-text-secondary">{{ markedDetail() }}</p>
               }
             </div>
-            <app-button variant="primary" size="lg" [fullWidth]="true" (clicked)="session.close()">Listo</app-button>
+            <app-button variant="primary" size="lg" [fullWidth]="true" (clicked)="session.close()"
+              >Listo</app-button
+            >
           }
 
           @case ('mark') {
             <div>
               <p class="text-sm text-text-secondary first-letter:uppercase">{{ today() }}</p>
-              <p class="text-5xl font-bold tabular-nums text-text-primary" data-testid="attendance-time">{{ time() }}</p>
+              <p
+                class="text-5xl font-bold tabular-nums text-text-primary"
+                data-testid="attendance-time"
+              >
+                {{ time() }}
+              </p>
               @if (place(); as label) {
                 <p class="mt-1 text-sm text-text-secondary">{{ label }}</p>
               }
             </div>
 
-            <p class="inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 text-sm font-semibold" [class]="stateClass()">
+            <p
+              class="inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 text-sm font-semibold"
+              [class]="stateClass()"
+            >
               {{ stateText() }}
             </p>
 
@@ -159,7 +191,9 @@ const DONE_MS = 4_000;
           }
 
           @case ('done') {
-            <span class="flex h-14 w-14 items-center justify-center rounded-full bg-success/10 text-success">
+            <span
+              class="flex h-14 w-14 items-center justify-center rounded-full bg-success/10 text-success"
+            >
               <app-icon name="user-check" [size]="28" />
             </span>
             <h3 class="text-lg font-bold text-text-primary">Asistencia completa</h3>
@@ -169,7 +203,9 @@ const DONE_MS = 4_000;
           }
 
           @case ('closed') {
-            <span class="flex h-14 w-14 items-center justify-center rounded-full bg-text-secondary/10 text-text-secondary">
+            <span
+              class="flex h-14 w-14 items-center justify-center rounded-full bg-text-secondary/10 text-text-secondary"
+            >
               <app-icon name="clock" [size]="28" />
             </span>
             <p class="text-sm text-text-secondary">{{ closedText() }}</p>
@@ -177,7 +213,9 @@ const DONE_MS = 4_000;
         }
 
         @if (session.message(); as message) {
-          <p class="w-full rounded-xl bg-error/10 px-3 py-2 text-sm text-error" role="alert">{{ message }}</p>
+          <p class="w-full rounded-xl bg-error/10 px-3 py-2 text-sm text-error" role="alert">
+            {{ message }}
+          </p>
         }
 
         @if (view() === 'mark' || view() === 'done' || view() === 'closed') {
@@ -195,7 +233,7 @@ const DONE_MS = 4_000;
 })
 export class AttendanceMarkModalComponent {
   protected readonly session = inject(AttendanceSessionService);
-  private readonly settings = inject(StoreSettingsFacade);
+  private readonly api = inject(AttendanceApiService);
   private readonly userUi = inject(UserUiService);
 
   protected readonly view = this.session.view;
@@ -206,7 +244,10 @@ export class AttendanceMarkModalComponent {
     window.matchMedia?.('(display-mode: standalone)').matches ?? false,
   );
   protected readonly helpSteps = computed(() => {
-    const device = { title: this.help.phone ? 'En tu teléfono' : 'En tu computador', steps: this.help.device };
+    const device = {
+      title: this.help.phone ? 'En tu teléfono' : 'En tu computador',
+      steps: this.help.device,
+    };
     const browser = { title: 'En Vendix', steps: this.help.browser };
     // Primero lo que falla: el permiso de la página o la ubicación del equipo.
     return this.session.problem() === 'permission_denied' ? [browser, device] : [device, browser];
@@ -216,8 +257,12 @@ export class AttendanceMarkModalComponent {
   protected readonly time = computed(() => this.clock(this.now()));
   protected readonly today = computed(() => longDay(this.session.status()?.workday?.work_date));
   protected readonly place = computed(() => this.session.status()?.place?.label ?? '');
-  protected readonly checkIn = computed(() => this.clock(this.session.status()?.record?.check_in_at));
-  protected readonly checkOut = computed(() => this.clock(this.session.status()?.record?.check_out_at));
+  protected readonly checkIn = computed(() =>
+    this.clock(this.session.status()?.record?.check_in_at),
+  );
+  protected readonly checkOut = computed(() =>
+    this.clock(this.session.status()?.record?.check_out_at),
+  );
 
   /** Minutos desde la hora de entrada; negativo si aún no llega. */
   private readonly sinceStart = computed(() => {
@@ -244,7 +289,8 @@ export class AttendanceMarkModalComponent {
   protected readonly gpsText = computed(() => {
     if (this.session.problem() === 'timeout') return 'No logramos ubicarte. Intenta de nuevo.';
     const position = this.session.position();
-    if (!position) return this.session.kind() === 'check_in' ? 'Se usará tu ubicación al marcar' : '';
+    if (!position)
+      return this.session.kind() === 'check_in' ? 'Se usará tu ubicación al marcar' : '';
     const distance = distanceText(position.distance_m);
     return {
       in_range: `Estás a ${distance}, dentro del rango`,
@@ -286,7 +332,8 @@ export class AttendanceMarkModalComponent {
     const status = this.session.status();
     const { closed_reason, workday } = status ?? {};
     if (status?.state !== 'closed') return 'No tienes que marcar asistencia.';
-    if (closed_reason === 'too_early') return `La entrada se marca desde las ${this.clock(workday?.mark_from_at)}.`;
+    if (closed_reason === 'too_early')
+      return `La entrada se marca desde las ${this.clock(workday?.mark_from_at)}.`;
     if (closed_reason === 'too_late') {
       return `La entrada se podía marcar hasta las ${this.clock(workday?.mark_until_at)}. Pide a quien administra la tienda que la registre.`;
     }
@@ -309,6 +356,6 @@ export class AttendanceMarkModalComponent {
   }
 
   private clock(at: string | number | null | undefined): string {
-    return clock(at, this.settings.timezone());
+    return clock(at, this.api.timezone());
   }
 }

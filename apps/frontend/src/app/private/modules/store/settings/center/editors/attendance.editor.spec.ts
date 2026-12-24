@@ -14,6 +14,7 @@ import {
 } from '../../../../ecommerce/services/geolocation.service';
 import type { AttendanceSettingsView } from '../../../attendance/attendance.models';
 import { AttendanceApiService } from '../../../attendance/services/attendance-api.service';
+import { AttendanceSessionService } from '../../../attendance/services/attendance-session.service';
 import { SettingsDraftService } from '../settings-draft.service';
 import { AttendanceEditor } from './attendance.editor';
 
@@ -64,6 +65,7 @@ const view = (): AttendanceSettingsView => ({
 describe('AttendanceEditor (QUI-1375)', () => {
   let api: jasmine.SpyObj<AttendanceApiService>;
   let auth: { storeSettings: ReturnType<typeof signal>; updateStoreSettings: jasmine.Spy };
+  const session = { refresh: jasmine.createSpy('refresh') };
   let geo: { getPreciseFix: jasmine.Spy };
   let draft: Parameters<SettingsDraftService['register']>[0];
   let fixture: ComponentFixture<AttendanceEditor>;
@@ -104,6 +106,7 @@ describe('AttendanceEditor (QUI-1375)', () => {
           useValue: { currencyDecimals: () => 0, currencyFormatStyle: () => 'comma_dot' },
         },
         { provide: AuthFacade, useValue: auth },
+        { provide: AttendanceSessionService, useValue: session },
         { provide: GeolocationService, useValue: geo },
         {
           provide: GeocodingService,
@@ -252,6 +255,16 @@ describe('AttendanceEditor (QUI-1375)', () => {
       attendance: { enabled: true },
     });
     expect(draft.dirty()).toBeFalse();
+  });
+
+  it('cambiar el punto con la función encendida actualiza a quien tiene la sesión abierta', async () => {
+    await open();
+    session.refresh.calls.reset();
+    editor.usePlace({ label: 'x'.repeat(400), latitude: 4.7, longitude: -74.1 });
+    api.saveSettings.and.returnValue(of(view()));
+    await draft.save();
+    expect(api.saveSettings.calls.mostRecent().args[0].place_label?.length).toBe(255);
+    expect(session.refresh).toHaveBeenCalledTimes(1);
   });
 
   it('apagarla guarda solo el interruptor; si falla, nada cambia', async () => {
