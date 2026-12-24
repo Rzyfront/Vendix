@@ -102,6 +102,7 @@ export interface KitchenOrderSyncPort {
       reason: string;
       ticketId: number;
       wasPending: boolean;
+      readyOrderItemIds?: number[];
     },
   ): Promise<void>;
 }
@@ -5186,7 +5187,11 @@ export class KitchenFireService {
    * `already_delivered`) so the KDS toasts are actionable instead of
    * the generic dev-message.
    */
-  async cancelTicket(ticketId: number, requestedDisposition?: 'reuse' | 'waste') {
+  async cancelTicket(
+    ticketId: number,
+    requestedDisposition?: 'reuse' | 'waste',
+    reason?: string,
+  ) {
     const { ticket, store_id } = await this.getTicketForStore(ticketId);
 
     // Ver `startPreparation` — station-lock guard uniforme.
@@ -5387,6 +5392,13 @@ export class KitchenFireService {
         });
         posted.push({ orderItemId, organizationId: consumed[0].organization_id, totalCost });
       }
+      // QUI-1349 — platos ya listos de un ticket a medias: al cancelarlos se
+      // pierde su estado, así que la orden lo guarda en su historial.
+      const readyRows = await tx.kitchen_ticket_items.findMany({
+        where: { kitchen_ticket_id: ticketId, status: 'ready' },
+        select: { order_item_id: true },
+      });
+      const readyIds = new Set(readyRows.map((row) => Number(row.order_item_id)));
       await tx.kitchen_ticket_items.updateMany({
         where: { kitchen_ticket_id: ticketId, status: { not: 'delivered' } },
         data: { status: 'cancelled', updated_at: new Date() },
@@ -5409,13 +5421,17 @@ export class KitchenFireService {
             })
           : [];
         if (liveLines.length > 0) {
+          const readyOrderItemIds = liveLines
+            .map((l: { id: number }) => l.id)
+            .filter((id: number) => readyIds.has(id));
           await orderSync!.cancelItemsFromKitchenInTx(tx, {
             orderId: ticket.order_id,
             orderItemIds: liveLines.map((l: { id: number }) => l.id),
             disposition,
-            reason: 'Cancelado en cocina',
+            reason: reason?.trim() || 'Cancelado en cocina',
             ticketId,
             wasPending: ticket.status === 'pending',
+            ...(readyOrderItemIds.length > 0 && { readyOrderItemIds }),
           });
         }
       }

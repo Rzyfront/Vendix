@@ -1,0 +1,495 @@
+import { Workbook } from 'exceljs';
+import type { Response } from 'express';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ResponseService } from '@common/responses/response.service';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import {
+  NIGHT_NOT_SLEPT_REASON,
+  NIGHT_NOT_SOLD_REASON,
+} from '../hospitality/reservations/folio/night-release-reasons';
+import { SaleReversalsController } from './sale-reversals.controller';
+import { ReportFilterLabelsService } from './services/report-filter-labels.service';
+import { SaleReversalsAnalyticsService } from './services/sale-reversals/sale-reversals-analytics.service';
+
+/**
+ * QUI-1349 — the period of the fixture (store in Bogotá):
+ *  - #1 a dish delivered at 12:10 and cancelled at 12:40 by Ana;
+ *  - #2 a whole order cancelled before the history existed (nobody recorded);
+ *  - #3 one of two coffees cancelled as a test;
+ *  - #4 a refund of 11.900 in cash.
+ */
+const at = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
+
+const line = (partial: Record<string, unknown>) => ({
+  id: 1,
+  order_id: 1,
+  product_id: 1,
+  product_name: 'Hamburguesa',
+  quantity: 1,
+  weight: null,
+  price_unit_quantity: null,
+  total_price: '10000',
+  tax_amount_item: '800',
+  tax_rows: 1,
+  tax_total: '800',
+  stock_units: 1,
+  cost_price: '4000',
+  cancelled_at: null,
+  cancellation_reason: null,
+  cancellation_type: null,
+  fired: false,
+  prepared: true,
+  delivered_at: null,
+  delivered_by: null,
+  ...partial,
+});
+
+const sale = (id: number, extra: Record<string, unknown> = {}) => ({
+  id,
+  order_number: `ORD-${id}`,
+  created_at: at('16:00'),
+  state: 'finished',
+  grand_total: '10800',
+  customer_name: null,
+  seller_id: 8,
+  seller_name: 'Luis Mesero',
+  table_name: 'Mesa 4',
+  ...extra,
+});
+
+const ANSWERS: Array<[RegExp, unknown[]]> = [
+  [/AS revenue/, [{ revenue: '100000' }]],
+  [
+    /oi\.cancelled_at >=/,
+    [
+      line({
+        cancelled_at: at('17:40'),
+        cancellation_reason: 'Demora: esperó mucho',
+        cancellation_type: 'delivered_waste',
+        fired: true,
+        delivered_at: at('17:10'),
+        delivered_by: 'Luis Mesero',
+      }),
+    ],
+  ],
+  [
+    /has_refunded_lines/,
+    [
+      {
+        id: 2,
+        cancelled_at: at('18:00'),
+        internal_notes: JSON.stringify({ _flow_metadata: { cancellation_reason: 'no lo quiere' } }),
+        event_id: null,
+        event_reason: null,
+        actor_user_id: null,
+        actor_label: null,
+        actor_type: null,
+        subtotal_amount: '20000',
+        tax_amount: '1600',
+        grand_total: '26600',
+        tip_amount: '0',
+        shipping_tax_amount: '0',
+        has_refunded_lines: false,
+      },
+    ],
+  ],
+  // Parts of a line cancelled at any time: before the general one below.
+  [/AS units_before/, []],
+  [
+    /'partial' = 'true'/,
+    [
+      {
+        id: 31,
+        order_id: 3,
+        order_item_id: 3,
+        event_type: 'item_cancelled',
+        created_at: at('19:00'),
+        actor_user_id: 7,
+        actor_label: 'Ana Ruiz',
+        actor_type: 'user',
+        payload: { partial: true, quantity_cancelled: 1, reason: 'Prueba', product_name: 'Café' },
+      },
+    ],
+  ],
+  // Before the refunds: this query also mentions them.
+  [/FROM payments p/, []],
+  [
+    /FROM refunds r/,
+    [
+      {
+        id: 41,
+        order_id: 4,
+        created_at: at('20:00'),
+        amount: '11900',
+        tax_refund: '1900',
+        reason: 'Producto en mal estado',
+        refund_method: 'cash',
+        person_id: 7,
+        person_name: 'Ana Ruiz',
+        payment_paid_at: at('18:30'),
+        session_closed_at: null,
+      },
+    ],
+  ],
+  [/oi\.order_id = ANY/, [line({ id: 2, order_id: 2, product_name: 'Pizza', prepared: false, total_price: '20000', tax_total: '1600', cost_price: null })]],
+  [/oi\.id = ANY/, [line({ id: 3, order_id: 3, product_name: 'Café', total_price: '5000', tax_rows: 0, tax_total: null, tax_amount_item: null })]],
+  [
+    /DISTINCT ON \(e\.order_item_id\)/,
+    [
+      {
+        id: 11,
+        order_id: 1,
+        order_item_id: 1,
+        event_type: 'item_delivery_reverted',
+        created_at: at('17:40'),
+        actor_user_id: 7,
+        actor_label: 'Ana Ruiz',
+        actor_type: 'user',
+        payload: {},
+      },
+    ],
+  ],
+  [/kitchen_ticket_items/, [{ order_item_id: 1, fired_at: at('16:50'), ready_at: at('17:05') }]],
+  [/inventory_transactions/, [{ order_item_id: 1, cost: '3500' }]],
+  [/FROM refund_items ri\s+JOIN order_items/, [{ refund_id: 41, product_id: 5, product_name: 'Jugo', quantity: 2, refund_amount: '11900' }]],
+  [/o\.order_number/, [sale(1), sale(2, { state: 'cancelled' }), sale(3), sale(4)]],
+  [/cash_register_movements/, []],
+];
+
+describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
+  const queries: Array<{ text: string; values: unknown[] }> = [];
+  let industries: string[];
+  let emptyBefore: boolean;
+
+  const prisma = {
+    stores: { findFirst: jest.fn(async () => ({ name: 'Sede Norte', industries })) },
+    store_settings: { findFirst: jest.fn(async () => null), findUnique: jest.fn(async () => null) },
+    users: { findMany: jest.fn(async () => [{ id: 7, first_name: 'Ana', last_name: 'Ruiz' }]) },
+    withoutScope: () => ({
+      $queryRaw: async (sql: { sql: string; values: unknown[] }) => {
+        queries.push({ text: sql.sql, values: sql.values });
+        // The previous period has nothing.
+        const dates = sql.values.filter((v): v is Date => v instanceof Date);
+        if (emptyBefore && dates.some((d) => d < at('00:00'))) return [];
+        // First by position in the text: a query can mention another's table.
+        const answer = ANSWERS.find(([pattern]) => pattern.test(sql.sql));
+        if (!answer) throw new Error(`unexpected query: ${sql.sql}`);
+        return answer[1];
+      },
+    }),
+  };
+  const service = new SaleReversalsAnalyticsService(prisma as never);
+  const controller = new SaleReversalsController(
+    service,
+    new ResponseService(),
+    new ReportFilterLabelsService(prisma as never),
+  );
+  const period = { date_from: '2026-12-10', date_to: '2026-12-10' };
+
+  beforeEach(() => {
+    queries.length = 0;
+    industries = ['restaurant'];
+    emptyBefore = true;
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 1, organization_id: 9, is_super_admin: false, is_owner: false });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('el plato entregado y cancelado trae mesero, quién canceló, horas, motivo y valor', async () => {
+    const { data } = await service.getList({ ...period, view: 'kitchen' } as never);
+    expect(data[0]).toMatchObject({
+      order_number: 'ORD-1',
+      table_name: 'Mesa 4',
+      seller_name: 'Luis Mesero',
+      person_name: 'Ana Ruiz',
+      stage: 'delivered',
+      delivered_at: at('17:10'),
+      at: at('17:40'),
+      reason: 'Demora: esperó mucho',
+      reason_label: 'Demora',
+      amount: 10800,
+      food: 'lost',
+      cost: 3500, // ingredients of the recipe, not the 4.000 saved in the sale
+    });
+  });
+
+  it('una orden cancelada suma su total, y sin historia dice «Sin registro»', async () => {
+    const { data } = await service.getList({ ...period, view: 'sales' } as never);
+    const order = (data as any[]).find((s) => s.order_id === 2);
+    expect(order.cancelled_amount).toBe(26600);
+    expect(order.movements.map((m: any) => m.product_name).sort()).toEqual([
+      'Envío, propina y descuentos',
+      'Pizza',
+    ]);
+    expect(new Set(order.movements.map((m: any) => m.person_name))).toEqual(new Set(['Sin registro']));
+    expect(order.movements[0].reason_label).toBe('Cliente cambió de opinión');
+  });
+
+  it('lo que canceló el sistema no queda a nombre de nadie, aunque el historial traiga un usuario', async () => {
+    const orders = ANSWERS.find(([p]) => p.source === 'has_refunded_lines')![1] as any[];
+    const before = { ...orders[0] };
+    Object.assign(orders[0], {
+      event_id: 50, actor_user_id: 7, actor_label: 'Ana Ruiz', actor_type: 'user',
+      event_reason: 'Pago en línea no completado en 2 horas: cancelación automática',
+    });
+    const { data } = await service.getList({ ...period, view: 'sales' } as never);
+    Object.assign(orders[0], before);
+    const order = (data as any[]).find((s) => s.order_id === 2);
+    expect(new Set(order.movements.map((m: any) => m.person_name))).toEqual(new Set(['Automático']));
+  });
+
+  /** Changes what one query answers, only inside `run`. */
+  const answering = async (source: string, rows: unknown[], run: () => Promise<void>) => {
+    const answer = ANSWERS.find(([p]) => p.source === source)!;
+    const before = answer[1];
+    answer[1] = rows;
+    try {
+      await run();
+    } finally {
+      answer[1] = before;
+    }
+  };
+
+  it('una venta pagada y luego cancelada conserva quién la cobró y avisa si fue cerca del cierre', async () => {
+    const paid = {
+      order_id: 4, paid_at: at('18:30'), collector_id: 7, collector_name: 'Ana Ruiz',
+      method: 'Efectivo', is_cash: true,
+    };
+    await answering('FROM payments p', [paid], () =>
+      answering('cash_register_movements', [{ order_id: 4, closed_at: at('20:30') }], async () => {
+        const { data } = await service.getList({ ...period, view: 'refunds' } as never);
+        expect(data[0]).toMatchObject({ collector_name: 'Ana Ruiz', payment_methods: ['Efectivo'] });
+        const { review } = await service.getSummary(period as never);
+        expect(review.signals.map((s) => s.type)).toContain('same_person_near_close');
+      }),
+    );
+    // The money of a cancelled order stays in `cancelled`: only if it was received.
+    const sql = queries.find((q) => /FROM payments p/.test(q.text))!.text.replace(/\s+/g, ' ');
+    expect(sql).toContain("p.state = 'cancelled' AND ( (o.state = 'cancelled' AND p.paid_at IS NOT NULL)");
+    expect(sql).toContain('r.payment_id = p.id');
+  });
+
+  it('un consumo cargado a la habitación es una venta, no una cancelación', async () => {
+    await service.getSummary(period as never);
+    const reads = queries.filter((q) => /has_refunded_lines/.test(q.text));
+    expect(reads).toHaveLength(2); // the period and the previous one
+    for (const { text } of reads) {
+      expect(text.replace(/\s+/g, ' ')).toContain(
+        'NOT EXISTS ( SELECT 1 FROM lodging_room_charges rc WHERE rc.source_order_id = o.id )',
+      );
+    }
+  });
+
+  it('cambiar una reserva de hotel no cuenta sus noches viejas como canceladas', async () => {
+    await service.getSummary(period as never);
+    const reads = queries.filter((q) => /oi\.cancelled_at >=/.test(q.text));
+    expect(reads).toHaveLength(2); // the period and the previous one
+    for (const { text, values } of reads) {
+      expect(text).toContain('oi.cancellation_reason IS DISTINCT FROM');
+      expect(values).toContain(NIGHT_NOT_SOLD_REASON);
+    }
+  });
+
+  it('las noches no dormidas por salida anticipada son automáticas y se pueden excluir', async () => {
+    const night = line({
+      cancelled_at: at('17:40'), cancellation_reason: NIGHT_NOT_SLEPT_REASON,
+      cancellation_type: 'before_fire', prepared: false,
+    });
+    await answering('oi\\.cancelled_at >=', [night], () =>
+      answering('DISTINCT ON \\(e\\.order_item_id\\)', [], async () => {
+        const list = async (extra: object) =>
+          (await service.getList({ ...period, view: 'cancellations', ...extra } as never)).data as any[];
+        expect((await list({})).find((r) => r.order_id === 1)).toMatchObject({
+          reason_category: 'automatic', person_name: 'Automático', tags: ['automatic'],
+        });
+        expect((await list({ exclude: ['automatic'] })).some((r) => r.order_id === 1)).toBe(false);
+      }),
+    );
+  });
+
+  it.each([
+    [{ kitchen_ready: true }, 'ready'],
+    [{}, 'sent'],
+  ])('un plato de un ticket a medias toma su etapa del historial: %j → %s', async (payload, stage) => {
+    const dish = line({
+      cancelled_at: at('17:40'), cancellation_reason: 'Agotado',
+      cancellation_type: 'after_fire_waste', fired: true,
+    });
+    const event = {
+      id: 11, order_id: 1, order_item_id: 1, event_type: 'item_cancelled', created_at: at('17:40'),
+      actor_user_id: 7, actor_label: 'Ana Ruiz', actor_type: 'user', payload,
+    };
+    await answering('oi\\.cancelled_at >=', [dish], () =>
+      answering('DISTINCT ON \\(e\\.order_item_id\\)', [event], () =>
+        answering('kitchen_ticket_items', [{ order_item_id: 1, fired_at: at('16:50'), ready_at: null }], async () => {
+          const { data } = await service.getList({ ...period, view: 'kitchen' } as never);
+          expect((data as any[]).find((r) => r.order_id === 1)).toMatchObject({ stage });
+        }),
+      ),
+    );
+  });
+
+  it.each([
+    ['Reserva H-0025 cancelada: cambio de planes', 'cambio de planes'],
+    ['Reserva H-0025 marcada como no-show: no llegó', 'no llegó'],
+    ['Reserva H-0025 cancelada', null],
+  ])('la reserva de hotel cancelada conserva su motivo: «%s»', async (internal_notes, reason) => {
+    const [order] = ANSWERS.find(([p]) => p.source === 'has_refunded_lines')![1] as object[];
+    await answering('has_refunded_lines', [{ ...order, internal_notes }], async () => {
+      const { data } = await service.getList({ ...period, view: 'sales' } as never);
+      const sale = (data as any[]).find((s) => s.order_id === 2);
+      expect(sale.movements[0]).toMatchObject({ reason, person_name: 'Sin registro' });
+    });
+  });
+
+  it('el costo de cocina reparte lo enviado aunque parte se cancelara antes del período', async () => {
+    const costWith = async (rows: unknown[]) => {
+      let cost: number | null = null;
+      await answering('AS units_before', rows, async () => {
+        const { data } = await service.getList({ ...period, view: 'kitchen' } as never);
+        cost = (data as any[])[0].cost;
+      });
+      return cost;
+    };
+    const cut = { order_item_id: 1, units_before: '2' };
+    // Two were sent for 3.500; one was already cancelled days before the period.
+    expect(await costWith([{ ...cut, created_at: at('16:55') }])).toBe(1750);
+    // Cancelled before sending: it never took ingredients.
+    expect(await costWith([{ ...cut, created_at: at('16:40') }])).toBe(3500);
+  });
+
+  it('el filtro de personas las ofrece todas', async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      id: 500 + i, order_id: 3, order_item_id: 3, event_type: 'item_cancelled', created_at: at('19:00'),
+      actor_user_id: 100 + i, actor_label: `Persona ${i}`, actor_type: 'user',
+      payload: { partial: true, quantity_cancelled: 1, reason: 'Agotado' },
+    }));
+    await answering("'partial' = 'true'", rows, async () => {
+      const { people } = await service.getSummary(period as never);
+      expect(people.filter((p) => p.id >= 100)).toHaveLength(60);
+    });
+  });
+
+  it('marca como masivas las cancelaciones seguidas aunque cambie el minuto, y no las espaciadas', async () => {
+    const source = "oi\\.cancelled_at >=";
+    const cancelledEvery = (seconds: number) =>
+      Array.from({ length: 12 }, (_, i) =>
+        line({
+          id: 100 + i,
+          order_id: 100 + i,
+          cancelled_at: new Date(at('17:00').getTime() + 30_000 + i * seconds * 1000),
+          cancellation_reason: 'Agotado',
+        }),
+      );
+    const bulkRows = async (rows: unknown[]) => {
+      let count = 0;
+      await answering(source, rows, async () => {
+        const { data } = await service.getList({
+          ...period, view: 'cancellations', reason_category: ['out_of_stock'], limit: 100,
+        } as never);
+        count = (data as any[]).filter((r) => r.tags.includes('bulk')).length;
+      });
+      return count;
+    };
+    expect(await bulkRows(cancelledEvery(5))).toBe(12); // 6 before and 6 after 17:01
+    expect(await bulkRows(cancelledEvery(60))).toBe(0);
+  });
+
+  it('el resumen separa lo cancelado de lo devuelto y no inventa crecimiento', async () => {
+    const summary = await service.getSummary(period as never);
+    expect(summary.cancellations).toMatchObject({
+      amount: 10800 + 26600 + 5000,
+      sales: 3,
+      cancelled_orders: 1,
+      rate: 40, // (10.000 + 25.000 + 5.000) / 100.000, sin impuestos
+      previous_amount: 0,
+      amount_growth: null,
+    });
+    expect(summary.refunds).toMatchObject({
+      amount: 11900,
+      count: 1,
+      median_minutes_since_payment: 90,
+    });
+    expect(summary.refunds.by_product[0]).toMatchObject({ label: 'Jugo', count: 2 });
+    expect(summary.cancellations.by_hour.map((h) => h.key)).toEqual(['12', '13', '14']);
+    expect(summary.kitchen?.lost).toEqual({ count: 1, cost: 3500 });
+    // Envío, propina y descuentos suman en el total, pero no son un producto.
+    expect(summary.cancellations.by_product.map((p) => p.label).sort()).toEqual([
+      'Café', 'Hamburguesa', 'Pizza',
+    ]);
+    expect(summary.review.signals.map((s) => s.type)).toContain('delivered_cancelled');
+  });
+
+  it('filtra por persona y motivo, y deja por fuera las pruebas', async () => {
+    const amounts = async (extra: object) =>
+      (await service.getSummary({ ...period, ...extra } as never)).cancellations.amount;
+    expect(await amounts({ person_user_id: [0] })).toBe(26600);
+    expect(await amounts({ reason_category: ['delay'] })).toBe(10800);
+    expect(await amounts({ exclude: ['test'] })).toBe(37400);
+  });
+
+  it('lo que no pasa por cocina no cuenta en Cocina', async () => {
+    const { data } = await service.getList({ ...period, view: 'kitchen' } as never);
+    expect((data as any[]).map((r) => r.product_name)).toEqual(['Hamburguesa', 'Café']);
+  });
+
+  it('cocina solo existe en restaurantes', async () => {
+    industries = ['retail'];
+    expect((await service.getSummary(period as never)).kitchen).toBeNull();
+    expect(await service.getList({ ...period, view: 'kitchen' } as never)).toMatchObject({ total: 0 });
+  });
+
+  it('toda consulta principal filtra la tienda y sin tienda no lee nada', async () => {
+    await service.getSummary(period as never);
+    for (const q of queries) {
+      if (/FROM refund_items ri\s+JOIN order_items/.test(q.text)) continue; // by refund id
+      if (/inventory_transactions/.test(q.text)) {
+        expect(q.values).toContain(9); // by organization and by lines of this store
+        continue;
+      }
+      expect(q.text).toMatch(/store_id = /);
+      expect(q.values).toContain(1);
+    }
+    queries.length = 0;
+    (RequestContextService.getContext as jest.Mock).mockReturnValue(undefined);
+    await expect(service.getSummary(period as never)).rejects.toThrow();
+    expect(queries).toHaveLength(0);
+  });
+
+  it('las tres rutas piden el permiso de reportes', () => {
+    for (const name of ['getSummary', 'getList', 'export'] as const) {
+      expect(
+        Reflect.getMetadata(PERMISSIONS_KEY, SaleReversalsController.prototype[name]),
+      ).toEqual(['store:analytics:read']);
+    }
+  });
+
+  const download = async (query: object) => {
+    let body: Buffer | undefined;
+    const res = {
+      set: jest.fn(),
+      setHeader: jest.fn(),
+      send: (b: Buffer) => (body = b),
+      end: (b: Buffer) => (body = b),
+    } as unknown as Response;
+    await controller.export(query as never, res);
+    const workbook = new Workbook();
+    await workbook.xlsx.load(body as never);
+    return workbook;
+  };
+
+  it('el Excel trae una hoja por pestaña y los filtros con tienda y persona', async () => {
+    const workbook = await download({ ...period, person_user_id: [7, 0], exclude: ['bulk'] });
+    const names = workbook.worksheets.map((w) => w.name);
+    for (const name of ['Por venta', 'Cancelaciones', 'Cocina', 'Devoluciones', 'Para revisar']) {
+      expect(names).toContain(name);
+    }
+    const text = JSON.stringify(workbook.worksheets.map((w) => w.getSheetValues()));
+    expect(text).toContain('Sede Norte');
+    expect(text).toContain('Ana Ruiz, Sin registro');
+    expect(text).toContain('Masivas o de soporte');
+    industries = ['retail'];
+    expect((await download(period)).worksheets.map((w) => w.name)).not.toContain('Cocina');
+  });
+});

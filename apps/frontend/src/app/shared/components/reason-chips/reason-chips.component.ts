@@ -1,11 +1,11 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import { CANCEL_REASON_PRESETS } from '../../constants/cancel-reasons.constant';
+import { CANCEL_REASON_PRESETS, isReasonSelected } from '../../constants/cancel-reasons.constant';
 
 /**
  * QUI-1308 — motivos rápidos como pastillas. Tocar una emite su texto para
  * que la pantalla llene su campo de motivo; el campo sigue siendo editable y
- * se puede escribir uno propio. La pastilla cuyo texto coincide con el campo
- * queda marcada.
+ * se puede escribir uno propio. La pastilla cuyo texto coincide con el campo,
+ * solo o seguido de «: comentario», queda marcada.
  */
 @Component({
   selector: 'app-reason-chips',
@@ -38,7 +38,7 @@ export class ReasonChipsComponent {
   readonly picked = output<string>();
 
   isSelected(reason: string): boolean {
-    return (this.selected() ?? '').trim() === reason;
+    return isReasonSelected(this.selected(), reason);
   }
 
   chipClass(reason: string): string {

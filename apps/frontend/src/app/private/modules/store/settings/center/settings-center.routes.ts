@@ -1,6 +1,7 @@
 import type { Routes } from '@angular/router';
 
 import { settingsCenterGuard } from './settings-center.guard';
+import { SETTINGS_HOSTED_ROUTES } from './settings-hosted.routes';
 import { settingsLeaveGuard } from './settings-leave.guard';
 
 /**
@@ -8,7 +9,8 @@ import { settingsLeaveGuard } from './settings-leave.guard';
  * section. Not linked from the menu until `SETTINGS_SECTIONS_MENU_ENABLED`.
  *
  * A section that gets its own editors declares its path before `:section`,
- * with the same two guards and `data: { section: '<id>' }`.
+ * with `settingsCenterGuard`, `settingsLeaveGuard` and `data: { section: '<id>' }`.
+ * An editor of one tab is a page of `:section` (`settings-hosted.routes.ts`).
  */
 export const SETTINGS_CENTER_ROUTES: Routes = [
   {
@@ -35,7 +37,8 @@ export const SETTINGS_CENTER_ROUTES: Routes = [
         path: ':section',
         title: 'Configuración - Vendix',
         canActivate: [settingsCenterGuard],
-        canDeactivate: [settingsLeaveGuard],
+        // Each page asks before leaving with unsaved changes; asking here too would ask twice.
+        children: SETTINGS_HOSTED_ROUTES,
         loadComponent: () => import('./pages/settings-section.page').then((c) => c.SettingsSectionPage),
       },
     ],

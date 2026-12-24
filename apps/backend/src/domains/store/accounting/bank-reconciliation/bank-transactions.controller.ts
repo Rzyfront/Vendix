@@ -46,11 +46,13 @@ export class BankTransactionsController {
   async importStatement(
     @UploadedFile() file: Express.Multer.File,
     @Body('bank_account_id') bank_account_id: string,
+    @Body('column_mapping') column_mapping?: string,
   ) {
     const result = await this.bank_transactions_service.importStatement(
       +bank_account_id,
       file.buffer,
       file.originalname,
+      column_mapping,
     );
     // QUI-1004 — una fila en el registro de cargas masivas de la tienda. Los
     // movimientos ya importados antes cuentan como omitidos; las líneas que
@@ -81,11 +83,13 @@ export class BankTransactionsController {
   async previewImport(
     @UploadedFile() file: Express.Multer.File,
     @Body('bank_account_id') bank_account_id: string,
+    @Body('column_mapping') column_mapping?: string,
   ) {
     const result = await this.bank_transactions_service.previewImport(
       +bank_account_id,
       file.buffer,
       file.originalname,
+      column_mapping,
     );
     // QUI-1004 — aviso si esta tienda ya importó este mismo extracto.
     const file_info = await this.bulk_upload_logs.describeFile(
