@@ -115,9 +115,9 @@ export class JournalEntriesService {
       ...(entry_type && { entry_type: entry_type as any }),
       ...(status && { status: status as any }),
       ...(source_type && { source_type }),
-      ...(date_from && {
+      ...((date_from || date_to) && {
         entry_date: {
-          gte: new Date(date_from),
+          ...(date_from && { gte: new Date(date_from) }),
           ...(date_to && { lte: new Date(date_to) }),
         },
       }),

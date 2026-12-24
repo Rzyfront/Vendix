@@ -14,6 +14,8 @@ import { resolveCreatedRange } from '../domains/store/customers/crm/conversation
 import { OrgMovementQueryDto } from '../domains/organization/inventory/movements/dto/org-movement-query.dto';
 import { OrgMovementsService } from '../domains/organization/inventory/movements/org-movements.service';
 import { OrganizationOrdersService } from '../domains/organization/orders/organization-orders.service';
+import { OrgPayrollService } from '../domains/organization/payroll/org-payroll.service';
+import { JournalEntriesService as PlatformJournalEntriesService } from '../domains/superadmin/accounting/journal-entries/journal-entries.service';
 import { OrganizationAuditService } from '../domains/organization/audit/audit.service';
 
 /**
@@ -66,7 +68,7 @@ function client(name: string, seen: Where[]): Record<string, any> {
 const LISTS: Array<{
   name: string;
   column: string;
-  run: (seen: Where[], from: string, to: string) => Promise<unknown>;
+  run: (seen: Where[], from?: string, to?: string) => Promise<unknown>;
 }> = [
   {
     name: 'movimientos de inventario',
@@ -176,6 +178,56 @@ describe('Rango de fechas de las listas', () => {
     ]);
   });
 
+  it.each(LISTS)(
+    '$name: sólo «Desde» o sólo «Hasta» deja libre el otro lado',
+    async ({ column, run }) => {
+      const seen: Where[] = [];
+      await run(seen, '2026-12-01T08:00', undefined);
+      await run(seen, undefined, '2026-12-12T18:30');
+      expect(seen.map((where) => where[column])).toEqual([
+        { gte: GTE_HOUR },
+        { lte: LTE_HOUR },
+      ]);
+    },
+  );
+
+  it.each([
+    {
+      name: 'nómina de la organización',
+      column: 'period_start',
+      run: (seen: Where[], query: object) =>
+        bare(OrgPayrollService, {
+          orgPrisma: client('payroll_runs', seen),
+          requireOrgId: () => 1,
+        }).listRuns(query),
+    },
+    {
+      name: 'asientos de la plataforma',
+      column: 'entry_date',
+      run: (seen: Where[], query: object) =>
+        bare(PlatformJournalEntriesService, {
+          prisma: client('accounting_entries', seen),
+          requireContext: async () => ({
+            organization_id: 1,
+            accounting_entity_id: 1,
+          }),
+        }).findAll(query),
+    },
+  ])('$name: cada extremo filtra por su cuenta', async ({ column, run }) => {
+    const seen: Where[] = [];
+    const [date_from, date_to] = ['2026-12-01', '2026-12-12'];
+    for (const query of [{ date_from }, { date_to }, { date_from, date_to }, {}]) {
+      await run(seen, query);
+    }
+    const [gte, lte] = [new Date(date_from), new Date(date_to)];
+    expect(seen.map((where) => where[column])).toEqual([
+      { gte },
+      { lte },
+      { gte, lte },
+      undefined,
+    ]);
+  });
+
   it('movimientos de la organización: tienda, tipos y búsqueda se cumplen a la vez', async () => {
     const seen: Where[] = [];
     const orgPrisma = client('inventory_movements', seen);
@@ -266,6 +318,14 @@ describe('Rango de fechas de las listas', () => {
     expect(seen[0].AND).toContainEqual({
       created_at: { gte: GTE_DAY, lte: LTE_DAY },
     });
+  });
+
+  it('selección masiva de clientes: fecha de alta con hora y un solo extremo', async () => {
+    const seen: Where[] = [];
+    await bare(CustomersBulkEditService, {
+      prisma: client('users', seen),
+    }).listIds(1, { created_from: '2026-12-01T08:00' });
+    expect(seen[0].AND).toContainEqual({ created_at: { gte: GTE_HOUR } });
   });
 
   it('facturas: la búsqueda y la fecha se cumplen a la vez', async () => {

@@ -1044,15 +1044,32 @@ export function mixedDateFilter<C extends string>(
     date.setUTCDate(date.getUTCDate() + plus);
     return date;
   };
+  const localFrom = from && isLocalRangeEnd(from) ? from : null;
+  const localTo = to && isLocalRangeEnd(to) ? to : null;
+  // Bare dates of the asked days that the instant window leaves out: the first
+  // day's always (west of UTC), the second's when the range starts late in the
+  // evening, and the last day's when it ends early (east of UTC).
+  const outside = new Map<number, Date>();
+  for (const date of [
+    ...(localFrom ? [naive(localFrom), naive(localFrom, 1)] : []),
+    ...(localTo ? [naive(localTo)] : []),
+  ]) {
+    const asked =
+      (!localFrom || date >= naive(localFrom)) &&
+      (!localTo || date <= naive(localTo));
+    const seen =
+      (!instants.gte || date >= instants.gte) &&
+      (!instants.lte || date <= instants.lte);
+    if (asked && !seen) outside.set(date.getTime(), date);
+  }
   return {
     OR: [
       on({
         ...instants,
         // The day after's bare date falls inside the last local evening.
-        ...(to && isLocalRangeEnd(to) && { not: naive(to, 1) }),
+        ...(localTo && { not: naive(localTo, 1) }),
       }),
-      // The first day's bare date falls before its local 00:00.
-      ...(from && isLocalRangeEnd(from) ? [on({ equals: naive(from) })] : []),
+      ...[...outside.values()].map((date) => on({ equals: date })),
     ],
   };
 }

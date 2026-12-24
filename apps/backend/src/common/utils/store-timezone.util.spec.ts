@@ -21,6 +21,7 @@ import {
   localTimeString,
   fiscalIssueDate,
   fiscalIssueTime,
+  mixedDateFilter,
 } from './store-timezone.util';
 
 const BOGOTA = 'America/Bogota'; // UTC-5, no DST
@@ -628,6 +629,57 @@ describe('list filters (Desde/Hasta)', () => {
       ]);
     }
     expect(fiscalDayFilter(undefined, undefined, BOGOTA)).toBeUndefined();
+  });
+
+  describe('mixedDateFilter', () => {
+    const found = (
+      value: string,
+      from: string | undefined,
+      to: string | undefined,
+      tz = BOGOTA,
+    ) => {
+      const at = new Date(value).getTime();
+      return mixedDateFilter('order_date', from, to, tz)!.OR.some(
+        ({ order_date: c }: any) =>
+          c.equals
+            ? at === c.equals.getTime()
+            : (!c.gte || at >= c.gte.getTime()) &&
+              (!c.lte || at <= c.lte.getTime()) &&
+              at !== c.not?.getTime(),
+      );
+    };
+    const day = (n: number) => `2026-08-0${n}T00:00:00.000Z`;
+
+    it('a bare date counts on its day when the range starts late in the evening', () => {
+      const range = ['2026-08-03T20:00', '2026-08-05'] as const;
+      expect([2, 3, 4, 5, 6].map((n) => found(day(n), ...range))).toEqual([
+        false, true, true, true, false,
+      ]);
+      // Instants still follow the hour: 19:59 out, 20:00 in.
+      expect(found('2026-08-04T00:59:00.000Z', ...range)).toBe(false);
+      expect(found('2026-08-04T01:00:00.000Z', ...range)).toBe(true);
+    });
+
+    it('only one end: the other side has no limit', () => {
+      expect([2, 3, 4, 5].map((n) => found(day(n), '2026-08-03T20:00', undefined))).toEqual([
+        false, true, true, true,
+      ]);
+      expect([1, 2, 3, 4].map((n) => found(day(n), undefined, '2026-08-03T20:00'))).toEqual([
+        true, true, true, false,
+      ]);
+    });
+
+    it('an evening range of one day does not bring the next day', () => {
+      const range = ['2026-08-03T20:00', '2026-08-03T23:00'] as const;
+      expect([3, 4].map((n) => found(day(n), ...range))).toEqual([true, false]);
+    });
+
+    it('east of UTC the last day counts even when the range ends early', () => {
+      const range = ['2026-08-03', '2026-08-05T05:00', 'Asia/Tokyo'] as const;
+      expect([2, 3, 4, 5, 6].map((n) => found(day(n), ...range))).toEqual([
+        false, true, true, true, false,
+      ]);
+    });
   });
 
   it('a failed organization settings read falls back to the default timezone', async () => {
