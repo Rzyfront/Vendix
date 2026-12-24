@@ -178,24 +178,24 @@ export class VendixWhatsappDeliveriesJob {
     if (!(await this.stores.isOn(row.store_id))) return this.skip(row, 'Canal apagado');
     const eligible = await this.eligibility.check(row.store_id, row.user_id, notice, payload.flow_key);
     if (!eligible.ok) return this.skip(row, eligible.reason);
-    if (notice.key === 'cash_discrepancy' && (await this.receivesClose(row, payload.data))) {
+    const store = await this.prisma.stores.findUnique({
+      where: { id: row.store_id },
+      select: { timezone: true },
+    });
+    const until = quietUntil(eligible.link, resolveTimezoneCascade(store?.timezone), now);
+    // «Enviar siempre» en su horario sin mensajes sale ya: el cierre espera al final.
+    const urgent = eligible.always && until !== null;
+    if (notice.key === 'cash_discrepancy' && !urgent && (await this.receivesClose(row, payload.data))) {
       return this.skip(row, 'Ya recibe el cierre completo por aquí');
     }
 
-    if (!eligible.always) {
-      const store = await this.prisma.stores.findUnique({
-        where: { id: row.store_id },
-        select: { timezone: true },
+    if (until && !eligible.always) {
+      await this.prisma.notification_deliveries.updateMany({
+        where: { id: row.id, status: 'pending' },
+        // Esperar no gasta un intento.
+        data: { next_attempt_at: until, error: HELD_BY_QUIET_HOURS, attempts: { decrement: 1 } },
       });
-      const until = quietUntil(eligible.link, resolveTimezoneCascade(store?.timezone), now);
-      if (until) {
-        await this.prisma.notification_deliveries.updateMany({
-          where: { id: row.id, status: 'pending' },
-          // Esperar no gasta un intento.
-          data: { next_attempt_at: until, error: HELD_BY_QUIET_HOURS, attempts: { decrement: 1 } },
-        });
-        return { status: 'closed' };
-      }
+      return { status: 'closed' };
     }
 
     const content = await this.content.build(

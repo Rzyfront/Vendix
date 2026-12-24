@@ -898,6 +898,32 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(notices()).toHaveLength(1);
     });
 
+    it('la diferencia marcada «Enviar siempre» sale ya aunque el cierre espere el fin del horario', async () => {
+      await connect(laura, newPhone());
+      await wants(laura, 'cash_discrepancy', store, true);
+      await addToCloses(laura);
+      const clock = (ms: number) => new Date(Date.now() - 5 * 3_600_000 + ms).toISOString().slice(11, 16);
+      await links.setQuietHours(laura, { enabled: true, start: clock(-3_600_000), end: clock(3_600_000) });
+      const register = await db.cash_registers.create({
+        data: { store_id: store, name: 'Caja 3', code: `C${++sequence}` } as never,
+      });
+      const session = await db.cash_register_sessions.create({
+        data: { store_id: store, cash_register_id: register.id, opened_by: laura, opening_amount: 0 } as never,
+      });
+      await closes.enqueue(CLOSE, store, session.id, {});
+      await outbox.enqueue({
+        store_id: store,
+        type: 'cash_session_discrepancy',
+        flow_key: 'cash_session_discrepancy',
+        data: { session_id: session.id, difference: -2000 },
+      });
+      await dispatch();
+      await dispatchCloses();
+      expect((await deliveries(laura)).at(-1)!.status).toBe('sent');
+      expect((await closeRows(laura)).at(-1)!.status).toBe('pending');
+      expect(notices()).toHaveLength(1);
+    });
+
     it('«Dejar de recibir» abre la página que lo quita; para volver acepta desde su correo', async () => {
       await connect(laura, newPhone());
       const { id } = await addToCloses(laura);
