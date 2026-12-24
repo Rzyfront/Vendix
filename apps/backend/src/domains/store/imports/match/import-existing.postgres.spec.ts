@@ -457,6 +457,41 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(states([await edit(a, q, 0, { '1': 'CAF-2' })])).toEqual(['skip:sku']);
   });
 
+  it('el código de barras de una presentación de venta no se carga, y el texto dice que ya lo usa una presentación de ese producto', async () => {
+    const a = await createStore('P');
+    const own = await product(a, { name: 'Gaseosa 400 ml', sku: 'GAS-1' });
+    const code = barcode();
+    const tier = await db().price_tiers.create({ data: { store_id: a.store_id, name: 'Caja x12', kind: 'sale_unit' } });
+    await db().product_price_tier_assignments.create({ data: { product_id: own.id, price_tier_id: tier.id, store_id: a.store_id, barcode: code } });
+    const p = await preview(a, 'products', ['name', 'sku', 'barcode', 'base_price'], [['Gaseosa caja', 'GAS-12', code, 1]]);
+    const [row] = await rowsOf(a, p);
+    expect(row.status).toBe('error');
+    expect(row.issues.find((i) => i.code === 'barcode_in_use')?.message).toBe(
+      'El código de barras ya está en uso por una presentación de venta del producto "Gaseosa 400 ml" de esta tienda',
+    );
+    await load(a, p);
+    expect(await db().products.count({ where: { store_id: a.store_id, sku: 'GAS-12' } })).toBe(0);
+  });
+
+  it('la única variante que coincide tiene llaves de dos productos: error en todo el grupo y 0 creados', async () => {
+    const a = await createStore('V');
+    await product(a, { sku: 'CRU-1' });
+    const two = await product(a, { sku: 'CRU-2', barcode: barcode() });
+    const p = await preview(
+      a,
+      'products',
+      ['name', 'sku', 'barcode', 'base_price', 'parent_sku', 'attributes'],
+      [
+        ['Camiseta', 'CAM', '', 10, '', ''],
+        ['Camiseta M', 'CAM-M', '', 10, 'CAM', 'Talla:M'],
+        ['Camiseta L', 'CRU-1', two.barcode, 10, 'CAM', 'Talla:L'],
+      ],
+    );
+    expect((await rowsOf(a, p)).map((r) => r.status)).toEqual(['error', 'error', 'error']);
+    await load(a, p);
+    expect(await db().products.count({ where: { store_id: a.store_id } })).toBe(2);
+  });
+
   it('una variante nueva de un producto que ya existe no se carga, y el producto no cambia', async () => {
     const a = await createStore('A');
     const shirt = await product(a, { name: 'Camisa', sku: 'CAM' });
