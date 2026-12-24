@@ -51,6 +51,20 @@ export const IMPORT_TARGET_SPECIALIZES: Partial<Record<ImportTargetKey, ImportTa
  */
 export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readonly string[]>> = {
   document_lines: ['order_ref'],
+  // «Correo» or «Documento» alone is any list of people (u3-20).
+  crm_segment_members: ['segment'],
+};
+
+/**
+ * Targets that give way in R to a more general one when the table has one of
+ * `fields`: a list of customers with their names and a «Segmento» column
+ * creates customers, as before u3-20 (D11). The context that names the target
+ * lifts it.
+ */
+export const IMPORT_TARGET_YIELDS_TO: Partial<
+  Record<ImportTargetKey, { to: ImportTargetKey; fields: readonly string[] }>
+> = {
+  crm_segment_members: { to: 'customers', fields: ['customer_name'] },
 };
 
 /**
