@@ -106,6 +106,7 @@ import { hasClosedToolCatalog } from './tools/agent-tool-catalog';
 import { DISCREPANCY_GUIDANCE_BLOCK } from './tools/discrepancy-signal';
 import {
   isForeignSurfaceTool,
+  isWholeListRead,
   TEMPLATE_DESIGN_READ_TOOLS,
   withTurnConversation,
 } from './tools/surface-tools';
@@ -1250,6 +1251,7 @@ export class AIAgentService {
       result = withoutRenderedBlock(result);
     }
     if (TEMPLATE_DESIGN_READ_TOOLS.has(toolName)) return result;
+    if (isWholeListRead(toolName, result)) return result;
     {
       const originalReceipt = normalizeToolResult(result, {
         write: this.toolRegistry.get(toolName)?.requiresConfirmation === true,

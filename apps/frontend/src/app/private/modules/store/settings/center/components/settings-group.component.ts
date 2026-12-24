@@ -7,7 +7,7 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
-    <section class="overflow-hidden rounded-2xl border border-border bg-surface" [attr.aria-label]="label()">
+    <section class="rounded-2xl border border-border bg-surface" [attr.aria-label]="label()">
       @if (titled()) {
         <h2 class="border-b border-border px-4 py-3 text-sm font-bold text-text-primary">{{ label() }}</h2>
       }

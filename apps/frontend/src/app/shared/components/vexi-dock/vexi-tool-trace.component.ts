@@ -183,7 +183,7 @@ function narrate(step: ToolStep): string {
     }
   }
 
-  if (step.name === 'create_stock_adjustment') {
+  if (step.name === 'adjust_stock') {
     return running
       ? 'Preparo un ajuste de inventario'
       : 'Registré el ajuste de inventario';

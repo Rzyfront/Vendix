@@ -90,8 +90,16 @@ describe('Buscador de Configuración', () => {
     'Revisar la cuenta antes de facturar': 'revisar-cuenta',
     'Pedir una calificación privada': 'correos-huesped',
     'Whatsapp Checkout': 'pedido-whatsapp',
-    'Permitir reseñas': 'variantes-resenas',
+    'Permitir reseñas': 'resenas',
+    'Mostrar variantes': 'variantes-linea',
+    'Cantidad máxima por item': 'maximo-producto',
+    'Expiración (horas)': 'vencimiento-carrito',
+    'Activar filtros rápidos': 'filtros-rapidos',
+    'Ocultar barra de seguimiento': 'ocultar-avance',
     'Slider Principal': 'diseno-linea',
+    'Preguntas frecuentes': 'diseno-linea',
+    'Sobre nosotros': 'diseno-linea',
+    'Política de devoluciones': 'diseno-linea',
   };
 
   it('encuentra cada ajuste con la etiqueta que hoy se lee en su pantalla', () => {
