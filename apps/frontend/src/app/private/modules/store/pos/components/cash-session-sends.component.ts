@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, input, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { finalize } from 'rxjs';
@@ -31,7 +31,9 @@ import {
               <app-icon name="refresh-cw" [size]="14" slot="icon" />
             </app-button>
             @if (d.enabled) {
-              <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="resend()">Reenviar</app-button>
+              <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="resend()">
+                {{ d.sends.length ? 'Reenviar a todos' : 'Enviar' }}
+              </app-button>
             }
           </div>
           @for (send of d.sends; track send.id) {
@@ -48,6 +50,17 @@ import {
                 </p>
               </div>
               <app-badge [variant]="labels[send.state].variant" size="xs">{{ labels[send.state].label }}</app-badge>
+              @if (d.enabled && resendable().has(send.id)) {
+                <app-button
+                  variant="ghost"
+                  size="sm"
+                  [ariaLabel]="'Reenviar a ' + (send.name || send.address)"
+                  [disabled]="busy()"
+                  (clicked)="resend(send.recipient_id!)"
+                >
+                  Reenviar
+                </app-button>
+              }
             </div>
           } @empty {
             <p class="text-sm text-text-secondary">Este cierre no se ha enviado.</p>
@@ -66,6 +79,19 @@ export class CashSessionSendsComponent {
   readonly data = signal<CloseSends | null>(null);
   readonly busy = signal(false);
   protected readonly labels = NOTICE_DELIVERY_LABEL;
+
+  /** The last send of each recipient, unless it is still on its way. */
+  protected readonly resendable = computed(() => {
+    const seen = new Set<number>();
+    const ids = new Set<number>();
+    // Newest first.
+    for (const send of this.data()?.sends ?? []) {
+      if (send.recipient_id === null || seen.has(send.recipient_id)) continue;
+      seen.add(send.recipient_id);
+      if (send.state !== 'sending' && send.state !== 'retrying') ids.add(send.id);
+    }
+    return ids;
+  });
 
   constructor() {
     effect(() => {
@@ -91,12 +117,12 @@ export class CashSessionSendsComponent {
       });
   }
 
-  resend(): void {
+  resend(recipient_id?: number): void {
     if (this.busy()) return;
     const id = this.sessionId();
     this.busy.set(true);
     this.api
-      .resendClose(id)
+      .resendClose(id, recipient_id)
       .pipe(
         finalize(() => this.busy.set(false)),
         takeUntilDestroyed(this.destroyRef),

@@ -8,7 +8,6 @@ import {
 } from '../../../../common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 import {
   NoticeProviderRegistry,
   type ExternalNoticeProvider,
@@ -20,7 +19,6 @@ import {
 import type { NoticeWhatsappTemplate } from '../../notifications/external/notice-whatsapp.channel';
 import { CashSessionCloseDataProvider } from '../../print-formats/providers/cash-session-close.provider';
 import type { CashSessionCloseReport } from '../sessions/interfaces/cash-session-close-report.interface';
-import { findOwnerEmails } from '../sessions/owner-emails';
 import { SessionsService } from '../sessions/sessions.service';
 import { buildCloseNotice } from './close-notice.content';
 
@@ -68,7 +66,6 @@ export class CloseNoticeProvider implements ExternalNoticeProvider, OnModuleInit
     private readonly prisma: GlobalPrismaService,
     private readonly storePrisma: StorePrismaService,
     private readonly sessions: SessionsService,
-    private readonly flowPolicy: NotificationFlowPolicyService,
     private readonly moduleRef: ModuleRef,
   ) {}
 
@@ -132,18 +129,6 @@ export class CloseNoticeProvider implements ExternalNoticeProvider, OnModuleInit
   /** En cierre ciego el cajero no recibe lo que hoy no puede ver. */
   adminsOnly(payload: NoticePayload): boolean {
     return payload.blind_close === true;
-  }
-
-  /** Los dueños ya reciben el cierre ciego por `cash_blind_close_email`. */
-  async coveredEmails(store_id: number, payload: NoticePayload): Promise<string[]> {
-    if (payload.blind_close !== true) return [];
-    const flow = await this.flowPolicy.resolveFlow(store_id, 'cash_blind_close_email');
-    if (!flow.email_enabled) return [];
-    const store = await this.prisma.stores.findUnique({
-      where: { id: store_id },
-      select: { organization_id: true },
-    });
-    return store ? findOwnerEmails(this.prisma, store.organization_id) : [];
   }
 
   async content(store_id: number, source_id: number | null): Promise<NoticeContent> {

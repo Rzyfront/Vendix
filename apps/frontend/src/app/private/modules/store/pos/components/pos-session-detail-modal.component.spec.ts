@@ -131,16 +131,37 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
       resendClose.and.returnValue(of({ enabled: true, sends: [{ ...send, state: 'sending', error: null }] }));
     });
 
-    it('muestra a quién le llegó y lo reenvía', async () => {
+    const buttons = (text: string) =>
+      Array.from(block()!.querySelectorAll('button')).filter((b) => b.textContent?.trim() === text);
+
+    it('muestra a quién le llegó y lo reenvía solo a esa persona', async () => {
       const fixture = await render(null, { status: 'closed', reports: true });
       expect(block()!.textContent).toContain('Contadora');
       expect(block()!.textContent).toContain('Falló');
       expect(block()!.textContent).toContain('El correo no se pudo enviar.');
-      const button = Array.from(block()!.querySelectorAll('button')).find((b) => b.textContent?.includes('Reenviar'))!;
-      button.click();
+      buttons('Reenviar')[0].click();
       await fixture.whenStable();
-      expect(resendClose).toHaveBeenCalledOnceWith(7);
+      expect(resendClose).toHaveBeenCalledOnceWith(7, 2);
       expect(block()!.textContent).toContain('En camino');
+      expect(buttons('Reenviar').length).toBe(0);
+      fixture.destroy();
+    });
+
+    it('«Reenviar» va en el último envío de cada persona que no esté en camino', async () => {
+      closeSends.and.returnValue(of({
+        enabled: true,
+        sends: [
+          { ...send, id: 4, recipient_id: 3, name: 'Socio', state: 'retrying' },
+          { ...send, id: 3, state: 'sent', error: null },
+          { ...send, id: 2, recipient_id: 3, name: 'Socio' },
+          { ...send, id: 1 },
+        ],
+      }));
+      const fixture = await render(null, { status: 'closed', reports: true });
+      expect(buttons('Reenviar').map((b) => b.getAttribute('aria-label'))).toEqual(['Reenviar a Contadora']);
+      buttons('Reenviar a todos')[0].click();
+      await fixture.whenStable();
+      expect(resendClose).toHaveBeenCalledOnceWith(7, undefined);
       fixture.destroy();
     });
 

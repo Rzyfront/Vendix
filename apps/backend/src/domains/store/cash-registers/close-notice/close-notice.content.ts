@@ -3,6 +3,7 @@ import type { NoticeContent } from '../../notifications/external/notice-provider
 import { escapeHtml } from '../../notifications/external/notice-messages';
 import {
   buildBlindCloseEmail,
+  closeSales,
   formatBlindCloseMoney,
   type BlindCloseEmailInput,
 } from '../sessions/blind-close-email.template';
@@ -42,7 +43,7 @@ export async function buildCloseNotice(input: BlindCloseEmailInput): Promise<Not
 
   const register = report.session.register?.name ?? 'Caja';
   const closed_by = report.session.closed_by?.name ?? report.session.opened_by?.name ?? 'Sin registro';
-  const sales = money(report.sales.grand_total);
+  const sales = money(closeSales(report).grand_total);
   const counted = declared == null ? 'Sin registro' : money(declared);
   const gap =
     difference == null

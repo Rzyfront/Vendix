@@ -45,8 +45,6 @@ export interface ExternalNoticeProvider {
   resendPayload(store_id: number, previous: NoticePayload | null): Promise<NoticePayload>;
   /** El personal que no administra la tienda no debe recibirlo. */
   adminsOnly(payload: NoticePayload): boolean;
-  /** Correos que ya reciben este mismo registro por otro aviso automático. */
-  coveredEmails(store_id: number, payload: NoticePayload): Promise<string[]>;
   /** Contenido real; `source_id` null = ejemplo para «Enviar prueba». */
   content(store_id: number, source_id: number | null): Promise<NoticeContent>;
 }

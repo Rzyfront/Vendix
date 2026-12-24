@@ -36,6 +36,31 @@ describe('contenido del cierre (QUI-1379)', () => {
     expect(content.detail_html).not.toContain('<Demo>');
   });
 
+  it('«Ventas» es lo cobrado en esta caja, no el total de sus órdenes', async () => {
+    const data = await input();
+    // Orden de $100.000 con $40.000 cobrados aquí, y otra de $30.000 cancelada.
+    Object.assign(data.report.sales, { orders_count: 2, subtotal: 130000, taxes: 0, grand_total: 130000 });
+    Object.assign(data.report.sales_summary, {
+      orders_count: 1, subtotal: 85000, taxes: 0, shipping: 10000, tips: 5000,
+      grand_total: 40000, orders_grand_total: 100000, cancelled: { count: 1, total: 30000 },
+    });
+    const content = await buildCloseNotice(data);
+    expect(content.whatsapp_variables[2]).toBe('$40.000');
+    expect(content.summary_html).toContain('$40.000');
+    for (const line of ['Órdenes: 1', 'Subtotal: $85.000', 'Envíos: $10.000', 'Propinas: $5.000', 'Total cobrado: $40.000', 'Órdenes canceladas (1): $30.000']) {
+      expect(content.text.split('\n')).toContain(line);
+    }
+    expect(content.text + content.summary_html + content.detail_html).not.toContain('$130.000');
+  });
+
+  it('trae lo esperado por medio de pago y el motivo de cada retiro, sin repetirlo', async () => {
+    const { text, detail_html } = await buildCloseNotice(await input());
+    expect(text).toContain('LO QUE DEBE HABER\nEfectivo: $900.000\nTarjeta: $430.000\nTotal: $1.330.000\n');
+    expect(text).toContain('Retiro $50.000 (Efectivo) · Ana Torres · Pago a proveedor');
+    expect(text.match(/Pago a proveedor/g)).toHaveLength(1);
+    expect(detail_html).toContain('LO QUE DEBE HABER');
+  });
+
   it('adjunta un PDF', async () => {
     const { attachments } = await buildCloseNotice(await input());
     expect(attachments).toHaveLength(1);
@@ -64,13 +89,10 @@ describe('CloseNoticeProvider (QUI-1379)', () => {
     const prisma = {
       cash_register_sessions: { findFirst: jest.fn().mockResolvedValue(session) },
       cash_registers: { count: jest.fn().mockResolvedValue(1) },
-      stores: { findUnique: jest.fn().mockResolvedValue({ organization_id: 7 }) },
-      users: { findMany: jest.fn().mockResolvedValue([{ email: 'Dueno@demo.co' }]) },
     };
     const sessions = { isBlindClose: jest.fn().mockResolvedValue(false) };
-    const policy = { resolveFlow: jest.fn().mockResolvedValue({ email_enabled: true }) };
-    const provider = new CloseNoticeProvider({} as never, prisma as never, {} as never, sessions as never, policy as never, {} as never);
-    return { provider, prisma, policy };
+    const provider = new CloseNoticeProvider({} as never, prisma as never, {} as never, sessions as never, {} as never);
+    return { provider, prisma };
   }
 
   it('filtra por caja y por diferencia', async () => {
@@ -94,14 +116,6 @@ describe('CloseNoticeProvider (QUI-1379)', () => {
     expect(await provider.normalizeFilters(5, { cash_register_ids: [1, 1], extra: 'x' })).toEqual({ cash_register_ids: [1], only_difference: false });
     await expect(provider.normalizeFilters(5, { cash_register_ids: [1, 99] })).rejects.toMatchObject({ errorCode: 'NOTICE_RECIPIENT_FILTERS_INVALID' });
     await expect(provider.normalizeFilters(5, { cash_register_ids: ['1'] })).rejects.toMatchObject({ errorCode: 'NOTICE_RECIPIENT_FILTERS_INVALID' });
-  });
-
-  it('a ciegas, el dueño ya cubierto por su correo no se repite', async () => {
-    const { provider, policy } = setup();
-    expect(await provider.coveredEmails(5, { blind_close: true })).toEqual(['dueno@demo.co']);
-    expect(await provider.coveredEmails(5, { blind_close: false })).toEqual([]);
-    policy.resolveFlow.mockResolvedValue({ email_enabled: false });
-    expect(await provider.coveredEmails(5, { blind_close: true })).toEqual([]);
   });
 
   it('un reenvío de un cierre ciego sigue siendo ciego', async () => {

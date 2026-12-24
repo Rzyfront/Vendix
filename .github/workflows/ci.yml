@@ -610,6 +610,7 @@ jobs:
           src/domains/store/notifications/external/notice-deliveries.job.spec.ts
           src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
           src/domains/store/cash-registers/close-notice/close-notice.spec.ts
+          src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.

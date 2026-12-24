@@ -41,8 +41,6 @@ export interface NoticeDeliveryView {
   at: Date;
 }
 
-const COVERED = 'Ya lo recibe por otro correo automático.';
-
 const asObject = (value: Prisma.JsonValue): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
@@ -78,7 +76,37 @@ export class NoticeDeliveriesService {
     return this.queue(flow_key, store_id, source_id, payload, null);
   }
 
-  /** Reenvío pedido por una persona, a todos o a uno. */
+  /**
+   * Correos que recibirán `source_id` por este aviso, ya guardados en la cola.
+   * Encola primero (repetirlo no duplica): otro correo automático del mismo
+   * registro solo puede omitir a quien ya tiene aquí su envío con reintentos.
+   */
+  async enqueuedEmails(
+    flow_key: string,
+    store_id: number,
+    source_id: number,
+    payload: NoticePayload,
+  ): Promise<Set<string>> {
+    if (!(await this.isEnabled(store_id, flow_key))) return new Set();
+    await this.queue(flow_key, store_id, source_id, payload, null);
+    const rows = await this.prisma.notice_recipient_deliveries.findMany({
+      where: {
+        store_id,
+        flow_key,
+        source_id,
+        channel: 'email',
+        requested_by_user_id: null,
+        status: { not: 'skipped' },
+      },
+      select: { address: true },
+    });
+    return new Set(rows.map((row) => row.address.trim().toLowerCase()));
+  }
+
+  /**
+   * Reenvío pedido por una persona, a todos o a uno. Quien todavía tiene un
+   * envío en camino (o reintentando) se omite; no bloquea a los demás.
+   */
   async resend(
     flow_key: string,
     store_id: number,
@@ -93,14 +121,27 @@ export class NoticeDeliveriesService {
     const last = await this.prisma.notice_recipient_deliveries.findMany({
       where: { store_id, flow_key, source_id },
       orderBy: { id: 'desc' },
-      select: { status: true, payload: true },
+      select: { status: true, payload: true, recipient_id: true },
     });
-    if (last.some((row) => row.status === 'pending')) {
+    const in_progress = new Set(
+      last.flatMap((row) => (row.status === 'pending' && row.recipient_id ? [row.recipient_id] : [])),
+    );
+    if (recipient_id && in_progress.has(recipient_id)) {
       throw new VendixHttpException(ErrorCodes.NOTICE_DELIVERY_IN_PROGRESS);
     }
     const payload = await provider.resendPayload(store_id, last[0] ? asObject(last[0].payload) : null);
-    const queued = await this.queue(flow_key, store_id, source_id, payload, { user_id, recipient_id });
-    if (queued === 0) throw new VendixHttpException(ErrorCodes.NOTICE_DELIVERY_NO_RECIPIENTS);
+    const queued = await this.queue(flow_key, store_id, source_id, payload, {
+      user_id,
+      recipient_id,
+      in_progress,
+    });
+    if (queued === 0) {
+      throw new VendixHttpException(
+        !recipient_id && in_progress.size > 0
+          ? ErrorCodes.NOTICE_DELIVERY_IN_PROGRESS
+          : ErrorCodes.NOTICE_DELIVERY_NO_RECIPIENTS,
+      );
+    }
     return queued;
   }
 
@@ -109,7 +150,7 @@ export class NoticeDeliveriesService {
     store_id: number,
     source_id: number,
     payload: NoticePayload,
-    manual: { user_id: number | null; recipient_id?: number } | null,
+    manual: { user_id: number | null; recipient_id?: number; in_progress: Set<number> } | null,
   ): Promise<number> {
     const provider = this.provider(flow_key);
     const source = await provider.loadSource(store_id, source_id);
@@ -127,12 +168,15 @@ export class NoticeDeliveriesService {
         },
         orderBy: { id: 'asc' },
       })
-    ).filter((recipient) => source.matches(asObject(recipient.filters) as NoticeFilters));
+    ).filter(
+      (recipient) =>
+        !manual?.in_progress.has(recipient.id) &&
+        source.matches(asObject(recipient.filters) as NoticeFilters),
+    );
     if (recipients.length === 0) return 0;
 
-    const [targets, covered, previous] = await Promise.all([
+    const [targets, previous] = await Promise.all([
       this.targets.resolve(store_id, recipients, provider.adminsOnly(payload)),
-      manual ? [] : provider.coveredEmails(store_id, payload),
       manual
         ? this.prisma.notice_recipient_deliveries.groupBy({
             by: ['channel', 'address'],
@@ -141,7 +185,6 @@ export class NoticeDeliveriesService {
           })
         : [],
     ]);
-    const already = new Set(covered);
     const sends = new Map<string, number>(
       previous.map((row): [string, number] => [`${row.channel}:${row.address}`, row._count._all]),
     );
@@ -149,8 +192,7 @@ export class NoticeDeliveriesService {
     const rows: Prisma.notice_recipient_deliveriesCreateManyInput[] = [];
     for (const recipient of recipients) {
       const target = targets.get(recipient.id)!;
-      const reason =
-        target.blocked ?? (recipient.channel === 'email' && already.has(target.address) ? COVERED : null);
+      const reason = target.blocked;
       if (reason && manual) continue;
       const address = target.address || recipient.address;
       const hash = createHash('sha256').update(address).digest('hex').slice(0, 40);

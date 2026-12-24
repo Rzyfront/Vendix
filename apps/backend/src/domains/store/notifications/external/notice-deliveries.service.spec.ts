@@ -14,12 +14,11 @@ const recipient = (id: number, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function setup(options: { recipients?: any[]; enabled?: boolean; covered?: string[]; rows?: any[] } = {}) {
+function setup(options: { recipients?: any[]; enabled?: boolean; rows?: any[] } = {}) {
   const provider = {
     flow_key: 'demo',
     loadSource: jest.fn().mockResolvedValue({ matches: (f: any) => f.no !== true }),
     adminsOnly: (payload: any) => payload.blind === true,
-    coveredEmails: jest.fn().mockResolvedValue(options.covered ?? []),
     resendPayload: jest.fn().mockImplementation(async (_store, previous) => previous ?? { blind: false }),
     content: jest.fn().mockResolvedValue({ subject: 'x' }),
   };
@@ -105,14 +104,35 @@ describe('NoticeDeliveriesService (QUI-1379)', () => {
     expect(created()[0].status).toBeUndefined();
   });
 
-  it('no duplica a quien ya lo recibe por otro correo; un reenvío a mano sí le llega', async () => {
-    const { service, created } = setup({ covered: ['r1@demo.co'] });
-    await service.enqueue('demo', STORE, 9, {});
-    expect(created()[0].status).toBe('skipped');
+  it('un reenvío a mano sale con su propia llave', async () => {
+    const { service, created } = setup();
     await service.resend('demo', STORE, 9, 3);
-    expect(created()[1]).toMatchObject({ requested_by_user_id: 3 });
-    expect(created()[1].status).toBeUndefined();
-    expect(created()[1].dedupe_key).toMatch(/:r1$/);
+    expect(created()[0]).toMatchObject({ requested_by_user_id: 3 });
+    expect(created()[0].dedupe_key).toMatch(/:r1$/);
+  });
+
+  it('dice qué correos ya tienen su envío guardado, sin contar los omitidos', async () => {
+    const { service, prisma, created } = setup({ rows: [{ address: 'R1@demo.co' }] });
+    expect([...(await service.enqueuedEmails('demo', STORE, 9, {}))]).toEqual(['r1@demo.co']);
+    expect(created()).toHaveLength(1);
+    expect(prisma.notice_recipient_deliveries.findMany.mock.calls[0][0].where).toEqual({
+      store_id: STORE, flow_key: 'demo', source_id: 9, channel: 'email', requested_by_user_id: null, status: { not: 'skipped' },
+    });
+    const off = setup({ enabled: false, rows: [{ address: 'r1@demo.co' }] });
+    expect((await off.service.enqueuedEmails('demo', STORE, 9, {})).size).toBe(0);
+  });
+
+  it('quien está en camino no bloquea a los demás ni recibe dos veces', async () => {
+    const rows = [{ status: 'pending', payload: {}, recipient_id: 1 }];
+    const both = [recipient(1), recipient(2)];
+    const all = setup({ recipients: both, rows });
+    await all.service.resend('demo', STORE, 9, 3);
+    expect(all.created().map((row) => row.recipient_id)).toEqual([2]);
+    await expect(all.service.resend('demo', STORE, 9, 3, 1)).rejects.toMatchObject({ errorCode: 'NOTICE_DELIVERY_IN_PROGRESS' });
+    const one = setup({ recipients: [recipient(2)], rows });
+    await one.service.resend('demo', STORE, 9, 3, 2);
+    expect(one.prisma.notice_recipients.findMany.mock.calls[0][0].where).toMatchObject({ id: 2, store_id: STORE });
+    expect(one.created().map((row) => row.recipient_id)).toEqual([2]);
   });
 
   it('el reenvío conserva que el cierre fue a ciegas', async () => {
@@ -125,7 +145,7 @@ describe('NoticeDeliveriesService (QUI-1379)', () => {
 
   it('no reenvía si está apagado, si ya se está enviando o si el registro no es de la tienda', async () => {
     await expect(setup({ enabled: false }).service.resend('demo', STORE, 9, 3)).rejects.toMatchObject({ errorCode: 'NOTICE_DELIVERY_FLOW_OFF' });
-    await expect(setup({ rows: [{ status: 'pending', payload: {} }] }).service.resend('demo', STORE, 9, 3)).rejects.toMatchObject({ errorCode: 'NOTICE_DELIVERY_IN_PROGRESS' });
+    await expect(setup({ rows: [{ status: 'pending', payload: {}, recipient_id: 1 }] }).service.resend('demo', STORE, 9, 3)).rejects.toMatchObject({ errorCode: 'NOTICE_DELIVERY_IN_PROGRESS' });
     const other = setup();
     other.provider.loadSource.mockResolvedValue(null);
     await expect(other.service.resend('demo', STORE, 9, 3)).rejects.toMatchObject({ errorCode: 'NOTICE_DELIVERY_SOURCE_INVALID' });

@@ -27,6 +27,19 @@ export interface BlindCloseEmailContent {
 
 const singleLine = (value: string) => value.replace(/\s+/g, ' ').trim();
 
+/** ` · a · b` sin vacíos ni repetidos: motivo, referencia y nota suelen coincidir. */
+const detail = (...parts: (string | null | undefined)[]) =>
+  [...new Set(parts.map((part) => singleLine(part ?? '')).filter(Boolean))]
+    .map((part) => ` · ${part}`)
+    .join('');
+
+/**
+ * Ventas del cierre: el bloque que muestran la pantalla y el ticket (lo cobrado
+ * en ESTA caja, sin órdenes canceladas). `sales` es el respaldo heredado.
+ */
+export const closeSales = (report: CashSessionCloseReport) =>
+  report.sales_summary ?? report.sales;
+
 export function formatBlindCloseMoney(
   value: number | null | undefined,
   symbol = '$',
@@ -43,6 +56,7 @@ export function buildBlindCloseEmail(
   input: BlindCloseEmailInput,
 ): BlindCloseEmailContent {
   const { report: r } = input;
+  const sales = closeSales(r);
   const money = (n: number | null | undefined) =>
     formatBlindCloseMoney(n, r.currency?.symbol || '$');
   const register = r.session.register?.name ?? 'Caja';
@@ -79,12 +93,22 @@ export function buildBlindCloseEmail(
         )
       : ['Sin pagos registrados']),
     '',
+    ...(r.consolidated?.rows?.length
+      ? [
+          'LO QUE DEBE HABER',
+          ...r.consolidated.rows.map((row) => `${cashMethodLabel(row.method)}: ${money(row.expected)}`),
+          `Total: ${money(r.consolidated.totals.expected)}`,
+          '',
+        ]
+      : []),
     'VENTAS',
-    `Órdenes: ${r.sales.orders_count}`,
-    `Subtotal: ${money(r.sales.subtotal)}`,
-    `Descuentos: ${money(r.sales.discounts)}`,
-    `Impuestos: ${money(r.sales.taxes)}`,
-    `Total cobrado: ${money(r.sales.grand_total)}`,
+    `Órdenes: ${sales.orders_count}`,
+    `Subtotal: ${money(sales.subtotal)}`,
+    `Descuentos: ${money(sales.discounts)}`,
+    `Impuestos: ${money(sales.taxes)}`,
+    `Envíos: ${money(sales.shipping)}`,
+    `Propinas: ${money(sales.tips)}`,
+    `Total cobrado: ${money(sales.grand_total)}`,
     '',
     'DEVOLUCIONES Y CANCELACIONES',
     `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
@@ -97,11 +121,11 @@ export function buildBlindCloseEmail(
       ? [
           ...r.inflows.map(
             (m) =>
-              `Entrada ${money(m.amount)}${m.user_name ? ` · ${m.user_name}` : ''}${m.reference || m.notes ? ` · ${m.reference ?? m.notes}` : ''}`,
+              `Entrada ${money(m.amount)}${detail(m.user_name, m.reference, m.notes)}`,
           ),
           ...r.outflows.map(
             (m) =>
-              `${m.kind === 'refund' ? 'Reembolso' : m.kind === 'cancellation' ? 'Cancelación' : 'Retiro'} ${money(m.amount)} (${cashMethodLabel(m.payment_method)})${m.order_number ? ` · Orden ${m.order_number}` : ''}${m.user_name ? ` · ${m.user_name}` : ''}`,
+              `${m.kind === 'refund' ? 'Reembolso' : m.kind === 'cancellation' ? 'Cancelación' : 'Retiro'} ${money(m.amount)} (${cashMethodLabel(m.payment_method)})${m.order_number ? ` · Orden ${m.order_number}` : ''}${detail(m.user_name, m.reason, m.reference, m.notes)}`,
           ),
         ]
       : ['Sin movimientos manuales']),
