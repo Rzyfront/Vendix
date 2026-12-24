@@ -577,8 +577,20 @@ export interface ReconciliationSupport {
   required: boolean;
   selectable: boolean;
   blocked_by?: 'other_reconciliation' | 'other_period_reversal';
-  /** Se registró después de cerrar el periodo de su fecha. */
+  /** De un periodo ya cerrado: solo lo cruza una persona. */
   closed_period?: boolean;
+  /** Fecha en los días vecinos al periodo: se ofrece, no es obligatorio. */
+  neighbor?: boolean;
+}
+
+export type ReconciliationSupportRef = Pick<ReconciliationSupport, 'kind' | 'id'>;
+
+/** Candidato para un movimiento pendiente, con su motivo. */
+export interface ReconciliationSuggestion {
+  line_ids: number[];
+  supports: ReconciliationSupportRef[];
+  confidence: number;
+  reason: string;
 }
 
 export interface ReconciliationReviewLine extends BankTransaction {
@@ -586,6 +598,7 @@ export interface ReconciliationReviewLine extends BankTransaction {
   is_matched: boolean;
   /** Ya la usa otra conciliación: aquí no se puede cruzar. */
   blocked_by?: 'other_reconciliation';
+  suggestions?: ReconciliationSuggestion[];
 }
 
 export interface ReconciliationReviewMatch extends ReconciliationMatch {
@@ -594,6 +607,16 @@ export interface ReconciliationReviewMatch extends ReconciliationMatch {
     ReconciliationSupport,
     'kind' | 'id' | 'label' | 'description'
   > | null;
+  /** Todos los registros del cruce: puede ser más de uno. */
+  supports: Pick<
+    ReconciliationSupport,
+    'kind' | 'id' | 'label' | 'description' | 'amount' | 'type'
+  >[];
+  /** Los movimientos cruzados juntos comparten esta clave. */
+  group_key: string;
+  /** Lo cruzó Vendix sin estar seguro: conviene revisarlo (P4). */
+  probable: boolean;
+  match_reason?: string | null;
 }
 
 export interface ReconciliationBooks {
@@ -646,6 +669,8 @@ export interface StatementOptions {
   opening_balance?: number;
   closing_balance?: number;
   include_similar?: boolean;
+  /** Cuántos parecidos vio la persona al marcarlo. */
+  similar_seen?: number;
 }
 
 /** QUI-1330 — extracto leído, antes de cargarlo. */
@@ -675,6 +700,10 @@ export interface StatementPreview {
     gap: number | null;
     break_at: string | null;
     similar: number;
+    /** Hay líneas sin leer: el saldo impreso no se puede cambiar. */
+    balances_locked?: { opening: boolean; closing: boolean };
+    /** El archivo nombra otro banco fuera del encabezado: solo avisa. */
+    other_bank?: string | null;
     problem:
       | 'account_mismatch'
       | 'bank_mismatch'
@@ -695,6 +724,8 @@ export interface BankStatementFile {
 
 export interface AutoMatchResult {
   total_matched: number;
+  /** De esos, los que conviene revisar. */
+  probable_matches?: number;
   remaining_unmatched_bank: number;
   remaining_unmatched_accounting: number;
 }
