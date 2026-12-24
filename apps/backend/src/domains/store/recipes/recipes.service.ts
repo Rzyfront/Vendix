@@ -218,7 +218,12 @@ export class RecipesService {
       }),
       this.prisma.recipes.findMany({
         where: { product_id: { in: productIds } },
-        select: { product_id: true, product_variant_id: true, is_active: true },
+        select: {
+          id: true,
+          product_id: true,
+          product_variant_id: true,
+          is_active: true,
+        },
       }),
       this.prisma.recipes.findMany({
         where: { product_variant_id: null, is_active: true },

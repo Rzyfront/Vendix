@@ -659,8 +659,16 @@ function describeReview(
     (item) =>
       item.status === 'sin_impuesto' && item.doubt === NOT_VAT_RESPONSIBLE,
   );
+  // «¿Tu negocio es una franquicia?» se responde una vez, no plato por plato.
+  const business = new Map<string, ProductTaxReviewItem[]>();
+  for (const item of items) {
+    if (!item.asks_business || !item.suggestion) continue;
+    const { code } = item.suggestion;
+    business.set(code, [...(business.get(code) ?? []), item]);
+  }
+  const waiting = [...business.values()].flat().length;
   const doubts = items.filter(
-    (item) => item.doubt && !uncharged.includes(item),
+    (item) => item.doubt && !item.asks_business && !uncharged.includes(item),
   );
   const unknown = items.filter((item) => item.status === 'sin_sugerencia');
   const correct = items.filter((item) => item.status === 'correcto').length;
@@ -672,6 +680,9 @@ function describeReview(
         ? priced
           ? `El precio final al cliente cambia en ${plural(priced)}.`
           : 'El precio final al cliente no cambia.'
+        : '',
+      waiting
+        ? `${plural(waiting)} espera${waiting === 1 ? '' : 'n'} una sola respuesta sobre tu negocio.`
         : '',
       uncharged.length
         ? `${plural(uncharged.length)} sin IVA no se toca${uncharged.length === 1 ? '' : 'n'}: tu tienda no figura como responsable de IVA.`
@@ -706,6 +717,18 @@ function describeReview(
             .join(' | '),
         ),
       })),
+      ...(business.size && {
+        business_questions: [...business.values()].map((group) => ({
+          fiscal_category_code: group[0].suggestion?.code,
+          category: group[0].suggestion?.category,
+          suggested: group[0].suggestion?.tax,
+          question: group[0].suggestion?.condition,
+          products: group.length,
+          lowers_tax: group.filter((item) => item.lowers).length,
+          examples: group.slice(0, 5).map((item) => item.name),
+          product_ids: group.map((item) => item.product_id),
+        })),
+      }),
       doubts: doubts.map((item) => ({
         product_id: item.product_id,
         name: item.name,
@@ -746,6 +769,9 @@ function describeReview(
         : '',
       ready.some((item) => item.confidence === 'media')
         ? 'Antes de proponer los de confianza media, comprueba que el nombre sí sea de esa categoría; si no, corrígelos con proposals.'
+        : '',
+      waiting
+        ? 'Lo de business_questions es sobre el negocio, no sobre cada producto: pregúntalo UNA sola vez, di cuántos productos son y a cuántos les baja el impuesto. Con la respuesta, vuelve a revisar todos sus product_ids con proposals (ese fiscal_category_code y condition_ok true, solo si su respuesta confirma que esa categoría es la suya; p. ej., que NO es franquicia). Si ya respondió en esta conversación, no lo preguntes otra vez en las páginas siguientes: usa la misma respuesta. Si no es la suya, no los cambies y di que lo resuelve el contador.'
         : '',
       doubts.length
         ? 'Las dudas no se cambian. Las de «contador» no las vuelvas a enviar: di que las resuelve el contador. Las de «tienda» pregúntaselas a la persona, producto por producto; solo si las confirma, vuelve a revisar con proposals y condition_ok true.'

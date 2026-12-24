@@ -944,17 +944,21 @@ export class PayrollCalculationService {
         compensation_fund_cost,
     );
 
-    // Provisions (monthly accrual). Salario integral provisions on 70% of the
-    // salary (factor prestacional excluded); the 25-SMMLV cap does NOT apply to
-    // provisions, so this uses the integral-adjusted base rather than the
-    // clamped contribution base.
+    // Provisions (monthly accrual). The 25-SMMLV cap does NOT apply to them, so
+    // this uses the integral-adjusted base rather than the clamped contribution
+    // base. Salario integral already includes cesantías, interest and prima
+    // (CST art. 132): only vacation accrues, as in the final settlement.
     const provision_base = this.round(ibc_base * integral_factor);
-    const severance = this.round(provision_base * rules.severance_rate);
+    const severance = is_integral
+      ? 0
+      : this.round(provision_base * rules.severance_rate);
     const severance_interest = this.round(
       severance * (rules.severance_interest_rate / 12),
     );
     const vacation = this.round(provision_base * rules.vacation_rate);
-    const bonus = this.round(provision_base * rules.bonus_rate);
+    const bonus = is_integral
+      ? 0
+      : this.round(provision_base * rules.bonus_rate);
     const total_provisions = this.round(
       severance + severance_interest + vacation + bonus,
     );

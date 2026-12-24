@@ -58,7 +58,11 @@ module.exports = function (config) {
       subdir: '.',
       reporters: [{ type: 'html' }, { type: 'text-summary' }],
     },
-    reporters: ['progress', 'kjhtml'],
+    // `kjhtml` pinta cada prueba terminada dentro de la misma página: con ~9.400
+    // eran decenas de miles de elementos, y cambiar el ancho de la página o abrir
+    // un `<dialog>` obligaba a recalcularlos todos (3,5 s en una sola prueba, y
+    // hasta cortar la conexión). En CI nadie lo ve, porque se borra al terminar.
+    reporters: process.env.CI ? ['progress'] : ['progress', 'kjhtml'],
     customLaunchers: {
       // Chrome sin sandbox: `--no-sandbox` porque dentro de un runner de CI
       // Chrome no arranca con el sandbox activo, y `--disable-dev-shm-usage`
@@ -82,6 +86,10 @@ module.exports = function (config) {
 
     // El motivo de que este archivo exista. Ver la cabecera.
     browserNoActivityTimeout: 60000,
+    // Chrome no responde al ping mientras una prueba ocupa su hilo. Con los 5 s
+    // por defecto, una pausa de ~7 s cortaba la corrida sin ninguna prueba fallida
+    // («ping timeout», 9385 de 10193). Un cuelgue real lo corta el límite de arriba.
+    pingTimeout: 60000,
     // Margen para que Chrome enganche el socket en un runner cargado; el
     // default (60 s) ya bastaba, pero el arranque compite con el bundle.
     captureTimeout: 180000,

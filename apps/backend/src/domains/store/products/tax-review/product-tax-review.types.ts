@@ -124,6 +124,11 @@ export interface ProductTaxReviewItem {
   doubt: string | null;
   /** Quién resuelve la duda: el contador, o la persona desde su tienda. */
   doubt_for: 'contador' | 'tienda' | null;
+  /**
+   * La duda es sobre el negocio («¿opera bajo franquicia?»), no sobre este
+   * producto: una sola respuesta sirve para todos los de su categoría.
+   */
+  asks_business: boolean;
   /** La persona ya confirmó la categoría y su condición legal. */
   condition_ok: boolean;
   /** El cambio le baja o le quita el impuesto que cobra hoy. */

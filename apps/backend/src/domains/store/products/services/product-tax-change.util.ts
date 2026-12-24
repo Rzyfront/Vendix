@@ -1,14 +1,20 @@
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 
 /**
- * QUI-1209 — registro único de los cambios de impuesto de un producto. Las tres
- * vías (el formulario, el Excel y Vex) terminan en `ProductsService.update`, que
- * compara antes y después dentro de su transacción y deja UNA fila en
- * `audit_logs` con el mismo formato: quién, cuándo, antes, después y por qué vía.
+ * QUI-1209 — registro único de los cambios de impuesto de un producto. El
+ * formulario, el Excel y Vex terminan en `ProductsService.update`; la orden de
+ * compra que cambia el impuesto de un producto existente lo escribe en su propia
+ * transacción. Ambos comparan antes y después y dejan UNA fila en `audit_logs`
+ * con el mismo formato: quién, cuándo, antes, después y por qué vía.
  */
 export const PRODUCT_TAX_CHANGE_ACTION = 'PRODUCT_TAX_CHANGED';
 
-export type ProductTaxChangeVia = 'manual' | 'excel' | 'vex' | 'revert';
+export type ProductTaxChangeVia = 
+  | 'manual'
+  | 'excel'
+  | 'vex'
+  | 'compra'
+  | 'revert';
 
 /** Impuesto asignado a un producto, con el nombre que tenía al cambiarlo. */
 export interface ProductTaxAssignmentState {

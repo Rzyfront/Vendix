@@ -336,6 +336,60 @@ describe('set_prices', () => {
     expect(catalog[0]).toMatchObject({ sale_price: 850, is_on_sale: true });
   });
 
+  it('separa lo rechazado de lo que se cayó sin confirmar', async () => {
+    catalog = [product(1), product(2), product(3), product(4)];
+    const { signed } = await propose({
+      percent_change: 10,
+      items: [1, 2, 3, 4].map((product_id) => ({ product_id })),
+    });
+    const save = service.update.getMockImplementation();
+    service.update.mockImplementation(async (id: number, dto: any, options: any) => {
+      if (id === 1) throw new BadRequestException('No se puede');
+      if (id === 3) throw new Error('se cayó antes');
+      await save(id, dto, options);
+      if (id === 2) throw new Error('connection lost');
+    });
+    const answer = await run(signed);
+    // El 2 alcanzó a guardarse: al releer se ve en $1.100 y cuenta como cambiado.
+    expect(answer.summary).toBe(
+      '2 de 4 precios quedaron cambiados; 1 no se cambiaron; 1 sin confirmar.',
+    );
+    expect(answer.data.cambiados.map((row: any[]) => row[0]).sort()).toEqual([2, 4]);
+    expect(answer.data.fallaron).toBe('Producto 1: No se puede');
+    expect(answer.data.sin_confirmar).toContain('Producto 3');
+    expect(answer.next_step).toContain('get_product_pricing');
+  });
+
+  it('un solo precio que se cayó después de guardar queda como aplicado', async () => {
+    catalog = [product(1)];
+    const { signed } = await propose({ percent_change: 10, items: [{ product_id: 1 }] });
+    const save = service.update.getMockImplementation();
+    service.update.mockImplementation(async (...args: any[]) => {
+      await save(...args);
+      throw new Error('connection lost');
+    });
+    expect((await run(signed)).summary).toBe('1 de 1 precio quedó cambiado.');
+  });
+
+  it('si tampoco se puede releer, sigue sin confirmar', async () => {
+    catalog = [product(1), product(2)];
+    const { signed } = await propose({
+      percent_change: 10,
+      items: [{ product_id: 1 }, { product_id: 2 }],
+    });
+    const save = service.update.getMockImplementation();
+    const read = service.findProductsForPriceChangeForAgent.getMockImplementation();
+    service.update.mockImplementation(async (id: number, dto: any, options: any) => {
+      await save(id, dto, options);
+      if (id === 1) throw new Error('connection lost');
+      service.findProductsForPriceChangeForAgent.mockRejectedValue(new Error('caída'));
+    });
+    const answer = await run(signed);
+    service.findProductsForPriceChangeForAgent.mockImplementation(read);
+    expect(answer.data.sin_confirmar).toContain('Producto 1');
+    expect(answer.data.fallaron).toBeUndefined();
+  });
+
   it('un fallo no frena a los demás y se dice cuál fue', async () => {
     catalog = [product(1), product(2)];
     const { signed } = await propose({
@@ -344,7 +398,7 @@ describe('set_prices', () => {
     });
     const save = service.update.getMockImplementation();
     service.update.mockImplementation(async (id: number, dto: any, options: any) => {
-      if (id === 1) throw new Error('bloqueado');
+      if (id === 1) throw new BadRequestException('bloqueado');
       return save(id, dto, options);
     });
     const answer = await run(signed);

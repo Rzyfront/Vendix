@@ -34,6 +34,7 @@ const VIA_LABELS: Record<string, string> = {
   manual: 'A mano',
   excel: 'Excel',
   vex: 'Vex',
+  compra: 'Compra',
   revert: 'Deshecho',
 };
 

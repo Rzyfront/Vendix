@@ -61,6 +61,8 @@ interface PurchaseLine {
   /** En unidad de compra, como la pide la orden. */
   quantity: number;
   unit: string | null;
+  /** Cuántas unidades de inventario trae cada una. */
+  factor: number;
   /** Costo por unidad de compra, sin impuestos. */
   price: number;
   /** Los que se suman al costo; `null` = nadie los ha confirmado. */
@@ -108,13 +110,25 @@ interface WantedLine {
   taxes?: LineTax[] | null;
   available: number | null;
   needed: number | null;
+  /** La unidad que mostró la tarjeta: cantidad y costo solo valen en ella. */
+  signed?: { unit: string | null; factor: number };
 }
 
 /** Lo firmado: exactamente lo que se va a pedir y lo ya pedido al proponerlo. */
 interface ApprovedPurchase {
   location_id: number;
   lines: Array<
-    [number, number | null, number, number, number, LineTax[] | null]
+    [
+      product: number,
+      variant: number | null,
+      supplier: number,
+      quantity: number,
+      price: number,
+      taxes: LineTax[] | null,
+      // Faltan en una tarjeta firmada antes de que se guardaran.
+      unit?: string | null,
+      factor?: number,
+    ]
   >;
   on_order: Record<string, number[]>;
   /** Ya escrito y con tope: lo apartado puede ser miles. */
@@ -123,6 +137,9 @@ interface ApprovedPurchase {
 
 const keyOf = (productId: number, variantId: number | null) =>
   `${productId}:${variantId ?? 0}`;
+
+const CHECK_FIRST =
+  'Las órdenes sin confirmar pudieron quedar guardadas: míralas con list_purchase_orders y NO las vuelvas a proponer hasta saber cuáles faltan.';
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 /** El costo unitario se guarda con cuatro decimales; los totales, con dos. */
@@ -380,6 +397,7 @@ function planLine(
       label,
       quantity,
       unit: product.purchase_uom?.code ?? null,
+      factor,
       price: round4(price),
       taxes,
       referenceCost: net === null && taxes?.length !== 0,
@@ -451,6 +469,8 @@ export function createBulkPurchaseOrderTools(
             quantity,
             price,
             taxes,
+            unit,
+            factor,
           ]) => ({
             product_id,
             product_variant_id,
@@ -460,6 +480,8 @@ export function createBulkPurchaseOrderTools(
             taxes,
             available: null,
             needed: null,
+            ...(unit !== undefined &&
+              factor !== undefined && { signed: { unit, factor } }),
           }),
         )
       : items.map((item) => ({
@@ -561,6 +583,15 @@ export function createBulkPurchaseOrderTools(
         continue;
       }
       const { line, supplierId } = outcome;
+      const { signed } = row;
+      if (signed && (signed.unit !== line.unit || signed.factor !== line.factor)) {
+        plan.aside.push({
+          label: line.label,
+          reason:
+            'cambió su unidad de compra después de la propuesta: la cantidad y el costo ya no significan lo mismo',
+        });
+        continue;
+      }
       if ((times.get(wantedKey(row)) ?? 0) > 1) {
         if (!plan.aside.some((entry) => entry.label === line.label)) {
           plan.aside.push({
@@ -720,6 +751,8 @@ export function createBulkPurchaseOrderTools(
             line.quantity,
             line.price,
             line.taxes,
+            line.unit,
+            line.factor,
           ]),
         ),
         on_order: Object.fromEntries(
@@ -747,6 +780,72 @@ export function createBulkPurchaseOrderTools(
     }
   }
 
+  /**
+   * De las que se cayeron, las que sí alcanzaron a guardarse. Tiene que ser un
+   * borrador nuevo con el mismo proveedor, bodega, cantidades y costos: uno que
+   * otra persona hizo al tiempo no es este.
+   */
+  async function findSaved(
+    plan: PurchasePlan,
+    groups: PurchaseGroup[],
+    createdIds: number[],
+  ): Promise<Map<PurchaseGroup, number>> {
+    const found = new Map<PurchaseGroup, number>();
+    const lineText = (key: string, quantity: number, price: number) =>
+      `${key}:${quantity}:${round4(price)}`;
+    try {
+      const { on_order } = await purchaseOrdersService.loadBulkPurchaseContextForAgent({
+        product_ids: groups.flatMap((group) =>
+          group.lines.map((line) => line.productId),
+        ),
+        supplier_ids: groups.map((group) => group.supplier.id),
+      });
+      const taken = new Set(createdIds);
+      for (const group of groups) {
+        const known = new Set(
+          group.lines.flatMap((line) => line.onOrder.map(({ id }) => id)),
+        );
+        const keys = new Set(group.lines.map((line) => line.key));
+        const candidates = new Set(
+          on_order
+            .filter((row) => keys.has(keyOf(row.product_id, row.product_variant_id)))
+            .map((row) => row.purchase_order_id)
+            .filter((id) => !known.has(id) && !taken.has(id)),
+        );
+        const wanted = group.lines
+          .map((line) => lineText(line.key, line.quantity, line.price))
+          .sort()
+          .join();
+        for (const id of candidates) {
+          const order = await purchaseOrdersService.findOne(id);
+          const saved = order.purchase_order_items
+            .map((row) =>
+              lineText(
+                keyOf(row.product_id, row.product_variant_id),
+                Number(row.quantity_ordered),
+                Number(row.unit_price_net ?? row.unit_cost),
+              ),
+            )
+            .sort()
+            .join();
+          if (
+            order.status === 'draft' &&
+            order.supplier_id === group.supplier.id &&
+            order.location_id === plan.location.id &&
+            saved === wanted
+          ) {
+            found.set(group, id);
+            taken.add(id);
+            break;
+          }
+        }
+      }
+    } catch {
+      // Tampoco se pudo leer: lo que falte sigue sin confirmar.
+    }
+    return found;
+  }
+
   /** NO es atómico: cada orden se guarda aparte y se dice cuál no quedó. */
   async function applyPlan(
     plan: PurchasePlan,
@@ -759,11 +858,10 @@ export function createBulkPurchaseOrderTools(
     const asideText = [before?.text, describeAside(plan.aside)]
       .filter(Boolean)
       .join('. ');
-    const untaxed = allLines(plan).filter((line) => line.taxes === null);
     const created: Array<{ id: number; group: PurchaseGroup }> = [];
     const failed: SetAside[] = [];
     // Una falla que no sea un rechazo pudo alcanzar a guardar.
-    let certain = true;
+    const fallen: Array<SetAside & { group: PurchaseGroup }> = [];
     for (const group of plan.groups) {
       const label = `Orden para ${group.supplier.name}`;
       if (signal?.aborted) {
@@ -776,16 +874,38 @@ export function createBulkPurchaseOrderTools(
         const order = await createWithFreeNumber(checked.dto);
         created.push({ id: order.id, group });
       } catch (error) {
-        certain &&= isRefusal(error);
-        failed.push({ label, reason: describeError(error).message });
+        const reason = describeError(error).message;
+        if (isRefusal(error)) failed.push({ label, reason });
+        else fallen.push({ label, reason, group });
+      }
+    }
+    const unsure: SetAside[] = [];
+    if (fallen.length) {
+      const saved = await findSaved(
+        plan,
+        fallen.map(({ group }) => group),
+        created.map(({ id }) => id),
+      );
+      for (const { label, reason, group } of fallen) {
+        const id = saved.get(group);
+        if (id) created.push({ id, group });
+        else unsure.push({ label, reason });
       }
     }
     if (!created.length) {
-      return (certain ? notApplied : toolError)(
-        `No se creó ninguna orden. ${describeAside(failed)}.`,
-        'Explica la razón; no repitas la misma propuesta sin corregirla.',
-      );
+      return unsure.length
+        ? toolError(
+            `No pude confirmar si se crearon ${plural(unsure.length, 'orden', 'órdenes')}. ${describeAside(unsure)}.${failed.length ? ` No se crearon: ${describeAside(failed)}.` : ''}`,
+            CHECK_FIRST,
+          )
+        : notApplied(
+            `No se creó ninguna orden. ${describeAside(failed)}.`,
+            'Explica la razón; no repitas la misma propuesta sin corregirla.',
+          );
     }
+    const untaxed = created
+      .flatMap(({ group }) => group.lines)
+      .filter((line) => line.taxes === null);
     const orders: Array<Record<string, unknown>> = [];
     const prints: Record<string, string> = {};
     for (const { id, group } of created) {
@@ -813,7 +933,8 @@ export function createBulkPurchaseOrderTools(
       huellas: prints,
       summary: [
         `${created.length} de ${plural(plan.groups.length, 'orden quedó creada', 'órdenes quedaron creadas')} en borrador`,
-        failed.length ? `${failed.length} fallaron y NO se crearon` : '',
+        failed.length ? `${failed.length} no se crearon` : '',
+        unsure.length ? `${unsure.length} sin confirmar` : '',
         asideCount ? `${asideCount} se apartaron` : '',
       ]
         .filter(Boolean)
@@ -821,12 +942,13 @@ export function createBulkPurchaseOrderTools(
         .concat('.'),
       ordenes: orders,
       ...(failed.length && { fallaron: describeAside(failed) }),
+      ...(unsure.length && { sin_confirmar: describeAside(unsure) }),
       ...(asideCount && { apartados: asideText }),
       ...(untaxed.length && {
         sin_impuesto_confirmado: listLabels(untaxed.map((line) => line.label)),
       }),
       next_step:
-        `Cuenta las órdenes creadas y lo que quedó por fuera.${untaxed.length ? ' Di cuáles van sin impuesto confirmado y pregunta si el proveedor cobra IVA ANTES de aprobar o recibir; se corrige en el borrador con manage_purchase_orders.' : ''} Se aprueban o reciben con approve_receive_purchase_order, solo si la persona lo pide.`,
+        `Cuenta las órdenes creadas y lo que quedó por fuera.${untaxed.length ? ' Di cuáles van sin impuesto confirmado y pregunta si el proveedor cobra IVA ANTES de aprobar o recibir; se corrige en el borrador con manage_purchase_orders.' : ''} Se aprueban o reciben con approve_receive_purchase_order, solo si la persona lo pide.${unsure.length ? ` ${CHECK_FIRST}` : ''}`,
     });
   }
 

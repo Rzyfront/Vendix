@@ -92,6 +92,42 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
     expect(stored.restaurant).toMatchObject({ kds_voice_enabled: true, qr_auto_fire: false });
   });
 
+  describe('asientos automáticos (QUI-1228)', () => {
+    const toggle = (accounting: Record<string, boolean>) =>
+      service.updateSettings({ module_flows: { accounting } } as any);
+
+    it('apagar uno no enciende los que ya estaban apagados', async () => {
+      await toggle({ payroll: false });
+      await toggle({ inventory: false });
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: false, inventory: false, payments: true });
+
+      await toggle({ payroll: true });
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: true, inventory: false });
+    });
+
+    it('conserva el interruptor de cada módulo', async () => {
+      stored.module_flows = { accounting: { enabled: true }, payroll: { enabled: true }, invoicing: { enabled: true } };
+      await toggle({ inventory: false });
+      expect(stored.module_flows).toMatchObject({
+        accounting: { enabled: true, inventory: false }, payroll: { enabled: true }, invoicing: { enabled: true },
+      });
+    });
+
+    it('dos interruptores casi a la vez: ninguno borra al otro', async () => {
+      // El candado de la fila: la segunda escritura espera a la primera.
+      let last: Promise<unknown> = Promise.resolve();
+      prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) => (last = last.then(() => fn(prisma))));
+      await Promise.all([toggle({ payroll: false }), toggle({ inventory: false })]);
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: false, inventory: false });
+    });
+
+    it('la clave anterior `accounting_flows` sigue sumando a la vigente', async () => {
+      await toggle({ payroll: false });
+      await service.updateSettings({ accounting_flows: { inventory: false } } as any);
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: false, inventory: false });
+    });
+  });
+
   it('el valor ignorado nunca sobrescribe el legado', async () => {
     await service.updateSettings({ vexi: { voice_engine: 'pipeline' } } as any);
 
