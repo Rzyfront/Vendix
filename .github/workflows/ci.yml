@@ -377,6 +377,7 @@ jobs:
           src/domains/fiscal-operations/services/fiscal-close.service.r5-single-close.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
           src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
+          src/domains/superadmin/accounting/journal-entries/journal-entries.service.spec.ts
           src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
           src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 
@@ -899,6 +900,9 @@ jobs:
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders-bulk.service.spec.ts
           src/domains/store/orders/orders.service.spec.ts
+          src/domains/store/orders/orders.controller.spec.ts
+          src/domains/organization/api-partner/documents/documents.service.spec.ts
+          src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
           src/ai-engine/tools/domains/writes.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
@@ -1378,6 +1382,7 @@ jobs:
           --include='**/super-admin/official-uvt/official-uvt.component.spec.ts'
           --include='**/core/models/fiscal-status.model.spec.ts'
           --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
+          --include='**/api-partner/documents/documents-page.component.spec.ts'
           --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'
           --include='**/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts'
           --include='**/store/exogenous/exogenous.component.spec.ts'

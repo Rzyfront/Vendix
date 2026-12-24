@@ -135,6 +135,7 @@ describe('DateRangeCalendarComponent', () => {
       fixture.componentInstance.selectDay('2026-12-03');
       await fixture.whenStable();
       expect(q('date-range-summary')!.textContent).toContain('Desde el 3 dic 2026');
+      expect(q('date-range-summary')!.textContent).toContain('Para un solo día, tócalo otra vez.');
       fixture.componentInstance.selectDay('2026-12-14');
       await click(q('date-range-apply'));
       expect(emitted).toEqual([{ ...both, preset: 'custom' }]);

@@ -239,7 +239,11 @@ export class DateRangeCalendarComponent {
     const hours = this.withTime()
       ? { from: `, ${this.startTime() || RANGE_DAY_START}`, to: `, ${this.endTime() || RANGE_DAY_END}` }
       : { from: '', to: '' };
-    if (!to) return `Desde el ${shortDay(from)}${hours.from}, sin fecha final.`;
+    if (!to) {
+      const open = `Desde el ${shortDay(from)}${hours.from}, sin fecha final.`;
+      // El próximo toque es el fin: tocar el mismo día deja sólo ese día.
+      return this.activeEdge() === 'end' ? `${open} Para un solo día, tócalo otra vez.` : open;
+    }
     if (!from) return `Hasta el ${shortDay(to)}${hours.to}, sin fecha inicial.`;
     const days = countDays(from, to);
     const text = `Del ${shortDay(from)}${hours.from} al ${shortDay(to)}${hours.to} · ${days} ${days === 1 ? 'día' : 'días'}`;
