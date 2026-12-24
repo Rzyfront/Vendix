@@ -2084,6 +2084,10 @@ export class BreadcrumbService {
       icon: 'star',
     },
 
+    // Configuración (QUI-1228): the section name is in the page header.
+    { path: '/admin/configuracion', title: 'Configuración', icon: 'settings' },
+    { path: '/admin/configuracion/:section', title: 'Configuración', icon: 'settings' },
+
     // Settings
     {
       path: '/admin/settings',
