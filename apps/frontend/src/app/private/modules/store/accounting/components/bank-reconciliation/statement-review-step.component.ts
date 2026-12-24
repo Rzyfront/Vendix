@@ -74,6 +74,15 @@ export function statementGap(
           {{ message }}
         </p>
       } @else {
+        @if (read.other_bank) {
+          <p
+            role="status"
+            class="rounded-xl border border-warning/40 bg-warning-light px-3 py-2 text-sm text-text-primary"
+          >
+            El archivo nombra a {{ read.other_bank }}. Confirma que el extracto
+            es de {{ account()?.name }}.
+          </p>
+        }
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <app-input
             label="Saldo inicial del extracto"
@@ -81,6 +90,7 @@ export function statementGap(
             [currencyDecimals]="2"
             [allowNegative]="true"
             [required]="true"
+            [disabled]="!!read.balances_locked?.opening"
             [(ngModel)]="opening"
           ></app-input>
           <app-input
@@ -89,6 +99,7 @@ export function statementGap(
             [currencyDecimals]="2"
             [allowNegative]="true"
             [required]="true"
+            [disabled]="!!read.balances_locked?.closing"
             [(ngModel)]="closing"
           ></app-input>
         </div>
@@ -105,6 +116,9 @@ export function statementGap(
             {{ abs(difference) | currency: decimals(difference) }}.
             @if (read.break_at) {
               Revisa desde el {{ day(read.break_at) }}.
+            }
+            @if (read.balances_locked?.opening || read.balances_locked?.closing) {
+              Hay líneas sin leer: corrige el archivo y súbelo otra vez.
             }
           </p>
         }

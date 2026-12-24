@@ -875,6 +875,13 @@ export class PosCartService {
     );
   }
 
+  /** QUI-1341 — la venta que este carrito reemplaza; `null` = ninguna. */
+  setReplacedOrder(orderId: number | null): void {
+    const { replacesOrderId, ...rest } = this.cartState();
+    if ((replacesOrderId ?? null) === orderId) return;
+    this.cartState.set(orderId == null ? rest : { ...rest, replacesOrderId: orderId });
+  }
+
   /**
    * Update cart notes
    */

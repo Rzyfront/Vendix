@@ -113,10 +113,28 @@ describe('marketing.tools · promociones y cupones', () => {
   it('list_promotions filtra por estado', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.list_promotions, { state: 'draft' });
-    expect(out.data).toEqual([PROMO]);
+    expect(out.data).toEqual([expect.objectContaining(PROMO)]);
+    expect(out).toMatchObject({ total: 1, has_more: false });
     expect(deps.promotionsService.findAll).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'draft' }),
     );
+  });
+
+  it('list_promotions y list_coupons dicen el total y que hay más', async () => {
+    const meta = { total: 25, page: 1, limit: 10, total_pages: 3 };
+    const { byName } = buildTools({
+      promotionsService: {
+        findAll: jest.fn().mockResolvedValue({ data: [PROMO], meta }),
+      },
+      couponsService: {
+        findAll: jest.fn().mockResolvedValue({ data: [COUPON], meta }),
+      },
+    });
+    for (const tool of [byName.list_promotions, byName.list_coupons]) {
+      const out = await run(tool);
+      expect(out).toMatchObject({ total: 25, has_more: true });
+      expect(out.aviso).toContain('page=2');
+    }
   });
 
   it('create_promotion previsualiza con sujeto humano y crea', async () => {

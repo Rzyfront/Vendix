@@ -1376,7 +1376,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       return writeFailure(
         targetLabel,
         `No existen promociones con id ${missing.join(', ')} en esta tienda.`,
-        'Pide al usuario los nombres de las promociones vigentes antes de reintentar.',
+        'Consulta las promociones que existen con list_promotions y usa sus ids.',
       );
     }
 
@@ -1456,7 +1456,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         targetLabel,
         context.message ||
           'La tienda en línea no está lista para generar el enlace.',
-        'Configura y activa la tienda en línea (dominio primario activo) y vuelve a intentarlo.',
+        'Se activa en la configuración de la tienda en línea (dominio primario activo).',
       );
     }
 
@@ -1487,7 +1487,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       readOnly: true,
       description:
-        'Resuelve UN producto del catálogo a partir de cómo lo nombraría una persona: "la coca cola de litro", un SKU, o un código de barras. Es el primer paso obligatorio de cualquier flujo que necesite un product_id (consultar stock, ajustar inventario, ver precios): ninguna otra herramienta adivina el producto por su nombre. Devuelve precio con impuestos, existencias y, si el producto maneja variantes, TODAS sus variantes con su product_variant_id — en ese caso hay que elegir variante antes de operar. Si hay varias coincidencias las devuelve todas para que preguntes al usuario cuál es; no elijas tú.',
+        'Encuentra un producto del catálogo por como lo nombraría una persona, por SKU o por código de barras. Úsala para «la coca cola de litro» y siempre como primer paso antes de cualquier acción que necesite product_id. No la uses para recorrer el catálogo con filtros (list_products) ni para la ficha completa (get_product). No tiene requisitos. Devuelve precio con impuestos, existencias y TODAS las variantes con su product_variant_id (hay que elegir una antes de operar); si hay varias coincidencias, pregunta cuál es, no elijas tú. Ejemplo: query="coca cola litro".',
       parameters: {
         type: 'object',
         properties: {
@@ -1498,7 +1498,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           },
           limit: {
             type: 'number',
-            description: 'Máximo de coincidencias. Por defecto 10, tope 25.',
+            description: 'Cuántas coincidencias traer (por defecto 10, máximo 25).',
           },
           include_archived: {
             type: 'boolean',
@@ -1698,7 +1698,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         max_result_bytes: 65536,
       },
       description:
-        'Ficha completa de UN producto ya identificado: precios, impuestos, categorías, marca, existencias por bodega/local, variantes, imágenes (las del producto con su image_id y s3_key, y la imagen propia de cada variante) y configuración (control de inventario, seriales, reserva de servicios, unidades de medida). Úsala cuando el usuario pida el detalle de un producto concreto. Requiere product_id: si solo tienes el nombre, llama primero a find_product.',
+        'Muestra la ficha completa de UN producto ya identificado. Úsala para «muéstrame todo de este producto» o «¿qué fotos tiene?». No la uses para encontrarlo por nombre (find_product) ni para el desglose de precio y margen (get_product_pricing). Requiere el product_id (lo da find_product). Devuelve precios, impuestos, categorías, marca, existencias por bodega, variantes, imágenes (con image_id y s3_key, y la de cada variante) y configuración de inventario, seriales, reservas y unidades. Ejemplo: product_id=12.',
       parameters: {
         type: 'object',
         properties: {
@@ -1918,7 +1918,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       readOnly: true,
       description:
-        'Recorre el catálogo con filtros: texto, categoría, marca, tipo (físico/servicio/preparado), estado y si lleva control de inventario. Úsala para preguntas de conjunto ("qué servicios ofrezco", "cuántos productos tengo inactivos", "muéstrame lo de la categoría bebidas"). Para encontrar UN producto concreto usa find_product, y para saber qué está por agotarse usa get_low_stock_alerts. Devuelve páginas cortas e informa el total real.',
+        'Recorre el catálogo con filtros de texto, categoría, marca, tipo, estado e inventario. Úsala para «¿qué servicios ofrezco?» o «¿cuántos productos inactivos tengo?». No la uses para encontrar UN producto concreto (find_product) ni para saber qué está por agotarse (get_low_stock_alerts). No tiene requisitos. Devuelve páginas cortas con precio y existencias, e informa el total real. Ejemplo: product_type="service", state="active".',
       parameters: {
         type: 'object',
         properties: {
@@ -1960,7 +1960,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           page: { type: 'number', description: 'Página. Por defecto 1.' },
           limit: {
             type: 'number',
-            description: 'Productos por página. Por defecto 10, tope 25.',
+            description: 'Cuántos por página (por defecto 10, máximo 25).',
           },
         },
       },
@@ -2057,7 +2057,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       readOnly: true,
       description:
-        'Desglose de precio de un producto o de una variante concreta: costo, precio base, oferta vigente, margen, impuestos y precio final al público. Si el producto tiene tarifas por volumen o empaque (caja, bulto), devuelve el precio resuelto de cada tarifa. Úsala para "a cuánto vendo esto", "cuánto gano con este producto", "cuánto sale la caja". Requiere product_id: obtenlo con find_product.',
+        'Desglosa el precio de un producto o de una variante. Úsala para «¿a cuánto vendo esto?», «¿cuánto gano?» o «¿cuánto sale la caja?». No la uses para cambiar el precio (update_product o update_product_price) ni para la ficha completa (get_product). Requiere el product_id (find_product). Devuelve costo, precio base, oferta, margen, impuestos, precio final y el precio de cada tarifa por volumen o empaque. Ejemplo: product_id=12.',
       parameters: {
         type: 'object',
         properties: {
@@ -2367,7 +2367,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Edita un producto existente del catálogo: nombre, descripción, SKU, código de barras, precio base, costo, margen, oferta, control de inventario y banderas de venta. Solo se cambian los campos enviados (semántica PATCH). Requiere product_id: obtenlo con find_product. Nunca acepta final_price: ese es un calculado de lectura (precio + impuestos); para cambiar lo que paga el cliente edita base_price o sale_price. No edita stock (eso es adjust_stock), ni variantes (create/update/delete_variant), ni archiva (eso se hace en el módulo de productos).',
+        'Edita datos de un producto: nombre, descripción, SKU, código de barras, precio base, costo, margen, oferta, control de inventario y opciones de venta. Úsala para «ponlo en oferta a 8000» o «déjalo sin control de inventario»; solo cambia lo que envíes. No la uses para mover existencias (adjust_stock), variantes (update_variant), solo el precio (update_product_price) ni eliminarlo (archive_product). Requiere product_id (find_product) y un producto no eliminado. Nunca acepta final_price: edita base_price o sale_price. Devuelve los campos actualizados. Ejemplo: product_id=12, sale_price=8000, is_on_sale=true.',
       parameters: {
         type: 'object',
         properties: {
@@ -2475,9 +2475,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo editar el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo editar el producto: ${message}`,
           );
         }
       },
@@ -2490,7 +2490,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Desactiva un producto para que deje de venderse sin borrarlo del catálogo (reversible desde el módulo de productos, a diferencia de archive_product que es definitivo). Requiere product_id: obtenlo con find_product.',
+        'Deja de vender un producto sin borrarlo; se puede reactivar desde el módulo de productos. Úsala para «ya no vendas este producto». No la uses para eliminarlo del todo (archive_product) ni para cambiar sus datos (update_product). Requiere product_id (find_product), que no esté ya inactivo ni eliminado. Devuelve el nuevo estado.',
       parameters: {
         type: 'object',
         properties: {
@@ -2553,9 +2553,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo desactivar el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo desactivar el producto: ${message}`,
           );
         }
       },
@@ -2568,7 +2568,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       readOnly: true,
       description:
-        'Calcula, SIN ESCRIBIR NADA, qué existencias salen del inventario si se elimina el producto: unidades y valor por ubicación y variante, unidades sin costo conocido, y existencias fuera de la tienda que bloquearían la eliminación. Es el paso OBLIGATORIO antes de archive_product: ese write exige las cifras confirmed_total_units y confirmed_total_value que esta lectura devuelve. Un producto: product_id. Varios (hasta 100): product_ids en UNA sola llamada; devuelve cada producto con sus cifras, los bloqueados y los items listos para archive_product. Obtén los ids con find_product.',
+        'Calcula, sin escribir nada, qué existencias salen del inventario si se elimina un producto. Úsala para «¿qué pasa si elimino esto?»; es OBLIGATORIA antes de archive_product. No la uses para eliminar (archive_product) ni solo para dejar de venderlo (deactivate_product). Requiere product_id, o product_ids con hasta 100 en UNA sola llamada (find_product). Devuelve unidades y valor por bodega y variante, unidades sin costo, existencias fuera de la tienda que bloquearían, las cifras confirmed_total_units y confirmed_total_value y los items listos.',
       parameters: {
         type: 'object',
         properties: {
@@ -2686,7 +2686,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       requiresConfirmation: true,
       irreversible: true,
       description:
-        'Elimina productos DEFINITIVAMENTE (irreversible: saca sus existencias del inventario con un ajuste de tipo pérdida y deja auditoría). EXIGE haber llamado preview_archive_product primero. Un producto: product_id + confirmed_total_units + confirmed_total_value tal cual. Varios (hasta 100): items = [{product_id, confirmed_total_units, confirmed_total_value}] en UNA sola llamada, que deja UNA tarjeta con todos para una sola aprobación; nunca una llamada por producto. Antes de ejecutar se re-verifica cada producto contra el estado vigente: si alguno cambió, no se elimina ninguno y hay que repetir el preview. Se bloquea con reservas activas o con existencias fuera de la tienda.',
+        'Elimina productos DEFINITIVAMENTE (irreversible): saca sus existencias del inventario con un ajuste de pérdida y deja auditoría. Úsala para «elimina este producto». No la uses para solo dejar de venderlo (deactivate_product) ni sin mirar antes las cifras (preview_archive_product). Requiere haber llamado preview_archive_product y pasar sus cifras tal cual: product_id + confirmed_total_units + confirmed_total_value, o items con hasta 100 en UNA sola llamada, que deja UNA tarjeta para una sola aprobación; nunca una llamada por producto. Se revisa de nuevo y si algo cambió no se elimina ninguno. Se bloquea con reservas activas o existencias fuera de la tienda. Devuelve lo eliminado. Ejemplo: product_id=12, confirmed_total_units=5, confirmed_total_value=15000.',
       parameters: {
         type: 'object',
         properties: {
@@ -2838,12 +2838,12 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 confirm_stock_write_off: true,
               });
             } catch (error) {
-              const { code, message } = describeWriteError(error);
+              const { message } = describeWriteError(error);
               const pending = batch.value.length - deleted.length - 1;
               return JSON.stringify({
                 error:
                   `Se eliminaron ${deleted.length} de ${batch.value.length} productos; ` +
-                  `falló ${archive.label}${code ? ` (${code})` : ''}: ${message}. ` +
+                  `falló ${archive.label}: ${message}. ` +
                   `Los ${pending} restantes no se tocaron.`,
                 next_step:
                   'Cuéntale a la persona exactamente cuáles se eliminaron y cuál falló; para los restantes repite preview_archive_product con product_ids.',
@@ -2898,9 +2898,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo eliminar el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo eliminar el producto: ${message}`,
           );
         }
       },
@@ -2913,7 +2913,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Gestiona las imágenes de un producto Y de sus variantes. Sin variant_id: add agrega una imagen a la galería del producto (product_id + image_url, solo productos activos; is_main la deja de principal y, si el producto no tiene principal, queda como principal aunque no se marque) y remove borra una imagen por image_id con su archivo (si una variante la usaba, queda sin imagen). Con variant_id (el product_variant_id de find_product o get_product) la imagen es la de ESA variante, nunca la del producto base: add le pone una imagen nueva, set le asigna una que el producto ya tiene (image_id) y clear la deja sin imagen propia; una variante tiene una sola imagen, así que add o set la reemplazan. Si piden "la foto de la talla M" o "del color rojo", usa variant_id. Para una imagen generada o editada con ai_generate_image pasa su s3_key en image_url, nunca la URL firmada. Las imágenes actuales, sus image_id y la imagen de cada variante se ven en get_product.',
+        'Agrega, quita o asigna las fotos de un producto y de sus variantes. Úsala para «ponle esta foto» o «cambia la foto de la talla M». No la uses para crear la imagen (ai_generate_image) ni para ver las que tiene (get_product). Requiere product_id y la acción. Sin variant_id: add agrega a la galería (image_url, solo productos activos; is_main la deja principal y, si no hay principal, lo es igual) y remove borra por image_id con su archivo (la variante que la usaba queda sin foto). Con variant_id la foto es de ESA variante, nunca del producto base: add pone una nueva, set asigna una que el producto ya tiene (image_id) y clear la deja sin propia; tiene una sola, add o set la reemplazan. Si piden «la foto del color rojo», usa variant_id. De ai_generate_image pasa la s3_key en image_url, nunca la URL firmada. Devuelve el resultado.',
       parameters: {
         type: 'object',
         properties: {
@@ -3065,9 +3065,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo gestionar la imagen${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo gestionar la imagen: ${message}`,
           );
         }
       },
@@ -3080,7 +3080,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       readOnly: true,
       description:
-        'Ver qué promociones tiene aplicadas un producto: nombre, tipo, estado y vigencia de cada una. Úsala para "qué descuento tiene esto" y como cadena de validación antes de set_product_promotions. Requiere product_id: obtenlo con find_product.',
+        'Muestra las promociones que tiene un producto. Úsala para «¿qué descuento tiene esto?» y antes de cambiarlas. No la uses para ver todas las promociones de la tienda (list_promotions) ni para cambiarlas (set_product_promotions). Requiere product_id (find_product). Devuelve nombre, tipo, estado y vigencia de cada una.',
       parameters: {
         type: 'object',
         properties: {
@@ -3152,7 +3152,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Cambia a qué promociones pertenece un producto. La lista REEMPLAZA la asignación actual (manda la lista completa; vacía para quitarlas todas). Consulta primero get_product_promotions para ver las vigentes. Requiere product_id: obtenlo con find_product.',
+        'Define a qué promociones pertenece un producto; la lista REEMPLAZA la actual (manda la lista completa, vacía para quitar todas). Úsala para «mete este producto en la promo 2x1». No la uses para crear una promoción (create_promotion) ni para verlas (get_product_promotions). Requiere product_id (find_product), ids de promociones que existan (list_promotions); mira antes las vigentes con get_product_promotions. Devuelve cuántas quedaron.',
       parameters: {
         type: 'object',
         properties: {
@@ -3217,9 +3217,10 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudieron asignar las promociones${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudieron asignar las promociones: ${message}`,
+            'Revisa cómo quedaron con get_product_promotions antes de proponer otro cambio.',
           );
         }
       },
@@ -3232,7 +3233,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Genera (o regenera) el enlace de compra directa del producto en la tienda en línea, con su código QR. Escribe en la ficha del producto, por eso pide confirmación. Exige la tienda en línea configurada con dominio primario activo. Requiere product_id: obtenlo con find_product.',
+        'Genera o regenera el enlace de compra directa de un producto en la tienda en línea, con código QR. Úsala para «dame el link para vender este producto». No la uses para publicarlo en la tienda (update_product) ni para sus fotos (manage_product_images). Requiere product_id (find_product) y la tienda en línea configurada con dominio primario activo. Escribe en la ficha del producto, por eso pide confirmación. Devuelve el enlace, el dominio y la fecha; el QR queda guardado en el producto.',
       parameters: {
         type: 'object',
         properties: {
@@ -3303,9 +3304,10 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               'El QR quedó guardado en la ficha del producto, listo para mostrar o imprimir.',
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo generar el enlace de compra${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo generar el enlace de compra: ${message}`,
+            'Revisa el producto con get_product y la configuración de la tienda en línea.',
           );
         }
       },

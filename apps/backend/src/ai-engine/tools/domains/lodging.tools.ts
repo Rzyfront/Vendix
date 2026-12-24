@@ -2,7 +2,6 @@ import { randomUUID } from 'crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolExecutionContext, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { LodgingBookingEngineService } from '../../../domains/store/hospitality/reservations/booking-engine/booking-engine.service';
 import { BookingSearchDto } from '../../../domains/store/hospitality/reservations/booking-engine/booking-engine.dto';
 import { LodgingReservationsService } from '../../../domains/store/hospitality/reservations/reservations.service';
@@ -12,6 +11,8 @@ import {
   PrecheckinArrival,
 } from '../../../domains/store/hospitality/reservations/guest-messages/guest-messages.job';
 import { formatShortDate } from '../../../domains/store/hospitality/reservations/stay-dates';
+import { toolErrorMessage } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
 
 export interface LodgingToolDeps {
   bookingEngine: Pick<LodgingBookingEngineService, 'search'>;
@@ -106,7 +107,12 @@ async function planStay(
   // The guest's allotment counts as in the reservation form; `create` stays the final judge.
   const result = await deps.bookingEngine.search(dto, { customer_id, with_images: false });
   const picked = pickRoomType(result.room_types, String(args.room_type ?? ''));
-  if ('error' in picked) return { error: picked.error };
+  if ('error' in picked) {
+    return {
+      error: picked.error,
+      next_step: 'Mira los tipos disponibles en esas fechas con quote_lodging_availability.',
+    };
+  }
   return { dto, customer_id, customer_name, result, type: picked.type };
 }
 
@@ -145,7 +151,10 @@ async function planDepositLink(
   if (args.amount !== undefined && args.amount !== null && args.amount !== '') {
     amount = Number(args.amount);
     if (!Number.isFinite(amount) || amount <= 0 || Math.abs(Math.round(amount * 100) - amount * 100) > 1e-6) {
-      return { error: 'El monto del depósito debe ser mayor a cero y con máximo 2 decimales.' };
+      return {
+        error: 'El monto del depósito debe ser mayor a cero y con máximo 2 decimales.',
+        next_step: 'Pide el monto a la persona u omite amount para cobrar lo que falta.',
+      };
     }
   }
   const reservation = await deps.findReservation(number);
@@ -157,7 +166,10 @@ async function planDepositLink(
   }
   const summary = await deps.deposits.summary(reservation.id);
   if (!summary.can_collect) {
-    return { error: `La reserva ${reservation.reservation_number} ya no admite depósitos.` };
+    return {
+      error: `La reserva ${reservation.reservation_number} ya no admite depósitos.`,
+      next_step: 'Revisa su estado en Reservas; si el huésped ya ingresó, el pago se registra en el folio.',
+    };
   }
   const unpaid = summary.movements.filter(
     (row) => row.kind === 'received' && row.status === 'pending' && row.method === 'wompi_link' && row.checkout_url,
@@ -221,12 +233,15 @@ async function planPrecheckin(
   const found = await deps.guestMessages.precheckinArrivals(raw || undefined);
   const day = formatShortDate(found.arrival_date);
   if (found.arrival_date < found.today) {
-    return { error: `El ${day} ya pasó: el pre check-in se envía antes de la llegada.` };
+    return {
+      error: `El ${day} ya pasó: el pre check-in se envía antes de la llegada.`,
+      next_step: 'Pide una fecha de llegada de hoy en adelante.',
+    };
   }
   if (!found.has_link) {
     return {
       error: 'El enlace de pre check-in necesita la tienda en línea del hotel activa.',
-      next_step: 'Pide activar el dominio de la tienda en línea en Configuración y volver a intentarlo.',
+      next_step: 'Pide activar el dominio de la tienda en línea en Configuración.',
     };
   }
   const pending = found.arrivals.filter((a) => !a.precheckin_done);
@@ -238,7 +253,10 @@ async function planPrecheckin(
     truncated: found.truncated,
   };
   if (!found.arrivals.length) {
-    return { error: `No hay llegadas confirmadas para el ${day}.` };
+    return {
+      error: `No hay llegadas confirmadas para el ${day}.`,
+      next_step: 'Pregunta por otra fecha o revisa las reservas en la pantalla de Reservas.',
+    };
   }
   if (!plan.to_send.length) {
     const reasons = [
@@ -257,15 +275,6 @@ async function planPrecheckin(
 
 function guidedError(error: string, nextStep?: string): string {
   return JSON.stringify({ error, ...(nextStep ? { next_step: nextStep } : {}) });
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string' ? response : (response?.message ?? error.message);
-  }
-  if (error instanceof Error) return error.message;
-  return 'Error desconocido';
 }
 
 /**
@@ -287,7 +296,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
       domain: 'lodging',
       readOnly: true,
       description:
-        'Hotel: cotiza una estadía. Con llegada, salida y huéspedes devuelve, por tipo de habitación que les cabe, cuántas habitaciones hay libres, el total de la estadía, el promedio por noche, el anticipo que se cobra al reservar, la política de cancelación y la restricción que impide venderla (por ejemplo estancia mínima). No reserva nada. Para "dobles" o "suites" filtra por el nombre del tipo en la respuesta.',
+        'Cotiza una estadía de hotel sin reservar nada. Úsala para «¿tengo dobles del 10 al 13 para 2 adultos y cuánto cuesta?». No la uses para crear la reserva (book_lodging_stay) ni para citas o turnos de servicios (check_booking_availability). No tiene requisitos. Devuelve por tipo de habitación que les cabe cuántas hay libres, total de la estadía, promedio por noche, anticipo al reservar, política de cancelación y por qué no se puede vender (por ejemplo estancia mínima). Para «dobles» o «suites» filtra por el nombre del tipo en la respuesta.',
       parameters: {
         type: 'object',
         properties: {
@@ -298,6 +307,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
           },
           adults: { type: 'number', description: 'Adultos (mínimo 1).' },
           children: { type: 'number', description: 'Niños (por defecto 0).' },
+          ...pageParameters(30),
         },
         required: ['arrival_date', 'departure_date', 'adults'],
       },
@@ -321,12 +331,14 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
         }
         try {
           const result = await bookingEngine.search(dto, { with_images: false });
+          const paged = pageRows(result.room_types, args, 30);
           return JSON.stringify({
             arrival_date: result.arrival_date,
             departure_date: result.departure_date,
             nights: result.nights,
             currency: result.currency,
-            room_types: result.room_types.map((type) => ({
+            ...paged.page,
+            room_types: paged.rows.map((type) => ({
               name: type.name,
               available_rooms: type.available,
               can_sell: type.bookable,
@@ -344,7 +356,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
               : {}),
           });
         } catch (error) {
-          return guidedError(errorMessage(error));
+          return guidedError(toolErrorMessage(error));
         }
       },
     },
@@ -361,7 +373,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'lodging',
       description:
-        'Hotel: crea una reserva confirmada de UNA habitación para un huésped. Antes cotiza con quote_lodging_availability y busca al huésped con find_customer (customer_id). La persona ve la propuesta con el total, el anticipo y la política de cancelación y la confirma; si el tipo no se puede vender en esas fechas (sin cupo o restricción como estancia mínima) no se reserva.',
+        'Crea una reserva de hotel confirmada de UNA habitación para un huésped. Úsala para «resérvale la doble a Juan Pérez del 10 al 13». No la uses para solo cotizar (quote_lodging_availability) ni para citas o turnos de servicios (manage_bookings). Requiere antes cotizar con quote_lodging_availability y que el huésped ya sea cliente del hotel (find_customer da su id). La persona confirma la propuesta con total, anticipo y política de cancelación; si no hay cupo o hay una restricción como estancia mínima, no se reserva. Devuelve número de reserva, huésped, habitación, fechas, total y anticipo.',
       parameters: {
         type: 'object',
         properties: {
@@ -403,7 +415,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
         try {
           plan = await planStay(deps, args, context);
         } catch (error) {
-          return { status: 'error', target: NEW_STAY, changes: [], message: errorMessage(error), domain: 'lodging' };
+          return { status: 'error', target: NEW_STAY, changes: [], message: toolErrorMessage(error), domain: 'lodging' };
         }
         if ('error' in plan) {
           return { status: 'error', target: NEW_STAY, changes: [], message: plan.error, domain: 'lodging' };
@@ -476,7 +488,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             status: 'Confirmada',
           });
         } catch (error) {
-          return guidedError(errorMessage(error));
+          return guidedError(toolErrorMessage(error));
         }
       },
     },
@@ -494,7 +506,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'lodging',
       description:
-        'Hotel: genera el link de pago (Wompi) del depósito de una reserva para enviárselo al huésped. Por defecto cobra lo que le falta al depósito requerido; acepta otro monto si la persona lo pide. La persona confirma antes de crearlo. Si ya hay un link sin pagar que cubre el depósito, devuelve ese. El depósito aparece en la reserva cuando el huésped paga.',
+        'Genera el link de pago en línea (Wompi) del depósito de una reserva de hotel para enviárselo al huésped. Úsala para «dame el link del depósito de la RES-0031». No la uses para registrar un pago ya recibido ni para cobrar a un huésped que ya está en casa, que se hace en el folio de la reserva. Requiere una reserva que aún admita depósitos (sin ingreso del huésped) y Wompi configurado. La persona confirma; cobra lo que falta del depósito u otro monto que pida, y si ya hay un link sin pagar que lo cubre, devuelve ese. Devuelve el link y el monto; el depósito aparece cuando el huésped paga.',
       parameters: {
         type: 'object',
         properties: {
@@ -522,7 +534,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
         try {
           plan = await planDepositLink(deps, args, context);
         } catch (error) {
-          return { status: 'error', target: DEPOSIT_LINK, changes: [], message: errorMessage(error), domain: 'lodging' };
+          return { status: 'error', target: DEPOSIT_LINK, changes: [], message: toolErrorMessage(error), domain: 'lodging' };
         }
         if ('error' in plan) {
           return { status: 'error', target: DEPOSIT_LINK, changes: [], message: plan.error, domain: 'lodging' };
@@ -581,7 +593,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             (row) => !before.has(row.id) && row.method === 'wompi_link' && row.status === 'pending',
           );
           if (!created?.checkout_url) {
-            return guidedError('No se pudo crear el link de pago.', 'Inténtalo de nuevo desde la reserva.');
+            return guidedError('No se pudo crear el link de pago.', 'Revisa la reserva en la pantalla de Reservas antes de crear otro.');
           }
           return JSON.stringify({
             reservation_number: plan.reservation_number,
@@ -591,7 +603,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             note: 'El depósito aparece en la reserva cuando el huésped pague.',
           });
         } catch (error) {
-          return guidedError(errorMessage(error));
+          return guidedError(toolErrorMessage(error));
         }
       },
     },
@@ -607,7 +619,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'lodging',
       description:
-        'Hotel: envía por correo el enlace de pre check-in (registro en línea antes de llegar) a los huéspedes con reserva confirmada que llegan en una fecha (por defecto mañana) y aún no lo completaron. La persona ve la lista y confirma antes de enviar; responde cuántos correos salieron.',
+        'Envía por correo el enlace de pre check-in a las llegadas confirmadas de una fecha que aún no lo completaron. Úsala para «mándale el pre check-in a las llegadas de mañana». No la uses para campañas o promociones (send_crm_campaign) ni para las citas de servicios (manage_bookings). Requiere la tienda en línea del hotel activa, una fecha que no haya pasado (por defecto mañana) y huéspedes con correo. La persona ve la lista y confirma antes de enviar. Devuelve cuántos correos salieron, cuáles no, y las reservas sin correo.',
       parameters: {
         type: 'object',
         properties: {
@@ -631,7 +643,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
         try {
           plan = await planPrecheckin(deps, args, context);
         } catch (error) {
-          return { status: 'error', target: PRECHECKIN, changes: [], message: errorMessage(error), domain: 'lodging' };
+          return { status: 'error', target: PRECHECKIN, changes: [], message: toolErrorMessage(error), domain: 'lodging' };
         }
         if ('error' in plan) {
           return { status: 'error', target: PRECHECKIN, changes: [], message: plan.error, domain: 'lodging' };
@@ -677,10 +689,10 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             ...(plan.truncated ? { truncated: true } : {}),
             ...(sent.length === 0 ? { applied: false } : {}),
             summary: `Salieron ${sent.length} de ${plan.to_send.length} correo(s) de pre check-in para las llegadas del ${day}.`,
-            ...(failed.length ? { next_step: 'Los que no salieron se pueden reintentar más tarde o enviar el enlace desde la reserva.' } : {}),
+            ...(failed.length ? { next_step: 'A los que no salieron se les puede enviar el enlace desde la reserva.' } : {}),
           });
         } catch (error) {
-          return guidedError(errorMessage(error));
+          return guidedError(toolErrorMessage(error));
         }
       },
     },

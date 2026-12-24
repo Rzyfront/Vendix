@@ -118,7 +118,7 @@ export function createVexPrintTemplateDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Devuelve la definición de la plantilla de impresión abierta en el editor (papel, logo, secciones, columnas, estilos o plantilla personalizada) y si pasaría la validación del guardado (problemas en español). Léela siempre antes de vex_print_template_apply.',
+        'Muestra la plantilla de impresión abierta en el editor y si pasaría la validación al guardar. Úsala para «revisa este tiquete» o antes de cambiar algo. No la uses para correos (vex_email_read) ni para cambiar el borrador (vex_print_template_apply). Requiere estar en «Diseñar con Vex» del editor de impresión y que el plan de la tienda lo incluya. Léela siempre antes de vex_print_template_apply. Devuelve tipo de formato, definición (papel, logo, secciones, columnas, estilos) y problemas en español.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },
@@ -156,7 +156,7 @@ export function createVexPrintTemplateDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Reemplaza el borrador de la plantilla de impresión por la definición COMPLETA que envías (parte de la que leíste con vex_print_template_read). Pasa por la misma validación que Guardar: si hay problemas NO aplica nada y devuelve la lista para corregir y reenviar. Solo una definición válida llega a la persona como propuesta. Nunca guarda ni imprime.',
+        'Cambia el borrador de la plantilla de impresión por la definición COMPLETA que envías, partiendo de la que leíste. Úsala para «centra el logo y agranda el QR». No la uses para correos (vex_email_apply) ni para deshacer (vex_print_template_discard). Requiere estar en «Diseñar con Vex» del editor de impresión y que el plan de la tienda lo incluya. En una plantilla de la organización la única imagen admitida es el logo de la tienda. Pasa la misma validación que Guardar: si hay problemas no aplica nada. Devuelve el borrador o la lista de problemas. Nunca guarda ni imprime; la persona decide.',
       parameters: {
         type: 'object',
         properties: {
@@ -210,7 +210,8 @@ export function createVexPrintTemplateDesignTools({
       version: '1',
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
-      description: 'Deshace el último cambio que aplicaste al borrador de la plantilla de impresión en esta conversación.',
+      description:
+        'Deshace el último cambio que aplicaste al borrador de impresión en esta conversación. Úsala para «quita ese último cambio». No la uses para correos (vex_email_discard) ni para proponer otro diseño (vex_print_template_apply). Requiere estar en «Diseñar con Vex» del editor de impresión y que el plan de la tienda lo incluya. Devuelve el resumen y cuántos cambios quedan por deshacer.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },
@@ -247,7 +248,7 @@ export function createVexPrintTemplateDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Lista las imágenes de la galería de la tienda que puedes poner en un bloque Imagen (firma, sello, código de barras, foto, contramarca): id, texto alternativo, ancho y alto en píxeles y si el borrador ya la usa. Úsala antes de agregar o cambiar una imagen; solo esos ids son válidos como media_id.',
+        'Lista las imágenes de la galería de la tienda que caben en un bloque Imagen (firma, sello, foto, contramarca). Úsala para «pon mi firma en el tiquete». No la uses para correos (vex_email_read) ni para poner la imagen (vex_print_template_apply). Requiere estar en «Diseñar con Vex» del editor de impresión y que el plan de la tienda lo incluya. En una plantilla de la organización solo sirve el logo de la tienda. Úsala antes de agregar o cambiar imágenes: solo esos id valen como media_id. Devuelve id, texto alternativo, medidas y si ya se usa.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },

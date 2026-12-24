@@ -30,7 +30,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Lista los módulos del panel de esta tienda con su clave, nombre visible, ruta, para qué sirve, y si el usuario actual los ve o no. Úsala cuando no sepas qué clave de módulo pasarle a las demás herramientas de interfaz, o cuando el usuario pregunte "¿qué puedo hacer aquí?". Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Lista los módulos del panel de esta tienda y dice cuáles ve la persona. Úsala para «¿qué puedo hacer aquí?» o cuando no sepas la clave de módulo que piden las otras herramientas de pantalla. No la uses para saber qué hay en la pantalla actual (ui_explain_screen) ni para datos del negocio (las herramientas de consulta). No tiene requisitos. Devuelve por módulo su clave, nombre, ruta, para qué sirve, si se ve y qué lo bloquea. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -52,7 +52,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Explica un módulo concreto: qué hace, para qué sirve, en qué ruta vive y si el usuario lo ve. Úsala antes de ofrecer llevar a alguien a un sitio, para no prometer un módulo que no existe en esta tienda. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Explica un módulo concreto y dice si la persona puede verlo. Úsala para «¿para qué sirve Inventario?» y antes de ofrecer llevar a alguien a un sitio, para no prometer un módulo que no existe en esta tienda. No la uses para llevar a la persona (ui_navigate) ni para explicar la pantalla actual (ui_explain_screen). Requiere la clave del módulo, que da ui_list_modules. Devuelve nombre, ruta, para qué sirve, si se ve y qué lo bloquea. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -74,7 +74,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Explica por qué el usuario no ve un módulo. Devuelve la PRIMERA capa que lo bloquea (permiso faltante, apagado en la configuración del panel de la tienda, apagado para este usuario, no aplica a la industria, requiere activación fiscal, requiere otro alcance de operación, o requiere un plan superior) y qué haría falta para desbloquearlo. Úsala siempre que alguien diga que no encuentra algo que debería estar. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Explica por qué la persona no ve un módulo. Úsala siempre que diga «no encuentro tal cosa que debería estar». No la uses para saber para qué sirve un módulo (ui_explain_module) ni para abrirlo (ui_navigate). Requiere la clave del módulo que espera ver, que da ui_list_modules. Devuelve el primer motivo que lo bloquea (permiso, apagado en la tienda o para ese usuario, industria, activación fiscal, alcance de operación o plan) y cómo resolverlo, si se puede. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -95,7 +95,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Lleva al usuario a un módulo del panel. Ofrécelo ANTES de usarlo y espera un sí explícito: navegar sin avisar interrumpe lo que la persona estaba haciendo. Devuelve dónde aterrizó realmente, que puede no ser el destino pedido si un guard desvió la navegación. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Lleva a la persona a un módulo del panel. Úsala para «llévame a Gastos», pero ofrécelo ANTES y espera un sí explícito, porque navegar sin avisar interrumpe lo que hacía. No la uses para explicar un módulo (ui_explain_module) ni para abrir un formulario en la pantalla actual (ui_open_modal). Requiere la clave del módulo y que la persona pueda verlo. Devuelve dónde quedó realmente, que puede no ser el destino pedido si la aplicación lo desvió. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -117,7 +117,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Busca un producto por nombre y lo agrega al carrito del Punto de Venta. Requiere que el usuario ya esté en el POS: navega primero con ui_navigate si no lo está. Si el producto tiene variantes, exige peso, o es un preparado que puede salir de stock o producirse, NO decide por su cuenta: devuelve needs_user_input y tú le pides a la persona que elija. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Busca un producto por nombre y lo agrega al carrito del Punto de Venta. Úsala para «agrega dos cafés» en una venta abierta. No la uses para crear productos (create_product) ni para quitar una línea (ui_pos_remove_item). Requiere que la persona ya esté en el Punto de Venta, y si no está, ofrécele ir con ui_navigate. Si el producto tiene variantes, pide peso o es un preparado que puede salir de stock o producirse, no decide solo y tú le pides que elija. Devuelve si lo agregó o si falta que la persona elija. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -143,7 +143,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Quita una línea del carrito del Punto de Venta, identificada por el nombre del producto. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Quita una línea del carrito del Punto de Venta buscándola por el nombre del producto. Úsala para «quita la gaseosa de la venta». No la uses para agregar (ui_pos_add_item) ni para anular una venta ya cobrada (la pantalla de Órdenes). Requiere estar en el Punto de Venta con ese producto en el carrito. Devuelve si la quitó o si la pantalla espera una confirmación de la persona. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -164,7 +164,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Asigna un cliente existente a la venta abierta en el Punto de Venta, buscándolo por nombre, documento o teléfono. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Asigna un cliente que ya existe a la venta abierta en el Punto de Venta. Úsala para «pon esta venta a nombre de Ana», buscando por nombre, documento o teléfono. No la uses para crear un cliente (upsert_customer) ni para consultar su historial (get_customer_history). Requiere estar en el Punto de Venta y que el cliente exista. Devuelve si quedó asignado o si la persona debe elegir en pantalla. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -185,7 +185,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Muestra en pantalla el detalle línea por línea del carrito del Punto de Venta. NO la uses para enterarte de qué lleva el usuario: el conteo de líneas, el total y el cliente asignado ya te llegan en el contexto de pantalla de cada turno, y esta herramienta corre en el navegador sin devolverte nada. Úsala solo cuando la persona pida ver el desglose. Para resumirle la venta antes de preguntarle si confirma para cobrar, habla desde el contexto que ya tienes. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Muestra el detalle línea por línea del carrito del Punto de Venta. Úsala solo cuando la persona pida ver el desglose, por ejemplo «¿qué llevo en la venta?». No la uses para saber cuántas líneas hay, el total o el cliente (ya llegan en el contexto de pantalla de cada turno) ni para resumir la venta antes de cobrar (habla desde ese contexto). Requiere estar en el Punto de Venta. Devuelve las líneas y los totales del carrito. Solo en el panel web (web_only).',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -197,7 +197,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Cobra la venta abierta en el Punto de Venta. Úsala SOLO después de haberle resumido la venta a la persona —líneas, cantidades, total y a qué cliente va— y de que ella haya confirmado que quiere cobrar. Abre el cobro con el medio de pago que la persona elija y te devuelve si la venta quedó cobrada, con su número de orden. Si te dice explícitamente el medio de pago pero no lo has confirmado todo, primero resume y pregunta. Nunca contestes que el cobro lo tiene que hacer ella. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Cobra la venta abierta en el Punto de Venta. Úsala para «cóbrala», SOLO después de resumirle a la persona líneas, cantidades, total y cliente y de que confirme que quiere cobrar, aunque ya haya dicho el medio de pago. No la uses para agregar productos (ui_pos_add_item) ni para elegir cliente (ui_pos_set_customer). Requiere estar en el Punto de Venta con la venta abierta. Abre el cobro con el medio de pago que la persona elija. Devuelve si quedó cobrada y su número de orden. Nunca contestes que el cobro lo tiene que hacer ella. Solo en el panel web (web_only).',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -209,7 +209,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Recarga los datos del módulo que el usuario tiene en pantalla, para que vea el resultado de un cambio que acabas de ejecutar. Úsala inmediatamente después de una escritura confirmada. Si el módulo en pantalla no corresponde al dominio que cambiaste, te lo dirá y entonces debes avisarle a la persona que actualice la vista. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Recarga los datos del módulo en pantalla para que se vea un cambio recién hecho. Úsala inmediatamente después de una escritura confirmada. No la uses para leer lo que hay en pantalla (ui_read_screen) ni para esperar una carga (ui_wait_for). Requiere indicar qué datos cambiaron. Devuelve si la pantalla ya muestra el cambio, y si ese módulo no corresponde o no sabe recargarse, avísale a la persona que actualice la vista. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -239,7 +239,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Lee lo que la persona tiene en pantalla ahora mismo: qué módulo es, qué filtros están aplicados, cuántos registros se ven y qué hay seleccionado. Úsala cuando la persona diga "esto", "este", "lo que estoy viendo", o cuando necesites saber el estado real de la vista antes de tocarla. No sirve para consultar datos del negocio: para eso están las herramientas de consulta. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Lee lo que la persona tiene en pantalla ahora mismo. Úsala cuando diga «esto», «este» o «lo que estoy viendo», o antes de tocar la vista. No la uses para consultar datos del negocio (las herramientas de consulta) ni para saber qué botones hay (ui_list_actions). No tiene requisitos, aunque algunas pantallas no exponen su estado. Devuelve el módulo, los filtros aplicados, cuántos registros se ven y lo seleccionado. Solo en el panel web (web_only).',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -251,7 +251,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Lista las acciones que el módulo en pantalla expone y que puedes disparar con ui_click_action. Llámala antes de intentar una acción que no hayas usado en esta conversación: cada módulo declara las suyas, así que adivinar el nombre falla. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Lista las acciones que ofrece el módulo en pantalla y que puedes disparar. Úsala antes de intentar una acción que no hayas usado en esta conversación, porque cada módulo declara las suyas y adivinar el nombre falla. No la uses para dispararlas (ui_click_action) ni para leer los datos en pantalla (ui_read_screen). No tiene requisitos, aunque algunas pantallas no declaran acciones. Devuelve cada acción con su identificador y si cambia datos. Solo en el panel web (web_only).',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -263,7 +263,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Llena campos del formulario abierto en pantalla, SIN guardarlo. Deja el formulario listo para que la persona lo revise y confirme: es lo que se hace cuando ella quiere ver antes de guardar, o cuando falta una decisión que solo ella puede tomar. Pásale los campos con los nombres que devolvió ui_read_screen. Nunca digas que guardaste: llenar no es guardar. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Llena campos del formulario abierto en pantalla, SIN guardarlo, para que la persona lo revise y confirme. Úsala para «déjame el gasto listo» o cuando falta una decisión que solo ella puede tomar. No la uses para abrir el formulario (ui_open_modal) ni para filtrar una lista (ui_set_filter). Requiere un formulario abierto y los nombres de campo que da ui_read_screen. Devuelve qué pasó con los campos. Nunca digas que guardaste, porque llenar no es guardar. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -285,14 +285,14 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Aplica filtros a la lista que la persona tiene en pantalla: fechas, estado, búsqueda, categoría. Úsala cuando pidan ver un subconjunto de lo que ya están viendo ("muéstrame solo los de agosto sin aprobar"). También acepta `page` y `limit` para paginar, `sort` ("campo:dirección", p.ej. "name:asc") para ordenar, y `selection` con el nombre del registro a seleccionar y abrir ("Orden 1046", "Acme SAS"). Cambiar un filtro vuelve a la página 1, igual que la UI. El conteo se lee después con ui_read_screen porque el refetch es asíncrono. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Aplica filtros a la lista en pantalla (fechas, estado, búsqueda, categoría). Úsala para «muéstrame solo los de agosto sin aprobar». También pagina, ordena y abre un registro con `selection` («Orden 1046»). No la uses para llenar formularios (ui_fill_form) ni para descargar la lista (ui_export). Requiere una lista en pantalla y los nombres de filtro que da ui_read_screen. Cambiar un filtro vuelve a la página 1. Devuelve qué aplicó, y el conteo se lee después con ui_read_screen porque la lista tarda en recargar. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
         values: {
           type: 'object',
           description:
-            'Pares filtro-valor, con los nombres que devolvió ui_read_screen, más las claves reservadas `page` (número de página, 1-based), `limit` (filas por página), `sort` ("campo:asc|desc") y `selection` (nombre del registro a seleccionar y abrir, p.ej. "Orden 1046"). Las claves que la lista no entienda se reportan, no se inventan.',
+            'Pares filtro-valor, con los nombres que devolvió ui_read_screen, más las claves reservadas `page` (número de página, desde 1), `limit` (filas por página), `sort` ("campo:asc|desc") y `selection` (nombre del registro a seleccionar y abrir, p.ej. "Orden 1046"). Las claves que la lista no entienda se reportan, no se inventan.',
         },
       },
       required: ['values'],
@@ -307,14 +307,14 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Descarga el export del contexto actual en el navegador: si la persona está viendo un reporte, dispara su exportación XLSX existente; si el módulo expone una acción de exportar, la dispara. Devuelve el nombre del archivo descargado. Complementa a `export_report` del servidor (A-1): ese genera el XLSX, este lo dispara desde la pantalla. Nunca inventa un archivo: si no hay export en este contexto lo dice con `no_export`. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Descarga en el navegador el archivo de lo que la persona está viendo, en XLSX. Úsala para «descárgame esto». No la uses para generar un reporte sin estar en su pantalla (export_report) ni para filtrar antes la lista (ui_set_filter). Requiere un reporte abierto o una pantalla con acción de exportar. Devuelve el nombre del archivo descargado, o que sigue en curso. Nunca inventa un archivo y si no hay qué exportar lo dice con `no_export`. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
         report_id: {
           type: 'string',
           description:
-            'Id del reporte a exportar, de REPORT_DEFINITIONS. Omítelo para exportar lo que la persona tiene en pantalla.',
+            'Identificador del reporte que la persona tiene abierto. Omítelo para exportar lo que tiene en pantalla.',
         },
         format: {
           type: 'string',
@@ -343,7 +343,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Dispara una acción del módulo en pantalla, de las que devuelve ui_list_actions. Si la acción modifica datos, la pantalla pedirá su propia confirmación: no la des por hecha. Úsala cuando la acción vive en la interfaz y no tiene equivalente por API, o cuando conducir la pantalla es lo que la persona pidió. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Dispara una acción del módulo en pantalla. Úsala cuando la acción solo existe en la interfaz o la persona pidió manejar la pantalla. No la uses para abrir un formulario (ui_open_modal) ni para descargar (ui_export). Requiere el identificador que da ui_list_actions. Si la acción modifica datos, la pantalla pide su propia confirmación y no la des por hecha. Devuelve en qué quedó y si falta algo de la persona. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -368,7 +368,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Abre un formulario o diálogo del módulo en pantalla —crear, editar, filtrar— sin llenarlo ni guardarlo. Combínala con ui_fill_form cuando quieras dejarle el formulario preparado a la persona. Los nombres válidos los devuelve ui_list_actions. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Abre un formulario o diálogo del módulo en pantalla (crear, editar, filtrar) sin llenarlo ni guardarlo. Úsala para «ábreme el formulario de nuevo gasto», y combínala con ui_fill_form para dejarlo preparado. No la uses para cerrarlo (ui_close_modal) ni para ir a otro módulo (ui_navigate). Requiere el nombre del diálogo que da ui_list_actions. Devuelve si quedó abierto. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -393,7 +393,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Espera a que la pantalla termine de cargar antes de seguir. Úsala solo después de navegar o de disparar una acción que recarga datos, cuando el siguiente paso depende de lo que aparezca. No la uses "por si acaso": cada espera le cuesta tiempo a la persona. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Espera a que la pantalla termine de cargar antes de seguir. Úsala solo después de navegar o de disparar una acción que recarga datos, cuando el siguiente paso depende de lo que aparezca. No la uses por si acaso (cada espera le cuesta tiempo a la persona) ni para recargar datos (ui_refresh). No tiene requisitos. Devuelve si la pantalla ya está lista, sigue cargando o no está montada. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -427,7 +427,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Cierra el modal o formulario que la persona tiene abierto en pantalla. Úsala después de verificar con ui_read_screen (open_modal) qué hay abierto. Si no hay modal abierto lo dice con `no_open_modal`. No cierra diálogos de confirmación pendientes: esos se responden con ui_confirm_dialog. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Cierra el formulario o ventana que la persona tiene abierto. Úsala para «cierra eso», después de ver con ui_read_screen (`open_modal`) qué hay abierto. No la uses para responder diálogos de confirmación pendientes (ui_confirm_dialog) ni para salir del módulo (ui_navigate). Requiere una ventana abierta. Devuelve si la cerró, o `no_open_modal` si no había ninguna. Solo en el panel web (web_only).',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -439,7 +439,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Responde el diálogo de confirmación pendiente en pantalla (aceptar o cancelar). Úsala SOLO cuando la persona ya dijo explícitamente en el chat que acepta o que cancela: ningún diálogo se auto-aprueba. Si el diálogo es peligroso (danger), exige además que la persona escriba con sus palabras la consecuencia antes de aceptar. Sin diálogo pendiente responde `no_pending_confirm`. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Acepta o cancela el diálogo de confirmación pendiente en pantalla. Úsala SOLO cuando la persona ya dijo explícitamente en el chat «acepta» o «cancela», porque ningún diálogo se aprueba solo. No la uses para cerrar formularios (ui_close_modal) ni para disparar acciones (ui_click_action). Requiere un diálogo pendiente y, si es peligroso (danger), que la persona escriba con sus palabras la consecuencia antes de aceptar. Devuelve si quedó aceptado o cancelado, o `no_pending_confirm`. Solo en el panel web (web_only).',
     parameters: {
       type: 'object',
       properties: {
@@ -451,7 +451,7 @@ export const uiTools: RegisteredTool[] = [
         consequence: {
           type: 'string',
           description:
-            'La consecuencia escrita por la persona con sus palabras. Obligatoria cuando el diálogo es peligroso (danger): sin ella el dispatcher rechaza la aceptación.',
+            'La consecuencia escrita por la persona con sus palabras. Obligatoria cuando el diálogo es peligroso (danger): sin ella no se acepta.',
         },
       },
       required: ['accept'],
@@ -466,7 +466,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Lee qué registro tiene seleccionado o abierto la persona (fila, ficha o detalle), nombrado como ella lo nombraría ("Orden 1046 de Acme"). Úsala antes de actuar "sobre esto", y en cadena ui_read_screen → ui_read_selection → acción. Sin nada seleccionado responde `no_selection` honesto. Para seleccionar, pasa `selection` a ui_set_filter ("abre la orden 1046"). Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Lee qué registro tiene seleccionado o abierto la persona, nombrado como ella lo diría («Orden 1046 de Acme»). Úsala antes de actuar «sobre esto», en cadena ui_read_screen → ui_read_selection → acción. No la uses para ver toda la pantalla (ui_read_screen) ni para seleccionar un registro (ui_set_filter con `selection`). No tiene requisitos. Devuelve el registro seleccionado, o `no_selection` si no hay ninguno. Solo en el panel web (web_only).',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -478,7 +478,7 @@ export const uiTools: RegisteredTool[] = [
     domain: 'ui',
     clientSide: true,
     description:
-      'Explica la pantalla actual en una sola llamada: qué módulo es, qué acciones ofrece y qué módulos relacionados están ocultos, con la causa de cada oculto y dónde desbloquearlo. Úsala cuando pregunten "¿qué puedo hacer aquí?". Si un módulo está oculto explica por qué y dónde resolverlo; nunca invites a clicar lo invisible. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
+      'Explica la pantalla actual: qué es, qué se puede hacer aquí y qué está oculto. Úsala para «¿qué puedo hacer aquí?». No la uses para un módulo que no está en pantalla (ui_explain_module) ni para saber por qué falta uno concreto (ui_why_hidden). No tiene requisitos. Devuelve el módulo, sus acciones y hasta 10 módulos ocultos con su causa, dónde desbloquearlo y el total de ocultos. Explica lo oculto y nunca invites a clicar lo invisible. Solo en el panel web (web_only).',
     parameters: { type: 'object', properties: {}, required: [] },
   },
 ];

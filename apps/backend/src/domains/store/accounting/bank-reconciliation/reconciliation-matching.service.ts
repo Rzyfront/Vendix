@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { GroupMatchDto } from './dto/group-match.dto';
 import { ManualMatchDto } from './dto/manual-match.dto';
 import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import { ReconciliationService } from './reconciliation.service';
@@ -368,6 +369,14 @@ export class ReconciliationMatchingService {
     await this.reconciliation_service.recalculateBalance(reconciliation_id);
 
     return match;
+  }
+
+  /** QUI-1330: uno a varios o varios a uno; solo existe en el flujo nuevo. */
+  async groupMatch(reconciliation_id: number, dto: GroupMatchDto) {
+    if (!(await this.statementReconciliation.isEnabled())) {
+      throw new VendixHttpException(ErrorCodes.BANK_RECONCILIATION_NOT_FOUND);
+    }
+    return this.statementReconciliation.matchGroup(reconciliation_id, dto);
   }
 
   async unmatch(reconciliation_id: number, match_id: number) {

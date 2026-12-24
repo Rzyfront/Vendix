@@ -2,7 +2,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { createFiscalTools, FiscalToolDeps } from './fiscal.tools';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { RegisteredTool } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 /**
  * Paso 6 track A — contrato F-14 / F-16 / F-18 (reads P0 fiscal-ops).
@@ -197,13 +197,13 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
     it('cada write cita su read habilitante en la descripción', () => {
       const { tools } = buildTools();
       const expected: Record<string, string[]> = {
-        generate_fiscal_obligations: ['F-16'],
-        create_declaration_draft: ['F-16', 'F-18'],
-        recalculate_declaration: ['F-18'],
-        approve_declaration: ['F-18'],
-        mark_declaration_submitted: ['F-18'],
-        run_close_checks: ['F-23', 'F-26'],
-        close_fiscal_session: ['F-23', 'F-26', 'F-24'],
+        generate_fiscal_obligations: ['list_fiscal_obligations'],
+        create_declaration_draft: ['list_fiscal_obligations', 'get_declaration_draft'],
+        recalculate_declaration: ['get_declaration_draft'],
+        approve_declaration: ['get_declaration_draft'],
+        mark_declaration_submitted: ['get_declaration_draft'],
+        run_close_checks: ['list_close_sessions', 'get_fiscal_checklist'],
+        close_fiscal_session: ['list_close_sessions', 'get_fiscal_checklist', 'run_close_checks'],
       };
       for (const [name, markers] of Object.entries(expected)) {
         const description = getTool(tools, name).description;
@@ -437,6 +437,8 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         page: 1,
         limit: 25,
         total_matching: 1,
+        total: 1,
+        has_more: false,
       });
     });
 
@@ -582,6 +584,22 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       ]);
       expect(answer.draft.lines[3].third_party_tax_id).toBe('900999111');
       expect(answer.draft.lines_count).toBe(4);
+    });
+
+    it('corta las líneas, dice cuántas hay y resume sobre todas', async () => {
+      const { deps, tools } = buildTools();
+      deps.declarationsService.findOne.mockResolvedValue(DRAFT);
+
+      const answer = await run(tools, 'get_declaration_draft', {
+        draft_id: 12,
+        limit: 2,
+      });
+
+      expect(answer.draft.lines).toHaveLength(2);
+      expect(answer.draft.lines_count).toBe(4);
+      expect(answer.total).toBe(4);
+      expect(answer.has_more).toBe(true);
+      expect(answer.draft.lines_by_tax_type.withholding.count).toBe(1);
     });
 
     it('(a) sad: draft_id inválido → {error, next_step} y cero llamadas', async () => {
@@ -745,7 +763,26 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         period_month: 7,
         due_date: '2026-09-20',
       });
-      expect(answer.next_step).toContain('F-16');
+      expect(answer.next_step).toContain('list_fiscal_obligations');
+    });
+
+    it('un rechazo del servicio lleva código; un fallo interno queda por verificar', async () => {
+      const { deps, tools } = buildTools();
+      const args = { period_year: 2026, period_month: 7 };
+
+      deps.obligationsService.generateForContext.mockRejectedValueOnce(
+        new VendixHttpException(ErrorCodes.FISCAL_PERIOD_NOT_OPEN),
+      );
+      const refused = await run(tools, 'generate_fiscal_obligations', args);
+      expect(refused.error_code).toBe('FISCAL_PERIOD_NOT_OPEN');
+      expect(refused.next_step).toBeTruthy();
+
+      deps.obligationsService.generateForContext.mockRejectedValueOnce(
+        new Error('timeout'),
+      );
+      const unknown = await run(tools, 'generate_fiscal_obligations', args);
+      expect(unknown.error).toBeTruthy();
+      expect(unknown.error_code).toBeUndefined();
     });
 
     it('mes inválido → preview error, generate intacto', async () => {
@@ -835,7 +872,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       });
 
       expect(result.status).toBe('error');
-      expect(result.message).toContain('F-16');
+      expect(result.message).toContain('list_fiscal_obligations');
       expect(deps.declarationsService.createDraft).not.toHaveBeenCalled();
     });
   });
@@ -920,7 +957,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         draft_id: 12,
       });
       expect(answer.error).toContain('approved');
-      expect(answer.next_step).toContain('F-18');
+      expect(answer.next_step).toContain('get_declaration_draft');
       expect(deps.declarationsService.recalculateDraft).not.toHaveBeenCalled();
     });
 
@@ -957,7 +994,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         12,
       );
       expect(answer.approved.status).toBe('approved');
-      expect(answer.next_step).toContain('F-22');
+      expect(answer.next_step).toContain('mark_declaration_submitted');
     });
 
     it('F-21 ya aprobada → error que manda a F-22', async () => {
@@ -970,7 +1007,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       const answer = await run(tools, 'approve_declaration', { draft_id: 12 });
 
       expect(answer.error).toContain('ya está aprobado');
-      expect(answer.next_step).toContain('F-22');
+      expect(answer.next_step).toContain('mark_declaration_submitted');
       expect(deps.declarationsService.approveDraft).not.toHaveBeenCalled();
     });
 
@@ -984,7 +1021,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       const answer = await run(tools, 'approve_declaration', { draft_id: 12 });
 
       expect(answer.error).toContain('solo se aprueban borradores listos');
-      expect(answer.next_step).toContain('F-20');
+      expect(answer.next_step).toContain('recalculate_declaration');
       expect(deps.declarationsService.approveDraft).not.toHaveBeenCalled();
     });
   });
@@ -1143,7 +1180,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       const answer = await run(tools, 'mark_declaration_submitted', ARGS);
 
       expect(answer.error).toContain('solo se marca como presentada');
-      expect(answer.next_step).toContain('F-21');
+      expect(answer.next_step).toContain('approve_declaration');
       expect(deps.declarationsService.markSubmitted).not.toHaveBeenCalled();
     });
   });
@@ -1266,7 +1303,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         overridden: 0,
         failed_blocking_keys: [],
       });
-      expect(answer.next_step).toContain('F-25');
+      expect(answer.next_step).toContain('close_fiscal_session');
     });
 
     it('F-24 sesión cerrada → error, runChecks intacto', async () => {
@@ -1350,7 +1387,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       });
 
       expect(answer.error).toContain('aprobadas o listas');
-      expect(answer.next_step).toContain('F-24');
+      expect(answer.next_step).toContain('run_close_checks');
       expect(deps.closeService.close).not.toHaveBeenCalled();
     });
   });
@@ -1461,6 +1498,8 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         page: 1,
         limit: 10,
         total_matching: 1,
+        total: 1,
+        has_more: false,
       });
     });
 

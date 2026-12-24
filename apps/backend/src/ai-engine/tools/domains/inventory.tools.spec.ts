@@ -1017,3 +1017,115 @@ describe('inventory.tools · O-14 manage_stock_transfers / O-15 approve_stock_ad
     });
   });
 });
+
+describe('inventory.tools · las listas dicen cuánto hay de verdad', () => {
+  const CONTEXT = { store_id: 7, organization_id: 3, user_id: 11, roles: [] };
+  const run = async (
+    name: string,
+    args: Record<string, unknown>,
+    services: Partial<InventoryToolServices>,
+  ) => {
+    const tool = createInventoryTools(services as InventoryToolServices).find(
+      (candidate) => candidate.name === name,
+    )!;
+    return JSON.parse(await tool.handler!(args, CONTEXT as any));
+  };
+
+  it('get_inventory_locations pide más de 10 y no presenta la página como el total', async () => {
+    const findAll = jest.fn().mockResolvedValue({
+      data: Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `B${i}` })),
+      meta: { total: 63, page: 1, limit: 50, totalPages: 2 },
+    });
+    const services = { locationsService: { findAll } as any };
+    const first = await run('get_inventory_locations', {}, services);
+    expect(findAll).toHaveBeenCalledWith(
+      expect.objectContaining({ is_active: true, limit: 50, page: 1 }),
+    );
+    expect(first).toMatchObject({
+      summary: '63 bodega(s)',
+      total: 63,
+      has_more: true,
+    });
+    expect(first.aviso).toContain('page=2');
+    await run('get_inventory_locations', { page: 2 }, services);
+    expect(findAll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 2 }),
+    );
+  });
+
+  it('con 12 bodegas las trae todas y no anuncia más', async () => {
+    const findAll = jest.fn().mockResolvedValue({
+      data: Array.from({ length: 12 }, (_, i) => ({ id: i + 1 })),
+      meta: { total: 12 },
+    });
+    const all = await run(
+      'get_inventory_locations',
+      {},
+      { locationsService: { findAll } as any },
+    );
+    expect(all.data).toHaveLength(12);
+    expect(all).toMatchObject({ total: 12, has_more: false });
+    expect(all.aviso).toBeUndefined();
+  });
+
+  it('get_low_stock_alerts cuenta todas aunque muestre 20', async () => {
+    const getLowStockAlerts = jest.fn().mockResolvedValue(
+      Array.from({ length: 34 }, (_, i) => ({
+        productId: i,
+        currentStock: 1,
+        reorderPoint: 5,
+      })),
+    );
+    const out = await run(
+      'get_low_stock_alerts',
+      {},
+      { inventoryIntegrationService: { getLowStockAlerts } as any },
+    );
+    expect(out.data).toHaveLength(20);
+    expect(out).toMatchObject({
+      summary: '34 producto(s) en su mínimo o por debajo',
+      total: 34,
+      has_more: true,
+    });
+  });
+
+  it('get_stock_movements pasa la página y usa el total del servicio', async () => {
+    const findAll = jest.fn().mockResolvedValue({
+      data: [{ id: 1 }],
+      meta: { total: 41 },
+    });
+    const out = await run(
+      'get_stock_movements',
+      { page: 2 },
+      { movementsService: { findAll } as any },
+    );
+    expect(findAll).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 2, limit: 20 }),
+    );
+    expect(out).toMatchObject({ summary: '41 movimiento(s)', has_more: true });
+  });
+
+  it('get_stock_levels corta en 50 y conserva los dos avisos por separado', async () => {
+    const out = await run(
+      'get_stock_levels',
+      {},
+      {
+        stockLevelsService: {
+          findAll: jest.fn().mockResolvedValue(
+            Array.from({ length: 60 }, (_, i) => ({
+              product_id: i,
+              products: { name: `P${i}`, track_inventory: false },
+            })),
+          ),
+          getImplicitLocationForAgent: jest
+            .fn()
+            .mockResolvedValue({ name: 'Principal' }),
+        } as any,
+      },
+    );
+    expect(out.data).toHaveLength(50);
+    expect(out.aviso).toContain('offset=50');
+    expect(out.sin_control).toContain('adjust_stock');
+    expect(out.alcance).toContain('Principal');
+  });
+});

@@ -42,6 +42,7 @@ import {
 import { PosApiService } from './pos-api.service';
 import { PosScheduledOrderService } from './pos-scheduled-order.service';
 import { PosSellerCodeService } from './pos-seller-code.service';
+import { PosSaleReplacementService, REPLACED_SALE_UNREAD_MESSAGE } from './pos-sale-replacement.service';
 import type { TableStatus } from '../../restaurant-ops/tables/interfaces';
 // B15(2) — cobro multimétodo sobre una orden adoptada: reusa el mismo
 // `flow/pay` que ya usa `pos-payment-step.component.ts` para el borrador
@@ -277,6 +278,25 @@ export class PosPaymentService {
     return { ...body, schedule };
   }
 
+  /**
+   * Registra una venta en firme. QUI-1341 — si reemplaza una venta a crédito sin
+   * productos lleva cuál, y al guardarse informa qué pasó con ella. Si aún no se
+   * pudo leer cuál es, no se registra.
+   */
+  private postSale(body: object, cartState: CartState): Observable<any> {
+    if (this.saleReplacement?.isUnread(cartState)) {
+      return throwError(() => new Error(REPLACED_SALE_UNREAD_MESSAGE));
+    }
+    return this.http
+      .post<any>(this.apiUrl, { ...body, ...this.saleReplacement?.payload(cartState) })
+      .pipe(
+        tap((response) => {
+          const data = response?.data || response;
+          if (data?.success) this.saleReplacement?.finish(data.replaced_order);
+        }),
+      );
+  }
+
   constructor(
     private http: HttpClient,
     private storeContextService: StoreContextService,
@@ -287,6 +307,7 @@ export class PosPaymentService {
     // Opcional: los specs construyen el servicio a mano sin este colaborador.
     private scheduledOrders?: PosScheduledOrderService,
     private sellerCode?: PosSellerCodeService,
+    private saleReplacement?: PosSaleReplacementService,
   ) {}
 
   /**
@@ -790,7 +811,7 @@ export class PosPaymentService {
       sale_data.customer_alias = customerAlias;
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
+    return this.postSale(this.withSchedule(sale_data, cartState), cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1022,7 +1043,7 @@ export class PosPaymentService {
       }
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
+    return this.postSale(this.withSchedule(sale_data, cartState), cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1122,7 +1143,7 @@ export class PosPaymentService {
       booking_ids: this.savedBookingIds(cartState),
     };
 
-    return this.http.post<any>(this.apiUrl, credit_data).pipe(
+    return this.postSale(credit_data, cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1232,7 +1253,7 @@ export class PosPaymentService {
       },
     };
 
-    return this.http.post<any>(this.apiUrl, credit_data).pipe(
+    return this.postSale(credit_data, cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {

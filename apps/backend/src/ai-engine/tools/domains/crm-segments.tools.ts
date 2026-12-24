@@ -12,6 +12,7 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
+import { pageInfo, pageParameters, pageRows } from '../tool-page';
 import {
   CRM_BULK_CUSTOMER_CAP,
   CRM_PERMISSIONS,
@@ -444,8 +445,8 @@ export function createCrmSegmentTools(
       version: '1',
       domain: CRM_TOOL_DOMAIN,
       description:
-        'Lista los segmentos CRM de la tienda: listas guardadas de clientes, por reglas (dinámicas) o manuales, con su cantidad de miembros. Úsala cuando pregunten "qué segmentos tengo" o antes de editar, borrar o llenar un segmento (da el segment_id). No confundir con get_customer_segments, que es analítica RFM de clientes y no guarda listas.',
-      parameters: { type: 'object', properties: {} },
+        'Lista los segmentos de la tienda (listas guardadas de clientes, por reglas o manuales) con cuántos tiene cada uno. Úsala para «¿qué segmentos tengo?» o antes de editar, borrar o llenar uno, porque da su segment_id. No la uses para el análisis de clientes por valor y frecuencia, que no guarda listas (get_customer_segments), ni para ver quiénes están dentro de uno (get_crm_segment_members). No tiene requisitos. Devuelve id, nombre, descripción, tipo, cantidad de miembros, fecha del conteo y las reglas, con el total y si hay más. Ejemplo: {} o {"offset":30}.',
+      parameters: { type: 'object', properties: { ...pageParameters(30) } },
       requiredPermissions: [CRM_PERMISSIONS.CUSTOMERS_READ],
       readOnly: true,
       discovery: {
@@ -457,12 +458,13 @@ export function createCrmSegmentTools(
           'audiencias',
         ],
       },
-      handler: async (_args, context) => {
+      handler: async (args, context) => {
         const store = requireStoreId(context);
         if (!store.ok) return crmToolError(store.message);
         try {
-          const rows = (await crmSegmentsService.list()) as SegmentRow[];
-          return crmToolSuccess(`${rows.length} segmento(s) CRM.`, {
+          const all = (await crmSegmentsService.list()) as SegmentRow[];
+          const { rows, page } = pageRows(all, args, 30);
+          return crmToolSuccess(`${all.length} segmento(s) CRM.`, {
             segments: rows.map((row) => ({
               id: row.id,
               name: row.name,
@@ -473,6 +475,7 @@ export function createCrmSegmentTools(
               counted_at: row.last_counted_at,
               ...(row.is_dynamic && { filter: row.filter }),
             })),
+            ...page,
           });
         } catch (error) {
           return crmToolFailure('listar los segmentos', error);
@@ -486,7 +489,7 @@ export function createCrmSegmentTools(
       version: '1',
       domain: CRM_TOOL_DOMAIN,
       description:
-        'Muestra los clientes que hoy pertenecen a un segmento CRM (por reglas más los agregados a mano), paginados. Úsala para "quiénes están en el segmento X". Requiere segment_id: obtenlo primero con list_crm_segments.',
+        'Muestra quiénes pertenecen hoy a un segmento (por reglas más los agregados a mano), por páginas. Úsala para «¿quiénes están en el segmento X?». No la uses para ver los segmentos que existen (list_crm_segments) ni para elegir clientes por criterios sin guardar (find_customers_by_criteria). Requiere el segment_id que da list_crm_segments. Devuelve el segmento, el total, la página y por cliente id, nombre, compras, gasto y última compra; correo y teléfono solo con detail.',
       parameters: {
         type: 'object',
         properties: {
@@ -494,7 +497,11 @@ export function createCrmSegmentTools(
             type: 'number',
             description: 'Id del segmento (list_crm_segments).',
           },
-          page: { type: 'number', description: 'Página, desde 1.' },
+          page: { type: 'number', description: 'Página, desde 1 (por defecto 1).' },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye correo y teléfono de cada cliente (por defecto no).',
+          },
           limit: {
             type: 'number',
             description: `Clientes por página (1 a ${MAX_MEMBERS_LIMIT}, por defecto ${DEFAULT_MEMBERS_LIMIT}).`,
@@ -544,14 +551,21 @@ export function createCrmSegmentTools(
                 name: segment.name,
                 type: typeLabel(segment.is_dynamic),
               },
-              total: result.meta.total,
+              ...pageInfo({
+                shown: result.data.length,
+                total: result.meta.total,
+                offset: (page - 1) * limit,
+                next: `page=${page + 1}`,
+              }),
               page: result.meta.page,
               total_pages: result.meta.totalPages,
               customers: result.data.map((row) => ({
                 id: row.id,
                 name: personName(row),
-                email: row.email,
-                phone: row.phone,
+                ...(args.detail === true && {
+                  email: row.email,
+                  phone: row.phone,
+                }),
                 orders_count: row.orders_count,
                 total_spent: row.total_spent,
                 last_order_at: row.last_order_at,
@@ -559,7 +573,11 @@ export function createCrmSegmentTools(
             },
           );
         } catch (error) {
-          return crmToolFailure('consultar los miembros del segmento', error);
+          return crmToolFailure(
+            'consultar los miembros del segmento',
+            error,
+            'Revisa el segment_id con list_crm_segments.',
+          );
         }
       },
     },
@@ -570,7 +588,7 @@ export function createCrmSegmentTools(
       version: '1',
       domain: CRM_TOOL_DOMAIN,
       description:
-        'Selecciona clientes por criterios (compras, gasto, última compra, etiqueta, etapa, responsable, RFM, consentimiento) sin guardar nada: devuelve cuántos son y sus customer_ids. Es el paso de selección para acciones en lote: sus ids alimentan tag_customers, update_segment_members y assign_customer_owner. orders_count cuenta compras terminadas de toda la vida; NO existe conteo de compras por mes: para "este mes" usa last_order_at con within_days, o díselo al usuario, nunca lo inventes. Si hay más clientes que el tope, truncated es true y conviene afinar el filtro o guardar un segmento.',
+        'Elige clientes por criterios sin guardar nada. Úsala para «los que han comprado más de 3 veces» o «los que no compran hace 60 días», y antes de una acción en lote (tag_customers, update_segment_members, assign_customer_owner). Criterios: compras, gasto, última compra, etiqueta, etapa, responsable, valor y frecuencia, consentimiento. No la uses para buscar a una persona por nombre o teléfono (find_customer) ni para guardar la lista (save_crm_segment). No tiene requisitos. orders_count cuenta compras terminadas de toda la vida; NO existe conteo por mes: para «este mes» usa last_order_at con within_days o díselo al usuario, nunca lo inventes. Devuelve cuántos son, hasta 200 customer_ids, 10 de muestra y truncated si hay más.',
       parameters: {
         type: 'object',
         properties: {
@@ -640,13 +658,13 @@ export function createCrmSegmentTools(
       version: '1',
       domain: CRM_TOOL_DOMAIN,
       description:
-        'Crea o edita un segmento CRM (lista guardada de clientes). Sin segment_id crea: por reglas con filter (is_dynamic true, por defecto) o manual vacío con is_dynamic false, que luego se llena con update_segment_members. Con segment_id (de list_crm_segments) edita name, description o filter; darle filter a un segmento manual lo convierte en segmento por reglas y conserva a los agregados a mano. Para probar un filtro antes de guardar usa find_customers_by_criteria.',
+        'Crea o edita un segmento (lista guardada de clientes): sin segment_id crea uno por reglas con filter (por defecto) o manual vacío con is_dynamic false; con segment_id edita nombre, descripción o reglas. Úsala para «guarda un segmento de clientes frecuentes» o «cambia las reglas del segmento». No la uses para probar un filtro sin guardar (find_customers_by_criteria) ni para agregar o quitar personas a mano (update_segment_members). Requiere nombre al crear y, al editar, el segment_id de list_crm_segments. Dar reglas a un segmento manual lo vuelve por reglas y conserva a los agregados a mano. Devuelve id, nombre, tipo y cantidad de miembros.',
       parameters: {
         type: 'object',
         properties: {
           segment_id: {
             type: 'number',
-            description: 'Id del segmento a editar. Omítelo para crear.',
+            description: 'Id del segmento a editar (list_crm_segments). Omítelo para crear.',
           },
           name: {
             type: 'string',
@@ -775,7 +793,7 @@ export function createCrmSegmentTools(
       version: '1',
       domain: CRM_TOOL_DOMAIN,
       description:
-        'Elimina un segmento CRM (la lista guardada, no a los clientes). Irreversible: pide confirmación. Obtén el segment_id con list_crm_segments. Las campañas que lo usaban conservan su historial pero quedan sin segmento.',
+        'Elimina un segmento (la lista guardada, no a los clientes), de forma irreversible y con confirmación. Úsala para «borra el segmento X». No la uses para sacar personas del segmento (update_segment_members) ni para archivar a un cliente (archive_customer). Requiere el segment_id que da list_crm_segments. Devuelve el id del segmento eliminado; las campañas que lo usaban conservan su historial y quedan sin segmento.',
       parameters: {
         type: 'object',
         properties: {
@@ -855,7 +873,11 @@ export function createCrmSegmentTools(
             segment_id: segmentId,
           });
         } catch (error) {
-          return crmToolFailure('eliminar el segmento', error);
+          return crmToolFailure(
+            'eliminar el segmento',
+            error,
+            'Comprueba con list_crm_segments si el segmento sigue ahí.',
+          );
         }
       },
     },
@@ -865,7 +887,7 @@ export function createCrmSegmentTools(
       name: 'update_segment_members',
       version: '1',
       domain: CRM_TOOL_DOMAIN,
-      description: `Agrega o quita a mano clientes de un segmento CRM, en lote (hasta ${CRM_BULK_CUSTOMER_CAP} en total). Los ids salen de find_customer o find_customers_by_criteria y el segment_id de list_crm_segments. En un segmento por reglas, agregar a mano suma al cliente a las reglas; quitar solo borra el agregado a mano, no a quien cumple las reglas. Muestra cada cliente (de → a) antes de aplicar.`,
+      description: `Agrega o quita a mano clientes de un segmento, en lote y con vista previa por cliente. Úsala para «mete a estos clientes en el segmento VIP» o «saca a Juan de la lista». No la uses para cambiar las reglas (save_crm_segment) ni para etiquetar clientes (tag_customers). Requiere el segment_id de list_crm_segments y los ids de find_customer o find_customers_by_criteria, máximo ${CRM_BULK_CUSTOMER_CAP} en total. En un segmento por reglas, agregar suma al cliente a las reglas y quitar solo borra el agregado a mano, no a quien las cumple. Devuelve agregados, quitados, sin cambio y con error.`,
       parameters: {
         type: 'object',
         properties: {

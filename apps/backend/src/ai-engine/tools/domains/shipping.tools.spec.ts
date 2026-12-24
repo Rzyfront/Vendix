@@ -777,6 +777,27 @@ describe('shipping.tools · D-8 quote_shipping', () => {
       });
     });
 
+    it('corta las zonas y dice el total real', async () => {
+      const tools = buildTools({
+        methodsService: {
+          getEnabledForStore: jest.fn().mockResolvedValue([]),
+        },
+        zonesService: {
+          getStoreZones: jest.fn().mockResolvedValue(
+            Array.from({ length: 25 }, (_, i) => ({ id: i + 1, name: `Z${i}` })),
+          ),
+          getStoreZoneRates: jest.fn().mockResolvedValue([]),
+          getStats: jest.fn().mockResolvedValue({}),
+        },
+      });
+      const tool = getTool(tools, 'list_shipping_config');
+      const answer = JSON.parse(await tool.handler!({}, CONTEXT));
+
+      expect(answer.zonas).toHaveLength(20);
+      expect(answer.total).toBe(25);
+      expect(answer.has_more).toBe(true);
+    });
+
     it('ECOM exacto (buyer_geocode_failed): réplica checkout-distance 411-436', async () => {
       // Sin coords del comprador y sin poder geocodificar: el veredicto
       // porta el MISMO error_code (fijado, no solo la clase) y el MISMO

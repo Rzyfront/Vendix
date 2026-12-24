@@ -16,6 +16,7 @@ import {
   BankReconciliationCapabilities,
   ColumnMappingConfig,
   ReconciliationReview,
+  ReconciliationSupportRef,
   ImportStatementResult,
   StatementOptions,
   BankStatementFile,
@@ -236,6 +237,20 @@ export class BankReconciliationService {
   createManualMatch(reconciliation_id: number, dto: { bank_transaction_id: number; accounting_entry_id?: number; payment_id?: number; expense_id?: number }): Observable<ApiResponse<ReconciliationMatch>> {
     return this.http.post<ApiResponse<ReconciliationMatch>>(
       this.getApiUrl(`reconciliations/${reconciliation_id}/manual-match`),
+      dto,
+    );
+  }
+
+  /** QUI-1330: un movimiento con varios registros, o varios con uno. */
+  createGroupMatch(
+    reconciliation_id: number,
+    dto: {
+      bank_transaction_ids: number[];
+      supports: ReconciliationSupportRef[];
+    },
+  ): Observable<ApiResponse<{ matched: number }>> {
+    return this.http.post<ApiResponse<{ matched: number }>>(
+      this.getApiUrl(`reconciliations/${reconciliation_id}/group-match`),
       dto,
     );
   }

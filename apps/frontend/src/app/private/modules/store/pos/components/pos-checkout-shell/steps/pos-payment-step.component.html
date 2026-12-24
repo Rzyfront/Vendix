@@ -3,6 +3,9 @@
      <app-modal> ni Resumen/Cliente. El tipo de servicio (fulfillment) y la
      mesa viven ahora en el paso Entrega (`app-pos-entrega-step`). -->
 <div class="payment-step pos-payment-context">
+  @if (replacesCreditSale()) {
+    <app-pos-sale-replacement-notice (dismissed)="saleReplacement.clear()"></app-pos-sale-replacement-notice>
+  }
   <app-pos-seller-code-field
     [orderId]="sellerOrderId()"
     [askWithoutSeller]="askSellerWithoutOwner()"
@@ -23,6 +26,7 @@
       [autoLoad]="false"
       [isProcessing]="isProcessing()"
       [initialMode]="defaultPaymentForm()"
+      [initialCreditTerms]="replacesCreditSale() ? saleReplacement.creditTerms() : null"
       [showKeypad]="showOnscreenKeypad()"
       [customer]="collectorCustomer()"
       [requireCustomer]="!isAnonymous() && !isAlias()"

@@ -38,6 +38,22 @@ Pasos: Contabilidad → Bancos → Importar → elegir la cuenta → subir el ar
 - Anular una anulación deja el asiento original a la vista. No se repite un periodo ya cerrado con el método nuevo. Quien no es responsable de una cuenta compartida no recibe sus saldos.
 - Solo se declara «probado» un banco leído con un extracto real: hoy, Nequi.
 
+### Cruzar el extracto con ventas y gastos (E2)
+
+Como responsable de la cuenta del banco, quiero que Vendix cruce el extracto con mis ventas y gastos y me diga por qué, para revisar solo lo que tiene duda.
+
+Pasos: Contabilidad → Bancos → Conciliaciones → Nueva → escribir periodo y saldos → Crear. Se abre ya cruzada, en tres grupos: Cruzados, Por revisar y Sin explicación.
+
+- Cada cruce muestra su motivo y su confianza. Por debajo de 80 % queda cruzado como «Probable», con filtro para verlos y se deshace con un toque.
+- Si sobra algún candidato del mismo valor en días cercanos, no escoge: los muestra en Por revisar. Si hay tantos registros como movimientos iguales, los empareja por fecha, como probables.
+- Un movimiento puede cruzarse con varios registros, o varios movimientos con uno, solo con suma exacta. A mano la pantalla muestra lo que falta por explicar.
+- Mira hasta 5 días antes y después del periodo. Un registro de esos días se ofrece, pero no es obligatorio.
+- Deshacer un grupo lo libera completo; el cruce automático no lo repite, aunque sigue como sugerencia.
+- Si una venta del grupo cambia de valor o se cancela, el cruce deja de valer y pasa a Por revisar.
+- «Son distintos» vale para los parecidos que la persona vio; si cambian, se revisa otra vez. Con líneas sin leer, los saldos impresos no se pueden cambiar.
+- En OFX, un identificador repetido es el mismo movimiento solo si coinciden fecha, valor y sentido.
+- Otro banco bloquea la carga solo si sale del encabezado; si no, avisa.
+
 Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`statement-reconciliation.service.ts` es el flujo nuevo) y `apps/frontend/.../accounting/components/bank-reconciliation/`.
 
 ## Tasks
@@ -46,7 +62,7 @@ Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`stat
 - [x] E1 · T5–T7: leer PDF y Excel (H14), con confirmación, prueba de saldos, original privado y lectura con IA.
 - [ ] Probar con extractos reales los demás bancos y encender la aplicación de IA.
 - [ ] Permiso de S3 para borrar todas las versiones de un extracto (`*/bank-statements/*`).
-- [ ] Cruce de uno a varios, días vecinos y empates (H9, H10, H11).
+- [x] E2 · T8–T10: cruce con motivo, días vecinos, grupos y empates (H9, H10, H11), y pantalla en tres grupos.
 - [ ] Guardar quién completó, junto con el cierre con nota.
 - [ ] Ajustes, cuenta puente de recaudos, cierre con nota, reapertura e informe (H15, H17).
 - [ ] Antes de encender el interruptor: cierre con nota (cubre un asiento de otro mes anulado después, un asiento con fecha de un mes ya conciliado que nunca pasó por el banco y, sin contabilidad, los reembolsos por transferencia y pagos a proveedores, que no se ofrecen para cruzar) y recorrido en navegador, en computador y celular.
@@ -59,3 +75,4 @@ Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`stat
 - 2026-12-24 · Corrección 3: corregir saldos, asientos de un periodo ya conciliado a la vista, $0 sin exigir cruce, lo cerrado sin pendientes nuevos, eliminar movimientos y separador decimal según todo el archivo.
 - 2026-12-24 · E1. Los extractos se leen con reglas; la IA es el último recurso. Un PDF con año corto en las fechas no se completa con el periodo: se rechaza con motivo.
 - 2026-12-24 · E1, corrección 1: formato mensual de Davivienda (año del periodo, signo aparte, título centrado), cuenta que no se confunde con el año, retiros iguales sin signo, dos cargas a la vez, y cuenta y banco también con lectura de IA. Probado con datos inventados; sigue faltando un extracto real de Davivienda.
+- 2026-12-24 · E2. El cruce automático ya no toma el primero cuando hay varios candidatos (antes sí). La comisión del datáfono queda para la etapa siguiente: a mano se puede cruzar la venta y el gasto de la comisión con el abono.

@@ -70,9 +70,9 @@ export function crmToolFailure(
   error: unknown,
   nextStep?: string,
 ): string {
-  const { code, message } = describeError(error);
+  const { message } = describeError(error);
   return crmToolError(
-    `No se pudo ${action}${code ? ` (${code})` : ''}: ${message}`,
+    `No se pudo ${action}: ${message}`,
     nextStep,
   );
 }

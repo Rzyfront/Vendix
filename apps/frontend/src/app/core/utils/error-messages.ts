@@ -409,7 +409,17 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_EMPTIED_SERVICE_SESSION_001:
     'Esta orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle productos, o cancela la orden.',
   ORD_EMPTIED_CREDIT_001:
-    'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
+    'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Usa «Hacer venta nueva para este cliente» en el detalle de la orden.',
+  ORD_REPLACE_NOT_AVAILABLE_001:
+    'La venta a crédito anterior cambió y ya no se puede reemplazar. Ábrela para revisarla.',
+  ORD_REPLACE_INVOICE_001:
+    'Esta orden tiene un documento POS o una factura rechazada por la DIAN, que no se corrigen con nota crédito. Usa «Cancelar Orden» para anular la deuda y registra la venta nueva aparte.',
+  ORD_REACTIVATE_REPLACED_001:
+    'Otra venta reemplazó esta orden y su deuda quedó anulada, así que no se puede reactivar. Abre el enlace del detalle para ver la orden nueva.',
+  ORD_REPLACE_CUSTOMER_001:
+    'La venta nueva debe ser para el mismo cliente de la venta a crédito que reemplaza.',
+  ORD_REPLACE_SALE_001:
+    'Esta venta reemplaza una venta a crédito y debe quedar confirmada en el momento: regístrala a crédito o cóbrala con un medio que no sea en línea ni saldo a favor. No se puede guardar como borrador.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
     'Esta orden tiene una factura electrónica aceptada por la DIAN. Emite primero la nota crédito correspondiente y luego cancela la orden.',
   ORD_FISCAL_NOTE_IN_PROGRESS_001:
@@ -1989,6 +1999,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
   BANK_RECONCILIATION_AMOUNT_MISMATCH:
     'El valor del banco y el de Vendix no coinciden.',
+  BANK_RECONCILIATION_GROUP_INVALID:
+    'Cruza un movimiento con uno o varios registros, o varios movimientos con un solo registro.',
   BANK_RECONCILIATION_BALANCE_MISMATCH:
     'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
   BANK_RECONCILIATION_PENDING_ITEMS: 'Todavía hay movimientos sin cruzar.',
