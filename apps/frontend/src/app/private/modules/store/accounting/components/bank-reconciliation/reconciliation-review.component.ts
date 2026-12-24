@@ -164,7 +164,7 @@ type LineFilter = 'pending' | 'matched' | 'all';
                   data-testid="bank-line"
                   class="w-full text-left px-3 py-2.5 flex items-center justify-between gap-2"
                   [class.bg-[var(--color-info-light)]]="selectedLine()?.id === line.id"
-                  [disabled]="line.match_id !== null || !canMatch()"
+                  [disabled]="line.match_id !== null || !!line.blocked_by || !canMatch()"
                   (click)="selectLine(line)"
                 >
                   <span class="min-w-0">
@@ -173,6 +173,7 @@ type LineFilter = 'pending' | 'matched' | 'all';
                       {{ line.transaction_date | date: 'dd/MM/yyyy' : 'UTC' }}
                       @if (line.reference) { · {{ line.reference }} }
                       @if (line.is_matched) { <span class="text-success font-semibold">· Cruzado</span> }
+                      @if (line.blocked_by) { · En otra conciliación }
                     </span>
                   </span>
                   <span
@@ -254,7 +255,7 @@ type LineFilter = 'pending' | 'matched' | 'all';
                     <div class="text-xs text-text-secondary">
                       {{ matchLabel(item) }}
                       @if (!item.supported) {
-                        <span class="text-error font-semibold">· El registro de Vendix ya no es válido</span>
+                        <span class="text-error font-semibold">· Este cruce ya no es válido</span>
                       }
                     </div>
                   </div>
@@ -359,16 +360,19 @@ export class ReconciliationReviewComponent {
   private readonly gapNotice = computed(() => {
     const gap = this.review()?.statement_gap;
     return gap
-      ? `El saldo inicial más los movimientos importados no da el saldo final del extracto: hay ${this.money(Math.abs(gap))} de diferencia. Revisa el saldo inicial o si falta importar algún movimiento.`
+      ? `Los saldos y los movimientos del extracto no cuadran: hay ${this.money(Math.abs(gap))} de diferencia.`
       : null;
   });
+  /** También en lo cerrado: el saldo comparado no era el de toda la cuenta. */
+  private readonly partialNotice = computed(() =>
+    this.review()?.books?.partial
+      ? 'Hay registros de la organización u otra tienda que no se suman aquí.'
+      : null,
+  );
   readonly notices = computed(() =>
-    [
-      this.gapNotice(),
-      this.review()?.books?.partial && !this.completed()
-        ? 'La organización u otra tienda tiene registros en esta cuenta contable que no se suman aquí. Si no cuadra, pídele al dueño que la concilie.'
-        : null,
-    ].filter((notice): notice is string => !!notice),
+    [this.gapNotice(), this.partialNotice()].filter(
+      (notice): notice is string => !!notice,
+    ),
   );
   readonly booksReady = computed(() => this.booksProblem() === null);
 
@@ -484,9 +488,9 @@ export class ReconciliationReviewComponent {
   async complete(): Promise<void> {
     const confirmed = await this.dialog.confirm({
       title: 'Completar conciliación',
-      message: [this.gapNotice(), 'Al completarla no se podrá modificar.']
-        .filter(Boolean)
-        .join(' '),
+      message: [...this.notices(), 'Al completarla no se podrá modificar.'].join(
+        ' ',
+      ),
       confirmText: 'Completar',
       cancelText: 'Cancelar',
     });

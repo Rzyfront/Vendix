@@ -315,7 +315,10 @@ export class BankReconciliationWorld {
       this.tables[table].find((item) => item.id === id) as Row;
     const create = (data: Row) => {
       const id = Math.max(0, ...this.tables[table].map((row) => row.id)) + 1;
-      return this.view(table, this.add(table, { id, ...data }));
+      // Valor por defecto de la columna en la base.
+      const defaults =
+        table === 'bank_reconciliations' ? { status: 'draft' } : {};
+      return this.view(table, this.add(table, { id, ...defaults, ...data }));
     };
     return {
       findMany: async (args: Row = {}) => {

@@ -581,6 +581,8 @@ export interface ReconciliationSupport {
 export interface ReconciliationReviewLine extends BankTransaction {
   match_id: number | null;
   is_matched: boolean;
+  /** Ya la usa otra conciliación: aquí no se puede cruzar. */
+  blocked_by?: 'other_reconciliation';
 }
 
 export interface ReconciliationReviewMatch extends ReconciliationMatch {

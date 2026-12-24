@@ -12028,8 +12028,9 @@ model bank_reconciliations {
   matches      bank_reconciliation_matches[]
 
   // QUI-1330: con qué se comparó el banco al cerrar. 'ledger' = saldo en
-  // libros; 'sales' = ventas y gastos (tienda sin contabilidad). NULL = abierta
-  // o cerrada con el método anterior.
+  // libros; 'ledger_own' = igual, pero había registros de la cuenta que la
+  // tienda no ve ni suma; 'sales' = ventas y gastos (tienda sin contabilidad).
+  // NULL = abierta o cerrada con el método anterior.
   closing_basis String?  @db.VarChar(10)
   /// Saldo en libros al cerrar (solo 'ledger').
   book_balance  Decimal? @db.Decimal(14, 2)

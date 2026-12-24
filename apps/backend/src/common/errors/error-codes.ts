@@ -6084,6 +6084,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'La fecha final debe ser igual o posterior a la inicial.',
   },
+  BANK_RECONCILIATION_PERIOD_OPEN: {
+    code: 'BANK_RECONCILIATION_PERIOD_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
+  },
   BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED: {
     code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED',
     httpStatus: 409,

@@ -158,6 +158,27 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
     });
   });
 
+  it('en el celular también se puede eliminar una abierta, no una completada', () => {
+    setup();
+    service.getBankAccountScopeContext.and.returnValue(
+      ok({ can_manage_accounts: true }),
+    );
+    const rec = { bank_account_id: 100, statement_balance: 1, difference: 0 };
+    service.getReconciliations.and.returnValue(
+      ok([
+        { ...rec, id: 1, status: 'draft' },
+        { ...rec, id: 2, status: 'completed' },
+      ]),
+    );
+    const fixture = TestBed.createComponent(ReconciliationListComponent);
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelectorAll(
+        '[aria-label="Eliminar conciliación"]',
+      ).length,
+    ).toBe(1);
+  });
+
   it('una diferencia desconocida no sale como descuadre', () => {
     setup();
     const list = TestBed.createComponent(
@@ -397,11 +418,34 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(all('notice').length).toBe(0);
     });
 
-    it('avisa si la organización tiene registros que la tienda no ve', () => {
+    it('avisa si hay registros que la tienda no ve: abierta, al completar y cerrada', async () => {
+      const warning = 'otra tienda que no se suman aquí';
+      const books = {
+        status: 'ok' as const,
+        balance: 100,
+        difference: 0,
+        partial: true,
+      };
+      const component = render({ can_complete: true, books });
+      expect(text()).toContain(warning);
+      dialog.confirm.and.resolveTo(false);
+      await component.complete();
+      expect(dialog.confirm.calls.mostRecent().args[0].message).toContain(
+        warning,
+      );
+
+      TestBed.resetTestingModule();
+      render({ status: 'completed', books });
+      expect(text()).toContain(warning);
+    });
+
+    it('un movimiento que ya usa otra conciliación se ve, pero no se elige', () => {
+      const [line] = review().bank_transactions;
       render({
-        books: { status: 'ok', balance: 70, difference: 30, partial: true },
+        bank_transactions: [{ ...line, blocked_by: 'other_reconciliation' }],
       });
-      expect(text()).toContain('pídele al dueño que la concilie');
+      expect(text()).toContain('En otra conciliación');
+      expect((all('bank-line')[0] as HTMLButtonElement).disabled).toBeTrue();
     });
 
     it('la reversión de otro periodo se ve, pero no se elige', () => {

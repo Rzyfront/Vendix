@@ -350,7 +350,7 @@ export class ReconciliationService {
 
   async remove(id: number) {
     if (await this.statementReconciliation.isEnabled()) {
-      await this.statementReconciliation.assertCanOperate(id);
+      return this.statementReconciliation.remove(id);
     }
     const reconciliation = await this.assertCanModifyReconciliation(id);
 

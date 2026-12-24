@@ -192,6 +192,16 @@ import {
                         </span>
                       </div>
                     </div>
+                    @if (newFlow() && rec.status !== 'completed' && canDeleteReconciliation(rec)) {
+                      <button
+                        type="button"
+                        aria-label="Eliminar conciliación"
+                        (click)="onDelete(rec, $event)"
+                        class="p-2 rounded text-text-secondary hover:text-error hover:bg-error-light"
+                      >
+                        <app-icon name="trash-2" [size]="16"></app-icon>
+                      </button>
+                    }
                     <app-icon
                       name="chevron-right"
                       [size]="18"

@@ -1915,6 +1915,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este medio de pago no se liquida por una cuenta bancaria (por ejemplo, efectivo), por eso no se le puede asignar una.',
   BANK_RECONCILIATION_INVALID_PERIOD:
     'La fecha final debe ser igual o posterior a la inicial.',
+  BANK_RECONCILIATION_PERIOD_OPEN:
+    'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
   BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED:
     'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
   BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED:

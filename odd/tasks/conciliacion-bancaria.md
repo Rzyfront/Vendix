@@ -12,6 +12,8 @@ Como administrador de una tienda, quiero conciliar el extracto del banco contra 
 - Un traslado entre dos bancos propios es un solo asiento y soporta una línea en cada banco. Una venta o un gasto sirve una sola vez en toda la organización.
 - Bajo un solo NIT, el responsable de la organización compara con todo lo de la cuenta contable; la tienda, con la regla de los reportes (tienda de la línea), y se le avisa si hay registros que no ve.
 - La reversión de un asiento de otro periodo se muestra sin poder cruzarla. Si saldo inicial + movimientos ≠ saldo final, se avisa sin impedir completar.
+- Una línea del banco se cruza en una sola conciliación; en otra se ve sin poder elegirla. No se abren dos conciliaciones de la misma cuenta sobre los mismos días.
+- Lo cerrado se lee con lo que se cerró (`closing_basis`): `ledger`, `ledger_own` (había registros de la cuenta que la tienda no ve) o `sales`.
 - El contenido del extracto no va a los registros técnicos.
 
 Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`statement-reconciliation.service.ts` es el flujo nuevo) y `apps/frontend/.../accounting/components/bank-reconciliation/`.
@@ -22,8 +24,10 @@ Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`stat
 - [ ] Leer PDF y Excel (H14).
 - [ ] Cruce de uno a varios, días vecinos y empates (H9, H10, H11).
 - [ ] Ajustes, cuenta puente de recaudos, cierre con nota, reapertura e informe (H15, H17).
+- [ ] Antes de encender el interruptor: cierre con nota (un asiento de otro mes anulado después deja ese mes sin poder cerrarse) y recorrido en navegador, en computador y celular.
 
 ## Log
 
 - 2026-12-23 · E0. Hallazgos extra con el interruptor apagado: el cruce automático guarda un tipo que la base no conoce; «Siguiente» de la carga nunca se enciende; los botones llevan a `/store/accounting/...`, que no existe.
 - 2026-12-23 · Corrección 1: traslados entre bancos propios, uso simultáneo en dos bancos, reversiones de otro mes, asientos de la organización, aviso de cifras del extracto y opciones guardadas de la cuenta.
+- 2026-12-23 · Corrección 2: un depósito ya no concilia dos ventas, periodos abiertos sin solaparse, lo cerrado no cambia si se activa o apaga la contabilidad, gastos devueltos, borrar con bloqueo y aviso de registros no sumados al completar y después.
