@@ -134,6 +134,13 @@ export class BankReconciliationAccessService {
 
   /** Líneas del banco que ve quien no es responsable: las de su tienda. */
   ownLinesWhere(store_id: number): Prisma.bank_transactionsWhereInput {
+    const own_record = {
+      OR: [
+        { accounting_entry: { store_id } },
+        { payment: { orders: { store_id } } },
+        { expense: { store_id } },
+      ],
+    };
     return {
       OR: [
         { store_id },
@@ -141,9 +148,9 @@ export class BankReconciliationAccessService {
           bank_reconciliation_matches: {
             some: {
               OR: [
-                { accounting_entry: { store_id } },
-                { payment: { orders: { store_id } } },
-                { expense: { store_id } },
+                own_record,
+                // Un abono que junta ventas de varias tiendas no es de una.
+                { items: { some: {}, every: own_record } },
               ],
             },
           },

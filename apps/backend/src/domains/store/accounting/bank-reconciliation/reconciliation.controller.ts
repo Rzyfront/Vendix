@@ -18,6 +18,7 @@ import { StatementReconciliationService } from './statement-reconciliation.servi
 import { ReconciliationMatchingService } from './reconciliation-matching.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
+import { GroupMatchDto } from './dto/group-match.dto';
 import { ManualMatchDto } from './dto/manual-match.dto';
 import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 
@@ -96,6 +97,19 @@ export class ReconciliationController {
       dto,
     );
     return this.response_service.success(result, 'Manual match created');
+  }
+
+  @Post(':id/group-match')
+  @Permissions('store:accounting:bank_reconciliation:update')
+  async groupMatch(@Param('id') id: string, @Body() dto: GroupMatchDto) {
+    const matches = await this.reconciliation_matching_service.groupMatch(
+      +id,
+      dto,
+    );
+    return this.response_service.success(
+      { matched: matches.length },
+      'Group match created',
+    );
   }
 
   @Post(':id/unmatch/:match_id')

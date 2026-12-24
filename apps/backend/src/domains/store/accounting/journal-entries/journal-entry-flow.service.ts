@@ -147,7 +147,10 @@ export async function voidEntryWithReversal(
   // ve la conciliación que se haya completado al mismo tiempo.
   const reconciled = await tx.bank_reconciliation_matches.findFirst({
     where: {
-      accounting_entry_id: entry.id,
+      OR: [
+        { accounting_entry_id: entry.id },
+        { items: { some: { accounting_entry_id: entry.id } } },
+      ],
       reconciliation: { status: 'completed', closing_basis: { not: null } },
     },
     select: { id: true },

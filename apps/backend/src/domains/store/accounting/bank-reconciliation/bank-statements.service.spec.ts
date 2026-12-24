@@ -167,6 +167,37 @@ describe('Subir el extracto en PDF o Excel (interruptor encendido)', () => {
       ).resolves.toMatchObject({ imported: 2 });
     });
 
+    it('con líneas sin leer, escribir otro saldo no esconde lo que falta', async () => {
+      account();
+      const [first, ...rest] = SYNTHETIC_ROWS;
+      const file = await syntheticPdf(
+        walletStatementPages([{ ...first, date: '03/11/26' }, ...rest]),
+      );
+      const { opening_balance, closing_balance, statement, errors } =
+        await look(file);
+      expect(errors).toHaveLength(1);
+      expect(statement).toMatchObject({
+        problem: 'balances_mismatch',
+        balances_locked: { opening: true, closing: true },
+      });
+      await expect(
+        load(file, 'e.pdf', {
+          opening_balance,
+          closing_balance: closing_balance + statement.gap,
+        }),
+      ).rejects.toMatchObject(code(ErrorCodes.BANK_STATEMENT_NOT_CONFIRMED));
+      expect(rows()).toEqual([]);
+    });
+
+    it('sin líneas rechazadas, un saldo mal leído se puede corregir', async () => {
+      account();
+      const { statement } = await look();
+      expect(statement.balances_locked).toEqual({
+        opening: false,
+        closing: false,
+      });
+    });
+
     it('una fila con año corto deja el extracto sin cargar', async () => {
       account();
       const [first, ...rest] = SYNTHETIC_ROWS;
@@ -193,6 +224,43 @@ describe('Subir el extracto en PDF o Excel (interruptor encendido)', () => {
     expect(rows()).toEqual([]);
   });
 
+  describe('otro banco nombrado en el archivo', () => {
+    const book = (above: string, below: string) =>
+      syntheticWorkbook([
+        [above],
+        ['Fecha', 'Concepto', 'Valor', 'Saldo'],
+        ['03/11/2026', 'Ingreso', 500, 1500],
+        ['10/11/2026', 'Compra', -300, 1200],
+        [below],
+      ]);
+
+    it('en publicidad, fuera del encabezado: avisa y deja cargar', async () => {
+      account({ bank_name: 'Banco de Bogotá' });
+      const file = book('Extracto', 'Ahora puedes enviar plata a Nequi');
+      expect((await look(file, 'e.xlsx')).statement).toMatchObject({
+        problem: null,
+        other_bank: 'Nequi',
+      });
+      await expect(load(file, 'e.xlsx')).resolves.toMatchObject({
+        imported: 2,
+      });
+    });
+
+    it('en el encabezado: no deja cargar', async () => {
+      account({ bank_name: 'Banco de Bogotá' });
+      expect(
+        (await look(book('Extracto Nequi', ''), 'e.xlsx')).statement,
+      ).toMatchObject({ problem: 'bank_mismatch', other_bank: null });
+    });
+
+    it('si es el banco de la cuenta, no avisa', async () => {
+      account();
+      expect(
+        (await look(book('Extracto', 'Nequi'), 'e.xlsx')).statement,
+      ).toMatchObject({ problem: null, other_bank: null });
+    });
+  });
+
   it('el mismo mes en otro formato: avisa y no lo carga dos veces', async () => {
     account();
     await load();
@@ -208,8 +276,80 @@ describe('Subir el extracto en PDF o Excel (interruptor encendido)', () => {
       duplicates_skipped: 2,
     });
     await expect(
-      load(book, 'e.xlsx', { include_similar: true }),
+      load(book, 'e.xlsx', { include_similar: true, similar_seen: 2 }),
     ).resolves.toMatchObject({ imported: 2 });
+  });
+
+  it('«son distintos» vale solo para los parecidos que la persona vio', async () => {
+    account();
+    const book = syntheticWorkbook([
+      ['Fecha', 'Concepto', 'Valor', 'Saldo'],
+      ['03/11/2026', 'ABONO 1', 500, 1500],
+      ['10/11/2026', 'CARGO 1', -300, 1200],
+    ]);
+    const stored = (id: number, d: string, amount: number, type: any) =>
+      world.line(id, d, amount, type, { description: `Otro ${id}` });
+    stored(1, '2026-11-03', 500, 'credit');
+    const { statement } = await look(book, 'e.xlsx');
+    expect(statement.similar).toBe(1);
+    // Entre la revisión y la confirmación entra otra carga.
+    stored(2, '2026-11-10', 300, 'debit');
+    for (const similar_seen of [1, undefined]) {
+      await expect(
+        load(book, 'e.xlsx', { include_similar: true, similar_seen }),
+      ).rejects.toMatchObject(code(ErrorCodes.BANK_STATEMENT_NOT_CONFIRMED));
+    }
+    expect([rows().length, world.files.size]).toEqual([2, 0]);
+    await expect(
+      load(book, 'e.xlsx', { include_similar: true, similar_seen: 2 }),
+    ).resolves.toMatchObject({ imported: 2 });
+  });
+
+  describe('OFX con identificadores que el banco reutiliza', () => {
+    const ofx = (...list: Array<[string, string, number]>) =>
+      Buffer.from(
+        `OFXHEADER:100\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>${list
+          .map(
+            ([id, day, amount]) =>
+              `<STMTTRN><TRNTYPE>${amount > 0 ? 'CREDIT' : 'DEBIT'}<DTPOSTED>${day}<TRNAMT>${amount}<FITID>${id}<NAME>Movimiento</STMTTRN>`,
+          )
+          .join('')}</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`,
+      );
+    const put = (file: Buffer, total: number) =>
+      load(file, 'e.ofx', { opening_balance: 0, closing_balance: total });
+    const november = ofx(['1', '20261103', 500], ['1', '20261103', 700]);
+
+    it('dos movimientos distintos entran los dos, y volver a subirlos no duplica', async () => {
+      account();
+      await expect(put(november, 1200)).resolves.toMatchObject({ imported: 2 });
+      await expect(put(november, 1200)).resolves.toMatchObject({ imported: 0 });
+      // El mismo mes en otro orden sigue siendo lo mismo.
+      await expect(
+        put(ofx(['1', '20261103', 700], ['1', '20261103', 500]), 1200),
+      ).resolves.toMatchObject({ imported: 0 });
+      expect(rows().map((row) => Number(row.amount))).toEqual([500, 700]);
+    });
+
+    it('si el banco reinicia la numeración cada mes, lo nuevo entra', async () => {
+      account();
+      await put(november, 1200);
+      for (const month of ['12', '11']) {
+        await expect(
+          put(ofx(['1', `2026${month}20`, 700]), 700),
+        ).resolves.toMatchObject({ imported: 1 });
+      }
+      expect(new Set(rows().map((row) => row.external_id)).size).toBe(4);
+    });
+
+    it('mismo identificador, fecha, valor y sentido: es el mismo', async () => {
+      account();
+      await expect(
+        put(ofx(['1', '20261103', 500], ['1', '20261103', 500]), 1000),
+      ).resolves.toMatchObject({ imported: 1 });
+      await expect(
+        put(ofx(['1', '20261103', -500]), -500),
+      ).resolves.toMatchObject({ imported: 1 });
+    });
   });
 
   it('un título con el año no se toma como otra cuenta', async () => {
@@ -258,7 +398,7 @@ describe('Subir el extracto en PDF o Excel (interruptor encendido)', () => {
       account();
       meanwhile();
       await expect(
-        load(pdf, 'e.pdf', { include_similar: true }),
+        load(pdf, 'e.pdf', { include_similar: true, similar_seen: 0 }),
       ).rejects.toMatchObject(code(ErrorCodes.BANK_STATEMENT_NOT_CONFIRMED));
       expect(rows()).toHaveLength(2);
       expect(world.files.size).toBe(0);
