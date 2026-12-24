@@ -1197,6 +1197,25 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await runOf(run)).status).toBe('queued');
   });
 
+  it('B1 · repetidos desde el archivo: el producto de la tienda sale «Ya existe» y la «María» de la segunda hoja, «Posible repetido»', async () => {
+    await db().products.create({ data: { store_id: a.store_id, name: 'De antes', slug: 'de-antes-u620', sku: 'ANTES-1', base_price: 1 } });
+    const headers = ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'Correo', 'Teléfono'];
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Productos: [PRODUCT_HEADERS, ['De antes', 'ANTES-1', 5000], ['Nuevo', 'NUEVO-U620', 5000]],
+        'Clientes Norte': [headers, ['María', 'Zuluaga', '', '', '', '3001112233'], ['Luis', 'Zea', 'CC', '71000001', '', '']],
+        'Clientes Sur': [headers, ['MARIA', 'zuluaga', '', '', '', '573001112233'], ['Rosa', 'Zea', 'CC', '71000002', '', '']],
+      }),
+    });
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => [t.target_key, t.movement])).toEqual([['products', 'create'], ['customers', 'create'], ['customers', 'create']]);
+    const decided = async (table: Row) => (await rowsOf(run, table)).map((r) => [r.action, r.matched_by]);
+    expect(await decided(tables[0])).toEqual([['skip', 'sku'], ['create', null]]);
+    expect(await decided(tables[1])).toEqual([['create', null], ['create', null]]);
+    expect(await decided(tables[2])).toEqual([['skip', 'name'], ['create', null]]);
+    expect((await rowsOf(run, tables[2]))[0].errors[0].message).toContain('de «Clientes Norte»');
+  });
+
   it('B1 · 500 productos y 12.000 ventas pasan a Revisar: las ventas no cuentan ni ocupan el staging', async () => {
     const run = await analyzed(a, {
       'libro.xlsx': xlsx({

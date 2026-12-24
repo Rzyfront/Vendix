@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { RequestContextService } from '@common/context/request-context.service';
 import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
-import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingInsertRow, type StagingLiveRun, type StagingTenant } from '../import-staging.repository';
+import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingInsertRow, type StagingLiveRun, type StagingRowCount, type StagingTenant } from '../import-staging.repository';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
 import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contract';
 
@@ -86,6 +86,8 @@ const DEFAULTS: Record<string, () => Row> = {
     action: 'create',
     status: 'valid',
     existing_id: null,
+    matched_by: null,
+    existing_choice: 'keep',
     errors: [],
     edited: false,
     excluded: false,
@@ -316,6 +318,7 @@ export class MemoryStagingRepository {
       if (u.action !== undefined) row.action = u.action;
       if (u.status !== undefined) row.status = u.status;
       if (u.existing_id !== undefined) row.existing_id = u.existing_id;
+      if (u.matched_by !== undefined) row.matched_by = u.matched_by;
       if (u.errors !== undefined) row.errors = clone(u.errors);
       if (u.excluded !== undefined) row.excluded = u.excluded;
       n++;
@@ -364,12 +367,12 @@ export class MemoryStagingRepository {
   async tableCounts(tenant: StagingTenant, runId: number) {
     const groups = new Map<string, Row>();
     for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId })) {
-      const k = `${r.table_id}|${r.action}|${r.status}|${r.excluded}`;
-      const g = groups.get(k) ?? { table_id: r.table_id, action: r.action, status: r.status, excluded: r.excluded, n: 0 };
+      const k = `${r.table_id}|${r.action}|${r.status}|${r.excluded}|${r.matched_by}`;
+      const g = groups.get(k) ?? { table_id: r.table_id, action: r.action, status: r.status, excluded: r.excluded, matched_by: r.matched_by, n: 0 };
       g.n++;
       groups.set(k, g);
     }
-    return [...groups.values()] as { table_id: bigint; action: string; status: string; excluded: boolean; n: number }[];
+    return [...groups.values()] as StagingRowCount[];
   }
 
   async distinctValues(tenant: StagingTenant, runId: number, tableId: bigint, field: string, limit: number): Promise<string[]> {

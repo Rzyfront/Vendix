@@ -24,6 +24,7 @@ import {
   type ImportRowAction,
   type ImportRowStatus,
 } from '../contracts/imports-contract';
+import { IMPORT_MATCH_FILTERS, type ImportMatchFilter } from '../match/import-existing.types';
 
 /**
  * DTOs of the editable preview (§7.6). Every mutation carries the `revision`
@@ -69,6 +70,14 @@ export class ImportRowsQueryDto {
   @IsString()
   @MaxLength(64)
   error_code?: string;
+
+  @ApiPropertyOptional({
+    enum: IMPORT_MATCH_FILTERS,
+    description: '`existing`: «Ya existe» · `possible`: «Posible repetido» · `other_store`: cliente de otra tienda de la organización',
+  })
+  @IsOptional()
+  @IsIn(IMPORT_MATCH_FILTERS)
+  match?: ImportMatchFilter;
 }
 
 export class EditRowDto extends RevisionDto {

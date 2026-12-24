@@ -439,12 +439,31 @@ export function columnsByHeader(
 
 /** A column ref (`"3"`, `"~3"`, `"~3.2"`) at the new position of its base column; `null` when it is gone. */
 export function movedRef(ref: string, at: ReadonlyMap<number, number>): string | null {
+  // The cell of a field the file has no column for: no column moves it.
+  if (ref.startsWith(VIRTUAL_REF_PREFIX)) return ref;
   const match = /^(~?)(\d+)(\.\d+)?$/.exec(ref);
   const index = match ? at.get(Number(match[2])) : undefined;
   return match && index !== undefined ? `${match[1]}${index}${match[3] ?? ''}` : null;
 }
 
 // ─── Columns of a table ─────────────────────────────────────────────────────
+
+/** Prefix of the cells of a field without a column (`@sku`). */
+export const VIRTUAL_REF_PREFIX = '@';
+
+/**
+ * Cells of the fields a target can derive (`ImportExistingHooks.derivedFields`)
+ * when the file has no column for them: the person can still write the SKU or
+ * the supplier code of a row.
+ */
+export function virtualColumns(
+  fields: readonly string[],
+  columns: readonly { field: string | null }[],
+): { ref: string; field: string }[] {
+  return fields
+    .filter((field) => !columns.some((column) => column.field === field))
+    .map((field) => ({ ref: `${VIRTUAL_REF_PREFIX}${field}`, field }));
+}
 
 export interface StagingColumn {
   ref: string;

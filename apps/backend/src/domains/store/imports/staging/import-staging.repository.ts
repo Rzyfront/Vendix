@@ -172,6 +172,16 @@ function ident(name: string): Prisma.Sql {
 
 const storeScope = (t: StagingTenant) => ({ store_id: t.store_id });
 
+/** Rows of a table by state (`tableCounts`). */
+export interface StagingRowCount {
+  table_id: bigint;
+  action: string;
+  status: string;
+  excluded: boolean;
+  matched_by?: string | null;
+  n: number;
+}
+
 @Injectable()
 export class ImportStagingRepository {
   constructor(
@@ -289,6 +299,8 @@ export class ImportStagingRepository {
         status: u.status ?? null,
         set_existing: u.existing_id !== undefined,
         existing_id: u.existing_id ?? null,
+        set_matched: u.matched_by !== undefined,
+        matched_by: u.matched_by ?? null,
         errors: u.errors ?? null,
         excluded: u.excluded ?? null,
       })),
@@ -303,12 +315,13 @@ export class ImportStagingRepository {
         action = COALESCE(v.action, s.action),
         status = COALESCE(v.status, s.status),
         existing_id = CASE WHEN v.set_existing THEN v.existing_id ELSE s.existing_id END,
+        matched_by = CASE WHEN v.set_matched THEN v.matched_by ELSE s.matched_by END,
         errors = COALESCE(v.errors, s.errors),
         excluded = COALESCE(v.excluded, s.excluded),
         updated_at = now()
       FROM jsonb_to_recordset(${payload}::jsonb)
            AS v(id bigint, data jsonb, raw jsonb, set_match_key boolean, match_key text, action text,
-                status text, set_existing boolean, existing_id int, errors jsonb, excluded boolean)
+                status text, set_existing boolean, existing_id int, set_matched boolean, matched_by text, errors jsonb, excluded boolean)
       WHERE s.id = v.id AND s.run_id = ${runId} AND ${tenantSql(storeScope(tenant), 's')}`,
     );
   }
@@ -402,15 +415,15 @@ export class ImportStagingRepository {
   async tableCounts(
     tenant: StagingTenant,
     runId: number,
-  ): Promise<{ table_id: bigint; action: string; status: string; excluded: boolean; n: number }[]> {
+  ): Promise<StagingRowCount[]> {
     const rows = await importScopedQueryRaw<
-      { table_id: bigint; action: string; status: string; excluded: boolean; n: number }[]
+      StagingRowCount[]
     >(
       this.client,
       importScopedSql`
-      SELECT table_id, action, status, excluded, count(*)::int AS n FROM import_staging_rows
+      SELECT table_id, action, status, excluded, matched_by, count(*)::int AS n FROM import_staging_rows
       WHERE ${tenantSql(storeScope(tenant))} AND run_id = ${runId}
-      GROUP BY table_id, action, status, excluded`,
+      GROUP BY table_id, action, status, excluded, matched_by`,
     );
     return rows.map((r) => ({ ...r, table_id: BigInt(r.table_id), n: Number(r.n) }));
   }

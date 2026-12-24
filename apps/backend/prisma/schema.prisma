@@ -3169,6 +3169,10 @@ model import_staging_rows {
   action                String        @db.VarChar(8)
   status                String        @db.VarChar(10)
   existing_id           Int?
+  // Dato que coincide con un registro (§18.4.1): sku | barcode | document | email | code | nit | name | other_store.
+  matched_by            String?       @db.VarChar(16)
+  // keep | update | replace | create_separate; B1 solo deja `keep`.
+  existing_choice       String        @default("keep") @db.VarChar(16)
   errors                Json          @default("[]")
   edited                Boolean       @default(false)
   excluded              Boolean       @default(false)

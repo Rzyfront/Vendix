@@ -17,6 +17,7 @@ import {
   IMPORT_LIMITS,
   IMPORT_RETRY_BACKOFF_MS,
 } from '../contracts/import-decisions';
+import { hasExistingHooks, importKeepsExisting, type ImportMatchRow } from '../match/import-existing.types';
 import type {
   DerivedTargetRow,
   ImportJobSnapshot,
@@ -908,7 +909,8 @@ export class ImportApplyRunner {
         const row = byId.get(id);
         if (!row) continue;
         if (row.group_key !== group.group_key) keys.push({ row_id: id, group_key: group.group_key });
-        if (headless && row.status !== 'error') orphans.push(row);
+        // A repeated row is not loaded anyway: it keeps saying what it repeats.
+        if (headless && row.status !== 'error' && row.action !== 'skip') orphans.push(row);
       }
     }
     if (keys.length === 0 && orphans.length === 0) return null;
@@ -1043,6 +1045,57 @@ export class ImportApplyRunner {
     }
   }
 
+  /**
+   * The rule of the repeated rows again, right before the page is written and
+   * before its categories are created (§18.4.1): a record that appeared after
+   * the preview leaves its row out as `existing`. What this run created does
+   * not count, so the page a row falls in changes nothing. Homonyms inside
+   * the file are not decided here. Returns the rows with two keys of two
+   * records, which are row errors of the page.
+   */
+  private async recheckExisting(
+    plan: ImportApplyTablePlan,
+    rows: ImportMatchRow[],
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<Map<number, ImportApplyRowError>> {
+    const rejected = new Map<number, ImportApplyRowError>();
+    const handler = plan.handler;
+    if (!hasExistingHooks(handler) || !importKeepsExisting(plan.table.movement)) return rejected;
+    const loadable = rows.filter((row) => row.action !== 'skip');
+    if (loadable.length === 0) return rejected;
+    const { run } = state;
+    const verdicts = await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () =>
+      this.tx.run(async (tx) => {
+        await this.assertOwner(tx, state);
+        const found = await handler.recheckExisting(loadable, this.pageCtx(tx, plan, decisions, state));
+        await this.repo.markExistingRows(
+          tx,
+          run.store_id,
+          run.id,
+          loadable.flatMap((row) => {
+            const verdict = found.get(row.id);
+            return verdict?.kind === 'skip' ? [{ row, verdict }] : [];
+          }),
+        );
+        return found;
+      }, IMPORT_LIMITS.tx.applyPage),
+    );
+    for (const row of loadable) {
+      const verdict = verdicts.get(row.id);
+      if (verdict?.kind === 'skip') {
+        Object.assign(row, { action: 'skip', status: 'warning', matched_by: verdict.matched_by, existing_id: verdict.existing_id });
+      } else if (verdict?.kind === 'error') {
+        const { code, message, field } = verdict.issue;
+        rejected.set(row.id, { code, message, ...(field ? { field } : {}) });
+      } else if (row.action === 'update') {
+        // The table only creates: its handler never gets an `update`.
+        Object.assign(row, { action: 'create', existing_id: null });
+      }
+    }
+    return rejected;
+  }
+
   /** Pages of whole groups, one transaction each (§3.5 `atomicity: 'page'`). */
   private async applyPages(
     plan: ImportApplyTablePlan,
@@ -1062,11 +1115,14 @@ export class ImportApplyRunner {
       }
       const { rows } = next;
       let page: { cursor: ImportApplyCursor; delta: ImportApplyCountersDelta; stock?: boolean };
+      /** Rows with two keys of two records: they keep their own error. */
+      let conflicts: ReadonlyMap<number, ImportApplyRowError> = new Map();
       try {
-        await this.prepareReferences(plan, rows, decisions, state);
+        conflicts = await this.recheckExisting(plan, rows, decisions, state);
+        await this.prepareReferences(plan, rows.filter((row) => !conflicts.has(row.id)), decisions, state);
         page = await this.withRetry(handler, () =>
           this.tx.run(
-            (tx) => this.writePage(tx, plan, next, cursor, decisions, state, true),
+            (tx) => this.writePage(tx, plan, next, cursor, decisions, state, true, conflicts),
             IMPORT_LIMITS.tx.applyPage,
           ),
         );
@@ -1084,18 +1140,20 @@ export class ImportApplyRunner {
           this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} infra: ${(cause as Error)?.message}`, (cause as Error)?.stack);
           return { kind: 'infra', code: 'apply_infra' };
         }
-        // A deterministic failure of the page: its rows get the error and
-        // the load goes on.
+        // A deterministic failure of the page: the rows it was going to write
+        // get the error (a repeated one keeps saying what it repeats) and the
+        // load goes on.
         this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} page failed: ${(error as Error)?.message}`);
         const rowError: ImportApplyRowError = rejected
           ? IMPORT_APPLY_APPROVAL_REJECTED
           : { code: 'IMPORT_ROW_INVALID', message: 'No se pudo cargar esta fila.' };
+        const failed = rows.filter((row) => row.action !== 'skip');
         try {
           page = await this.tx.run(async (tx) => {
             await this.assertOwner(tx, state);
             const after: ImportApplyCursor = { ...cursor, last_row_id: next.last_row_id, pages_seen: cursor.pages_seen + 1 };
-            await this.repo.markRowErrors(tx, run.store_id, run.id, rows.map((r) => ({ row_id: BigInt(r.id), error: rowError })));
-            const delta = { ...emptyDelta(), errors: rows.length };
+            await this.repo.markRowErrors(tx, run.store_id, run.id, failed.map((r) => ({ row_id: BigInt(r.id), error: conflicts.get(r.id) ?? rowError })));
+            const delta = { ...emptyDelta(), errors: failed.length, skipped: rows.length - failed.length };
             await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { cursor: after });
             await this.repo.addCounters(tx, run.store_id, run.id, delta);
             return { cursor: after, delta };
@@ -1235,13 +1293,15 @@ export class ImportApplyRunner {
     decisions: Partial<Record<string, string>>,
     state: LoadState,
     persist: boolean,
+    /** Rows with an error found before the page (`recheckExisting`): the handler does not get them. */
+    rejected: ReadonlyMap<number, ImportApplyRowError> = new Map(),
   ): Promise<{
     cursor: ImportApplyCursor;
     delta: ImportApplyCountersDelta;
     errors: { row_id: bigint; error: ImportApplyRowError }[];
     stock: boolean;
   }> {
-    const { rows } = page;
+    const rows = page.rows.filter((row) => !rejected.has(row.id));
     const handler = plan.handler as ImportApplyHandler;
     const { run } = state;
     // Owner barrier inside the page transaction (§3.2): a job that lost the
@@ -1281,7 +1341,8 @@ export class ImportApplyRunner {
 
     const byId = new Map(rows.map((r) => [String(r.id), r]));
     const delta = emptyDelta();
-    const errors: { row_id: bigint; error: ImportApplyRowError }[] = [];
+    const errors = [...rejected].map(([row_id, error]) => ({ row_id: BigInt(row_id), error }));
+    delta.errors += errors.length;
     const answered = new Set<string>();
     const now = new Date(this.clock.now());
     let written = 0;
@@ -1419,7 +1480,9 @@ export class ImportApplyRunner {
           movement: result.movement ?? ctx.options.movement,
           group_key: row.group_key,
           undo_mode: handler.undo,
-          normalized_row: [{ row_ref: row.row_ref, data: row.data }],
+          // The quantity and the cost are already columns of the product's own
+          // item: here they would show up twice in «lo importado».
+          normalized_row: [{ row_ref: row.row_ref, data: {} }],
           before: null,
           after: null,
           after_hash: null,

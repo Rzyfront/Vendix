@@ -129,7 +129,7 @@ export class ImportStagingService {
         row_version: row.row_version,
       });
     }
-    const columns = await this.view.columnsOf(run, table);
+    const columns = [...(await this.view.columnsOf(run, table)), ...this.view.derivedColumnsOf(table)];
     const refs = new Set(columns.map((c) => c.ref));
     const entries = Object.entries(body.cells ?? {});
     if (entries.length === 0) throw invalid('No hay celdas para editar.');
@@ -216,7 +216,7 @@ export class ImportStagingService {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     if (!body.filter?.error_code) throw invalid('Falta el motivo de las filas.');
     if (!!body.set === !!body.exclude) throw invalid('Elige poner un valor o excluir las filas.');
-    const columns = await this.view.columnsOf(run, table);
+    const columns = [...(await this.view.columnsOf(run, table)), ...this.view.derivedColumnsOf(table)];
     const byRef = new Map(columns.map((c) => [c.ref, c]));
     const filterColumn = body.filter.column ? byRef.get(body.filter.column) : undefined;
     if (body.filter.column && !filterColumn) throw invalid('La columna no existe en esta tabla.');
@@ -996,6 +996,11 @@ export class ImportStagingService {
     if (targetKey === null) return { target: null, movement: null };
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
     assertImportTargetOn(targetKey);
+    // Set aside because it is of no module: it has no rows nor a mark that says
+    // history, so the direct request is refused here too.
+    if (table.status === 'unsupported' && table.unsupported_kind === 'other') {
+      throw invalid('Esta tabla no es de ningún módulo que se pueda importar. Queda guardada con tu archivo.');
+    }
     // §18.3: history tells what already happened; it goes to no module, not even by hand.
     if (await this.view.isStockHistory(run, table)) {
       throw invalid(await this.view.stockHistoryMessage(run, table));
@@ -1015,6 +1020,8 @@ export class ImportStagingService {
         const card = await this.decisions.find(run.id, table.id, 'target');
         if (card) await this.decisions.choose(run.id, card.id, 'skip');
       }
+      // The other sheets of its file were compared with its rows.
+      await this.validation.revalidateHomonyms(run, table);
       return;
     }
     const handler = this.registry.require(plan.target);

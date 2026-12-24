@@ -572,7 +572,7 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           segment_id: segmentId,
           customer_id: segmented,
         });
-        const items = [];
+        const items: Awaited<ReturnType<typeof w.item>>[] = [];
         for (const id of [emptyWallet, withBalance, withMovement, noted, segmented]) {
           items.push(await w.item({ entity: 'customers', entity_id: id, ...captured(CUSTOMER_AFTER) }));
         }

@@ -339,6 +339,7 @@ jobs:
           src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
           src/domains/store/imports/architecture.spec.ts
           src/domains/auth/accountant-role.spec.ts
+          src/domains/auth/imports-permissions.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
           src/domains/fiscal-operations/services/fiscal-close.service.spec.ts
           src/domains/fiscal-operations/services/fiscal-close.lifecycle-integration.spec.ts
@@ -984,6 +985,14 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
+      # Importador (u2-06): el barrido de originales recorre las cargas de toda
+      # la base y cuenta las que limpia. Va antes que el runner y en su propio
+      # paso: las cargas que dejan los specs de abajo cambiarían su cuenta.
+      - name: Jest — limpieza de originales contra Postgres (importador)
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/imports/cleanup/import-source-disposal.pg.spec.ts
       # Importador (u2-05): el runner import-apply contra Postgres real (orden,
       # atomicidad por tabla, fusión de ítems, aprobación, encadenado, SIGTERM,
       # runs de organización). En el carril «Importador» se omite (sin base);
@@ -998,6 +1007,10 @@ jobs:
           src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
           src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
           src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
+          src/domains/store/imports/match/import-existing.postgres.spec.ts
+          src/domains/store/imports/cleanup/import-store-purge.spec.ts
+          src/domains/store/imports/runs/import-run-control.service.spec.ts
+          src/domains/store/imports/ingest/import-source-remove.service.spec.ts
       # QUI-1261: validar la factura de una orden numera y guarda desde varias
       # conexiones; solo con el trigger real se ve si se espera a sí misma.
       - name: Jest — numeración de facturas de orden contra Postgres

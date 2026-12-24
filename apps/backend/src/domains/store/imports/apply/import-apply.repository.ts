@@ -21,6 +21,8 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { derivedIssues } from '../match/import-existing.core';
+import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import { importDraftExpiry } from '../runs/import-run-draft-life';
@@ -146,7 +148,7 @@ export function readApplyCursor(value: unknown): ImportApplyCursor {
 
 type StagingRecord = Prisma.import_staging_rowsGetPayload<{}>;
 
-const toStagingRow = (r: StagingRecord): ImportStagingRow => ({
+const toStagingRow = (r: StagingRecord): ImportMatchRow => ({
   id: Number(r.id),
   table_id: String(r.table_id),
   row_ref: r.row_ref,
@@ -155,6 +157,7 @@ const toStagingRow = (r: StagingRecord): ImportStagingRow => ({
   action: r.action as ImportStagingRow['action'],
   status: r.status as ImportStagingRow['status'],
   existing_id: r.existing_id,
+  matched_by: r.matched_by,
   issues: Array.isArray(r.errors) ? (r.errors as unknown as ImportStagingRow['issues']) : [],
   group_key: r.group_key,
   match_key: r.match_key,
@@ -449,6 +452,34 @@ export class ImportApplyRepository {
       out.push(...rows.map(toStagingRow));
       if (rows.length < pageSize) return out;
     }
+  }
+
+  /**
+   * Rows that repeat a record that appeared after the preview (§18.4.1): they
+   * stay as «Ya existe» or «Posible repetido» and are not written. The notice
+   * of a derived key stays, as in the preview.
+   */
+  async markExistingRows(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    rows: readonly { row: ImportMatchRow; verdict: Extract<ImportExistingVerdict, { kind: 'skip' }> }[],
+  ): Promise<void> {
+    if (rows.length === 0) return;
+    const values = rows.map(({ row, verdict }) => ({
+      id: row.id,
+      matched_by: verdict.matched_by,
+      existing_id: verdict.existing_id,
+      errors: [...derivedIssues(row.issues), verdict.issue],
+    }));
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "action" = 'skip', "status" = 'warning', "matched_by" = v.matched_by,
+            "existing_id" = v.existing_id, "errors" = v.errors, "updated_at" = now()
+        FROM jsonb_to_recordset(${jsonb(values)}) AS v(id bigint, matched_by text, existing_id int, errors jsonb)
+        WHERE s."id" = v.id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+    );
   }
 
   /** Stores the group of each row (`group_key`). */

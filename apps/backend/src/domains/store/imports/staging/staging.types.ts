@@ -121,6 +121,8 @@ export interface StagingRowRecord {
   action: string;
   status: string;
   existing_id: number | null;
+  /** What it matched of the store (`match/import-existing.types.ts`); the row is then `skip`. */
+  matched_by?: string | null;
   errors: unknown;
   edited: boolean;
   excluded: boolean;
@@ -231,6 +233,7 @@ export interface StagingRowUpdate {
   action?: ImportRowAction;
   status?: ImportRowStatus;
   existing_id?: number | null;
+  matched_by?: string | null;
   errors?: ImportRowIssue[];
   excluded?: boolean;
 }

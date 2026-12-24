@@ -168,7 +168,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
   }
 
   /** A confirmed run with one table per target, as «Cargar» leaves it. */
-  async function createRun(store: SpecStore, tables: SpecTable[]): Promise<ImportApplyJobData> {
+  async function createRun(store: SpecStore, tables: SpecTable[], movement = 'create'): Promise<ImportApplyJobData> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const run = await db().import_runs.create({
       data: {
@@ -198,7 +198,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
           source_id: source.id,
           table_key: `s${t + 1}`,
           target_key: spec.target,
-          movement: 'create',
+          movement,
           status: 'ready',
         },
       });
@@ -619,13 +619,26 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     ).toBe(1);
   });
 
-  it('a customer archived by the undo comes back «Se reactivará» on the next import, as an updated item', async () => {
+  it('a customer archived by the undo already exists for a table that only creates: it stays archived (u6-20)', async () => {
     const [row] = customers(1);
     const first = await load(a, [{ target: 'customers', rows: [row] }]);
     const customerId = (await itemsOf(first))[0].entity_id as number;
     await undo(a, first);
 
-    const job = await createRun(a, [{ target: 'customers', rows: [row] }]);
+    const job = await load(a, [{ target: 'customers', rows: [row] }]);
+    expect(await itemsOf(job)).toEqual([]);
+    expect((await db().users.findUniqueOrThrow({ where: { id: customerId } })).state).toBe('archived');
+    const staged = await db().import_staging_rows.findFirstOrThrow({ where: { run_id: job.run_id } });
+    expect(staged).toMatchObject({ action: 'skip', matched_by: 'document', existing_id: customerId });
+  });
+
+  it('with «Crear o actualizar» a customer archived by the undo comes back «Se reactivará», as an updated item', async () => {
+    const [row] = customers(1);
+    const first = await load(a, [{ target: 'customers', rows: [row] }]);
+    const customerId = (await itemsOf(first))[0].entity_id as number;
+    await undo(a, first);
+
+    const job = await createRun(a, [{ target: 'customers', rows: [row] }], 'upsert');
     const staged = await db().import_staging_rows.findFirstOrThrow({ where: { run_id: job.run_id } });
     const [preview] = await inStore(a, () =>
       (registry.require('customers') as unknown as ImportTargetHandler).validateRows(
@@ -642,7 +655,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
             issues: [],
           },
         ],
-        { table_id: String(staged.table_id), movement: 'create' },
+        { table_id: String(staged.table_id), movement: 'upsert' },
       ),
     );
     expect(preview).toMatchObject({ action: 'update', existing_id: customerId });
