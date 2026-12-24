@@ -7,7 +7,9 @@ import {
   ParseIntPipe,
   Post,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { Public } from '@common/decorators/public.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -18,6 +20,7 @@ import {
 } from './dto/order-review.dto';
 
 @Controller('ecommerce/order-reviews')
+@UseInterceptors(ImageSizesInterceptor)
 export class OrderReviewsController {
   constructor(
     private readonly order_reviews_service: OrderReviewsService,

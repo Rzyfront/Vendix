@@ -40,6 +40,10 @@ export class QuickFiltersBarComponent implements OnInit {
   readonly current_url = input<string>('');
 
   readonly categories = signal<Category[]>([]);
+  readonly loading = signal(true);
+  protected readonly placeholder_tabs: ScrollableTab[] = [
+    { id: 'placeholder', label: 'Categoría' },
+  ];
 
   readonly tabs = computed<ScrollableTab[]>(() =>
     this.categories().map((category) => ({
@@ -57,9 +61,14 @@ export class QuickFiltersBarComponent implements OnInit {
       .getCategories({ with_products: true })
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
-        next: (response) =>
-          this.categories.set(response?.success ? response.data ?? [] : []),
-        error: () => this.categories.set([]),
+        next: (response) => {
+          this.categories.set(response?.success ? response.data ?? [] : []);
+          this.loading.set(false);
+        },
+        error: () => {
+          this.categories.set([]);
+          this.loading.set(false);
+        },
       });
   }
 

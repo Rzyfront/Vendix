@@ -132,7 +132,8 @@
             <div class="product-thumb">
               @if (row.image_url) {
                 <img
-                  [src]="row.image_url"
+                  [appImage]="row.image_url"
+                  display="112px"
                   [alt]="row.name"
                   loading="lazy"
                   (error)="onThumbError($event)"

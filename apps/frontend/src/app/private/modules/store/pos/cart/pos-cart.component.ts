@@ -97,11 +97,13 @@ import {
   EMPTY_CART_INLINE_HINT,
 } from '../../../../../core/utils/error-messages';
 import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-oversell-badge.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 
 @Component({
   selector: 'app-pos-cart',
   standalone: true,
   imports: [
+    AppImageDirective,
     PosCustomerTierButtonComponent,
     FormsModule,
     IconComponent,
@@ -402,7 +404,8 @@ import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-
                   >
                     @if (item.variant_image_url || item.product.image_url || item.product.image) {
                       <img
-                        [src]="item.variant_image_url || item.product.image_url || item.product.image"
+                        [appImage]="item.variant_image_url || item.product.image_url || item.product.image"
+                        display="112px"
                         [alt]="item.product.name"
                         class="absolute inset-0 w-full h-full object-cover"
                         (error)="handleImageError($event)"

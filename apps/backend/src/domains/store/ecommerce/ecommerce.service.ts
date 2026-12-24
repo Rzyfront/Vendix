@@ -767,6 +767,7 @@ export class EcommerceService {
     const result = await this.s3Service.uploadImage(file, key, {
       generateThumbnail: true,
       context: ImageContext.SLIDER,
+      unsaved: true,
     });
 
     // Generar URL firmada temporal para previsualización inmediata en el frontend

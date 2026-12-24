@@ -26,6 +26,8 @@ import {
   orderProductsByIds,
 } from './app-page-products.util';
 import { safeUrl } from './app-page-view.util';
+import { AppImageDirective } from '../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../shared/utils/image-sizes.util';
 
 /**
  * Renderizador compartido del bloque `products` para Product Page y Service Page.
@@ -49,7 +51,7 @@ import { safeUrl } from './app-page-view.util';
 @Component({
   selector: 'app-page-products-view',
   standalone: true,
-  imports: [NgTemplateOutlet, RouterModule, IconComponent, CurrencyPipe],
+  imports: [AppImageDirective, NgTemplateOutlet, RouterModule, IconComponent, CurrencyPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (displayedProducts().length > 0) {
@@ -145,7 +147,7 @@ import { safeUrl } from './app-page-view.util';
           [class]="layout === 'list' ? 'h-28 w-28 shrink-0 sm:h-36 sm:w-36' : 'aspect-square'"
         >
           @if (imageOf(item); as src) {
-            <img [src]="src" [alt]="item.name" loading="lazy" class="ap-img h-full w-full object-cover" />
+            <img [appImage]="src" [display]="IMAGE_DISPLAY.card" [coverRatio]="1" [alt]="item.name" loading="lazy" class="ap-img h-full w-full object-cover" />
           } @else {
             <span class="flex h-full w-full items-center justify-center text-text-secondary">
               <app-icon name="package" [size]="28" />
@@ -241,6 +243,8 @@ import { safeUrl } from './app-page-view.util';
   `,
 })
 export class AppPageProductsViewComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   private readonly injector = inject(Injector);
   private readonly currencyService = inject(CurrencyFormatService);
 

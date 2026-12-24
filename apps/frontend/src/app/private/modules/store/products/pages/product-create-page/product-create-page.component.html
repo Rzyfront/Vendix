@@ -869,6 +869,9 @@
                   class="w-full h-full object-contain p-3 bg-surface"
                   (error)="onImageError($event)"
                 />
+                <app-product-image-upload-status
+                  [image]="imageUrls[activeImageIndex]"
+                ></app-product-image-upload-status>
                 <!-- Carousel Controls -->
                 @if (imageUrls.length > 1) {
                   <button
@@ -993,6 +996,10 @@
                     class="w-full h-full object-cover"
                     (error)="onImageError($event)"
                   />
+                  <app-product-image-upload-status
+                    [image]="url"
+                    [compact]="true"
+                  ></app-product-image-upload-status>
                   @if (i === 0) {
                     <div
                       class="absolute top-0 left-0 w-2.5 h-2.5 bg-primary-500 rounded-br"
@@ -2292,6 +2299,9 @@
                   class="w-full h-full object-contain p-4 bg-surface"
                   (error)="onImageError($event)"
                 />
+                <app-product-image-upload-status
+                  [image]="imageUrls[activeImageIndex]"
+                ></app-product-image-upload-status>
                 <!-- Carousel Controls (Floating) -->
                 @if (imageUrls.length > 1) {
                   <button
@@ -2393,6 +2403,10 @@
                     class="w-full h-full object-cover"
                     (error)="onImageError($event)"
                   />
+                  <app-product-image-upload-status
+                    [image]="url"
+                    [compact]="true"
+                  ></app-product-image-upload-status>
                   <!-- Star button to mark as main -->
                   <button
                     type="button"
@@ -3601,6 +3615,10 @@
                           class="w-full h-full object-cover rounded-lg"
                           (error)="onImageError($event)"
                         />
+                        <app-product-image-upload-status
+                          [image]="variant.image_url"
+                          [compact]="true"
+                        ></app-product-image-upload-status>
                       }
                       @if (!variant.image_url) {
                         <div
@@ -3923,6 +3941,10 @@
                               class="w-full h-full object-cover rounded-lg"
                               (error)="onImageError($event)"
                             />
+                            <app-product-image-upload-status
+                              [image]="variant.image_url"
+                              [compact]="true"
+                            ></app-product-image-upload-status>
                           }
                           @if (!variant.image_url) {
                             <div

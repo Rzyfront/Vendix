@@ -183,6 +183,7 @@ export class OrderReviewsService {
           image_url: info.image_key
             ? await this.s3_service.signUrl(info.image_key)
             : null,
+          thumbnail_url: await this.s3_service.signThumbnailUrl(info.image_key),
           can_review: reason === null,
           reason,
           review: review

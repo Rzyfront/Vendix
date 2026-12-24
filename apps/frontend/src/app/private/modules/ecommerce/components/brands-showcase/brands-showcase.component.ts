@@ -13,16 +13,19 @@ import { Router } from '@angular/router';
 import { Brand, CatalogService } from '../../services/catalog.service';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { LOGO_WIDTH } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-brands-showcase',
   standalone: true,
-  imports: [IconComponent, ButtonComponent],
+  imports: [AppImageDirective, IconComponent, ButtonComponent],
   templateUrl: './brands-showcase.component.html',
   styleUrls: ['./brands-showcase.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class BrandsShowcaseComponent implements OnInit {
+  protected readonly logoWidth = LOGO_WIDTH;
   readonly limit = input<number>(8);
   readonly title = input<string>('Marcas');
   readonly subtitle = input<string>('');

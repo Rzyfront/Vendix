@@ -37,6 +37,7 @@ import {
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { windowMinutes } from '../../../../../../shared/utils/schedule-window.util';
 import { formatItineraryDate, formatPlanEnd } from '../../../../../../shared/utils/plan-itinerary.util';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Reading the stations module (sessions) needs this permission; same one the sessions API asks for. */
 const STATIONS_ACCESS_PERMISSION = 'store:reservations:read';
@@ -61,7 +62,7 @@ export type RescheduleProviderIssue = 'inactive' | 'no_schedule' | 'no_slots';
 @Component({
   selector: 'app-booking-detail-modal',
   standalone: true,
-  imports: [ProviderNamePipe, FormsModule, ModalComponent, IconComponent, SpinnerComponent, TooltipComponent, BookingDepositDialogComponent, RegisterPrepayDialogComponent,
+  imports: [AppImageDirective, ProviderNamePipe, FormsModule, ModalComponent, IconComponent, SpinnerComponent, TooltipComponent, BookingDepositDialogComponent, RegisterPrepayDialogComponent,
     CurrencyPipe,
     DatePipe,
     NgClass,

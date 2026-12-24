@@ -48,6 +48,8 @@ import {
   MarketingAdReferenceImageDto,
 } from '../anuncios.interface';
 import { AnunciosService } from '../anuncios.service';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../../shared/utils/image-sizes.util';
 
 interface WizardFormControls {
   intent: FormControl<string>;
@@ -81,6 +83,7 @@ interface SelectedResourcePreview {
   selector: 'app-anuncio-create-page',
   standalone: true,
   imports: [
+    AppImageDirective,
     CommonModule,
     ReactiveFormsModule,
     AiJobProgressComponent,
@@ -864,7 +867,9 @@ interface SelectedResourcePreview {
                         @if (productPreview(product)) {
                           <img
                             class="h-full w-full object-cover"
-                            [src]="productPreview(product)"
+                            [appImage]="productPreview(product)"
+                            [display]="IMAGE_DISPLAY.card"
+                            [coverRatio]="1"
                             [alt]="product.name"
                             (error)="hideBrokenImage($event)"
                           />
@@ -1781,6 +1786,8 @@ interface SelectedResourcePreview {
   ],
 })
 export class AnuncioCreateWizardPageComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   private readonly anunciosService = inject(AnunciosService);
   private readonly productsService = inject(ProductsService);
   private readonly ecommerceService = inject(EcommerceService);

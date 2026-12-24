@@ -49,7 +49,7 @@
               aria-hidden="true"
             >
               @if (line.image_url) {
-                <img [src]="line.image_url" alt="" class="w-full h-full object-cover" loading="lazy" />
+                <img [appImage]="line.image_url" display="112px" alt="" class="w-full h-full object-cover" loading="lazy" />
               } @else {
                 <app-icon [name]="line.existing ? 'package' : 'package-plus'" [size]="18" />
               }
@@ -320,7 +320,8 @@
                 <span class="shrink-0 w-11 h-11 rounded-lg overflow-hidden border border-border bg-muted flex items-center justify-center">
                   @if (product.image_url) {
                     <img
-                      [src]="product.image_url"
+                      [appImage]="product.image_url"
+                      display="112px"
                       [alt]="product.name"
                       class="w-full h-full object-cover"
                       loading="lazy"
@@ -369,7 +370,8 @@
                         <span class="shrink-0 w-8 h-8 rounded-md overflow-hidden border border-border bg-muted flex items-center justify-center">
                           @if (variant.image_url || variant.image?.image_url || product.image_url) {
                             <img
-                              [src]="variant.image_url || variant.image?.image_url || product.image_url"
+                              [appImage]="variant.image_url || variant.image?.image_url || product.image_url"
+                              display="112px"
                               [alt]="variantName(variant)"
                               class="w-full h-full object-cover"
                               loading="lazy"

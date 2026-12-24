@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
 import { map, catchError, tap, finalize, shareReplay } from 'rxjs/operators';
+import { uploadCompressed } from '../../../../../../shared/utils/compress-image';
 import { environment } from '../../../../../../../environments/environment';
 import { Store } from '@ngrx/store';
 import {
@@ -192,25 +193,29 @@ export class StoreSettingsService {
     thumbKey?: string;
     thumbUrl?: string;
   }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('entityType', 'store_logos');
+    return uploadCompressed(file, 'logo', (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
+      formData.append('entityType', 'store_logos');
 
-    return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
-      map((response) => response.data ?? response),
-      catchError(this.handleError),
-    );
+      return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
+        map((response) => response.data ?? response),
+        catchError(this.handleError),
+      );
+    });
   }
 
   uploadStoreFavicon(file: File): Observable<{ key: string; url: string }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('entityType', 'store_favicons');
+    return uploadCompressed(file, 'logo', (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
+      formData.append('entityType', 'store_favicons');
 
-    return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
-      map((response) => response.data ?? response),
-      catchError(this.handleError),
-    );
+      return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
+        map((response) => response.data ?? response),
+        catchError(this.handleError),
+      );
+    });
   }
 
   /**

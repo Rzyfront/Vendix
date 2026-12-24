@@ -674,7 +674,7 @@ describe('InvoiceDataRequestsService#getOrderSummaryByToken (reservas en la conf
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      { signThumbnailUrl: async () => null } as any,
       {} as any,
     );
 

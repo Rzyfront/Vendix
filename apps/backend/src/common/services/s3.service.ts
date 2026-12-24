@@ -1,5 +1,6 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   S3Client,
   PutObjectCommand,
@@ -35,7 +36,30 @@ import {
   isS3Key,
   isSafeS3Key,
 } from '../helpers/s3-url.helper';
-import { S3PathHelper } from '../helpers/s3-path.helper';
+import { ErrorCodes, VendixHttpException } from '../errors';
+import { S3PathHelper, originalImageKey } from '../helpers/s3-path.helper';
+import { classifyPublicImage } from '../public-images/public-image-policy';
+
+/** Se emite al guardar una imagen optimizada: `{ key }`. */
+export const S3_IMAGE_UPLOADED = 's3.image.uploaded';
+/** Se emite al subir una foto que todavía no está guardada en ningún registro. */
+export const S3_IMAGE_UNSAVED = 's3.image.unsaved';
+/** Se emite al borrar un archivo: `{ key }`. */
+export const S3_FILE_DELETED = 's3.file.deleted';
+
+/** Lado mayor y calidad del original privado de las imágenes públicas. */
+const ORIGINAL_MAX_PX = 2000;
+const ORIGINAL_QUALITY = 90;
+
+export interface UploadImageOptions {
+  generateThumbnail?: boolean;
+  context?: ImageContext;
+  /**
+   * La foto se sube antes de guardar el formulario: si nadie la guarda, la
+   * limpieza nocturna la borra (ver `UnsavedImagesService`).
+   */
+  unsaved?: boolean;
+}
 
 /**
  * `true` only when S3 says the object does not exist (`NoSuchKey` on GET,
@@ -91,6 +115,7 @@ export class S3Service {
   constructor(
     private readonly configService: ConfigService,
     private readonly s3PathHelper: S3PathHelper,
+    @Optional() private readonly events?: EventEmitter2,
   ) {
     const region = this.configService.get<string>('AWS_REGION') || 'us-east-1';
     const accessKeyId = this.configService.get<string>('AWS_ACCESS_KEY_ID');
@@ -132,7 +157,7 @@ export class S3Service {
   async uploadImage(
     file: Buffer,
     key: string,
-    options: { generateThumbnail?: boolean; context?: ImageContext } = {},
+    options: UploadImageOptions = {},
   ): Promise<{ key: string; thumbKey?: string }> {
     try {
       const preset = IMAGE_PRESETS[options.context ?? ImageContext.DEFAULT];
@@ -143,11 +168,15 @@ export class S3Service {
         const metadata = await sharp(file).metadata();
         const isAlreadyOptimal =
           metadata.format === 'webp' &&
+          // Con EXIF se procesa: puede venir girada o traer la ubicación GPS.
+          !metadata.exif &&
           (metadata.width ?? 0) <= preset.maxWidth &&
           (metadata.height ?? 0) <= preset.maxHeight;
 
         if (isAlreadyOptimal) {
           await this.uploadToS3(file, mainKey, 'image/webp');
+          // La imagen guardada ya es la original: no hace falta otra copia.
+          await this.deleteOriginal(mainKey);
 
           let thumbKey: string | undefined;
           if (options.generateThumbnail && preset.thumbnail) {
@@ -158,12 +187,15 @@ export class S3Service {
             );
           }
 
+          this.announceImage(mainKey, options);
           return { key: mainKey, thumbKey };
         }
       }
 
       // Optimize main image using context-specific preset
+      // `rotate()` aplica la orientación EXIF: las fotos de celular salen derechas.
       const optimizedMain = await sharp(file)
+        .rotate()
         .resize(preset.maxWidth, preset.maxHeight, {
           fit: preset.fit,
           withoutEnlargement: true,
@@ -171,7 +203,10 @@ export class S3Service {
         .webp({ quality: preset.quality })
         .toBuffer();
 
-      await this.uploadToS3(optimizedMain, mainKey, 'image/webp');
+      await Promise.all([
+        this.uploadToS3(optimizedMain, mainKey, 'image/webp'),
+        this.keepOriginal(file, mainKey),
+      ]);
 
       let thumbKey: string | undefined;
       if (options.generateThumbnail && preset.thumbnail) {
@@ -182,10 +217,104 @@ export class S3Service {
         );
       }
 
+      this.announceImage(mainKey, options);
       return { key: mainKey, thumbKey };
     } catch (error) {
       this.logger.error(`Error processing/uploading image: ${error.message}`);
+      // Distingue una foto dañada o de formato no soportado de un fallo de S3.
+      if (!(await this.canReadImage(file))) {
+        throw new VendixHttpException(
+          ErrorCodes.UPLOAD_IMAGE_UNREADABLE_001,
+          'No pudimos leer esta foto. Guárdala como JPG o PNG y vuelve a intentarlo.',
+        );
+      }
       throw error;
+    }
+  }
+
+  private async canReadImage(file: Buffer): Promise<boolean> {
+    try {
+      await sharp(file).resize(16).toBuffer();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Convierte a WebP una foto que el navegador no sabe leer (TIFF, algunos
+   * HEIC), para recortarla antes de subirla. No guarda nada.
+   */
+  async convertForPreview(file: Buffer): Promise<Buffer> {
+    try {
+      return await sharp(file)
+        .rotate()
+        .resize(ORIGINAL_MAX_PX, ORIGINAL_MAX_PX, {
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .webp({ quality: ORIGINAL_QUALITY, alphaQuality: 100 })
+        .toBuffer();
+    } catch {
+      throw new VendixHttpException(ErrorCodes.UPLOAD_IMAGE_UNREADABLE_001);
+    }
+  }
+
+  private announceImage(key: string, options: UploadImageOptions): void {
+    this.events?.emit(S3_IMAGE_UPLOADED, { key });
+    if (options.unsaved) this.events?.emit(S3_IMAGE_UNSAVED, { key });
+  }
+
+  /**
+   * Guarda, sin publicarlo, un original de buena calidad de las imágenes que
+   * tienen tamaños públicos: derecho y sin datos ocultos (ubicación GPS). Si
+   * falla, la subida sigue: los tamaños salen de la imagen principal.
+   */
+  private async keepOriginal(file: Buffer, mainKey: string): Promise<void> {
+    if (!classifyPublicImage(mainKey)) return;
+    try {
+      const meta = await sharp(file).metadata();
+      const clean =
+        meta.format === 'webp' &&
+        !meta.exif &&
+        !meta.xmp &&
+        !meta.iptc &&
+        (meta.pages ?? 1) === 1 &&
+        Math.max(meta.width ?? 0, meta.height ?? 0) <= ORIGINAL_MAX_PX;
+      const original = clean
+        ? file
+        : await sharp(file)
+            .rotate()
+            .resize(ORIGINAL_MAX_PX, ORIGINAL_MAX_PX, {
+              fit: 'inside',
+              withoutEnlargement: true,
+            })
+            .webp({ quality: ORIGINAL_QUALITY, alphaQuality: 100 })
+            .toBuffer();
+      await this.uploadToS3(original, originalImageKey(mainKey), 'image/webp');
+    } catch (error) {
+      this.logger.warn(
+        `Original not kept for ${mainKey}: ${this.describeError(error)}`,
+      );
+      // Uno anterior en la misma ruta sería de otra foto.
+      await this.deleteOriginal(mainKey);
+    }
+  }
+
+  /** Quita el original privado de una imagen. Nunca hace fallar la acción. */
+  private async deleteOriginal(mainKey: string): Promise<void> {
+    if (!classifyPublicImage(mainKey)) return;
+    try {
+      await this.s3Client.send(
+        new DeleteObjectCommand({
+          Bucket: this.bucketName,
+          Key: originalImageKey(mainKey),
+        }),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Original not deleted for ${mainKey}: ${this.describeError(error)}`,
+      );
     }
   }
 
@@ -244,6 +373,26 @@ export class S3Service {
     }
   }
 
+  /**
+   * Guarda un tamaño público de una imagen (WebP). Solo acepta la carpeta que
+   * lee el dominio de imágenes; el nombre lleva la huella del contenido, por
+   * eso el navegador lo puede recordar un año.
+   */
+  async uploadPublicImage(key: string, body: Buffer): Promise<void> {
+    if (!key.startsWith('public/img/') || !isSafeS3Key(key)) {
+      throw new BadRequestException('Public images must live under public/img/');
+    }
+    await this.s3Client.send(
+      new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+        Body: body,
+        ContentType: 'image/webp',
+        CacheControl: 'public, max-age=31536000, immutable',
+      }),
+    );
+  }
+
   private async uploadToS3(
     file: Buffer,
     key: string,
@@ -273,6 +422,7 @@ export class S3Service {
     },
   ): Promise<string> {
     const optimizedThumb = await sharp(file)
+      .rotate()
       .resize(thumbPreset.width, thumbPreset.height, { fit: thumbPreset.fit })
       .webp({ quality: thumbPreset.quality })
       .toBuffer();
@@ -292,7 +442,7 @@ export class S3Service {
     base64: string,
     key: string,
     contentType?: string,
-    options: { generateThumbnail?: boolean; context?: ImageContext } = {},
+    options: UploadImageOptions = {},
   ): Promise<{ key: string; thumbKey?: string }> {
     const matches = base64.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
 
@@ -619,6 +769,10 @@ export class S3Service {
           ? `File version deleted successfully: ${key} (${versionId})`
           : `File deleted successfully: ${key}`,
       );
+      if (!versionId) {
+        await this.deleteOriginal(key);
+        this.events?.emit(S3_FILE_DELETED, { key });
+      }
     } catch (error) {
       this.logger.error(`Error deleting file from S3: ${error.message}`);
       throw error;
@@ -881,6 +1035,23 @@ export class S3Service {
     }
 
     return results.filter((result) => result.status === 'fulfilled').length;
+  }
+
+  /**
+   * Firma la miniatura (`thumb_<archivo>`) de una imagen, para listas pequeñas.
+   *
+   * No comprueba que exista: las fotos viejas o importadas pueden no tenerla y
+   * preguntar a S3 por cada una frenaría la respuesta. Quien la muestra debe
+   * caer a la imagen completa si no carga. Una URL externa no tiene miniatura:
+   * devuelve `null`.
+   */
+  async signThumbnailUrl(
+    keyOrUrl: string | null | undefined,
+  ): Promise<string | null> {
+    if (!keyOrUrl) return null;
+    const key = extractS3KeyFromUrl(keyOrUrl, this.bucketName);
+    if (!key || !isS3Key(key)) return null;
+    return (await this.signUrl(key, true)) ?? null;
   }
 
   /**

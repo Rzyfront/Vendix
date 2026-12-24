@@ -750,6 +750,8 @@ export class CartService {
           item.product.product_images?.[0]?.image_url || null;
         const raw_image_url = variant_image_url || product_image_url;
         const signed_image_url = await this.s3Service.signUrl(raw_image_url);
+        const thumbnail_url =
+          await this.s3Service.signThumbnailUrl(raw_image_url);
 
         // REGLA DE DINERO: `unit_price` es el precio del PAQUETE entero y
         // `quantity` cuenta PAQUETES, así que el total NO se multiplica por
@@ -805,6 +807,7 @@ export class CartService {
             slug: item.product.slug,
             sku: item.product.sku,
             image_url: signed_image_url || null,
+            thumbnail_url,
             weight: Number(item.product.weight || 0),
             // Same service fields the guest cart carries: checkout reads them to
             // skip delivery for a services-only cart and to ask the booking slot.

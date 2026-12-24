@@ -23,6 +23,7 @@ import { TooltipComponent } from '../tooltip/tooltip.component';
 import { FormStyleVariant } from '../../types/form.types';
 import { normalizeText } from '../../utils/highlight-parts';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { AppImageDirective } from '../../directives/app-image.directive';
 
 export interface SelectorOption {
   value: string | number;
@@ -47,7 +48,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
 @Component({
   selector: 'app-selector',
   standalone: true,
-  imports: [FormsModule, ReactiveFormsModule, IconComponent, TooltipComponent],
+  imports: [AppImageDirective, FormsModule, ReactiveFormsModule, IconComponent, TooltipComponent],
   providers: [
     {
       provide: NG_VALUE_ACCESSOR,
@@ -143,7 +144,8 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
                       @if (option.imageUrl || option.icon) {
                         @if (option.imageUrl && !hasImageFailed(option.imageUrl)) {
                           <img
-                            [src]="option.imageUrl"
+                            [appImage]="option.imageUrl"
+                            display="112px"
                             [alt]="option.label"
                             (error)="onImageError(option.imageUrl!)"
                             class="w-7 h-7 rounded-md object-cover shrink-0 bg-[var(--color-surface-muted)]"

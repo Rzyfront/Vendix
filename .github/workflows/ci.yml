@@ -135,7 +135,11 @@ jobs:
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.frontend == 'true' }}
         run: |
           node --test apps/frontend/scripts/app-version.test.cjs
+          node --test apps/frontend/scripts/bundle-budget.test.cjs
           node infra/cloudfront/spa-rewrite.test.cjs
+          node --test infra/cloudfront/images/images.test.cjs
+          node --test infra/s3/merge-lifecycle.test.cjs
+          node --test apps/frontend/scripts/domain-preload.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
@@ -313,6 +317,7 @@ jobs:
           --runTestsByPath
           src/domains/ecommerce/cart/cart-oversell.spec.ts
           src/domains/ecommerce/catalog/catalog.service.spec.ts
+          src/domains/ecommerce/catalog/catalog-copy.service.spec.ts
           src/domains/ecommerce/checkout/checkout.service.spec.ts
           src/domains/ecommerce/wishlist/wishlist.service.spec.ts
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
@@ -327,6 +332,20 @@ jobs:
           npx jest --ci --runInBand --config jest.isolated.config.js
           --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
+          src/common/middleware/http-compression.middleware.spec.ts
+          src/common/services/s3.service.thumbnail.spec.ts
+          src/common/services/s3.service.images.spec.ts
+          src/common/public-images/public-image-policy.spec.ts
+          src/common/public-images/image-sizes.spec.ts
+          src/common/public-images/public-images.service.spec.ts
+          src/common/public-images/image-sizes.interceptor.spec.ts
+          src/common/public-images/public-image-backfill.spec.ts
+          src/common/public-images/public-images.module.spec.ts
+          src/common/public-images/unsaved-images.service.spec.ts
+          src/upload/upload.controller.spec.ts
+          src/domains/store/products/products-bulk-image.service.spec.ts
+          src/domains/store/products/products.service.variant-image.spec.ts
+          src/domains/ecommerce/invoice-data/ecommerce-invoice-data.controller.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
@@ -1106,6 +1125,20 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/common/services/operating-scope-migration.postgres.integration.spec.ts
+      # Limpieza de fotos sin guardar: la consulta que decide qué se borra recorre
+      # unas 50 columnas; solo la base real muestra si alguna da error.
+      - name: Jest — limpieza de fotos sin guardar contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/common/public-images/unsaved-images.postgres.integration.spec.ts
+      # Copia del catálogo público: el aviso de cada edición lo da la base al
+      # confirmarse; solo Postgres muestra que ningún camino se queda sin avisar.
+      - name: Jest — copia del catálogo contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
@@ -1162,7 +1195,12 @@ jobs:
         # forma intermitente; el runner ubuntu-latest tiene 16 GB.
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-        run: npm run build:prod
+        run: npm run build:prod -- --stats-json
+      # Falla si tienda, ingreso o panel pasan su límite de peso, o si la tienda
+      # o el ingreso vuelven a cargar gráficos, mapas o DIAN.
+      - name: Límite de peso por pantalla
+        working-directory: apps/frontend
+        run: node scripts/bundle-budget.cjs dist/vendix
       # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
       - name: Karma zoneless (subconjunto de regresiones)
         working-directory: apps/frontend
@@ -1337,6 +1375,13 @@ jobs:
           --include='**/service-stations/session-page/service-session-page.component.spec.ts'
           --include='**/service-stations/session-page/utils/session-pre-bill.util.spec.ts'
           --include='**/super-admin/dashboard/dashboard.stats-layout.spec.ts'
+          --include='**/shared/directives/app-image.directive.spec.ts'
+          --include='**/shared/directives/background-image.directive.spec.ts'
+          --include='**/core/interceptors/image-sizes.interceptor.spec.ts'
+          --include='**/core/utils/domain-preload.util.spec.ts'
+          --include='**/global-user-modals/global-user-modals.component.spec.ts'
+          --include='**/ecommerce/services/catalog.service.shared-requests.spec.ts'
+          --include='**/ecommerce/components/quick-filters-bar/quick-filters-bar.component.spec.ts'
           --include='**/orders/services/orders-list-sse.service.spec.ts'
           --include='**/restaurant-ops/production/services/production-sse.service.spec.ts'
           --include='**/restaurant-ops/production/services/production-clock.service.spec.ts'
@@ -1476,6 +1521,13 @@ jobs:
           --include='**/ecommerce/pages/home/home.component.spec.ts'
           --include='**/ecommerce/utils/slider-profile-logo.util.spec.ts'
           --include='**/store/ecommerce/slider-profile-logo-save.spec.ts'
+          --include='**/shared/utils/compress-image.spec.ts'
+          --include='**/shared/services/image-upload.service.spec.ts'
+          --include='**/shared/components/image-source-modal/image-source-modal.component.spec.ts'
+          --include='**/store/products/services/product-image-uploads.service.spec.ts'
+          --include='**/store/products/services/products.service.bulk-images.spec.ts'
+          --include='**/store/products/utils/lighten-image-zip.spec.ts'
+          --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all-page.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all.utils.spec.ts'
           --include='**/workflows/pages/templates-gallery-page/templates-gallery-page.component.spec.ts'

@@ -53,6 +53,7 @@ import {
   ProductProfileProduct,
   ProductProfileRecipe,
 } from '../../../../../../../shared/components/product-profile/index';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 interface RecipeLoadState {
   status: 'idle' | 'loading' | 'ok' | 'missing' | 'error';
@@ -84,6 +85,7 @@ interface RecipeLoadState {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AppImageDirective,
     CommonModule,
     ModalComponent,
     ButtonComponent,

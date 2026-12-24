@@ -20,6 +20,7 @@ import {
   InputsearchComponent,
   OptionsDropdownComponent,
 } from '../../../../../../shared/components';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { QuantityControlComponent } from '../../../../../../shared/components/quantity-control/quantity-control.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
@@ -63,6 +64,7 @@ interface PickedProduct {
   selector: 'app-pos-document-search',
   standalone: true,
   imports: [
+    AppImageDirective,
     FormsModule,
     BadgeComponent,
     ButtonComponent,
@@ -279,7 +281,8 @@ interface PickedProduct {
                   <span class="picker__photo" role="cell">
                     @if (product.image_url || product.image) {
                       <img
-                        [src]="product.image_url || product.image"
+                        [appImage]="product.image_url || product.image"
+                        display="36px"
                         [alt]="product.name"
                         loading="lazy"
                         (error)="onImageError($event)"

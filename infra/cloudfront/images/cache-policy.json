@@ -1,0 +1,14 @@
+{
+  "Name": "vendix-public-images",
+  "Comment": "Un anio; la huella del contenido va en el nombre del archivo",
+  "MinTTL": 0,
+  "DefaultTTL": 86400,
+  "MaxTTL": 31536000,
+  "ParametersInCacheKeyAndForwardedToOrigin": {
+    "EnableAcceptEncodingGzip": false,
+    "EnableAcceptEncodingBrotli": false,
+    "HeadersConfig": { "HeaderBehavior": "none" },
+    "CookiesConfig": { "CookieBehavior": "none" },
+    "QueryStringsConfig": { "QueryStringBehavior": "none" }
+  }
+}

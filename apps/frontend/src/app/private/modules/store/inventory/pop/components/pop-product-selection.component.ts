@@ -40,11 +40,14 @@ import {
   configResultCartFields,
   variantPurchaseUnitCost,
 } from '../utils/config-result-cart-fields.util';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-pop-product-selection',
   standalone: true,
   imports: [
+    AppImageDirective,
     IconComponent,
     InputsearchComponent,
     OptionsDropdownComponent,
@@ -167,7 +170,9 @@ import {
                   <!-- Product Image -->
                   @if (product.image_url) {
                     <img
-                      [src]="product.image_url"
+                      [appImage]="product.image_url"
+                      [display]="IMAGE_DISPLAY.card"
+                      [coverRatio]="1"
                       [alt]="product.name"
                       class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-110"
                       (error)="onImageError($event)"
@@ -300,6 +305,8 @@ import {
   ],
 })
 export class PopProductSelectionComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   loading = signal(false);
   searchQuery = '';
   filteredProducts = signal<any[]>([]);

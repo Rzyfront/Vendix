@@ -90,7 +90,8 @@
                    nombre. Placeholder neutro si el producto no tiene foto. -->
               @if (item.product?.product_images?.[0]?.image_url; as photo) {
                 <img
-                  [src]="photo"
+                  [appImage]="photo"
+                  display="112px"
                   [alt]="'Foto de ' + (item.product?.name || 'plato')"
                   class="h-10 w-10 shrink-0 rounded-xl object-cover border border-border"
                   loading="lazy"
@@ -201,7 +202,8 @@
                     <li class="flex items-start gap-2">
                       @if (addon.image_url) {
                         <img
-                          [src]="addon.image_url"
+                          [appImage]="addon.image_url"
+                          display="112px"
                           [alt]="'Foto de ' + addon.name"
                           class="h-8 w-8 shrink-0 rounded-lg object-cover border border-border"
                           loading="lazy"

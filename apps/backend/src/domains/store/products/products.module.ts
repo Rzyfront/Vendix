@@ -21,6 +21,7 @@ import { ProductsBulkController } from './products-bulk.controller';
 import { ProductsBulkService } from './products-bulk.service';
 import { ProductsBulkImageController } from './products-bulk-image.controller';
 import { ProductsBulkImageService } from './products-bulk-image.service';
+import { BulkImageSessionService } from './bulk-image-session.service';
 import { ProductsBulkEditController } from './products-bulk-edit.controller';
 import { ProductsBulkEditService } from './products-bulk-edit.service';
 import { ProductVariantService } from './services/product-variant.service';
@@ -86,6 +87,7 @@ import { RecipesModule } from '../recipes/recipes.module';
     ProductsBulkService,
     ProductsBulkJobHandler,
     ProductsBulkImageService,
+    BulkImageSessionService,
     ProductsBulkEditService,
     ProductVariantService,
     PriceResolverService,

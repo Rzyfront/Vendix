@@ -13,6 +13,7 @@ import { CommonModule } from '@angular/common';
 import { IconComponent } from '../icon/icon.component';
 import { DropdownComponent } from '../dropdown/dropdown.component';
 import { TooltipComponent, type TooltipColor } from '../tooltip/tooltip.component';
+import { AppImageDirective } from '../../directives/app-image.directive';
 
 export interface TableColumn {
   key: string;
@@ -77,7 +78,7 @@ export type RowSelectionState = 'none' | 'some' | 'all';
   selector: 'app-table',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, IconComponent, DropdownComponent, TooltipComponent],
+  imports: [AppImageDirective, CommonModule, IconComponent, DropdownComponent, TooltipComponent],
   templateUrl: './table.component.html',
   styleUrl: './table.component.scss',
 })
