@@ -135,6 +135,10 @@ describe('namesBankCost · cómo llama una persona al gasto', () => {
     'Chequera',
     'Datáfono Redeban',
     'Extracto bancario',
+    'Cuota manejo Bancolombia nov',
+    'Cuotas de manejo',
+    'Comisión banco Nov.',
+    'Comisión bancaria (2 cobros)',
   ])('%s: sí', (name) => expect(namesBankCost(name)).toBe(true));
 
   it.each([
@@ -148,6 +152,9 @@ describe('namesBankCost · cómo llama una persona al gasto', () => {
     'Comisión Juan Pérez + IVA',
     'Datáfono Bold',
     'Extracto de vainilla',
+    'Comisión Hotel del Mar',
+    'Cobros',
+    'Cuotas computador nov',
     'Pago',
     'Gasto',
     '',

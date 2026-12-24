@@ -85,10 +85,10 @@ const cents = (value: number): number => Math.round(value * 100);
             type="checkbox"
             class="h-5 w-5 accent-primary"
             [checked]="allSelected()"
-            [disabled]="selectable().length === 0"
+            [disabled]="bulk().length === 0"
             (change)="toggleAll()"
           />
-          Elegir todos
+          {{ hasNotices() ? 'Elegir los que no tienen aviso' : 'Elegir todos' }}
         </label>
         <app-button
           variant="primary"
@@ -464,13 +464,20 @@ export class ReconciliationAdjustmentsComponent {
     });
   });
   readonly selectable = computed(() => this.cards().filter((card) => card.ready));
+  /** Lo que tiene aviso pide revisarse: no se elige en bloque. */
+  readonly bulk = computed(() =>
+    this.selectable().filter((card) => !card.proposal.notice),
+  );
+  readonly hasNotices = computed(() =>
+    this.cards().some((card) => !!card.proposal.notice),
+  );
   readonly chosen = computed(() =>
     this.selectable().filter((card) => this.selected().has(card.proposal.key)),
   );
   readonly allSelected = computed(
     () =>
-      this.selectable().length > 0 &&
-      this.chosen().length === this.selectable().length,
+      this.bulk().length > 0 &&
+      this.bulk().every((card) => this.isSelected(card)),
   );
 
   isSelected(card: ProposalCard): boolean {
@@ -494,7 +501,10 @@ export class ReconciliationAdjustmentsComponent {
     this.selected.set(
       this.allSelected()
         ? new Set()
-        : new Set(this.selectable().map((card) => card.proposal.key)),
+        : new Set([
+            ...this.selected(),
+            ...this.bulk().map((card) => card.proposal.key),
+          ]),
     );
   }
 

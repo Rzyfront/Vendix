@@ -232,7 +232,7 @@ export function conceptOf(
 
 /** Palabras de quien registra un gasto, no del banco. */
 const RECORD_WORDS = new RegExp(
-  `\\b(?:${MONTHS}|wompi|bold|payu|epayco|mercado ?pago|addi|sistecredito|pasarelas?)\\b`,
+  `\\b(?:${MONTHS}|ene|feb|(?<!del )mar|abr|may|jun|jul|ago|sept?|oct|nov|dic|cobros|cargos|movimientos|wompi|bold|payu|epayco|mercado ?pago|addi|sistecredito|pasarelas?)\\b`,
   'g',
 );
 const BANK_EXPENSE = new RegExp(
@@ -250,6 +250,7 @@ export function namesBankCost(name: string | null | undefined): boolean {
   const text = normalize(
     normalize(name ?? '')
       .replace(RECORD_WORDS, ' ')
+      .replace(/\bcuotas\b/g, 'cuota')
       .replace(/^ *(?:(?:pago|gasto)s? (?:de |del |por )?)+(?=\S)/, (words) =>
         /gasto/.test(words) ? 'gasto ' : '',
       ),

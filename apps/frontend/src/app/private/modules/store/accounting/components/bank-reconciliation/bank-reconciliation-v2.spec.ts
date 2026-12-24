@@ -1486,6 +1486,26 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(list.chosen().map((card) => card.account_id)).toEqual([50, 50, 77]);
     });
 
+    it('E3 · en bloque: lo que tiene aviso se elige aparte', () => {
+      renderAdjustments({
+        proposals: [
+          fee({ notice: 'Mismo valor que Gasto #12' }),
+          fee({ key: 'gmf', label: '4×1000', bank_transaction_ids: [2], amount: -20 }),
+        ],
+      });
+      tab('Ajustes (2)');
+      expect(text()).toContain('Elegir los que no tienen aviso');
+      const list = child(ReconciliationAdjustmentsComponent);
+      const keys = () => list.chosen().map((card) => card.proposal.key);
+      list.toggleAll();
+      expect(keys()).toEqual(['gmf']);
+      expect(list.allSelected()).toBeTrue();
+      list.toggle(list.cards()[0].proposal.key);
+      expect(keys().length).toBe(2);
+      list.toggleAll();
+      expect(keys()).toEqual([]);
+    });
+
     it('E3 · el descuento del datáfono se reparte según el soporte', async () => {
       const part = (concept: string, label: string, account: object | null) =>
         ({ concept, label, account }) as any;
