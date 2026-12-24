@@ -1644,7 +1644,7 @@ export class ReservationsService {
    * QUI-966 — the booking day may not be before the store's local today
    * (QUI-1068 rule, shared by create and reschedule).
    */
-  private async assertNotBeforeStoreToday(storeId: number, date: string): Promise<void> {
+  async assertNotBeforeStoreToday(storeId: number, date: string): Promise<void> {
     const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, storeId));
     if (date.slice(0, 10) < storeToday) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
@@ -2385,7 +2385,7 @@ export class ReservationsService {
           : String(booking.date).split('T')[0],
       start_time: booking.start_time,
     });
-    return booking;
+    return closed?.warnings ? { ...booking, warnings: closed.warnings } : booking;
   }
 
   /**
@@ -2608,8 +2608,9 @@ export class ReservationsService {
   async decideDeposit(id: number, dto: DepositDecisionDto) {
     if (!this.reservationDeposits) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
     if (dto.action !== 'reschedule') {
-      await this.reservationDeposits.decide(id, dto);
-      return this.findOneDetail(id);
+      const decided = await this.reservationDeposits.decide(id, dto);
+      const detail = await this.findOneDetail(id);
+      return decided?.warnings ? { ...detail, warnings: decided.warnings } : detail;
     }
     if (!dto.new_date || !dto.new_start_time || !dto.new_end_time) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_009);

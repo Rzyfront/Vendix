@@ -353,7 +353,14 @@ export class OrderPaymentModalComponent {
         : liveBalance;
     }
     // QUI-1169 r2: the held anticipo is applied on confirm, so only the rest is charged.
-    return held > 0 ? Math.max(0, Math.round((grandTotal - held) * 100) / 100) : grandTotal;
+    // QUI-1360: with money still in force (another charge was voided) only the rest is
+    // charged. The balance also knows what was given back before delivery.
+    const settled = sumSettledPayments(order?.payments);
+    const owed =
+      settled > 0 && this.remainingBalance() > 0
+        ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
+        : grandTotal;
+    return held > 0 ? Math.max(0, Math.round((owed - held) * 100) / 100) : Math.round(owed * 100) / 100;
   });
 
   /** QUI-1169 r2: the anticipo pays the whole account; nothing to charge here (settle it instead). */

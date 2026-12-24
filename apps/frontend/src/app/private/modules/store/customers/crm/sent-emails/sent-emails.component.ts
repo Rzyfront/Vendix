@@ -148,6 +148,7 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
           title="Filtrar correos"
           triggerLabel="Filtros"
           triggerIcon="filter"
+          [adaptive]="true"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
           [panelFit]="true"

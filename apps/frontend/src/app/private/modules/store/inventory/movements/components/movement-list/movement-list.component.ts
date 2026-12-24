@@ -68,6 +68,16 @@ export class MovementListComponent {
         { value: 'consumption', label: 'Consumo de insumos' },
       ],
     },
+    {
+      key: 'date_range',
+      label: 'Fecha',
+      type: 'date-range',
+      startKey: 'start_date',
+      endKey: 'end_date',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
+    },
   ];
 
   // Dropdown actions
@@ -232,13 +242,12 @@ export class MovementListComponent {
     })),
   );
 
-  // Computed
-  readonly hasFilters = computed(() => {
+  hasFilters(): boolean {
     return !!(
       this.searchTerm ||
       Object.keys(this.filterValues).some((k) => this.filterValues[k])
     );
-  });
+  }
 
   // Event Handlers
   onSearchChange(term: string): void {

@@ -21,6 +21,7 @@ import type {
   ItemListCardConfig,
   TableColumn,
 } from '../../../../../../../shared/components/index';
+import { DateRangePickerComponent } from '../../../../../../../shared/components/date-range-picker/date-range-picker.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ReportExportService } from '../../../../reports/services/report-export.service';
 
@@ -58,8 +59,7 @@ export const VEX_FISCAL_LOG_COPY = {
     'Cambios fiscales y contables que se aplicaron con Vex en esta tienda: quién, cuándo, qué y cómo quedó.',
   module: 'Módulo',
   user: 'Usuario',
-  from: 'Desde',
-  to: 'Hasta',
+  dates: 'Fechas',
   all_modules: 'Todos los módulos',
   all_users: 'Todas las personas',
   query: 'Consultar',
@@ -80,6 +80,7 @@ export const VEX_FISCAL_LOG_COPY = {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    DateRangePickerComponent,
     FormsModule,
     ButtonComponent,
     CardComponent,
@@ -129,24 +130,14 @@ export const VEX_FISCAL_LOG_COPY = {
                 (valueChange)="userId.set($event ? Number($event) : null)"
               ></app-selector>
             </div>
-            <div class="flex-1">
-              <label class="text-xs text-text-secondary block mb-1">{{ copy.from }}</label>
-              <input
-                type="date"
-                class="w-full px-3 py-2 text-sm border border-border rounded-lg"
-                [value]="dateFrom() ?? ''"
-                (input)="dateFrom.set($any($event.target).value || null)"
-              />
-            </div>
-            <div class="flex-1">
-              <label class="text-xs text-text-secondary block mb-1">{{ copy.to }}</label>
-              <input
-                type="date"
-                class="w-full px-3 py-2 text-sm border border-border rounded-lg"
-                [value]="dateTo() ?? ''"
-                (input)="dateTo.set($any($event.target).value || null)"
-              />
-            </div>
+            <app-date-range-picker
+              class="flex-1"
+              [label]="copy.dates"
+              [block]="true"
+              [initialFrom]="dateFrom()"
+              [initialTo]="dateTo()"
+              (dateRangeChange)="dateFrom.set($event.from); dateTo.set($event.to)"
+            ></app-date-range-picker>
             <app-button variant="primary" size="sm" (clicked)="load()">
               {{ copy.query }}
             </app-button>

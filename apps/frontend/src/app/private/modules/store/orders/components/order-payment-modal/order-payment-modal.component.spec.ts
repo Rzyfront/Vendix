@@ -279,6 +279,24 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     fixture.destroy();
   });
 
+  it('QUI-1360: de contado con un cobro anulado muestra solo lo que falta', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    const show = (remaining: number, grandTotal: number, payments: Array<Pick<Payment, 'state' | 'amount'>>) => {
+      fixture.componentRef.setInput('remainingBalance', remaining);
+      fixture.componentRef.setInput('order', { grand_total: grandTotal, payments } as never);
+      fixture.detectChanges();
+      return fixture.componentInstance.chargeAmount();
+    };
+    const voided = { state: 'cancelled', amount: 40000 } as const;
+    expect(show(40000, 100000, [{ state: 'succeeded', amount: 60000 }, voided])).toBe(40000);
+    // Devueltos 50.000 antes de entregar: la tienda conserva 10.000 de 50.000.
+    expect(show(40000, 50000, [{ state: 'partially_refunded', amount: 60000 }, voided])).toBe(40000);
+    // Sin dinero vigente, o sin saldo informado (POS), sigue el total.
+    expect(show(100000, 100000, [voided])).toBe(100000);
+    expect(show(0, 100000, [{ state: 'succeeded', amount: 60000 }])).toBe(100000);
+    fixture.destroy();
+  });
+
   it('no aplica el tope manual fuera del contexto manual', () => {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', false);

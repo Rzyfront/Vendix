@@ -82,6 +82,20 @@ export const TEMPLATE_DESIGN_READ_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Lists the model must see whole to ask everything in one round: behind a block
+ * reference, a 100-product count costs up to 8 extra reads. The tool caps its
+ * own rows; past this size the usual compaction applies.
+ */
+const WHOLE_LIST_READ_TOOLS: ReadonlySet<string> = new Set(['find_products']);
+export const WHOLE_LIST_MAX_CHARS = 16_000;
+
+export function isWholeListRead(toolName: string, result: string): boolean {
+  return (
+    WHOLE_LIST_READ_TOOLS.has(toolName) && result.length <= WHOLE_LIST_MAX_CHARS
+  );
+}
+
+/**
  * Tool arguments with the conversation the turn owns. `remember` loses any
  * `conversation_id` the model sent (the turn binds it outside the arguments);
  * the other Vex-only tools get the turn's id only as a default when the

@@ -76,6 +76,9 @@ decide qué ordenar con ese valor.
 | isLoading    | boolean          | false                | Estado de carga                       |
 | singleActionAsMenu | boolean    | false                | Con una sola acción, la muestra dentro del menú "Acciones" (ver "Una sola acción") |
 | panelFit     | boolean          | false                | Bajo 1024 px, si el panel no cabe a la derecha de los botones, se ancla a su borde derecho y limita su ancho al viewport (usado en reportes, QUI-853) |
+| adaptive     | boolean          | false                | Panel de filtros que se acomoda: una columna con hasta 3 filtros, dos hasta 6 y tres con más; pantalla completa en celular; filtros activos visibles y removibles uno a uno; búsqueda en selects con más de 8 opciones. Usa la capa superior del navegador, así que ningún contenedor lo recorta. Usado en Reportes y Analíticas (QUI-1353, QUI-1354) |
+
+`FilterConfig` de tipo `date-range` acepta `calendar` (calendario de rango), `withTime` (hora inicial y final) y `calendarNote` (aclaración visible). Un filtro opcional (`emptyWhenUnset`) acepta sólo «Desde» o sólo «Hasta»: el extremo que falta llega en `null` y no limita; `requireBothEnds` lo impide donde la consulta necesita los dos. `searchable` fuerza o apaga la búsqueda de un `select`.
 
 ## Outputs
 

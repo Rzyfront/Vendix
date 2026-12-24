@@ -4,6 +4,7 @@ import {
   ValidationArguments,
   ValidationOptions,
 } from 'class-validator';
+import { isInvertedRange } from '@common/utils/store-timezone.util';
 
 const CALENDAR_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
 
@@ -12,8 +13,9 @@ const CALENDAR_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
  * after the calendar day held in `endField` (QUI-1018). Same day on both ends
  * is a valid one-day range.
  *
- * Compares the `YYYY-MM-DD` prefix of both values, the same way
- * `resolveLocalDateRange` reads them, so an ISO datetime is judged by its
+ * Compares both values the same way `resolveLocalDateRange` reads them: by the
+ * `YYYY-MM-DD` prefix and, on the same day, by the `HH:mm` of a
+ * `YYYY-MM-DDTHH:mm` value (QUI-1354). Any other ISO datetime is judged by its
  * calendar day. Offsets are not reconciled: `…T01:00+05:00` and
  * `…T23:00-05:00` are judged by the day as written, not by the instant.
  * It only runs when both values are present; a missing or malformed value
@@ -40,7 +42,7 @@ export function IsNotAfterDate(
           if (!CALENDAR_DATE_PREFIX.test(value) || !CALENDAR_DATE_PREFIX.test(end)) {
             return true;
           }
-          return value.slice(0, 10) <= end.slice(0, 10);
+          return !isInvertedRange(value, end);
         },
         defaultMessage(): string {
           return 'La fecha de inicio no puede ser posterior a la fecha de fin.';

@@ -84,6 +84,7 @@ import {
 import {
   ConcurrentSessionsService,
   SESSION_CLOSED_BY_OWNER_REASON,
+  SESSION_CLOSED_FROM_SECURITY_REASON,
   SESSION_LIMIT_REASON,
   SessionsDb,
   STORE_ADMIN_APP_TYPE,
@@ -2669,6 +2670,9 @@ export class AuthService {
         if (end_reason === SESSION_CLOSED_BY_OWNER_REASON) {
           throw new VendixHttpException(ErrorCodes.AUTH_SESSION_CLOSED_001);
         }
+        if (end_reason === SESSION_CLOSED_FROM_SECURITY_REASON) {
+          throw new VendixHttpException(ErrorCodes.AUTH_SESSION_CLOSED_002);
+        }
         if (end_reason === SESSION_LIMIT_REASON) {
           throw new VendixHttpException(
             ErrorCodes.AUTH_SESSION_LIMIT_001,
@@ -2800,7 +2804,8 @@ export class AuthService {
         error instanceof VendixHttpException &&
         (error.errorCode === ErrorCodes.AUTH_STORE_INACTIVE_001.code ||
           error.errorCode === ErrorCodes.AUTH_SESSION_LIMIT_001.code ||
-          error.errorCode === ErrorCodes.AUTH_SESSION_CLOSED_001.code)
+          error.errorCode === ErrorCodes.AUTH_SESSION_CLOSED_001.code ||
+          error.errorCode === ErrorCodes.AUTH_SESSION_CLOSED_002.code)
       ) {
         throw error;
       }

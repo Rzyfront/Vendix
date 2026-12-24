@@ -56,6 +56,28 @@ const DEFAULT_WIDTH: Record<ReportColumnType, number> = {
   'date-only': 14,
 };
 
+/** Bounds for auto-sized columns (Excel width units). */
+const MAX_AUTO_WIDTH = 48;
+/** Rows measured to size a column; enough without re-reading a long report. */
+const AUTO_WIDTH_SAMPLE = 500;
+
+/**
+ * Width of a column without an explicit one: its type default, widened so the
+ * header and (for text) the sampled values are not cut.
+ */
+function autoWidth(column: ReportColumn, rows: Record<string, unknown>[]): number {
+  let width = Math.max(DEFAULT_WIDTH[column.type], column.header.length + 4);
+  if (column.type === 'text') {
+    for (const row of rows.slice(0, AUTO_WIDTH_SAMPLE)) {
+      const value = row[column.key];
+      if (value !== null && value !== undefined) {
+        width = Math.max(width, String(value).length + 2);
+      }
+    }
+  }
+  return Math.min(width, MAX_AUTO_WIDTH);
+}
+
 /** Per-type default horizontal alignment. */
 const DEFAULT_ALIGN: Record<ReportColumnType, ReportColumnAlign> = {
   text: 'left',
@@ -295,10 +317,11 @@ export class ReportBuilder {
     worksheet.columns = columns.map((col) => ({
       header: col.header,
       key: col.key,
-      width: col.width ?? DEFAULT_WIDTH[col.type],
+      width: col.width ?? autoWidth(col, sheet.rows ?? []),
     }));
 
     this.styleHeaderRow(worksheet, columns);
+    this.enableNavigation(worksheet, columns.length, (sheet.rows ?? []).length);
 
     // Data rows — explicit per-cell typing (row 1 is the header).
     let rowIndex = 2;
@@ -328,6 +351,21 @@ export class ReportBuilder {
         );
         cell.font = { ...cell.font, bold: true };
       });
+    }
+  }
+
+  /** Header always visible, and filterable without swallowing the totals row. */
+  private enableNavigation(
+    worksheet: Worksheet,
+    columnCount: number,
+    rowCount: number,
+  ): void {
+    worksheet.views = [{ state: 'frozen', ySplit: 1 }];
+    if (columnCount > 0 && rowCount > 0) {
+      worksheet.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: rowCount + 1, column: columnCount },
+      };
     }
   }
 

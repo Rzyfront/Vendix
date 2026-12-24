@@ -140,7 +140,7 @@
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
-  min-height: 2rem;
+  min-height: 2.75rem;
 }
 .kds-board__filter.is-on {
   background: var(--color-primary);
@@ -409,6 +409,7 @@
     align-items: center;
     gap: 0.3rem;
     margin-bottom: 1rem;
+    min-height: 2.75rem;
     padding: 0.3rem 0.7rem;
     border: 1px solid var(--color-border);
     border-radius: 0.5rem;

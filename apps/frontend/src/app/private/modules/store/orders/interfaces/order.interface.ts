@@ -174,6 +174,8 @@ export interface Order {
   cancellation_policy?: OrderCancellationPolicy;
   /** QUI-1311 — solo en el listado y sin productos activos: lo que devolverá la cancelación. */
   retained_money?: number;
+  /** Solo en el listado: lo que cancelar le pedirá devolver a Wompi. */
+  wompi_money?: number;
   /** QUI-578 — detail only; null when the order was never forced. */
   forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
@@ -294,6 +296,8 @@ export interface Order {
     amount: number | string;
     /** Pago que devolvió (null si se repartió entre varios). */
     payment_id?: number | null;
+    refund_method?: string | null;
+    withholding_reversed?: number | string | null;
     notes?: string | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
@@ -854,6 +858,8 @@ export interface ReceivableCollection {
   payment_date: string;
   payment_method: string | null;
   collector: PaymentCollector;
+  /** QUI-1360 — se abonó con saldo a favor del cliente: nadie recibió dinero. */
+  from_customer_credit?: boolean;
 }
 
 export interface Payment {
@@ -1388,6 +1394,36 @@ export interface OnlineAbonoStatus {
   unapplied_amount?: number;
 }
 
+/** QUI-1360 — sobrante «Por conciliar» de un pago en línea y las ventas que el cliente debe. */
+export interface CreditSurplusOptions {
+  payment_id: number;
+  pending_amount: number;
+  receivables: Array<{
+    accounts_receivable_id: number;
+    order_id: number;
+    order_number: string | null;
+    balance: number;
+    same_order: boolean;
+  }>;
+}
+
+/** Lo que ya se hizo con una parte del sobrante (`gateway_response.surplus_resolutions`). */
+export interface CreditSurplusResolution {
+  kind: 'returned' | 'applied';
+  amount: number;
+  at: string;
+  method?: 'cash' | 'bank_transfer';
+  reference?: string;
+  order_id?: number;
+  order_number?: string | null;
+}
+
+export interface CreditSurplusResult {
+  payment_id: number;
+  pending_amount: number;
+  resolution: CreditSurplusResolution;
+}
+
 /**
  * Body for `POST /store/orders/:id/flow/fast-track`.
  * Drives the backend OrderFlowService.fastTrackOrder to execute
@@ -1698,6 +1734,12 @@ export interface RefundRecord {
   gateway_response?: {
     /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
     manual_payout_required?: boolean;
+    /** Solo se devuelve una parte del pago: la pasarela nunca podrá hacerlo. */
+    gateway_cannot_return?: boolean;
+    /** QUI-1360: se había abonado con saldo a favor y falta devolvérselo al cliente. */
+    customer_credit?: boolean;
+    /** Por qué la pasarela no devolvió, si lo dijo. */
+    message?: string | null;
     /** QUI-1359: se pidió la devolución y la pasarela aún no la confirma. */
     awaiting_gateway?: boolean;
     /** QUI-1359: hasta entonces no se puede cerrar como «Fallido» ni por otro canal. */

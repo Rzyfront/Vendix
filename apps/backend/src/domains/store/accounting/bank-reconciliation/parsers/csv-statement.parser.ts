@@ -8,6 +8,7 @@ import {
   ParsedTransaction,
   StatementParseResult,
 } from './interfaces/parsed-transaction.interface';
+import { parseStatementDate } from './statement-date.util';
 
 @Injectable()
 export class CsvStatementParser {
@@ -50,13 +51,13 @@ export class CsvStatementParser {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown error';
           result.errors.push(`Row ${rowNum}: ${message}`);
-          this.logger.warn(`Error parsing row ${rowNum}: ${message}`);
+          this.logger.warn(`Error parsing row ${rowNum}`);
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       result.errors.push(`Failed to parse CSV: ${message}`);
-      this.logger.error(`CSV parsing failed: ${message}`);
+      this.logger.error('CSV parsing failed');
     }
 
     return result;
@@ -73,11 +74,6 @@ export class CsvStatementParser {
     }
 
     const date = this.parseDate(dateStr, mapping.date_format);
-    if (!date || isNaN(date.getTime())) {
-      throw new Error(
-        `Invalid date "${dateStr}" (expected format: ${mapping.date_format || 'YYYY-MM-DD'})`,
-      );
-    }
 
     const description = row[mapping.description_column]?.trim();
     if (!description) {
@@ -173,40 +169,16 @@ export class CsvStatementParser {
   }
 
   private parseDate(dateStr: string, format?: string): Date {
-    const fmt = format || 'YYYY-MM-DD';
-
-    let day: number, month: number, year: number;
-
-    const cleaned = dateStr.replace(/\//g, '-');
-    const parts = cleaned.split('-');
-
-    if (parts.length !== 3) {
-      return new Date(dateStr);
-    }
-
-    switch (fmt) {
+    switch (format) {
       case 'DD/MM/YYYY':
       case 'DD-MM-YYYY':
-        day = parseInt(parts[0], 10);
-        month = parseInt(parts[1], 10);
-        year = parseInt(parts[2], 10);
-        break;
+        return parseStatementDate(dateStr, 'DMY');
       case 'MM/DD/YYYY':
       case 'MM-DD-YYYY':
-        month = parseInt(parts[0], 10);
-        day = parseInt(parts[1], 10);
-        year = parseInt(parts[2], 10);
-        break;
-      case 'YYYY-MM-DD':
-      case 'YYYY/MM/DD':
+        return parseStatementDate(dateStr, 'MDY');
       default:
-        year = parseInt(parts[0], 10);
-        month = parseInt(parts[1], 10);
-        day = parseInt(parts[2], 10);
-        break;
+        return parseStatementDate(dateStr, 'YMD');
     }
-
-    return new Date(year, month - 1, day);
   }
 
   private parseAmount(raw: string, decimalSeparator?: '.' | ','): number {

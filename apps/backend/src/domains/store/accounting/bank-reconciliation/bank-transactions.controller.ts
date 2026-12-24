@@ -13,10 +13,40 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { StatementOptions } from './bank-statements.service';
 import { BankTransactionsService } from './bank-transactions.service';
 import { BulkUploadLogsService } from '../../bulk-uploads/bulk-upload-logs.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { QueryBankTransactionDto } from './dto/query-bank-transaction.dto';
+
+/** Los campos del formulario llegan como texto (QUI-1330). */
+function readStatementOptions(
+  form: Record<string, unknown> = {},
+): StatementOptions {
+  const text = (key: string) =>
+    typeof form[key] === 'string' && form[key] !== ''
+      ? (form[key] as string)
+      : undefined;
+  const money = (key: string) => {
+    const value = text(key);
+    if (value === undefined) return undefined;
+    const amount = Number(value);
+    if (!Number.isFinite(amount) || Math.abs(amount) >= 1e10) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_STATEMENT_NOT_CONFIRMED,
+        'Revisa el saldo inicial y el saldo final.',
+      );
+    }
+    return amount;
+  };
+  return {
+    password: text('password')?.slice(0, 128),
+    opening_balance: money('opening_balance'),
+    closing_balance: money('closing_balance'),
+    include_similar: text('include_similar') === 'true',
+  };
+}
 
 @Controller('store/accounting/bank-reconciliation/transactions')
 @UseGuards(PermissionsGuard)
@@ -46,11 +76,26 @@ export class BankTransactionsController {
   async importStatement(
     @UploadedFile() file: Express.Multer.File,
     @Body('bank_account_id') bank_account_id: string,
+    @Body('column_mapping') column_mapping?: string,
+    @Body() form?: Record<string, unknown>,
   ) {
+    const options = readStatementOptions(form);
+    if (form?.read_with_ai === 'true') {
+      return this.response_service.success(
+        await this.bank_transactions_service.startAiReading(
+          +bank_account_id,
+          file.buffer,
+          file.originalname,
+          options,
+        ),
+      );
+    }
     const result = await this.bank_transactions_service.importStatement(
       +bank_account_id,
       file.buffer,
       file.originalname,
+      column_mapping,
+      options,
     );
     // QUI-1004 — una fila en el registro de cargas masivas de la tienda. Los
     // movimientos ya importados antes cuentan como omitidos; las líneas que
@@ -81,11 +126,15 @@ export class BankTransactionsController {
   async previewImport(
     @UploadedFile() file: Express.Multer.File,
     @Body('bank_account_id') bank_account_id: string,
+    @Body('column_mapping') column_mapping?: string,
+    @Body() form?: Record<string, unknown>,
   ) {
     const result = await this.bank_transactions_service.previewImport(
       +bank_account_id,
       file.buffer,
       file.originalname,
+      column_mapping,
+      readStatementOptions(form),
     );
     // QUI-1004 — aviso si esta tienda ya importó este mismo extracto.
     const file_info = await this.bulk_upload_logs.describeFile(

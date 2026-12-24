@@ -33,7 +33,7 @@ describe('AnalyticsController cash-sessions XLSX export (QUI-543)', () => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false });
     const prisma = { store_settings: { findFirst: jest.fn().mockResolvedValue(null) } } as unknown as StorePrismaService;
     financial = { getCashSessionsForExport: jest.fn(), getCashSessionsReport: jest.fn() };
-    controller = new AnalyticsController(null!, null!, null!, null!, null!, financial as any, null!, null!, null!, null!, new ResponseService(), prisma, null!, null!);
+    controller = new AnalyticsController(null!, null!, null!, null!, null!, financial as any, null!, null!, null!, null!, new ResponseService(), prisma, null!, null!, { describe: jest.fn().mockResolvedValue([]) } as any);
     headers = {};
     body = undefined;
     res = {
@@ -60,7 +60,7 @@ describe('AnalyticsController cash-sessions XLSX export (QUI-543)', () => {
     expect(headers['Content-Type']).toBe(XLSX_CONTENT_TYPE);
     const wb = new Workbook();
     await wb.xlsx.load(body! as unknown as ArrayBuffer);
-    expect(wb.worksheets.map((w) => w.name)).toEqual(['Sesiones', 'Detalle por método']);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Sesiones', 'Detalle por método', 'Filtros aplicados']);
 
     const sessions = wb.getWorksheet('Sesiones')!;
     const headerRow = sessions.getRow(1).values as unknown[];

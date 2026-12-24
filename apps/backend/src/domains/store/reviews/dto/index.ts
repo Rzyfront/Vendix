@@ -119,10 +119,14 @@ export class OrderReviewsQueryDto {
   quick_tag?: OrderReviewQuickTagFilter;
 
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date_from debe ser YYYY-MM-DD' })
+  @Matches(/^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/, {
+    message: 'date_from debe ser YYYY-MM-DD o YYYY-MM-DDTHH:mm',
+  })
   date_from?: string;
 
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date_to debe ser YYYY-MM-DD' })
+  @Matches(/^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/, {
+    message: 'date_to debe ser YYYY-MM-DD o YYYY-MM-DDTHH:mm',
+  })
   date_to?: string;
 }

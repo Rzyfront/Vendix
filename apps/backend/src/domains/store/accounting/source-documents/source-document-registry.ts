@@ -191,6 +191,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'lodging.folio_payment': doc('Pago de hospedaje', 'payment'),
   installment_payment: doc('Abono a cuota', 'payment'),
   'installment_payment.unapplied': doc('Saldo a favor por pago en línea', 'payment'),
+  // Su source_id es el pago (devuelto) o el abono de cartera (aplicado).
+  'credit_surplus.returned': doc('Sobrante de pago en línea devuelto', 'payment'),
+  'credit_surplus.applied': doc('Sobrante de pago en línea aplicado', null),
   installment_withholding: doc('Retención en abono', 'payment'),
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones

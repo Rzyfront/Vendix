@@ -88,12 +88,14 @@ import {
         </div>
 
         <!-- Opening Balance -->
+        @if (editAccount()?.opening_balance !== null) {
         <app-input
           label="Saldo Inicial"
           type="number"
           placeholder="0"
           [(ngModel)]="form['opening_balance']"
         ></app-input>
+        }
 
         <!-- Chart Account -->
         <app-selector
@@ -328,6 +330,8 @@ export class BankAccountFormModalComponent {
     const dto: BankAccountPayload = { ...this.form };
     if (!dto.chart_account_id) delete dto.chart_account_id;
     if (!dto.bank_code) delete dto.bank_code;
+    // Un saldo que no se envió a esta persona no se guarda como cero.
+    if (this.editAccount()?.opening_balance === null) delete dto.opening_balance;
 
     if (this.showStoreAssignment()) {
       dto.available_in_all_stores = this.availableInAllStores();

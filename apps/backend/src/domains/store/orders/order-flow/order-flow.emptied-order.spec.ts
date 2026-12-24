@@ -525,12 +525,13 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     const { service, refundFlow } = build({
       state: 'delivered', payments: [online(10, 'partially_refunded', 110)],
     });
-    refundFlow.completeCancellationNonCashRefunds.mockResolvedValue({ manual_payout_total: 10 });
+    refundFlow.completeCancellationNonCashRefunds.mockResolvedValue({ manual_payout_total: 10, awaiting_gateway_total: 5 });
     const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
-    expect(refundFlow.completeCancellationNonCashRefunds.mock.calls[0][2]).toEqual({
-      keepGatewayFunds: false, keepUnreturnedPending: true,
-    });
-    expect(result.warnings).toEqual([expect.stringContaining('Devuélvelo a mano')]);
+    expect(refundFlow.completeCancellationNonCashRefunds.mock.calls[0][2]).toEqual({ keepGatewayFunds: false });
+    expect(result.warnings).toEqual([
+      expect.stringContaining('la pasarela no devolvió $10'),
+      expect.stringContaining('todavía no confirma la devolución de $5'),
+    ]);
   });
 
   describe('pago en línea anulado que el cliente paga después', () => {
@@ -777,6 +778,15 @@ describe('OrderFlowService — orden sin ítems activos', () => {
         expect(r.states).toEqual([]);
         expect(r.warnings).toEqual(keeps('100'));
         expect(r.debt).toMatchObject({ status: 'cancelled' });
+      });
+
+      it('QUI-1360: si Wompi ya devolvió el pago completo, no dice que el cliente conserva el sobrante', async () => {
+        const r = await run(
+          { total_paid: D(59.5), payments: [creditLeg(10, 'succeeded', 100, 59.5)] },
+          [refund(10, 100, { refund_method: 'original_payment' })],
+        );
+        expect(r.legs).toEqual([]);
+        expect(r.warnings ?? []).toEqual([]);
       });
 
       it('lo aplicado ya se devolvió: no devuelve el sobrante ni cierra el pago como devuelto del todo', async () => {

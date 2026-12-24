@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { NEVER, of } from 'rxjs';
 import { DialogService, ToastService } from '../../../../shared/components';
@@ -35,6 +35,7 @@ describe('EcommerceComponent — filtros rápidos al guardar (QUI-1292)', () => 
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
         { provide: Store, useValue: { selectSignal: () => signal(null) } },
         { provide: Router, useValue: {} },
+        { provide: ActivatedRoute, useValue: { snapshot: { fragment: null } } },
         { provide: DialogService, useValue: {} },
         {
           provide: ToastService,

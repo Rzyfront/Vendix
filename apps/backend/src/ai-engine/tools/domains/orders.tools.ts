@@ -47,6 +47,13 @@ import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
+import {
+  StockControlReader,
+  describeOff,
+  offNextStep,
+  planStockControl,
+  stockControlResult,
+} from './stock-control.helper';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
 export const BLIND_CLOSE_STATUS_MESSAGE =
@@ -60,6 +67,8 @@ export interface OrdersToolDeps {
   refundFlowService: RefundFlowService;
   stockValidatorService: StockValidatorService;
   ordersBulkService: OrdersBulkService;
+  /** Dice qué productos manejan inventario. */
+  adjustmentsService?: StockControlReader;
 }
 
 // Derivados de los enums Prisma generados — nunca copias a mano: si el schema
@@ -416,7 +425,32 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
     refundFlowService,
     stockValidatorService,
     ordersBulkService,
+    adjustmentsService,
   } = deps;
+
+  /**
+   * Renglones que el reembolso devolvería al inventario (o daría de baja) y no
+   * lo manejan. No cuentan los platos de cocina, que devuelven o pierden sus
+   * insumos, ni los servicios, que no tienen nada que devolver.
+   */
+  function refundControl(order: any, calcItems: any[]) {
+    const moving = new Set(
+      (calcItems ?? [])
+        .filter((item) => item.inventory_action !== 'no_return')
+        .map((item) => Number(item.order_item_id)),
+    );
+    return planStockControl(
+      adjustmentsService,
+      (order?.order_items ?? []).filter(
+        (line: any) =>
+          moving.has(Number(line.id)) &&
+          line.products?.product_type !== 'service' &&
+          !(
+            line.products?.product_type === 'prepared' && line.skip_kds !== true
+          ),
+      ),
+    );
+  }
 
   const noStore = (what: string) =>
     JSON.stringify({
@@ -2185,9 +2219,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: 'Lee la orden con get_order para ver su estado actual.',
             });
           }
-          await orderFlowService.cancelOrder(orderId, validated.dto);
+          const cancelled: any = await orderFlowService.cancelOrder(orderId, validated.dto);
+          // Lo que no salió como se esperaba (p. ej. la pasarela no devolvió el dinero).
+          const avisos: string[] = Array.isArray(cancelled?.warnings) ? cancelled.warnings : [];
           return JSON.stringify({
             cancelacion: { order_id: orderId, estado: 'cancelled' },
+            ...(avisos.length > 0
+              ? { avisos, next_step: 'Dile al usuario estos avisos tal cual: no afirmes que el dinero ya se devolvió.' }
+              : {}),
             nota: 'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
           });
         } catch (error: any) {
@@ -2338,6 +2377,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ordersService.findOne(orderId),
           ]);
           const calcAny = calc as any;
+          const control = await refundControl(order, calcAny.items);
           return JSON.stringify({
             orden: {
               order_id: orderId,
@@ -2372,6 +2412,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             metodos_nota:
               'La cuenta bancaria destino (si eliges transferencia) se elige al aplicar el reembolso.',
             techo_preview: num(calcAny.max_refundable),
+            ...(control.off.length && stockControlResult(control)),
             ...(calcAny.voided_payment
               ? {
                   pago_ya_anulado: {
@@ -2646,8 +2687,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           };
         }
         const total = num(calc.total_refund);
+        const { off } = await refundControl(order, calc.items);
         return {
-          status: 'ok',
+          status: off.length ? 'warning' : 'ok',
           target: `Reembolsar ${total} de la orden ${order.order_number} de ${customerName(order)} vía ${args.refund_method}`,
           changes: [
             {
@@ -2706,6 +2748,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               to: validated.dto.reason,
             },
           ],
+          ...(off.length && { message: describeOff(off) }),
           domain: 'orders',
         };
       },
@@ -2820,6 +2863,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             String(args.refund_method),
           );
           if (methodError) return JSON.stringify(methodError);
+          const control = await refundControl(order, (calc as any).items);
           const created: any = await refundFlowService.createRefund(
             orderId,
             validated.dto,
@@ -2838,6 +2882,10 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 : created?.gateway_response?.stock_pending
                   ? 'El dinero ya se devolvió, pero los productos NO volvieron al inventario: hay que ajustar las existencias a mano.'
                   : 'El reembolso quedó registrado; el dinero sale por el método elegido.',
+            ...(control.off.length && {
+              ...stockControlResult(control),
+              next_step: offNextStep(control.off) || undefined,
+            }),
           });
         } catch (error: any) {
           const info = describeError(error);

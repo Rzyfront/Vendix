@@ -140,6 +140,7 @@ export class StoreActivityPageComponent {
       key: 'range',
       label: 'Rango de fechas',
       type: 'date-range',
+      calendar: true,
     },
   ];
 

@@ -17,6 +17,7 @@ import {
   DialogService,
   ToastService,
 } from '../../../../../../../shared/components/index';
+import { CANCEL_REASON_PRESETS } from '../../../../../../../shared/constants/cancel-reasons.constant';
 import { RecipesService } from '../../../recipes/services/recipes.service';
 import type { KitchenTicket, KitchenTicketItem } from '../../interfaces';
 import {
@@ -26,6 +27,7 @@ import {
   KitchenTicketsService,
 } from '../../services';
 import { KdsDisplayService } from '../../services/kds-display.service';
+import type { KdsConnectionState } from '../../services/kds-sse.service';
 import { KdsBoardPageComponent } from './kds-board-page.component';
 
 /** QUI-1327 — marcar platos desde el tablero: bloqueo por plato y confirmación. */
@@ -33,6 +35,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   const tickets = signal<KitchenTicket[]>([]);
   const selectedStationId = signal<number | null>(1);
   const canManageTickets = signal(true);
+  const connectionState = signal<KdsConnectionState>('open');
   const voiceStub = {
     available: signal(true),
     enter: () => undefined,
@@ -42,6 +45,8 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   let responses: Subject<KitchenTicket>[];
   let setItemReady: jasmine.Spy;
   let confirm: jasmine.Spy;
+  let prompt: jasmine.Spy;
+  let cancel: jasmine.Spy;
   let reconcile: jasmine.Spy;
 
   const dish = (id: number, status: KitchenTicketItem['status']): KitchenTicketItem => ({
@@ -64,12 +69,15 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   beforeEach(() => {
     responses = [];
     canManageTickets.set(true);
+    connectionState.set('open');
     setItemReady = jasmine.createSpy('setItemReady').and.callFake(() => {
       const response = new Subject<KitchenTicket>();
       responses.push(response);
       return response;
     });
     confirm = jasmine.createSpy('confirm');
+    prompt = jasmine.createSpy('prompt');
+    cancel = jasmine.createSpy('cancel').and.callFake(() => new Subject<KitchenTicket>());
     reconcile = jasmine.createSpy('reconcileConfirmedTicket');
     TestBed.configureTestingModule({
       providers: [
@@ -85,7 +93,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
             tickets,
             closed: signal(new Map()),
             snapshotVersion: signal(1),
-            connectionState: signal('open'),
+            connectionState,
             lastReconnect: signal(null),
             lastError: signal(null),
             mode: signal('live'),
@@ -117,12 +125,12 @@ describe('KdsBoardPageComponent · plato por plato', () => {
           },
         },
         { provide: KdsVoiceService, useValue: voiceStub },
-        { provide: KitchenTicketsService, useValue: { setItemReady } },
+        { provide: KitchenTicketsService, useValue: { setItemReady, cancel } },
         {
           provide: ToastService,
           useValue: { success: () => undefined, error: () => undefined },
         },
-        { provide: DialogService, useValue: { confirm } },
+        { provide: DialogService, useValue: { confirm, prompt } },
         { provide: RecipesService, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
         {
@@ -186,6 +194,41 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     expect(setItemReady).toHaveBeenCalledOnceWith(1, false);
   });
 
+  it('QUI-1349: cancelar un ticket pendiente pide el motivo y lo envía', async () => {
+    const current = ticket('pending', [dish(1, 'pending')]);
+    const page = board(current);
+    for (const answer of [undefined, ' x ']) {
+      prompt.and.resolveTo(answer);
+      page.cancelTicket(current);
+      await Promise.resolve();
+    }
+    expect(cancel).not.toHaveBeenCalled();
+    expect(prompt.calls.mostRecent().args[0].suggestions).toBe(CANCEL_REASON_PRESETS);
+
+    prompt.and.resolveTo('Agotado ');
+    page.cancelTicket(current);
+    await Promise.resolve();
+    expect(cancel).toHaveBeenCalledOnceWith(1, 'Agotado');
+  });
+
+  it('QUI-1349: en preparación no cancela sin motivo, ni con «Otro» a secas', () => {
+    const current = ticket('in_preparation', [dish(1, 'in_preparation')]);
+    const page = board(current);
+    page.cancelTicket(current);
+    page.confirmCancelDisposition('waste');
+    page.pickCancelReason('Otro');
+    page.confirmCancelDisposition('waste');
+    expect(cancel).not.toHaveBeenCalled();
+    expect(page.cancelDispositionTicket()).toBe(current);
+
+    page.pickCancelReason('Demora');
+    page.confirmCancelDisposition('waste');
+    expect(cancel).toHaveBeenCalledOnceWith(1, 'Demora', 'waste');
+    // El motivo no se queda para el siguiente ticket.
+    page.cancelTicket(current);
+    expect(page.cancelReason()).toBe('');
+  });
+
   it('QUI-1366: la barra que ocultó «Pendientes» la recupera mientras tenga algo por despachar', () => {
     const beer = { ...dish(1, 'pending'), is_delivery_only: true };
     const page = board(ticket('pending', [beer]));
@@ -206,6 +249,15 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     const page = board(at(1, 30, true, true));
     tickets.set([at(1, 30, true, true), at(2, 20, false, true), at(3, 10, true, false), at(4, 25, false, true)]);
     expect(page.readyTickets().map((t) => t.id)).toEqual([3, 4, 2, 1]);
+  });
+
+  it('QUI-1368: el tablero dice «En vivo» solo mientras está conectado', () => {
+    const page = board(ticket('ready', [dish(1, 'ready')]));
+    expect(page.modeLabel()).toBe('En vivo');
+    connectionState.set('reconnecting');
+    expect(page.modeLabel()).toBe('Reconectando…');
+    connectionState.set('error');
+    expect(page.modeLabel()).toBe('Sin conexión');
   });
 
   it('sin turno abierto no envía nada y muestra el aviso', () => {

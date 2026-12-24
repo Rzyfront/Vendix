@@ -10,6 +10,7 @@ describe('OrderFlowService.fastTrackOrder — confirmación opcional de entrega'
       amount_received: 100,
     };
     const prisma: any = {
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       orders: {
         findFirst: jest.fn(async () => ({ id: 1, state })),
       },

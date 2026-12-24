@@ -354,9 +354,10 @@ export class ReservationsComponent {
             .cancelReservation(booking.id)
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
-              next: () => {
+              next: (result) => {
                 this.isDetailModalOpen.set(false);
                 this.toastService.success('Reserva cancelada');
+                for (const warning of result?.warnings ?? []) this.toastService.warning(warning, undefined, 10000);
                 this.loadBookings();
                 this.loadStats();
                 this.loadTodayBookings();

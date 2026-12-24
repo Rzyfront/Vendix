@@ -447,8 +447,9 @@ export interface BankAccount {
   bank_name: string;
   bank_code?: string;
   currency: string;
-  opening_balance: number;
-  current_balance: number;
+  /** `null`: cuenta compartida cuyos saldos solo ve su responsable. */
+  opening_balance: number | null;
+  current_balance: number | null;
   status: 'active' | 'inactive' | 'closed';
   store_id?: number | null;
   store?: { id: number; name: string } | null;
@@ -537,6 +538,10 @@ export interface BankReconciliation {
   total_matches?: number;
   unmatched_bank?: number;
   unmatched_accounting?: number;
+  /** Conciliación nueva (QUI-1330): lo que falta por explicar. */
+  difference_to_explain?: number | null;
+  previous_method?: boolean;
+  can_operate?: boolean;
   created_at: string;
 }
 
@@ -550,10 +555,142 @@ export interface ReconciliationMatch {
   accounting_entry?: JournalEntry;
 }
 
+// QUI-1330 — conciliación nueva, detrás del interruptor por tienda.
+/** Con qué se compara el banco: los libros, o ventas y gastos. */
+export type ReconciliationBasis = 'ledger' | 'sales';
+
+export interface BankReconciliationCapabilities {
+  enabled: boolean;
+  basis: ReconciliationBasis | null;
+}
+
+export type ReconciliationSupportKind = 'entry' | 'payment' | 'expense';
+
+export interface ReconciliationSupport {
+  kind: ReconciliationSupportKind;
+  id: number;
+  date: string;
+  label: string;
+  description: string;
+  amount: number;
+  type: 'debit' | 'credit';
+  required: boolean;
+  selectable: boolean;
+  blocked_by?: 'other_reconciliation' | 'other_period_reversal';
+  /** Se registró después de cerrar el periodo de su fecha. */
+  closed_period?: boolean;
+}
+
+export interface ReconciliationReviewLine extends BankTransaction {
+  match_id: number | null;
+  is_matched: boolean;
+  /** Ya la usa otra conciliación: aquí no se puede cruzar. */
+  blocked_by?: 'other_reconciliation';
+}
+
+export interface ReconciliationReviewMatch extends ReconciliationMatch {
+  supported: boolean;
+  support: Pick<
+    ReconciliationSupport,
+    'kind' | 'id' | 'label' | 'description'
+  > | null;
+}
+
+export interface ReconciliationBooks {
+  status: 'ok' | 'missing_ledger_account' | 'shared_ledger_account';
+  balance: number | null;
+  difference: number | null;
+  /** La organización tiene registros en esta cuenta que la tienda no ve. */
+  partial?: boolean;
+}
+
+export interface ReconciliationReview {
+  id: number;
+  bank_account_id: number;
+  bank_account?: BankAccount;
+  period_start: string;
+  period_end: string;
+  status: BankReconciliation['status'];
+  basis: ReconciliationBasis | null;
+  /** `null` = cuenta compartida que concilia otra persona. */
+  opening_balance: number | null;
+  statement_balance: number | null;
+  reconciled_balance: number | null;
+  difference: number | null;
+  previous_method: boolean;
+  can_operate: boolean;
+  can_complete: boolean;
+  books: ReconciliationBooks | null;
+  /** Saldo final − (saldo inicial + movimientos importados). */
+  statement_gap?: number | null;
+  matches: ReconciliationReviewMatch[];
+  bank_transactions: ReconciliationReviewLine[];
+  supports: ReconciliationSupport[];
+  summary: {
+    matched: number;
+    unmatched_bank: number;
+    unmatched_accounting: number;
+    difference: number | null;
+  };
+}
+
 export interface ImportStatementResult {
   imported: number;
   duplicates_skipped: number;
   errors: string[];
+}
+
+/** QUI-1330 — lo que la persona escribe o confirma al cargar un extracto. */
+export interface StatementOptions {
+  password?: string;
+  opening_balance?: number;
+  closing_balance?: number;
+  include_similar?: boolean;
+}
+
+/** QUI-1330 — extracto leído, antes de cargarlo. */
+export interface StatementPreview {
+  transactions: {
+    date: string;
+    description: string;
+    amount: number;
+    type: 'credit' | 'debit';
+  }[];
+  total_parsed: number;
+  duplicates_found: number;
+  new_transactions: number;
+  errors: string[];
+  account_number?: string | null;
+  opening_balance: number | null;
+  closing_balance: number | null;
+  statement: {
+    bank: { code: string; name: string; tested: boolean } | null;
+    account_check: 'match' | 'mismatch' | 'unknown';
+    period_start: string;
+    period_end: string;
+    period_source: 'header' | 'movements';
+    read_method: 'rules' | 'ai';
+    credits: number;
+    debits: number;
+    gap: number | null;
+    break_at: string | null;
+    similar: number;
+    problem:
+      | 'account_mismatch'
+      | 'bank_mismatch'
+      | 'balances_missing'
+      | 'balances_mismatch'
+      | null;
+  };
+}
+
+/** QUI-1330 — extracto original guardado. */
+export interface BankStatementFile {
+  id: number;
+  file_name: string;
+  period_start: string | null;
+  period_end: string | null;
+  has_file: boolean;
 }
 
 export interface AutoMatchResult {

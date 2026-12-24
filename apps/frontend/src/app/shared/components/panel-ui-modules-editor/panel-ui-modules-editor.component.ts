@@ -71,7 +71,10 @@ export class PanelUiModulesEditorComponent {
 
   readonly modulesWithChildren = computed<AppModule[]>(() => {
     const all = this.modulesForAppType();
-    return all.filter((m) => !!m.isParent && (m.children?.length ?? 0) > 0);
+    // Las retiradas no se pintan; siguen en `allKeys` y se emiten intactas.
+    return all
+      .filter((m) => !!m.isParent && (m.children?.length ?? 0) > 0)
+      .map((m) => ({ ...m, children: m.children?.filter((c) => !c.retired) }));
   });
 
   readonly standaloneModules = computed<AppModule[]>(() => {

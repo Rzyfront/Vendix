@@ -162,7 +162,10 @@ import {
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
 import {
-  creditUnappliedAmount,
+  CREDIT_SURPLUS_RESOLVED_EVENT,
+  creditPendingSurplus,
+  surplusReturnedWithPayment,
+  toCents,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
 } from './utils/credit-payment-legs.util';
@@ -615,6 +618,94 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * Por dónde vuelve el dinero de un pago: por su pasarela (`refundPayment`) o
+   * por la caja de la tienda (flujo de devolución de la orden). Solo lectura.
+   */
+  async getRefundChannel(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        id: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true } } },
+        },
+      },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    await this.validateUserAccess(user, payment.orders.store_id);
+    const method_type =
+      payment.store_payment_method?.system_payment_method?.type ?? null;
+    return {
+      payment_row_id: payment.id,
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+      method_type,
+      channel: this.isCounterRefund(method_type)
+        ? ('order_flow' as const)
+        : ('gateway' as const),
+    };
+  }
+
+  /**
+   * Última devolución GUARDADA de un pago. No le pregunta a la pasarela, que
+   * responde «failed» si no contesta y «cancelled» cuando sí devolvió. Se busca
+   * por la fila del pago: devolver puede cambiarle el `transaction_id`.
+   */
+  async getSavedRefund(paymentRowId: number, user: any) {
+    const refund = await this.prisma.refunds.findFirst({
+      where: { payment_id: paymentRowId },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        withholding_reversed: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!refund) return null;
+    await this.validateUserAccess(user, refund.orders.store_id);
+    return {
+      id: refund.id,
+      state: refund.state,
+      // El dinero que salió: `amount` incluye la retención que solo se reversó.
+      amount:
+        Math.round(
+          (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
+        ) / 100,
+      order_number: refund.orders.order_number,
+    };
+  }
+
+  /** Pago GUARDADO por su `transaction_id`, sin preguntarle a la pasarela. */
+  async getSavedPayment(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        state: true,
+        amount: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!payment) return null;
+    await this.validateUserAccess(user, payment.orders.store_id);
+    return {
+      state: payment.state,
+      amount: Number(payment.amount),
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+    };
+  }
+
+  /** B05: efectivo, transferencia y tarjeta manual se devuelven por la caja. */
+  private isCounterRefund(methodType?: string | null): boolean {
+    return !!methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType);
+  }
+
   async refundPayment(
     paymentId: string,
     refundPaymentDto: RefundPaymentDto,
@@ -645,7 +736,7 @@ export class PaymentsService {
       // pasarelas (el dinero vuelve por el proveedor, no por el cajón).
       const methodType = (payment as any).store_payment_method
         ?.system_payment_method?.type as string | undefined;
-      if (methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType)) {
+      if (this.isCounterRefund(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_REFUND_USE_ORDER_FLOW,
           'Este pago es de mostrador: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',
@@ -688,6 +779,7 @@ export class PaymentsService {
           result.message ? `${base} Motivo: ${result.message}` : base,
         );
       }
+      this.emitSurplusReturnedByGateway(payment, refundPaymentDto.amount, user?.id);
       return {
         success: true,
         data: result,
@@ -700,6 +792,29 @@ export class PaymentsService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1360 — la pasarela devolvió el pago completo, con lo que el cliente pagó
+   * de más: ese sobrante también sale de su saldo a favor (2805) en los libros. Si
+   * ya se hubiera devuelto o abonado, la pasarela no habría aceptado la devolución.
+   */
+  private emitSurplusReturnedByGateway(
+    payment: Prisma.paymentsGetPayload<{ include: { orders: { include: { stores: true } } } }>,
+    refunded_amount: number | undefined,
+    user_id: number,
+  ): void {
+    const { orders: order } = payment;
+    const whole = refunded_amount == null || toCents(refunded_amount) === toCents(payment.amount);
+    if (!whole) return;
+    const event = surplusReturnedWithPayment(
+      { ...order, organization_id: order.stores?.organization_id },
+      payment,
+      'original_payment',
+      user_id,
+    );
+    if (!event) return;
+    this.eventEmitter.emit(CREDIT_SURPLUS_RESOLVED_EVENT, event);
   }
 
   async getPaymentStatus(paymentId: string, user: any) {
@@ -814,7 +929,7 @@ export class PaymentsService {
                 ?.provider_response,
             )
           : null,
-      unapplied_amount: creditUnappliedAmount(payment),
+      unapplied_amount: creditPendingSurplus(payment),
     };
   }
 

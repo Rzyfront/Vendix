@@ -4,7 +4,9 @@ import {
   ToolPreview,
 } from '../interfaces/tool.interface';
 import { PromotionsService } from '../../../domains/store/promotions/promotions.service';
+import { CreatePromotionDto } from '../../../domains/store/promotions/dto/create-promotion.dto';
 import { CouponsService } from '../../../domains/store/coupons/coupons.service';
+import { readBack } from './read-back';
 
 /**
  * Familia marketing de Vex (paso 8 del plan vex-agent).
@@ -99,6 +101,143 @@ function isDateOnly(value: unknown): value is string {
   );
 }
 
+/** Tope de productos o categorías por aprobación (decisión del 23-dic-2026). */
+const MAX_PROMO_TARGETS = 100;
+
+const SCOPE_LABEL: Record<string, string> = {
+  order: 'Toda la compra',
+  product: 'Productos elegidos',
+  category: 'Categorías elegidas',
+};
+
+/** Campos opcionales que se guardan tal cual y se muestran en la tarjeta. */
+const PROMO_OPTIONAL_FIELDS = [
+  ['description', 'Descripción'],
+  ['code', 'Código'],
+  ['end_date', 'Fin'],
+  ['min_purchase_amount', 'Compra mínima'],
+  ['max_discount_amount', 'Tope del descuento'],
+  ['usage_limit', 'Usos totales'],
+  ['per_customer_limit', 'Usos por cliente'],
+  ['is_auto_apply', 'Se aplica sola'],
+] as const;
+
+/** Arma y valida la promoción pedida: la misma regla en la tarjeta y al crear. */
+function buildPromotionDraft(
+  args: Record<string, any>,
+): { dto: CreatePromotionDto } | { problem: string } {
+  if (typeof args?.name !== 'string' || !args.name.trim()) {
+    return { problem: 'name es obligatorio.' };
+  }
+  if (!(PROMO_TYPES as readonly unknown[]).includes(args.type)) {
+    return { problem: 'type debe ser percentage o fixed_amount.' };
+  }
+  const value = Number(args.value);
+  if (args.value == null || !Number.isFinite(value) || value < 0) {
+    return { problem: 'value debe ser un número mayor o igual que cero.' };
+  }
+  if (args.type === 'percentage' && value > 100) {
+    return { problem: 'value no puede pasar de 100 cuando type=percentage.' };
+  }
+  if (!isDateOnly(args.start_date)) {
+    return { problem: 'start_date debe tener formato YYYY-MM-DD.' };
+  }
+  if (args.end_date != null) {
+    if (!isDateOnly(args.end_date)) {
+      return { problem: 'end_date debe tener formato YYYY-MM-DD.' };
+    }
+    if (args.end_date.trim() < args.start_date.trim()) {
+      return { problem: 'La promoción terminaría antes de empezar: revisa las fechas.' };
+    }
+  }
+  const productIds: unknown[] = Array.isArray(args.product_ids) ? args.product_ids : [];
+  const categoryIds: unknown[] = Array.isArray(args.category_ids) ? args.category_ids : [];
+  if (productIds.length && categoryIds.length) {
+    return {
+      problem:
+        'Una promoción va por productos o por categorías, no por ambos: elige product_ids o category_ids.',
+    };
+  }
+  // Quien nombra productos quiere que valga solo para ellos: sin scope se
+  // deduce; con un scope que los ignoraría, se rechaza en vez de callarlo.
+  const implied = productIds.length ? 'product' : categoryIds.length ? 'category' : 'order';
+  const scope = args.scope ?? implied;
+  if (!(PROMO_SCOPES as readonly unknown[]).includes(scope)) {
+    return { problem: 'scope debe ser order, product o category.' };
+  }
+  if (scope !== implied) {
+    return {
+      problem:
+        scope === 'product'
+          ? 'Falta decir a qué productos aplica: pasa product_ids (consíguelos con find_product).'
+          : scope === 'category'
+            ? 'Falta decir a qué categorías aplica: pasa category_ids (consíguelas con list_categories).'
+            : 'Con scope=order la promoción vale para toda la compra y los productos o categorías nombrados no contarían: usa scope product o category.',
+    };
+  }
+  const ids = scope === 'product' ? productIds : categoryIds;
+  if (ids.length > MAX_PROMO_TARGETS) {
+    return {
+      problem: `Son ${ids.length} y el máximo por aprobación es ${MAX_PROMO_TARGETS}: divide la promoción.`,
+    };
+  }
+  if (ids.some((id) => toPositiveInt(id) === null)) {
+    return { problem: 'Los IDs de productos o categorías deben ser enteros positivos.' };
+  }
+  const dto: Record<string, unknown> = {
+    name: args.name.trim(),
+    type: args.type,
+    value,
+    start_date: args.start_date.trim(),
+    scope,
+  };
+  for (const [key] of PROMO_OPTIONAL_FIELDS) {
+    if (args[key] !== undefined && args[key] !== null) dto[key] = args[key];
+  }
+  if (scope === 'product') dto.product_ids = ids.map(Number);
+  if (scope === 'category') dto.category_ids = ids.map(Number);
+  return { dto: dto as unknown as CreatePromotionDto };
+}
+
+type PromotionTargets = Awaited<ReturnType<PromotionsService['resolveDraftTargets']>>;
+
+/** Lo que impide crearla después de mirar la tienda, o `null`. */
+function promotionTargetsProblem(
+  dto: CreatePromotionDto,
+  resolved: PromotionTargets,
+): string | null {
+  if (resolved.code_problem) return resolved.code_problem;
+  if (dto.scope !== 'order' && resolved.targets.length === 0) {
+    return `Ninguno de los elegidos sirve: ${describeSkippedTargets(resolved)}.`;
+  }
+  return null;
+}
+
+function describeSkippedTargets(resolved: PromotionTargets): string {
+  return resolved.skipped.map((s) => `${s.item} (${s.reason})`).join('; ');
+}
+
+/** Lo que quedó guardado, leído de nuevo. */
+function savedPromotion(row: Record<string, any>) {
+  return {
+    promotion_id: row.id,
+    nombre: row.name,
+    estado: row.state,
+    tipo: row.type,
+    valor: Number(row.value),
+    alcance: row.scope,
+    productos: (row.promotion_products ?? []).map(
+      (p: any) => p.products?.name ?? `#${p.product_id}`,
+    ),
+    categorias: (row.promotion_categories ?? []).map(
+      (c: any) => c.categories?.name ?? `#${c.category_id}`,
+    ),
+    inicio: row.start_date ?? null,
+    fin: row.end_date ?? null,
+    codigo: row.code ?? null,
+  };
+}
+
 export function createMarketingTools(
   deps: MarketingToolDeps,
 ): RegisteredTool[] {
@@ -175,7 +314,7 @@ export function createMarketingTools(
       version: '1',
       domain: 'marketing',
       description:
-        'Crea una promoción plana (name, type percentage|fixed_amount, value, start_date YYYY-MM-DD; opcionales description, code, scope, end_date, min_purchase_amount, max_discount_amount, usage_limit, per_customer_limit, is_auto_apply). Nace sin activar; se activa con activate_promotion.',
+        'Crea una promoción plana (name, type percentage|fixed_amount, value, start_date YYYY-MM-DD; opcionales description, code, scope, product_ids, category_ids, end_date, min_purchase_amount, max_discount_amount, usage_limit, per_customer_limit, is_auto_apply). Para que valga solo en ciertos productos pasa product_ids (máx 100, de find_product o list_products); en ciertas categorías, category_ids (de list_categories); sin ninguno vale para toda la compra. Los que no sirvan se apartan con su razón y la promoción se crea con el resto. Nace sin activar; se activa con activate_promotion.',
       parameters: {
         type: 'object',
         properties: {
@@ -199,7 +338,18 @@ export function createMarketingTools(
           scope: {
             type: 'string',
             enum: [...PROMO_SCOPES],
-            description: 'Alcance (opcional).',
+            description:
+              'Alcance (opcional): order = toda la compra, product = product_ids, category = category_ids.',
+          },
+          product_ids: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Productos a los que aplica (máx 100).',
+          },
+          category_ids: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Categorías a las que aplica (máx 100).',
           },
           end_date: { type: 'string', description: 'Fin (YYYY-MM-DD).' },
           min_purchase_amount: {
@@ -228,125 +378,99 @@ export function createMarketingTools(
       requiredPermissions: [PERM_PROMO_CREATE],
       requiresConfirmation: true,
       preview: async (args) => {
-        if (typeof args?.name !== 'string' || !args.name.trim()) {
-          return previewError('Nueva promoción', 'name es obligatorio.');
+        const draft = buildPromotionDraft(args ?? {});
+        if ('problem' in draft) {
+          return previewError('Nueva promoción', draft.problem);
         }
-        if (
-          typeof args?.type !== 'string' ||
-          !(PROMO_TYPES as readonly string[]).includes(args.type)
-        ) {
+        const { dto } = draft;
+        let resolved: PromotionTargets;
+        try {
+          resolved = await deps.promotionsService.resolveDraftTargets(dto);
+        } catch (error: any) {
           return previewError(
-            'Nueva promoción',
-            'type debe ser percentage o fixed_amount.',
+            `Nueva promoción — ${dto.name}`,
+            `No se pudo revisar la promoción: ${describeError(error)}.`,
           );
         }
-        const value = Number(args?.value);
-        if (!Number.isFinite(value) || value < 0) {
-          return previewError(
-            'Nueva promoción',
-            'value debe ser un número mayor o igual que cero.',
-          );
-        }
-        if (args.type === 'percentage' && value > 100) {
-          return previewError(
-            'Nueva promoción',
-            'value no puede pasar de 100 cuando type=percentage.',
-          );
-        }
-        if (!isDateOnly(args?.start_date)) {
-          return previewError(
-            'Nueva promoción',
-            'start_date debe tener formato YYYY-MM-DD.',
-          );
-        }
-        if (args?.end_date !== undefined && !isDateOnly(args.end_date)) {
-          return previewError(
-            'Nueva promoción',
-            'end_date debe tener formato YYYY-MM-DD.',
-          );
-        }
-        const deal =
-          args.type === 'percentage' ? `${value}%` : `$${value}`;
+        const problem = promotionTargetsProblem(dto, resolved);
+        if (problem) return previewError(`Nueva promoción — ${dto.name}`, problem);
+
+        const deal = dto.type === 'percentage' ? `${dto.value}%` : `$${dto.value}`;
+        const message = 'La promoción nace sin activar; actívala después.';
         return {
-          status: 'ok',
-          target: `Nueva promoción — ${args.name.trim()} (${deal})`,
+          status: resolved.skipped.length ? 'warning' : 'ok',
+          target: `Nueva promoción — ${dto.name} (${deal})`,
           changes: [
-            { field: 'name', label: 'Nombre', from: null, to: args.name.trim() },
-            { field: 'type', label: 'Tipo', from: null, to: args.type },
-            { field: 'value', label: 'Valor', from: null, to: value },
+            { field: 'name', label: 'Nombre', from: null, to: dto.name },
+            { field: 'type', label: 'Tipo', from: null, to: dto.type },
+            { field: 'value', label: 'Valor', from: null, to: dto.value },
+            {
+              field: 'scope',
+              label: 'Aplica a',
+              from: null,
+              to: SCOPE_LABEL[dto.scope ?? 'order'],
+            },
+            ...resolved.targets.map((target) => ({
+              field: `target:${target.id}`,
+              label: dto.scope === 'product' ? 'Producto' : 'Categoría',
+              from: null,
+              to: target.name,
+            })),
             {
               field: 'start_date',
               label: 'Inicio',
               from: null,
-              to: args.start_date,
+              to: dto.start_date,
             },
+            ...PROMO_OPTIONAL_FIELDS.flatMap(([field, label]) => {
+              const to = dto[field];
+              if (to === undefined) return [];
+              return [
+                {
+                  field,
+                  label,
+                  from: null,
+                  to: typeof to === 'boolean' ? (to ? 'Sí' : 'No') : to,
+                },
+              ];
+            }),
           ],
-          message: 'La promoción nace sin activar; actívala después.',
+          message: resolved.skipped.length
+            ? `Se apartan y no entran: ${describeSkippedTargets(resolved)}. ${message}`
+            : message,
           domain: 'marketing',
         };
       },
       handler: guard(async (args) => {
-        if (typeof args?.name !== 'string' || !args.name.trim()) {
+        const draft = buildPromotionDraft(args);
+        if ('problem' in draft) {
           return {
-            error: 'name es obligatorio.',
-            next_step: 'Pasa el nombre de la promoción.',
+            error: draft.problem,
+            next_step: 'Corrige el dato y vuelve a proponer la promoción.',
           };
         }
-        if (
-          typeof args?.type !== 'string' ||
-          !(PROMO_TYPES as readonly string[]).includes(args.type)
-        ) {
+        const { dto } = draft;
+        const resolved = await deps.promotionsService.resolveDraftTargets(dto);
+        const problem = promotionTargetsProblem(dto, resolved);
+        if (problem) {
           return {
-            error: 'type debe ser percentage o fixed_amount.',
-            next_step: 'Elige el tipo de descuento.',
+            error: problem,
+            next_step: 'Corrige el dato y vuelve a proponer la promoción.',
           };
         }
-        const value = Number(args?.value);
-        if (!Number.isFinite(value) || value < 0) {
-          return {
-            error: 'value debe ser mayor o igual que cero.',
-            next_step: 'Pasa el valor del descuento.',
-          };
-        }
-        if (args.type === 'percentage' && value > 100) {
-          return {
-            error: 'value no puede pasar de 100 cuando type=percentage.',
-            next_step: 'Usa un porcentaje entre 0 y 100.',
-          };
-        }
-        if (!isDateOnly(args?.start_date)) {
-          return {
-            error: `start_date inválido: ${String(args?.start_date)}.`,
-            next_step: 'Usa formato YYYY-MM-DD.',
-          };
-        }
-        const dto: Record<string, any> = {
-          name: args.name.trim(),
-          type: args.type,
-          value,
-          start_date: args.start_date,
-        };
-        for (const key of [
-          'description',
-          'code',
-          'scope',
-          'end_date',
-          'min_purchase_amount',
-          'max_discount_amount',
-          'usage_limit',
-          'per_customer_limit',
-          'is_auto_apply',
-        ]) {
-          if (args?.[key] !== undefined && args?.[key] !== null) {
-            dto[key] = args[key];
-          }
-        }
-        const created = await deps.promotionsService.create(dto as any);
-        const row = created as unknown as Record<string, any>;
+        const targetIds = resolved.targets.map((target) => target.id);
+        if (dto.scope === 'product') dto.product_ids = targetIds;
+        if (dto.scope === 'category') dto.category_ids = targetIds;
+        const created = await deps.promotionsService.create(dto);
         return {
-          resumen: `Promoción "${row.name ?? dto.name}" creada.`,
-          promotion_id: row.id,
-          resultado: row,
+          resumen: `Promoción "${created.name ?? dto.name}" creada, sin activar.`,
+          promotion_id: created.id,
+          ...(resolved.skipped.length ? { apartados: resolved.skipped } : {}),
+          ...(await readBack(
+            () => deps.promotionsService.findOne(created.id),
+            savedPromotion,
+            'list_promotions',
+          )),
         };
       }),
     },
@@ -401,6 +525,12 @@ export function createMarketingTools(
             'La promoción ya está activa.',
           );
         }
+        if (promotion.state === 'cancelled') {
+          return previewError(
+            `Promoción "${promotion.name ?? `#${id}`}"`,
+            'Una promoción cancelada no se puede reactivar; crea una nueva.',
+          );
+        }
         return {
           status: 'warning',
           target: `Activar promoción "${promotion.name ?? `#${id}`}"`,
@@ -427,9 +557,16 @@ export function createMarketingTools(
         const activated = await deps.promotionsService.activate(id);
         const row = activated as unknown as Record<string, any>;
         return {
-          resumen: `Promoción "${row.name ?? `#${id}`}" activada.`,
+          resumen:
+            row.state === 'scheduled'
+              ? `Promoción "${row.name ?? `#${id}`}" programada: todavía no aplica, empieza en su fecha de inicio.`
+              : `Promoción "${row.name ?? `#${id}`}" activada.`,
           promotion_id: row.id ?? id,
-          resultado: row,
+          ...(await readBack(
+            () => deps.promotionsService.findOne(id),
+            savedPromotion,
+            'list_promotions',
+          )),
         };
       }),
     },
@@ -643,6 +780,16 @@ export function createMarketingTools(
           resumen: `Cupón ${row.code ?? dto.code} creado.`,
           coupon_id: row.id,
           resultado: row,
+          ...(await readBack(
+            () => deps.couponsService.findOne(row.id),
+            (saved: any) => ({
+              codigo: saved.code,
+              tipo: saved.discount_type,
+              valor: Number(saved.discount_value),
+              activo: saved.is_active,
+            }),
+            'list_coupons',
+          )),
         };
       }),
     },

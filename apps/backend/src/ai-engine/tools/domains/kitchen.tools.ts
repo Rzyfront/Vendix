@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import { createHash } from 'node:crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
@@ -78,6 +79,10 @@ function toIdList(value: unknown): number[] | null {
   if (ids.some((id) => !Number.isInteger(id) || id <= 0)) return null;
   return ids;
 }
+
+/** La salida real de un plato sin receta: cocina no lo entrega desde pendiente. */
+const NO_RECIPE_WAY_OUT =
+  'Adjunta la receta con manage_recipe y repite start; si el plato ya está hecho, márcalo ready y después delivered.';
 
 /**
  * K-1/K-2/K-3/K-4/K-5 — Cocina y KDS (paso 8 P0 + paso 13 K-3).
@@ -227,6 +232,25 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           `${(item as unknown as Record<string, unknown>).product_name ?? `#${item.product_id}`} (pide ${item.requested}, hay ${item.available}${item.used_by ? `; para ${item.used_by}` : ''})`,
       )
       .join('; ');
+  }
+
+  /** Platos del ticket sin receta activa; lo «Por entregar» no la necesita. */
+  async function dishesWithoutRecipe(
+    ticketId: number,
+    ticket: any,
+  ): Promise<string[]> {
+    const deliveryOnly = new Set(
+      (ticket.items ?? [])
+        .filter((item: any) => item.is_delivery_only === true)
+        .map((item: any) => item.order_item_id),
+    );
+    const verification = await kitchenFireService.getTicketVerification(ticketId);
+    return (verification.items ?? [])
+      .filter(
+        (item) =>
+          !item.has_active_recipe && !deliveryOnly.has(item.order_item_id),
+      )
+      .map((item) => item.product_name);
   }
 
   return [
@@ -799,7 +823,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'kitchen',
       description:
-        'Mueve un ticket del KDS: start (a en preparación), ready (lista para entregar), delivered (entregada) o revert (devuelve al estado anterior). EXIGE haber llamado list_kitchen_tickets primero: pasa el estado que viste (ticket_status_seen) tal cual y el handler lo re-verifica. Pasar a en preparación sin receta activa se rechaza con KITCHEN_TICKET_NO_RECIPE (adjunta la receta o marca delivered directo). Anular no está disponible por agente: se hace desde el KDS.',
+        'Mueve un ticket del KDS: start (a en preparación), ready (lista para entregar), delivered (entregada) o revert (devuelve al estado anterior). EXIGE haber llamado list_kitchen_tickets primero: pasa el estado que viste (ticket_status_seen) tal cual y el handler lo re-verifica. Pasar a en preparación sin receta activa se rechaza con KITCHEN_TICKET_NO_RECIPE (adjúntala con manage_recipe o, si el plato ya está hecho, usa ready y después delivered). Anular no está disponible por agente: se hace desde el KDS.',
       parameters: {
         type: 'object',
         properties: {
@@ -811,7 +835,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             type: 'string',
             enum: ['start', 'ready', 'delivered', 'revert'],
             description:
-              'start: pendiente → en preparación. ready: en preparación → lista. delivered: lista → entregada. revert: devuelve al estado anterior.',
+              'start: pendiente → en preparación. ready: en preparación → lista (también desde pendiente si el plato no tiene receta). delivered: lista → entregada. revert: devuelve al estado anterior.',
           },
           ticket_status_seen: {
             type: 'string',
@@ -866,9 +890,17 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               `El ticket cambió desde que lo leíste (viste ${seen}, ahora está ${ticket.status}). Repite list_kitchen_tickets y usa el estado nuevo.`,
             );
           }
+          // Sin receta el plato no puede pasar por «en preparación»: de pendiente
+          // va directo a «listo», igual que en el tablero de cocina.
+          const withoutRecipe =
+            ticket.status === 'pending' && ['start', 'ready'].includes(action)
+              ? await dishesWithoutRecipe(ticketId, ticket)
+              : [];
           const allowedFrom: Record<string, string[]> = {
             start: ['pending'],
-            ready: ['in_preparation'],
+            ready: withoutRecipe.length
+              ? ['pending', 'in_preparation']
+              : ['in_preparation'],
             delivered: ['ready'],
             revert: ['in_preparation', 'ready'],
           };
@@ -878,18 +910,11 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               `No se puede aplicar ${action} sobre un ticket en ${ticket.status}.`,
             );
           }
-          if (action === 'start') {
-            const verification =
-              await kitchenFireService.getTicketVerification(ticketId);
-            const withoutRecipe = (verification.items ?? [])
-              .filter((item: any) => !item.has_active_recipe)
-              .map((item: any) => item.product_name);
-            if (withoutRecipe.length) {
-              return previewError(
-                `Ticket #${ticketId}`,
-                `KITCHEN_TICKET_NO_RECIPE: estos platos no tienen receta activa: ${withoutRecipe.join('; ')}. Adjunta la receta primero o marca delivered directo.`,
-              );
-            }
+          if (action === 'start' && withoutRecipe.length) {
+            return previewError(
+              `Ticket #${ticketId}`,
+              `KITCHEN_TICKET_NO_RECIPE: estos platos no tienen receta activa: ${withoutRecipe.join('; ')}. ${NO_RECIPE_WAY_OUT}`,
+            );
           }
           const dishNames = ((ticket as any).items ?? [])
             .map(
@@ -968,6 +993,11 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             ticket_id: ticketId,
             from: seen,
             action,
+            ...(await readBack(
+              () => kitchenFireService.findTicketById(ticketId),
+              (fresh) => ({ estado: fresh.status }),
+              'list_kitchen_tickets',
+            )),
           });
         } catch (error) {
           const info = describeError(error);
@@ -980,7 +1010,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           if (info.code === 'KITCHEN_TICKET_NO_RECIPE') {
             return guidedError(
               `KITCHEN_TICKET_NO_RECIPE: ${info.message}`,
-              'Adjunta la receta activa a los platos del ticket o marca delivered directo.',
+              NO_RECIPE_WAY_OUT,
             );
           }
           return guidedError(

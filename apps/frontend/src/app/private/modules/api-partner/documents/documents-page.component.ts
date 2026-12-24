@@ -1,11 +1,10 @@
 import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import {
   CardComponent,
   EmptyStateComponent,
-  InputComponent,
+  DateRangePickerComponent,
   ItemListCardConfig,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -54,11 +53,10 @@ const ALL: SelectorOption = { value: '', label: 'Todos' };
   selector: 'app-partner-documents-page',
   standalone: true,
   imports: [
-    FormsModule,
     StickyHeaderComponent,
     CardComponent,
     SelectorComponent,
-    InputComponent,
+    DateRangePickerComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -73,7 +71,7 @@ const ALL: SelectorOption = { value: '', label: 'Todos' };
 
       <div class="space-y-4 p-2 md:p-4">
         <app-card [responsive]="true" overflow="visible">
-          <div class="grid gap-3 md:grid-cols-5" data-testid="documents-filters">
+          <div class="grid gap-3 md:grid-cols-4" data-testid="documents-filters">
             <app-selector
               label="Comercio"
               [options]="merchantOptions()"
@@ -93,17 +91,13 @@ const ALL: SelectorOption = { value: '', label: 'Todos' };
               [value]="filters().dian_status ?? ''"
               (valueChange)="setFilter('dian_status', $event ? '' + $event : null)"
             />
-            <app-input
-              type="date"
-              label="Desde"
-              [ngModel]="filters().date_from ?? ''"
-              (ngModelChange)="setFilter('date_from', $event || null)"
-            />
-            <app-input
-              type="date"
-              label="Hasta"
-              [ngModel]="filters().date_to ?? ''"
-              (ngModelChange)="setFilter('date_to', $event || null)"
+            <app-date-range-picker
+              label="Fechas"
+              [block]="true"
+              [withTime]="true"
+              [initialFrom]="filters().date_from ?? null"
+              [initialTo]="filters().date_to ?? null"
+              (dateRangeChange)="setDates($event)"
             />
           </div>
         </app-card>
@@ -231,12 +225,18 @@ export class PartnerDocumentsPageComponent implements OnInit {
     this.load();
   }
 
-  setFilter<K extends 'store_id' | 'invoice_type' | 'dian_status' | 'date_from' | 'date_to'>(
+  setFilter<K extends 'store_id' | 'invoice_type' | 'dian_status'>(
     key: K,
     value: PartnerDocumentFilters[K] | null,
   ): void {
     if ((this.filters()[key] ?? null) === (value ?? null)) return;
     this.filters.update((f) => ({ ...f, [key]: value, page: 1 }));
+    this.load();
+  }
+
+  /** Sólo «Desde», sólo «Hasta», ambos o ninguno, con hora opcional: una sola carga. */
+  setDates({ from, to }: { from: string | null; to: string | null }): void {
+    this.filters.update((f) => ({ ...f, date_from: from, date_to: to, page: 1 }));
     this.load();
   }
 

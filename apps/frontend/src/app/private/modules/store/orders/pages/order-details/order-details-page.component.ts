@@ -85,6 +85,7 @@ import {
   canCorrectOrderSeller,
   orderCollectorNames,
   paymentCollectorLabel,
+  receivableCollectionLabel,
 } from './order-seller.util';
 import { StoreUserSelectComponent } from '../../../../../../shared/components/store-user-select/store-user-select.component';
 import { HttpClient } from '@angular/common/http';
@@ -97,9 +98,9 @@ import {
   Validators,
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
-import { switchMap, finalize, catchError, map } from 'rxjs/operators';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { defer, EMPTY, forkJoin, firstValueFrom, Observable, of, Subject, timer } from 'rxjs';
+import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -155,6 +156,7 @@ import {
   DispatchMethodSelectorModalComponent,
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
+import { CreditSurplusModalComponent } from '../../components/credit-surplus-modal/credit-surplus-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
 import {
   canModifyEmptiedOrder,
@@ -176,6 +178,7 @@ import {
   PayOrderDto,
   PayOrderResponse,
   OnlineAbonoStatus,
+  CreditSurplusResolution,
   RefundRecord,
   RefundCoverageResult,
   RefundCoverageLine,
@@ -210,7 +213,8 @@ import {
   sumSettledPayments,
   isPendingOnlineAbono,
   onlineAbonoNextStep,
-  onlineAbonoUnapplied,
+  pendingOnlineSurplus,
+  surplusResolutions,
 } from '../../utils/order-settlement.util';
 
 /** Pagos ya asentados (sin reembolsos): base de «¿queda saldo por registrar?». */
@@ -241,7 +245,12 @@ import {
   TimelineComponent,
   type PaymentSubmit,
 } from '../../../../../../shared/components';
-import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
+import {
+  applyReason,
+  CANCEL_REASON_PRESETS,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -1233,29 +1242,52 @@ export function orderStateLabel(status: string | null | undefined): string {
   return labels[status] || status;
 }
 
+/** Pagos por Wompi vigentes: cancelar la orden le pide a Wompi devolverlos completos. */
+export function wompiMoneyToReturn(order: Pick<Order, 'payments'> | null | undefined): number {
+  return (order?.payments ?? [])
+    .filter(
+      (p) =>
+        (p.state === 'succeeded' || p.state === 'captured') &&
+        p.store_payment_method?.system_payment_method?.type === 'wompi',
+    )
+    .reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+}
+
 /**
  * Texto veraz del «Cancelar pago» según el estado en que se anula (espejo de
  * `OrderFlowService.cancelPayment`): `shipped`/`delivered` conservan su
  * estado; `pending_payment`/`processing` vuelven a «Creada». En ningún caso
- * se vuelve a descontar el stock ya entregado al cobrar de nuevo. Pura, para
- * spec sin TestBed.
+ * se vuelve a descontar el stock ya entregado al cobrar de nuevo. Con propina
+ * avisa que también se quita: el backend anula la que entró con el pago. A
+ * crédito no avisa: allí la propina es parte de la deuda y se conserva. Pura,
+ * para spec sin TestBed.
  */
-export function cancelPaymentCopy(state: string | null | undefined): {
+export function cancelPaymentCopy(
+  state: string | null | undefined,
+  tipAmount?: number | string | null,
+  paymentForm?: string | null,
+): {
   confirm: string;
   success: string;
 } {
   const keepsState = state === 'shipped' || state === 'delivered';
+  const tip =
+    Number(tipAmount ?? 0) > 0 && paymentForm !== '2'
+      ? ' También se quitará la propina de este pago; si el cliente la mantiene, agrégala al cobrar de nuevo.'
+      : '';
   if (keepsState) {
     return {
       confirm:
-        '¿Estás seguro de cancelar el pago de esta orden? La orden conserva su estado y podrás registrar el pago de nuevo.',
+        '¿Estás seguro de cancelar el pago de esta orden? La orden conserva su estado y podrás registrar el pago de nuevo.' +
+        tip,
       success:
         'Pago cancelado exitosamente. La orden conserva su estado; registra el pago de nuevo.',
     };
   }
   return {
     confirm:
-      '¿Estás seguro de cancelar el pago de esta orden? La orden volverá al estado "Creada" y podrás registrar el pago de nuevo. Los productos ya entregados no se vuelven a descontar del inventario.',
+      '¿Estás seguro de cancelar el pago de esta orden? La orden volverá al estado "Creada" y podrás registrar el pago de nuevo. Los productos ya entregados no se vuelven a descontar del inventario.' +
+      tip,
     success:
       'Pago cancelado exitosamente. La orden ha vuelto a estado "Creada".',
   };
@@ -1493,6 +1525,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     GenerateDispatchWizardComponent,
     DispatchMethodSelectorModalComponent,
     CourierNameModalComponent,
+    CreditSurplusModalComponent,
     ShippingAddressModalComponent,
     ResendDishModalComponent,
     NgClass,
@@ -2583,16 +2616,21 @@ export class OrderDetailsPageComponent {
   });
 
   /** Mesa con cuenta abierta de esta orden (origen de «Cambiar mesa»). */
-  readonly assignTableSource = computed<Table | null>(() => {
-    const session = this.tableSession();
-    if (!session || session.closed_at) return null;
-    return {
-      id: session.table_id,
-      name: session.table?.name || `Mesa #${session.table_id}`,
-      zone: session.table?.zone ?? null,
-      status: 'occupied',
-    } as Table;
-  });
+  readonly assignTableSource = computed<Table | null>(
+    () => {
+      const session = this.tableSession();
+      if (!session || session.closed_at) return null;
+      return {
+        id: session.table_id,
+        name: session.table?.name || `Mesa #${session.table_id}`,
+        zone: session.table?.zone ?? null,
+        status: 'occupied',
+      } as Table;
+    },
+    // Misma mesa = mismo valor: releer la orden no borra la mesa elegida en la
+    // ventana (QUI-1368).
+    { equal: (a, b) => a?.id === b?.id && a?.name === b?.name && a?.zone === b?.zone },
+  );
 
   onTableAssigned(result: AssignOrderToTableResult): void {
     const tableName = result.table_session?.table?.name;
@@ -3984,6 +4022,11 @@ export class OrderDetailsPageComponent {
       }
     });
 
+    this.listenQuietRefresh();
+    effect(() => {
+      if (this.orderDetailSse.kitchenChange() > 0) this.quietRefresh$.next();
+    });
+
     // Cleanup: cierra el SSE cuando el componente se destruye (navegacion
     // fuera del detalle). `OrderDetailSseService` es providedIn:'root'
     // asi que sobrevive entre ordenes, pero igual cortamos la conexion.
@@ -4058,6 +4101,44 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
+  /**
+   * QUI-1368 — relee la orden sin tapar la pantalla, para que «Entregar» aparezca
+   * cuando la cocina o la Barra marca listo. Varios avisos seguidos hacen una sola
+   * lectura; si otra carga cambió la orden mientras tanto, se vuelve a leer. Con
+   * una carga general en curso espera a que termine, y si la lectura falla (la
+   * red recién vuelve) reintenta dos veces.
+   */
+  private readonly quietRefresh$ = new Subject<void>();
+  private readonly isLoading$ = toObservable(this.isLoading);
+
+  private listenQuietRefresh(): void {
+    this.quietRefresh$
+      .pipe(
+        debounceTime(300),
+        switchMap(() => this.isLoading$.pipe(filter((loading) => !loading), take(1))),
+        switchMap(() =>
+          defer(() => {
+            const before = this.order();
+            if (!this.orderId || !before) return EMPTY;
+            return this.ordersService
+              .getOrderById(this.orderId)
+              .pipe(map((order) => ({ order, before })));
+          }).pipe(
+            retry({ count: 2, delay: (_, attempt) => timer(attempt * 2000) }),
+            catchError(() => EMPTY),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ order, before }) => {
+        if (this.isLoading() || this.order() !== before) {
+          this.quietRefresh$.next();
+          return;
+        }
+        if (order) this.order.set(this.normalizeOrderPayload(order));
+      });
+  }
+
   loadData(): void {
     if (!this.orderId) return;
 
@@ -4085,55 +4166,7 @@ export class OrderDetailsPageComponent {
             order && typeof order === 'object' && 'success' in order
               ? ((order as any).data ?? order)
               : order;
-          this.order.set({
-            ...orderData,
-            grand_total: Number(orderData.grand_total),
-            subtotal_amount: Number(orderData.subtotal_amount),
-            tax_amount: Number(orderData.tax_amount),
-            shipping_cost: Number(orderData.shipping_cost),
-            discount_amount: Number(orderData.discount_amount),
-            tip_amount: Number(orderData.tip_amount ?? 0),
-            total_paid: Number(orderData.total_paid) || 0,
-            remaining_balance: Number(orderData.remaining_balance) || 0,
-            total_with_interest: orderData.total_with_interest
-              ? Number(orderData.total_with_interest)
-              : undefined,
-            interest_rate: orderData.interest_rate
-              ? Number(orderData.interest_rate)
-              : undefined,
-            order_installments: (orderData.order_installments || []).map(
-              (inst: any) => ({
-                ...inst,
-                amount: Number(inst.amount),
-                capital_amount: Number(inst.capital_amount),
-                interest_amount: Number(inst.interest_amount),
-                amount_paid: Number(inst.amount_paid),
-                remaining_balance: Number(inst.remaining_balance),
-              }),
-            ),
-            order_items: (orderData.order_items || []).map((item: any) => ({
-              ...item,
-              unit_price: Number(item.unit_price),
-              total_price: Number(item.total_price),
-              quantity: Number(item.quantity),
-              stock_units_consumed:
-                item.stock_units_consumed != null
-                  ? Number(item.stock_units_consumed)
-                  : null,
-            })),
-            // Persisted discount snapshots — numeric coercion only,
-            // never recalculated against current promotions/coupons.
-            order_promotions: (orderData.order_promotions || []).map(
-              (op: any) => ({
-                ...op,
-                discount_amount: Number(op.discount_amount || 0),
-              }),
-            ),
-            coupon_uses: (orderData.coupon_uses || []).map((cu: any) => ({
-              ...cu,
-              discount_applied: Number(cu.discount_applied || 0),
-            })),
-          });
+          this.order.set(this.normalizeOrderPayload(orderData));
 
           // order-truth-and-invoice-tz plan, Step 7 — `getOrderTimeline`
           // normalizes to `{legacy, events}`. Defensive fallback (bare
@@ -4327,7 +4360,28 @@ export class OrderDetailsPageComponent {
   readonly discardingPaymentId = signal<number | null>(null);
   protected readonly isPendingOnlineAbono = isPendingOnlineAbono;
   protected readonly onlineAbonoNextStep = onlineAbonoNextStep;
-  protected readonly onlineAbonoUnapplied = onlineAbonoUnapplied;
+  protected readonly pendingOnlineSurplus = pendingOnlineSurplus;
+  protected readonly surplusResolutions = surplusResolutions;
+  /** QUI-1360 — pago cuyo sobrante se está devolviendo o abonando. */
+  readonly surplusPaymentId = signal<number | null>(null);
+  /** Los mismos permisos que pide el servidor para cada salida. */
+  readonly canReturnSurplus = computed(() => this.hasNamedPermission('store:orders:order_flow:create'));
+  readonly canApplySurplus = computed(() => this.hasNamedPermission('store:accounts_receivable:payment'));
+  protected readonly surplusActionLabel = computed(() =>
+    !this.canApplySurplus() ? 'Devolver' : this.canReturnSurplus() ? 'Devolver o abonar' : 'Abonar',
+  );
+
+  protected surplusResolutionText(done: CreditSurplusResolution): string {
+    const amount = this.currencyService.format(done.amount);
+    if (done.kind === 'applied') {
+      return Number(done.order_id) === Number(this.order()?.id)
+        ? `${amount} de este pago se abonaron después a esta venta.`
+        : `${amount} de este pago se abonaron a la venta ${done.order_number ?? `#${done.order_id}`}.`;
+    }
+    return `${amount} de este pago se le devolvieron al cliente ${
+      done.method === 'cash' ? 'en efectivo' : 'por transferencia'
+    }${done.reference ? ` (ref. ${done.reference})` : ''}.`;
+  }
 
   /** Mismo contenido que la huella del servidor: métodos, montos y cuota. */
   private abonoIdempotencyKey(dto: PayOrderDto): string {
@@ -4492,6 +4546,7 @@ export class OrderDetailsPageComponent {
     PAY_MULTI_TENDER_METHOD_NOT_ALLOWED: '',
   };
 
+  /** Montos y cantidades del API (cadenas decimales) como números. */
   private normalizeOrderPayload(raw: any): Order {
     const orderData =
       raw && typeof raw === 'object' && 'success' in raw
@@ -5582,6 +5637,11 @@ export class OrderDetailsPageComponent {
     this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
   );
 
+  /** Lo cobrado por Wompi que al cancelar se le pide que devuelva completo. */
+  readonly cancelWompiMoney = computed(() =>
+    this.isEmptied() ? 0 : wompiMoneyToReturn(this.order()),
+  );
+
   /** QUI-1311 — lo pagado de más en línea: no se devuelve, queda a favor. */
   readonly cancelCustomerCredit = computed(() =>
     this.isEmptied() ? customerCreditMoney(this.order()) : 0,
@@ -5638,10 +5698,15 @@ export class OrderDetailsPageComponent {
   pickCancelReason(reason: string): void {
     if (this.isProcessingAction()) return;
     const control = this.cancelForm.get('reason');
-    control?.setValue(reason);
+    const text = applyReason(this.cancelReasonText(), reason, CANCEL_REASON_PRESETS);
+    control?.setValue(text);
     control?.markAsDirty();
-    this.cancelReasonText.set(reason);
+    this.cancelReasonText.set(text);
   }
+
+  /** QUI-1349 — «Otro» exige contar qué pasó. */
+  readonly cancelReasonNeedsDetail = computed(() => reasonNeedsDetail(this.cancelReasonText()));
+  readonly otherReasonHint = OTHER_REASON_HINT;
 
   /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
@@ -5651,6 +5716,7 @@ export class OrderDetailsPageComponent {
   readonly cancelConfirmBlocked = computed<boolean>(
     () =>
       this.isProcessingAction() ||
+      this.cancelReasonNeedsDetail() ||
       this.cancelRetention()?.valid === false ||
       (this.cancelRequiresDisposition() &&
         this.cancelKitchenDisposition() === null),
@@ -5979,6 +6045,71 @@ export class OrderDetailsPageComponent {
             this.closeResolveRefundModal();
             this.loadRefunds();
           }
+        },
+      });
+  }
+
+  /**
+   * Venta cancelada cuya devolución sigue pendiente en la pasarela: se le puede
+   * pedir otra vez. Si ya consta que devolvió, solo falta cerrarla.
+   */
+  canRetryGatewayRefund(refund: RefundRecord): boolean {
+    return (
+      this.order()?.state === 'cancelled' &&
+      this.owesCancelledSale(refund) &&
+      !refund.gateway_response?.gateway_cannot_return
+    );
+  }
+
+  /** La venta se canceló y su dinero sigue en la tienda: no se puede cerrar como «Fallido». */
+  owesCancelledSale(refund: RefundRecord | null): boolean {
+    const gateway = refund?.gateway_response;
+    return (
+      refund?.state === 'processing' &&
+      !gateway?.gateway_reversed &&
+      (gateway?.manual_payout_required === true ||
+        (gateway?.awaiting_gateway === true && this.order()?.state === 'cancelled'))
+    );
+  }
+
+  /** Confirma antes: si la tienda ya lo devolvió por su cuenta, saldría dos veces. */
+  async confirmRetryGatewayRefund(refund: RefundRecord): Promise<void> {
+    if (this.isProcessingAction()) return;
+    const confirmed = await this.dialogService.confirm({
+      title: 'Pedir la devolución otra vez',
+      message:
+        'La pasarela le devolverá el dinero al cliente. Si ya se lo devolviste por otro medio, no la pidas: usa «Resolver manualmente».',
+      confirmText: 'Pedir devolución',
+      cancelText: 'Volver',
+    });
+    if (confirmed) this.retryGatewayRefund(refund);
+  }
+
+  retryGatewayRefund(refund: RefundRecord): void {
+    if (!this.orderId || this.isProcessingAction()) return;
+    this.isProcessingAction.set(true);
+    this.ordersFlowService
+      .retryGatewayRefund(this.orderId, String(refund.id))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated) => {
+          this.isProcessingAction.set(false);
+          if (updated?.state === 'completed') {
+            this.toastService.success('La pasarela devolvió el dinero');
+            // También cambian los pagos y el historial de la orden.
+            this.loadData();
+          } else {
+            this.toastService.warning(
+              'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+            );
+            this.loadRefunds();
+            this.loadRefundCoverage();
+          }
+        },
+        error: (err: unknown) => {
+          this.isProcessingAction.set(false);
+          this.toastService.error(extractApiErrorMessage(err), undefined, 10000);
+          this.loadRefunds();
         },
       });
   }
@@ -6841,14 +6972,22 @@ export class OrderDetailsPageComponent {
     return order.payments.some((p) => p.state === 'succeeded');
   }
 
+  /** Un pago por Wompi no se anula a mano, aunque la orden sí se pueda cancelar. */
+  private cancelPaymentBlockedMessage(): string {
+    return wompiMoneyToReturn(this.order()) > 0
+      ? ERROR_MESSAGES['ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001']
+      : this.cancellationPolicyMessage(this.order());
+  }
+
   cancelPayment(): void {
     if (!this.orderId) return;
     if (this.order()?.cancellation_policy?.can_cancel_payment !== true) {
-      this.toastService.warning(this.cancellationPolicyMessage(this.order()));
+      this.toastService.warning(this.cancelPaymentBlockedMessage());
       return;
     }
 
-    const copy = cancelPaymentCopy(this.order()?.state);
+    const order = this.order();
+    const copy = cancelPaymentCopy(order?.state, order?.tip_amount, order?.payment_form);
     this.dialogService
       .confirm({
         title: 'Cancelar Pago',
@@ -6860,9 +6999,7 @@ export class OrderDetailsPageComponent {
       .then((confirmed: boolean) => {
         if (!confirmed || !this.orderId) return;
         if (this.order()?.cancellation_policy?.can_cancel_payment !== true) {
-          this.toastService.warning(
-            this.cancellationPolicyMessage(this.order()),
-          );
+          this.toastService.warning(this.cancelPaymentBlockedMessage());
           return;
         }
 
@@ -7868,6 +8005,7 @@ export class OrderDetailsPageComponent {
   readonly sellerPickedId = signal<number | null>(null);
   readonly sellerSaving = signal(false);
   readonly paymentCollectorLabel = paymentCollectorLabel;
+  readonly receivableCollectionLabel = receivableCollectionLabel;
 
   openSellerModal(): void {
     this.sellerPickedId.set(this.order()?.seller?.user_id ?? null);

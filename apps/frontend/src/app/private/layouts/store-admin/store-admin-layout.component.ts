@@ -42,6 +42,8 @@ import { WeeklyReportService } from '../../modules/store/weekly-report/services/
 import { PqrAdminService } from '../../modules/store/pqr/services/pqr-admin.service';
 import { ArrivalBannerComponent } from '../components/arrival-banner/arrival-banner.component';
 import { applyAppsMenu } from './apps-menu.util';
+import { SETTINGS_SECTIONS_MENU_ENABLED, applySettingsSectionsMenu } from './settings-menu.util';
+import { SettingsSectionsModalComponent } from '../../modules/store/settings/center/components/settings-sections-modal.component';
 import { SubscriptionFacade } from '../../../core/store/subscription/subscription.facade';
 import { MembershipAmbientAccessService } from '../../../core/services/membership-ambient-access.service';
 import type { StoreSettings } from '../../../core/models/store-settings.interface';
@@ -71,6 +73,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
     ArrivalBannerComponent,
     VexFloatingAvatarComponent,
     PullToRefreshDirective,
+    SettingsSectionsModalComponent,
   ],
   template: `
     <div class="admin-layout-shell flex">
@@ -92,6 +95,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         [showFooter]="true"
         [shimmer]="sidebarShimmer()"
         (expandSidebar)="toggleSidebar()"
+        (sectionsRequested)="settingsSectionsOpen.set(true)"
       >
         <!-- Footer Content -->
         <div slot="footer" class="sidebar-footer-content">
@@ -253,6 +257,11 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
       ></app-weekly-report-stories>
     }
 
+    <!-- QUI-1228: sections of Configuración -->
+    @defer (when settingsSectionsOpen()) {
+      <app-settings-sections-modal [(isOpen)]="settingsSectionsOpen" />
+    }
+
     <!-- Subscription paywall (driven by interceptor + access service) -->
     <app-paywall-outlet />
 
@@ -326,6 +335,7 @@ export class StoreAdminLayoutComponent {
   readonly sidebarCollapsed = signal(false);
   readonly sidebarReady = signal(false);
   readonly sidebarShimmer = signal(false);
+  readonly settingsSectionsOpen = signal(false);
 
   // ─── Weekly Report (Tu Semana en Vendix) ───────────────────────────────
   private readonly weeklyReportService = inject(WeeklyReportService);
@@ -523,7 +533,10 @@ export class StoreAdminLayoutComponent {
 
   /** Sidebar tree for the current store: today's tree, or regrouped under Apps. */
   private readonly menuTree = computed(() =>
-    applyAppsMenu(this.allMenuItems, this.appsEnabled()),
+    applySettingsSectionsMenu(
+      applyAppsMenu(this.allMenuItems, this.appsEnabled()),
+      SETTINGS_SECTIONS_MENU_ENABLED,
+    ),
   );
 
   readonly filteredMenuItems = toSignal(

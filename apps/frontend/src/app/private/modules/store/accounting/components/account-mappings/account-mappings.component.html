@@ -26,16 +26,18 @@
             <span class="hidden sm:inline">Volver a las cuentas del sistema</span>
             <span class="sm:hidden">Del sistema</span>
           </app-button>
-          <app-button
-            variant="primary"
-            size="sm"
-            (clicked)="saveMappings()"
-            [disabled]="!has_changes() || readOnlyOrganization()"
-          >
-            <app-icon name="save" [size]="14" slot="icon" ></app-icon>
-            <span class="hidden sm:inline">Guardar Cambios</span>
-            <span class="sm:hidden">Guardar</span>
-          </app-button>
+          @if (!embedded) {
+            <app-button
+              variant="primary"
+              size="sm"
+              (clicked)="saveMappings()"
+              [disabled]="!has_changes() || readOnlyOrganization()"
+            >
+              <app-icon name="save" [size]="14" slot="icon" ></app-icon>
+              <span class="hidden sm:inline">Guardar Cambios</span>
+              <span class="sm:hidden">Guardar</span>
+            </app-button>
+          }
         </div>
       </div>
     </div>

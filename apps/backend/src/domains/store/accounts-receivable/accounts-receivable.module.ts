@@ -5,6 +5,7 @@ import { ArAgingService } from './services/ar-aging.service';
 import { ArCollectionService } from './services/ar-collection.service';
 import { PaymentAgreementService } from './services/payment-agreement.service';
 import { ArCollectionActivityService } from './services/ar-collection-activity.service';
+import { CreditSurplusService } from './services/credit-surplus.service';
 import { ArEventsListener } from './listeners/ar-events.listener';
 import { CreditInstallmentRemindersJob } from './jobs/credit-installment-reminders.job';
 import { CreditInstallmentReminderEmailListener } from './listeners/credit-installment-reminder-email.listener';
@@ -53,6 +54,7 @@ import { TemplateFlowsModule } from '../template-flows/template-flows.module';
     ArCollectionService,
     PaymentAgreementService,
     ArCollectionActivityService,
+    CreditSurplusService,
     ArEventsListener,
     CreditInstallmentRemindersJob,
     CreditInstallmentReminderEmailListener,

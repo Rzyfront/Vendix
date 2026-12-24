@@ -13,6 +13,7 @@ import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { ResponseService } from '../../../common/responses/response.service';
 import { EcommerceService } from './ecommerce.service';
 import {
+  UpdateEcommerceRulesDto,
   UpdateEcommerceSettingsDto,
   UpdateStoreAvailabilityDto,
 } from './dto/ecommerce-settings.dto';
@@ -146,6 +147,17 @@ export class EcommerceController {
         error.message,
       );
     }
+  }
+
+  /** QUI-1228: the shared rules, key by key. Errors go to the global filter. */
+  @Patch('rules')
+  @Permissions('store:ecommerce:update')
+  async updateRules(@Body() dto: UpdateEcommerceRulesDto) {
+    const settings = await this.ecommerceService.updateRules(dto);
+    return this.responseService.updated(
+      settings,
+      'Reglas de comercio electrónico actualizadas exitosamente',
+    );
   }
 
   @Post('qr')

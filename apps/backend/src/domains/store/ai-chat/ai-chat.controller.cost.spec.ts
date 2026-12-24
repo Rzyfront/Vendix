@@ -16,7 +16,7 @@ describe('AIChatController keeps cost_usd out of message rows', () => {
 
   function build() {
     const chatService = {
-      getConversation: jest
+      getConversationWithTurn: jest
         .fn()
         .mockResolvedValue({ id: 7, title: 'x', messages: [row(1), row(2)] }),
       listConversations: jest.fn().mockResolvedValue({
@@ -78,7 +78,7 @@ describe('AIChatController keeps cost_usd out of message rows', () => {
       },
     };
     const chatService = {
-      getConversation: jest
+      getConversationWithTurn: jest
         .fn()
         .mockResolvedValue({ id: 7, title: 'x', messages: [legacy] }),
     };

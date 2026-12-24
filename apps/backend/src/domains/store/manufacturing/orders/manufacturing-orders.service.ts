@@ -4,6 +4,10 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import {
+  localInstantFilter,
+  resolveStoreTimezone,
+} from '../../../../common/utils/store-timezone.util';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import {
   emitProductionOrderUpdated,
@@ -193,7 +197,7 @@ export class ManufacturingOrdersService {
 
   // ------------------------------------------------------------------- read
   async findAll(query: ManufacturingOrderQueryDto) {
-    this.requireStoreId();
+    const store_id = this.requireStoreId();
     const {
       page = 1,
       limit = 25,
@@ -210,6 +214,16 @@ export class ManufacturingOrdersService {
     const access = await resolvePlantAccess(this.prisma);
     if (plant_id) assertPlantAccess(access, plant_id);
 
+    // Days (or day and hour) of the store; the last day counts whole.
+    const created_at =
+      date_from || date_to
+        ? localInstantFilter(
+            date_from,
+            date_to,
+            await resolveStoreTimezone(this.prisma, store_id),
+          )
+        : undefined;
+
     const where: Prisma.production_ordersWhereInput = {
       order_number: { not: null },
       // Planta never lists kitchen orders (sales made in Producción).
@@ -217,12 +231,7 @@ export class ManufacturingOrdersService {
       ...(status && { status }),
       ...(product_id && { product_id }),
       ...(plant_id ? { plant_id } : plantAccessWhere(access)),
-      ...((date_from || date_to) && {
-        created_at: {
-          ...(date_from && { gte: new Date(date_from) }),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
+      ...(created_at && { created_at }),
       ...(search && {
         OR: [
           { order_number: { contains: search, mode: 'insensitive' } },

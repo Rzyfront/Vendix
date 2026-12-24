@@ -1,9 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { AuditService } from '../../../../common/audit/audit.service';
-import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
+import {
+  AIToolRegistry,
+  toolPreviewHash,
+} from '../../../../ai-engine/tools/ai-tool-registry';
 import type { ToolExecutionContext } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { USER_NOTICES } from '../../../../ai-engine/agent-execution.contract';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
@@ -12,9 +16,12 @@ import { VexiActivityService } from '../../vexi/vexi-activity.service';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import { WriteBatchService, writeBatchArgsHash } from './write-batch.service';
 import {
+  VEX_BATCH_DECIDED_EVENT,
   WRITE_BATCH_COMPENSATION_OUTPUT_MAX,
+  WRITE_BATCH_REVALIDATE_AFTER_MS,
   summarizeWriteBatch,
   writeBatchOperationId,
+  type VexBatchDecidedEvent,
   type WriteBatchStatus,
   type WriteBatchStepRecord,
   type WriteBatchSummary,
@@ -42,6 +49,8 @@ export const BATCH_STEP_MESSAGES = {
     'El cambio guardado no coincide con lo que aprobaste; no se aplicó.',
   confirmation: 'No se pudo autorizar este cambio. Propónlo de nuevo.',
   generic: 'No se pudo aplicar este cambio.',
+  stale:
+    'Los datos cambiaron mientras esto esperaba y no se aplicó nada. Pídele a Vex que lo proponga de nuevo.',
 } as const;
 
 /** Dedupe key of the batch's single metering unit (one turn, N4). */
@@ -94,7 +103,18 @@ export class WriteBatchExecutorService {
     private readonly activity: VexiActivityService,
     private readonly audit: AuditService,
     private readonly access: SubscriptionAccessService,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
+
+  /** Only the call that won the claim announces it: one decision, one turn. */
+  private announceDecision(batchId: string, conversationId: unknown): void {
+    if (!conversationId) return;
+    const event: VexBatchDecidedEvent = {
+      batch_id: batchId,
+      conversation_id: Number(conversationId),
+    };
+    this.events?.emit(VEX_BATCH_DECIDED_EVENT, event);
+  }
 
   async approve(input: {
     batchId: string;
@@ -103,6 +123,20 @@ export class WriteBatchExecutorService {
   }): Promise<WriteBatchApprovalResult> {
     const row = await this.batches.loadOwned(input.batchId, input.userId);
     const now = new Date();
+
+    if (
+      row.status === 'proposed' &&
+      now.getTime() - new Date(row.created_at).getTime() >
+        WRITE_BATCH_REVALIDATE_AFTER_MS &&
+      !(await this.stillMatches(row.steps ?? [], input.stepIds ?? []))
+    ) {
+      // The data moved while the card waited: nothing runs, Vex re-proposes.
+      await this.expireStale(input.batchId, row.steps ?? []);
+      return {
+        batch: await this.batches.getView(input.batchId, input.userId),
+        replayed: true,
+      };
+    }
 
     const claim = await this.prisma.ai_agent_write_batches.updateMany({
       where: {
@@ -126,6 +160,8 @@ export class WriteBatchExecutorService {
         replayed: true,
       };
     }
+
+    this.announceDecision(input.batchId, row.conversation_id);
 
     const selected = new Set(
       (input.stepIds ?? []).filter((id) => typeof id === 'string'),
@@ -248,6 +284,60 @@ export class WriteBatchExecutorService {
     };
   }
 
+  /**
+   * Re-runs the preview of the selected steps. `false` when any of them would
+   * now show something different or is no longer allowed. An infrastructure
+   * failure is rethrown: the card stays as it was and can be approved again.
+   */
+  private async stillMatches(
+    steps: WriteBatchStepRecord[],
+    stepIds: string[],
+  ): Promise<boolean> {
+    for (const step of steps) {
+      if (step.status !== 'pending' || !stepIds.includes(step.step_id))
+        continue;
+      try {
+        const consent = await this.toolRegistry.previewForConsent(
+          step.tool,
+          step.arguments,
+        );
+        if (toolPreviewHash(consent.preview) !== step.preview_hash)
+          return false;
+      } catch (error) {
+        if (error instanceof VendixHttpException && error.getStatus() < 500)
+          return false;
+        throw error;
+      }
+    }
+    return true;
+  }
+
+  private async expireStale(
+    batchId: string,
+    steps: WriteBatchStepRecord[],
+  ): Promise<void> {
+    const now = new Date();
+    const cancelled = steps.map((step) =>
+      step.status === 'pending'
+        ? { ...step, status: 'cancelled' as const }
+        : step,
+    );
+    await this.prisma.ai_agent_write_batches.updateMany({
+      where: { id: batchId, status: 'proposed' },
+      data: {
+        status: 'expired',
+        steps: cancelled as any,
+        // Tells it apart from a card nobody approved in time (no summary).
+        summary: {
+          ...summarizeWriteBatch(cancelled),
+          message: BATCH_STEP_MESSAGES.stale,
+        } as any,
+        expires_at: now,
+        version: { increment: 1 },
+      },
+    });
+  }
+
   async reject(input: {
     batchId: string;
     userId: number | undefined;
@@ -266,6 +356,8 @@ export class WriteBatchExecutorService {
         version: { increment: 1 },
       },
     });
+    if (claim.count > 0)
+      this.announceDecision(input.batchId, row.conversation_id);
     return {
       batch: await this.batches.getView(input.batchId, input.userId),
       replayed: claim.count === 0,

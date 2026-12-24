@@ -149,11 +149,19 @@ describe('CrmAdsService · report (QUI-1216)', () => {
     expect(queryRaw).not.toHaveBeenCalled();
   });
 
+  it('only the end: no lower limit, and the report says so', async () => {
+    const { service, queryRaw } = setup();
+    const report = await service.report({ date_to: '2026-12-10' });
+    expect(report).toMatchObject({ date_from: null, date_to: '2026-12-10' });
+    const { values } = queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(JSON.stringify(values)).toContain('1970-01-01');
+  });
+
   it('without dates the range stays the last 30 days whatever the window', async () => {
     const { service } = setup();
     const report = await service.report({ window_days: 90 });
     expect(
-      (Date.parse(report.date_to) - Date.parse(report.date_from)) / 86_400_000,
+      (Date.parse(report.date_to) - Date.parse(report.date_from!)) / 86_400_000,
     ).toBe(29);
   });
 
@@ -162,7 +170,7 @@ describe('CrmAdsService · report (QUI-1216)', () => {
     const report = await service.report({});
     expect(report.window_days).toBe(30);
     const days =
-      (Date.parse(report.date_to) - Date.parse(report.date_from)) / 86_400_000;
+      (Date.parse(report.date_to) - Date.parse(report.date_from!)) / 86_400_000;
     expect(days).toBe(29);
     expect((queryRaw.mock.calls[0][0] as Prisma.Sql).values).toContain(30);
     expect(report.totals.investment).toBeNull();

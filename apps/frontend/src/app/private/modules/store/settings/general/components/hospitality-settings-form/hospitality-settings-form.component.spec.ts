@@ -55,4 +55,26 @@ describe('HospitalitySettingsForm · payment_resubmit_minutes', () => {
       fixture.destroy();
     });
   }
+
+  it('lo que se está escribiendo no se reescribe con su propio valor, y avisa si no se puede guardar', () => {
+    const { component, emitted, fixture } = build();
+    const valid: boolean[] = [];
+    component.validChange.subscribe((value) => valid.push(value));
+    const echo = () => {
+      fixture.componentRef.setInput('settings', { payment_resubmit_minutes: 120, ...emitted.at(-1) });
+      fixture.detectChanges();
+    };
+
+    component.fonturRateControl.setValue('2.0' as unknown as number);
+    component.fonturRateControl.markAsDirty();
+    component.onFieldChange();
+    echo();
+    expect(emitted.at(-1)?.fontur_rate_per_mil).toBe(2);
+    expect(String(component.fonturRateControl.value)).toBe('2.0');
+    expect(valid.at(-1)).toBeTrue();
+
+    type(component, '14');
+    expect(valid.at(-1)).toBeFalse();
+    fixture.destroy();
+  });
 });

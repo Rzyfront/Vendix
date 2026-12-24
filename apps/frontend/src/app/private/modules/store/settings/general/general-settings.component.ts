@@ -115,6 +115,17 @@ export class GeneralSettingsComponent {
         relativeTo: this.route,
       });
     });
+
+    // A link to a block of a tab (`…/venta#section-receipts`) lands on that
+    // block. The tab renders after the loading card leaves, hence the timer.
+    effect((onCleanup) => {
+      const { fragment } = this.router.parseUrl(this.currentUrl());
+      if (!fragment || this.store.isLoading()) return;
+      const timer = setTimeout(() =>
+        document.getElementById(fragment)?.scrollIntoView({ block: 'start' }),
+      );
+      onCleanup(() => clearTimeout(timer));
+    });
   }
 
   protected onTabChanged(tabId: string): void {

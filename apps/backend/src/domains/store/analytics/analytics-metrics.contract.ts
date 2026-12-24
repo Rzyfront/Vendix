@@ -867,6 +867,27 @@ export const CASH_INCOME_PAYMENT_STATES = [
 export const REFUND_CASH_OUT_STATES = ['completed', 'approved'] as const;
 
 /**
+ * QUI-1360 — sobrante de un pago en línea que se le devolvió al cliente
+ * («Devolver»): dinero que salió sin fila en `refunds`, una fila por salida
+ * (`surplus.amount`, `surplus.returned_at`). Va en un `CROSS JOIN LATERAL` sobre
+ * `payments p`. Lo abonado a otra venta (`applied`) no sale: sigue en la tienda.
+ *
+ * Solo cuenta si el pago está en {@link CASH_INCOME_PAYMENT_STATES}: el de un
+ * cobro anulado no suma como ingreso, así que su salida tampoco se resta.
+ */
+export const SURPLUS_RETURNED_ROWS_SQL = Prisma.sql`(
+  SELECT
+    (sr.item ->> 'amount')::numeric AS amount,
+    (sr.item ->> 'at')::timestamptz AT TIME ZONE 'UTC' AS returned_at
+  FROM jsonb_array_elements(
+    CASE WHEN jsonb_typeof(p.gateway_response -> 'surplus_resolutions') = 'array'
+      THEN p.gateway_response -> 'surplus_resolutions' ELSE '[]'::jsonb END
+  ) AS sr(item)
+  WHERE sr.item ->> 'kind' = 'returned'
+    AND p.state IN (${sqlStateList([...CASH_INCOME_PAYMENT_STATES])})
+)`;
+
+/**
  * Estados de `refunds` que representan una devolución declarada pero AÚN NO
  * ejecutada. Se reportan como advertencia, nunca se restan de la caja.
  */

@@ -1,6 +1,8 @@
 import {
   Component,
   DestroyRef,
+  Injector,
+  afterNextRender,
   computed,
   HostListener,
   ElementRef,
@@ -25,7 +27,10 @@ import { MultiSelectorComponent } from '../multi-selector/multi-selector.compone
 import { DateRangeFilterComponent } from '../date-range-filter/date-range-filter.component';
 import { DateRangeFilter } from '../../interfaces/date-range-filter.interface';
 
+import { describeOpenRange, shortDay } from '../../utils/date-range-presets.util';
+
 import {
+  ActiveFilterChip,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -44,6 +49,12 @@ import {
  */
 const EMPTY_MULTI_VALUES: string[] = [];
 let optionsDropdownInstanceCounter = 0;
+
+/** Con más opciones que estas, un `select` del panel `adaptive` trae búsqueda. */
+const SEARCHABLE_FROM = 8;
+/** Ancho del panel `adaptive` (rem) con una, dos y tres columnas. */
+const ADAPTIVE_WIDTH_REM = [20, 36, 52];
+const VIEWPORT_MARGIN = 8;
 
 @Component({
   selector: 'app-options-dropdown',
@@ -120,6 +131,15 @@ export class OptionsDropdownComponent {
    */
   readonly iconOnly = input<boolean>(false);
 
+  /**
+   * Opt-in (QUI-1353): panel de filtros que se acomoda a su contenido. Una
+   * columna con pocos filtros y dos o tres con varios, pantalla completa en
+   * celular, filtros activos a la vista (se quitan uno a uno) y listas largas
+   * con búsqueda. Vive en la capa superior del navegador: ningún contenedor
+   * con `overflow` lo recorta. `false` (default) conserva el panel de siempre.
+   */
+  readonly adaptive = input<boolean>(false);
+
   /** Emits when filter values change (after debounce) */
   readonly filterChange = output<FilterValues>();
 
@@ -133,7 +153,9 @@ export class OptionsDropdownComponent {
   readonly actionsTriggerButton = viewChild.required<ElementRef<HTMLButtonElement>>('actionsTriggerButton');
   readonly filtersTriggerButton = viewChild.required<ElementRef<HTMLButtonElement>>('filtersTriggerButton');
 
+  private readonly filtersPanel = viewChild<ElementRef<HTMLElement>>('filtersPanel');
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   readonly isActionsOpen = signal(false);
   readonly isFiltersOpen = signal(false);
@@ -145,6 +167,88 @@ export class OptionsDropdownComponent {
   readonly activeFiltersCount = computed(() =>
     this.countActiveFilters(this.filters(), this.localFilterValues()),
   );
+
+  /** `popover` saca el panel de los contenedores que recortan. */
+  readonly popoverMode =
+    typeof HTMLElement !== 'undefined' && 'showPopover' in HTMLElement.prototype
+      ? 'manual'
+      : null;
+
+  /** `adaptive`: columnas según cuántos filtros haya. */
+  readonly filterColumns = computed(() => {
+    const count = this.filters().length;
+    return count <= 3 ? 1 : count <= 6 ? 2 : 3;
+  });
+
+  /** `adaptive`: posición del panel; `null` = pantalla completa (celular). */
+  readonly panelBox = signal<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+  /** `adaptive`: los filtros no caben a lo alto y el cuerpo se desplaza. */
+  readonly bodyScrolls = signal(false);
+
+  readonly activeFilterChips = computed<ActiveFilterChip[]>(() => {
+    const values = this.localFilterValues();
+    return this.filters()
+      .filter((filter) => this.countActiveFilters([filter], values) > 0)
+      .map((filter) => ({
+        key: filter.key,
+        label: filter.label,
+        value: this.describeFilterValue(filter, values),
+        removable: this.isRemovable(filter, values),
+      }));
+  });
+
+  private describeFilterValue(filter: FilterConfig, values: FilterValues): string {
+    if (filter.type === 'date-range') {
+      const { startKey, endKey } = this.dateRangeKeys(filter);
+      return describeOpenRange(values[startKey], values[endKey]);
+    }
+    const labelOf = (value: string) =>
+      filter.options?.find((o) => String(o.value) === value)?.label ?? value;
+    const value = values[filter.key];
+    if (Array.isArray(value)) {
+      return value.length > 2 ? `${value.length} elegidos` : value.map(labelOf).join(', ');
+    }
+    if (!value) return '';
+    return filter.type === 'date' ? shortDay(value) : labelOf(value);
+  }
+
+  /** Un filtro que siempre tiene valor no se ofrece para quitar. */
+  private isRemovable(filter: FilterConfig, values: FilterValues): boolean {
+    if (filter.disabled) return false;
+    if (filter.type === 'date-range') return !!filter.emptyWhenUnset;
+    return filter.defaultValue === undefined || String(values[filter.key]) !== String(filter.defaultValue);
+  }
+
+  canClearFilter(filter: FilterConfig): boolean {
+    return (
+      this.hasActiveFilter(filter.key) &&
+      (!this.adaptive() || this.isRemovable(filter, this.localFilterValues()))
+    );
+  }
+
+  /** Quita un filtro activo; si tiene valor por defecto, vuelve a él. */
+  removeFilter(key: string): void {
+    const filter = this.filters().find((f) => f.key === key);
+    if (filter?.defaultValue === undefined) {
+      this.onClearFilter(key);
+      return;
+    }
+    const value = filter.defaultValue;
+    this.localFilterValues.update((prev) => ({ ...prev, [key]: value }));
+    this.emitFilterChange();
+  }
+
+  isSearchable(filter: FilterConfig): boolean {
+    return (
+      filter.searchable ??
+      (this.adaptive() && (filter.options?.length ?? 0) > SEARCHABLE_FROM)
+    );
+  }
 
   filterControlId(key: string): string {
     return `${this.filterIdPrefix}-${key}`;
@@ -177,6 +281,23 @@ export class OptionsDropdownComponent {
       if (this.singleAction()) {
         untracked(() => this.isActionsOpen.set(false));
       }
+    });
+
+    // `adaptive`: al pintarse el panel se lleva a la capa superior y se ubica;
+    // se reubica si la página se desplaza o cambia de tamaño.
+    effect((onCleanup) => {
+      const panel = this.filtersPanel()?.nativeElement;
+      if (!panel || !this.adaptive()) return;
+      this.filters();
+      if (this.popoverMode && !panel.matches(':popover-open')) panel.showPopover();
+      const place = () => this.placeAdaptivePanel(panel);
+      untracked(place);
+      document.addEventListener('scroll', place, { capture: true, passive: true });
+      window.addEventListener('resize', place);
+      onCleanup(() => {
+        document.removeEventListener('scroll', place, { capture: true });
+        window.removeEventListener('resize', place);
+      });
     });
 
     // Sync filterValues input → local state.
@@ -275,12 +396,14 @@ export class OptionsDropdownComponent {
     const end = values[endKey];
     const preset = values[presetKey];
 
-    if (typeof start !== 'string' || typeof end !== 'string' || !start || !end) {
-      return undefined;
-    }
+    const start_date = typeof start === 'string' ? start : '';
+    const end_date = typeof end === 'string' ? end : '';
+    // Un filtro opcional puede tener sólo «Desde» o sólo «Hasta».
+    const openEnded = filter.calendar && filter.emptyWhenUnset && !filter.requireBothEnds;
+    if (openEnded ? !start_date && !end_date : !start_date || !end_date) return undefined;
     return {
-      start_date: start,
-      end_date: end,
+      start_date,
+      end_date,
       preset: (typeof preset === 'string' && preset
         ? preset
         : undefined) as DateRangeFilter['preset'],
@@ -367,6 +490,51 @@ export class OptionsDropdownComponent {
     );
   }
 
+  /** Bajo el botón, alineado a su derecha y siempre dentro de la ventana. */
+  private placeAdaptivePanel(panel: HTMLElement): void {
+    const viewportWidth = document.documentElement.clientWidth;
+    const viewportHeight = window.innerHeight;
+    if (viewportWidth < 768) {
+      this.panelBox.set(null);
+      this.bodyScrolls.set(true);
+      return;
+    }
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const trigger = this.dropdownContainer().nativeElement.getBoundingClientRect();
+    const width = Math.min(
+      ADAPTIVE_WIDTH_REM[this.filterColumns() - 1] * rem,
+      viewportWidth - 2 * VIEWPORT_MARGIN,
+    );
+    const left = Math.min(
+      Math.max(trigger.right - width, VIEWPORT_MARGIN),
+      viewportWidth - width - VIEWPORT_MARGIN,
+    );
+    const below = viewportHeight - trigger.bottom - 2 * VIEWPORT_MARGIN;
+    const maxHeight = Math.max(below, Math.min(20 * rem, viewportHeight - 2 * VIEWPORT_MARGIN));
+    const top = Math.max(
+      VIEWPORT_MARGIN,
+      Math.min(trigger.bottom + VIEWPORT_MARGIN, viewportHeight - maxHeight - VIEWPORT_MARGIN),
+    );
+    const previous = this.panelBox();
+    if (
+      previous?.top !== top ||
+      previous.left !== left ||
+      previous.width !== width ||
+      previous.maxHeight !== maxHeight
+    ) {
+      this.panelBox.set({ top, left, width, maxHeight });
+    }
+    // Con el ancho ya aplicado se sabe si los filtros caben sin desplazarse.
+    afterNextRender(
+      () => {
+        const sections = panel.querySelector<HTMLElement>('.filters-grid');
+        const chrome = panel.offsetHeight - (sections?.parentElement?.offsetHeight ?? 0);
+        this.bodyScrolls.set((sections?.offsetHeight ?? 0) + chrome > maxHeight);
+      },
+      { injector: this.injector },
+    );
+  }
+
   closeAllDropdowns(): void {
     this.isActionsOpen.set(false);
     this.isFiltersOpen.set(false);
@@ -389,7 +557,9 @@ export class OptionsDropdownComponent {
 
   @HostListener('keydown.escape')
   onEscapeKey(): void {
+    const returnFocus = this.adaptive() && this.isFiltersOpen();
     this.closeDropdown();
+    if (returnFocus) this.filtersTriggerButton().nativeElement.focus();
   }
 
   @HostListener('window:scroll')
