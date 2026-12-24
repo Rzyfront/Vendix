@@ -374,7 +374,7 @@ export function createInventoryTransferTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Busca de una vez varios productos que se van a mover entre bodegas, por nombre o SKU. Úsala para «quiero pasar gaseosas y arroz a la otra bodega». No la uses para buscar en el catálogo fuera de un traslado (find_product). Requiere permiso de traslados y la bodega de origen (get_inventory_locations). Devuelve, por búsqueda, hasta 10 filas de producto y variante con lo disponible en origen, y en destino solo si envías to_location_id. Úsala antes de create_stock_transfer para tener los ids exactos; si hay varias variantes y la persona no dijo cuál, pregúntale. Ejemplo: {"from_location_id":3,"to_location_id":5,"searches":["gaseosa 1.5","arroz"]}.',
+        'Busca de una vez varios productos que se van a mover entre bodegas, por nombre o SKU. Úsala para «quiero pasar gaseosas y arroz a la otra bodega». No la uses para buscar en el catálogo fuera de un traslado (find_products). Requiere permiso de traslados y la bodega de origen (get_inventory_locations). Devuelve, por búsqueda, hasta 10 filas de producto y variante con lo disponible en origen, y en destino solo si envías to_location_id. Úsala antes de create_stock_transfer para tener los ids exactos; si hay varias variantes y la persona no dijo cuál, pregúntale. Ejemplo: {"from_location_id":3,"to_location_id":5,"searches":["gaseosa 1.5","arroz"]}.',
       parameters: {
         type: 'object',
         properties: {

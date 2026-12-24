@@ -375,7 +375,7 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Muestra la identidad fiscal: NIT, razón social, dirección fiscal, responsabilidades, régimen y CIIU. Úsala para «cuál es mi NIT» o «qué responsabilidades tengo». No la uses para saber si cada área está activa (get_fiscal_status) ni para si se factura por tienda o consolidado (get_fiscal_scope). No tiene requisitos. Devuelve los datos de la organización si factura con un solo NIT; si no, los de la tienda. Míralo antes de explicar cualquier cifra fiscal.',
+        'Muestra la identidad fiscal: NIT, razón social, dirección fiscal, responsabilidades, régimen y CIIU. Úsala para «cuál es mi NIT» o «qué responsabilidades tengo». No la uses para saber si cada área está activa (get_fiscal_status) ni para si se factura por tienda o consolidado (get_operating_scope). No tiene requisitos. Devuelve los datos de la organización si factura con un solo NIT; si no, los de la tienda. Míralo antes de explicar cualquier cifra fiscal.',
       parameters: {
         type: 'object',
         properties: {},
@@ -596,6 +596,11 @@ export function createSettingsAdminTools(
       version: '1',
       domain: 'settings-admin',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_operating_scope',
+        preset: { view: 'fiscal' },
+        when: (args) => args.view === 'fiscal',
+      },
       description:
         'Dice si cada tienda factura con su propio NIT o la organización con uno solo, y si las tiendas comparten datos. Úsala para «facturamos por tienda o consolidado» antes de explicar reportes por NIT. No la uses para el NIT en sí (get_fiscal_data) ni para cambiarlo (migrate_fiscal_scope). No tiene requisitos. Avisa si la combinación es inválida: tiendas separadas con un solo NIT. Devuelve ambos alcances y su significado.',
       parameters: {
@@ -1212,10 +1217,17 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Dice si las tiendas de la organización comparten inventario, proveedores y compras o trabajan cada una por su lado. Úsala para «mis tiendas comparten inventario». No la uses para la facturación por NIT (get_fiscal_scope) ni para cambiar el alcance fiscal (migrate_fiscal_scope). No tiene requisitos. Avisa si la combinación es inválida: tiendas separadas con un solo NIT. Devuelve ambos alcances y su significado.',
+        'Dice si las tiendas de la organización comparten inventario, proveedores y compras o trabajan cada una por su lado, y si facturan con un solo NIT o cada una con el suyo. Úsala para «mis tiendas comparten inventario», «facturamos por tienda o consolidado» o «quiero facturar todo con un solo NIT». No la uses para el NIT en sí (get_fiscal_data). No tiene requisitos. Avisa si la combinación es inválida: tiendas separadas con un solo NIT. Devuelve ambos alcances y su significado. No los cambia: eso se hace en el panel de la organización, en Configuración › Modo fiscal; díselo así a la persona y nunca digas que se cambió.',
       parameters: {
         type: 'object',
-        properties: {},
+        properties: {
+          view: {
+            type: 'string',
+            enum: ['operating', 'fiscal'],
+            description:
+              'Qué alcance explicar: operating (por defecto) o fiscal, el del NIT.',
+          },
+        },
       },
       requiredPermissions: [PERM_SETTINGS_READ],
       handler: guard(async (_args, context) => {
@@ -1251,8 +1263,9 @@ export function createSettingsAdminTools(
       version: '2',
       domain: 'settings-admin',
       readOnly: true,
+      orgPanelOnly: true,
       description:
-        'Responde cuando piden cambiar de un NIT por tienda a uno consolidado, o al revés: aquí no se puede hacer. Úsala para «quiero facturar todo con un solo NIT». No la uses para consultar el alcance actual (get_fiscal_scope) ni para cambiar los datos del NIT (update_fiscal_data). Requiere hacerse en el panel de la organización, en Configuración › Modo fiscal, por eso no cambia nada. Devuelve ese aviso: repítelo a la persona; nunca digas que se cambió.',
+        'Responde cuando piden cambiar de un NIT por tienda a uno consolidado, o al revés: aquí no se puede hacer. Úsala para «quiero facturar todo con un solo NIT». No la uses para consultar el alcance actual (get_operating_scope) ni para cambiar los datos del NIT (update_fiscal_data). Requiere hacerse en el panel de la organización, en Configuración › Modo fiscal, por eso no cambia nada. Devuelve ese aviso: repítelo a la persona; nunca digas que se cambió.',
       parameters: {
         type: 'object',
         properties: {
@@ -1268,7 +1281,7 @@ export function createSettingsAdminTools(
         JSON.stringify({
           error: FISCAL_SCOPE_MIGRATION_ORG_ONLY,
           next_step:
-            'Repite el mensaje a la persona tal cual. Si quiere ver el alcance actual, usa get_fiscal_scope.',
+            'Repite el mensaje a la persona tal cual. Si quiere ver el alcance actual, usa get_operating_scope.',
         }),
     },
   ];

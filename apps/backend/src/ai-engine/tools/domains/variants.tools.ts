@@ -307,7 +307,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       return failure(
         label,
         'product_id inválido.',
-        'Usa find_product para obtener el product_id antes de crear la variante.',
+        'Usa find_products para obtener el product_id antes de crear la variante.',
       );
     }
 
@@ -327,7 +327,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       return failure(
         label,
         `No existe un producto con id ${productId} en esta tienda.`,
-        'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+        'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       );
     }
 
@@ -799,13 +799,13 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Crea una variante (talla, color, presentación o paquete) dentro de un producto que ya existe. Úsala para «agrégale la talla M» o «ahora también la vendo en caja por 12». No la uses para crear un producto nuevo (create_product) ni para cargar existencias de una variante ya creada (adjust_stock). Requiere el producto, ubicado con find_product, activo, sin pedidos apartando unidades y que no sea insumo de una receta. El SKU es obligatorio y único dentro del producto; sin precio propio hereda el del producto y los precios van sin impuestos. Devuelve el número de la variante, SKU, nombre y si maneja inventario. Ejemplo: {"product_id":101,"sku":"COCA-1L","name":"Pet 1L","price_override":5000}',
+        'Crea una variante (talla, color, presentación o paquete) dentro de un producto que ya existe. Úsala para «agrégale la talla M» o «ahora también la vendo en caja por 12». No la uses para crear un producto nuevo (create_product) ni para cargar existencias de una variante ya creada (adjust_stock). Requiere el producto, ubicado con find_products, activo, sin pedidos apartando unidades y que no sea insumo de una receta. El SKU es obligatorio y único dentro del producto; sin precio propio hereda el del producto y los precios van sin impuestos. Devuelve el número de la variante, SKU, nombre y si maneja inventario. Ejemplo: {"product_id":101,"sku":"COCA-1L","name":"Pet 1L","price_override":5000}',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'Número del producto, que sale de find_product.',
+            description: 'Número del producto, que sale de find_products.',
           },
           sku: {
             type: 'string',

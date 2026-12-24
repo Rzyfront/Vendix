@@ -1175,7 +1175,7 @@ describe('orders.tools · contrato T4', () => {
       const answer = await run(tools, 'create_order', { items: ITEMS });
 
       expect(answer.error).toContain('Coca Cola 1L: pide 2, hay 1 disponibles');
-      expect(answer.next_step).toContain('check_stock_availability');
+      expect(answer.next_step).toContain('get_stock_levels');
       expect(deps.ordersService.create).not.toHaveBeenCalled();
     });
 
@@ -1205,7 +1205,7 @@ describe('orders.tools · contrato T4', () => {
       const answer = await run(tools, 'create_order', { items: ITEMS });
 
       expect(answer.error).toContain('Coca Cola 1L: pide 2, hay 0 disponibles');
-      expect(answer.next_step).toContain('check_stock_availability');
+      expect(answer.next_step).toContain('get_stock_levels');
       expect(deps.ordersService.create).toHaveBeenCalledTimes(1);
     });
 

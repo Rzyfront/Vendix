@@ -23,6 +23,7 @@ import {
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { refusedWrite, toolFailure } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
+import { givenArg } from '../tool-args.validator';
 
 /**
  * Familia fiscal de Vexi (fiscal-ops): 7 reads + 7 writes.
@@ -420,10 +421,27 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Resume cómo está la tienda con sus impuestos. Úsala para «¿cómo vamos con impuestos?» o «¿qué se vence?». No la uses para listar todas las obligaciones (list_fiscal_obligations) ni para saber qué falta configurar (get_fiscal_checklist). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve conteos de obligaciones por vencer, vencidas y bloqueadas, borradores listos, documentos rechazados por la DIAN, cierres abiertos, montos estimados y finales, y las próximas 10 obligaciones.',
+        'Resume cómo está la tienda con sus impuestos, su configuración fiscal o un mes. Úsala para «¿cómo vamos con impuestos?» o «¿qué se vence?» (summary), «¿qué me falta para facturar?» o «¿por qué no puedo emitir?» (pending), «¿está bien mi configuración fiscal?» y antes de proponer cambios fiscales (setup), y «¿cómo va julio?» o antes de proponer obligaciones, declaraciones o cierres (month). No la uses para listar todas las obligaciones (list_fiscal_obligations), el estado de cada área (get_fiscal_status) ni los controles de un cierre (run_close_checks). Requiere que la tienda tenga su identidad fiscal (NIT) configurada, salvo pending. Devuelve, en summary, conteos de obligaciones por vencer, vencidas y bloqueadas, borradores, documentos rechazados por la DIAN, cierres abiertos, montos y las próximas 10 obligaciones; en pending, si ya puedes facturar y cada pendiente con la pantalla donde se resuelve; en setup, porcentaje, lo que bloquea y cómo resolverlo; en month, cada etapa del mes con sus asientos, declaraciones y cierre.',
       parameters: {
         type: 'object',
-        properties: {},
+        properties: {
+          view: {
+            type: 'string',
+            enum: ['summary', 'pending', 'setup', 'month'],
+            description:
+              'summary (por defecto): vencimientos y montos. pending: lo que falta para facturar. setup: revisión de la configuración. month: en qué va un mes; exige year y month.',
+          },
+          year: { type: 'number', description: 'Con month: año (ej. 2026).' },
+          month: { type: 'number', description: 'Con month: mes (1-12).' },
+          limit: {
+            type: 'number',
+            description: 'Con pending: cuántos traer (por defecto 30, máximo 100).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Con pending: desde cuál seguir (por defecto 0).',
+          },
+        },
       },
       requiredPermissions: [PERM_DASHBOARD],
       handler: guard(async (_args, context) => {
@@ -699,6 +717,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_fiscal_overview',
+        preset: { view: 'month' },
+        when: (args) =>
+          args.view === 'month' ||
+          (!givenArg(args.view) && givenArg(args.month)),
+      },
       description:
         'Muestra en qué va el mes fiscal. Úsala para «¿cómo va julio?» o como mapa antes de proponer obligaciones, declaraciones o cierres. No la uses para el resumen de vencimientos (get_fiscal_overview) ni para los controles de un cierre (list_close_sessions). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve, por etapa, ventas, compras y nómina, más asientos, declaraciones, obligaciones y cierre del mes. Solo lectura.',
       parameters: {
@@ -1527,7 +1552,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Vuelve a correr los controles de un cierre fiscal (asientos en borrador, documentos pendientes ante la DIAN, conciliaciones) y guarda el resultado. No cierra nada: solo evalúa. Úsala para «revisa si ya puedo cerrar el mes». No la uses para cerrar (close_fiscal_session) ni para la configuración fiscal (get_fiscal_checklist). Requiere que la tienda tenga su identidad fiscal (NIT) configurada y un cierre que no esté cerrado ni cancelado (búscalo con list_close_sessions). Las excepciones manuales auditadas se conservan. Devuelve cada control y el resumen.',
+        'Vuelve a correr los controles de un cierre fiscal (asientos en borrador, documentos pendientes ante la DIAN, conciliaciones) y guarda el resultado. No cierra nada: solo evalúa. Úsala para «revisa si ya puedo cerrar el mes». No la uses para cerrar (close_fiscal_session) ni para la configuración fiscal (get_fiscal_overview con view=setup). Requiere que la tienda tenga su identidad fiscal (NIT) configurada y un cierre que no esté cerrado ni cancelado (búscalo con list_close_sessions). Las excepciones manuales auditadas se conservan. Devuelve cada control y el resumen.',
       parameters: {
         type: 'object',
         properties: {
@@ -1639,7 +1664,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Cierra un cierre fiscal y su periodo: es la acción de control más fuerte y en la práctica no tiene reversa. Úsala para «cierra el mes». No la uses para solo revisar (run_close_checks) ni para ver los cierres (list_close_sessions). Requiere que la tienda tenga su identidad fiscal (NIT) configurada, el cierre aprobado o listo y sin controles bloqueantes fallidos; el anual exige año terminado, los 12 meses cerrados y ser dueño o administrador. Antes usa list_close_sessions, get_fiscal_checklist y run_close_checks. Los controles se validan de nuevo al aplicar. Devuelve el cierre y su periodo ya cerrados.',
+        'Cierra un cierre fiscal y su periodo: es la acción de control más fuerte y en la práctica no tiene reversa. Úsala para «cierra el mes». No la uses para solo revisar (run_close_checks) ni para ver los cierres (list_close_sessions). Requiere que la tienda tenga su identidad fiscal (NIT) configurada, el cierre aprobado o listo y sin controles bloqueantes fallidos; el anual exige año terminado, los 12 meses cerrados y ser dueño o administrador. Antes usa list_close_sessions, get_fiscal_overview (view=setup) y run_close_checks. Los controles se validan de nuevo al aplicar. Devuelve el cierre y su periodo ya cerrados.',
       parameters: {
         type: 'object',
         properties: {
@@ -1766,8 +1791,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_fiscal_overview',
+        preset: { view: 'setup' },
+        when: (args) => args.view === 'setup',
+      },
       description:
-        'Revisa la configuración fiscal de la tienda (identidad, DIAN, cuentas, periodos, impuestos, mapeos y numeración). Úsala para «¿está bien mi configuración fiscal?» y antes de proponer cambios fiscales: si algo falta, manda a la persona a configurarlo. No la uses para «¿qué me falta para facturar?» (get_fiscal_wizard_pending_items) ni para los controles de un cierre (run_close_checks). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve porcentaje, lo que bloquea y cómo resolver cada punto.',
+        'Revisa la configuración fiscal de la tienda (identidad, DIAN, cuentas, periodos, impuestos, mapeos y numeración). Úsala para «¿está bien mi configuración fiscal?» y antes de proponer cambios fiscales: si algo falta, manda a la persona a configurarlo. No la uses para «¿qué me falta para facturar?» (get_fiscal_overview) ni para los controles de un cierre (run_close_checks). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve porcentaje, lo que bloquea y cómo resolver cada punto.',
       parameters: {
         type: 'object',
         properties: {},

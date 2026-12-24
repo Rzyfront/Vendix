@@ -197,7 +197,10 @@ export function buildToolDocument(
     examples: validated,
     dependencies: [...(tool.discovery?.dependencies ?? [])].sort(),
     // How a merchant asks for it: versioned in code, part of the hash (an edit reindexes).
-    queries: [...(TOOL_DISCOVERY_QUERIES_ES[tool.name] ?? [])],
+    // What they used to ask the tools that joined this one finds it too.
+    queries: [tool.name, ...[...aliases].sort()].flatMap(
+      (name) => TOOL_DISCOVERY_QUERIES_ES[name] ?? [],
+    ),
   };
   const content = stableJson(metadata);
   // Normalizer is intentionally bounded; normalize each field chunk, not just the first 500 chars.
@@ -458,6 +461,60 @@ function wordsOf(doc: ToolDocument): Set<string> {
     documentWords.set(doc, words);
   }
   return words;
+}
+
+/** How alike two words are, 0..1: same family («facturando»/«factura») or a typo. */
+function wordLikeness(a: string, b: string): number {
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix])
+    prefix++;
+  const family = prefix >= 4 ? prefix / Math.min(a.length, b.length) : 0;
+  const pairs = (word: string) =>
+    Array.from({ length: word.length - 1 }, (_, i) => word.slice(i, i + 2));
+  const left = pairs(a);
+  const right = pairs(b);
+  const total = left.length + right.length;
+  let shared = 0;
+  for (const pair of left) {
+    const at = right.indexOf(pair);
+    if (at < 0) continue;
+    right.splice(at, 1);
+    shared++;
+  }
+  return Math.max(family, (2 * shared) / total);
+}
+
+/**
+ * Second look when no layer found evidence: the words of the message against
+ * the words of each tool, by likeness instead of equality. Every tool scores
+ * the sum of its best word per term, counting only what reaches `floor`.
+ */
+export function wideToolScores(
+  query: string,
+  docs: ToolDocument[],
+  floor: number,
+): Record<string, number> {
+  const terms = tokenizeIntent(query).filter((term) => term.length >= 4);
+  const scores: Record<string, number> = {};
+  if (!terms.length) return scores;
+  const likeness = new Map<string, number[]>();
+  for (const doc of docs) {
+    const best = terms.map(() => 0);
+    for (const word of wordsOf(doc)) {
+      if (word.length < 4) continue;
+      let row = likeness.get(word);
+      if (!row) {
+        row = terms.map((term) => wordLikeness(term, word));
+        likeness.set(word, row);
+      }
+      row.forEach((value, i) => {
+        if (value >= floor && value > best[i]) best[i] = value;
+      });
+    }
+    const score = best.reduce((sum, value) => sum + value, 0);
+    if (score > 0) scores[doc.name] = score;
+  }
+  return scores;
 }
 
 /**

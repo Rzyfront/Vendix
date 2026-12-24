@@ -3,7 +3,7 @@
   "name": "cierre-contable",
   "description": "Cerrar un período fiscal de la entidad correcta tras comprobar balance/ledger y verificar estado, sin inventar asientos.",
   "metadata": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -19,7 +19,7 @@
         "version": "1"
       },
       {
-        "name": "get_account_ledger",
+        "name": "get_subsidiary_ledger",
         "version": "1"
       },
       {
@@ -79,13 +79,14 @@
       {
         "id": "ledger",
         "section": "steps",
-        "tool": "get_account_ledger",
+        "tool": "get_subsidiary_ledger",
         "instruction": "Consultar auxiliares requeridos por discrepancias, sin crear asientos de cuadre.",
         "depends_on": [
           "balance"
         ],
         "approval": "none",
         "arguments": {
+          "view": "balances",
           "account_code": "${inputs.account_code}"
         }
       },
@@ -261,7 +262,7 @@ Si el balance no cuadra o hay pendientes, cargar discrepancy-preflight antes de 
 ## steps
 - `period` (inicio) → `list_fiscal_periods` v1: Identificar período y accounting_entity fiscal, no confundir scope operativo.
 - `balance` (period) → `get_trial_balance` v1: Comprobar débitos/créditos, totalidad y precondiciones.
-- `ledger` (balance) → `get_account_ledger` v1: Consultar auxiliares requeridos por discrepancias, sin crear asientos de cuadre.
+- `ledger` (balance) → `get_subsidiary_ledger` v1: Consultar auxiliares requeridos por discrepancias, sin crear asientos de cuadre.
 - `close` (ledger) → `close_fiscal_period` v1: Proponer cierre irreversible solo si checks del dominio permiten; consentimiento específico.
 Las dependencias son orden lógico, no scheduler automático. Reutilizar IDs/evidencia del objetivo sin repetir descubrimiento; revalidar stock, saldo y estado antes de proponer cambios. Una tool resuelta con error/pending/unknown nunca prueba éxito.
 

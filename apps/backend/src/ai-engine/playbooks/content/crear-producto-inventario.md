@@ -3,7 +3,7 @@
   "name": "crear-producto-inventario",
   "description": "Preparar alta de producto con precio base, variante y stock inicial por ubicación; solo preparación, sin escribir.",
   "metadata": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -11,7 +11,7 @@
     "workflow_key": "crear-producto-inventario",
     "tool_contracts": [
       {
-        "name": "find_product",
+        "name": "find_products",
         "version": "1"
       },
       {
@@ -100,7 +100,7 @@
       {
         "id": "duplicate",
         "section": "steps",
-        "tool": "find_product",
+        "tool": "find_products",
         "instruction": "Buscar nombre/SKU y no duplicar.",
         "depends_on": [],
         "approval": "none",
@@ -176,7 +176,7 @@
         "observations": [
           {
             "step_id": "duplicate",
-            "tool": "find_product",
+            "tool": "find_products",
             "status": "ok",
             "fresh": true,
             "complete": true,
@@ -217,7 +217,7 @@
         "observations": [
           {
             "step_id": "duplicate",
-            "tool": "find_product",
+            "tool": "find_products",
             "status": "ok",
             "fresh": true,
             "complete": true,
@@ -270,7 +270,7 @@ Resolver permisos actuales y tools/versiones del metadata, app/industria, scope 
 Variantes usan price_override, no base_price. Nunca crear stock base en producto con variantes ni persistir final_price; stock_levels es fuente. El verificador demuestra preparación, no una mutación.
 
 ## steps
-- `duplicate` (inicio) → `find_product` v1: Buscar nombre/SKU y no duplicar.
+- `duplicate` (inicio) → `find_products` v1: Buscar nombre/SKU y no duplicar.
 - `locations` (duplicate) → `get_inventory_locations` v1: Resolver ubicación activa.
 - `create` (locations) → `create_product` v1: SOLO DOCUMENTAL: alta legacy con consentimiento propio, no ejecutar en preparación-only.
 - `stock` (create) → `adjust_stock` v1: SOLO DOCUMENTAL: la carga inicial real va con su propia aprobación, fuera de este proceso.
