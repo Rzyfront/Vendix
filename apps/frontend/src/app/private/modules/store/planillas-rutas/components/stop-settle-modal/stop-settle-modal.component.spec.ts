@@ -74,7 +74,7 @@ describe('StopSettleModalComponent — parada prepagada', () => {
 
     const text = (document.body.textContent || '') + (fixture.nativeElement.textContent || '');
     expect(text).toContain('Pagada');
-    expect(text).not.toContain('Recaudado (efectivo)');
+    expect(text).not.toContain('Recaudado');
   });
 
   it('datáfono pendiente: dice «Por cobrar con datáfono», no «Pagada», y entrega con recaudo 0', async () => {
@@ -88,7 +88,7 @@ describe('StopSettleModalComponent — parada prepagada', () => {
     expect(text).toContain('$200');
     expect(text).toContain('«Registrar pago»');
     expect(text).not.toContain('Pagada');
-    expect(text).not.toContain('Recaudado (efectivo)');
+    expect(text).not.toContain('Recaudado');
     expect(submitAndCapture()).toEqual(
       jasmine.objectContaining({ result: 'delivered', collected_amount: 0 }),
     );
@@ -217,5 +217,84 @@ describe('StopSettleModalComponent — entrega parcial', () => {
     component.submit();
     expect(dto!.result).toBe('delivered');
     expect(dto!.partial_items).toBeUndefined();
+  });
+});
+
+describe('StopSettleModalComponent — recaudo combinado y rechazo (QUI-1376)', () => {
+  let component: StopSettleModalComponent;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [StopSettleModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(StopSettleModalComponent);
+    fixture.componentRef.setInput('stop', {
+      id: 57,
+      stop_sequence: 3,
+      status: 'pending',
+      is_prepaid: false,
+      dispatch_note: { dispatch_number: 'REM-3', customer_name: 'Cliente' },
+    });
+    fixture.componentRef.setInput('grandTotal', 595);
+    fixture.componentRef.setInput('isPrepaid', false);
+    fixture.componentRef.setInput('pendingAmount', 595);
+    component = fixture.componentInstance;
+    component.ngOnInit();
+  });
+
+  const submitted = (): SettleStopDto | undefined => {
+    let dto: SettleStopDto | undefined;
+    component.submitted.subscribe((d) => (dto = d));
+    component.submit();
+    return dto;
+  };
+
+  it('el efectivo toma lo que falta y se envía el monto de cada medio', () => {
+    component.paymentMethod = 'mixed';
+    expect(component.mixedCash).toBe(595);
+    component.mixedTransfer = 200;
+    component.mixedCard = 95;
+    expect(component.mixedCash).toBe(300);
+
+    expect(submitted()).toEqual(
+      jasmine.objectContaining({
+        collected_amount: 595,
+        payment_breakdown: { cash: 300, transfer: 200, card: 95 },
+      }),
+    );
+  });
+
+  it('si los medios no suman lo que se debe, no deja confirmar', () => {
+    component.paymentMethod = 'mixed';
+    component.mixedCash = 300;
+    component.mixedTransfer = 200;
+    expect(component.canConfirm()).toBeFalse();
+    expect(submitted()).toBeUndefined();
+  });
+
+  it('con un solo medio no envía desglose', () => {
+    component.paymentMethod = 'transfer';
+    const dto = submitted()!;
+    expect(dto.payment_method).toBe('transfer');
+    expect(dto.payment_breakdown).toBeUndefined();
+  });
+
+  it('un rechazo va sin dinero y con el motivo escrito', () => {
+    component.result = 'rejected';
+    component.rejectReason = '  No estaba  ';
+    expect(submitted()).toEqual(
+      jasmine.objectContaining({
+        result: 'rejected',
+        collected_amount: 0,
+        reason: 'No estaba',
+      }),
+    );
   });
 });

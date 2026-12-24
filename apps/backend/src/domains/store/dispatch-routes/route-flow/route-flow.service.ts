@@ -1356,9 +1356,20 @@ export class RouteFlowService {
       // Integer-cents formula shared with the frontend partial-delivery editor
       // (`round(cents(total) × qty / dispatched)`): any other operation order
       // diverges at half-cent boundaries and the exact-collection check 400s.
-      undeliveredCents += Math.round(
+      const backCents = Math.round(
         (Math.round(lineTotal * 100) * qty) / dispatched,
       );
+      undeliveredCents += backCents;
+      const discountBack = Math.round(discount * ratio * 100) / 100;
+      let taxBack = Math.round(tax * ratio * 100) / 100;
+      // The rounding cent goes to the tax, so the return note is worth exactly
+      // what stops being collected.
+      const drift =
+        backCents -
+        Math.round((unit_price * qty - discountBack + taxBack) * 100);
+      if (tax > 0 && Math.abs(drift) <= 2) {
+        taxBack = Math.max(Math.round(taxBack * 100) + drift, 0) / 100;
+      }
       lines.push({
         dispatch_note_item_id: line.id,
         product_id: line.product_id,
@@ -1369,8 +1380,8 @@ export class RouteFlowService {
         ordered_quantity: qty,
         undelivered_quantity: qty,
         unit_price,
-        discount_amount: Math.round(discount * ratio * 100) / 100,
-        tax_amount: Math.round(tax * ratio * 100) / 100,
+        discount_amount: discountBack,
+        tax_amount: taxBack,
         reason: item.reason,
         reason_note: item.reason_note?.trim() || undefined,
         disposition: item.disposition,
