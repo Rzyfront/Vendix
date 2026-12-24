@@ -4342,6 +4342,25 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     return { state, update, error, ship };
   };
 
+  it('QUI-1224: al guardar una orden modificada, la caja conserva su presentación', () => {
+    const { state, update } = prepareShippingEdit();
+    const base = { itemType: 'product', quantity: 1, taxAmount: 0 };
+    fixture.componentRef.setInput('cartState', {
+      ...state,
+      items: [
+        { ...base, product: { id: '7', name: 'Cerveza' }, unitPrice: 30000, finalPrice: 30000, totalPrice: 30000,
+          applied_price_tier_id: 5, is_package_unit: true, units_per_package: 6 },
+        { ...base, product: { id: '7', name: 'Cerveza' }, unitPrice: 6000, finalPrice: 6000, totalPrice: 6000 },
+      ],
+    });
+    fixture.detectChanges();
+
+    component.onPrimaryConfirm();
+
+    const items = update.calls.mostRecent().args[1].items;
+    expect(items.map((item: any) => item.applied_price_tier_id ?? null)).toEqual([5, null]);
+  });
+
   it('QUI-1357: el editor recibe el motivo solo en la línea con precio cambiado', () => {
     const { state, update } = prepareShippingEdit();
     const base = { itemType: 'product', quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 };

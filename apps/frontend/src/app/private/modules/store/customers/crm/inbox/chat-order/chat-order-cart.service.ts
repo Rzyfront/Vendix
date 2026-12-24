@@ -10,6 +10,7 @@ import type { AddToCartRequest, CartItem } from '../../../../pos/models/cart.mod
 import type { PosCustomer } from '../../../../pos/models/customer.model';
 import { PosApiService } from '../../../../pos/services/pos-api.service';
 import { PosCartService } from '../../../../pos/services/pos-cart.service';
+import { PosCashRegisterService } from '../../../../pos/services/pos-cash-register.service';
 import {
   PosProductOptionGroup,
   PosProductOptionsService,
@@ -26,6 +27,10 @@ import {
   capturesInSaleUnit,
   weighMaxFor,
 } from '../../../../pos/utils/manual-weigh.util';
+import {
+  REGISTER_REQUIRED_MESSAGE,
+  isRegisterStockGateActive,
+} from '../../../../pos/utils/register-stock-gate.util';
 import { posProductNeedsSchedule } from '../../../../pos/utils/pos-service-schedule.util';
 import { acceptsTier } from '../../../../pos/utils/customer-tier-prompt.util';
 import type { PriceTier } from '../../../../price-tiers/interfaces';
@@ -82,6 +87,7 @@ export class ChatOrderCartService {
   private readonly money = inject(CurrencyFormatService);
   private readonly auth = inject(AuthFacade);
   private readonly tiers = inject(PriceTierCacheService);
+  private readonly cashRegister = inject(PosCashRegisterService);
 
   readonly state = this.cart.cartState.asReadonly();
   readonly total = computed(() => this.state().summary?.total ?? 0);
@@ -92,6 +98,10 @@ export class ChatOrderCartService {
   /** Products being read right now: their lines wait, they are not «without add-ons». */
   private readonly reading = signal<readonly number[]>([]);
   private readonly failedProducts = signal<ReadonlySet<number>>(new Set());
+  /** Products that did not come because the person has no open register. */
+  private readonly registerProducts = signal<ReadonlySet<number>>(new Set());
+  /** The last search came empty for the same reason. */
+  readonly searchNeedsRegister = signal(false);
   private promotions: unknown[] | null = null;
   /** The total on screen may be higher than the one the server saves. */
   readonly promotionsFailed = signal(false);
@@ -156,7 +166,12 @@ export class ChatOrderCartService {
           missing.length,
         ),
       );
+      const needsRegister = await this.needsRegister(page.products);
       this.remember(page.products);
+      this.registerProducts.update((set) => {
+        const others = [...set].filter((id) => !missing.includes(id));
+        return new Set(needsRegister ? [...others, ...missing] : others);
+      });
       this.failedProducts.update(
         (set) => new Set([...set].filter((id) => !missing.includes(id))),
       );
@@ -174,8 +189,24 @@ export class ChatOrderCartService {
         12,
       ),
     );
+    this.searchNeedsRegister.set(await this.needsRegister(page.products));
     this.remember(page.products);
     return page.products;
+  }
+
+  /**
+   * Same rule as the POS: under «Bodega de la caja» the catalog comes empty until
+   * the person opens a register. Only an empty answer is worth asking about.
+   */
+  private async needsRegister(found: Product[]): Promise<boolean> {
+    const scope = this.productService.getPosStockScope();
+    if (found.length || !isRegisterStockGateActive(scope, this.cashRegister.activeSession())) {
+      return false;
+    }
+    return isRegisterStockGateActive(
+      scope,
+      await firstValueFrom(this.cashRegister.fetchActiveSession()),
+    );
   }
 
   /** Add-ons and way of measuring of the chosen products. */
@@ -449,8 +480,11 @@ export class ChatOrderCartService {
         return { kind: 'product', text: 'Elige el producto o quita esta línea.' };
       }
       if (reading) return { kind: 'loading', text: 'Cargando el producto…' };
-      return this.failedProducts().has(line.product_id)
-        ? { kind: 'product', text: 'No se pudo cargar el producto.', retry: true }
+      if (this.failedProducts().has(line.product_id)) {
+        return { kind: 'product', text: 'No se pudo cargar el producto.', retry: true };
+      }
+      return this.registerProducts().has(line.product_id)
+        ? { kind: 'product', text: REGISTER_REQUIRED_MESSAGE, retry: true }
         : { kind: 'product', text: 'Este producto ya no está a la venta: elige otro.' };
     }
     if (posProductNeedsSchedule(product)) {
