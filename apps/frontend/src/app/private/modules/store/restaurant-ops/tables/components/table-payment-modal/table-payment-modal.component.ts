@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import {
   ModalComponent,
@@ -10,6 +10,9 @@ import type { PaymentSubmit } from '../../../../../../../shared/components/index
 import type { PaymentLeg } from '../../../../../../../shared/components/payment-collector/payment-collector.model';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
+import { PosSellerCodeService } from '../../../../pos/services/pos-seller-code.service';
+import { PosSellerCodeFieldComponent } from '../../../../pos/components/pos-seller-code-field/pos-seller-code-field.component';
 import {
   PaymentPendingView,
   TablePaymentLeg,
@@ -56,6 +59,8 @@ import {
  * Zoneless + Signals: every template-read piece of state is a signal.
  */
 export interface TablePaymentSubmit {
+  /** QUI-1284 — código de vendedor, solo si la cuenta no traía vendedor. */
+  seller_code?: string;
   store_payment_method_id: number;
   amount_received?: number;
   payment_reference?: string;
@@ -128,6 +133,8 @@ export type TablePaymentMode = 'pos' | 'confirm';
     IconComponent,
     CurrencyPipe,
     PaymentModalComponent,
+    PosSellerCodeFieldComponent,
+    PaymentReceiptControlComponent,
   ],
   templateUrl: './table-payment-modal.component.html',
   styleUrl: './table-payment-modal.component.scss',
@@ -148,10 +155,16 @@ export class TablePaymentModalComponent {
    * misma base que usa el backend). `null` → el collector usa su fallback.
    */
   readonly tipBase = input<number | null>(null);
+  /** QUI-1362 — propina de un cobro anulado, incluida en `total`. */
+  readonly replaceableTip = input<number>(0);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   /** Política de propina configurada; el `allowTip` del contexto es el techo. */
   protected readonly tipPolicy = this.settingsFacade.tipPolicy;
   readonly tableName = input<string>('');
+  /** Orden de la mesa: muestra su vendedor o pide el código si no tiene. */
+  readonly orderId = input<number | null>(null);
+  private readonly sellerCode = inject(PosSellerCodeService);
+  private readonly sellerCodeField = viewChild(PosSellerCodeFieldComponent);
   /** Driven by the parent while the POS payment request is in flight. */
   readonly isProcessing = input<boolean>(false);
   /**
@@ -166,6 +179,10 @@ export class TablePaymentModalComponent {
   readonly pay = output<TablePaymentSubmit>();
   /** Fires only in 'confirm' mode when the mesero confirms a payment. */
   readonly confirmPayment = output<TablePaymentConfirmSubmit>();
+  /** QUI-1351 — se adjuntó un comprobante al pago que se va a confirmar. */
+  readonly receiptChanged = output<void>();
+  /** Con una subida en curso no se confirma: al cerrar se perdería el archivo. */
+  readonly isUploadingReceipt = signal(false);
 
   /** Title bound to the modal — varies by mode. */
   readonly modalTitle = computed(() =>
@@ -181,7 +198,7 @@ export class TablePaymentModalComponent {
 
   /** 'confirm' mode gate — the mesero just confirms the pending row. */
   readonly canProcess = computed(() => {
-    if (this.isProcessing()) return false;
+    if (this.isProcessing() || this.isUploadingReceipt()) return false;
     return !!this.pendingPayment();
   });
 
@@ -205,6 +222,13 @@ export class TablePaymentModalComponent {
    * consumidores (`table-session-page.component.ts`) esperan.
    */
   onCollectorSubmit(submit: PaymentSubmit): void {
+    if (!this.sellerCode.ready()) {
+      // Primero se muestra de quién es el código; se cobra al volver a pulsar.
+      void this.sellerCode.confirm().then((found) => {
+        if (!found) this.sellerCodeField()?.focus();
+      });
+      return;
+    }
     // Multimétodo (modo 'pos'): con 2+ tramos se adjunta `payments[]` en
     // snake_case. El escalar se conserva (compat + `PayTableSessionDto` lo
     // exige); el backend prefiere `payments[]`.
@@ -212,6 +236,7 @@ export class TablePaymentModalComponent {
       submit.legs && submit.legs.length >= 2 ? submit.legs : null;
     const payload: TablePaymentSubmit = {
       store_payment_method_id: Number(submit.storePaymentMethodId),
+      ...this.sellerCode.payload(),
       ...(submit.amountReceived != null
         ? { amount_received: submit.amountReceived }
         : {}),
@@ -229,7 +254,9 @@ export class TablePaymentModalComponent {
             tip_value: submit.tipValue ?? submit.tip,
             tip_waiter_id: submit.tipWaiterId ?? null,
           }
-        : {}),
+        : submit.removesPriorTip
+          ? { tip_amount: 0 } // QUI-1362 — quita la propina del cobro anulado.
+          : {}),
       // QUI-728 (E.1) — el selector de cuentas del collector emite bankAccountId.
       ...(submit.bankAccountId != null
         ? { bank_account_id: submit.bankAccountId }
@@ -255,8 +282,8 @@ export class TablePaymentModalComponent {
   }
 
   private resetState(): void {
-    // Sin campos de propina locales: la única fuente de estado era
-    // `tip / tipType / tipWaiterId`, todos eliminados en T1. La
-    // función queda como hook para futuros resets del modo confirm.
+    // La propina vive en el collector; aquí solo se suelta el código de vendedor.
+    this.sellerCode.clear();
+    this.isUploadingReceipt.set(false);
   }
 }

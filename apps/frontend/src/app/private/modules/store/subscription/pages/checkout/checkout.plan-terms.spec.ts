@@ -5,6 +5,7 @@ import { of } from 'rxjs';
 import { SubscriptionFacade } from '../../../../../../core/store/subscription/subscription.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StoreSubscriptionService } from '../../services/store-subscription.service';
+import { PlanIntentService } from '../../../../../../core/services/plan-intent.service';
 import { WompiCheckoutService } from '../../../../../../core/services/wompi-checkout.service';
 import { CheckoutComponent } from './checkout.component';
 
@@ -60,6 +61,7 @@ describe('CheckoutComponent: términos del plan destino', () => {
         provideZonelessChangeDetection(),
         { provide: StoreSubscriptionService, useValue: service },
         { provide: ToastService, useValue: toast },
+        { provide: PlanIntentService, useValue: { clearEverywhere: () => {} } },
         { provide: WompiCheckoutService, useValue: { openWidget: jasmine.createSpy() } },
         {
           provide: SubscriptionFacade,

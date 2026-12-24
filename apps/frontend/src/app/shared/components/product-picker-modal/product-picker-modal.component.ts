@@ -80,6 +80,11 @@ export class ProductPickerModalComponent {
    * producto lo deselecciona y al confirmar emite `null`.
    */
   readonly mode = input<'single' | 'multiple'>('multiple');
+  /**
+   * El padre busca en el servidor: el picker no filtra en el navegador y
+   * emite `searchChange` al teclear. Por defecto filtra localmente.
+   */
+  readonly remoteSearch = input<boolean>(false);
 
   /** Emite los ids seleccionados al confirmar (solo modo `multiple`). */
   readonly confirmed = output<number[]>();
@@ -90,6 +95,8 @@ export class ProductPickerModalComponent {
   readonly selected = output<number | null>();
   /** Emite al cancelar/cerrar sin confirmar. */
   readonly closed = output<void>();
+  /** Texto escrito en el buscador (el padre lo usa con `remoteSearch`). */
+  readonly searchChange = output<string>();
   /**
    * Emite cuando el usuario hace click en el botón "Crear nuevo producto"
    * inyectado por el padre vía `slot="empty-action"`. El padre abre
@@ -122,7 +129,7 @@ export class ProductPickerModalComponent {
    */
   readonly visibleProducts = computed<ProductPickerOption[]>(() => {
     const excluded = new Set(this.excludeIds());
-    const term = this.searchTerm().trim().toLowerCase();
+    const term = this.remoteSearch() ? '' : this.searchTerm().trim().toLowerCase();
     return this.products()
       .filter((p) => !excluded.has(p.id))
       .filter((p) => {
@@ -161,6 +168,7 @@ export class ProductPickerModalComponent {
 
   onSearch(term: string): void {
     this.searchTerm.set(term);
+    this.searchChange.emit(term);
   }
 
   onImageError(id: number): void {

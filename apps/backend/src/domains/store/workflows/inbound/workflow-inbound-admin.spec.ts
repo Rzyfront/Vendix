@@ -56,11 +56,15 @@ function world(
     workflow_mailbox_messages: { count: jest.fn(async () => 2) },
   };
   const encryption = { encrypt: (v: string) => `enc:${v}` };
-  const config = {
-    get: (key: string, fallback?: string) =>
-      ({ EMAIL_RECEPTION_ENVIRONMENT: 'production' } as Record<string, string>)[key] ?? fallback,
+  const env: Record<string, string> = {
+    EMAIL_RECEPTION_ENVIRONMENT: 'production',
+    EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+    EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+    EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
   };
+  const config = { get: (key: string, fallback?: string) => env[key] ?? fallback };
   return {
+    env,
     hooks,
     boxes,
     prisma,
@@ -149,6 +153,15 @@ describe('Mailbox admin (P3.3 correo entrante)', () => {
     const w = world();
     const created: any = await asStore(() => w.mailService.activate(11));
     expect(created.address).toMatch(/^flujos-[0-9a-f]{32}@recepcion\.vendix\.online$/);
+    expect(created.reception_available).toBe(true);
+    expect(await asStore(() => w.mailService.state(11))).toEqual({
+      reception_available: true,
+      address: created.address,
+      is_active: true,
+      last_received_at: null,
+      created_at: w.boxes[0].created_at,
+      received_24h: 2,
+    });
     await asStore(() => w.mailService.update(11, { is_active: false }));
     expect((await asStore(() => w.mailService.state(11)) as any).is_active).toBe(false);
     const back: any = await asStore(() => w.mailService.update(11, { is_active: true }));
@@ -162,8 +175,44 @@ describe('Mailbox admin (P3.3 correo entrante)', () => {
     expect(await code(asStore(() => w.mailService.update(11, { is_active: true })))).toBe('WORKFLOW_INBOUND_NOT_ACTIVATED');
   });
 
-  it('is null before activation', async () => {
-    expect(await asStore(() => world().mailService.state(11))).toBeNull();
+  it('without email reception it hands out no address: activating is refused, deactivating still works', async () => {
+    const w = world();
+    w.env.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+    expect(await code(asStore(() => w.mailService.activate(11)))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
+    expect(w.boxes).toHaveLength(0);
+
+    const created_at = new Date('2026-12-01T12:00:00.000Z');
+    const last_received_at = new Date('2026-12-02T12:00:00.000Z');
+    const local_part = 'flujos-' + 'a'.repeat(32);
+    w.boxes.push({ id: 1, store_id: 3, definition_id: 11, local_part, domain: 'recepcion.vendix.online', is_active: true, created_at, last_received_at });
+    const unavailable = { reception_available: false, address: null, created_at, last_received_at, received_24h: 2 };
+    const state = await asStore(() => w.mailService.state(11));
+    expect(state).toEqual({ ...unavailable, is_active: true });
+    const off = await asStore(() => w.mailService.update(11, { is_active: false }));
+    expect(off).toEqual({ ...unavailable, is_active: false });
+    expect(await asStore(() => w.mailService.state(11))).toEqual(off);
+    expect(JSON.stringify([state, off])).not.toMatch(/flujos-|recepcion\.vendix/);
+    // The row keeps its address for when the reception comes back.
+    expect(w.boxes).toHaveLength(1);
+    expect(w.boxes[0]).toMatchObject({ is_active: false, local_part, domain: 'recepcion.vendix.online' });
+    expect(await code(asStore(() => w.mailService.update(11, { is_active: true })))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
+    expect(await code(asStore(() => w.mailService.activate(11)))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
+    expect(w.boxes[0].is_active).toBe(false);
+  });
+
+  it('before activation it is null with email reception, and says so without it', async () => {
+    const w = world();
+    expect(await asStore(() => w.mailService.state(11))).toBeNull();
+    w.env.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+    expect(await asStore(() => w.mailService.state(11))).toEqual({
+      reception_available: false,
+      address: null,
+      is_active: false,
+      last_received_at: null,
+      created_at: null,
+      received_24h: 0,
+    });
+    expect(await code(asStore(() => w.mailService.update(11, { is_active: false })))).toBe('WORKFLOW_INBOUND_NOT_ACTIVATED');
   });
 });
 

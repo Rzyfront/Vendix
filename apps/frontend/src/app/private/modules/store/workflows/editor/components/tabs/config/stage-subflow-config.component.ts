@@ -168,7 +168,9 @@ export class StageSubflowConfigComponent {
   readonly keyError = signal<{ flow: number; row: number; message: string } | null>(null);
   readonly outputError = signal<{ row: number; message: string } | null>(null);
   readonly fieldOptions = computed(() => this.fields().map((f) => ({ value: f.key, label: f.label })));
-  readonly tokens = computed(() => actionTokenOptions(this.fields()));
+  readonly tokens = computed(() =>
+    actionTokenOptions(this.fields(), (data) => this.store.dataWarningAt(this.stage().key, data)),
+  );
   /** Rows of `output`: parent field ← "flujo.campo" (reusing MapRow: child = parent field). */
   readonly outputRows = computed<MapRow[]>(() =>
     Object.entries(this.subflow().output ?? {}).map(([child, template]) => ({ child, template })),

@@ -37,7 +37,7 @@
 
           <!-- Column headers -->
           @for (column of columns(); track column.key) {
-            <th [class]="getCellClasses(column)" (click)="onSort(column)"
+            <th [class]="getCellClasses(column)" [style.width]="column.grow ? '100%' : null" (click)="onSort(column)"
               [class.sortable-header]="sortable() && column.sortable">
               <div class="header-content" [class.header-align-right]="column.align === 'right'"
                 [class.header-align-center]="column.align === 'center'">
@@ -111,12 +111,15 @@
                       " [style.background-color]="
                         getBadgeBackgroundColor(
                           column,
-                          getNestedValue(item, column.key)
+                          getNestedValue(item, column.key),
+                          item
                         )
                       " [style.color]="
-                        getBadgeTextColor(column, getNestedValue(item, column.key))
+                        getBadgeTextColor(column, getNestedValue(item, column.key), item)
+                      " [style.--vx-badge-ink]="
+                        getBadgeTextColor(column, getNestedValue(item, column.key), item)
                       " [style.border-color]="
-                        getBadgeBorderColor(column, getNestedValue(item, column.key))
+                        getBadgeBorderColor(column, getNestedValue(item, column.key), item)
                       ">
                       {{
                       column.transform

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../prisma/services/store-prisma.service';
+import { resolveUvt } from './uvt-resolver';
 import { FiscalScopeService } from './fiscal-scope.service';
 
 /**
@@ -303,8 +304,13 @@ export class FiscalProcessReadinessService {
       });
     }
 
-    const uvt = await client.uvt_values.count({ where: { ...scope, year } });
-    if (uvt === 0) {
+    // Sin UVT del año se usa la anterior: solo falta si no hay ninguna.
+    const uvt = await resolveUvt(client, {
+      organization_id: ctx.organization_id,
+      year,
+      accounting_entity_id: entity_id,
+    });
+    if (!uvt) {
       missing.push({
         code: 'UVT_VALUE',
         message: `Registra el valor de la UVT de ${year}.`,

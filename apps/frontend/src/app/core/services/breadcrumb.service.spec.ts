@@ -127,6 +127,16 @@ describe('BreadcrumbService', () => {
     });
   });
 
+  describe('CRM pipeline manager (QUI-1220)', () => {
+    it('resolves /admin/customers/pipeline/manage → "Pipeline / Gestionar pipelines"', () => {
+      const url = '/admin/customers/pipeline/manage';
+      routerEvents$.next(new NavigationEnd(1, url, url));
+      const crumb = service.breadcrumb();
+      expect(crumb.current.label).toBe('Gestionar pipelines');
+      expect(crumb.parent?.label).toBe('Pipeline');
+    });
+  });
+
   describe('restaurant tables', () => {
     for (const [url, label] of [
       ['/admin/restaurant-ops/tables/session/42', 'Cuenta de mesa'],
@@ -158,11 +168,11 @@ describe('BreadcrumbService', () => {
       expect(crumb.parent?.label).toBe('Configuración');
     });
 
-    it('resolves /admin/settings/imports/new → "Configuración / Importador" (T0.2)', () => {
+    it('resolves /admin/settings/imports/new → "Configuración / Importación inteligente" (u5-05)', () => {
       const url = '/admin/settings/imports/new';
       routerEvents$.next(new NavigationEnd(1, url, url));
       const crumb = service.breadcrumb();
-      expect(crumb.current.label).toBe('Importador');
+      expect(crumb.current.label).toBe('Importación inteligente');
       expect(crumb.parent?.label).toBe('Configuración');
     });
 

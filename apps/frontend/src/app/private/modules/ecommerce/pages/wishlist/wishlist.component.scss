@@ -159,7 +159,7 @@
     transition: color var(--transition-fast);
 
     &:hover {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -188,7 +188,7 @@
   font-weight: var(--fw-medium);
 
   .in-stock {
-    color: var(--color-success);
+    color: var(--vx-success-text, var(--color-success));
   }
 
   .low-stock {
@@ -221,6 +221,7 @@
 
   &:hover:not(:disabled) {
     background: var(--color-secondary);
+    color: var(--color-text-on-secondary);
     transform: scale(1.05);
   }
 

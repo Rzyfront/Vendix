@@ -94,7 +94,7 @@ export interface StoreHomeDomainFallback {
           </h1>
           <a
             routerLink="/auth/login"
-            class="mt-8 inline-flex min-h-12 items-center justify-center rounded-xl bg-white px-8 py-3 text-base font-semibold shadow-sm transition hover:shadow-md"
+            class="mt-8 inline-flex min-h-12 items-center justify-center rounded-xl vx-keep-white bg-white px-8 py-3 text-base font-semibold shadow-sm transition hover:shadow-md"
             [style.color]="buttonColor()"
             data-testid="store-home-login"
           >

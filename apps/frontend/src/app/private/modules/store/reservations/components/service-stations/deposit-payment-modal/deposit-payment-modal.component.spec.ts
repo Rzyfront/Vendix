@@ -71,7 +71,7 @@ describe('DepositPaymentModalComponent', () => {
       const { c } = create({ minimum: 80000 });
       c.onSubmit(submit({ amount: 50000 }));
       expect(confirmed).toEqual([]);
-      expect(toast.error).toHaveBeenCalledWith('El anticipo mínimo es $80000.');
+      expect(toast.error).toHaveBeenCalledWith('El anticipo debe ser de al menos $80000.');
       c.onSubmit(submit({ amount: 80000 }));
       expect(confirmed.length).toBe(1);
     });

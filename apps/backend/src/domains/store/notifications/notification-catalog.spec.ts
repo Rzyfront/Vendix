@@ -69,7 +69,10 @@ describe('NOTIFICATION_CATALOG', () => {
     const withEmail = NOTIFICATION_CATALOG.filter((e) => e.channels.email).map(
       (e) => e.type,
     );
-    expect(withEmail.sort()).toEqual([...CRM_TYPES, 'dispatch_route_overdue'].sort());
+    // QUI-1220: the opportunity assignment notice is personal too (email off by default).
+    expect(withEmail.sort()).toEqual(
+      [...CRM_TYPES, 'crm_opportunity_assigned', 'dispatch_route_overdue'].sort(),
+    );
   });
 
   it('QUI-1124: la ruta pendiente de cierre es configurable en su propio módulo', () => {

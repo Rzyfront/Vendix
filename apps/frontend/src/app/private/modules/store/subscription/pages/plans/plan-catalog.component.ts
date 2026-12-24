@@ -177,7 +177,11 @@ const COUPON_REASON_COPY: Record<string, string> = {
               <!-- cuotas-ia-planes (S4): AI level of the plan, system icon, no emojis. -->
               @if (plan.ai_pool?.tier) {
                 <div class="flex justify-center pb-2">
-                  <app-ai-tier-badge [pool]="plan.ai_pool" [showLimits]="true" />
+                  <app-ai-tier-badge
+                    [pool]="plan.ai_pool"
+                    [voiceMinutes]="plan.voice_monthly_minutes"
+                    [showLimits]="true"
+                  />
                 </div>
               }
               <app-pricing-card

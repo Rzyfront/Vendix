@@ -538,11 +538,27 @@ export interface DispatchSettings {
 export type QrScanBehavior = 'menu_only' | 'mark_occupied' | 'open_tab' | 'require_staff';
 
 /**
- * Kitchen workflow mode. Mutually exclusive: one mode disables the other.
+ * Kitchen workflow mode.
  * - `virtual`: live KDS board via SSE (default).
  * - `physical`: printed kitchen tickets; dishes are marked delivered manually.
+ * - `hybrid` (QUI-1301): the KDS board exactly like `virtual` plus the printed
+ *   kitchen ticket, per `hybrid_printing`.
  */
-export type KitchenMode = 'virtual' | 'physical';
+export type KitchenMode = 'virtual' | 'physical' | 'hybrid';
+
+/**
+ * QUI-1301 — cuándo se imprime sola la comanda en cocina híbrida.
+ * `manual` (default) · `on_fire` (al enviar a cocina) · `on_preparation`
+ * (al pasar de «En espera» a «En preparación» en el KDS, una vez por ticket).
+ */
+export type HybridPrintTrigger = 'manual' | 'on_fire' | 'on_preparation';
+
+/** QUI-1301 — impresión de comandas en cocina híbrida. */
+export interface HybridPrintingSettings {
+  print_trigger?: HybridPrintTrigger;
+  /** Estaciones (kds.id) que solo muestran en pantalla. Default [] (todas imprimen). */
+  screen_only_kds_ids?: number[];
+}
 
 /** Hotelería (H0.5): check-in/check-out hours (`HH:mm`) and RNT number. */
 export interface HospitalitySettings {
@@ -587,6 +603,9 @@ export interface HospitalitySettings {
   guest_email_post_stay_review?: boolean;
 }
 
+/** QUI-1278 — KDS delivery of non-prepared products. */
+export type KdsDeliveryMode = 'off' | 'selected' | 'all';
+
 export interface RestaurantSettings {
   /**
    * When `true`, the table view exposes a checkout action so the bill can be
@@ -594,6 +613,12 @@ export interface RestaurantSettings {
    * the payment status. Default `false`.
    */
   enable_table_checkout: boolean;
+  /**
+   * QUI-1313 — «No permitir cerrar mesa sin pago»: when `true`, a table whose
+   * check still has a balance cannot be closed nor freed (the backend answers
+   * with how much is missing). Missing/null resolves to off.
+   */
+  block_close_without_payment?: boolean;
   /**
    * Behavior when a customer scans a table QR code.
    * - `menu_only`: show the digital menu only (no table state change).
@@ -608,10 +633,29 @@ export interface RestaurantSettings {
    * (KDS) without waiter intervention. Default `false`.
    */
   qr_auto_fire?: boolean;
+  /** Enviar a KDS automáticamente lo agregado desde «Agregar a la cuenta» (mesas). */
+  tables_auto_fire_on_add?: boolean;
+  /**
+   * QUI-1321 — «Buscar productos por categorías» en el modal «Agregar a la
+   * cuenta» de las mesas. Default false (el modal busca y lista productos
+   * como siempre). Encendido, el modal abre en la lista de categorías; tocar
+   * una lista sus productos (con flecha atrás) y agregar uno se queda en los
+   * productos de esa categoría. Escribir en el buscador sigue buscando productos por texto.
+   */
+  table_search_by_categories?: boolean;
   /**
    * Kitchen workflow mode. Missing/null resolves to `'virtual'`.
    */
   kitchen_mode?: KitchenMode;
+  /** QUI-1301 — solo aplica con `kitchen_mode: 'hybrid'`. */
+  hybrid_printing?: HybridPrintingSettings;
+  /** QUI-1272 — spoken KDS announcements (AI voice). Missing/null resolves to off. */
+  kds_voice_enabled?: boolean;
+  /**
+   * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
+   * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.
+   */
+  kds_delivery_mode?: KdsDeliveryMode;
 }
 
 /**
@@ -828,6 +872,8 @@ export interface CashRegisterSettings {
   track_non_cash_payments: boolean;
   /** QUI-1171 — «Cierre de caja ciego». Ausente = false (cierre normal). */
   blind_close?: boolean;
+  /** QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = false. */
+  include_products_in_close?: boolean;
 }
 
 export type VariableBarcodePreset =
@@ -875,6 +921,10 @@ export interface PosSettings {
    */
   allow_alias_sales?: boolean;
   anonymous_sales_as_default: boolean;
+  /** QUI-1284 — registrar el código de vendedor en la venta (default false). */
+  seller_code_enabled?: boolean;
+  /** QUI-1284 — exigir el código; sin efecto si `seller_code_enabled` es false. */
+  seller_code_required?: boolean;
   business_hours: Record<string, BusinessHours>;
   schedule_mode?: 'continuous' | 'custom';
   enable_schedule_validation: boolean;

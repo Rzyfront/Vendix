@@ -1,0 +1,289 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { IMPORT_LOOKUPS, ImportStagingRepository, type StagingInsertRow } from './import-staging.repository';
+
+/**
+ * u2-04 · the raw SQL of the staging on real Postgres (§3.1 etapa 5, §4.3,
+ * §4.5): idempotent writes (`ON CONFLICT DO NOTHING`), the batched relation
+ * resolver with the tenant explicit, in-file duplicates with `GROUP BY` and
+ * the live-staging budget. Two stores of different organizations; everything
+ * rolls back.
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
+ */
+
+const tenantOf = (s: HarnessStore) => ({ store_id: s.store_id, organization_id: s.organization_id });
+
+const rows = (from: number, to: number, key = (i: number) => `SKU-${i}`): StagingInsertRow[] =>
+  Array.from({ length: to - from + 1 }, (_, k) => {
+    const i = from + k;
+    return { row_ref: `1:s1:${i}`, row_number: i, group_key: `1:s1:${i}`, raw: { cells: [key(i), `P ${i}`] }, data: { sku: key(i) } };
+  });
+
+async function sourceOf(h: TwoStoreHarness, run: HarnessRun): Promise<number> {
+  const found = await h.tx.$queryRawUnsafe<{ source_id: number }[]>(
+    'SELECT source_id FROM import_tables WHERE id = $1',
+    run.table_id,
+  );
+  return Number(found[0].source_id);
+}
+
+describeTwoStores('ImportStagingRepository · Postgres', () => {
+  afterAll(() => closeTwoStoreHarness());
+
+  it('retomar tras cortar en 4.000 deja 10.000 filas y una sola import_tables por table_key', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const source = await sourceOf(h, run);
+      const table = { source_id: source, table_key: 's9', locator: 'Hoja 9', layout: 'grid' as const };
+      const t1 = await repo.ensureTable(tenantOf(h.a), run.id, table, ['analyzing']);
+      for (let i = 1; i <= 4_000; i += 1_000) {
+        await repo.insertChunk(tenantOf(h.a), run.id, t1!, rows(i, i + 999), ['analyzing']);
+      }
+      // the worker dies here; the retry finds the same table and resumes
+      const t2 = await repo.ensureTable(tenantOf(h.a), run.id, table, ['analyzing']);
+      expect(t2).toBe(t1);
+      const from = await repo.maxRowNumber(tenantOf(h.a), run.id, t2!);
+      expect(from).toBe(4_000);
+      let inserted = 0;
+      for (let i = from - 499; i <= 10_000; i += 1_000) {
+        inserted += await repo.insertChunk(tenantOf(h.a), run.id, t2!, rows(i, Math.min(i + 999, 10_000)), ['analyzing']);
+      }
+      expect(inserted).toBe(6_000);
+      const [{ n }] = await h.tx.$queryRawUnsafe<{ n: number }[]>(
+        'SELECT count(*)::int AS n FROM import_staging_rows WHERE table_id = $1',
+        t2,
+      );
+      expect(n).toBe(10_000);
+      const [{ tables }] = await h.tx.$queryRawUnsafe<{ tables: number }[]>(
+        `SELECT count(*)::int AS tables FROM import_tables WHERE run_id = $1 AND table_key = 's9'`,
+        run.id,
+      );
+      expect(tables).toBe(1);
+      // no false duplicates once match keys are set
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET match_key = lower(data->>'sku') WHERE table_id = $1`, t2);
+      expect(await repo.duplicateGroups(tenantOf(h.a), run.id, t2!)).toEqual([]);
+    });
+  });
+
+  it('un run cancelado no recibe filas ni tablas (escritura condicionada al estado)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'cancelled' });
+      const source = await sourceOf(h, run);
+      expect(await repo.ensureTable(tenantOf(h.a), run.id, { source_id: source, table_key: 's2', locator: null, layout: null }, ['analyzing'])).toBeNull();
+      expect(await repo.insertChunk(tenantOf(h.a), run.id, BigInt(run.table_id), rows(1, 5), ['analyzing'])).toBe(0);
+      // and a run of store A is not writable with the tenant of store B
+      const live = await h.createRun(h.a, { status: 'analyzing' });
+      expect(await repo.insertChunk(tenantOf(h.b), live.id, BigInt(live.table_id), rows(1, 5), ['analyzing'])).toBe(0);
+    });
+  });
+
+  it('GROUP BY match_key encuentra los duplicados del archivo, sin filas excluidas', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(1, 6, (i) => (i <= 3 ? 'SKU-A' : i === 4 ? 'SKU-B' : 'SKU-C')), ['analyzing']);
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET match_key = lower(data->>'sku') WHERE table_id = $1`, t);
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET excluded = true WHERE table_id = $1 AND row_number = 6`, t);
+      const groups = await repo.duplicateGroups(tenantOf(h.a), run.id, t);
+      expect(groups).toEqual([{ match_key: 'sku-a', count: 3, first_row: 1, last_row: 3 }]);
+      expect(await repo.duplicateGroups(tenantOf(h.a), run.id, t, ['sku-c'])).toEqual([]);
+      // the tenant of another store sees nothing
+      expect(await repo.duplicateGroups(tenantOf(h.b), run.id, t)).toEqual([]);
+    });
+  });
+
+  it('el resolvedor por lotes solo encuentra el SKU en la tienda del run', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      await h.insert('products', { store_id: h.b.store_id, sku: 'SOLO-B', name: 'De la tienda B', state: 'active' });
+      const spec = IMPORT_LOOKUPS.products;
+      expect((await repo.lookup(spec, tenantOf(h.a), ['solo-b'])).size).toBe(0);
+      const inB = await repo.lookup(spec, tenantOf(h.b), ['solo-b', 'otro']);
+      expect(inB.get('solo-b')).toMatchObject({ label: 'De la tienda B', inactive: false });
+      expect(inB.has('otro')).toBe(false);
+    });
+  });
+
+  it('una cuenta desactivada por el deshacer del importador se reconoce (revertedCreations)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a);
+      await h.insert('import_run_items', {
+        run_id: run.id,
+        store_id: h.a.store_id,
+        organization_id: h.a.organization_id,
+        table_id: run.table_id,
+        entity: 'chart_of_accounts',
+        entity_id: 4242,
+        action: 'created',
+        revert_status: 'reverted',
+      });
+      expect([...(await repo.revertedCreations(tenantOf(h.a), 'chart_of_accounts', [4242, 1]))]).toEqual([4242]);
+      expect((await repo.revertedCreations(tenantOf(h.b), 'chart_of_accounts', [4242])).size).toBe(0);
+    });
+  });
+
+  it('el cupo vivo cuenta solo runs vivos de la tienda', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const ready = await h.createRun(h.a, { status: 'ready' });
+      const partial = await h.createRun(h.a, { status: 'partial' });
+      const other = await h.createRun(h.b, { status: 'ready' });
+      const current = await h.createRun(h.a, { status: 'analyzing' });
+      await repo.insertChunk(tenantOf(h.a), ready.id, BigInt(ready.table_id), rows(1, 30), ['ready']);
+      await repo.insertChunk(tenantOf(h.a), partial.id, BigInt(partial.table_id), rows(1, 20), ['partial']);
+      await repo.insertChunk(tenantOf(h.b), other.id, BigInt(other.table_id), rows(1, 10), ['ready']);
+      await repo.insertChunk(tenantOf(h.a), current.id, BigInt(current.table_id), rows(1, 5), ['analyzing']);
+      const live = await repo.liveStagingRuns(tenantOf(h.a), current.id);
+      expect(live.map((r) => [r.public_id, r.rows])).toEqual([[ready.public_id, 30]]);
+      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(5);
+      // The row cap counts only rows that would load: not excluded, table not ignored.
+      await h.tx.$executeRawUnsafe(
+        'UPDATE import_staging_rows SET excluded = true WHERE run_id = $1 AND row_number = 1',
+        current.id,
+      );
+      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(4);
+      await h.tx.$executeRawUnsafe("UPDATE import_tables SET status = 'skipped' WHERE id = $1", BigInt(current.table_id));
+      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(0);
+    });
+  });
+
+  it('updateRows, conteos por tabla, ancho y valores de relación corren con el tenant explícito', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(1, 3), ['analyzing']);
+      const ids = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY row_number', t);
+      const n = await repo.updateRows(tenantOf(h.a), run.id, [
+        { id: BigInt(ids[0].id), action: 'update', status: 'warning', existing_id: 7, match_key: 'k1', data: { sku: 'A', category: 'Bebidas' }, errors: [{ code: 'x', message: 'y', severity: 'warning' }] },
+        { id: BigInt(ids[1].id), excluded: true, status: 'excluded', data: { sku: 'B', category: 'Aseo' } },
+      ]);
+      expect(n).toBe(2);
+      // another store's tenant updates nothing
+      expect(await repo.updateRows(tenantOf(h.b), run.id, [{ id: BigInt(ids[2].id), action: 'skip' }])).toBe(0);
+      const counts = await repo.tableCounts(tenantOf(h.a), run.id);
+      expect(counts.find((c) => c.excluded)?.n).toBe(1);
+      expect(counts.find((c) => c.action === 'update')).toMatchObject({ status: 'warning', n: 1 });
+      expect(await repo.maxWidth(tenantOf(h.a), run.id, t)).toBe(2);
+      expect(await repo.distinctValues(tenantOf(h.a), run.id, t, 'category', 10)).toEqual(['bebidas']);
+      expect([...(await repo.valuesInTables(tenantOf(h.a), run.id, [t], 'category', ['bebidas', 'aseo']))]).toEqual(['bebidas']);
+      const [row] = await h.tx.$queryRawUnsafe<any[]>('SELECT existing_id, match_key FROM import_staging_rows WHERE id = $1', ids[0].id);
+      expect(row).toMatchObject({ existing_id: 7, match_key: 'k1' });
+    });
+  });
+
+  it('los cuatro resolvedores (productos, cuentas, proveedores, clientes) son SQL válido y respetan el tenant', async () => {
+    await withTwoStores(async (h) => {
+      const entityB = await h.insert('accounting_entities', {
+        organization_id: h.b.organization_id,
+        store_id: h.b.store_id,
+        scope: 'STORE',
+        fiscal_scope: 'STORE',
+        name: 'Entidad B',
+      });
+      const entities = new Map<number, number | null>([[h.b.store_id, entityB]]);
+      const fiscal = { findFiscalAccountingEntityId: async (p: { store_id: number }) => entities.get(p.store_id) ?? null };
+      const repo = new ImportStagingRepository(h.tx as any, fiscal as any);
+      for (const spec of Object.values(IMPORT_LOOKUPS)) {
+        await expect(repo.lookup(spec, tenantOf(h.a), ['no-existe'])).resolves.toEqual(new Map());
+      }
+      await h.insert('chart_of_accounts', {
+        organization_id: h.b.organization_id,
+        accounting_entity_id: entityB,
+        code: '110505',
+        name: 'Caja',
+        is_active: false,
+      });
+      expect((await repo.lookup(IMPORT_LOOKUPS.chart_of_accounts, tenantOf(h.a), ['110505'])).size).toBe(0);
+      expect((await repo.lookup(IMPORT_LOOKUPS.chart_of_accounts, tenantOf(h.b), ['110505'])).get('110505')).toMatchObject({
+        inactive: true,
+        before: { is_active: false },
+      });
+    });
+  });
+  it('cuentas: otra entidad contable de la MISMA organización no resuelve para la tienda', async () => {
+    await withTwoStores(async (h) => {
+      const entityA = await h.insert('accounting_entities', {
+        organization_id: h.a.organization_id,
+        store_id: h.a.store_id,
+        scope: 'STORE',
+        fiscal_scope: 'STORE',
+        name: 'Entidad A',
+      });
+      // Another fiscal entity of the same organization (its PUC is not store A's).
+      const other = await h.insert('accounting_entities', {
+        organization_id: h.a.organization_id,
+        scope: 'ORGANIZATION',
+        fiscal_scope: 'ORGANIZATION',
+        name: 'Otra entidad',
+      });
+      await h.insert('chart_of_accounts', { organization_id: h.a.organization_id, accounting_entity_id: other, code: '110505', name: 'Caja de otra', is_active: true });
+      const fiscal = { findFiscalAccountingEntityId: async () => entityA };
+      const repo = new ImportStagingRepository(h.tx as any, fiscal as any);
+      expect((await repo.lookup(IMPORT_LOOKUPS.chart_of_accounts, tenantOf(h.a), ['110505'])).size).toBe(0);
+      await h.insert('chart_of_accounts', { organization_id: h.a.organization_id, accounting_entity_id: entityA, code: '110505', name: 'Caja A', is_active: true });
+      expect((await repo.lookup(IMPORT_LOOKUPS.chart_of_accounts, tenantOf(h.a), ['110505'])).get('110505')).toMatchObject({ label: 'Caja A' });
+      // Without a fiscal entity there is nothing to match.
+      const none = new ImportStagingRepository(h.tx as any, { findFiscalAccountingEntityId: async () => null } as any);
+      expect((await none.lookup(IMPORT_LOOKUPS.chart_of_accounts, tenantOf(h.a), ['110505'])).size).toBe(0);
+    });
+  });
+
+  it('clave compuesta con separador U+001F: updateRows (jsonb) y duplicateGroups (text) no fallan', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(1, 3), ['analyzing']);
+      const ids = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY row_number', t);
+      const key = 'cc\u001f123';
+      const n = await repo.updateRows(
+        tenantOf(h.a),
+        run.id,
+        ids.slice(0, 2).map((r) => ({ id: BigInt(r.id), match_key: key, data: { document_type: 'CC', document_number: '123' } })),
+      );
+      expect(n).toBe(2);
+      expect(await repo.duplicateGroups(tenantOf(h.a), run.id, t, [key])).toEqual([{ match_key: key, count: 2, first_row: 1, last_row: 2 }]);
+      const found = await h.tx.$queryRawUnsafe<{ id: bigint }[]>(
+        'SELECT id FROM import_staging_rows WHERE table_id = $1 AND match_key = ANY($2::text[])',
+        t,
+        [key],
+      );
+      expect(found).toHaveLength(2);
+    });
+  });
+
+  it('revertedCreations de registros de la organización busca por organización', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a);
+      await h.insert('import_run_items', {
+        run_id: run.id,
+        store_id: h.a.store_id,
+        organization_id: h.a.organization_id,
+        table_id: run.table_id,
+        entity: 'customers',
+        entity_id: 5151,
+        action: 'created',
+        revert_status: 'reverted',
+      });
+      // Another store of the same organization (store id not A's).
+      const sibling = { store_id: h.a.store_id + 100_000, organization_id: h.a.organization_id };
+      expect((await repo.revertedCreations(sibling, 'customers', [5151])).size).toBe(0);
+      expect([...(await repo.revertedCreations(sibling, 'customers', [5151], 'organization'))]).toEqual([5151]);
+      expect((await repo.revertedCreations(tenantOf(h.b), 'customers', [5151], 'organization')).size).toBe(0);
+    });
+  });
+});

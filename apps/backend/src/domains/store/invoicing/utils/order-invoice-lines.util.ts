@@ -276,6 +276,32 @@ function settleToTarget(
   return { ...cleared, base, amounts, residual_cents: cents };
 }
 
+/**
+ * Base y cuotas que cierran EXACTO a `gross`, o `null` si no cabe dentro de la
+ * tolerancia. Con `base` se parte de ella (y de sus cuotas truncadas) en vez de
+ * despejarla del bruto.
+ */
+export function settleLineGross(
+  gross: Prisma.Decimal,
+  rows: OrderInvoiceLineTaxRow[],
+  max_base: Prisma.Decimal,
+  base?: Prisma.Decimal,
+): { base: Prisma.Decimal; amounts: Prisma.Decimal[] } | null {
+  const cleared = clearLine(gross, rows);
+  const start =
+    base && !cleared.invalid
+      ? {
+          ...cleared,
+          base,
+          amounts: rows.map((row) => truncCents(base.times(fractionOf(row)))),
+        }
+      : cleared;
+  const settled = settleToTarget(start, rows, gross, max_base);
+  return settled.invalid || settled.residual_cents !== 0
+    ? null
+    : { base: settled.base, amounts: settled.amounts };
+}
+
 /** ¿Alguna fila se separa más de un centavo de `trunc(base × tarifa)`? */
 function drifts(base: Prisma.Decimal, rows: OrderInvoiceLineTaxRow[]): boolean {
   return rows.some((row) => {

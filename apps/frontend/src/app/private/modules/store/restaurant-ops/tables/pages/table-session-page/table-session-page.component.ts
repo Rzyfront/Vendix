@@ -10,8 +10,13 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
+import {
+  PAYMENT_CONFIRM_BY_CASHIER,
+  canConfirmTablePayments,
+} from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin, interval } from 'rxjs';
+import { finalize, forkJoin, interval, Observable, switchMap, tap } from 'rxjs';
 import {
   CardComponent,
   StickyHeaderComponent,
@@ -21,7 +26,6 @@ import {
   BadgeVariant,
   ButtonComponent,
   IconComponent,
-  ToggleComponent,
   ToastService,
   SpinnerComponent,
   DialogService,
@@ -30,8 +34,12 @@ import {
   ItemCancellationModalComponent,
   AlertBannerComponent,
   cancellationTypeForDestination,
+  partialCancelFields,
+  partialCancelMaxUnits,
+  partialCancelPromoNotice,
 } from '../../../../../../../shared/components/index';
 import type { ItemCancellationSubmit } from '../../../../../../../shared/components/index';
+import { CANCEL_REASON_PRESETS } from '../../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -59,7 +67,7 @@ import {
   KitchenTicketsService,
   KdsSseService,
 } from '../../../kds/services';
-import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 import type {
   FireConfirmPayload,
@@ -68,21 +76,43 @@ import type {
 } from '../../../kds/interfaces';
 import { KitchenConfirmModalComponent } from '../../../kds/components/kitchen-confirm-modal/kitchen-confirm-modal.component';
 import {
+  awaitingStationLabel,
+  awaitingStationText,
+  awaitsStation,
   canDeliverLine,
   deliverHintFor,
+  kitchenLineLabel,
   latestKitchenStatus,
+  lineServicePhase,
+  LineServicePhase,
   resolveKitchenStatus,
 } from '../../../kds/utils/order-item-service-state.util';
 import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
-import { announceFireResult, buildFireOrderItemsPayload } from '../../../kds/utils/kitchen-fire.util';
+import { announceFireResult, announceRecipeGaps, buildFireOrderItemsPayload } from '../../../kds/utils/kitchen-fire.util';
 import { readInsufficientStockItems } from '../../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+// QUI-1303: «Finalizar orden» tras cerrar una mesa cobrada con todo entregado.
+import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import {
   AddItemsAccountLine,
   AddItemsModalComponent,
 } from '../../components/add-items-modal/add-items-modal.component';
+import {
+  GroupedTableItem,
+  TableItemGroupsComponent,
+} from '../../components/table-item-groups/table-item-groups.component';
+import {
+  TableItemLineAction,
+  TableItemLineComponent,
+  TableItemLineRemove,
+  TableItemLineStatus,
+  TableItemLineView,
+} from '../../components/table-item-line/table-item-line.component';
+import { isPastPrepTime } from '../../../kds/utils/kds-urgency.util';
+import { isCounting } from '../../../kds/utils/kds-ticket-times.util';
+import { elapsedLabel } from '../../utils/my-deliveries.util';
 import { SplitAccountsPanelComponent } from '../../components/split-accounts-panel/split-accounts-panel.component';
 import { SplitOrderModalComponent } from '../../components/split-order-modal/split-order-modal.component';
 import {
@@ -96,6 +126,14 @@ import { TransferTableModalComponent } from '../../components/transfer-table-mod
 import { RoomChargeModalComponent } from '../../../../hospitality/reservations/components/room-charge-modal/room-charge-modal.component';
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { InHouseRoom } from '../../../../hospitality/reservations/interfaces/folio.interface';
+
+/** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
+interface SessionLine {
+  item: TableSessionOrderItem;
+  view: TableItemLineView;
+  action: TableItemLineAction | null;
+  remove: TableItemLineRemove | null;
+}
 
 /** One entry of the `Opciones` overflow menu (desktop dropdown + mobile action sheet). */
 interface SecondaryAction {
@@ -112,6 +150,8 @@ interface SecondaryAction {
   label: string;
   icon: string;
   disabled?: boolean;
+  /** Motivo visible cuando está deshabilitada. */
+  disabledReason?: string;
   danger?: boolean;
 }
 
@@ -124,8 +164,7 @@ interface SecondaryAction {
  *  - Resumen card → secondary actions (dividir, cambiar estado, asignar
  *    cliente, cerrar mesa) + the assigned customer + payment status.
  *  - Items card → per-dish actions: fire a single item, kitchen-state
- *    badge, "marcar entregado". Multi-select + "enviar seleccionados"
- *    stays as an optional shortcut.
+ *    badge, "marcar entregado"; plus one "Enviar todos a cocina" button.
  *
  * Real-time kitchen state: subscribes to the store-wide KDS SSE stream and
  * filters by this session's `order_id`, merging ticket events into a
@@ -145,13 +184,15 @@ interface SecondaryAction {
     BadgeComponent,
     ButtonComponent,
     IconComponent,
-    ToggleComponent,
     SpinnerComponent,
     DropdownComponent,
     ModalComponent,
+    PaymentReceiptControlComponent,
     ItemCancellationModalComponent,
     CurrencyPipe,
     AddItemsModalComponent,
+    TableItemGroupsComponent,
+    TableItemLineComponent,
     SplitOrderModalComponent,
     SplitAccountsPanelComponent,
     TablePaymentModalComponent,
@@ -168,7 +209,7 @@ interface SecondaryAction {
 export class TableSessionPageComponent implements OnInit {
   private readonly tablesService = inject(TablesService);
   private readonly kitchenService = inject(KitchenTicketsService);
-  private readonly preCuentaPrint = inject(PosPreCuentaPrintService);
+  private readonly posTicket = inject(PosTicketService);
   protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   private readonly kdsSse = inject(KdsSseService);
   private readonly adminTablesSse = inject(AdminTablesSseService);
@@ -177,6 +218,7 @@ export class TableSessionPageComponent implements OnInit {
   private readonly authFacade = inject(AuthFacade);
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
+  private readonly storeOrdersService = inject(StoreOrdersService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -188,7 +230,6 @@ export class TableSessionPageComponent implements OnInit {
   });
   private readonly paidFromSseSessionId = signal<number | null>(null);
   readonly isLoading = signal(false);
-  readonly selectedItemIds = signal<Set<number>>(new Set());
   readonly isAddItemsOpen = signal(false);
   readonly isSplitOpen = signal(false);
   readonly hasFinancialSplit = signal(false);
@@ -197,6 +238,8 @@ export class TableSessionPageComponent implements OnInit {
   /** Null until the order detail proves the closed check has no financial blockers. */
   readonly reassignmentEvidence = signal<TableOrderReassignmentEvidence | null>(null);
   readonly reassignmentFloorLoaded = signal(false);
+  /** QUI-1343 — todas las cuentas de la división activa están pagadas. */
+  readonly financialSplitSettled = signal(false);
   readonly splitRefreshKey = signal(0);
   readonly isPayOpen = signal(false);
   readonly isAssignCustomerOpen = signal(false);
@@ -211,8 +254,7 @@ export class TableSessionPageComponent implements OnInit {
   /**
    * QUI-655 — estado del modal de confirmacion de cocina. `pendingFireIds`
    * sobrevive al modal porque el confirm necesita los MISMOS ids que se
-   * previsualizaron: recalcularlos desde la seleccion podria dar otro conjunto si
-   * el operador toco algo mientras el modal estaba abierto.
+   * previsualizaron.
    */
   readonly kitchenConfirmOpen = signal(false);
   readonly kitchenPreview = signal<FirePreview | null>(null);
@@ -240,6 +282,16 @@ export class TableSessionPageComponent implements OnInit {
    */
   readonly informalNotesBaseVersion = signal<number | null>(null);
   readonly isSavingInformalNotes = signal(false);
+  /** QUI-1345 — ventana «Nota de la mesa», abierta desde el ícono del resumen. */
+  readonly isInformalNotesOpen = signal(false);
+  /** La mesa ya tiene nota guardada: el ícono se ve marcado. */
+  readonly hasInformalNotes = computed(() => !!this.session()?.informal_notes?.trim());
+  readonly informalNotesButtonLabel = computed(() => {
+    if (this.isClosed()) return 'Ver la nota de la mesa';
+    return this.hasInformalNotes()
+      ? 'Ver o editar la nota de la mesa'
+      : 'Agregar nota a la mesa';
+  });
   readonly informalNotesMaxLength = 2000;
   readonly informalNotesText = computed(
     () => this.informalNotesDraft() ?? this.session()?.informal_notes ?? '',
@@ -279,6 +331,19 @@ export class TableSessionPageComponent implements OnInit {
   /** Error de red del último submit; se muestra dentro del modal sin cerrarlo. */
   readonly cancellationError = signal<string | null>(null);
   readonly cancellationModalOpen = computed(() => this.cancellationTarget() !== null);
+  /** QUI-1333 — unidades elegibles: >1 muestra el selector del modal. */
+  readonly cancellationMaxUnits = computed(() =>
+    partialCancelMaxUnits(this.cancellationTarget(), this.session()?.order),
+  );
+  /** QUI-1333 r3 — promoción/descuento: solo se cancela la línea entera. */
+  readonly cancellationPartialNotice = computed(() =>
+    partialCancelPromoNotice(this.cancellationTarget(), this.session()?.order),
+  );
+  readonly cancellationQuantity = signal(1);
+  readonly cancellationTitle = computed(() => {
+    const item = this.cancellationTarget();
+    return item && this.isPrepared(item) ? 'Destino del plato' : 'Cancelar ítem';
+  });
   readonly cancellationPreparedFired = computed(
     () => this.cancellationTarget()?.inventory_consumed_at_fire === true,
   );
@@ -300,7 +365,7 @@ export class TableSessionPageComponent implements OnInit {
 
   /**
    * Clock tick (ms), refreshed every 60s. Drives `elapsedSinceOpen` and
-   * `firedMinutesFor` without a per-row `setInterval` — a single ticker for
+   * `elapsedLabel` without a per-row `setInterval` — a single ticker for
    * the whole page, cleaned up via `takeUntilDestroyed` in the constructor.
    */
   private readonly now = signal(Date.now());
@@ -313,12 +378,17 @@ export class TableSessionPageComponent implements OnInit {
   /** Transfer modal (cambiar de mesa / swap de cuentas). */
   readonly isTransferOpen = signal(false);
   readonly tableMoveMode = signal<'transfer' | 'reassign'>('transfer');
-  /** Mobile-only: collapses the account detail below the totals row. */
-  readonly summaryExpanded = signal(false);
 
   // ── Pending payments (E2 — staff confirmation) ────────────────────
   /** Pending manual payments for the order backing this session. */
   readonly pendingPayments = signal<PaymentPendingView[]>([]);
+  /** QUI-1351 — pagos ya recibidos: se les puede adjuntar el comprobante después. */
+  readonly receivedPayments = signal<PaymentPendingView[]>([]);
+  /** Solo confirma quien maneja caja; los demás leen «Lo confirma caja». */
+  readonly canConfirmPayments = computed(() => canConfirmTablePayments(this.authFacade));
+  protected readonly confirmedByCashier = PAYMENT_CONFIRM_BY_CASHIER;
+  /** QUI-1347 — ventana con la lista, abierta desde el aviso del resumen. */
+  readonly isPendingPaymentsOpen = signal(false);
   readonly isLoadingPendingPayments = signal(false);
   readonly isConfirmOpen = signal(false);
   readonly pendingConfirmPayment = signal<PaymentPendingView | null>(null);
@@ -385,20 +455,6 @@ export class TableSessionPageComponent implements OnInit {
   });
 
   /**
-   * Elapsed since the session opened, degrading by magnitude so a stale
-   * table never reads as "482 h 26 min": `< 1h` → "X min", `< 48h` →
-   * "X h Y min", `>= 48h` → "X d Y h". Re-evaluates every 60s off the
-   * shared `now` ticker.
-   */
-  /**
-   * ¿El desglose aporta algo? Sin impuesto ni descuento, `subtotal` es igual
-   * a `total` y las filas de desglose sólo repiten la misma cifra tres veces.
-   */
-  readonly hasTotalsBreakdown = computed(
-    () => this.orderTax() > 0 || this.orderDiscount() > 0,
-  );
-
-  /**
    * C.7 (§5.3, base gross) — nota informativa fuera de la aritmética, sólo
    * con desglose respaldado (fail-closed: sin respaldo no hay fila fiscal).
    */
@@ -406,6 +462,16 @@ export class TableSessionPageComponent implements OnInit {
     () => this.authFacade.printsVatBreakdown() && this.orderTax() > 0,
   );
 
+  readonly hasPendingPaymentsNotice = computed(
+    () => !this.isClosed() && this.pendingPayments().length > 0,
+  );
+
+  /**
+   * Elapsed since the session opened, degrading by magnitude so a stale
+   * table never reads as "482 h 26 min": `< 1h` → "X min", `< 48h` →
+   * "X h Y min", `>= 48h` → "X d Y h". Re-evaluates every 60s off the
+   * shared `now` ticker.
+   */
   readonly elapsedSinceOpen = computed(() => {
     const openedAt = this.session()?.opened_at;
     if (!openedAt) return '—';
@@ -457,11 +523,6 @@ export class TableSessionPageComponent implements OnInit {
     return 'Consumidor Final';
   });
 
-  readonly selectedItems = computed(() => {
-    const ids = this.selectedItemIds();
-    return this.items().filter((it) => ids.has(it.id));
-  });
-
   /**
    * Is the given order item a `prepared` dish (eligible for the kitchen
    * flow)? Backed by the `item_type` snapshot exposed by the backend
@@ -473,9 +534,43 @@ export class TableSessionPageComponent implements OnInit {
     return item.item_type === 'prepared';
   }
 
-  /** Pending items that are also `prepared` (visible kitchen targets). */
-  private readonly pendingPreparedItems = computed<TableSessionOrderItem[]>(
-    () => this.items().filter((it) => this.isPrepared(it) && !this.isItemFired(it)),
+  /** QUI-1278 — producto que no se prepara con fila «Por entregar» en el KDS. */
+  isKdsDelivery(item: TableSessionOrderItem): boolean {
+    const row = item.kitchen_ticket_items?.[0];
+    // El aviso de cocina puede llegar antes que la cuenta con la fila nueva.
+    return row ? row.is_delivery_only === true : this.liveKdsDeliveryIds().has(item.id);
+  }
+
+  private readonly liveKdsDeliveryIds = computed<ReadonlySet<number>>(() => {
+    const orderId = this.session()?.order?.id;
+    return new Set(
+      this.kdsSse
+        .tickets()
+        .filter((ticket) => ticket.order_id === orderId)
+        .flatMap((ticket) => ticket.items ?? [])
+        .filter((row) => row.is_delivery_only === true)
+        .map((row) => row.order_item_id),
+    );
+  });
+
+  /** QUI-1366 — la barra (u otra estación) aún no lo marca listo en su pantalla. */
+  awaitsStation(item: TableSessionOrderItem): boolean {
+    return awaitsStation({
+      isDeliveryOnly: this.isKdsDelivery(item),
+      kitchenStatus: this.kitchenStatusFor(item),
+      physicalKitchen: this.kitchenTicketPrint.isPhysicalKitchen(),
+    });
+  }
+
+  private stationNameOf(item: TableSessionOrderItem): string | null {
+    return item.kitchen_ticket_items?.[0]?.kitchen_ticket?.station_name ?? null;
+  }
+
+  /** Pending items that are also `prepared` and still alive (visible kitchen targets). */
+  private readonly pendingPreparedItems = computed<TableSessionOrderItem[]>(() =>
+    this.items().filter(
+      (it) => this.isPrepared(it) && !it.cancelled_at && !this.isItemFired(it),
+    ),
   );
 
   /** True when at least one prepared dish is still pending fire. */
@@ -498,6 +593,82 @@ export class TableSessionPageComponent implements OnInit {
     const session = this.session();
     return !!session?.paid_at || (session != null && this.paidFromSseSessionId() === session.id);
   });
+
+  /** Una venta reembolsada no se vuelve a cobrar: se cierra y se abre otra. */
+  get accountPaidReason(): string {
+    return this.session()?.order?.state === 'refunded'
+      ? 'La cuenta se reembolsó. Cierra la mesa y ábrela de nuevo para cobrar.'
+      : 'La cuenta ya está pagada';
+  }
+  readonly partiallyPaidRoomReason = 'La cuenta ya tiene pagos: cobra lo que falta';
+
+  /**
+   * QUI-1343 — no queda nada por cobrar. Manda el SALDO, no `paid_at`: esa marca
+   * queda puesta aunque después se agreguen productos. Dividida, cuando todas
+   * sus cuentas están pagadas.
+   */
+  readonly isAccountSettled = computed(() => {
+    if (this.hasFinancialSplit()) return this.financialSplitSettled();
+    const order = this.session()?.order;
+    if (order?.balance_due == null) return this.isPaid();
+    return order.has_settled_payment === true && order.balance_due <= 0.01;
+  });
+
+  /** Lo que falta cuando la cuenta ya tiene pagos; 0 si no aplica. */
+  readonly pendingBalance = computed(() => {
+    const order = this.session()?.order;
+    if (this.hasFinancialSplit() || !order?.has_settled_payment) return 0;
+    const due = order.balance_due ?? 0;
+    return due > 0.01 ? due : 0;
+  });
+
+  /**
+   * «Pagada» en pantalla. `paid_at` puede ser de un pago ya anulado: si no hay
+   * pagos y se debe la cuenta, no se muestra pagada junto a «Cobrar» activo.
+   * Un pago en línea completo no deja `paid_at`: manda el saldo.
+   */
+  readonly showsAsPaid = computed(() => {
+    if (this.isAccountSettled()) return true;
+    if (!this.isPaid() || this.pendingBalance() > 0) return false;
+    const order = this.session()?.order;
+    return this.hasFinancialSplit()
+      || order?.has_settled_payment !== false
+      || (order.balance_due ?? 0) <= 0.01;
+  });
+
+  /** Monto del cobro: el total, o solo lo que falta si ya hubo pagos. */
+  readonly amountToCharge = computed(() => this.pendingBalance() || this.orderTotal());
+
+  /**
+   * QUI-1362 — propina que quedó en el total después de anular el cobro. Sin
+   * pagos vigentes, una propina nueva la reemplaza en vez de sumarse.
+   */
+  readonly voidedTip = computed(() => {
+    const order = this.session()?.order;
+    return order?.has_settled_payment === false ? Number(order.tip_amount ?? 0) || 0 : 0;
+  });
+
+  /**
+   * QUI-1343 — el servidor solo agrega productos a una cuenta sin cobrar. Se
+   * dice antes de elegirlos, no con un error al guardar.
+   */
+  readonly addItemsBlockedReason = computed<string | null>(() => {
+    if (this.hasFinancialSplit()) return this.splitLockedAddReason;
+    const state = this.session()?.order?.state;
+    return this.isAccountSettled() && state != null && state !== 'draft'
+      ? 'La cuenta ya se cobró. Cierra la mesa y ábrela de nuevo para agregar productos.'
+      : null;
+  });
+
+  /** Por qué no se puede confirmar un pago del comensal; `null` si se puede. */
+  confirmBlockedReason(payment: PaymentPendingView): string | null {
+    if (!this.canConfirmPayments()) return PAYMENT_CONFIRM_BY_CASHIER;
+    if (this.isAccountSettled()) return this.accountPaidReason;
+    const due = this.session()?.order?.balance_due;
+    return due != null && Number(payment.amount) > due + 0.01
+      ? 'Este pago supera lo que falta por cobrar. Usa «Cobrar».'
+      : null;
+  }
 
   /** Conservative UI gate; the backend re-reads all evidence under lock. */
   readonly canReassignClosedOrder = computed(() => {
@@ -524,6 +695,15 @@ export class TableSessionPageComponent implements OnInit {
     () => this.settingsFacade.settings()?.restaurant?.enable_table_checkout === true,
   );
 
+  /**
+   * QUI-1321 — «Buscar productos por categorías»: ajuste de la tienda
+   * (`restaurant.table_search_by_categories`). Apagado/ausente => el modal de
+   * agregar productos busca y lista productos como siempre.
+   */
+  readonly searchByCategoriesEnabled = computed(
+    () => this.settingsFacade.settings()?.restaurant?.table_search_by_categories === true,
+  );
+
   /** Normalized table name avoiding duplicate "Mesa Mesa X" */
   readonly tableName = computed(() => {
     const raw = this.session()?.table?.name;
@@ -534,45 +714,6 @@ export class TableSessionPageComponent implements OnInit {
     }
     return `Mesa ${trimmed}`;
   });
-
-  /** Quick filter tabs for multi-item table orders */
-  readonly activeFilter = signal<'all' | 'unfired' | 'in_kitchen' | 'delivered'>('all');
-
-  readonly inKitchenCount = computed(() =>
-    this.items().filter((it) => {
-      const st = this.kitchenStatusFor(it);
-      return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
-    }).length,
-  );
-
-  readonly deliveredCount = computed(() =>
-    this.items().filter((it) => !it.cancelled_at && this.isDelivered(it)).length,
-  );
-
-  readonly filteredItems = computed<TableSessionOrderItem[]>(() => {
-    const filter = this.activeFilter();
-    const all = this.items();
-    if (filter === 'unfired') {
-      return all.filter((it) => this.isPrepared(it) && !this.isItemFired(it));
-    }
-    if (filter === 'in_kitchen') {
-      return all.filter((it) => {
-        const st = this.kitchenStatusFor(it);
-        return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
-      });
-    }
-    if (filter === 'delivered') {
-      return all.filter((it) => !it.cancelled_at && this.isDelivered(it));
-    }
-    return all;
-  });
-
-  setFilter(filter: 'all' | 'unfired' | 'in_kitchen' | 'delivered'): void {
-    this.activeFilter.set(filter);
-  }
-
-  /** Count of currently selected (pending) items for the batch toolbar. */
-  readonly selectedCount = computed(() => this.selectedItemIds().size);
 
   /**
    * Number of `prepared` items still pending fire-to-kitchen. Non-dish
@@ -677,6 +818,15 @@ export class TableSessionPageComponent implements OnInit {
    */
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     return [
+      // QUI-1302 (hotfix 18-dic): acceso directo al detalle de la orden de la
+      // sesión. Solo visible cuando la sesión ya tiene orden.
+      {
+        id: 'view-order',
+        label: 'Ver orden',
+        icon: 'file-text',
+        variant: 'secondary',
+        visible: !!this.session()?.order_id,
+      },
       {
         id: 'close',
         label: 'Cerrar mesa',
@@ -703,21 +853,27 @@ export class TableSessionPageComponent implements OnInit {
         : [];
     }
     const actions: SecondaryAction[] = [];
+    const settled = this.isAccountSettled();
+    const paidReason = settled ? this.accountPaidReason : undefined;
 
     if (this.checkoutEnabled()) {
       const split = this.hasFinancialSplit();
+      // «Ver cuentas» sigue disponible en una división ya pagada.
+      const splitBlocked = settled && !split;
       actions.push(
         {
           id: 'pay',
           label: split ? 'Cobrar cuentas' : 'Cobrar',
           icon: 'credit-card',
-          disabled: this.items().length === 0,
+          disabled: this.items().length === 0 || settled,
+          disabledReason: paidReason,
         },
         {
           id: 'split',
           label: split ? 'Ver cuentas' : 'Dividir cuenta',
           icon: 'split',
-          disabled: this.items().length === 0,
+          disabled: this.items().length === 0 || splitBlocked,
+          disabledReason: splitBlocked ? paidReason : undefined,
         },
       );
     }
@@ -728,7 +884,10 @@ export class TableSessionPageComponent implements OnInit {
         id: 'room-charge',
         label: 'Cargar a habitación',
         icon: 'bed-double',
-        disabled: this.items().length === 0 || this.hasFinancialSplit(),
+        disabled:
+          this.items().length === 0 || this.hasFinancialSplit() || settled || this.pendingBalance() > 0,
+        disabledReason:
+          paidReason ?? (this.pendingBalance() > 0 ? this.partiallyPaidRoomReason : undefined),
       });
     }
 
@@ -768,6 +927,33 @@ export class TableSessionPageComponent implements OnInit {
       untracked(() => this.mergeTicketsForOrder(orderId, tickets));
     });
 
+    // QUI-1347: sin pagos no hay lista que mostrar.
+    effect(() => {
+      if (this.pendingPayments().length + this.receivedPayments().length === 0) {
+        this.isPendingPaymentsOpen.set(false);
+      }
+    });
+
+    // QUI-1351 — otra persona confirmó este mismo pago: no se ofrece dos veces.
+    effect(() => {
+      const target = this.pendingConfirmPayment();
+      if (!target || !this.isConfirmOpen() || this.isConfirmingPayment()) return;
+      const confirmed = this.receivedPayments().some((payment) => payment.id === target.id);
+      // Se cobró la cuenta con «Cobrar»: el pago que esperaba se anuló.
+      const cancelled =
+        !confirmed &&
+        this.isAccountSettled() &&
+        !this.pendingPayments().some((payment) => payment.id === target.id);
+      if (!confirmed && !cancelled) return;
+      untracked(() => {
+        this.isConfirmOpen.set(false);
+        this.pendingConfirmPayment.set(null);
+        this.toastService.info(
+          confirmed ? 'Este pago ya se confirmó en otro equipo.' : this.accountPaidReason,
+        );
+      });
+    });
+
     // The staff event carries the session identity, not its persisted paid_at.
     // Keep an optimistic flag while a silent detail read fetches the exact value.
     effect(() => {
@@ -777,7 +963,57 @@ export class TableSessionPageComponent implements OnInit {
       if (event.data.table_session_id !== sessionId) return;
       untracked(() => {
         this.paidFromSseSessionId.set(sessionId);
+        // QUI-1343 — el aviso solo sale con la cuenta saldada: «Cobrar» se
+        // apaga ya, sin esperar la recarga que trae los valores exactos.
+        this.session.update((s) =>
+          s?.id === sessionId && s.order
+            ? { ...s, order: { ...s.order, has_settled_payment: true, balance_due: 0 } }
+            : s,
+        );
         this.loadSession(sessionId, { silent: true });
+      });
+    });
+
+    // QUI-1343 — un pago parcial confirmado en otro equipo cambia lo que falta:
+    // sin recargar, aquí se seguiría pidiendo el total.
+    effect(() => {
+      const event = this.adminTablesSse.lastEvent();
+      if (!event) return;
+      const sessionId = Number(this.route.snapshot.paramMap.get('id'));
+      const data = event.data as Record<string, unknown> | undefined;
+      const isPaymentEvent =
+        event.type === 'payment.pending' ||
+        event.type === 'payment.confirmed' ||
+        event.type === 'table_payment_pending' ||
+        event.type === 'table_payment_confirmed';
+      // QUI-1351 — un pago nuevo, su confirmación desde la orden o su
+      // comprobante también llegan como cambio de la orden de esta mesa.
+      const isOrderPayment = event.type === 'order.list_updated' && data?.['reason'] === 'payment';
+      if (isPaymentEvent) {
+        if (Number(data?.['table_session_id']) !== sessionId) return;
+      } else if (!isOrderPayment || Number(data?.['order_id']) !== untracked(this.session)?.order_id) {
+        return;
+      }
+      untracked(() => {
+        this.loadSession(sessionId, { silent: true });
+        this.loadPendingPayments(sessionId, { silent: true });
+        // En cuentas divididas, cada cuenta muestra sus propios pagos.
+        this.splitRefreshKey.update((value) => value + 1);
+      });
+    });
+
+    // QUI-1343 — otro equipo cobró mientras aquí estaba abierto el cobro. Se
+    // siguen `isPaying`/`isChargingRoom`: si el aviso llega con un cobro en
+    // curso, la ventana se cierra cuando ese cobro termina rechazado.
+    effect(() => {
+      if (!this.isAccountSettled() || this.hasFinancialSplit()) return;
+      if (this.isPaying() || this.isChargingRoom()) return;
+      untracked(() => {
+        if (!this.isPayOpen() && !this.isSplitOpen() && !this.isRoomChargeOpen()) return;
+        this.isPayOpen.set(false);
+        this.isSplitOpen.set(false);
+        this.isRoomChargeOpen.set(false);
+        this.toastService.warning(this.accountPaidReason);
       });
     });
   }
@@ -944,8 +1180,11 @@ export class TableSessionPageComponent implements OnInit {
     return item.inventory_consumed_at_fire || this.kitchenStatusFor(item) != null;
   }
 
-  /** QUI-1210: the account is charged (paid or with a settled payment): lines are refunded from the order detail. */
-  readonly isAccountCharged = computed(() => this.isPaid() || !!this.session()?.order?.has_settled_payment);
+  /**
+   * QUI-1210: the account is charged: lines are refunded from the order detail. Live payments decide, as in the
+   * server: `paid_at` outlives a voided charge and only counts when the payments are unknown.
+   */
+  readonly isAccountCharged = computed(() => this.session()?.order?.has_settled_payment ?? this.isPaid());
 
   readonly chargedLineText = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
   readonly firedOrDeliveredLineText = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
@@ -961,7 +1200,23 @@ export class TableSessionPageComponent implements OnInit {
     if (this.isClosed() || this.hasFinancialSplit()) return false;
     if (this.isAccountCharged()) return false;
     if (this.isDelivered(item)) return false;
-    return !this.isItemFired(item);
+    return !this.isItemFired(item) || this.isRemovableKdsDelivery(item);
+  }
+
+  /**
+   * QUI-1278: a product that is not prepared, still «Por entregar» in the KDS (every live row is a
+   * delivery-only one, waiting for its station or ready, and nothing was consumed at fire), can still be removed from the table; the
+   * backend cancels its KDS row and releases its reservation.
+   */
+  private isRemovableKdsDelivery(item: TableSessionOrderItem): boolean {
+    if (item.inventory_consumed_at_fire) return false;
+    const live = (item.kitchen_ticket_items ?? []).filter((row) => row.status !== 'cancelled');
+    const waits = (status: string | null) => status === 'pending' || status === 'ready';
+    return (
+      live.length > 0 &&
+      live.every((row) => row.is_delivery_only === true && waits(row.status)) &&
+      waits(this.kitchenStatusFor(item))
+    );
   }
 
   /**
@@ -973,7 +1228,8 @@ export class TableSessionPageComponent implements OnInit {
     if (item.cancelled_at) return null;
     if (this.hasFinancialSplit()) return this.splitLockedCancelReason;
     if (this.isAccountCharged()) return null;
-    if (this.isDelivered(item) || this.isItemFired(item)) return this.firedOrDeliveredLineText;
+    if (this.isDelivered(item)) return this.firedOrDeliveredLineText;
+    if (this.isItemFired(item) && !this.isRemovableKdsDelivery(item)) return this.firedOrDeliveredLineText;
     return null;
   }
 
@@ -982,8 +1238,16 @@ export class TableSessionPageComponent implements OnInit {
     return kitchenStatusVariant(status);
   }
 
-  kitchenStatusLabel(status: KitchenTicketItemRefStatus): string {
-    return KitchenTicketsService.statusLabel(status);
+  kitchenStatusLabel(
+    status: KitchenTicketItemRefStatus,
+    item?: TableSessionOrderItem,
+  ): string {
+    // QUI-1278 — un producto que no se prepara: «Por entregar», no «Listo».
+    return kitchenLineLabel(
+      status,
+      item?.kitchen_ticket_items?.[0]?.is_delivery_only,
+      KitchenTicketsService.statusLabel(status),
+    );
   }
 
   /** `kitchen_ticket.daily_number` of the item's most recent ticket row. */
@@ -993,12 +1257,198 @@ export class TableSessionPageComponent implements OnInit {
     );
   }
 
-  /** Whole minutes elapsed since the item's most recent ticket was fired. */
-  firedMinutesFor(item: TableSessionOrderItem): number | null {
+  // ── QUI-1346: grupos y línea de producto ───────────────────────────────
+
+  /** Productos con el grupo que les toca; se recalcula con cada aviso de cocina. */
+  readonly groupedItems = computed<GroupedTableItem<SessionLine>[]>(() =>
+    this.items().map((item) => ({
+      id: item.id,
+      phase: this.linePhase(item),
+      item: {
+        item,
+        view: this.lineView(item),
+        action: this.lineAction(item),
+        remove: this.lineRemove(item),
+      },
+    })),
+  );
+
+  /** Regla compartida con estaciones, con dos casos que la mesa debe dejar a la vista. */
+  linePhase(item: TableSessionOrderItem): LineServicePhase {
+    const phase = lineServicePhase({
+      delivered: this.isDelivered(item),
+      cancelled: item.cancelled_at != null,
+      needsKitchen: this.needsKitchen(item),
+      kitchenStatus: this.kitchenStatusFor(item),
+    });
+    // Cocina lo canceló pero sigue en la cuenta (se prepare o no): no se esconde
+    // en «Cancelados» ni se anuncia como listo.
+    const open = !item.cancelled_at && !this.isDelivered(item);
+    if (open && this.kitchenStatusFor(item) === 'cancelled') return 'in_kitchen';
+    // Consumido al enviar y sin ticket a la vista: ya no se puede enviar.
+    if (phase === 'to_fire' && this.isItemFired(item)) return 'in_kitchen';
+    return phase;
+  }
+
+  private lineView(item: TableSessionOrderItem): TableItemLineView {
+    const total = item.discounted_total_price ?? item.final_total_price ?? item.total_price;
+    return {
+      lead: `${item.quantity}×`,
+      image: this.stableImage(item.image_url),
+      name: item.product_name,
+      variant: item.variant_label,
+      addons: (item.order_item_options ?? []).map((option) =>
+        option.note ? `${option.option_name} · ${option.note}` : option.option_name,
+      ),
+      note: item.notes,
+      takeaway: item.is_takeaway,
+      promotion: item.promotion_label,
+      status: this.lineStatus(item),
+      cancelled: item.cancelled_at
+        ? { reason: item.cancellation_reason, suffix: this.cancellationSuffix(item) }
+        : null,
+      total: Number(total),
+      listTotal: this.itemListTotal(item),
+      savings: this.itemSavings(item),
+      unitPrice:
+        item.quantity > 1 ? Number(item.final_unit_price ?? item.unit_price) : null,
+    };
+  }
+
+  /** Foto ya mostrada → dirección con la que cargó. */
+  private readonly shownImages = new Map<string, { url: string; at: number }>();
+
+  /**
+   * El servidor firma la foto de nuevo en cada aviso de cocina: con la dirección
+   * nueva se descargaría otra vez y parpadearía. Se conserva la primera mientras
+   * la firma (24 h) siga vigente.
+   */
+  private stableImage(url: string | null | undefined): string | null {
+    if (!url) return null;
+    const key = url.split('?')[0];
+    const shown = this.shownImages.get(key);
+    if (shown && Date.now() - shown.at < 12 * 60 * 60 * 1000) return shown.url;
+    this.shownImages.set(key, { url, at: Date.now() });
+    return url;
+  }
+
+  private cancellationSuffix(item: TableSessionOrderItem): string | null {
+    switch (item.cancellation_type) {
+      case 'after_fire_waste':
+      case 'delivered_waste':
+        return 'merma';
+      case 'after_fire_reused':
+      case 'delivered_restock':
+        return 'reuso';
+      default:
+        return null;
+    }
+  }
+
+  private lineStatus(item: TableSessionOrderItem): TableItemLineStatus {
+    if (item.cancelled_at) {
+      return this.isDelivered(item)
+        ? {
+            label: 'Entrega reversada',
+            variant: 'error',
+            icon: 'rotate-ccw',
+            hint: 'La entrega de este plato fue reversada',
+          }
+        : { label: 'Cancelado', variant: 'error', icon: 'ban' };
+    }
+    const status = this.kitchenStatusFor(item);
+    if (this.isDelivered(item)) {
+      return {
+        label: 'Entregado',
+        variant: this.kitchenBadgeVariant('delivered'),
+        icon: 'circle-check',
+        ticketNumber: this.ticketNumberFor(item),
+      };
+    }
+    if (status == null) {
+      if (!this.needsKitchen(item)) {
+        return { label: 'Por entregar', variant: this.kitchenBadgeVariant('ready'), icon: 'check' };
+      }
+      return this.isItemFired(item)
+        ? { label: 'Enviado', variant: this.kitchenBadgeVariant('pending'), icon: 'chef-hat' }
+        : { label: 'Sin enviar', variant: 'warning', icon: 'clock', hint: this.deliverHint(item) };
+    }
+    const waiting = this.awaitsStation(item);
+    const closed = status === 'cancelled' || status === 'expired';
     const firedAt = item.kitchen_ticket_items?.[0]?.kitchen_ticket?.fired_at;
-    if (!firedAt) return null;
-    const diffMs = this.now() - new Date(firedAt).getTime();
-    return Math.max(0, Math.floor(diffMs / 60000));
+    return {
+      label:
+        status === 'cancelled'
+          ? 'Cancelado en cocina'
+          : waiting
+            ? awaitingStationLabel(this.stationNameOf(item))
+            : this.kitchenStatusLabel(status, item),
+      variant: this.kitchenBadgeVariant(status),
+      icon: waiting ? 'clock' : status === 'ready' ? 'check' : 'chef-hat',
+      hint: this.deliverHint(item),
+      ticketNumber: closed ? null : this.ticketNumberFor(item),
+      elapsed:
+        closed || !firedAt ? null : elapsedLabel(new Date(firedAt).getTime(), this.now()),
+      late: this.isLate(item, status),
+    };
+  }
+
+  /**
+   * ¿El plato se demora? La misma regla de Cocina, plato por plato: sin tiempo de
+   * preparación configurado cuenta 10 minutos, igual que allá. El dato llega en
+   * los tickets de cocina en vivo; mientras no llegue el ticket, no se avisa.
+   */
+  private isLate(item: TableSessionOrderItem, status: KitchenTicketItemRefStatus): boolean {
+    if (!isCounting(status)) return false;
+    const ticketId = item.kitchen_ticket_items?.[0]?.kitchen_ticket_id;
+    const ticket = this.kdsSse.tickets().find((t) => t.id === ticketId);
+    const dish = ticket?.items?.find((line) => line.order_item_id === item.id);
+    if (!ticket || !dish || dish.is_delivery_only) return false;
+    return isPastPrepTime({ ...ticket, items: [dish] }, this.now());
+  }
+
+  /** Una sola acción por línea, según lo que falta. Mismas reglas de siempre. */
+  lineAction(item: TableSessionOrderItem): TableItemLineAction | null {
+    if (this.isClosed() || item.cancelled_at) return null;
+    if (this.isPrepared(item) && !this.isItemFired(item)) {
+      return {
+        label: 'Enviar',
+        labelRest: 'a cocina',
+        icon: 'flame',
+        tone: 'warning',
+        ariaLabel: `Enviar a cocina: ${item.product_name}`,
+        loading: this.isFiring() && this.firingItemId() === item.id,
+      };
+    }
+    if (!this.canDeliver(item)) return null;
+    return {
+      label: 'Entregar',
+      icon: 'check',
+      tone: this.linePhase(item) === 'to_deliver' ? 'strong' : 'quiet',
+      ariaLabel: `Entregar: ${item.product_name}`,
+      hint: this.deliverHint(item),
+      loading: this.deliveringItemId() === item.id,
+    };
+  }
+
+  onLineAction(item: TableSessionOrderItem): void {
+    if (this.isPrepared(item) && !this.isItemFired(item)) this.fireItem(item);
+    else this.markDelivered(item);
+  }
+
+  /** Eliminar: disponible, visible con su motivo, o ausente. */
+  lineRemove(item: TableSessionOrderItem): TableItemLineRemove | null {
+    if (this.isClosed() || item.cancelled_at) return null;
+    if (this.canRemoveItem(item)) {
+      return {
+        ariaLabel: `Eliminar ${item.product_name} de la cuenta`,
+        loading: this.removingItemId() === item.id,
+      };
+    }
+    const reason = this.removeDisabledReason(item);
+    return reason
+      ? { ariaLabel: `Eliminar ${item.product_name}: ${reason}`, disabledReason: reason }
+      : null;
   }
 
   /**
@@ -1030,42 +1480,36 @@ export class TableSessionPageComponent implements OnInit {
     return Array.from(ids);
   });
 
-  /** Boton "Imprimir comanda" (solo cocina fisica): reimprime los tickets de la cuenta. */
-  /** Hay orden con al menos una línea activa: habilita la pre-cuenta. */
-  readonly canPrintPreCuenta = computed(
+  /** Boton "Imprimir comanda" (cocina fisica o hibrida, QUI-1301): reimprime los tickets de la cuenta. */
+  /** Hay orden con al menos una línea activa: habilita «Imprimir ticket». */
+  readonly canPrintTicket = computed(
     () =>
       !this.isClosed() &&
       !!this.session()?.order &&
       this.items().some((item) => !item.cancelled_at),
   );
 
-  /** Imprime la pre-cuenta (no fiscal) de la orden abierta de la mesa. */
-  printPreCuenta(): void {
-    const order = this.session()?.order;
-    if (!order) return;
-    const num = (v: unknown): number => Number(v ?? 0) || 0;
-    const orderExtra = order as unknown as {
-      tip_amount?: number | string | null;
-      withholding_amount?: number | string | null;
-    };
-    void this.preCuentaPrint.printPreCuentaDoc({
-      customerName: this.customerName() || null,
-      lines: this.items()
-        .filter((item) => !item.cancelled_at)
-        .map((item) => ({
-          qty: num(item.quantity),
-          name: item.variant_label
-            ? `${item.product_name} - ${item.variant_label}`
-            : item.product_name,
-          total: num(item.final_total_price ?? item.total_price),
-        })),
-      subtotal: num(order.subtotal_amount),
-      discount: num(order.discount_amount),
-      taxAmount: num(order.tax_amount),
-      withholding: num(orderExtra.withholding_amount),
-      total: num(order.grand_total),
-      tipAlreadyCharged: num(orderExtra.tip_amount) > 0,
-    });
+  /** «Imprimir ticket» en curso: deshabilita el botón (iframe + diálogo). */
+  readonly ticketPrinting = signal(false);
+
+  /**
+   * QUI-1324 — «Imprimir ticket» de la cuenta: el MISMO camino que el botón del
+   * detalle de la orden (la mesa siempre tiene orden). Con FE imprime la FE;
+   * sin FE, el tiquete POS de la tienda, con «Pre-cuenta» pequeño mientras la
+   * cuenta no esté pagada (propina sugerida y totales los pone el backend).
+   */
+  async printTicket(): Promise<void> {
+    const orderId = this.session()?.order?.id;
+    if (!orderId || this.ticketPrinting()) return;
+    this.ticketPrinting.set(true);
+    try {
+      await this.posTicket.printOrderTicket(orderId);
+    } catch (error) {
+      console.error('Error al imprimir el ticket de la mesa:', error);
+      this.toastService.error('No se pudo imprimir el ticket');
+    } finally {
+      this.ticketPrinting.set(false);
+    }
   }
 
   printKitchenTickets(): void {
@@ -1113,67 +1557,8 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Operator-friendly hint explaining why `canDeliver` is/isn't true. */
   deliverHint(item: TableSessionOrderItem): string {
+    if (this.awaitsStation(item)) return awaitingStationText(this.stationNameOf(item));
     return deliverHintFor(this.kitchenStatusFor(item));
-  }
-
-  // ── Selection helpers (batch fire mode) ────────────────────────────────
-
-  /**
-   * Batch-selection mode. Per-dish fire (point 1) covers the common case;
-   * the batch mode is a discreet secondary affordance, only enabled while
-   * there are pending items. Toggling off clears the selection.
-   */
-  readonly selectionMode = signal(false);
-
-  /** True when all `prepared` pending items are currently selected. */
-  readonly allPendingSelected = computed(() => {
-    const pending = this.pendingCount();
-    return pending > 0 && this.selectedItemIds().size === pending;
-  });
-
-  toggleSelectionMode(): void {
-    this.selectionMode.update((on) => {
-      if (on) this.selectedItemIds.set(new Set());
-      return !on;
-    });
-  }
-
-  exitSelectionMode(): void {
-    this.selectionMode.set(false);
-    this.selectedItemIds.set(new Set());
-  }
-
-  toggleItemSelection(itemId: number): void {
-    const item = this.items().find((it) => it.id === itemId);
-    if (item && (this.isItemFired(item) || !this.isPrepared(item))) return;
-    this.selectedItemIds.update((s) => {
-      const next = new Set(s);
-      if (next.has(itemId)) next.delete(itemId);
-      else next.add(itemId);
-      return next;
-    });
-  }
-
-  isSelected(itemId: number): boolean {
-    return this.selectedItemIds().has(itemId);
-  }
-
-  /**
-   * Toggle "select all pending": selects all `prepared` pending items
-   * if not all are selected, else clears. Non-dish items are skipped
-   * — they do not belong to the kitchen flow.
-   */
-  toggleSelectAllPending(): void {
-    if (this.allPendingSelected()) {
-      this.selectedItemIds.set(new Set());
-      return;
-    }
-    const pending = this.pendingPreparedItems().map((it) => it.id);
-    this.selectedItemIds.set(new Set(pending));
-  }
-
-  clearSelection(): void {
-    this.selectedItemIds.set(new Set());
   }
 
   // ── Add items ──────────────────────────────────────────────────────────
@@ -1187,6 +1572,11 @@ export class TableSessionPageComponent implements OnInit {
       this.toastService.error('La mesa está cerrada');
       return;
     }
+    const blocked = this.addItemsBlockedReason();
+    if (blocked) {
+      this.toastService.warning(blocked);
+      return;
+    }
     this.isAddItemsOpen.set(true);
   }
 
@@ -1194,6 +1584,8 @@ export class TableSessionPageComponent implements OnInit {
     if (this.hasFinancialSplit()) return;
     const id = this.session()?.id;
     if (!id) return;
+    // QUI-1306: ids actuales para distinguir lo recién agregado si toca auto-enviar.
+    const beforeIds = new Set((this.items() ?? []).map((it) => it.id));
     this.isAddingItems.set(true);
     this.tablesService
       .addItems(id, items)
@@ -1205,11 +1597,30 @@ export class TableSessionPageComponent implements OnInit {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.toastService.success(`${items.length} línea(s) agregada(s)`);
+          // QUI-1306: flag «Enviar a cocina al agregar productos» (Configuración → Mesas).
+          if (this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true) {
+            const newIds = (this.items() ?? [])
+              .filter((it) => !beforeIds.has(it.id) && this.isPrepared(it) && !this.isItemFired(it))
+              .map((it) => it.id);
+            const order = this.session()?.order;
+            if (newIds.length > 0 && order) {
+              this.kitchenService
+                .fireOrderItems(buildFireOrderItemsPayload(order.id, newIds, []))
+                .pipe(takeUntilDestroyed(this.destroyRef))
+                .subscribe({
+                  next: (res) => {
+                    announceFireResult(res, this.toastService, this.kitchenTicketPrint);
+                    this.loadSession(this.session()?.id ?? order.id, { silent: true });
+                  },
+                  error: () => this.toastService.warning('Se agregaron los productos, pero no se pudieron enviar a cocina'),
+                });
+            }
+          }
         },
         error: (err: unknown) => {
           this.isAddingItems.set(false);
           this.toastService.error(
-            this.describeAddOrPayError(err, 'Error al agregar items'),
+            this.describeAddOrPayError(err, 'Error al agregar productos'),
           );
         },
       });
@@ -1280,12 +1691,20 @@ export class TableSessionPageComponent implements OnInit {
     // Un plato a la vez: con una cancelación en vuelo no se abre otro flujo.
     if (this.removingItemId() !== null) return;
     if (!this.canRemoveItem(item)) return;
-    if (this.isPrepared(item)) {
+    // QUI-1333 — con más de una unidad, el modal deja elegir cuántas.
+    const order = this.session()?.order;
+    if (
+      this.isPrepared(item) ||
+      partialCancelMaxUnits(item, order) > 1 ||
+      partialCancelPromoNotice(item, order) !== null
+    ) {
       this.openItemCancellationModal(item);
       return;
     }
     const firedPending =
-      this.isItemFired(item) && this.kitchenStatusFor(item) === 'pending';
+      this.isItemFired(item) &&
+      !this.isKdsDelivery(item) &&
+      this.kitchenStatusFor(item) === 'pending';
     this.dialogService
       .confirm({
         title: 'Cancelar plato',
@@ -1311,6 +1730,7 @@ export class TableSessionPageComponent implements OnInit {
             placeholder: 'Describe el motivo (mínimo 3 caracteres)',
             confirmText: 'Cancelar plato',
             cancelText: 'Atrás',
+            suggestions: CANCEL_REASON_PRESETS,
           })
           .then((reasonInput) => {
             if (reasonInput === undefined) {
@@ -1443,6 +1863,31 @@ export class TableSessionPageComponent implements OnInit {
     this.persistInformalNotes(trimmed);
   }
 
+  /**
+   * QUI-1345 — guarda de cierre de la ventana de la nota (X, Escape y
+   * «Cancelar»). Con texto sin guardar pregunta antes de descartarlo; mientras
+   * guarda no se cierra. Al cerrar, el borrador se suelta.
+   */
+  readonly canCloseInformalNotes = (): boolean | Promise<boolean> => {
+    if (this.isSavingInformalNotes()) return false;
+    if (this.isClosed() || !this.informalNotesDirty()) {
+      this.useServerInformalNotes();
+      return true;
+    }
+    return this.dialogService
+      .confirm({
+        title: 'Descartar cambios',
+        message: 'La nota tiene texto sin guardar. ¿Cerrar y perder los cambios?',
+        confirmText: 'Descartar',
+        cancelText: 'Seguir editando',
+        confirmVariant: 'danger',
+      })
+      .then((discard) => {
+        if (discard) this.useServerInformalNotes();
+        return discard;
+      });
+  };
+
   /** Envía las notas ya confirmadas (QUI-898/QUI-1033). */
   private persistInformalNotes(trimmed: string): void {
     const sessionId = this.session()?.id;
@@ -1467,8 +1912,9 @@ export class TableSessionPageComponent implements OnInit {
           this.informalNotesDraft.set(null);
           this.informalNotesBaseVersion.set(null);
           this.informalNotesConflict.set(false);
+          this.isInformalNotesOpen.set(false);
           this.toastService.success(
-            trimmed ? 'Notas de la mesa guardadas' : 'Notas de la mesa eliminadas',
+            trimmed ? 'Nota de la mesa guardada' : 'Nota de la mesa eliminada',
           );
         },
         error: (err: unknown) => {
@@ -1480,7 +1926,7 @@ export class TableSessionPageComponent implements OnInit {
           // Red, 403, 500…: el borrador se conserva tal cual y no hay nada
           // nuevo que traer del servidor, así que no se recarga la sesión.
           this.toastService.error(
-            typeof err === 'string' ? err : 'Error al guardar las notas de la mesa',
+            typeof err === 'string' ? err : 'Error al guardar la nota de la mesa',
           );
         },
       });
@@ -1576,14 +2022,21 @@ export class TableSessionPageComponent implements OnInit {
     const autoRestorePending = this.cancellationAutoRestorePending();
     const needsDisposition = this.cancellationNeedsDisposition();
     const cancellation_type = cancellationTypeForDestination(result.destination, needsDisposition);
+    // QUI-1333 — N de las unidades + la cantidad vista (idempotencia).
+    const lineQuantity = Number(item.quantity) || 1;
+    const units =
+      this.cancellationMaxUnits() > 1 ? (result.quantity ?? lineQuantity) : lineQuantity;
+    const unitFields =
+      this.cancellationMaxUnits() > 1 ? partialCancelFields(lineQuantity, units) : {};
+    const partial = units < lineQuantity;
     this.removingItemId.set(item.id);
     this.cancellationError.set(null);
     this.tablesService
-      .cancelOrderItem(
-        sessionId,
-        item.id,
-        cancellation_type ? { reason, cancellation_type } : { reason },
-      )
+      .cancelOrderItem(sessionId, item.id, {
+        reason,
+        ...(cancellation_type ? { cancellation_type } : {}),
+        ...unitFields,
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (s) => {
@@ -1591,8 +2044,16 @@ export class TableSessionPageComponent implements OnInit {
           this.cancellationTarget.set(null);
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
+          // QUI-1333 — petición vieja: no se canceló nada, no se anuncia éxito.
+          if (s.item_cancel_stale) {
+            this.toastService.warning('La línea cambió antes de cancelar (otro equipo o doble clic): no se canceló nada. Revisa las cantidades.');
+            return;
+          }
+          this.kitchenTicketPrint.printCorrection(s.kitchen_correction_document_ids);
           this.toastService.success(
-            autoRestorePending || (needsDisposition && result.destination === 'reuse')
+            partial
+              ? `${units} de ${lineQuantity} canceladas; quedan ${lineQuantity - units}`
+              : autoRestorePending || (needsDisposition && result.destination === 'reuse')
               ? 'Plato cancelado; insumos reintegrados al inventario'
               : needsDisposition
                 ? 'Plato cancelado como merma'
@@ -1624,11 +2085,19 @@ export class TableSessionPageComponent implements OnInit {
       this.toastService.error('Agrega al menos un ítem antes de dividir');
       return;
     }
+    if (this.isAccountSettled()) {
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     this.isSplitOpen.set(true);
   }
 
   onFinancialSplitLoaded(result: SplitResult | null): void {
     const active = !!result?.split_group_id;
+    const payable = (result?.accounts ?? []).filter((account) => account.role !== 'paid_original');
+    this.financialSplitSettled.set(
+      active && payable.length > 0 && payable.every((account) => account.payment_state === 'paid'),
+    );
     this.hasFinancialSplit.set(active);
     this.financialSplitAccountCount.set(
       active ? (result?.accounts?.length ?? 0) + (result?.retained_account ? 1 : 0) : null,
@@ -1667,25 +2136,24 @@ export class TableSessionPageComponent implements OnInit {
     this.fire([item.id], item.id);
   }
 
-  /** Fire the current multi-selection (optional shortcut). */
-  fireSelected(): void {
-    const ids = this.selectedItemIds().size
-      ? Array.from(this.selectedItemIds())
-      : this.pendingPreparedItems().map((it) => it.id);
-    if (ids.length === 0) {
-      this.toastService.error('Selecciona al menos un item para enviar');
-      return;
-    }
-    this.fire(ids, null);
+  /**
+   * QUI-1344 — «Enviar todos a cocina»: un toque envía todo lo pendiente, sin
+   * ventana. Sin exclusiones ni notas en el cuerpo equivale a confirmar la
+   * ventana sin tocar nada: el backend toma la receta completa, las adiciones
+   * de cada línea y la nota guardada en `order_items.notes`. Las recetas se
+   * consultan justo antes, solo para avisar qué platos van sin ingredientes.
+   */
+  fireAllPending(): void {
+    if (this.isClosed() || this.isFiring()) return;
+    const ids = this.pendingPreparedItems().map((it) => it.id);
+    if (ids.length === 0) return;
+    this.executeFire(ids, null, [], true);
   }
 
   /**
-   * QUI-655 — enviar a cocina pasa SIEMPRE por el modal de confirmacion.
-   *
-   * Este es el embudo unico de los dos disparadores (fireItem por fila y
-   * fireSelected por seleccion multiple), asi que interceptar aca cubre ambos. No
-   * se escribe NADA antes de confirmar: primero se previsualiza el arbol de receta,
-   * y el consumo de inventario ocurre solo tras el confirm.
+   * QUI-655 — el envío de UN plato pasa por el modal de confirmación: ahí se
+   * quitan ingredientes. No se escribe NADA antes de confirmar: primero se
+   * previsualiza el árbol de receta y el inventario se consume tras el confirm.
    */
   private fire(orderItemIds: number[], singleItemId: number | null): void {
     const order = this.session()?.order;
@@ -1732,32 +2200,57 @@ export class TableSessionPageComponent implements OnInit {
     orderItemIds: number[],
     singleItemId: number | null,
     confirmed: FireConfirmPayload | FireItemExclusion[],
+    checkRecipes = false,
   ): void {
     const order = this.session()?.order;
     if (!order) return;
     this.isFiring.set(true);
     this.firingItemId.set(singleItemId);
-    this.kitchenService
-      .fireOrderItems(buildFireOrderItemsPayload(order.id, orderItemIds, confirmed))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => {
-          this.isFiring.set(false);
-          this.firingItemId.set(null);
-          this.exitSelectionMode();
-          // QUI-1192: same announcement as the station (ticket confirmed, comanda printed, stock warnings).
-          announceFireResult(res, this.toastService, this.kitchenTicketPrint);
-          // Refetch by SESSION id (the route param drives getSession → /store/table-sessions/:id).
-          // Using order.id here previously triggered a 404 that — even with `silent: true` —
-          // raced with the optimistic SSE merge and blanked the page.
-          this.loadSession(this.session()?.id ?? order.id, { silent: true });
-        },
-        error: (err: unknown) => {
-          this.isFiring.set(false);
-          this.firingItemId.set(null);
-          this.onKitchenMutationError(err);
-        },
-      });
+    const fire = () =>
+      this.kitchenService.fireOrderItems(
+        buildFireOrderItemsPayload(order.id, orderItemIds, confirmed),
+      );
+    let preview: FirePreview | null = null;
+    // Con consulta previa NO se corta al salir de la pantalla: si el mesero
+    // toca «Enviar todos» y vuelve al mapa, el envío todavía no ha salido y se
+    // perdería en silencio. Las dos peticiones terminan solas.
+    const request$ = checkRecipes
+      ? this.kitchenService
+          .previewFire({ order_id: order.id, order_item_ids: orderItemIds })
+          .pipe(
+            tap((res) => (preview = res)),
+            switchMap(fire),
+          )
+      : fire().pipe(takeUntilDestroyed(this.destroyRef));
+    request$.subscribe({
+      next: (res) => {
+        this.isFiring.set(false);
+        this.firingItemId.set(null);
+        // «Enviar todos»: los platos dejan de estar pendientes ya, sin esperar
+        // la recarga; un segundo toque en ese hueco no vuelve a enviarlos.
+        if (singleItemId === null && res?.kitchen_ticket_id) {
+          this.liveKitchenState.update(
+            (prev) =>
+              new Map([
+                ...prev,
+                ...(res.fired_item_ids ?? orderItemIds).map((id) => [id, 'pending'] as const),
+              ]),
+          );
+        }
+        // QUI-1192: same announcement as the station (ticket confirmed, comanda printed, stock warnings).
+        announceFireResult(res, this.toastService, this.kitchenTicketPrint);
+        announceRecipeGaps(preview, res, this.toastService);
+        // Refetch by SESSION id (the route param drives getSession → /store/table-sessions/:id).
+        // Using order.id here previously triggered a 404 that — even with `silent: true` —
+        // raced with the optimistic SSE merge and blanked the page.
+        this.loadSession(this.session()?.id ?? order.id, { silent: true });
+      },
+      error: (err: unknown) => {
+        this.isFiring.set(false);
+        this.firingItemId.set(null);
+        this.onKitchenMutationError(err);
+      },
+    });
   }
 
   // ── Mark delivered ─────────────────────────────────────────────────────
@@ -1842,7 +2335,13 @@ export class TableSessionPageComponent implements OnInit {
         this.openSplit();
         return;
       case 'room-charge':
-        if (this.canChargeToRoom() && this.items().length > 0 && !this.hasFinancialSplit()) {
+        if (
+          this.canChargeToRoom() &&
+          this.items().length > 0 &&
+          !this.hasFinancialSplit() &&
+          !this.isAccountSettled() &&
+          this.pendingBalance() === 0
+        ) {
           this.isRoomChargeOpen.set(true);
         }
         return;
@@ -1963,6 +2462,10 @@ export class TableSessionPageComponent implements OnInit {
   // ── Checkout (cobro) ───────────────────────────────────────────────────
 
   openPay(): void {
+    if (this.isAccountSettled()) {
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     if (this.hasFinancialSplit()) {
       this.isSplitOpen.set(true);
       return;
@@ -1982,16 +2485,24 @@ export class TableSessionPageComponent implements OnInit {
     if (this.hasFinancialSplit()) { this.isSplitOpen.set(true); return; }
     const sessionId = this.session()?.id;
     if (!sessionId || this.isClosed()) return;
+    if (this.isAccountSettled()) {
+      this.isPayOpen.set(false);
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     this.isPaying.set(true);
     this.tablesService
       .payTableSession({
         table_session_id: sessionId,
         store_payment_method_id: payload.store_payment_method_id,
+        seller_code: payload.seller_code,
         subtotal: this.orderSubtotal(),
         total_amount: this.orderTotal(),
+        expected_amount_due: this.amountToCharge(),
         amount_received: payload.amount_received,
         payment_reference: payload.payment_reference,
-        ...(payload.tip_amount != null && payload.tip_amount > 0
+        // `0` explícito: el cajero quitó la propina del cobro anulado.
+        ...(payload.tip_amount != null
           ? {
               tip_amount: payload.tip_amount,
               tip_type: payload.tip_type,
@@ -2011,20 +2522,18 @@ export class TableSessionPageComponent implements OnInit {
         next: () => {
           this.isPaying.set(false);
           this.isPayOpen.set(false);
-          // QUI-704: the table is no longer auto-closed by the POS sale
-          // confirmation — it stays `occupied` until staff explicitly
-          // calls "Cerrar mesa". The toast reflects that the session
-          // is still open after a successful charge.
-          this.toastService.success(
-            'Cobro realizado. La mesa sigue ocupada — ciérrala desde "Cerrar mesa".',
-          );
-          this.router.navigate(['/admin/restaurant-ops/tables']);
+          // QUI-704: the POS sale confirmation does not close the table.
+          // QUI-1303: after the charge the waiter decides (or, with nothing
+          // left to deliver and the bill settled, it closes on its own).
+          this.afterTablePayment(sessionId);
         },
         error: (err: unknown) => {
           this.isPaying.set(false);
           this.toastService.error(
             this.describeAddOrPayError(err, 'Error al procesar el cobro'),
           );
+          // Otro equipo pudo cobrar primero: se trae el saldo real.
+          this.loadSession(sessionId, { silent: true });
         },
       });
   }
@@ -2039,25 +2548,39 @@ export class TableSessionPageComponent implements OnInit {
   loadPendingPayments(sessionId: number, opts: { silent?: boolean } = {}): void {
     if (!opts.silent) this.isLoadingPendingPayments.set(true);
     this.tablesService
-      .listPendingPayments(sessionId)
+      .listPayments(sessionId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (rows) => {
-          this.pendingPayments.set(rows ?? []);
+          this.pendingPayments.set((rows ?? []).filter((row) => row.state === 'pending'));
+          this.receivedPayments.set((rows ?? []).filter((row) => row.state !== 'pending'));
           if (!opts.silent) this.isLoadingPendingPayments.set(false);
         },
         error: () => {
           // Don't toast on refetch failures — they are usually background
           // and the next interaction will retry. Initial load still gets
           // a clear empty state.
+          if (opts.silent) return;
           this.pendingPayments.set([]);
-          if (!opts.silent) this.isLoadingPendingPayments.set(false);
+          this.receivedPayments.set([]);
+          this.isLoadingPendingPayments.set(false);
         },
       });
   }
 
+  /** Tras subir un comprobante: quién y cuándo salen del servidor. */
+  onPaymentReceiptChanged(): void {
+    const sessionId = this.session()?.id;
+    if (sessionId) this.loadPendingPayments(sessionId, { silent: true });
+  }
+
   /** Open the modal in 'confirm' mode for a single pending row. */
   openConfirmPayment(payment: PaymentPendingView): void {
+    const blocked = this.confirmBlockedReason(payment);
+    if (blocked) {
+      this.toastService.warning(blocked);
+      return;
+    }
     this.pendingConfirmPayment.set(payment);
     this.isConfirmOpen.set(true);
   }
@@ -2084,7 +2607,7 @@ export class TableSessionPageComponent implements OnInit {
           this.isConfirmingPayment.set(false);
           this.isConfirmOpen.set(false);
           this.pendingConfirmPayment.set(null);
-          this.toastService.success('Pago confirmado por staff');
+          this.toastService.success('Pago confirmado');
           // Silent refetch: keeps the page body intact while the
           // pending row disappears and the order balance updates.
           this.loadPendingPayments(sessionId, { silent: true });
@@ -2095,6 +2618,9 @@ export class TableSessionPageComponent implements OnInit {
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al confirmar el pago',
           );
+          // La cuenta pudo cambiar en otro equipo: se trae el saldo real.
+          this.loadSession(sessionId, { silent: true });
+          this.loadPendingPayments(sessionId, { silent: true });
         },
       });
   }
@@ -2154,7 +2680,7 @@ export class TableSessionPageComponent implements OnInit {
     this.dialogService
       .confirm({
         title: 'Cerrar mesa',
-        message: this.isPaid()
+        message: this.showsAsPaid()
           ? '¿Cerrar la mesa? La cuenta ya está pagada; los cobros registrados se conservarán.'
           : '¿Cerrar la mesa? La cuenta seguirá activa para ser cobrada después.',
         confirmText: 'Cerrar mesa',
@@ -2163,26 +2689,147 @@ export class TableSessionPageComponent implements OnInit {
       })
       .then((confirmed) => {
         if (!confirmed) return;
-        this.isClosing.set(true);
-        this.tablesService
-          .closeSession(id)
+        this.closeSession$(id).subscribe({
+          next: () => this.toastService.success('Mesa cerrada correctamente'),
+          error: (err: unknown) => this.toastService.error(this.closeErrorText(err)),
+        });
+      });
+  }
+
+  /**
+   * «Cerrar mesa» (`POST table-sessions/:id/close`): el único cierre de la
+   * pantalla, lo usan el botón y el cobro (QUI-1303). Aplica la sesión
+   * devuelta; los mensajes los decide quien llama.
+   */
+  private closeSession$(id: number): Observable<TableSession> {
+    this.isClosing.set(true);
+    return this.tablesService.closeSession(id).pipe(
+      tap((s) => {
+        this.applyServerSession(s);
+        this.seedKitchenStateFromOrder(s);
+        this.loadReassignmentEvidence(s.order_id);
+      }),
+      finalize(() => this.isClosing.set(false)),
+      takeUntilDestroyed(this.destroyRef),
+    );
+  }
+
+  private closeErrorText(err: unknown): string {
+    return typeof err === 'string' ? err : 'Error al cerrar la mesa';
+  }
+
+  // ── Después de cobrar (QUI-1303) ───────────────────────────────────────
+
+  /**
+   * QUI-1303 — después de cobrar desde la mesa se relee la cuenta (el cobro
+   * pudo dejarla saldada o no, y la mesa sigue abierta: QUI-704):
+   *  - saldada y sin nada por entregar → se cierra sola con «Cerrar mesa» y
+   *    la orden se finaliza («Finalizar orden»), sin preguntar;
+   *  - si no → «¿Desea cerrar mesa?» con «No cerrar mesa» / «Sí cerrar mesa».
+   * El cobro ya quedó hecho: nada de esto lo toca ni lo revierte.
+   */
+  private afterTablePayment(sessionId: number): void {
+    this.tablesService
+      .getSession(sessionId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (s) => {
+          this.applyServerSession(s);
+          this.seedKitchenStateFromOrder(s);
+          if (s.closed_at) {
+            this.toastService.success('Cobro realizado');
+            this.leaveToFloor();
+          } else if (s.paid_at && !this.hasPendingDelivery(s)) {
+            this.autoCloseSettledTable(sessionId);
+          } else {
+            this.offerCloseAfterPayment(sessionId);
+          }
+        },
+        // Sin la cuenta fresca no se cierra nada solo: se pregunta.
+        error: () => this.offerCloseAfterPayment(sessionId),
+      });
+  }
+
+  /** ¿Queda alguna línea activa sin entregar al cliente? */
+  private hasPendingDelivery(s: TableSession): boolean {
+    return (s.order?.order_items ?? []).some(
+      (it) =>
+        it.cancelled_at == null &&
+        it.delivered_at == null &&
+        latestKitchenStatus(it) !== 'delivered',
+    );
+  }
+
+  private offerCloseAfterPayment(sessionId: number): void {
+    const name = this.session()?.table?.name;
+    this.dialogService
+      .confirm({
+        title: '¿Desea cerrar mesa?',
+        message: `El cobro se registró. ¿Desea cerrar la mesa${name ? ` «${name}»` : ''}?`,
+        confirmText: 'Sí cerrar mesa',
+        cancelText: 'No cerrar mesa',
+        confirmVariant: 'primary',
+        // En `sm` los dos botones no caben y se recortan (QUI-1362).
+      }, { size: 'md' })
+      .then((confirmed) => {
+        if (!confirmed) {
+          this.toastService.success(
+            'Cobro realizado. La mesa sigue abierta: ciérrala desde «Cerrar mesa».',
+          );
+          this.leaveToFloor();
+          return;
+        }
+        this.closeSession$(sessionId).subscribe({
+          next: () => {
+            this.toastService.success('Cobro realizado y mesa cerrada');
+            this.leaveToFloor();
+          },
+          // La mesa queda abierta en pantalla para que el mesero vea el motivo.
+          error: (err: unknown) => this.toastService.error(this.closeErrorText(err)),
+        });
+      });
+  }
+
+  /**
+   * Cuenta saldada y todo entregado: «Cerrar mesa» y luego «Finalizar orden»
+   * (el mismo `flow/confirm-delivery` del detalle de la orden, que vuelve a
+   * exigir saldo cero y cocina entregada). Una orden que el cobro ya dejó
+   * finalizada no se toca.
+   */
+  private autoCloseSettledTable(sessionId: number): void {
+    this.closeSession$(sessionId).subscribe({
+      next: (closed) => {
+        const state = closed.order?.state;
+        if (state !== 'processing' && state !== 'delivered') {
+          this.toastService.success('Cobro realizado. Todo estaba entregado: mesa cerrada.');
+          this.leaveToFloor();
+          return;
+        }
+        this.storeOrdersService
+          .flowConfirmDelivery(String(closed.order_id))
           .pipe(takeUntilDestroyed(this.destroyRef))
           .subscribe({
-            next: (s) => {
-              this.isClosing.set(false);
-              this.applyServerSession(s);
-              this.seedKitchenStateFromOrder(s);
-              this.loadReassignmentEvidence(s.order_id);
-              this.toastService.success('Mesa cerrada correctamente');
+            next: () => {
+              this.toastService.success(
+                'Cobro realizado. Todo estaba entregado: mesa cerrada y orden finalizada.',
+              );
+              this.leaveToFloor();
             },
             error: (err: unknown) => {
-              this.isClosing.set(false);
-              this.toastService.error(
-                typeof err === 'string' ? err : 'Error al cerrar la mesa',
+              const reason = (err as { message?: string } | null)?.message;
+              this.toastService.warning(
+                `Mesa cerrada, pero la orden no se pudo finalizar${reason ? `: ${reason}` : '.'} Finalízala desde el detalle de la orden.`,
               );
+              this.leaveToFloor();
             },
           });
-      });
+      },
+      error: (err: unknown) => this.toastService.error(this.closeErrorText(err)),
+    });
+  }
+
+  private leaveToFloor(): void {
+    this.router.navigate(['/admin/restaurant-ops/tables']);
   }
 
   // ── UI helpers ─────────────────────────────────────────────────────────
@@ -2193,6 +2840,15 @@ export class TableSessionPageComponent implements OnInit {
 
   onHeaderAction(actionId: string): void {
     switch (actionId) {
+      case 'view-order': {
+        const orderId = this.session()?.order_id;
+        if (orderId) {
+          void this.router.navigate(['/admin/orders', orderId], {
+            queryParams: { return_to: this.router.url },
+          });
+        }
+        return;
+      }
       case 'close':
         this.closeSession();
         return;

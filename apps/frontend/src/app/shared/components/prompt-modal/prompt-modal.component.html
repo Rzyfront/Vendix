@@ -10,6 +10,14 @@
     @if (message()) {
       <p class="mb-4 text-text-secondary">{{ message() }}</p>
     }
+    @if (suggestions().length > 0) {
+      <app-reason-chips
+        class="mb-3 block"
+        [reasons]="suggestions()"
+        [selected]="typedValue()"
+        (picked)="pickSuggestion($event)"
+      ></app-reason-chips>
+    }
     <app-input
       [label]="label()"
       [helperText]="shownHelperText()"

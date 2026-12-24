@@ -38,6 +38,7 @@ import {
   defaultItemWidth,
   defaultValidationRules,
   duplicateSectionStructure,
+  isPanelReturnUrl,
   moveInList,
   patchDocumentsRules,
   reindexSortOrder,
@@ -201,7 +202,7 @@ interface Selection {
                       </p>
                       <p
                         class="text-[11px] mt-1"
-                        style="color: var(--color-primary)"
+                        style="color: var(--vx-primary-text, var(--color-primary))"
                       >
                         Vista previa: en Asignar estación este buscador aparece una sola vez, arriba de los campos de cliente.
                       </p>
@@ -1359,7 +1360,7 @@ export class TemplateEditorComponent implements OnInit {
 
   ngOnInit() {
     const returnTo = this.route.snapshot.queryParamMap.get('returnTo');
-    if (returnTo && /^\/admin\/[\w\-/?=&]*$/.test(returnTo)) this.returnTo.set(returnTo);
+    if (isPanelReturnUrl(returnTo)) this.returnTo.set(returnTo);
     const rawId = this.route.snapshot.paramMap.get('id');
     if (rawId === 'new') {
       this.isNew.set(true);

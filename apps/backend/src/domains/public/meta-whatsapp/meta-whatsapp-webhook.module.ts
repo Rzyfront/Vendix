@@ -9,6 +9,7 @@ import { MetaWhatsappWebhookService } from './meta-whatsapp-webhook.service';
 import { MetaWhatsappSignupConfigController } from './meta-whatsapp-signup-config.controller';
 import { MetaWhatsappSignupConfigService } from './meta-whatsapp-signup-config.service';
 import { ChannelEncryptionService } from '../../store/integrations/channels/channel-encryption.service';
+import { CrmAgentModule } from '../../store/customers/crm/agent/crm-agent.module';
 import { CRM_INBOUND_QUEUE } from './inbound/crm-inbound.constants';
 import { CrmInboundQueue } from './inbound/crm-inbound.queue';
 import { CrmInboundProcessor } from './inbound/crm-inbound.processor';
@@ -19,6 +20,7 @@ import { MetaWhatsappInboundService } from './inbound/meta-whatsapp-inbound.serv
     PrismaModule,
     ResponseModule,
     S3Module,
+    CrmAgentModule,
     BullModule.registerQueue({ name: CRM_INBOUND_QUEUE }),
   ],
   controllers: [

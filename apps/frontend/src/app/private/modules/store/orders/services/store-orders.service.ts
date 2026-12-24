@@ -23,16 +23,19 @@ import {
   UpdateOrderStatusDto,
   PayOrderDto,
   PayOrderResponse,
+  OnlineAbonoStatus,
   ShipOrderDto,
   DeliverOrderDto,
   CancelOrderDto,
   CancellationPreview,
   CancellationRetentionResult,
   ReactivateOrderDto,
+  ReactivateOrderResult,
   RefundOrderDto,
   CreateRefundRequest,
   RefundCalculationResult,
   RefundRecord,
+  RefundTicketResponse,
   RefundCoverageResult,
   FastTrackOrderDto,
   AssignShippingMethodDto,
@@ -424,6 +427,18 @@ export class StoreOrdersService {
     );
   }
 
+  /** QUI-1284 — corrige quién vendió la orden (`PATCH store/orders/:id/seller`). */
+  updateSeller(orderId: string, sellerUserId: number): Observable<Order> {
+    const url = `${this.apiUrl}/store/orders/${orderId}/seller`;
+    return this.http.patch<any>(url, { seller_user_id: sellerUserId }).pipe(
+      map((r) => (r?.data ?? r) as Order),
+      catchError((error) => {
+        console.error('Error updating order seller:', error);
+        return throwError(() => this.buildApiError(error));
+      }),
+    );
+  }
+
   updateOrderStatus(
     orderId: string,
     status: OrderState,
@@ -636,6 +651,25 @@ export class StoreOrdersService {
       map((response: any) => response.data || response),
       catchError((error) => throwError(() => this.buildApiError(error))),
     );
+  }
+
+  /** QUI-1287 — consulta en Wompi el pago en línea de un abono y aplica su estado. */
+  verifyOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.postOnlineAbono('confirm-wompi-payment', paymentId);
+  }
+
+  /** QUI-1287 — descarta el pago en línea pendiente de un abono y libera su monto. */
+  discardOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.postOnlineAbono('discard-wompi-payment', paymentId);
+  }
+
+  private postOnlineAbono(action: string, paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/payments/credit/${action}/${paymentId}`, {})
+      .pipe(
+        map((response: any) => response.data || response),
+        catchError((error) => throwError(() => this.buildApiError(error))),
+      );
   }
 
   flowForgiveInstallment(orderId: string, installmentId: number): Observable<any> {
@@ -854,7 +888,7 @@ export class StoreOrdersService {
     );
   }
 
-  flowReactivateOrder(orderId: string, dto: ReactivateOrderDto): Observable<Order> {
+  flowReactivateOrder(orderId: string, dto: ReactivateOrderDto): Observable<ReactivateOrderResult> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/reactivate`;
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),
@@ -935,6 +969,23 @@ export class StoreOrdersService {
     );
   }
 
+  /** QUI-1300 — tiquete impreso individual de un reembolso (58 mm / 80 mm). */
+  getRefundTicket(
+    orderId: string,
+    refundId: number,
+    format?: 'thermal_58' | 'thermal_80',
+  ): Observable<RefundTicketResponse> {
+    const query = format ? `?format=${format}` : '';
+    const url = `${this.apiUrl}/store/orders/${orderId}/refunds/${refundId}/ticket${query}`;
+    return this.http.get<any>(url).pipe(
+      map((r) => r.data || r),
+      catchError((error) => {
+        console.error('Error fetching refund ticket:', error);
+        return throwError(() => this.buildApiError(error));
+      }),
+    );
+  }
+
   // CP-REFUND-FLOW-REDESIGN paso 7 (consumido en paso 8) — cobertura
   // refund↔NC por línea + aviso FE. El detalle la usa para badges de línea,
   // guardas de saldo y el banner FE→NC; si falla, la página degrada al cruce
@@ -968,6 +1019,7 @@ export class StoreOrdersService {
     expires_at: string;
     content_type?: string | null;
     uploaded_at?: string | null;
+    uploaded_by?: string | null;
   }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/payments/${paymentId}/receipt-url`;
     return this.http.get<any>(url).pipe(

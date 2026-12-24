@@ -48,6 +48,12 @@ export interface EcommerceSettings {
   slider?: {
     enable?: boolean;
     photos?: SliderPhoto[];
+    /** QUI-1310: logo de la tienda como foto de perfil del slider (todo el bloque). */
+    profile_logo?: {
+      enabled?: boolean;
+      shape?: 'circle' | 'rounded';
+      position?: 'left' | 'right';
+    };
   };
 
   home_sections?: {
@@ -70,6 +76,7 @@ export interface EcommerceSettings {
     enable_filters?: boolean;
     enable_sale_unit_selector?: boolean;
     show_preparation_time?: boolean;
+    enable_quick_filters?: boolean;
   };
 
   // Carrito
@@ -92,6 +99,8 @@ export interface EcommerceSettings {
     whatsapp_number?: string;
     whatsapp_pitch?: string;
     require_payment_receipt?: boolean;
+    /** QUI-1227: «Mostrar impuestos en el detalle del carrito». Oculto por defecto. */
+    show_tax_breakdown?: boolean;
     /** QUI-1138: «¿Se te olvidó algo?» antes de pagar. Apagado por defecto. */
     cross_sell?: {
       enabled?: boolean;

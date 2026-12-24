@@ -1,3 +1,5 @@
+import type { CustomerConsentSource } from '../../../../../shared/constants/marketing-consent.constants';
+
 /** Régimen tributario del cliente (clasificación fiscal "el QUIEN"). Anexo 19. */
 export type TaxRegime =
     | 'COMUN'
@@ -17,6 +19,8 @@ export interface Customer {
     last_name: string;
     legal_name?: string | null;
     phone?: string | null;
+    /** Usuario de WhatsApp en esta tienda, sin «@» (QUI-1257). */
+    whatsapp_username?: string | null;
     document_type?: string | null;
     document_number?: string | null;
     verification_digit?: string | null;
@@ -27,6 +31,9 @@ export interface Customer {
     is_withholding_agent?: boolean;
     /** Tarifa preferencial del cliente en esta tienda (`null` = sin tarifa). */
     price_tier_id?: number | null;
+    /** Permisos de comunicación vigentes (QUI-1217). */
+    contact_consent?: boolean;
+    smart_ads_consent?: boolean;
     created_at?: string;
     updated_at?: string;
     /**
@@ -40,6 +47,8 @@ export interface Customer {
     /** Total de esa última compra (`null` = sin compras). */
     last_order_total?: number | null;
     state?: 'active' | 'inactive';
+    /** Foto del cliente (`users.avatar_url`), cuando la tiene. */
+    avatar_url?: string | null;
     /** Dirección de envío primaria (backend la incluye solo en `findOne`). */
     addresses?: CustomerAddress[];
     /**
@@ -114,6 +123,8 @@ export interface CreateCustomerRequest {
     last_name: string;
     legal_name?: string | null;
     phone?: string | null;
+    /** Usuario de WhatsApp. Ausente = sin cambio; `null` = quitarlo (QUI-1257). */
+    whatsapp_username?: string | null;
     document_type?: string | null;
     document_number?: string | null;
     verification_digit?: string | null;
@@ -124,6 +135,10 @@ export interface CreateCustomerRequest {
     is_withholding_agent?: boolean;
     /** Tarifa preferencial del cliente en esta tienda (`null` = sin tarifa). */
     price_tier_id?: number | null;
+    /** Ausente = sin cambio. */
+    contact_consent?: boolean;
+    smart_ads_consent?: boolean;
+    consent_source?: CustomerConsentSource;
 }
 
 /** Fuente pública que resolvió la identidad externa. */

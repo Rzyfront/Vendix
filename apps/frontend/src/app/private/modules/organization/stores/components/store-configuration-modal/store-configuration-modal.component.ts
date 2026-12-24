@@ -483,6 +483,8 @@ export class StoreConfigurationModalComponent
     pos: {
       allow_anonymous_sales: false,
       anonymous_sales_as_default: false,
+      seller_code_enabled: false,
+      seller_code_required: false,
       business_hours: {
         monday: { open: '09:00', close: '19:00' },
         tuesday: { open: '09:00', close: '19:00' },

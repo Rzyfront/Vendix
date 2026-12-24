@@ -13,11 +13,23 @@ import { listOnlinePageMethods } from '../checkout/utils/online-payment-methods.
 import { StartWompiDto, SubmitTransferDto } from './dto/payment-requests-public.dto';
 import { SniffedBinaryMime, sniffBinaryMime } from '@common/utils/file-signature.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
+import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
+import { bookingIdFromRentalPurpose } from '../../store/reservations/rental-prepay/rental-prepay.service';
+import {
+  STATION_DEPOSIT_TERMS_SELECT,
+  stationDepositTerms,
+  type StationDepositTerms,
+} from '../../store/service-stations/station-booking-charge.util';
 
 export const RECEIPT_MAX_BYTES = 5 * 1024 * 1024;
 const RECEIPT_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
 export type { PublicMethodKind } from '../checkout/utils/online-payment-methods.util';
+
+/** QUI-1283: what the page needs to explain the deposit of a station booking. */
+export type PublicStationDeposit =
+  | ({ mode: 'consumable'; optional: boolean } & StationDepositTerms)
+  | { mode: 'rental'; total_amount: number; balance_after: number };
 
 /**
  * Public side of the payment page. The token (sha256-hashed) is the only
@@ -53,6 +65,7 @@ export class PaymentRequestsPublicService {
       rejection_reason: status === 'pending' ? row.rejection_reason : null,
       has_receipt: !!row.transfer_receipt_s3_key,
       methods,
+      station_deposit: await this.stationDeposit(row, status),
     };
   }
 
@@ -180,6 +193,68 @@ export class PaymentRequestsPublicService {
   }
 
   // --- helpers -------------------------------------------------------------
+
+  /**
+   * QUI-1283: how the station treats this money, so the customer knows before paying. Null for any other request
+   * and once there is nothing left to pay. It only explains: a failed read never blocks the payment page.
+   */
+  private async stationDeposit(
+    row: { id: number; store_id: number; purpose: string; amount: unknown },
+    status: string,
+  ): Promise<PublicStationDeposit | null> {
+    if (status !== 'pending' && status !== 'awaiting_confirmation') return null;
+    const rentalBookingId = bookingIdFromRentalPurpose(row.purpose);
+    if (rentalBookingId == null && row.purpose !== 'service_deposit') return null;
+    try {
+      return rentalBookingId != null
+        ? await this.rentalDeposit(row, rentalBookingId)
+        : await this.consumableDeposit(row);
+    } catch (err: unknown) {
+      this.logger.warn(`Payment request ${row.id}: deposit terms not read: ${err instanceof Error ? err.message : err}`);
+      return null;
+    }
+  }
+
+  private async consumableDeposit(row: { id: number; store_id: number }): Promise<PublicStationDeposit | null> {
+    const deposit = await this.prisma.service_deposits.findFirst({
+      where: { store_id: row.store_id, payment_request_id: row.id, kind: 'received' },
+      select: { booking_id: true },
+    });
+    if (!deposit?.booking_id) return null;
+    const allocation = await this.prisma.service_allocations.findFirst({
+      where: { store_id: row.store_id, booking_id: deposit.booking_id },
+      orderBy: { id: 'desc' },
+      select: { station: { select: { deposit_policy: true, ...STATION_DEPOSIT_TERMS_SELECT } } },
+    });
+    if (!allocation?.station) return null;
+    return {
+      mode: 'consumable',
+      optional: allocation.station.deposit_policy !== 'required',
+      ...stationDepositTerms(allocation.station),
+    };
+  }
+
+  /** The booking's order (or its frozen quote) tells what is left after this payment. */
+  private async rentalDeposit(
+    row: { store_id: number; amount: unknown },
+    bookingId: number,
+  ): Promise<PublicStationDeposit | null> {
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id: bookingId, store_id: row.store_id },
+      select: { quoted_amount: true, order_id: true },
+    });
+    if (!booking) return null;
+    const order = booking.order_id != null
+      ? await this.prisma.orders.findFirst({
+          where: { id: booking.order_id, store_id: row.store_id },
+          select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+        })
+      : null;
+    const total = Number(order?.grand_total ?? booking.quoted_amount ?? 0);
+    const paid = order ? Number(getSettledOrderAmount(order)) : 0;
+    const balance = Math.max(0, Math.round((total - paid - Number(row.amount)) * 100) / 100);
+    return { mode: 'rental', total_amount: total, balance_after: balance };
+  }
 
   /**
    * Wompi sends the customer to `return_url` after paying, and the link is reused by

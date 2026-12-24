@@ -1,0 +1,81 @@
+import { ProductState } from '../interfaces';
+import {
+  ProductListUrlState,
+  readProductListParams,
+  readProductListReturnParams,
+  toProductListMergeParams,
+  toProductListParams,
+  toProductListReturnParams,
+} from './product-list-url.util';
+
+describe('product-list-url.util (QUI-1331)', () => {
+  const full: ProductListUrlState = {
+    search: 'pan & café + 100%',
+    filters: {
+      state: ProductState.INACTIVE,
+      category_id: 7,
+      brand_id: 4,
+      product_type: 'service',
+      is_lodging: false,
+      usage_nature: 'supply',
+    },
+    page: 3,
+    limit: 25,
+  };
+
+  it('sin parámetros abre la lista de siempre: Venta, página 1, y la URL queda limpia', () => {
+    const state = readProductListParams({});
+    expect(state).toEqual({
+      search: '',
+      filters: { usage_nature: 'sale' },
+      page: 1,
+      limit: 10,
+    });
+    expect(toProductListParams(state)).toEqual({});
+  });
+
+  it('todos los filtros sobreviven la ida y vuelta por la URL', () => {
+    expect(readProductListParams(toProductListParams(full))).toEqual(full);
+  });
+
+  it('la pestaña «Todos» no se confunde con «Venta»', () => {
+    const params = toProductListParams({ ...full, filters: {} });
+    expect(params['usage_nature']).toBe('all');
+    expect(readProductListParams(params).filters).toEqual({});
+  });
+
+  it('ignora valores inválidos de una URL editada a mano', () => {
+    expect(
+      readProductListParams({
+        state: 'archived',
+        category_id: 'abc',
+        brand_id: '-1',
+        product_type: 'x',
+        usage_nature: 'x',
+        is_lodging: 'x',
+        page: '0',
+        limit: '5000',
+      }),
+    ).toEqual(readProductListParams({}));
+  });
+
+  it('al quitar un filtro lo borra de la URL', () => {
+    const params = toProductListMergeParams(readProductListParams({ search: 'pan' }));
+    expect(params['search']).toBe('pan');
+    expect(params['category_id']).toBeNull();
+    expect(params['page']).toBeNull();
+  });
+
+  it('la edición recibe los filtros sin chocar con sus propios parámetros y los devuelve al volver', () => {
+    const toEdit = toProductListReturnParams(full);
+    expect(Object.keys(toEdit)).toEqual(['fromPage', 'fromFilters']);
+    expect(readProductListParams(readProductListReturnParams(toEdit)!)).toEqual(full);
+  });
+
+  it('sin filtros solo viaja la página, y sin venir del listado no hay a dónde restaurar', () => {
+    expect(toProductListReturnParams(readProductListParams({ page: '2' }))).toEqual({
+      fromPage: 2,
+    });
+    expect(readProductListReturnParams({ is_combo: 'true' })).toBeUndefined();
+  });
+});

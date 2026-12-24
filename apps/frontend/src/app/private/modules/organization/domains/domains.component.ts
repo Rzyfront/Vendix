@@ -7,7 +7,7 @@ import {Component,
   DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { ReactiveFormsModule } from '@angular/forms';
 import { forkJoin, interval } from 'rxjs';
 
 import {
@@ -32,14 +32,13 @@ import {
   DomainVerifyModalComponent} from './components/index';
 
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   ToastService,
   TableColumn,
   TableAction,
   StatsComponent,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -71,16 +70,14 @@ const PENDING_PROVISIONING_STATUSES = new Set([
   selector: 'app-domains',
   standalone: true,
   imports: [
-    FormsModule,
     ReactiveFormsModule,
     StatsComponent,
     DomainCreateModalComponent,
     DomainEditModalComponent,
     DomainDeleteConfirmationComponent,
     DomainVerifyModalComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     CardComponent,
   ],
   template: `
@@ -104,44 +101,19 @@ const PENDING_PROVISIONING_STATUSES = new Set([
 
       <!-- Domains List -->
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Dominios
-              <span class="text-text-secondary font-normal">
-                ({{ domains().length }})
-              </span>
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar dominios..."
-                [ngModel]="searchTerm()"
-                [debounceTime]="300"
-                (search)="onSearchChange($event)"
-              ></app-inputsearch>
-
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                [isLoading]="isLoading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onDropdownAction($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Dominios"
+          placeholder="Buscar dominios..."
+          [searchValue]="searchTerm()"
+          (searchChange)="onSearchChange($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="isLoading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onDropdownAction($event)"
+        />
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           <app-responsive-data-view

@@ -155,6 +155,11 @@ export class CrmStageTemplatesService {
     await this.bootstrap.ensureDefaultCrmPipeline({
       store_id: viewer.store_id,
     });
+    // QUI-1220: a new pipeline goes to the end of the manager's order.
+    const last = await this.prisma.crm_pipelines.findFirst({
+      orderBy: { sort_order: 'desc' },
+      select: { sort_order: true },
+    });
     let created: { id: number };
     try {
       created = await this.prisma.crm_pipelines.create({
@@ -162,6 +167,7 @@ export class CrmStageTemplatesService {
           store_id: viewer.store_id,
           name: dto.name.trim(),
           is_default: false,
+          sort_order: (last?.sort_order ?? 0) + 1,
           stages: {
             create: stages.map((stage, index) => ({
               store_id: viewer.store_id,

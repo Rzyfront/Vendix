@@ -12,10 +12,9 @@ import {
   FilterConfig,
   FilterValues,
   InputComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ModalComponent,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   SaveRequirementsModalComponent,
   SelectorComponent,
@@ -71,9 +70,8 @@ import {
     CardComponent,
     ConfirmationModalComponent,
     InputComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ModalComponent,
-    OptionsDropdownComponent,
     ReactiveFormsModule,
     ResponsiveDataViewComponent,
     SaveRequirementsModalComponent,
@@ -147,45 +145,27 @@ import {
       </div>
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Resoluciones"
+          placeholder="Buscar resolución, prefijo o tienda..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions()"
+          [isLoading]="loading()"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              Resoluciones ({{ filteredRows().length }})
-            </h2>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-toggle
-                label="Ver archivadas"
-                ariaLabel="Ver resoluciones archivadas"
-                [checked]="showArchived()"
-                (toggled)="onToggleArchived($event)"
-              />
-              <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar resolución, prefijo o tienda..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-
-              <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions()"
-                [isLoading]="loading()"
-                triggerLabel="Filtros"
-                triggerIcon="filter"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              />
-
-            </div>
-          </div>
-        </div>
+          <app-toggle
+            label="Ver archivadas"
+            ariaLabel="Ver resoluciones archivadas"
+            [checked]="showArchived()"
+            (toggled)="onToggleArchived($event)"
+          />
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           <app-responsive-data-view

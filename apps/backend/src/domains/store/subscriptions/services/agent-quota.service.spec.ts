@@ -3,9 +3,16 @@ import {
   AIEntitlement,
   legacyFlagsToAIEntitlements,
 } from '../types/ai-capabilities';
+import { getNotificationFlow } from '../../notifications/flows/notification-flow-catalog';
+import {
+  computeEffectiveNotificationFlow,
+  notificationFlowSettingsSnapshot,
+} from '../../notifications/flows/notification-flow-policy.service';
+import { getDefaultStoreSettings } from '../../settings/defaults/default-store-settings';
 import {
   AgentQuotaService,
   VOICE_QUOTA_EXHAUSTED_MESSAGE,
+  VOICE_WARNING_FLOW_KEY,
   voiceNotInPlanMessage,
 } from './agent-quota.service';
 
@@ -50,9 +57,10 @@ describe('AgentQuotaService (T14)', () => {
     }));
 
   let redisStore: Record<string, string>;
-  let redis: { get: jest.Mock; eval: jest.Mock };
+  let redis: { get: jest.Mock; eval: jest.Mock; set: jest.Mock };
   let resolver: { resolveSubscription: jest.Mock };
   let entitlements: { resolveForStore: jest.Mock };
+  let events: { emit: jest.Mock };
   let service: AgentQuotaService;
   let previousMode: string | undefined;
 
@@ -63,6 +71,11 @@ describe('AgentQuotaService (T14)', () => {
     redis = {
       get: jest.fn(async (key: string) => redisStore[key] ?? null),
       eval: jest.fn().mockResolvedValue(1),
+      set: jest.fn(async (key: string, value: string, ...args: unknown[]) => {
+        if (args.includes('NX') && key in redisStore) return null;
+        redisStore[key] = value;
+        return 'OK';
+      }),
     };
     resolver = {
       resolveSubscription: jest.fn().mockResolvedValue({
@@ -76,10 +89,12 @@ describe('AgentQuotaService (T14)', () => {
         rows: rowsWith({}),
       }),
     };
+    events = { emit: jest.fn() };
     service = new AgentQuotaService(
       resolver as never,
       redis as never,
       entitlements as never,
+      events as never,
     );
   });
 
@@ -147,27 +162,69 @@ describe('AgentQuotaService (T14)', () => {
       );
     });
 
-    it('el cupo por agente se agota con los segundos generados de ESE agente', async () => {
-      redisStore[`ai:quota:${STORE}:agent:vexi:voice_ms:${month()}`] =
-        '3600000';
-      redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] = '3599999';
+    it('QUI-1297: un solo cupo compartido — 10 min Vex + 10 min Vexi + 10 min cocina agotan nivel Esencial (1800 s)', async () => {
+      entitlements.resolveForStore.mockResolvedValue({
+        found: true,
+        rows: rowsWith({
+          'vex.voice_readout': { enabled: true, cap_value: 1800 },
+          'vexi.voice_readout': { enabled: true, cap_value: 1800 },
+        }),
+      });
+      // 10 min Vex (600_000 ms) + 10 min Vexi + 10 min cocina (ambos en contador vexi = 1_200_000 ms)
+      redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] = '600000';
+      redisStore[`ai:quota:${STORE}:agent:vexi:voice_ms:${month()}`] = '1200000';
 
+      await expect(service.checkAgentVoice(STORE, 'vex')).resolves.toEqual({
+        status: 'exhausted',
+        cap: 1800,
+        used: 1800,
+      });
       await expect(service.checkAgentVoice(STORE, 'vexi')).resolves.toEqual({
         status: 'exhausted',
-        cap: 3600,
-        used: 3600,
-      });
-      await expect(service.checkAgentVoice(STORE, 'vex')).resolves.toEqual({
-        status: 'ok',
-        cap: 3600,
-        used: 3599,
+        cap: 1800,
+        used: 1800,
       });
     });
 
-    it('cap NULL es sin límite', async () => {
+    it('QUI-1297: si la tienda sube de plan aplica el tope nuevo y conserva lo ya consumido en el mes', async () => {
+      redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] = '900000';
+      redisStore[`ai:quota:${STORE}:agent:vexi:voice_ms:${month()}`] = '900000';
+
       entitlements.resolveForStore.mockResolvedValue({
         found: true,
-        rows: rowsWith({ 'vex.voice_readout': { cap_value: null } }),
+        rows: rowsWith({
+          'vex.voice_readout': { enabled: true, cap_value: 1800 },
+          'vexi.voice_readout': { enabled: true, cap_value: 1800 },
+        }),
+      });
+      await expect(service.checkAgentVoice(STORE, 'vex')).resolves.toEqual({
+        status: 'exhausted',
+        cap: 1800,
+        used: 1800,
+      });
+
+      // Sube a Potenciada (9000 s = 150 min): conserva los 1800 s usados y vuelve a 'ok'.
+      entitlements.resolveForStore.mockResolvedValue({
+        found: true,
+        rows: rowsWith({
+          'vex.voice_readout': { enabled: true, cap_value: 9000 },
+          'vexi.voice_readout': { enabled: true, cap_value: 9000 },
+        }),
+      });
+      await expect(service.checkAgentVoice(STORE, 'vex')).resolves.toEqual({
+        status: 'ok',
+        cap: 9000,
+        used: 1800,
+      });
+    });
+
+    it('cap NULL en ambos agentes es sin límite', async () => {
+      entitlements.resolveForStore.mockResolvedValue({
+        found: true,
+        rows: rowsWith({
+          'vex.voice_readout': { cap_value: null },
+          'vexi.voice_readout': { cap_value: null },
+        }),
       });
       redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] =
         '999999999';
@@ -230,6 +287,89 @@ describe('AgentQuotaService (T14)', () => {
       await expect(
         service.consumeAgentVoice(STORE, 'vex', 10, 'r'),
       ).resolves.toBeUndefined();
+    });
+
+    it('QUI-1297: emite el aviso del 80 % una sola vez al mes', async () => {
+      entitlements.resolveForStore.mockResolvedValue({
+        found: true,
+        rows: rowsWith({
+          'vex.voice_readout': { enabled: true, cap_value: 1800 },
+          'vexi.voice_readout': { enabled: true, cap_value: 1800 },
+        }),
+      });
+      // 1440 s = exactamente 80 % de 1800 s
+      redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] = '1000000';
+      redisStore[`ai:quota:${STORE}:agent:vexi:voice_ms:${month()}`] = '440000';
+
+      await service.consumeAgentVoice(STORE, 'vex', 5000, 'req-80-1');
+      await new Promise((r) => setImmediate(r));
+      await service.consumeAgentVoice(STORE, 'vexi', 5000, 'req-80-2');
+      await new Promise((r) => setImmediate(r));
+
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith(
+        'agent_voice.threshold_reached',
+        expect.objectContaining({
+          store_id: STORE,
+          threshold: 80,
+          used_seconds: 1440,
+          cap_seconds: 1800,
+        }),
+      );
+    });
+
+    describe('QUI-1297: aviso del 80 % con la política de flujos de la tienda', () => {
+      /** Política real calculada desde el catálogo, con los overrides que tenga la tienda. */
+      const flowPolicyWith = (overrides: Record<string, { enabled: boolean }>) => ({
+        resolveFlow: jest.fn(async (_storeId: number, flowKey: string) =>
+          computeEffectiveNotificationFlow(
+            getNotificationFlow(flowKey)!,
+            overrides[flowKey] as never,
+            notificationFlowSettingsSnapshot(getDefaultStoreSettings()),
+          ),
+        ),
+      });
+
+      const reachEightyPercent = async (policy: { resolveFlow: jest.Mock }) => {
+        const withPolicy = new AgentQuotaService(
+          resolver as never,
+          redis as never,
+          entitlements as never,
+          events as never,
+          policy as never,
+        );
+        entitlements.resolveForStore.mockResolvedValue({
+          found: true,
+          rows: rowsWith({
+            'vex.voice_readout': { enabled: true, cap_value: 1800 },
+            'vexi.voice_readout': { enabled: true, cap_value: 1800 },
+          }),
+        });
+        redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] = '1000000';
+        redisStore[`ai:quota:${STORE}:agent:vexi:voice_ms:${month()}`] = '440000';
+        await withPolicy.consumeAgentVoice(STORE, 'vex', 5000, 'req-flow-1');
+        await new Promise((r) => setImmediate(r));
+        await withPolicy.consumeAgentVoice(STORE, 'vexi', 5000, 'req-flow-2');
+        await new Promise((r) => setImmediate(r));
+      };
+
+      it('sin override de la tienda se emite una vez al mes (el saldo de IA apagado no lo calla)', async () => {
+        const policy = flowPolicyWith({});
+        await reachEightyPercent(policy);
+
+        expect(policy.resolveFlow).toHaveBeenCalledWith(STORE, VOICE_WARNING_FLOW_KEY);
+        expect(policy.resolveFlow).not.toHaveBeenCalledWith(STORE, 'ai_balance_low');
+        expect(events.emit).toHaveBeenCalledTimes(1);
+        expect(events.emit).toHaveBeenCalledWith(
+          'agent_voice.threshold_reached',
+          expect.objectContaining({ store_id: STORE, threshold: 80 }),
+        );
+      });
+
+      it('la tienda que apagó el aviso de voz no lo recibe', async () => {
+        await reachEightyPercent(flowPolicyWith({ [VOICE_WARNING_FLOW_KEY]: { enabled: false } }));
+        expect(events.emit).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -357,8 +497,27 @@ describe('AgentQuotaService (T14)', () => {
       ]);
       expect(usage?.vexi.meters.map((m) => [m.kind, m.used, m.cap, m.enabled]))
         .toEqual([
-          ['voice_seconds', 0, 3600, false],
+          ['voice_seconds', 61, 3600, false],
         ]);
+    });
+
+    it('QUI-1297: getStoreVoiceUsage devuelve usados, tope y disponibles del cupo compartido', async () => {
+      entitlements.resolveForStore.mockResolvedValue({
+        found: true,
+        rows: rowsWith({
+          'vex.voice_readout': { enabled: true, cap_value: 1800 },
+          'vexi.voice_readout': { enabled: true, cap_value: 1800 },
+        }),
+      });
+      redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] = '300000';
+      redisStore[`ai:quota:${STORE}:agent:vexi:voice_ms:${month()}`] = '420000';
+
+      await expect(service.getStoreVoiceUsage(STORE)).resolves.toEqual({
+        enabled: true,
+        used_seconds: 720,
+        cap_seconds: 1800,
+        remaining_seconds: 1080,
+      });
     });
 
     it('sin suscripción no hay uso que mostrar', async () => {

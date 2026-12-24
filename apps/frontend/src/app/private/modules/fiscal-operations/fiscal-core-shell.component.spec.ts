@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
-import { ActivatedRoute, provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, provideRouter } from '@angular/router';
 
 import { FiscalCoreShellComponent } from './fiscal-core-shell.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
@@ -138,5 +138,50 @@ describe('FiscalCoreShellComponent — pestañas siempre, banda de configuració
   it('plataforma: sin banda (siempre opera)', () => {
     const host = render('platform' as 'store');
     expect(host.querySelector('app-fiscal-module-notice')).toBeNull();
+  });
+  // --- C6 / C4 (Parte C) ------------------------------------------------------
+
+  function shellComponent(scope: 'store' | 'organization' | 'platform' = 'store'): FiscalCoreShellComponent {
+    render(scope as 'store');
+    return TestBed.createComponent(FiscalCoreShellComponent).componentInstance;
+  }
+
+  it('C6: «Configuración fiscal» aparece para quien gestiona lo fiscal', () => {
+    activeAreas.set(['invoicing']);
+    const actions = shellComponent().headerActions();
+    const button = actions.find((a) => a.id === 'fiscal-settings');
+    expect(button?.label).toBe('Configuración fiscal');
+    expect(button?.icon).toBe('list-checks');
+  });
+
+  it('C6: sin permiso de gestión fiscal no aparece', () => {
+    owner = false;
+    const actions = shellComponent().headerActions();
+    expect(actions.some((a) => a.id === 'fiscal-settings')).toBeFalse();
+  });
+
+  it('C6: en plataforma no aparece', () => {
+    const actions = shellComponent('platform').headerActions();
+    expect(actions.some((a) => a.id === 'fiscal-settings')).toBeFalse();
+  });
+
+  it('C6: el botón lleva a /admin/fiscal/activation', () => {
+    const component = shellComponent();
+    const navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    component.onActionClicked('fiscal-settings');
+    expect(navigate).toHaveBeenCalledWith('/admin/fiscal/activation');
+  });
+
+  it('C4: las pestañas usan los textos en lenguaje claro', () => {
+    const labels = shellComponent().stickyHeaderTabs().map((t) => t.label);
+    expect(labels).toEqual([
+      'Resumen',
+      'Identidad fiscal',
+      'Calendario de impuestos',
+      'Declaraciones por presentar',
+      'Cierre del mes',
+      'Historial y soportes',
+      'Tarifas y topes del año',
+    ]);
   });
 });

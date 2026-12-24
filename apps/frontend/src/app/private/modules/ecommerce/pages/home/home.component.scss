@@ -209,7 +209,7 @@
 
     &:hover {
       background-color: var(--color-primary);
-      color: white;
+      color: var(--color-text-on-primary);
       border-color: var(--color-primary);
       transform: translateY(-2px);
       box-shadow: 0 4px 12px rgba(var(--color-primary-rgb), 0.3);
@@ -254,4 +254,17 @@
     color: var(--color-text-secondary);
     margin: 0 0 1.5rem;
   }
+}
+
+// QUI-1291: marcador de un bloque del inicio en diferido. Sin altura por
+// defecto: un bloque que puede quedar vacío (promociones, cartas) no deja un
+// hueco que luego se cierre; mientras carga, cada bloque pinta su esqueleto.
+.home-section-placeholder {
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+// Solo «Destacados» reserva altura: siempre pinta grilla o estado vacío.
+.home-section-placeholder--reserved {
+  min-height: 24rem;
 }

@@ -122,13 +122,13 @@
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   cursor: pointer;
 }
 
 .saved-address-edit:hover {
   background: rgba(var(--color-primary-rgb), 0.1);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .saved-address-select:focus-visible,
@@ -261,7 +261,7 @@
 }
 
 .section-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .section-title {
@@ -401,7 +401,7 @@
   border-radius: 12px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   cursor: pointer;
   transition: background-color 0.15s ease;
 

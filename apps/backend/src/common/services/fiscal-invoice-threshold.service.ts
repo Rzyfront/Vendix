@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { FiscalGateService } from './fiscal-gate.service';
 import { FiscalProcessReadinessService } from './fiscal-process-readiness.service';
+import { resolveUvt } from './uvt-resolver';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 
 /**
@@ -41,7 +42,7 @@ export interface UvtThresholdEvaluation {
  *    nothing to block regardless of the amount.
  * 2. `fiscal_status.invoicing` is not active → the store is not issuing
  *    electronic documents through Vendix at all; the DIAN rule has no subject.
- * 3. No `uvt_values` row for the year → the limit is unknown. Blocking every
+ * 3. No UVT for the year nor for an earlier one → the limit is unknown. Blocking every
  *    anonymous sale above an amount we cannot compute would be a self-inflicted
  *    outage on Jan 1st of every year. It is logged and the fiscal readiness
  *    checklist already surfaces the missing UVT (`uvt_current_year`).
@@ -101,7 +102,7 @@ export class FiscalInvoiceThresholdService {
     const uvt_value = await this.resolveUvt(params.organization_id, year);
     if (uvt_value === null) {
       this.logger.warn(
-        `No uvt_values row for organization #${params.organization_id} year ${year}; the 5 UVT POS limit cannot be enforced.`,
+        `No UVT for organization #${params.organization_id} year ${year}; the 5 UVT POS limit cannot be enforced.`,
       );
       return not_enforced;
     }
@@ -156,15 +157,7 @@ export class FiscalInvoiceThresholdService {
   }
 
   /**
-   * UVT for the year. `uvt_values` is organization-scoped with an optional
-   * accounting-entity override.
-   *
-   * Two explicit queries instead of one `orderBy: accounting_entity_id`: in
-   * Postgres a `DESC` sort puts NULLs FIRST, so the "ordered" version would
-   * silently prefer the org-level row and the ordering would read as intentional
-   * while doing the opposite of what it says. The UVT is a national constant, so
-   * the org-level row is the right default and an entity row is only a fallback
-   * for organizations that never created the shared one.
+   * UVT for the year (organization override → official → previous year).
    *
    * Read through `GlobalPrismaService` on purpose: this runs from inside a POS
    * transaction where the store-scoped client would take a second pool
@@ -174,18 +167,8 @@ export class FiscalInvoiceThresholdService {
     organization_id: number,
     year: number,
   ): Promise<number | null> {
-    const row =
-      (await this.globalPrisma.uvt_values.findFirst({
-        where: { organization_id, year, accounting_entity_id: null },
-        select: { value_cop: true },
-      })) ??
-      (await this.globalPrisma.uvt_values.findFirst({
-        where: { organization_id, year },
-        select: { value_cop: true },
-      }));
-    if (!row) return null;
-    const value = Number(row.value_cop);
-    return Number.isFinite(value) && value > 0 ? value : null;
+    const uvt = await resolveUvt(this.globalPrisma, { organization_id, year });
+    return uvt?.value ?? null;
   }
 
   private formatCop(value: number): string {

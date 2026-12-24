@@ -5,7 +5,6 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -16,8 +15,7 @@ import {
   ToastService,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -52,10 +50,8 @@ import {
   selector: 'app-purchase-order-list',
   standalone: true,
   imports: [
-    FormsModule,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     EmptyStateComponent,
     PaginationComponent,
     CardComponent,

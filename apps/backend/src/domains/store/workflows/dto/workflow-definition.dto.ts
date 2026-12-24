@@ -1,6 +1,8 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsBoolean,
   IsArray,
   ValidateNested,
@@ -22,6 +24,23 @@ export class WorkflowDefinitionsQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number = 10;
   @IsOptional() @IsString() @MaxLength(100) search?: string;
   @IsOptional() @IsIn(['draft', 'active', 'archived']) status?: 'draft' | 'active' | 'archived';
+  /** QUI-1215 (P4 A): `priority` lists in the owner's order (who answers a WhatsApp first). */
+  @IsOptional() @IsIn(['priority']) sort?: 'priority';
+}
+
+/**
+ * QUI-1215 (P4 A): the owner's order of the flows. When two flows match the
+ * same WhatsApp message only the first acts. Ids in order, first = 1.
+ */
+export class SetWorkflowPriorityDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  ids!: number[];
 }
 
 export class CreateWorkflowDefinitionDto {
@@ -64,6 +83,7 @@ export class SimulateStateDto {
 
 export class SimulateWorkflowDto {
   @IsOptional() @IsObject() definition?: Record<string, unknown>;
+  @IsOptional() @IsString() @MaxLength(100) trigger_id?: string;
   @IsOptional() @ValidateNested() @Type(() => SimulateStateDto) state?: SimulateStateDto;
   @IsOptional() @IsString() @MaxLength(100) outcome?: string;
   @IsOptional() @IsObject() values?: Record<string, unknown>;

@@ -4,6 +4,7 @@ import {
   seedDefinition,
   seedPeople,
 } from '../../../../testing/workflows/workflow-test-kit';
+import { ExpenseFlowService } from '../../expenses/expense-flow/expense-flow.service';
 import {
   GATE_RETRY_BY_REQUESTER,
   consumeApproval,
@@ -208,6 +209,42 @@ describe('approval gate (P1.3)', () => {
     await expect(
       kit.prisma.$transaction((tx: any) => consumeApproval(tx, decision)),
     ).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'WORKFLOW_APPROVAL_PENDING' }) });
+  });
+
+  it('expense saved without its request (QUI-1270): approve opens it, answers 409 and does not write', async () => {
+    const flow = governingFlow();
+    seedDefinition(kit.db, {
+      ...flow,
+      key: 'gastos',
+      subject: { type: 'expense' },
+      governs: {
+        operation: 'expense.approve',
+        min_amount: 2_000_000,
+        map: { monto: '{{event.amount}}' },
+      },
+    } as unknown as WorkflowDefinitionV1);
+    kit.db.table('expenses').push({
+      id: 7,
+      store_id: 1,
+      state: 'pending',
+      amount: 3_000_000,
+      description: 'Arriendo',
+    });
+    expect(gates()).toHaveLength(0);
+
+    const expenses = new ExpenseFlowService(kit.prisma, { emit: jest.fn() } as any);
+    await expect(expenses.approve(7)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ error_code: 'WORKFLOW_APPROVAL_PENDING' }),
+    });
+    expect(kit.db.table('expenses')[0].state).toBe('pending');
+    expect(gates()).toHaveLength(1);
+    expect(gates()[0]).toMatchObject({
+      operation: 'expense.approve',
+      entity_id: 7,
+      status: 'pending',
+    });
+    expect(outbox('gate_start')).toHaveLength(1);
   });
 
   it('an approved gate whose amount then grows past the approval asks again', async () => {

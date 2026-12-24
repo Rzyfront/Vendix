@@ -18,7 +18,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.2);
 }
@@ -256,7 +256,7 @@
 }
 
 .ag-pill app-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   display: inline-flex;
 }
 

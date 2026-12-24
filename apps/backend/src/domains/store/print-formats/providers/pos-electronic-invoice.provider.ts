@@ -19,6 +19,13 @@ import { resolveFiscalQualitiesLine } from '../services/fiscal-issuer-identity';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — G-02: tiquete factura
 // electrónica declara `money_basis: 'taxable_base'` y propaga el gate de C.1.
 import { resolvePrintsVatBreakdownForPrint } from '../services/print-vat-breakdown.resolver';
+import {
+  ORDER_CREATOR_SELECT,
+  ORDER_PERSON_SELECT,
+  PAYMENT_COLLECTOR_INCLUDE,
+} from '../../sellers/order-people.util';
+import { CASH_INCOME_PAYMENT_STATES } from '../../analytics/analytics-metrics.contract';
+import { resolvePrintCashierNames, resolvePrintSellerName } from '../lib/print-people';
 import { resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
 
 @Injectable()
@@ -92,9 +99,18 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
         where: { id: invoice.order_id, store_id: storeId },
         include: {
           // `users` is the order CUSTOMER; the cashier is whoever created it.
-          users_orders_created_by: {
-            select: { first_name: true, last_name: true },
+          users_orders_created_by: { select: ORDER_CREATOR_SELECT },
+          // QUI-1284 — vendedor (quien vendió) y cobradores de los pagos.
+          users_orders_seller: { select: ORDER_PERSON_SELECT },
+          payments: {
+            where: { state: { in: [...CASH_INCOME_PAYMENT_STATES] } },
+            include: {
+              ...PAYMENT_COLLECTOR_INCLUDE,
+              store_payment_method: { include: { system_payment_method: true } },
+            },
+            orderBy: { paid_at: 'asc' },
           },
+          stores: { select: { store_settings: { select: { settings: true } } } },
           table_sessions: {
             where: { closed_at: null },
             orderBy: { opened_at: 'desc' },
@@ -111,6 +127,15 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
         if (cashier) {
           printData.document.cashier_name = `${cashier.first_name || ''} ${cashier.last_name || ''}`.trim() || undefined;
         }
+        // QUI-1284 — «Cajero» es quien cobró (si la función está encendida y
+        // algún pago lo registró); si no, queda quien creó la orden, como antes.
+        const collectors = resolvePrintCashierNames(
+          order as any,
+          order.stores?.store_settings?.settings,
+        );
+        if (collectors) printData.document.cashier_name = collectors;
+        const sellerName = resolvePrintSellerName(order as any);
+        if (sellerName) printData.document.seller_name = sellerName;
         if (order.table_sessions && order.table_sessions.length > 0 && order.table_sessions[0].table) {
           printData.document.table_number = order.table_sessions[0].table.name;
         }
@@ -181,6 +206,7 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
         state: 'accepted',
         state_label: 'Aprobada por DIAN',
         cashier_name: 'María Cardona',
+        seller_name: 'Laura Gómez',
         pos_terminal: 'Caja Principal 01',
         payment_method: 'Efectivo / Tarjeta',
       },

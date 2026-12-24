@@ -3,6 +3,7 @@ import {
   ChangeDetectionStrategy,
   DestroyRef,
   OnInit,
+  computed,
   inject,
   input,
   signal,
@@ -10,6 +11,7 @@ import {
 
 import { RouterModule, Router } from '@angular/router';
 import { TenantFacade } from '../../../../../../app/core/store';
+import { SliderProfileLogo } from '../../utils/slider-profile-logo.util';
 
 export interface HeroBannerConfig {
   title?: string;
@@ -53,6 +55,24 @@ export class HeroBannerComponent implements OnInit {
   readonly banner = input<Partial<HeroBannerConfig>>({});
   readonly slides = input<SliderPhoto[]>([]);
   readonly class = input<string>('');
+  /**
+   * QUI-1310: logo de la tienda como foto de perfil de TODO el slider (uno
+   * solo, fijo mientras rotan los banners). `null` = apagado.
+   */
+  readonly profileLogo = input<SliderProfileLogo | null>(null);
+  /** Nombre de la tienda para el texto alternativo del logo. */
+  readonly profileLogoAlt = input<string>('');
+
+  /** URL del logo que no cargó: se oculta en vez de dejar un hueco roto. */
+  private readonly failedLogoUrl = signal<string | null>(null);
+  readonly visibleProfileLogo = computed<SliderProfileLogo | null>(() => {
+    const logo = this.profileLogo();
+    return logo && logo.url !== this.failedLogoUrl() ? logo : null;
+  });
+  readonly profileLogoAltText = computed(() => {
+    const name = this.profileLogoAlt().trim();
+    return name ? `Logo de ${name}` : 'Logo de la tienda';
+  });
 
   readonly current_slide_index = signal(0);
   private auto_play_interval: any;
@@ -117,6 +137,10 @@ export class HeroBannerComponent implements OnInit {
       cta_link: bannerVal.cta_link || '/catalog',
       show_overlay: bannerVal.show_overlay ?? true,
     };
+  }
+
+  onProfileLogoError(url: string): void {
+    this.failedLogoUrl.set(url);
   }
 
   hasHeroContent(): boolean {

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { user_state_enum } from '@prisma/client';
 import { CustomersBulkService } from '../../customers/customers-bulk.service';
 import { BulkCustomerItemDto } from '../../customers/dto/bulk-customer.dto';
 import { validateBulkRow } from '@common/validators/bulk-validation.util';
@@ -47,11 +48,24 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
       });
     }
 
-    // Pre-fetch existing organization customers by email and document for dry-run duplicate checks
+    // Same rules as the writer (QUI-1265): the email is unique in the
+    // organization; the document, among the active customers of this store.
     const existingUsers = ctx.organization_id
       ? await this.prisma.withoutScope().users.findMany({
           where: { organization_id: ctx.organization_id },
-          select: { id: true, email: true, document_type: true, document_number: true },
+          select: { email: true },
+        })
+      : [];
+    const storeCustomers = ctx.organization_id
+      ? await this.prisma.withoutScope().users.findMany({
+          where: {
+            organization_id: ctx.organization_id,
+            state: { not: user_state_enum.archived },
+            document_number: { not: null },
+            user_roles: { some: { roles: { name: 'customer' } } },
+            store_users: { some: { store_id: ctx.store_id } },
+          },
+          select: { document_type: true, document_number: true },
         })
       : [];
 
@@ -59,6 +73,8 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
     const existingDocs = new Set<string>();
     for (const u of existingUsers) {
       if (u.email) existingEmails.add(u.email.trim().toLowerCase());
+    }
+    for (const u of storeCustomers) {
       if (u.document_number) {
         existingDocs.add(
           `${(u.document_type || 'CC').toUpperCase()}:${u.document_number.trim().toLowerCase()}`,

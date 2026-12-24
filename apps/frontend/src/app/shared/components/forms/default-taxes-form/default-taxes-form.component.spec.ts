@@ -16,9 +16,13 @@ describe('DefaultTaxesFormComponent (sales taxes only)', () => {
     const cmp = create();
     const values = cmp.typeOptions.map((o) => String(o.value));
 
-    expect(values).toEqual(['VAT', 'INC', 'ICA']);
+    expect(values).toEqual(['VAT', 'INC']);
     expect(values.some((v) => /withhold|rete/i.test(v))).toBe(false);
     expect(cmp.typeOptions.some((o) => /retenci/i.test(o.label))).toBe(false);
+  });
+
+  it('does not offer ICA (C3)', () => {
+    expect(create().typeOptions.some((o) => /ica/i.test(String(o.value)))).toBe(false);
   });
 
   it('defaults mode offers only IVA/INC rows and no 2.5% retention', () => {

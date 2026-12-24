@@ -13,11 +13,12 @@ describe('DispatchFulfillmentListener — reposición anexada a la orden origina
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
       orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
-    const listener = new DispatchFulfillmentListener(prisma);
+    const emit = jest.fn();
+    const listener = new DispatchFulfillmentListener(prisma, { emit } as any);
     const recompute = jest
       .spyOn(listener, 'recomputeOrderFulfillment')
       .mockResolvedValue(undefined);
-    return { listener, prisma, recompute };
+    return { listener, prisma, recompute, emit };
   };
 
   it('la reposición anexada no recalcula el cumplimiento de la orden', async () => {
@@ -33,12 +34,18 @@ describe('DispatchFulfillmentListener — reposición anexada a la orden origina
   });
 
   it('el recálculo excluye las reposiciones anexadas de lo despachado', async () => {
-    const { listener, prisma, recompute } = build(false);
+    const { listener, prisma, recompute, emit } = build(false);
     recompute.mockRestore();
     await listener.recomputeOrderFulfillment(7777, 100);
     const dispatchedSql = prisma.$queryRawUnsafe.mock.calls[1][0] as string;
     expect(dispatchedSql).toContain("dn.reason IS NOT DISTINCT FROM 'replacement_shipment'");
     expect(dispatchedSql).toContain("r.subtype = 'customer_return'");
     expect(dispatchedSql).toContain('li.sales_order_item_id IS NOT NULL');
+    // QUI-1328 — avisa al listado de órdenes tras guardar el cumplimiento.
+    expect(prisma.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith('order.dispatch_updated', {
+      store_id: 100,
+      order_id: 7777,
+    });
   });
 });

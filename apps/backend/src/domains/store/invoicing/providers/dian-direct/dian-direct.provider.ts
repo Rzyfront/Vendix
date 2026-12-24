@@ -2676,7 +2676,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
                 //
                 // Es el mismo criterio que ya aplicaba la ruta de habilitación en
                 // `dian-test.service.ts`, donde el filtro sí estaba.
-                where: { type: 'billing' },
+                //
+                // `user_id: null`: los clientes guardan su dirección `billing` con el
+                // mismo `store_id`; sin esto una de ellas podía salir como emisor.
+                where: { type: 'billing', user_id: null },
                 orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
                 take: 1,
               },

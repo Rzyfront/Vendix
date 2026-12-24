@@ -22,6 +22,7 @@ describe('buildVendixStructuredData', () => {
   it('identifica a Vendix como software colombiano y enlaza su Perfil de Negocio', () => {
     const org = byType(graph(), 'Organization');
     expect(org['sameAs']).toContain('https://maps.google.com/?cid=2119636985592340036');
+    expect(org['sameAs']).toContain('https://www.g2.com/products/vendix/reviews');
     expect(org['description']).toContain('Software colombiano');
     expect(org['address']['addressLocality']).toBe('Riohacha');
     expect(org['address']['addressCountry']).toBe('CO');

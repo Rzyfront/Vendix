@@ -26,6 +26,8 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
 import {
+  CRM_OPPORTUNITY_SOURCE_LABELS,
+  CRM_PERSON_TYPE_LABELS,
   CrmNote,
   CrmOpportunity,
   CrmSegmentOrigin,
@@ -36,8 +38,10 @@ import {
   crmCanSeeAll,
   formatDateOnly,
   formatDateTime,
+  stageDisplayColor,
   taskCompletedMessage,
 } from '../shared/crm.utils';
+import { OpportunityAttachmentsComponent } from './opportunity-attachments.component';
 import { TaskCompleteModalComponent } from '../shared/task-complete-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
@@ -79,6 +83,7 @@ const NO_CUSTOMER_PERMISSION = 'No tienes permiso para ver los datos del cliente
     CrmCustomerSegmentsComponent,
     TaskCompleteModalComponent,
     TaskFormModalComponent,
+    OpportunityAttachmentsComponent,
   ],
   template: `
     <app-modal
@@ -118,7 +123,52 @@ const NO_CUSTOMER_PERMISSION = 'No tienes permiso para ver los datos del cliente
               </div>
               <div>
                 <dt class="text-xs text-[var(--color-text-muted)]">Probabilidad</dt>
-                <dd class="mt-0.5 font-medium">{{ o.probability !== null ? o.probability + ' %' : '—' }}</dd>
+                <dd class="mt-0.5 font-medium">
+                  {{ o.probability !== null ? o.probability + ' %' : '—' }}
+                  @if (o.own_probability !== null && o.own_probability !== undefined) {
+                    <app-badge variant="info" size="xs">propia</app-badge>
+                  }
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-[var(--color-text-muted)]">Valor ponderado</dt>
+                <dd class="mt-0.5 font-medium" data-testid="weighted">
+                  {{ o.weighted_amount !== undefined ? (o.weighted_amount | currency) : '—' }}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-[var(--color-text-muted)]">Tipo de persona</dt>
+                <dd class="mt-0.5 font-medium">{{ personTypeLabel() }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-[var(--color-text-muted)]">Origen</dt>
+                <dd class="mt-0.5 font-medium">{{ sourceLabel() }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-[var(--color-text-muted)]">Días en la etapa</dt>
+                <dd class="mt-0.5 font-medium">
+                  {{ o.days_in_stage !== undefined ? o.days_in_stage : '—' }}
+                  @if (o.is_stale) {
+                    <app-badge variant="warning" size="xs">Estancada</app-badge>
+                  }
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-[var(--color-text-muted)]">Última actividad</dt>
+                <dd class="mt-0.5 font-medium">{{ o.last_activity_at ? dateTime(o.last_activity_at) : '—' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-[var(--color-text-muted)]">Próxima tarea</dt>
+                <dd class="mt-0.5 font-medium" data-testid="next-task">
+                  @if (o.next_task; as next) {
+                    {{ next.title }}{{ next.due_at ? ' · ' + dateTime(next.due_at) : '' }}
+                  } @else {
+                    Sin tareas
+                  }
+                  <span class="block text-xs font-normal text-[var(--color-text-secondary)]">
+                    {{ o.pending_tasks ?? 0 }} pendiente(s)
+                  </span>
+                </dd>
               </div>
               <div>
                 <dt class="text-xs text-[var(--color-text-muted)]">Cierre esperado</dt>
@@ -127,7 +177,22 @@ const NO_CUSTOMER_PERMISSION = 'No tienes permiso para ver los datos del cliente
               <div>
                 <dt class="text-xs text-[var(--color-text-muted)]">Responsable</dt>
                 <dd class="mt-0.5 font-medium">{{ name(o.owner) || 'Sin responsable' }}</dd>
+                @if (o.assignees?.length) {
+                  <dd class="mt-0.5 text-xs text-[var(--color-text-secondary)]" data-testid="assignees">
+                    Auxiliares: {{ assigneeNames() }}
+                  </dd>
+                }
               </div>
+              @if (o.products?.length) {
+                <div class="sm:col-span-2 lg:col-span-3" data-testid="products">
+                  <dt class="text-xs text-[var(--color-text-muted)]">Productos de interés</dt>
+                  <dd class="mt-1 flex flex-wrap gap-2">
+                    @for (product of o.products; track product.id) {
+                      <app-badge variant="neutral" size="xs">{{ product.name }}</app-badge>
+                    }
+                  </dd>
+                </div>
+              }
               <div>
                 <dt class="text-xs text-[var(--color-text-muted)]">Cotización</dt>
                 <dd class="mt-0.5 font-medium">{{ o.quotation?.quotation_number ?? '—' }}</dd>
@@ -148,6 +213,17 @@ const NO_CUSTOMER_PERMISSION = 'No tienes permiso para ver los datos del cliente
               }
             </dl>
           </section>
+
+          @if (o.is_stale) {
+            <div
+              role="alert"
+              data-testid="stale-alert"
+              class="flex items-center gap-2 rounded-lg border border-[var(--color-warning)] bg-[var(--color-warning-light)] p-3 text-sm text-[var(--color-text-primary)]"
+            >
+              <app-icon name="alert-triangle" [size]="16"></app-icon>
+              Estancada: lleva {{ o.days_in_stage }} día(s) en esta etapa.
+            </div>
+          }
 
           <!-- Cliente -->
           <section aria-labelledby="opp-customer" class="border-t border-[var(--color-border)] pt-4">
@@ -193,6 +269,15 @@ const NO_CUSTOMER_PERMISSION = 'No tienes permiso para ver los datos del cliente
                 <app-icon name="external-link" [size]="14"></app-icon> Ver ficha del cliente
               </a>
             }
+          </section>
+
+          <!-- Adjuntos -->
+          <section aria-labelledby="opp-attachments" class="border-t border-[var(--color-border)] pt-4">
+            <app-crm-opportunity-attachments
+              [opportunityId]="o.id"
+              [canManage]="canManage()"
+              (changed)="changed.emit()"
+            ></app-crm-opportunity-attachments>
           </section>
 
           <!-- Segmentos (QUI-1135) -->
@@ -382,6 +467,8 @@ export class OpportunityDetailModalComponent {
   readonly deleteRequested = output<void>();
   /** A task of the customer was created or completed: the board re-reads. */
   readonly tasksChanged = output<void>();
+  /** An attachment was uploaded or deleted: the board re-reads. */
+  readonly changed = output<void>();
 
   private readonly completer = viewChild(TaskCompleteModalComponent);
 
@@ -415,18 +502,22 @@ export class OpportunityDetailModalComponent {
   protected readonly canManageTasks = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_tasks:manage'),
   );
+  protected readonly personTypeLabel = computed(() => {
+    const type = this.opportunity()?.person_type;
+    return type ? CRM_PERSON_TYPE_LABELS[type] : '—';
+  });
+  protected readonly sourceLabel = computed(() => {
+    const source = this.opportunity()?.source;
+    return source ? CRM_OPPORTUNITY_SOURCE_LABELS[source] : '—';
+  });
+  protected readonly assigneeNames = computed(() =>
+    (this.opportunity()?.assignees ?? []).map((person) => personName(person)).filter(Boolean).join(', '),
+  );
   protected readonly statusLabel = computed(() => {
     const o = this.opportunity();
     return o ? STATUS_LABELS[o.status] : '';
   });
-  protected readonly stageColor = computed(() => {
-    const stage = this.opportunity()?.stage;
-    if (!stage) return 'var(--color-primary)';
-    if (stage.color) return stage.color;
-    if (stage.kind === 'won') return 'var(--color-success)';
-    if (stage.kind === 'lost') return 'var(--color-error)';
-    return 'var(--color-primary)';
-  });
+  protected readonly stageColor = computed(() => stageDisplayColor(this.opportunity()?.stage ?? {}));
   protected readonly customerName = computed(() => {
     const c = this.customer();
     if (!c) return '';

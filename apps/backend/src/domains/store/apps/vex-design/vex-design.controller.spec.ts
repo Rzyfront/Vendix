@@ -115,6 +115,7 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
             'vex_design_patch',
             'vex_design_discard',
             'vex_design_propose_store_logo',
+            'get_store_settings',
             'finish_turn',
           ],
         }),

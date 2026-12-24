@@ -2,18 +2,16 @@ import { Component, computed, inject, input, output, signal } from '@angular/cor
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { switchMap } from 'rxjs';
 
-import { FormsModule } from '@angular/forms';
 
 // Shared Components
 import {
   ButtonComponent,
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   IconComponent,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -29,20 +27,21 @@ import { AccountMappingDefaultsService } from '../../../../../../../../shared/se
 import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
+  defaultAccountBlockedTextFor,
   defaultAccountLabel,
+  defaultAccountLabelClass,
   defaultAccountProblemFor,
   inheritedHintFor,
+  revenueChannelNoticeFor,
 } from '../../../../../../../../shared/utils/account-mapping-defaults.util';
 
 @Component({
   selector: 'app-category-list',
   standalone: true,
   imports: [
-    FormsModule,
     ButtonComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     IconComponent,
-    OptionsDropdownComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -89,6 +88,13 @@ export class CategoryListComponent {
   readonly defaultAccountProblem = computed(() =>
     defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
   );
+  private readonly defaultAccountBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
+  /** QUI-1234 — la cuenta por defecto no es la misma en todos los canales de venta. */
+  private readonly variesByChannel = computed(
+    () => revenueChannelNoticeFor(this.mappingRows()) !== null,
+  );
   /** L46 — nombre del plan de cada código de cuenta de las categorías visibles. */
   private readonly accountNames = toSignal(
     toObservable(
@@ -100,10 +106,14 @@ export class CategoryListComponent {
   /** «413505 · Venta de bebidas», o «Por defecto: 413595 · Otros» sin cuenta propia. */
   accountLabel(code: string | null | undefined): string {
     const trimmed = code?.trim();
-    return trimmed
-      ? accountCodeNameLabel(trimmed, this.accountNames()[trimmed])
-      : defaultAccountLabel(this.defaultAccount(), !!this.defaultAccountProblem());
+    if (trimmed) return accountCodeNameLabel(trimmed, this.accountNames()[trimmed]);
+    const label = defaultAccountLabel(this.defaultAccount(), this.defaultAccountBlockedText());
+    return this.variesByChannel() ? `${label} (varía por canal)` : label;
   }
+
+  /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */
+  private readonly accountClass = (_label: string, category: ProductCategory): string =>
+    defaultAccountLabelClass(category.account_code, this.defaultAccountProblem());
 
   /**
    * Filas con la cuenta ya rotulada: la tabla de escritorio no llama a
@@ -206,6 +216,7 @@ export class CategoryListComponent {
       key: 'account_display',
       label: 'Cuenta de ingreso',
       priority: 3,
+      cellClass: this.accountClass,
     },
     {
       key: 'state',
@@ -291,6 +302,7 @@ export class CategoryListComponent {
         key: 'account_display',
         label: 'Cuenta de ingreso',
         icon: 'book-open',
+        valueClass: this.accountClass,
       },
       {
         key: 'is_featured',

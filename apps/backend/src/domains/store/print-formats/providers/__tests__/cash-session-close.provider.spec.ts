@@ -211,6 +211,30 @@ describe('CashSessionCloseDataProvider', () => {
       expect(html).toContain('Sin entradas');
     });
 
+    // QUI-1288 — resumen opcional de productos.
+    it('sin products_sold el cierre no cambia (sin «Productos vendidos»)', async () => {
+      const html = await render(() => undefined);
+      expect(html).not.toContain('Productos vendidos');
+    });
+
+    it('con products_sold pinta producto, cantidad neta y monto neto en tablas', async () => {
+      const html = await render((cr) => {
+        cr.products_sold = {
+          rows: [
+            { name: 'Café <grande>', unit: null, net_quantity: 2, net_amount: 6000 },
+            { name: 'Queso', unit: 'kg', net_quantity: 0.75, net_amount: 10710 },
+          ],
+          totals: { net_quantity: 2.75, net_amount: 16710 },
+        };
+      });
+      expect(html).toContain('Productos vendidos');
+      expect(html).toContain('2 Café &lt;grande&gt;');
+      expect(html).toContain('0,75 kg Queso');
+      expect(html).toContain('$10.710');
+      expect(html).toContain('Total productos');
+      expect(html).toContain('$16.710');
+    });
+
     it('escapa el HTML del detalle', async () => {
       const html = await render((cr) => {
         cr.inflows = [

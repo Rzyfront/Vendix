@@ -1,12 +1,25 @@
-import { Component, signal } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { HOME_PANEL_ID } from './home-panel-memory.service';
 import { HomePanelHostComponent } from './home-panel-host.component';
 import { HomePanelService } from './home-panel.service';
 import { HomePanelDefinition } from './home-panel.registry';
 import { HomePanelId } from '../../../../../shared/constants/home-panels';
 
-@Component({ selector: 'app-dummy-panel', standalone: true, template: 'dummy-panel' })
+/** Vista hija del panel, como el listado de órdenes dentro de «Mi restaurante». */
+@Component({ selector: 'app-dummy-child', standalone: true, template: '{{ panelId }}' })
+class DummyChildComponent {
+  readonly panelId = inject(HOME_PANEL_ID, { optional: true });
+}
+
+@Component({
+  selector: 'app-dummy-panel',
+  standalone: true,
+  imports: [DummyChildComponent],
+  template: 'dummy-panel <app-dummy-child />',
+})
 class DummyPanelComponent {}
 
 describe('HomePanelHostComponent (QUI-967)', () => {
@@ -45,6 +58,7 @@ describe('HomePanelHostComponent (QUI-967)', () => {
       providers: [
         provideRouter([]),
         { provide: HomePanelService, useValue: { visibleTabs: tabs } },
+        { provide: AuthFacade, useValue: { userStore: signal({ id: 5 }), userId: signal(1) } },
       ],
     });
   });
@@ -109,5 +123,22 @@ describe('HomePanelHostComponent (QUI-967)', () => {
     tabs.set([tabs()[0]]);
     fixture.detectChanges();
     expect(fixture.componentInstance.activeId()).toBe('occupancy');
+  });
+
+  it('al volver de otro módulo sigue en la pestaña elegida, y cada panel sabe cuál es', async () => {
+    tabs.set([
+      makeTab('occupancy', 'Ocupación', '/admin/hospitality/rack'),
+      makeTab('summary', 'Resumen'),
+    ]);
+    const first = await create();
+    expect(first.nativeElement.textContent).toContain('dummy-panel occupancy');
+    first.nativeElement.querySelectorAll('[role="tab"]')[1].click();
+    await first.whenStable();
+    expect(first.nativeElement.textContent).toContain('dummy-panel summary');
+    first.destroy();
+
+    const back = await create();
+    expect(back.componentInstance.activeId()).toBe('summary');
+    expect(back.nativeElement.textContent).toContain('dummy-panel summary');
   });
 });

@@ -346,6 +346,9 @@ export class BulkConfirmModalComponent {
       return `${value} uds`;
     }
 
+    if (field === 'kds_delivery') {
+      return value === true ? 'Sí' : value === false ? 'No' : 'Según la tienda';
+    }
     if (field === 'kds_id' && (value === null || value === undefined)) {
       return 'KDS por defecto';
     }

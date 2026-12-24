@@ -34,6 +34,7 @@ import {
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { SwitchEnvironmentDto } from './dto/switch-environment.dto';
 import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
+import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
 import { Public } from './decorators/public.decorator';
 import { Roles } from './decorators/roles.decorator';
 import { RolesGuard } from './guards/roles.guard';
@@ -173,7 +174,7 @@ export class AuthController {
       // lista de sesiones (`details.sessions`) para que elija cuál cerrar. El
       // AllExceptionsFilter lo entrega con su status (403/409); devolverlo
       // como `responseService.error` lo perdería.
-      if (isSessionLimitError(error)) {
+      if (isSessionLimitError(error) || isLoginLockedError(error)) {
         throw error;
       }
       return this.responseService.error(
@@ -209,6 +210,9 @@ export class AuthController {
       );
       return this.responseService.success(result, 'Login de cliente exitoso');
     } catch (error) {
+      if (isLoginLockedError(error)) {
+        throw error;
+      }
       return this.responseService.error(
         error.message || 'Error al iniciar sesión como cliente',
         error.response?.message || error.message,
@@ -343,6 +347,39 @@ export class AuthController {
     } catch (error) {
       return this.responseService.error(
         error.message || 'Error al actualizar la configuración',
+        error.response?.message || error.message,
+        error.status || 400,
+      );
+    }
+  }
+
+  /**
+   * QUI-1286 · Decisiones sobre banners informativos del panel ("recordar
+   * más tarde" / "no volver a mostrar"), guardadas en la cuenta del usuario.
+   */
+  @Put('banner-dismissals')
+  @ApiOperation({
+    summary: 'Guardar la decisión sobre un banner informativo',
+    description:
+      'Guarda en la configuración del usuario cuándo recordarle un banner o que no se le vuelva a mostrar, por tienda u organización.',
+  })
+  @ApiBearerAuth()
+  async saveBannerDismissals(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SaveBannerDismissalsDto,
+  ) {
+    try {
+      const banner_dismissals = await this.authService.saveBannerDismissals(
+        req.user.id,
+        body.items,
+      );
+      return this.responseService.success(
+        { banner_dismissals },
+        'Preferencia del aviso guardada',
+      );
+    } catch (error) {
+      return this.responseService.error(
+        error.message || 'Error al guardar la preferencia del aviso',
         error.response?.message || error.message,
         error.status || 400,
       );
@@ -776,7 +813,7 @@ export class AuthController {
     } catch (error) {
       // QUI-1093: el tope de sesiones viaja con su código y la lista de
       // sesiones (`details`) para que el owner elija cuál cerrar.
-      if (isSessionLimitError(error)) {
+      if (isSessionLimitError(error) || isLoginLockedError(error)) {
         throw error;
       }
       return this.responseService.error(
@@ -876,6 +913,14 @@ function isSessionLimitError(error: unknown): error is VendixHttpException {
   return (
     error instanceof VendixHttpException &&
     SESSION_LIMIT_CODES.includes(error.errorCode)
+  );
+}
+
+/** QUI-1264: sale con su código (423) para que la pantalla muestre la guía. */
+function isLoginLockedError(error: unknown): error is VendixHttpException {
+  return (
+    error instanceof VendixHttpException &&
+    error.errorCode === ErrorCodes.AUTH_ACCOUNT_LOCKED_001.code
   );
 }
 

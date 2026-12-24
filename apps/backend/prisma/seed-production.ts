@@ -15,6 +15,7 @@ import { seedAIEngineApps } from './seeds/ai-engine-apps.seed';
 import { seedAIAgents } from './seeds/ai-agents.seed';
 import { seedSystemPaymentMethods } from './seeds/system-payment-methods.seed';
 import { seedSubscriptionPlans } from './seeds/subscription-plans.seed';
+import { seedPqrAnonUser } from './seeds/pqr-anon-user.seed';
 
 const seeds = [
   { name: 'Default Templates', fn: seedDefaultTemplates },
@@ -25,6 +26,8 @@ const seeds = [
   { name: 'AI Agents', fn: seedAIAgents },
   { name: 'System Payment Methods', fn: seedSystemPaymentMethods },
   { name: 'Subscription Plans (Default Trial)', fn: seedSubscriptionPlans },
+  // QUI-1202: sin este usuario, todo PQRS público falla con SUP_PQR_002.
+  { name: 'PQR Anonymous User', fn: seedPqrAnonUser },
 ];
 
 async function main() {

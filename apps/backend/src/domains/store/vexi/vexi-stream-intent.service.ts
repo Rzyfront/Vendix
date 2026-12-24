@@ -54,6 +54,8 @@ export interface VexiStreamIntent {
    * `content` viaja vacío; el objetivo lo compone `sendMessageStream`.
    */
   continuation?: 'approved' | 'rejected' | 'resume';
+  /** Opaque id of a decided write batch when resuming from a batch card. */
+  batch_id?: string;
   /**
    * Apps F4 — contexto de diseño compuesto en el servidor para el chat lateral
    * del constructor de apps. Nunca se acepta desde el DTO público de ai-chat.
@@ -74,6 +76,19 @@ const INTENT_TTL_SECONDS = 60;
 /** Vigencia del claim de turno por conversación. */
 const TURN_TTL_SECONDS = 600;
 
+/** Vigencia del lock idempotente de continuación de un lote (evita doble respuesta entre pestañas). */
+const BATCH_CONTINUATION_TTL_SECONDS = 300;
+
+/** Ceiling of the in-process fallback used only while Redis is unreachable. */
+const LOCAL_BATCH_CLAIMS_MAX = 500;
+
+const RELEASE_IF_OWNER_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+end
+return 0
+`;
+
 /**
  * Two-step handshake for the chat SSE endpoint.
  *
@@ -89,6 +104,12 @@ const TURN_TTL_SECONDS = 600;
  */
 @Injectable()
 export class VexiStreamIntentService {
+  /** Fallback claims while Redis is down; same TTL as the Redis key, bounded. */
+  private readonly localBatchClaims = new Map<
+    string,
+    { streamId: string; expiresAt: number }
+  >();
+
   constructor(@Inject(REDIS_CLIENT) private readonly redis: Redis) {}
 
   async create(intent: VexiStreamIntent): Promise<string> {
@@ -161,6 +182,91 @@ export class VexiStreamIntentService {
     } catch {
       return true;
     }
+  }
+
+  /**
+   * Atomic idempotent claim for resuming Vex after a write-batch decision.
+   * Ensures double clicks, reloads or two open tabs never launch two
+   * continuation turns for the same batch.
+   */
+  async claimBatchContinuation(
+    conversationId: number,
+    batchId: string,
+    streamId: string,
+  ): Promise<boolean> {
+    const key = this.batchContinuationKey(conversationId, batchId);
+    try {
+      const result = await this.redis.set(
+        key,
+        streamId,
+        'EX',
+        BATCH_CONTINUATION_TTL_SECONDS,
+        'NX',
+      );
+      return result === 'OK';
+    } catch {
+      if (this.localBatchClaim(key)) return false;
+      if (this.localBatchClaims.size >= LOCAL_BATCH_CLAIMS_MAX) {
+        // Oldest first (Map keeps insertion order).
+        const oldest = this.localBatchClaims.keys().next().value;
+        if (oldest !== undefined) this.localBatchClaims.delete(oldest);
+      }
+      this.localBatchClaims.set(key, {
+        streamId,
+        expiresAt: Date.now() + BATCH_CONTINUATION_TTL_SECONDS * 1000,
+      });
+      return true;
+    }
+  }
+
+  async isBatchContinuationClaimed(
+    conversationId: number,
+    batchId: string,
+  ): Promise<boolean> {
+    const key = this.batchContinuationKey(conversationId, batchId);
+    try {
+      return (await this.redis.get(key)) !== null;
+    } catch {
+      return this.localBatchClaim(key) !== null;
+    }
+  }
+
+  /**
+   * Releases the batch continuation claim only if `streamId` still owns it
+   * (called when a turn ends without narrating the batch — it failed, or it
+   * was cut before the model said anything — so a reload or retry can still
+   * resume it).
+   */
+  async releaseBatchContinuation(
+    conversationId: number,
+    batchId: string,
+    streamId: string,
+  ): Promise<void> {
+    const key = this.batchContinuationKey(conversationId, batchId);
+    try {
+      await this.redis.eval(RELEASE_IF_OWNER_LUA, 1, key, streamId);
+    } catch {
+      if (this.localBatchClaim(key)?.streamId === streamId) {
+        this.localBatchClaims.delete(key);
+      }
+    }
+  }
+
+  /** Live local fallback claim for `key`, dropping it once expired. */
+  private localBatchClaim(
+    key: string,
+  ): { streamId: string; expiresAt: number } | null {
+    const claim = this.localBatchClaims.get(key);
+    if (!claim) return null;
+    if (claim.expiresAt <= Date.now()) {
+      this.localBatchClaims.delete(key);
+      return null;
+    }
+    return claim;
+  }
+
+  private batchContinuationKey(conversationId: number, batchId: string): string {
+    return `vex:batch-continuation:${conversationId}:${batchId}`;
   }
 
   private turnKey(conversationId: number): string {

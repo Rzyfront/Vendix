@@ -196,7 +196,7 @@ const input = (doc: GoldenDoc): ExtractorInput => ({
   source_id: 7,
   file_name: doc.file,
   mime: 'application/pdf',
-  format: 'pdf_text',
+  format: 'pdf_text' as never,
   size_bytes: buffers.get(doc.id)!.length,
   buffer: buffers.get(doc.id)!,
 });
@@ -1186,8 +1186,8 @@ describe('PdfTextTableExtractor · Extractor contract', () => {
       mime: 'application/pdf',
       size_bytes: 1,
     };
-    expect(extractor.canHandle({ ...meta, format: 'pdf_text' })).toBe(true);
-    expect(extractor.canHandle({ ...meta, format: 'pdf_scan' })).toBe(true);
+    expect(extractor.canHandle({ ...meta, format: 'pdf_text' as never })).toBe(true);
+    expect(extractor.canHandle({ ...meta, format: 'pdf_scan' as never })).toBe(true);
     expect(extractor.canHandle({ ...meta, format: 'sheet' })).toBe(false);
     expect(extractor.canHandle({ ...meta, format: 'image' })).toBe(false);
   });
@@ -1274,7 +1274,7 @@ describe('PdfTextTableExtractor · Extractor contract', () => {
         source_id: 3,
         file_name: 'x.pdf',
         mime: 'application/pdf',
-        format: 'pdf_text',
+        format: 'pdf_text' as never,
         size_bytes: 4,
         buffer: Buffer.from('%PDF'),
       },
@@ -1311,7 +1311,7 @@ describe('PdfTextTableExtractor · Extractor contract', () => {
           source_id: 3,
           file_name: 'big.pdf',
           mime: 'application/pdf',
-          format: 'pdf_text',
+          format: 'pdf_text' as never,
           size_bytes: IMPORT_PDF_MAX_BYTES + 1,
           buffer: Buffer.allocUnsafe(IMPORT_PDF_MAX_BYTES + 1),
         },

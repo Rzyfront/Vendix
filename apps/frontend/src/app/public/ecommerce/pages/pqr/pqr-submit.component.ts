@@ -165,6 +165,11 @@ export class PqrSubmitComponent {
       return 'No pudimos conectar con el servidor. Verifica tu conexión a internet e intenta de nuevo.';
     }
 
+    // Rate limit: the guard's text is technical ('ThrottlerException: …').
+    if (status === 429) {
+      return 'Has enviado varias solicitudes en poco tiempo. Espera un minuto e intenta de nuevo.';
+    }
+
     // Validation: trust the backend's message only if it looks
     // like a sentence (more than 20 chars, no curl brackets, no
     // `PrismaClient` / `e.message` patterns).

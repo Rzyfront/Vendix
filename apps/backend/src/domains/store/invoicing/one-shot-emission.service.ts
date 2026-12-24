@@ -14,7 +14,10 @@ import { PaymentsService } from '../payments/payments.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { AccountsReceivableService } from '../accounts-receivable/accounts-receivable.service';
-import { computeOrderUnpaidBalance } from './invoice-flow/invoice-flow.service';
+import {
+  UNITLESS_REFUNDS,
+  computeOrderUnpaidBalance,
+} from './invoice-flow/invoice-flow.service';
 import { InvoiceFlowService } from './invoice-flow/invoice-flow.service';
 import { InvoicingService, type CreateFromOrderOptions } from './invoicing.service';
 import { EmitOrderCreditDto } from './dto/emit-order.dto';
@@ -23,6 +26,7 @@ import {
   evaluateOrderHolder,
   holderCurrentData,
   isCfOverridable,
+  isCreditDebtorUnidentified,
   isFinalConsumerCustomer,
   isGuestCheckoutOrder,
   isUnidentifiedHolder,
@@ -254,6 +258,7 @@ export class OneShotEmissionService {
             id: true,
             state: true,
             amount: true,
+            refunds: UNITLESS_REFUNDS,
             store_payment_method: {
               select: { system_payment_method: { select: { processing_mode: true } } },
             },
@@ -275,6 +280,8 @@ export class OneShotEmissionService {
           take: 1,
           select: {
             status: true,
+            new_invoice_id: true,
+            legal_name: true,
             document_type: true,
             document_number: true,
             first_name: true,
@@ -545,12 +552,17 @@ export class OneShotEmissionService {
       state: string;
       customer_id: number | null;
       is_guest_checkout?: boolean | null;
+      users?: OrderHolderSourceRows['users'];
       invoice_data_requests?: OrderHolderSourceRows['invoice_data_requests'];
       payment_form: string | null;
       grand_total: Prisma.Decimal | number | string | null;
       active_financial_split_id: number | null;
       payments?: ReadonlyArray<
-        { state: string | null; amount: Prisma.Decimal | number | string } & CodPromiseProbe
+        {
+          state: string | null;
+          amount: Prisma.Decimal | number | string;
+          refunds?: ReadonlyArray<{ amount: Prisma.Decimal | number | string }> | null;
+        } & CodPromiseProbe
       > | null;
     },
     has_rejected_document = false,
@@ -569,7 +581,11 @@ export class OneShotEmissionService {
     }
     const { settled, remaining } = computeOrderUnpaidBalance({
       grand_total: order.grand_total,
-      payments: (order.payments ?? []).map((p) => ({ state: p.state, amount: p.amount })),
+      payments: (order.payments ?? []).map((p) => ({
+        state: p.state,
+        amount: p.amount,
+        refunds: p.refunds,
+      })),
     });
     // Un documento numerado rechazado se reintenta tal cual (ver `emitOrder`).
     if (remaining.lessThan(0.01) || has_rejected_document) {
@@ -585,6 +601,7 @@ export class OneShotEmissionService {
       state: string;
       customer_id: number | null;
       is_guest_checkout?: boolean | null;
+      users?: OrderHolderSourceRows['users'];
       invoice_data_requests?: OrderHolderSourceRows['invoice_data_requests'];
       payments?: ReadonlyArray<{ state: string | null } & CodPromiseProbe> | null;
     },
@@ -593,8 +610,9 @@ export class OneShotEmissionService {
     if (['cancelled', 'refunded'].includes(order.state)) return 'order_state';
     // Compra sin sesión: se factura a Consumidor final, que no es un deudor
     // identificable; el cliente vinculado por correo o teléfono no cuenta.
-    // Si el comprador envió «Datos de factura», su ficha es el titular.
-    if (order.customer_id == null || isGuestCheckoutOrder(order)) {
+    // Si el comprador envió sus datos de factura, el deudor solo puede ser
+    // la ficha dueña de ese documento, no otra emparejada por contacto.
+    if (order.customer_id == null || isCreditDebtorUnidentified(order)) {
       return 'customer_required';
     }
     // Un cobro en vuelo (Wompi pendiente, tarjeta autorizada) cuenta como

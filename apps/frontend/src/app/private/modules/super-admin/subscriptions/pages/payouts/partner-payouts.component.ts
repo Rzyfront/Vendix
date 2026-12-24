@@ -20,7 +20,7 @@ import {
 import { PaginationComponent } from '../../../../../../shared/components/pagination/pagination.component';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
-import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
   FilterConfig,
@@ -40,7 +40,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.p
     PaginationComponent,
     CardComponent,
     EmptyStateComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     OptionsDropdownComponent,
     CurrencyPipe,
   ],
@@ -111,40 +111,32 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.p
         <div class="md:space-y-4">
           <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[600px]">
             <!-- Search & Filters Section -->
-            <div class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-              <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-                <h2 class="text-[13px] font-semibold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary md:tracking-normal">
-                  Transacciones de pago <span class="font-normal text-text-secondary/50 md:font-semibold md:text-text-primary">({{ paymentsPagination().total }})</span>
-                </h2>
-                <div class="flex items-center gap-2 w-full md:w-auto justify-end">
-                  <app-inputsearch
-                    class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                    size="sm"
-                    placeholder="Buscar por tienda, factura o referencia..."
-                    [debounceTime]="500"
-                    (searchChange)="onPaymentsSearch($event)"
-                  />
-                  <app-options-dropdown
-                    [filters]="paymentFilters()"
-                    [filterValues]="paymentFilterValues()"
-                    [showActions]="false"
-                    triggerLabel="Filtros"
-                    triggerIcon="sliders-horizontal"
-                    (filterChange)="onPaymentFilterChange($event)"
-                    (clearAllFilters)="onClearPaymentFilters()"
-                  />
-                  <app-button
-                    variant="outline"
-                    size="md"
-                    customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
-                    (clicked)="loadSubscriptionPayments()"
-                    title="Refrescar"
-                  >
-                    <app-icon slot="icon" name="refresh-cw" [size]="18"></app-icon>
-                  </app-button>
-                </div>
-              </div>
-            </div>
+            <app-list-search-bar
+              label="Transacciones de pago"
+              placeholder="Buscar por tienda, factura o referencia..."
+              [debounceTime]="500"
+              (searchChange)="onPaymentsSearch($event)"
+              [showOptions]="false"
+            >
+              <app-options-dropdown
+                [filters]="paymentFilters()"
+                [filterValues]="paymentFilterValues()"
+                [showActions]="false"
+                triggerLabel="Filtros"
+                triggerIcon="sliders-horizontal"
+                (filterChange)="onPaymentFilterChange($event)"
+                (clearAllFilters)="onClearPaymentFilters()"
+              />
+              <app-button
+                variant="outline"
+                size="md"
+                customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
+                (clicked)="loadSubscriptionPayments()"
+                title="Refrescar"
+              >
+                <app-icon slot="icon" name="refresh-cw" [size]="18"></app-icon>
+              </app-button>
+            </app-list-search-bar>
 
             <!-- Loading -->
             @if (paymentsLoading()) {

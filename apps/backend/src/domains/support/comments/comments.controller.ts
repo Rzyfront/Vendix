@@ -1,11 +1,21 @@
-import { Controller, Get, Post, Body, Param, Delete } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Param,
+  Delete,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { CommentsService } from './comments.service';
 import { CreateCommentDto } from './dto/create-comment.dto';
+import { SupportSessionGuard } from '../support-session.guard';
 import { RequestContextService } from '../../../common/context/request-context.service';
 
 @ApiTags('Support Comments')
 @Controller('support/comments')
+@UseGuards(SupportSessionGuard)
 export class CommentsController {
   constructor(private readonly commentsService: CommentsService) {}
 

@@ -25,6 +25,10 @@ import {
   SourceDocumentType,
   getSourceTypeEntry,
 } from '../source-documents/source-document-registry';
+import {
+  findLockedYear,
+  yearsOfRange,
+} from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { entryLineStoreId } from '../shared/entry-line-store';
 import { searchThirdParties, thirdPartyExactLineWhere } from '../third-parties/third-party-search';
 import { lineStoreOf, storeLineWhere } from '../reports/accounting-reports.service';
@@ -567,6 +571,23 @@ export class JournalEntriesService {
       );
     }
 
+    // r5 H5: el año cerrado se verifica con la entidad del asiento, también
+    // si el período legado no tiene `accounting_entity_id`.
+    const entry_day = new Date(create_dto.entry_date);
+    if (!Number.isNaN(entry_day.getTime())) {
+      const locked_year = await findLockedYear(
+        this.prisma.withoutScope(),
+        accounting_entity.id,
+        yearsOfRange(entry_day, entry_day),
+      );
+      if (locked_year !== null) {
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_PERIOD_YEAR_LOCKED,
+          `El año ${locked_year} está cerrado (FISCAL_PERIOD_YEAR_LOCKED): no se pueden crear asientos en una fecha de ese año. Un año cerrado no se reabre.`,
+        );
+      }
+    }
+
     // Validate double-entry: sum(debit) === sum(credit)
     const total_debit = create_dto.lines.reduce(
       (sum, line) => sum + Number(line.debit_amount),
@@ -991,6 +1012,24 @@ export class JournalEntriesService {
       }
       return { entry, day, total_debit, total_credit };
     });
+
+    // r5 H5: año cerrado según la entidad resuelta, no la del período.
+    const years_to_check = [
+      ...new Set(prepared.map((p) => p.day.getUTCFullYear())),
+    ].sort((x, y) => x - y);
+    for (const year of years_to_check) {
+      const locked_year = await findLockedYear(
+        this.prisma.withoutScope(),
+        accounting_entity.id,
+        [year],
+      );
+      if (locked_year !== null) {
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_PERIOD_YEAR_LOCKED,
+          `El año ${locked_year} está cerrado (FISCAL_PERIOD_YEAR_LOCKED): no se pueden importar asientos en una fecha de ese año. Un año cerrado no se reabre.`,
+        );
+      }
+    }
 
     const first_number = await this.generateEntryNumber(
       context.organization_id!,

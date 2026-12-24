@@ -155,7 +155,7 @@ interface ValidationRow {
         border: 1px solid var(--color-border);
         border-radius: 0.45rem;
         background: var(--color-surface);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font: inherit;
         font-size: 0.82rem;
         font-weight: 700;

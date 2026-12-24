@@ -1,0 +1,6 @@
+/
+/pricing
+/soluciones/software-pos
+/sectores/restaurantes
+/implementacion
+/migracion

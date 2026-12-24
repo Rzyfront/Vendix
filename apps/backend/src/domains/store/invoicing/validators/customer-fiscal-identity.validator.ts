@@ -213,8 +213,8 @@ export const DIAN_IDENTIFICATION_TYPES: readonly DianIdentificationType[] =
       label: 'PPT (Permiso por Protección Temporal)',
       aliases: ['PPT'],
       numeric: true,
-      min_length: 9,
-      max_length: 15,
+      min_length: 1,
+      max_length: 8,
       carries_verification_digit: false,
     },
     {

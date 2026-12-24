@@ -1,4 +1,5 @@
 import * as AdmZip from 'adm-zip';
+import * as XLSX from 'xlsx';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import { ImportParseSemaphore } from './parse-semaphore';
 import { IMPORT_ZIP_MAX_ENTRIES, ImportExtractError } from './tabular-limits';
@@ -54,6 +55,37 @@ describe('ZipExtractor (u1-04, §3.1 etapa 2, D19)', () => {
     expect(chunks.find((c) => c.table_key === 'z3-j1')?.locator).toBe('terceros.json · terceros.json');
     expect(warnings).toEqual([
       expect.objectContaining({ code: 'zip_entry_skipped', locator: 'logo.png' }),
+    ]);
+  });
+
+  it('every format counts apart its rows with a value, and a hidden sheet stays out of the shared cap (u6-21a)', async () => {
+    const book = XLSX.read(buildXlsx({ Hoja1: [['sku'], ['A1'], [], ['A2']], Oculta: [['x'], ['y'], ['z']] }));
+    book.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }] };
+    const word = new AdmZip();
+    word.addFile('[Content_Types].xml', Buffer.from('<Types/>'));
+    const cell = (text: string) => `<w:tr><w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc></w:tr>`;
+    word.addFile(
+      'word/document.xml',
+      Buffer.from(
+        `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>${['sku', 'B1', '', 'B2'].map(cell).join('')}</w:tbl></w:body></w:document>`,
+      ),
+    );
+    const buffer = zipOf({
+      'a.csv': 'sku,nombre\nC1,Uno\n,\nC2,Dos\n\n',
+      'b.xlsx': XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer,
+      'c.json': '[{"nit":"900"},{},{"nit":"800"}]',
+      'd.docx': word.toBuffer(),
+      'e.xml': '<items><item><sku>D1</sku></item><item><sku></sku></item><item><sku>D2</sku></item></items>',
+    });
+    // 2 + 2 + 3 records + 2 + 2 or less: exactly what the visible tables bring.
+    const chunks = await collect(extractor().extract(input(buffer), { ...ctx, maxRows: 11 }));
+    expect(chunks.map((c) => [c.table_key, c.hidden ?? false, c.value_rows])).toEqual([
+      ['z1-s1', false, 3],
+      ['z2-s1', false, 3],
+      ['z2-s2', true, 3],
+      ['z3-j1', false, 2],
+      ['z4-t1', false, 3],
+      ['z5-x1', false, 2],
     ]);
   });
 

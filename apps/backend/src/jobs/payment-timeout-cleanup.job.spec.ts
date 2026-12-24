@@ -27,6 +27,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_reservations: {
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
@@ -39,6 +40,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       payments: {
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
     };
@@ -48,6 +50,7 @@ describe('PaymentTimeoutCleanupJob', () => {
       orders: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      order_items: { fields: { quantity: 'order_items.quantity' } },
       stock_reservations: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -79,7 +82,7 @@ describe('PaymentTimeoutCleanupJob', () => {
       await job.handlePendingPaymentTimeout();
 
       const where = prisma.orders.findMany.mock.calls[0][0].where;
-      expect(where.AND).toEqual([
+      expect(where.AND).toContainEqual(
         {
           NOT: {
             grand_total: { lte: 0 },
@@ -91,12 +94,51 @@ describe('PaymentTimeoutCleanupJob', () => {
             },
           },
         },
-      ]);
+      );
       // Lo que ya filtraba sigue igual.
       expect(where.state).toBe('pending_payment');
       expect(where.channel).toEqual({ not: 'pos' });
       expect(where.payments).toEqual({ none: { state: 'succeeded' } });
       expect(where.NOT).toEqual({ delivery_type: 'other', shipping_method_id: null });
+    });
+
+    it('datáfono: un pedido pendiente por pagar al recibir o recoger no se cancela a las 2 horas', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        NOT: {
+          payments: {
+            some: {
+              state: 'pending',
+              store_payment_method: { system_payment_method: { type: 'voucher' } },
+            },
+          },
+        },
+      });
+    });
+
+    it('QUI-1311: una orden que quedó sin ítems activos no se cierra sola', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        OR: [
+          { order_items: { none: {} } },
+          {
+            order_items: {
+              some: {
+                cancelled_at: null,
+                OR: [{ refunded_qty: null }, { refunded_qty: { lt: 'order_items.quantity' } }],
+              },
+            },
+          },
+        ],
+      });
     });
 
     it('PR #1683 P2-4: un pedido de $0 con productos (cupón del 100 %) se sigue tomando como antes', async () => {

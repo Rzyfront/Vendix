@@ -320,6 +320,12 @@ export class AddSessionItemDto {
   @Min(0)
   unit_price?: number;
 
+  /** QUI-1357: por qué se cambió el precio (mismo límite que el POS). Interno: nunca va al cliente. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  price_override_reason?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(255)

@@ -171,7 +171,7 @@ import { markdownToHtml } from '../../../../../../../shared/utils/markdown.util'
       cursor: pointer;
       font-size: 13px;
       font-weight: 500;
-      color: var(--color-primary, #3b82f6);
+      color: var(--vx-primary-text, var(--color-primary, #3b82f6));
       padding: 4px 8px;
       border-radius: 6px;
       transition: background 0.15s;

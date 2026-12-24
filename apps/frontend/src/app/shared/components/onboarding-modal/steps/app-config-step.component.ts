@@ -58,7 +58,7 @@ import { ButtonComponent, IconComponent } from '../../index';
       }
 
       .config-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .config-title {
@@ -116,7 +116,7 @@ import { ButtonComponent, IconComponent } from '../../index';
       }
 
       .section-icon-element {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .section-title {
@@ -256,7 +256,7 @@ import { ButtonComponent, IconComponent } from '../../index';
 
       .random-btn:hover {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: var(--color-primary-light);
       }
 
@@ -677,7 +677,7 @@ import { ButtonComponent, IconComponent } from '../../index';
                   [checked]="useCustomDomain"
                   (change)="toggleCustomDomain()"
                 />
-                <span class="toggle-slider"></span>
+                <span class="toggle-slider vx-track"></span>
               </label>
             </div>
 

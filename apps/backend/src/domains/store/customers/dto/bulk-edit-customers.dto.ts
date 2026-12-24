@@ -99,7 +99,7 @@ export class BulkCustomerTagActionDto {
  *   credencial de acceso del cliente al portal. Poner el mismo correo a N
  *   clientes no es una edición: es un conflicto garantizado.
  * - `document_number`, `document_type`, `verification_digit`: identidad fiscal
- *   DIAN. Únicos por organización (`findByDocumentInOrganization`) y con
+ *   DIAN. Únicos por tienda (`findByDocumentInOrganization`) y con
  *   aritmética propia (módulo 11 del NIT, coherencia persona/documento). El
  *   mismo documento para N clientes es imposible por definición — el segundo
  *   chocaría.

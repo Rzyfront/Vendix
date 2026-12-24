@@ -45,6 +45,7 @@ export type {
   PendingBooking,
   UpdateCartItemPriceRequest,
 } from '../models/cart.model';
+import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { PosCustomer } from '../models/customer.model';
 import { PosProductService, Product, PosProductVariant } from './pos-product.service';
 import {
@@ -123,6 +124,9 @@ export interface PromotionTierProgress {
 export class PosCartService {
   private static readonly STORAGE_PREFIX = 'vendix_pos_cart_';
   private static readonly TTL_MS = 4 * 60 * 60 * 1000; // 4 horas
+  /** QUI-1332 — cambios sin guardar de una orden en edición, solo para cruzar una recarga. */
+  private static readonly EDIT_STASH_KEY = 'vendix_pos_edit_before_update';
+  private static readonly EDIT_STASH_TTL_MS = 3 * 60 * 1000;
 
   readonly cartState = signal<CartState>(this.getInitialState());
   readonly loading = signal<boolean>(false);
@@ -157,6 +161,74 @@ export class PosCartService {
   ) {
     this.initWithholdingPreview();
     this.initPersistence();
+    this.destroyRef.onDestroy(
+      inject(UnsavedWorkService).register({
+        hasWork: () => this.cartState().items.length > 0,
+        preserve: () => this.preserveForReload(),
+        discard: () => this.discardEditStash(),
+      }),
+    );
+  }
+
+  /**
+   * QUI-1332 — deja la venta a salvo antes de recargar la app. El carrito ya se guarda solo, con
+   * 250 ms de espera: aquí se escribe de una vez y se comprueba. Una orden en edición se vuelve a
+   * pedir al servidor al cargar, así que sus cambios sin guardar viajan aparte.
+   */
+  private preserveForReload(): string | null {
+    const state = this.cartState();
+    if (state.items.length === 0 && state.linkedOrderId == null) return null;
+    const label = 'la venta en curso';
+    const key = this.getStorageKey();
+    try {
+      if (!key) return label;
+      this.saveToStorage(state);
+      if (state.items.length > 0) {
+        const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+        if (saved?.state?.items?.length !== state.items.length) return label;
+      }
+      if (state.linkedOrderId != null) {
+        sessionStorage.setItem(
+          PosCartService.EDIT_STASH_KEY,
+          JSON.stringify({ state, savedAt: Date.now(), storeId: this.authFacade.userStore()?.id }),
+        );
+      }
+      return null;
+    } catch {
+      return label;
+    }
+  }
+
+  private discardEditStash(): void {
+    try {
+      sessionStorage.removeItem(PosCartService.EDIT_STASH_KEY);
+    } catch {
+      // Sin almacenamiento tampoco hay copia.
+    }
+  }
+
+  /**
+   * QUI-1332 — tras actualizar la app, repone los cambios sin guardar de la orden que se estaba
+   * editando encima de lo que devolvió el servidor. Se usa una sola vez.
+   */
+  restoreEditAfterUpdate(orderId: number): boolean {
+    try {
+      const raw = sessionStorage.getItem(PosCartService.EDIT_STASH_KEY);
+      sessionStorage.removeItem(PosCartService.EDIT_STASH_KEY);
+      const stash = JSON.parse(raw ?? 'null');
+      if (
+        !stash?.state ||
+        stash.state.linkedOrderId !== orderId ||
+        stash.storeId !== this.authFacade.userStore()?.id ||
+        Date.now() - stash.savedAt > PosCartService.EDIT_STASH_TTL_MS
+      ) {
+        return false;
+      }
+      this.cartState.set(this.reviveState(stash.state));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private initPersistence(): void {
@@ -252,30 +324,35 @@ export class PosCartService {
         return null;
       }
 
-      let loadedCustomer = parsed.state.customer;
-      if (loadedCustomer) {
-        const full = [loadedCustomer.first_name, loadedCustomer.last_name].filter(Boolean).join(' ').trim();
-        loadedCustomer = {
-          ...loadedCustomer,
-          name:
-            loadedCustomer.name?.trim() ||
-            full ||
-            loadedCustomer.legal_name?.trim() ||
-            loadedCustomer.business_name?.trim() ||
-            loadedCustomer.email?.trim() ||
-            'Cliente',
-        };
-      }
-
-      return {
-        ...parsed.state,
-        customer: loadedCustomer,
-        createdAt: parsed.state.createdAt ? new Date(parsed.state.createdAt) : new Date(),
-        updatedAt: parsed.state.updatedAt ? new Date(parsed.state.updatedAt) : new Date(),
-      };
+      return this.reviveState(parsed.state);
     } catch {
       return null;
     }
+  }
+
+  /** Estado guardado como JSON → estado vivo (fechas y nombre del cliente). */
+  private reviveState(state: any): CartState {
+    let loadedCustomer = state.customer;
+    if (loadedCustomer) {
+      const full = [loadedCustomer.first_name, loadedCustomer.last_name].filter(Boolean).join(' ').trim();
+      loadedCustomer = {
+        ...loadedCustomer,
+        name:
+          loadedCustomer.name?.trim() ||
+          full ||
+          loadedCustomer.legal_name?.trim() ||
+          loadedCustomer.business_name?.trim() ||
+          loadedCustomer.email?.trim() ||
+          'Cliente',
+      };
+    }
+
+    return {
+      ...state,
+      customer: loadedCustomer,
+      createdAt: state.createdAt ? new Date(state.createdAt) : new Date(),
+      updatedAt: state.updatedAt ? new Date(state.updatedAt) : new Date(),
+    };
   }
 
   public clearStorage(): void {
@@ -300,16 +377,23 @@ export class PosCartService {
       .pipe(
         map((state) => {
           const customerId = Number(state.customer?.id ?? 0) || 0;
+          // QUI-1255 — el mismo cliente editado en la venta (agente de
+          // retención, régimen) trae otro `updated_at`: la retención se
+          // vuelve a pedir aunque el id no cambie.
+          const customerStamp = state.customer?.updated_at
+            ? new Date(state.customer.updated_at).getTime() || 0
+            : 0;
           const base = Number(state.summary.subtotal ?? 0) || 0;
           const ivaAmount = Number(state.summary.taxAmount ?? 0) || 0;
           // QUI-576 — ver la limitación con promociones por producto/categoría
           // documentada en `buildWithholdingPreviewItems`.
           const items = buildWithholdingPreviewItems(state.items, ivaAmount);
-          return { customerId, base, ivaAmount, items };
+          return { customerId, customerStamp, base, ivaAmount, items };
         }),
         distinctUntilChanged(
           (a, b) =>
             a.customerId === b.customerId &&
+            a.customerStamp === b.customerStamp &&
             a.base === b.base &&
             a.ivaAmount === b.ivaAmount &&
             JSON.stringify(a.items) === JSON.stringify(b.items),
@@ -472,10 +556,12 @@ export class PosCartService {
   ): Observable<CartState> {
     const tierId = Number(request.scannedPriceTierId);
     const productId = Number(request.product.id);
+    // QUI-1277 — con adiciones, la línea es la de esa misma combinación.
     const target = state.items.find(
       (item) =>
         String(item.product.id) === String(request.product.id) &&
-        item.applied_price_tier_id == null,
+        item.applied_price_tier_id == null &&
+        this.optionKey(item.option_ids) === this.optionKey(request.option_ids),
     );
     if (!Number.isFinite(tierId) || !Number.isFinite(productId) || !target) {
       return of(state);
@@ -513,7 +599,7 @@ export class PosCartService {
    */
   addCustomItem(request: AddCustomItemRequest): Observable<CartState> {
     return of(request).pipe(
-      map((req) => this.processAddCustomItem(req)),
+      map((req) => this.withUnsavedChanges(this.processAddCustomItem(req))),
       tap((newState) => this.cartState.set(newState)),
     );
   }
@@ -523,7 +609,7 @@ export class PosCartService {
    */
   updateCartItem(request: UpdateCartItemRequest): Observable<CartState> {
     return of(request).pipe(
-      map((req) => this.processUpdateCartItem(req)),
+      map((req) => this.withUnsavedChanges(this.processUpdateCartItem(req))),
       tap((newState) => this.cartState.set(newState)),
       tap(() => this.requoteStationLine(request.itemId)),
     );
@@ -568,7 +654,7 @@ export class PosCartService {
     tierOverrides: ProductPriceTierOverride[] = [],
   ): Observable<CartState> {
     return of({ itemId, tier, tierOverrides }).pipe(
-      map((args) => this.processApplyTierToCartItem(args)),
+      map((args) => this.withUnsavedChanges(this.processApplyTierToCartItem(args))),
       tap((newState) => this.cartState.set(newState)),
     );
   }
@@ -614,13 +700,15 @@ export class PosCartService {
           }
           const productId = Number(item.product.id);
           this.cartState.set(
-            this.processApplyTierToCartItem({
-              itemId: item.id,
-              tier,
-              tierOverrides: overrides.filter(
-                (override) => override.product_id === productId,
-              ),
-            }),
+            this.withUnsavedChanges(
+              this.processApplyTierToCartItem({
+                itemId: item.id,
+                tier,
+                tierOverrides: overrides.filter(
+                  (override) => override.product_id === productId,
+                ),
+              }),
+            ),
           );
         }
         return this.cartState();
@@ -738,11 +826,11 @@ export class PosCartService {
           };
         }
         const currentState = this.cartState();
-        return {
+        return this.withUnsavedChanges({
           ...currentState,
           customer: normalizedCust,
           updatedAt: new Date(),
-        };
+        });
       }),
       tap((newState) => {
         this.customerSelectionCount.update((count) => count + 1);
@@ -781,7 +869,7 @@ export class PosCartService {
     }
 
     return of(request).pipe(
-      map((req) => this.processApplyDiscount(req)),
+      map((req) => this.withUnsavedChanges(this.processApplyDiscount(req))),
       tap((newState) => this.cartState.set(newState)),
     );
   }
@@ -791,9 +879,32 @@ export class PosCartService {
    */
   removeDiscount(discountId: string): Observable<CartState> {
     return of(discountId).pipe(
-      map((id) => this.processRemoveDiscount(id)),
+      map((id) => this.withUnsavedChanges(this.processRemoveDiscount(id))),
       tap((newState) => this.cartState.set(newState)),
     );
+  }
+
+  /**
+   * QUI-1324 — el editor guardó la orden (`PUT /store/orders/:id/editor`): el
+   * carrito espejo vuelve a coincidir con ella y «Imprimir ticket» imprime de
+   * nuevo la orden guardada.
+   */
+  markSaved(): void {
+    this.discardEditStash();
+    const current = this.cartState();
+    if (!current.hasUnsavedChanges) return;
+    this.cartState.set({ ...current, hasUnsavedChanges: false });
+  }
+
+  /**
+   * QUI-1324 — marca como «sin guardar» el cambio local que el cajero hizo en
+   * el carrito espejo de una orden. El carrito libre no lleva marca. Las
+   * mutaciones que el servidor persiste al instante (agregar, quitar, precio)
+   * se resincronizan con `loadFromOrder` y no la necesitan; las automáticas
+   * (promociones, retención) tampoco la ponen.
+   */
+  private withUnsavedChanges(state: CartState): CartState {
+    return state.linkedOrderId != null ? { ...state, hasUnsavedChanges: true } : state;
   }
 
   /**
@@ -2156,12 +2267,12 @@ export class PosCartService {
       taxAmount: this.calculateItemTaxWithBase(item.product, item.unitPrice, taxMultiplier),
     };
 
-    const newState: CartState = {
+    const newState: CartState = this.withUnsavedChanges({
       ...currentState,
       items: updatedItems,
       summary: this.calculateSummary(updatedItems, currentState.appliedDiscounts),
       updatedAt: new Date(),
-    };
+    });
 
     this.cartState.set(newState);
     if (unitChanged && unitCode) {
@@ -2715,7 +2826,7 @@ export class PosCartService {
 
     const updatedDiscounts = [...withoutCoupon, newDiscount];
 
-    const newState: CartState = {
+    const newState: CartState = this.withUnsavedChanges({
       ...currentState,
       appliedDiscounts: updatedDiscounts,
       appliedCoupon: {
@@ -2727,7 +2838,7 @@ export class PosCartService {
       },
       summary: this.calculateSummary(currentState.items, updatedDiscounts),
       updatedAt: new Date(),
-    };
+    });
 
     this.cartState.set(newState);
     return of(newState);
@@ -2740,13 +2851,13 @@ export class PosCartService {
     const currentState = this.cartState();
     const withoutCoupon = currentState.appliedDiscounts.filter(d => !this.isCodeDiscount(d));
 
-    const newState: CartState = {
+    const newState: CartState = this.withUnsavedChanges({
       ...currentState,
       appliedDiscounts: withoutCoupon,
       appliedCoupon: undefined,
       summary: this.calculateSummary(currentState.items, withoutCoupon),
       updatedAt: new Date(),
-    };
+    });
 
     this.cartState.set(newState);
     return of(newState);
@@ -3133,21 +3244,32 @@ export class PosCartService {
     const taxAmount = this.roundMoney(
       (finalUnitPrice - unitPrice) * multiplier,
     );
+    // Adiciones: igual que `processAddToCart`, el delta por unidad se suma al
+    // precio resuelto por la tarifa (el servidor cobra tarifa + adición), con
+    // la cantidad nueva de la línea para el reparto de las adiciones por línea.
+    const optionDelta = item.option_delta_parts
+      ? optionUnitDelta(item.option_delta_parts, quantity)
+      : (item.option_delta ?? 0);
+    const lineUnitPrice = this.roundMoney(unitPrice + optionDelta);
+    const lineFinalUnitPrice = this.roundMoney(finalUnitPrice + optionDelta);
 
     const updatedItems = [...currentState.items];
     updatedItems[itemIndex] = {
       ...item,
       quantity,
+      ...(item.option_delta_parts || item.option_delta
+        ? { option_delta: optionDelta > 0 ? optionDelta : undefined }
+        : {}),
       sale_unit_code: nextSaleUnitCode,
       stock_units_per_sale_unit: nextStockUnitsPerSaleUnit,
       sale_unit_dimension: restoresSaleUnit
         ? (saleUnit.stockUnit?.dimension ?? null)
         : null,
       price_unit_quantity: nextPriceUnitQuantity,
-      unitPrice,
-      finalPrice: finalUnitPrice,
-      originalFinalPrice: finalUnitPrice,
-      totalPrice: this.roundMoney(finalUnitPrice * multiplier),
+      unitPrice: lineUnitPrice,
+      finalPrice: lineFinalUnitPrice,
+      originalFinalPrice: lineFinalUnitPrice,
+      totalPrice: this.roundMoney(lineFinalUnitPrice * multiplier),
       taxAmount,
       taxRate,
       applied_price_tier_id: resolution.appliedPriceTierId ?? null,
@@ -3999,6 +4121,23 @@ export class PosCartService {
 
   /** Cashier-facing warning; never substitutes the backend's authoritative stock check. */
   getOversellWarningForItem(item: CartItem): string | null {
+    const shortage = this.getOversellShortage(item);
+    if (!shortage) return null;
+    return `Sobreventa de ${item.product.name}: ${shortage.requested} unidades solicitadas, ${shortage.available} disponibles. Actualiza el inventario.`;
+  }
+
+  /** QUI-1355 — same rule, short text for the tooltip of the «Sobreventa» tag. */
+  getOversellDetailForItem(item: CartItem): string | null {
+    const shortage = this.getOversellShortage(item);
+    if (!shortage) return null;
+    // Stock already oversold is negative; for the cashier there are simply 0 left.
+    const available = Math.max(0, shortage.available);
+    return `Pides ${shortage.requested} y hay ${available} ${available === 1 ? 'disponible' : 'disponibles'}. Actualiza el inventario.`;
+  }
+
+  private getOversellShortage(
+    item: CartItem,
+  ): { requested: number; available: number } | null {
     if (!this.allowNegativeStock() || item.itemType === 'custom') return null;
     const variant = item.variant_id
       ? item.product.product_variants?.find((candidate) =>
@@ -4019,7 +4158,7 @@ export class PosCartService {
           candidate.units_per_package ?? null,
         ), 0);
     if (requested <= available) return null;
-    return `Sobreventa de ${item.product.name}: ${requested} unidades solicitadas, ${available} disponibles. Actualiza el inventario.`;
+    return { requested, available };
   }
 
   /**

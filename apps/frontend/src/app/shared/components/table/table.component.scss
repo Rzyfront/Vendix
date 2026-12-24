@@ -7,7 +7,7 @@
   border-radius: var(--radius-lg);
   border: var(--border-width) solid var(--color-border);
   background-color: var(--color-surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--vx-card-shadow, var(--shadow-sm));
 
   // Contenedor con scroll horizontal para tablas muy anchas
   &.table-scrollable {
@@ -60,7 +60,8 @@
       top: 0;
       z-index: var(--z-base);
       transition: background-color var(--transition-fast) ease;
-      padding: var(--control-padding);
+      // `--table-cell-padding` (opcional): relleno de celda a cualquier ancho.
+      padding: var(--table-cell-padding, var(--control-padding));
 
       // Glass: el `background-color: var(--color-background)` de arriba es opaco
       // a propósito (el th es sticky y debe tapar las filas que pasan por
@@ -134,7 +135,7 @@
 
       // Celdas de datos
       td {
-        padding: var(--control-padding);
+        padding: var(--table-cell-padding, var(--control-padding));
         vertical-align: middle;
         border-bottom: var(--border-width) solid var(--color-border);
         transition: all var(--transition-fast) ease;
@@ -155,7 +156,7 @@
           text-overflow: ellipsis;
           // white-space: nowrap; // Removed to allow wrapping
           word-break: break-word; // Ensure long words don't overflow
-          min-width: 80px; // Minimum width to prevent crushing
+          min-width: var(--table-cell-min-width, 80px); // Minimum width to prevent crushing
           color: var(--color-text-primary);
           transition: color var(--transition-fast) ease;
         }
@@ -256,7 +257,7 @@
   font-weight: var(--fw-medium);
   border-radius: var(--radius-pill);
   text-align: center;
-  white-space: normal; // Long multi-word badges may wrap between words...
+  white-space: var(--table-badge-white-space, normal); // Long multi-word badges may wrap between words...
   // ...but never inside a word: `break-word` let the table shrink the column
   // to one letter and split "Publicado" into "Publicad / o".
   word-break: normal;
@@ -609,7 +610,7 @@
 
     // Variante primaria — glassmorphism pastel
     &.action-primary {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       background: linear-gradient(
         135deg,
         color-mix(in srgb, var(--color-primary) 8%, var(--color-surface)),
@@ -907,7 +908,7 @@
   }
 
   &.table-action-menu-item-primary {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   &.table-action-menu-item-danger {
@@ -1024,7 +1025,7 @@
 
       thead th,
       tbody td {
-        padding: 8px 12px;
+        padding: var(--table-cell-padding, 8px 12px);
       }
 
       .status-badge {
@@ -1036,7 +1037,7 @@
   }
 
   .table-actions {
-    flex-direction: column;
+    flex-direction: var(--table-actions-direction, column);
     gap: 2px;
 
     button {
@@ -1060,7 +1061,7 @@
 
       thead th,
       tbody td {
-        padding: 6px 8px;
+        padding: var(--table-cell-padding, 6px 8px);
       }
 
       .status-badge {

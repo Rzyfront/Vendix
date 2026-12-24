@@ -295,6 +295,23 @@ describe('CustomerFiscalIdentityValidator', () => {
       );
     });
 
+    it('acepta un PPT de 6 a 8 dígitos y bloquea el que pasa de 8 (QUI-1268)', () => {
+      for (const document_number of ['482913', '4829137', '48291375']) {
+        const report = validator.validate(
+          natural({ document_type: 'PPT', document_number }),
+        );
+        expect(report.emittable).toBe(true);
+      }
+
+      expect(
+        blockerCodes(
+          validator.validate(
+            natural({ document_type: 'PPT', document_number: '482913756' }),
+          ),
+        ),
+      ).toContain('DOCUMENT_NUMBER_IMPLAUSIBLE_LENGTH');
+    });
+
     it('bloquea los rellenos típicos', () => {
       for (const filler of ['123456789', '1234567890']) {
         const report = validator.validate(natural({ document_number: filler }));

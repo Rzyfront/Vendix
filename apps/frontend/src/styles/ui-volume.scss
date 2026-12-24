@@ -1,0 +1,781 @@
+/* ── Volumen y contraste (QUI-1340) ─────────────────────────────────────────
+   TODO el rediseño vive aquí. Los componentes compartidos solo leen variables
+   `--vx-*` con su valor anterior como respaldo: `var(--vx-btn-shadow, <antes>)`.
+
+   CÓMO SE APAGA, desde un solo lugar:
+     · definitivo: quitar el `@include meta.load-css('styles/ui-volume')` del final
+       de styles.scss. Sin la hoja, cada `var()` cae a su valor de antes.
+     · para comparar: `data-ui-volume="off"` en <html>.
+   `data-ui-marketing` lo pone AppComponent en las páginas comerciales de Vendix,
+   que quedan fuera del rediseño.
+
+   SIN BORDES SÓLIDOS (Rafael, 22-dic): el volumen se da solo con sombras suaves,
+   internas y externas. Ninguna línea puede verse más oscura que sin la hoja: aquí
+   no se redefine `--color-border` ni se dibujan contornos con `0 0 0 1px`.
+
+   NIVELES: lienzo → sección → tarjeta → ventana; cada uno con dos sombras difusas
+   más amplias que el anterior y un matiz interno muy leve. Las divisiones internas
+   se marcan con una sombra corta. Lo que se escribe se HUNDE; lo que se toca
+   SOBRESALE y se hunde al presionar.
+
+   REGLAS: solo `box-shadow` y color. Nada cambia de tamaño y no hay `filter`,
+   `backdrop-filter`, degradados ni animaciones (tabletas de Cocina). Los colores de
+   la tienda no se tocan: ThemeService solo publica tonos legibles derivados. */
+
+$on: 'html:not([data-ui-volume="off"], [data-ui-marketing])';
+$light: '#{$on}:not([data-theme="dark"])';
+$dark: '#{$on}[data-theme="dark"]';
+/* Peso 0: la regla pierde contra cualquier clase propia de la pantalla. */
+$soft: ':where(#{$on})';
+
+/* Monocromo claro ya oscurece sus semánticos; en oscuro usa la escala común. */
+$not-mono: ':not([data-theme-preset="monocromo"]:not([data-theme="dark"]))';
+
+$text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="hidden"], .sr-only), select, textarea';
+
+$focusable: 'a, button, summary, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], [role="option"], [tabindex="0"], input[type="checkbox"], input[type="radio"], input[type="range"]';
+$focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segmented] > button, .qc-step';
+
+/* Tonos derivados. Se declaran donde cambian los tokens base (raíz y cromo de
+   monocromo), porque una variable se resuelve en el elemento que la declara. */
+@mixin derived-tones {
+  --vx-focus: var(--readable-primary-edge, color-mix(in srgb, var(--color-primary) 50%, var(--color-text-primary)));
+}
+
+#{$on} {
+  /* Botones rellenos: luz interna arriba, penumbra abajo y sombra difusa. */
+  --vx-btn-shadow:
+    inset 0 2px 3px -1px rgb(255 255 255 / 0.384), inset 0 -6px 8px -6px rgb(15 23 42 / 0.24),
+    0 1px 2px rgb(15 23 42 / 0.12), 0 4px 10px -3px rgb(15 23 42 / 0.288);
+  --vx-btn-shadow-hover:
+    inset 0 2px 3px -1px rgb(255 255 255 / 0.48), inset 0 -6px 8px -6px rgb(15 23 42 / 0.168),
+    0 2px 4px rgb(15 23 42 / 0.144), 0 7px 16px -4px rgb(15 23 42 / 0.384);
+  --vx-btn-shadow-pressed: inset 0 2px 6px rgb(15 23 42 / 0.336);
+
+  /* Controles claros: disparadores, pestañas, botones sueltos. */
+  --vx-control-shadow:
+    inset 0 -5px 7px -6px rgb(15 23 42 / 0.12), 0 1px 2px rgb(15 23 42 / 0.084),
+    0 3px 7px -3px rgb(15 23 42 / 0.168);
+  --vx-control-shadow-pressed: inset 0 2px 5px rgb(15 23 42 / 0.192);
+
+  --vx-tab-shadow: var(--vx-control-shadow);
+  --vx-tab-active-shadow: var(--vx-btn-shadow);
+
+  /* Campos: hundidos, con el fondo apenas más oscuro que la tarjeta. */
+  --vx-field-surface: color-mix(in srgb, var(--color-text-primary) 4%, var(--color-surface));
+  --vx-field-shadow:
+    inset 0 5px 6px -4px rgb(15 23 42 / 0.204), inset 0 0 5px rgb(15 23 42 / 0.084);
+  /* Deshabilitado y solo lectura: distinto de la tarjeta y del lienzo, sin línea. */
+  --vx-field-off: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-surface));
+  /* El gris de ayuda sobre ese fondo, calculado por ThemeService (4.5:1). */
+  --vx-field-off-text: var(--readable-text-on-off, color-mix(in srgb, var(--color-text-secondary) 50%, var(--color-text-primary)));
+
+  /* Niveles de sección. */
+  --vx-section-shadow: 0 1px 2px rgb(15 23 42 / 0.048), 0 3px 10px -3px rgb(15 23 42 / 0.108);
+  --vx-card-shadow:
+    inset 0 -12px 16px -16px rgb(15 23 42 / 0.108), 0 1px 3px rgb(15 23 42 / 0.072),
+    0 8px 22px -8px rgb(15 23 42 / 0.18);
+  --vx-window-shadow: 0 4px 12px rgb(15 23 42 / 0.12), 0 28px 60px -12px rgb(15 23 42 / 0.432);
+
+  /* Divisiones internas: penumbra corta pegada al borde, en vez de línea. */
+  --vx-divide-below: inset 0 -7px 7px -8px rgb(15 23 42 / 0.24);
+  --vx-divide-above: inset 0 7px 7px -8px rgb(15 23 42 / 0.24);
+
+  /* Rellenos semánticos con rótulo blanco legible (≥4.5:1). */
+  --vx-danger-fill: #b83f3f;
+  --vx-success-fill: #15803d;
+  --vx-on-semantic: #ffffff;
+  /* Al pasar el mouse se oscurecen: aclararlos dejaba el rótulo blanco en 4.3:1. */
+  --vx-semantic-hover: 0.92;
+  --vx-on-success: #ffffff;
+  --vx-on-warning: #1c1917;
+  --vx-on-secondary: var(--color-text-on-secondary);
+  --vx-primary-text: var(--readable-primary-text, color-mix(in srgb, var(--color-primary) 40%, var(--color-text-primary)));
+  /* Un punto más, para texto de marca sobre un fondo teñido del lienzo. */
+  --vx-primary-text-strong: color-mix(in srgb, var(--vx-primary-text) 90%, var(--color-text-primary));
+  --vx-secondary-text: var(--readable-secondary-text, var(--color-secondary));
+  /* Un punto hacia el texto: el 700 puro quedaba en 4.4:1 sobre su propio tinte. */
+  --vx-success-text: color-mix(in srgb, var(--color-success-700) 90%, var(--color-text-primary));
+  --vx-warning-text: color-mix(in srgb, var(--color-warning-700) 90%, var(--color-text-primary));
+
+  /* `--color-card` se usaba sin existir: en oscuro caía a blanco fijo. */
+  --color-card: var(--color-surface);
+  --vx-paper: var(--color-surface);
+
+  /* Rótulo sobre el color de la tienda: blanco si alcanza 4.5:1; si no, el
+     extremo que mejor se lee. Lo calcula ThemeService; aquí solo se aplica.
+     `!important` porque los presets escriben estos tokens inline en <html>. */
+  --color-text-on-primary: var(--readable-on-primary, #ffffff) !important;
+  --color-text-on-secondary: var(--readable-on-secondary, #ffffff) !important;
+
+  /* Borde de producción, para devolverlo dentro de una división sin línea. */
+  --vx-line: var(--color-border);
+
+  @include derived-tones;
+}
+
+#{$light} {
+  /* Botones de contorno: el borde conserva el rojo de siempre. */
+  --vx-danger-line-rgb: 196, 99, 99;
+  --color-destructive: #b83f3f;
+  --color-destructive-rgb: 184, 63, 63;
+  /* El gris medio quedaba en 4.3:1 sobre el lienzo. */
+  --color-neutral-500: #5b697e;
+  --color-neutral-500-rgb: 91, 105, 126;
+
+  --color-text-secondary: var(--readable-text-secondary, #526072) !important;
+  --color-text-secondary-rgb: var(--readable-text-secondary-rgb, 82, 96, 114) !important;
+  --color-text-muted: var(--readable-text-muted, #5f6b7c) !important;
+  --color-text-muted-rgb: var(--readable-text-muted-rgb, 95, 107, 124) !important;
+}
+
+#{$dark} {
+  --vx-btn-shadow:
+    inset 0 2px 3px -1px rgb(255 255 255 / 0.192), inset 0 -6px 8px -6px rgb(0 0 0 / 0.36),
+    0 1px 2px rgb(0 0 0 / 0.42), 0 4px 10px -3px rgb(0 0 0 / 0.66);
+  --vx-btn-shadow-hover:
+    inset 0 2px 3px -1px rgb(255 255 255 / 0.288), inset 0 -6px 8px -6px rgb(0 0 0 / 0.24),
+    0 2px 4px rgb(0 0 0 / 0.48), 0 7px 16px -4px rgb(0 0 0 / 0.84);
+  --vx-btn-shadow-pressed: inset 0 2px 6px rgb(0 0 0 / 0.54);
+  --vx-control-shadow:
+    inset 0 6px 8px -7px rgb(255 255 255 / 0.12), 0 1px 2px rgb(0 0 0 / 0.42),
+    0 3px 8px -3px rgb(0 0 0 / 0.6);
+  --vx-control-shadow-pressed: inset 0 2px 5px rgb(0 0 0 / 0.6);
+  --vx-field-surface: color-mix(in srgb, #000 24%, var(--color-surface));
+  --vx-field-shadow: inset 0 5px 7px -4px rgb(0 0 0 / 0.72), inset 0 1px 6px rgb(0 0 0 / 0.264);
+  --vx-section-shadow:
+    inset 0 10px 14px -14px rgb(255 255 255 / 0.12), 0 1px 3px rgb(0 0 0 / 0.36),
+    0 4px 12px -4px rgb(0 0 0 / 0.48);
+  --vx-card-shadow:
+    inset 0 14px 18px -18px rgb(255 255 255 / 0.156), 0 1px 3px rgb(0 0 0 / 0.42),
+    0 10px 24px -8px rgb(0 0 0 / 0.72);
+  --vx-window-shadow:
+    inset 0 16px 22px -22px rgb(255 255 255 / 0.216), 0 4px 12px rgb(0 0 0 / 0.54),
+    0 28px 60px -12px rgb(0 0 0 / 0.95);
+  --vx-divide-below: inset 0 -8px 8px -8px rgb(0 0 0 / 0.6);
+  --vx-divide-above: inset 0 8px 8px -8px rgb(0 0 0 / 0.6);
+  --vx-danger-fill: #c93535;
+  /* Los tintes del primario se mezclaban con blanco: chips casi blancos. */
+  --color-primary-tint-base: var(--color-surface);
+  --vx-danger-text: var(--color-error-700);
+  /* `success-700` se aclara en oscuro: rótulo oscuro. */
+  --vx-on-success: #0f172a;
+}
+
+#{$light}[data-theme-preset="monocromo"] {
+  --vx-focus-halo: var(--color-text-on-background);
+  --vx-success-text: var(--color-success);
+  --vx-warning-text: var(--color-warning);
+}
+
+#{$on}[data-theme-preset="monocromo"] :is(app-sidebar .sidebar, .mobile-sidebar, app-header > header) {
+  @include derived-tones;
+}
+
+/* Submenús y rótulos chicos del menú: el gris medio no se leía en el lienzo. */
+#{$light}[data-theme-preset="monocromo"] :is(app-sidebar .sidebar, .mobile-sidebar, app-header > header) {
+  --color-neutral-500: var(--mono-100);
+  --color-neutral-500-rgb: var(--mono-100-rgb);
+  --color-neutral-400: var(--mono-200);
+  --color-neutral-400-rgb: var(--mono-200-rgb);
+  /* `--readable-primary-edge` se calcula para la tarjeta clara; aquí el fondo es
+     el lienzo oscuro. */
+  --vx-focus: var(--color-text-on-background);
+  --vx-focus-halo: var(--mono-canvas);
+}
+
+/* Paneles claros que cuelgan del cromo: vuelven a los tonos de la tarjeta. */
+#{$light}[data-theme-preset="monocromo"] :is(app-header, app-sidebar, .mobile-sidebar) :is(.dropdown-menu, .notif-panel) {
+  @include derived-tones;
+  --vx-focus-halo: var(--color-text-on-background);
+}
+
+/* ── Campos ──
+   Se reapuntan los TOKENS dentro del campo, no sus clases: sirve igual para
+   Tailwind y para el SCSS de una pantalla. El borde queda transparente (conserva
+   el tamaño); el de error y el de «activo» los pone cada campo con su color. */
+#{$soft} :is(#{$text-inputs}, .vx-field, .inputsearch-wrapper) {
+  --color-border: transparent;
+  --color-surface: var(--vx-field-surface);
+  --color-ring: color-mix(in srgb, var(--color-primary) 22%, transparent);
+}
+
+/* Activo con mouse o toque: el borde de marca de siempre y un halo tenue. Con el
+   teclado (`data-ui-keyboard`, lo pone AppComponent), el tono que sí contrasta. */
+#{$on}[data-ui-keyboard] :is(#{$text-inputs}, .vx-field):focus,
+#{$on}[data-ui-keyboard] .inputsearch-wrapper:focus-within {
+  --color-primary: var(--vx-focus);
+  --color-ring: color-mix(in srgb, var(--vx-focus) 34%, transparent);
+}
+
+#{$soft} :is(.vx-field, .inputsearch-wrapper) {
+  box-shadow: var(--vx-field-shadow);
+}
+
+#{$soft} :where(#{$text-inputs}):where(.border, .form-input, .form-control, .date-filter-input) {
+  box-shadow: var(--vx-field-shadow);
+}
+
+/* Campos sueltos con el gris de Tailwind en vez del token. */
+#{$soft} :is(input, select, textarea):is(.border-gray-200, .border-gray-300, .border-slate-200, .border-slate-300):not(:focus, :hover, [class*="border-red"], [class*="border-error"], [class*="border-rose"]) {
+  border-color: transparent;
+}
+
+/* El campo interno de una envoltura no dibuja un segundo recuadro. */
+#{$soft} :is(.inputsearch-input, app-quantity-control input) {
+  --color-ring: transparent;
+}
+
+#{$on} .inputsearch-wrapper .inputsearch-input {
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+#{$soft} :is(input, textarea)::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+/* Buscador de la tienda en línea. */
+#{$on} app-search-autocomplete {
+  .search-input-wrapper:not(:focus-within) {
+    box-shadow: var(--vx-field-shadow);
+  }
+
+  .search-input::placeholder {
+    color: var(--color-text-muted);
+  }
+}
+
+/* Móvil: la barra de buscar de las listas va directo sobre el lienzo, sin tarjeta
+   detrás; el campo usa el fondo de tarjeta para despegarse del gris. */
+@media (max-width: 767.98px) {
+  #{$soft} .sticky.bg-background {
+    --vx-field-surface: var(--color-surface);
+  }
+}
+
+/* Deshabilitado y solo lectura: planos, sin hundido; ahí no se escribe. El fondo
+   se reapunta por token para que la caja se vea también directo sobre el lienzo. */
+#{$soft} :is(#{$text-inputs}, .vx-field):is(:disabled, [readonly]),
+#{$soft} .inputsearch-wrapper.inputsearch-wrapper-disabled {
+  --color-background: var(--vx-field-off);
+  --color-surface: var(--vx-field-off);
+  --color-text-muted: var(--vx-field-off-text);
+  --color-text-secondary: var(--vx-field-off-text);
+  box-shadow: none;
+}
+
+#{$soft} :is(input, textarea)[readonly] {
+  cursor: default;
+}
+
+/* ── Botones ── */
+#{$soft} button.vx-btn.vx-btn--solid:active:not(:disabled) {
+  box-shadow: var(--vx-btn-shadow-pressed);
+}
+
+#{$soft} .vx-btn--outline:not(:disabled) {
+  box-shadow: var(--vx-control-shadow);
+}
+
+#{$soft} .vx-btn:is(.vx-btn--outline, .vx-btn--ghost):active:not(:disabled) {
+  box-shadow: var(--vx-control-shadow-pressed);
+}
+
+/* Base suave para botones sueltos con borde propio o relleno de marca. */
+#{$soft} :where(button.border:not(.absolute, .border-transparent):not(:disabled)) {
+  box-shadow: var(--vx-control-shadow);
+}
+
+#{$soft} :where(button.border:not(.absolute, .border-transparent)):where(:active:not(:disabled)) {
+  box-shadow: var(--vx-control-shadow-pressed);
+}
+
+#{$soft} :where(button:is(.bg-primary, .bg-primary-600, [class~="bg-[var(--color-primary)]"]):not(.absolute, .vx-btn, :disabled)) {
+  box-shadow: var(--vx-btn-shadow);
+}
+
+/* Al pasar el mouse el relleno se oscurecía y el rótulo perdía contraste: se deja
+   el mismo color y el botón se levanta un poco más. */
+#{$soft} :is(button, a):is(.bg-primary, .bg-primary-600, [class~="bg-[var(--color-primary)]"]):is([class~="hover:bg-primary-700"], [class~="hover:bg-primary-600"], [class~="hover:bg-primary-800"], [class~="hover:bg-[var(--color-primary-hover)]"], [class~="hover:bg-[var(--color-primary-dark)]"]):hover:not(:disabled) {
+  background-color: var(--color-primary);
+}
+
+#{$soft} :where(button:is(.bg-primary, .bg-primary-600, [class~="bg-[var(--color-primary)]"]):not(.absolute, .vx-btn, :disabled)):where(:hover:not(:active)) {
+  box-shadow: var(--vx-btn-shadow-hover);
+}
+
+#{$soft} :where(button:is(.bg-primary, .bg-primary-600, [class~="bg-[var(--color-primary)]"]):not(.absolute, .vx-btn, :disabled)):where(:active) {
+  box-shadow: var(--vx-btn-shadow-pressed);
+}
+
+/* Botón claro que se rellena con la marca al pasar el mouse. */
+#{$soft} :is([class~="hover:bg-primary"], [class~="hover:bg-primary-600"], [class~="hover:bg-[var(--color-primary)]"])[class~="hover:text-white"]:hover {
+  color: var(--color-text-on-primary);
+}
+
+/* Rótulo blanco fijo sobre el color de la tienda → el legible. */
+#{$soft} :is(.bg-primary, .bg-primary-600, [class~="bg-[var(--color-primary)]"]).text-white {
+  color: var(--color-text-on-primary);
+}
+
+#{$soft} :is(.vx-btn--solid, .bg-primary, .bg-primary-600) [class~="text-white/80"] {
+  color: inherit;
+}
+
+/* Ventanas del POS y app de reparto fijan su propio primario; el rótulo también. */
+#{$on} :is(app-pos-session-open-modal, app-pos-custom-item-modal, app-pos-checkout-shell, app-pos-payment-step, app-layaway-config-modal, app-pos-customer-modal) {
+  --color-text-on-primary: var(--vx-on-success);
+}
+
+/* Donde cambian el primario: la variable se resuelve en quien la declara. */
+#{$on} :is(.so-aa-scope, .cm-aa-scope, .lw-aa-scope, .pos-ci-aa, .checkout-stepper, .steps-col, .pos-payment-context) {
+  --vx-primary-text: var(--color-primary);
+}
+
+#{$on} app-store-delivery-layout {
+  --color-text-on-primary: #0f172a;
+
+  /* Reparto lleva el verde de Vendix, no el tono calculado para la tienda. */
+  .delivery-shell {
+    --vx-primary-text: color-mix(in srgb, var(--color-primary) 40%, var(--color-text-primary));
+  }
+}
+
+/* Un solo tono: el degradado hacia oscuro le quitaba contraste al rótulo. */
+#{$on} app-pos-cart .cobrar-btn {
+  background: var(--color-primary);
+}
+
+/* Texto en color de marca, también en la tienda en línea: mismo tono, con la fuerza
+   justa para leerse (amarillo, menta). */
+#{$soft} :is(.text-primary, .text-primary-500, .text-primary-600, .text-primary-700, [class~="text-[var(--color-primary)]"]),
+#{$on} :is([class~="hover:text-primary"], [class~="hover:text-primary-500"], [class~="hover:text-primary-600"], [class~="hover:text-primary-400"], [class~="hover:text-primary-700"], [class~="hover:text-primary-800"], [class~="hover:text-primary/80"], [class~="hover:text-[var(--color-primary)]"]):hover,
+#{$on} .group:hover :is([class~="group-hover:text-primary"], [class~="group-hover:text-primary/60"], [class~="group-hover:text-primary-600"], [class~="group-hover:text-[var(--color-primary)]"]) {
+  color: var(--vx-primary-text);
+}
+
+#{$soft} .vx-primary-strong {
+  color: var(--vx-primary-text-strong);
+}
+
+/* Menú lateral: el acento de la tienda, a pleno color, tapaba el texto al pasar el
+   mouse (2,1:1 en oscuro). Va como tinte; el activo y el tema de vidrio no cambian. */
+#{$on}:not([data-theme-preset="glass"]) app-sidebar :is(.menu-item, .submenu-item a, .submenu-item-button):hover:not(.active) {
+  background-color: color-mix(in srgb, var(--color-accent) 24%, var(--color-surface));
+}
+
+/* ── Interruptores ── encendido lleva visto; apagado, raya. */
+#{$soft} .vx-switch {
+  box-shadow: inset 0 1px 4px rgb(15 23 42 / 0.336);
+
+  > span::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 0.5rem;
+    height: 0;
+    border: solid var(--color-text-primary);
+    border-width: 0 0 0.125rem;
+    transform: translate(-50%, -50%);
+  }
+
+  &:is([aria-pressed="true"], [aria-checked="true"]) > span::after {
+    width: 0.3125rem;
+    height: 0.5625rem;
+    border-width: 0 0.125rem 0.125rem 0;
+    transform: translate(-50%, -60%) rotate(45deg);
+  }
+
+  &:disabled > span::after {
+    opacity: 0.45;
+  }
+}
+
+/* Interruptores hechos con una casilla y un riel: la perilla es un pseudo-elemento
+   del riel, así que la marca usa el otro y viaja con ella. */
+#{$soft} :is(.vx-track, .vx-track-before) {
+  --vx-knob-center: 0.75rem;
+  --vx-knob-travel: 1.25rem;
+  box-shadow: inset 0 1px 4px rgb(15 23 42 / 0.336);
+}
+
+#{$soft} .vx-track--sm {
+  --vx-knob-center: 0.625rem;
+  --vx-knob-travel: 1rem;
+}
+
+/* La clase va en la perilla, no en el riel. */
+#{$soft} .vx-track--knob {
+  --vx-knob-center: 50%;
+  --vx-knob-travel: 0rem;
+  box-shadow: none;
+}
+
+/* Perillas de blanco fijo: la marca va oscura también en modo oscuro. Monocromo
+   sí tiñe la perilla suelta, así que ahí conserva el color del texto. */
+#{$soft} .vx-track-before[class~="after:bg-white"],
+:where(#{$on}:not([data-theme-preset="monocromo"])) .vx-track--knob[class~="bg-white"] {
+  --vx-knob-ink: #0f172a;
+}
+
+#{$soft} .vx-track::after,
+#{$soft} .vx-track-before::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: var(--vx-knob-center);
+  width: 0.4375rem;
+  height: 0;
+  border: solid var(--vx-knob-ink, var(--color-text-primary));
+  border-width: 0 0 0.125rem;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+#{$soft} :checked ~ .vx-track::after,
+#{$soft} :checked ~ .vx-track-before::before {
+  left: calc(var(--vx-knob-center) + var(--vx-knob-travel));
+  width: 0.25rem;
+  height: 0.5rem;
+  border-width: 0 0.125rem 0.125rem 0;
+  transform: translate(-50%, -60%) rotate(45deg);
+}
+
+/* ── Pestañas y píldoras ── */
+#{$soft} [data-ui-segmented] {
+  box-shadow: var(--vx-field-shadow);
+
+  > button[aria-pressed="true"] {
+    box-shadow: var(--vx-btn-shadow);
+  }
+}
+
+/* ── Secciones, tarjetas y ventanas ──
+   `.ap-card` y `.ap-round` quedan fuera: en las páginas de Apps la sombra la elige
+   la tienda en su tema. */
+$box: ':where(div, section, article, aside, fieldset, li):where([class~="bg-surface"], [class~="bg-white"], [class~="bg-[var(--color-surface)]"]):where([class~="border"], [class~="shadow-sm"]):where([class*="rounded-lg"], [class*="rounded-xl"], [class*="rounded-2xl"], [class*="rounded-[var(--radius"]):not(.absolute, .fixed, .vx-window, .ap-card, .ap-round)';
+
+/* Suelta sobre el fondo: tarjeta. Dentro de otra: sección, un nivel menos. */
+#{$soft} :where(#{$box}) {
+  box-shadow: var(--vx-card-shadow);
+}
+
+#{$soft} :where(#{$box}, app-card, .vx-window) :where(#{$box}) {
+  box-shadow: var(--vx-section-shadow);
+}
+
+#{$soft} app-card > div:is(.shadow-sm, .md\:shadow-sm),
+#{$soft} :where(#{$box}).shadow-sm {
+  --tw-shadow: var(--vx-card-shadow);
+}
+
+/* Tabla o indicador dentro de una tarjeta: un nivel menos. */
+#{$soft} :where(app-card, .vx-window, #{$box}) :where(.table-container, .stat-card, .item-card) {
+  --vx-card-shadow: var(--vx-section-shadow);
+}
+
+/* En el celular los indicadores se deslizan en una fila que recorta: sombra corta. */
+@media (max-width: 767px) {
+  #{$soft} .stats-container {
+    --vx-card-shadow: 0 1px 3px rgb(15 23 42 / 0.12);
+  }
+}
+
+#{$soft} :where(#{$box}).shadow-2xs {
+  --tw-shadow: var(--vx-section-shadow);
+}
+
+/* Tarjetas con estilos propios de su pantalla. Peso 0: si ya traen sombra, gana la
+   suya. */
+#{$soft} :where(.settings-section, .vendix-subpanel, .form-section, .cfg-section, .page-intro, .stats-card, .summary-card, .payment-section, .order-section, .cliente-section, .step-card, .pc-card, .pl-card, .sc-card, .cost-card, .group-card, .article-card, .kc-item, .reservations-panel-wrapper, .account-header, .address-card, .order-card, .review-card, .bookings-list, .guest-form, .checkout-header, .checkout-main, .steps, .cart-list-banner, .empty-cart, .empty-wishlist, .store-pickup-card, .booking-address-block, .checkout-actions--summary) {
+  box-shadow: var(--vx-section-shadow);
+}
+
+/* Vitrina de la tienda en línea: su imagen comparte el gris del fondo. */
+#{$on} app-product-card .product-card {
+  box-shadow: var(--vx-card-shadow);
+}
+
+#{$soft} .vx-window {
+  box-shadow: var(--vx-window-shadow);
+}
+
+/* Divisiones: la línea se vuelve transparente (conserva su píxel) y la reemplaza
+   una penumbra. Solo cajas de estructura; las filas de tabla siguen igual. Un
+   separador vacío no tiene alto donde dibujarla: conserva su línea fina. La primera
+   o última fila que pide no llevar línea tampoco lleva penumbra. */
+$ends: ':not(:where(:first-child:is([class~="first:border-0"], [class~="first:border-t-0"]), :last-child:is([class~="last:border-0"], [class~="last:border-b-0"])))';
+$line: ':where(.border-border, .border-gray-100, .border-gray-200, .border-slate-100, .border-slate-200, [class~="border-[var(--color-border)]"], [class~="border-border/40"], [class~="border-border/50"], [class~="border-border/60"])';
+$block: ':where(div, header, footer, section, nav):not(.border, .border-2, [class*="rounded"], [class*="border-l"], [class*="border-r-"], [class*="border-dashed"], :empty)#{$ends}';
+
+#{$soft} #{$block}#{$line}.border-b {
+  border-bottom-color: transparent;
+  box-shadow: var(--vx-divide-below);
+}
+
+#{$soft} #{$block}#{$line}.border-t {
+  border-top-color: transparent;
+  box-shadow: var(--vx-divide-above);
+}
+
+/* Las mismas divisiones en pantallas con estilos propios: se vacía el token en la
+   cabecera o el pie y se devuelve a su contenido. */
+$heads: '.modal-header, .settings-section__header, .panel-header, .sheet-header, .bill-panel__header, .cart-header, .cp-header, .detail-head, .variant-modal__head, .provider-profile-header, .confirm-items-head, .kds-sum-head, .header-compact, .notif-header';
+$feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-footer-section, .group-footer';
+
+#{$soft} :where(#{$heads}, #{$feet}) {
+  --color-border: transparent;
+
+  > * {
+    --color-border: var(--vx-line);
+  }
+}
+
+#{$soft} :where(#{$heads}) {
+  box-shadow: var(--vx-divide-below);
+}
+
+#{$soft} :where(#{$feet}) {
+  box-shadow: var(--vx-divide-above);
+}
+
+/* ── Lo que no se toca no parece un botón ── */
+#{$soft} .status-badge {
+  --shadow-sm: 0 0 #0000;
+  --shadow-md: 0 0 #0000;
+
+  &:hover {
+    transform: none !important;
+  }
+}
+
+/* Etiqueta de periodo y fechas del filtro: traían borde negro de 3 px. Se conserva
+   la caja (no cambia el tamaño) sin dibujarla. */
+#{$soft} app-date-range-filter .border-black {
+  border-color: transparent;
+}
+
+#{$soft} app-date-range-filter :where(button).border-black {
+  box-shadow: var(--vx-control-shadow);
+}
+
+/* ── Textos de apoyo y semánticos ──
+   Peso de UNA clase: `hover:text-*` y `group-hover:text-*` deben seguir ganando. */
+#{$soft} {
+  :is(.text-gray-400, .text-slate-400) {
+    color: var(--color-text-muted);
+  }
+
+  :where(.bg-gray-800, .bg-gray-900, .bg-slate-800, .bg-slate-900) :is(.text-gray-400, .text-slate-400) {
+    color: rgb(var(--color-neutral-400-rgb));
+  }
+}
+
+/* `bg-muted/N` sale del mismo token que el texto de apoyo, que aquí se oscurece:
+   el fondo conserva el gris de siempre. */
+@each $alpha in (10, 15, 20, 30, 40, 50) {
+  :where(#{$light}#{$not-mono}) .bg-muted\/#{$alpha} {
+    background-color: rgb(148 163 184 / #{$alpha * 1%});
+  }
+}
+
+/* Los `-700` se invierten solos en oscuro. */
+:where(#{$on}#{$not-mono}) {
+  :is(.text-success, .text-green-500, .text-green-600, .text-emerald-500, .text-emerald-600, .text-green-400[class*="bg-green-500/"]) {
+    color: var(--vx-success-text);
+  }
+
+  :is(.text-warning, .text-amber-500, .text-amber-600, .text-yellow-600, .text-yellow-700) {
+    color: var(--vx-warning-text);
+  }
+
+  :is(.text-error, .text-red-500) {
+    color: rgb(var(--color-error-700-rgb));
+  }
+
+  :is(.text-info, .text-blue-500, .text-blue-600) {
+    color: rgb(var(--color-info-700-rgb));
+  }
+}
+
+/* Insignias de tablas y listas: cada módulo da su color; se acerca al texto. */
+#{$on} :is(.status-badge-custom, .status-badge-compact, .badge-outline)[style*="--vx-badge-ink"] {
+  color: color-mix(in srgb, var(--vx-badge-ink) 58%, var(--color-text-primary)) !important;
+}
+
+/* `yellow-*` no se remapea: avisos crema fijos en oscuro. */
+#{$dark} {
+  :is(.bg-yellow-50, .bg-yellow-100) {
+    background-color: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
+  }
+
+  :is(.text-yellow-700, .text-yellow-800, .text-yellow-900) {
+    color: rgb(var(--color-warning-700-rgb));
+  }
+}
+
+/* Flechas de las categorías del POS: círculo blanco con flecha clara. */
+#{$dark} app-pos-category-pills [class~="bg-white/95"] {
+  background-color: var(--color-surface);
+}
+
+/* Difuminado de las categorías del POS. */
+#{$dark} app-pos-category-pills .from-white {
+  --tw-gradient-from: var(--color-surface) var(--tw-gradient-from-position);
+  --tw-gradient-stops: var(--tw-gradient-from), transparent var(--tw-gradient-to-position);
+}
+
+#{$on} .notif-badge {
+  background: var(--vx-danger-fill);
+}
+
+/* Mesas: rótulo blanco de 10 px sobre el estado de pago. */
+#{$on} .floor-canvas-wrapper .live-chip--pay-confirmed {
+  background: var(--vx-success-fill);
+}
+
+#{$on} .floor-canvas-wrapper .live-chip--pay-pending {
+  background: #b45309;
+}
+
+/* Mesas en pantalla táctil: el estado va relleno, con rótulo blanco. */
+@mixin floor-status {
+  background: color-mix(in srgb, var(--cell-color) 60%, #0f172a);
+}
+
+#{$on} .floor-canvas-wrapper .table-cell:is(:hover, :focus-within) .status {
+  @include floor-status;
+}
+
+@media (hover: none) {
+  #{$on} .floor-canvas-wrapper .status {
+    @include floor-status;
+  }
+}
+
+/* Detalle de los indicadores en el celular. */
+@media (max-width: 639px) {
+  #{$on}#{$not-mono} app-stats .stat-small {
+    color: var(--vx-success-text);
+  }
+}
+
+/* Etiquetas de las listas en el celular. */
+#{$on} app-item-list :is(.detail-label, .footer-label.footer-label.footer-label) {
+  color: var(--color-text-muted);
+}
+
+/* Menú de cada ítem de la orden. */
+#{$on}#{$not-mono} .oi-menu-item:not(.oi-menu-item--disabled) {
+  &.oi-menu-item--success {
+    color: var(--vx-success-text);
+  }
+
+  &.oi-menu-item--warning {
+    color: var(--vx-warning-text);
+  }
+
+  &.oi-menu-item--danger {
+    color: rgb(var(--color-error-700-rgb));
+  }
+}
+
+/* POS en oscuro: `neutral-*` no sigue el modo y quedaba negro sobre negro. */
+#{$dark} :is(app-pos-cart, app-pos-cart-modal, app-pos-checkout-shell, app-pos-product-selection, app-pos-header-dropdown) {
+  .text-neutral-500 {
+    color: var(--color-text-muted);
+  }
+
+  :is(.text-neutral-600, .text-neutral-700) {
+    color: var(--color-text-secondary);
+  }
+
+  :is(.text-neutral-800, .text-neutral-900) {
+    color: var(--color-text-primary);
+  }
+
+  .bg-blue-700.text-white,
+  .bg-blue-700 .text-white {
+    color: var(--color-surface);
+  }
+}
+
+/* Blanco fijo en oscuro: tarjetas de POS con texto claro sobre blanco. Mismo
+   arreglo que monocromo; las perillas y brillos redondos se quedan blancos.
+   También sigue blanco lo que es papel o lleva contenido de color fijo: la firma,
+   los marcos `iframe` (correos, impresión), las imágenes (logo, QR), los tiradores
+   de recorte y lo marcado con `.vx-keep-white`. */
+#{$dark}:not([data-theme-preset="monocromo"]) [class~="bg-white"]:not(.rounded-full, [class*="-resize"], .desktop-mockup, iframe, img, .vx-keep-white, app-signature-pad > *) {
+  background-color: var(--color-surface);
+}
+
+/* Monocromo tiñe todo `bg-white` desde styles.scss: el papel vuelve a ser blanco. */
+#{$on}[data-theme-preset="monocromo"] :is(iframe, img, .vx-keep-white, app-signature-pad > *)[class~="bg-white"] {
+  background-color: #fff;
+}
+
+/* ── Foco del teclado: siempre visible ──
+   `!important` porque decenas de clases apagan el contorno (`outline-none`). */
+#{$on} :is(#{$focusable}):focus-visible {
+  outline: 2px solid var(--vx-focus) !important;
+  outline-offset: 2px !important;
+}
+
+/* Monocromo claro mezcla tarjetas claras y lienzo oscuro: el contorno va con un
+   anillo del tono opuesto para verse sobre los dos. */
+#{$light}[data-theme-preset="monocromo"] :is(#{$focusable}):not(#{$focus-inset}):focus-visible {
+  box-shadow: 0 0 0 2px var(--vx-focus-halo) !important;
+}
+
+/* Dentro de contenedores que recortan, el contorno va hacia adentro: usa el color
+   del rótulo, que ya se lee sobre el relleno (la pestaña activa es del primario). */
+#{$on} :is(#{$focus-inset}):focus-visible {
+  outline-color: currentColor !important;
+  outline-offset: -2px !important;
+}
+
+/* ── Cocina: lo mínimo ── tabletas con poca memoria: una sola sombra corta. */
+#{$soft} .kds-board {
+  --vx-btn-shadow: 0 1px 2px rgb(15 23 42 / 0.16);
+  --vx-btn-shadow-hover: var(--vx-btn-shadow);
+  --vx-btn-shadow-pressed: inset 0 1px 3px rgb(15 23 42 / 0.24);
+  --vx-control-shadow: none;
+  --vx-control-shadow-pressed: none;
+  --vx-card-shadow: none;
+  --vx-section-shadow: none;
+  --vx-divide-below: none;
+  --vx-divide-above: none;
+}
+
+#{$on}#{$not-mono} :is(.kds-elapsed[data-tier="warning"], .kds-board .kds-card__notes-label) {
+  color: rgb(var(--color-warning-700-rgb));
+}
+
+#{$on}#{$not-mono} :is(.kds-elapsed[data-tier="danger"], .kds-bar__btn--danger, .kds-board .kds-board__error, .kds-board .kds-board__reconnect) {
+  color: rgb(var(--color-error-700-rgb));
+}
+
+#{$on}#{$not-mono} .kds-bar--open {
+  color: var(--vx-success-text);
+}
+
+/* Su borde sigue la letra: conserva el tono de producción, sin oscurecerse. */
+#{$on}#{$not-mono} .kds-bar--open .kds-bar__btn:not(.kds-bar__btn--danger) {
+  border-color: var(--color-success-700);
+}
+
+#{$on}#{$not-mono} .kds-bar .kds-bar__btn--danger {
+  border-color: var(--color-error);
+}
+
+#{$on}#{$not-mono} .kds-board .kds-card__progress.is-complete {
+  color: rgb(var(--color-success-700-rgb));
+}
+
+#{$on} .kds-board .kds-column__count {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}

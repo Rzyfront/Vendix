@@ -118,3 +118,37 @@
   font-weight: 600;
   color: var(--color-text-primary);
 }
+
+/* Modo `assign`: resumen de dinero y buscador. */
+.assign-summary { margin-bottom: 0.75rem; }
+
+.assign-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-background);
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+
+.assign-note--warning {
+  border-color: rgba(var(--color-warning-rgb, 245, 158, 11), 0.35);
+  background: rgba(var(--color-warning-rgb, 245, 158, 11), 0.08);
+  color: var(--color-text-primary);
+}
+
+.assign-note--danger {
+  border-color: rgba(var(--color-error-rgb, 239, 68, 68), 0.35);
+  background: rgba(var(--color-error-rgb, 239, 68, 68), 0.08);
+  color: var(--color-text-primary);
+}
+
+.assign-search {
+  display: block;
+  margin-bottom: 0.75rem;
+}

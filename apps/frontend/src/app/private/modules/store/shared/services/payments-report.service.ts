@@ -63,6 +63,12 @@ export class PaymentsReportService {
     if (query.payment_method_id?.length) {
       set('payment_method_id', query.payment_method_id.join(','));
     }
+    if (query.seller_user_id?.length) {
+      set('seller_user_id', query.seller_user_id.join(','));
+    }
+    if (query.collected_by_user_id?.length) {
+      set('collected_by_user_id', query.collected_by_user_id.join(','));
+    }
     set('search', query.search?.trim());
     set('sort_by', query.sort_by);
     set('sort_order', query.sort_order);

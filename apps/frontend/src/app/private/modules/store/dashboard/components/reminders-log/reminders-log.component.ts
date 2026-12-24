@@ -37,6 +37,7 @@ import {
   reminderProgress,
   sortReminders,
 } from './reminders-log.util';
+import { rememberInHomePanel } from '../../home-panels/home-panel-memory.service';
 
 export interface ReminderRow {
   item: Reminder;
@@ -469,6 +470,7 @@ export class RemindersLogComponent implements OnInit {
   });
 
   constructor() {
+    rememberInHomePanel('reminders', { showDone: this.showDone });
     if (isPlatformBrowser(inject(PLATFORM_ID))) {
       const timer = setInterval(() => this.now.set(Date.now()), REMINDERS_CLOCK_MS);
       this.destroyRef.onDestroy(() => clearInterval(timer));

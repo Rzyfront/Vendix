@@ -33,6 +33,7 @@ import {
   StoreUserLookupService,
   StoreUserOption,
 } from '../../services/store-user-lookup.service';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 const SEARCH_DEBOUNCE_MS = 300;
 
@@ -188,6 +189,7 @@ export class StoreUserMultiSelectComponent
   private readonly lookup = inject(StoreUserLookupService);
   private readonly elementRef = inject(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly uiScale = inject(UiScaleService);
   private readonly searchSubject = new Subject<string>();
 
   readonly placeholder = input<string>('Buscar usuario...');
@@ -244,6 +246,15 @@ export class StoreUserMultiSelectComponent
   /** Bumped on every write so a slow name lookup never overwrites a newer value. */
   private writeRequest = 0;
 
+  /**
+   * Users whose real name is already known (given by the caller, picked here
+   * or resolved by a lookup). Unlike `selected()`, this never holds the
+   * provisional `Usuario #id` names: a second `writeValue` while the names
+   * are still loading must look them up again instead of treating them as
+   * known.
+   */
+  private readonly resolvedUsers = new Map<number, StoreUserOption>();
+
   // ControlValueAccessor callbacks
   private onChange: (value: number[]) => void = () => {};
   private onTouched: () => void = () => {};
@@ -283,11 +294,19 @@ export class StoreUserMultiSelectComponent
       return;
     }
     // Resolve name/avatar for each incoming id; known users (given by the
-    // caller or already chosen here) skip the lookup.
+    // caller or already chosen here) skip the lookup. The incoming ids are
+    // shown right away (with a provisional name for unknowns) so an `add`
+    // that lands before the names do not drop the rest of the selection.
     const known = new Map(
-      [...this.knownUsers(), ...this.selected()].map((user) => [user.id, user]),
+      [...this.knownUsers(), ...this.resolvedUsers.values()].map((user) => [
+        user.id,
+        user,
+      ]),
     );
     const request = ++this.writeRequest;
+    this.selected.set(
+      ids.map((id) => known.get(id) ?? { id, name: `Usuario #${id}` }),
+    );
     forkJoin(
       ids.map((id) => {
         const user = known.get(id);
@@ -296,12 +315,17 @@ export class StoreUserMultiSelectComponent
     )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((resolved) => {
+        const byId = new Map<number, StoreUserOption>();
+        resolved.forEach((user, index) => {
+          if (!user) return;
+          byId.set(ids[index], user);
+          this.resolvedUsers.set(ids[index], user);
+        });
         // A newer writeValue/selection already replaced this one.
         if (request !== this.writeRequest) return;
-        this.selected.set(
-          resolved.map((user, index) =>
-            user ?? { id: ids[index], name: `Usuario #${ids[index]}` },
-          ),
+        if (byId.size === 0) return;
+        this.selected.update((current) =>
+          current.map((user) => byId.get(user.id) ?? user),
         );
       });
   }
@@ -350,7 +374,8 @@ export class StoreUserMultiSelectComponent
     ).getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
-    const max = StoreUserMultiSelectComponent.DROPDOWN_MAX_PX;
+    // QUI-1229: el alto del menú sigue el tamaño de la interfaz.
+    const max = StoreUserMultiSelectComponent.DROPDOWN_MAX_PX * this.uiScale.factor();
     this.dropUp.set(spaceBelow < max && spaceAbove > spaceBelow);
   }
 
@@ -361,7 +386,7 @@ export class StoreUserMultiSelectComponent
   add(user: StoreUserOption): void {
     if (this.isDisabled()) return;
     if (this.selectedIds().includes(user.id)) return;
-    this.writeRequest++;
+    this.resolvedUsers.set(user.id, user);
     this.selected.update((current) => [...current, user]);
     this.query.set('');
     this.isOpen.set(false);
@@ -371,7 +396,6 @@ export class StoreUserMultiSelectComponent
   remove(id: number, event: Event): void {
     event.stopPropagation();
     if (this.isDisabled()) return;
-    this.writeRequest++;
     this.selected.update((current) => current.filter((u) => u.id !== id));
     this.emit();
   }

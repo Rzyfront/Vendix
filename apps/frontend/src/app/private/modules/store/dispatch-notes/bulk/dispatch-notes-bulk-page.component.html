@@ -56,20 +56,17 @@
 
     <app-card [responsive]="true" [padding]="false" overflow="visible">
       <!-- Buscador + filtro de estado -->
-      <div
-        class="flex flex-col gap-2 border-b border-border px-2 py-2 md:flex-row md:items-center md:gap-3 md:px-4 md:py-3"
+      <app-list-search-bar
+        offset="none"
+        label="Remisiones"
+        [total]="totalItems()"
+        itemsName="remisiones"
+        placeholder="Buscar por número o cliente..."
+        [debounceTime]="500"
+        [searchValue]="searchTerm()"
+        (termChange)="onSearchChange($event)"
+        [showOptions]="false"
       >
-        <h2 class="text-sm font-semibold text-text-primary md:mr-auto">
-          Remisiones ({{ totalItems() }})
-        </h2>
-        <app-inputsearch
-          class="md:w-64"
-          size="sm"
-          placeholder="Buscar por número o cliente..."
-          [debounceTime]="500"
-          [ngModel]="searchTerm()"
-          (ngModelChange)="onSearchChange($event)"
-        ></app-inputsearch>
         <select
           class="rounded-md border border-border bg-background px-3 py-1.5 text-sm outline-none focus:border-primary"
           aria-label="Filtrar por estado"
@@ -80,7 +77,7 @@
             <option [value]="opt.value">{{ opt.label }}</option>
           }
         </select>
-      </div>
+      </app-list-search-bar>
 
       <div class="px-2 pb-2 pt-3 md:p-4">
         <app-responsive-data-view

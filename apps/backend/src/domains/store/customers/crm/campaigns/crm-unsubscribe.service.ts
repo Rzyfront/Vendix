@@ -1,9 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
+import { recordConsentChanges } from '../../consent/customer-consent';
 
 export type UnsubscribeChannel = 'whatsapp' | 'sms' | 'email';
 
@@ -148,12 +148,15 @@ export class CrmUnsubscribeService {
     const previous = link[field];
     if (previous === 'opted_out') return true;
 
-    const data: Prisma.store_usersUpdateManyMutationInput = { consent_updated_at: new Date() };
-    if (field === 'whatsapp_consent') data.whatsapp_consent = 'opted_out';
-    else if (field === 'sms_consent') data.sms_consent = 'opted_out';
-    else data.email_consent = 'opted_out';
-
-    await this.prisma.store_users.updateMany({ where: { id: link.id }, data });
+    // QUI-1217 (8B): the opt-out is written to the consent history.
+    await recordConsentChanges(this.prisma, {
+      store_id: payload.store_id,
+      customer_id: payload.customer_id,
+      changes: { [payload.channel]: 'opted_out' },
+      source: 'unsubscribe_link',
+      actor_user_id: null,
+      note: source,
+    });
     await this.audit.log({
       storeId: payload.store_id,
       action: 'UPDATE',

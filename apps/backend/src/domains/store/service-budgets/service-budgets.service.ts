@@ -693,8 +693,8 @@ export class ServiceBudgetsService {
               session_id: sessionToken.session_id,
               version: (currentBudget?.version ?? 0) + 1,
               // El presupuesto aprobado cubre TODA la cuenta recalculada, no solo la
-              // propuesta: el cobro compara el total de la orden contra este monto.
-              amount: new Prisma.Decimal(totals.grandTotal),
+              // propuesta: el cobro compara el total de la orden, sin propina, contra este monto.
+              amount: new Prisma.Decimal(totals.grandTotal).minus(totals.tip),
               currency: proposal.currency,
               approved_at: now,
             },

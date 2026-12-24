@@ -9,9 +9,9 @@ import {
   CardComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  IconComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
   TableAction,
@@ -30,8 +30,28 @@ import { OrgFiscalScopeSelectorComponent } from '../../../shared/components/org-
 import { ReceivedDocumentsConfigurationComponent } from '../../../../store/invoicing/received-documents/received-documents-configuration.component';
 import {
   OrgDianConfigRow,
+  OrgFiscalIdentity,
   OrgInvoicingService,
 } from '../../services/org-invoicing.service';
+
+/** C7 · a DIAN configuration row with the NIT taken from the fiscal identity. */
+type OrgDianConfigDisplayRow = OrgDianConfigRow & {
+  identity_nit: string;
+  nit_mismatch: boolean;
+};
+
+const NIT_TYPE_LABELS: Record<string, string> = {
+  NIT: 'NIT',
+  CC: 'Cédula de Ciudadanía (CC)',
+  CE: 'Cédula de Extranjería (CE)',
+  TI: 'Tarjeta de Identidad (TI)',
+  PP: 'Pasaporte (PP)',
+  NIT_EXTRANJERIA: 'NIT Extranjería',
+};
+
+function nitDigits(value: unknown): string {
+  return String(value ?? '').replace(/\D/g, '');
+}
 
 @Component({
   selector: 'vendix-org-dian-config',
@@ -40,11 +60,11 @@ import {
     AlertBannerComponent,
     ApiMissingListComponent,
     EmptyStateComponent,
+    IconComponent,
     RouterLink,
     ButtonComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
     OrgFiscalScopeSelectorComponent,
@@ -121,48 +141,88 @@ import {
       }
 
       <app-card [responsive]="true" [padding]="false">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Configuración DIAN"
+          placeholder="Buscar nombre, NIT o tienda..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="loading()"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              Configuración DIAN ({{ filteredRows().length }})
-            </h2>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-button
-                size="sm"
-                customClasses="min-h-11"
-                [disabled]="needsStore() || activating()"
-                (clicked)="goToActivation()"
-              >
-                {{ requiresStoreSelector() ? 'Activar en esta tienda' : 'Activar facturación electrónica' }}
-              </app-button>
-              <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar nombre, NIT o tienda..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-
-              <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                [isLoading]="loading()"
-                triggerLabel="Filtros"
-                triggerIcon="filter"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+          <app-button
+            size="sm"
+            class="shrink-0"
+            [iconOnlyMobile]="true"
+            customClasses="min-h-11 !w-11 !px-0 md:!w-auto md:!px-3"
+            [ariaLabel]="activationLabel()"
+            [disabled]="needsStore() || activating()"
+            (clicked)="goToActivation()"
+          >
+            <app-icon slot="icon" name="zap" [size]="16" />
+            {{ activationLabel() }}
+          </app-button>
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
+          @if (!needsStore()) {
+            <!-- C7 (Parte C): NIT, DV y tipo salen de la Identidad fiscal y aqui solo se leen. -->
+            <section
+              class="mb-3 flex flex-col gap-2 rounded-xl border border-border bg-surface px-3 py-2 md:flex-row md:items-center md:justify-between"
+              aria-label="Identidad fiscal del emisor"
+              data-testid="org-dian-identity"
+            >
+              <div class="flex flex-col gap-0.5">
+                <span class="text-xs font-semibold text-text-secondary">Identidad fiscal del emisor</span>
+                @if (identityLoading()) {
+                  <span class="text-sm text-text-secondary">Cargando identidad fiscal…</span>
+                } @else if (identityError()) {
+                  <span class="text-sm text-error" role="alert" data-testid="org-dian-identity-error">
+                    No pudimos leer la Identidad fiscal.
+                    <button type="button" class="font-medium underline" (click)="loadIdentity()">Reintentar</button>
+                  </span>
+                } @else if (identityNitLabel()) {
+                  <span class="text-sm text-text-primary">
+                    <span data-testid="org-dian-identity-type">{{ identityTypeLabel() }}</span>
+                    <span class="font-bold" data-testid="org-dian-identity-nit">{{ identityNitLabel() }}</span>
+                  </span>
+                } @else {
+                  <span class="text-sm text-text-secondary" data-testid="org-dian-identity-missing">Aún no hay NIT registrado en la Identidad fiscal.</span>
+                }
+                <span class="text-xs text-text-secondary">El NIT, el DV y el tipo se toman de la Identidad fiscal y no se editan aquí.</span>
+              </div>
+              @if (identityEditableHere()) {
+                <a
+                  routerLink="/admin/fiscal/identity"
+                  class="inline-flex min-h-11 items-center text-sm font-medium text-primary underline"
+                  data-testid="org-dian-identity-link"
+                  >Editar en Identidad fiscal</a
+                >
+              } @else {
+                <!-- H18: the organization panel edits the organization identity, never a store's. -->
+                <span class="text-xs text-text-secondary" data-testid="org-dian-identity-store-note">
+                  Este NIT es el de la tienda elegida. Se edita desde la Identidad fiscal de esa tienda.
+                </span>
+              }
+            </section>
+            @if (mismatchedRows().length) {
+              <p
+                class="mb-3 flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-sm text-text-primary"
+                role="status"
+                data-testid="org-dian-nit-mismatch"
+              >
+                <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0 text-warning" />
+                <span>
+                  El NIT guardado no coincide con la identidad fiscal en: {{ mismatchedNames() }}.
+                </span>
+              </p>
+            }
+          }
           @if (errorMessage()) {
             <!-- FQ2 (RQ2.8): la carga falló; nunca «Sin configuración DIAN». -->
             <app-empty-state
@@ -173,7 +233,7 @@ import {
             />
           } @else {
           <app-responsive-data-view
-            [data]="filteredRows()"
+            [data]="displayRows()"
             [columns]="tableColumns"
             [actions]="tableActions"
             [cardConfig]="cardConfig"
@@ -251,6 +311,10 @@ export class OrgDianConfigComponent {
    * answers 400 without a store), so the activation opens inside the selected
    * store instead of landing on a locked card.
    */
+  readonly activationLabel = computed(() =>
+    this.requiresStoreSelector() ? 'Activar en esta tienda' : 'Activar facturación electrónica',
+  );
+
   goToActivation(): void {
     if (!this.requiresStoreSelector()) {
       void this.router.navigate(['/admin/invoicing/activation']);
@@ -296,6 +360,39 @@ export class OrgDianConfigComponent {
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly rows = signal<OrgDianConfigRow[]>([]);
+
+  // C7 (Parte C) — Identidad fiscal: fuente única de NIT, DV y tipo (solo lectura).
+  readonly identity = signal<OrgFiscalIdentity | null>(null);
+  readonly identityLoading = signal(false);
+  readonly identityError = signal(false);
+  private identityRequest?: Subscription;
+  readonly identityNitLabel = computed(() => {
+    const id = this.identity();
+    const nit = String(id?.nit ?? '').trim();
+    if (!nit) return '';
+    const dv = String(id?.nit_dv ?? '').trim();
+    return dv ? `${nit}-${dv}` : nit;
+  });
+  readonly identityTypeLabel = computed(() => {
+    const type = String(this.identity()?.nit_type ?? '').trim() || 'NIT';
+    return NIT_TYPE_LABELS[type] ?? type;
+  });
+  /** Rows with the identity NIT; the saved NIT only feeds the mismatch flag. */
+  readonly displayRows = computed<OrgDianConfigDisplayRow[]>(() => {
+    const identityNit = nitDigits(this.identity()?.nit);
+    const label = this.identityNitLabel();
+    return this.filteredRows().map((row) => ({
+      ...row,
+      identity_nit: label,
+      nit_mismatch: !!identityNit && !!nitDigits(row.nit) && nitDigits(row.nit) !== identityNit,
+    }));
+  });
+  readonly mismatchedRows = computed(() => this.displayRows().filter((row) => row.nit_mismatch));
+  readonly mismatchedNames = computed(() =>
+    this.mismatchedRows()
+      .map((row) => `«${row.name}» (guardado ${row.nit}${row.nit_dv ? '-' + row.nit_dv : ''})`)
+      .join(', '),
+  );
 
   private readonly receptionConfiguration = viewChild(ReceivedDocumentsConfigurationComponent);
   readonly receptionEmailPilotAvailable = computed(() => this.receptionConfiguration()?.health()?.email?.pilot_available === true);
@@ -365,6 +462,14 @@ export class OrgDianConfigComponent {
     } finally { this.switchingReceptionStore.set(false); }
   }
   readonly requiresStoreSelector = computed(() => this.auth.fiscalScope() === 'STORE');
+  /**
+   * H18: the organization «Identidad fiscal» screen reads and saves the
+   * organization's data only, so with a store chosen (STORE scope) the shown
+   * NIT is the store's and the link would open a different identity.
+   */
+  readonly identityEditableHere = computed(
+    () => !(this.requiresStoreSelector() && this.selectedStoreId()),
+  );
   /** W-12/F-13: under STORE with no store chosen the screen asks for one. */
   readonly needsStore = computed(() => this.requiresStoreSelector() && !this.selectedStoreId());
   readonly emptyTitle = computed(() =>
@@ -405,6 +510,7 @@ export class OrgDianConfigComponent {
         row.name,
         row.nit,
         row.nit_dv,
+        this.identityNitLabel(),
         row.store?.name,
       ]
         .filter(Boolean)
@@ -453,10 +559,10 @@ export class OrgDianConfigComponent {
   readonly tableColumns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
     {
-      key: 'nit',
+      key: 'identity_nit',
       label: 'NIT',
       priority: 1,
-      transform: (value, row) => `${value || '—'}${row?.nit_dv ? '-' + row.nit_dv : ''}`,
+      transform: (value, row) => this.nitCell(value, row),
     },
     { key: 'store.name', label: 'Tienda', priority: 2, defaultValue: 'Organización' },
     {
@@ -492,7 +598,7 @@ export class OrgDianConfigComponent {
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'name',
-    subtitleTransform: (item) => `NIT ${item?.nit || '—'}${item?.nit_dv ? '-' + item.nit_dv : ''}`,
+    subtitleTransform: (item) => `NIT ${this.nitCell(item?.identity_nit, item)}`,
     avatarFallbackIcon: 'shield-check',
     avatarShape: 'square',
     badgeKey: 'enablement_status',
@@ -523,7 +629,7 @@ export class OrgDianConfigComponent {
         this.chosenReceptionSlug.set(''); this.receptionStoreError.set(null);
       });
     });
-    this.destroyRef.onDestroy(() => { this.receptionStoresGeneration++; this.receptionStoresRequest?.unsubscribe(); });
+    this.destroyRef.onDestroy(() => { this.receptionStoresGeneration++; this.receptionStoresRequest?.unsubscribe(); this.identityRequest?.unsubscribe(); });
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -532,6 +638,7 @@ export class OrgDianConfigComponent {
         const parsedStoreId = storeId === null ? null : Number(storeId);
         this.selectedStoreId.set(parsedStoreId !== null && Number.isSafeInteger(parsedStoreId) && parsedStoreId > 0 ? parsedStoreId : null);
         this.loadData();
+        this.loadIdentity();
       });
   }
 
@@ -565,6 +672,39 @@ export class OrgDianConfigComponent {
       this.filterValues()['environment'] ||
       this.filterValues()['status']
     );
+  }
+
+  /** C7: the identity NIT, flagged when the saved one differs. */
+  nitCell(value: unknown, row: { nit_mismatch?: boolean } | null | undefined): string {
+    const nit = String(value ?? '').trim() || '—';
+    return row?.nit_mismatch ? `${nit} (el guardado no coincide)` : nit;
+  }
+
+  /** C7: reads NIT, DV and type of the issuer for the current fiscal scope. */
+  loadIdentity(): void {
+    this.identityRequest?.unsubscribe();
+    if (this.needsStore()) {
+      this.identity.set(null);
+      this.identityLoading.set(false);
+      this.identityError.set(false);
+      return;
+    }
+    this.identityLoading.set(true);
+    this.identityError.set(false);
+    this.identityRequest = this.service
+      .getFiscalIdentity(this.requiresStoreSelector() ? this.selectedStoreId() : null)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.identity.set(res?.fiscal_data ?? null);
+          this.identityLoading.set(false);
+        },
+        error: () => {
+          this.identity.set(null);
+          this.identityError.set(true);
+          this.identityLoading.set(false);
+        },
+      });
   }
 
   formatDate(value: string | null | undefined): string {

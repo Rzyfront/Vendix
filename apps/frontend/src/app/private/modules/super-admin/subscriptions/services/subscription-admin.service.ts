@@ -370,6 +370,7 @@ export class SubscriptionAdminService {
       partner_id: raw.partner_override?.organization_id ? String(raw.partner_override.organization_id) : null,
       partner_margin_amount: Number(raw.partner_margin_amount ?? 0),
       created_at: raw.created_at,
+      voice_usage: raw.voice_usage ?? null,
       raw,
     };
   }

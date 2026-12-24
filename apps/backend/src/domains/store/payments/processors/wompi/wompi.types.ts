@@ -200,6 +200,18 @@ export interface WompiTransactionResponse {
   data: WompiTransactionData;
 }
 
+/**
+ * Respuesta de la anulación. Wompi no documenta su forma: trae el estado de la
+ * ANULACIÓN y, a veces, la transacción anidada; también puede venir vacía.
+ */
+export interface WompiVoidResponse {
+  data?: {
+    status?: string;
+    status_message?: string | null;
+    transaction?: { status?: string; status_message?: string | null };
+  };
+}
+
 export interface WompiMerchantResponse {
   data: {
     id: number;

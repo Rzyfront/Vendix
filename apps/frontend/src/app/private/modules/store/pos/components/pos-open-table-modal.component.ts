@@ -214,7 +214,7 @@ interface TableGroup {
 
       .zone-chip.active {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
         border-color: var(--color-primary);
       }
 
@@ -248,7 +248,7 @@ interface TableGroup {
       .floor-tile.selected {
         background: var(--color-primary);
         border-color: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       .floor-tile.occupied {

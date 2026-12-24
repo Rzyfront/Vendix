@@ -11,7 +11,16 @@ export interface SeedAIAgentsResult {
   agentsSkipped: number;
   /** Existing rows whose code-owned tool scope was reconciled (Vexi). */
   agentsReconciled: number;
+  /** Existing rows cleaned of tools that no longer exist. */
+  agentsWithRetiredToolsCleaned: number;
 }
+
+/** Tools removed from the release catalog that old agent rows may still name. */
+const RETIRED_TOOLS: readonly string[] = [
+  'ui_list_tours',
+  'ui_start_tour',
+  'ui_reset_tour',
+];
 
 /**
  * AI Agents Seed (F4)
@@ -31,10 +40,11 @@ export interface SeedAIAgentsResult {
  * 'vex_assistant'` (prompt v1 versioned in migration
  * `20261001120000_vex_agent_registration`, owned by the app row —
  * `system_prompt` stays null like vexi), `max_iterations = 40` for long plans
- * and `denied_tools` with all 25 `ui_*` (Vex has no screen to drive).
+ * and `denied_tools` with all 22 `ui_*` (Vex has no screen to drive).
  *
  * Create-only: never overwrites operator edits (same contract as
- * `ai-engine-apps.seed.ts`). Depends on `seedAIEngineApps` having created
+ * `ai-engine-apps.seed.ts`), except for dropping `RETIRED_TOOLS` names from
+ * existing rows (idempotent; see `dropRetiredTools`). Depends on `seedAIEngineApps` having created
  * `vexi_storefront` — the vexi row is skipped with a log line when the app is
  * missing instead of inserting a dangling reference. The vex row likewise
  * requires `vex_assistant` (inserted by its migration in every environment).
@@ -69,9 +79,10 @@ export async function seedAIAgents(
       app_key: 'vex_assistant',
       system_prompt: null,
       allowed_tools: [],
-      // Las 25 ui_* de ui.tools.ts (mismo orden del spec G10) — ver también
-      // la migración 20261001120000_vex_agent_registration. Si se agrega una
-      // ui_* nueva, agregarla acá y en una migración correctiva.
+      // Las 22 ui_* de ui.tools.ts (mismo orden del spec G10). La migración
+      // 20261001120000_vex_agent_registration también nombra tools ya
+      // retiradas: `dropRetiredTools` las quita. Si se agrega una ui_* nueva,
+      // agregarla acá y en una migración correctiva.
       denied_tools: [
         'ui_list_modules',
         'ui_explain_module',
@@ -91,9 +102,6 @@ export async function seedAIAgents(
         'ui_click_action',
         'ui_open_modal',
         'ui_wait_for',
-        'ui_list_tours',
-        'ui_start_tour',
-        'ui_reset_tour',
         'ui_close_modal',
         'ui_confirm_dialog',
         'ui_read_selection',
@@ -153,10 +161,55 @@ export async function seedAIAgents(
     agentsCreated++;
   }
 
+  const agentsWithRetiredToolsCleaned = await dropRetiredTools(client);
+
   console.log(
-    `    AI agents: ${agentsCreated} created, ${agentsReconciled} reconciled, ${agentsSkipped} skipped`,
+    `    AI agents: ${agentsCreated} created, ${agentsReconciled} reconciled, ${agentsSkipped} skipped, ${agentsWithRetiredToolsCleaned} cleaned of retired tools`,
   );
-  return { agentsCreated, agentsSkipped, agentsReconciled };
+  return {
+    agentsCreated,
+    agentsSkipped,
+    agentsReconciled,
+    agentsWithRetiredToolsCleaned,
+  };
+}
+
+/**
+ * Removes `RETIRED_TOOLS` from the rows that still name them and leaves every
+ * other entry as the operator set it. An `allowed_tools` made only of retired
+ * names is kept: emptying it would mean "no filter" and widen the agent.
+ */
+async function dropRetiredTools(client: PrismaClient): Promise<number> {
+  const retired = [...RETIRED_TOOLS];
+  const rows = await client.ai_agents.findMany({
+    where: {
+      OR: [
+        { allowed_tools: { hasSome: retired } },
+        { denied_tools: { hasSome: retired } },
+      ],
+    },
+    select: { key: true, allowed_tools: true, denied_tools: true },
+  });
+  const keep = (name: string) => !retired.includes(name);
+
+  let cleaned = 0;
+  for (const row of rows) {
+    const allowed = row.allowed_tools.filter(keep);
+    const allowed_tools = allowed.length ? allowed : row.allowed_tools;
+    const denied_tools = row.denied_tools.filter(keep);
+    if (
+      allowed_tools.length === row.allowed_tools.length &&
+      denied_tools.length === row.denied_tools.length
+    ) {
+      continue;
+    }
+    await client.ai_agents.update({
+      where: { key: row.key },
+      data: { allowed_tools, denied_tools, updated_at: new Date() },
+    });
+    cleaned++;
+  }
+  return cleaned;
 }
 
 /** Order-insensitive equality: the seed must not rewrite an equal list. */

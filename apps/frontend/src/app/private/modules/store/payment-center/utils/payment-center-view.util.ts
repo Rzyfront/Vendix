@@ -17,7 +17,7 @@ export const VARIANT_COLOR: Record<BadgeVariant, string> = {
   error: 'var(--color-error)',
   info: 'var(--color-info)',
   primary: 'var(--color-primary)',
-  neutral: 'var(--color-muted)',
+  neutral: 'var(--color-text-secondary)',
   service: 'var(--color-primary)',
 };
 

@@ -180,7 +180,9 @@ export async function seedVendixPlatformOrg(
     });
     fiscal_period_created = true;
   } else if (existingPeriod.status === 'closed') {
-    // Reopen so platform-side auto-entries can land.
+    // Reopen so platform-side auto-entries can land. Dev seed only: it writes
+    // the status directly on purpose (the lifecycle service is not importable
+    // from the plain ts-node seed runner); never copy this into runtime code.
     await client.fiscal_periods.update({
       where: { id: existingPeriod.id },
       data: { status: 'open' },
@@ -312,7 +314,7 @@ export async function seedVendixPlatformOrg(
     );
 
   // 12. Bootstrap the Colombian default tax catalogue for org 1 (IVA 19/5/0,
-  //     Impoconsumo 8%, ICA Bogotá, Retefuente 2.5%) at ORGANIZATION scope
+  //     Impoconsumo 8%; no ICA or withholdings) at ORGANIZATION scope
   //     (store_id NULL). The fiscal config checklist requires at least one
   //     tax category to mark `default_taxes` satisfied. Idempotent mirror of
   //     DefaultTaxesSeederService: find-or-create category + rate by name.
@@ -743,7 +745,7 @@ async function ensurePlatformDefaultTaxes(
     name: string;
     description: string;
     rate: number;
-    tax_type: 'iva' | 'inc' | 'ica';
+    tax_type: 'iva' | 'inc';
     priority: number;
   }[] = [
     {
@@ -775,14 +777,8 @@ async function ensurePlatformDefaultTaxes(
       tax_type: 'inc',
       priority: 15,
     },
-    {
-      name: 'ICA Bogotá',
-      description:
-        'Impuesto de Industria y Comercio - Bogotá (tarifa común 9.66 x 1000)',
-      rate: 0.00966,
-      tax_type: 'ica',
-      priority: 20,
-    },
+    // C3 (Parte C): ICA is not a sales tax, so «ICA Bogotá» is no longer
+    // seeded (same rule as DefaultTaxesSeederService). Existing rows stay.
     // A4 (impuestos-venta): no withholding template. Withholdings are not
     // sales taxes; they live in Contabilidad → Retenciones y declaraciones.
   ];
@@ -793,7 +789,7 @@ async function ensurePlatformDefaultTaxes(
   const salesTaxOnly: Prisma.tax_categoriesWhereInput = {
     OR: [
       { tax_type: null },
-      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica', 'ica'] } },
     ],
   };
 

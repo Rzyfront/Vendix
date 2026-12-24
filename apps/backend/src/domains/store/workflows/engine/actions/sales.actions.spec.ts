@@ -1,0 +1,543 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { WorkflowInstanceRow } from '../workflow-engine.types';
+import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
+import { ApplyOrderCouponDto } from '../../../orders/dto/apply-order-coupon.dto';
+import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto';
+import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
+import { WorkflowSalesActions } from './sales.actions';
+import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
+
+const PERMISSIONS = ['store:orders:create', 'store:accounts_receivable:payment'];
+
+describe('WorkflowSalesActions (QUI-1225 F1)', () => {
+  let seen: Array<Record<string, unknown> | undefined>;
+  const snapshot = () => {
+    seen.push(RequestContextService.getContext() as unknown as Record<string, unknown>);
+  };
+  const prisma = {
+    products: { findFirst: jest.fn() },
+    store_settings: {
+      findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
+    },
+    product_variants: { findFirst: jest.fn() },
+    store_users: { findFirst: jest.fn() },
+    orders: { findFirst: jest.fn() },
+  };
+  const orders = { create: jest.fn(), applyOrderCoupon: jest.fn() };
+  const receivables = { registerPayment: jest.fn() };
+  const quotations = { create: jest.fn(), convertToOrder: jest.fn() };
+  const paymentLinks = { create: jest.fn() };
+  let actions: WorkflowSalesActions;
+
+  const ctx = (map: Record<string, unknown>): WorkflowActionContext => ({
+    instance: { id: 9, store_id: 1, organization_id: 2, reference: 'FLU-000001' } as unknown as WorkflowInstanceRow,
+    map,
+    actingUserId: 5,
+    permissions: PERMISSIONS,
+    asPublisher: (fn) =>
+      RequestContextService.runIsolated(
+        {
+          store_id: 1,
+          organization_id: 2,
+          user_id: 5,
+          is_super_admin: false,
+          is_owner: false,
+          permissions: PERMISSIONS,
+        },
+        fn,
+      ),
+  });
+  const run = (action: keyof WorkflowSalesActions['handlers'], map: Record<string, unknown>) =>
+    actions.handlers[action]!(ctx(map));
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    seen = [];
+    prisma.products.findFirst.mockImplementation(async () => (snapshot(), {
+      name: 'Camiseta',
+      base_price: '50000',
+      product_type: 'physical',
+      is_on_sale: false,
+      sale_price: null,
+      service_pricing_type: null,
+      service_duration_minutes: null,
+    }));
+    prisma.store_users.findFirst.mockResolvedValue({ id: 1 });
+    // A sale just created by «Vender» or the POS: born with the schema default
+    // remaining_balance 0 and no settled payment (review r3 H1).
+    prisma.orders.findFirst.mockResolvedValue({
+      grand_total: '200000.00',
+      remaining_balance: '0.00',
+      payment_form: '1',
+      payments: [],
+    });
+    prisma.product_variants.findFirst.mockResolvedValue({
+      name: 'Talla M',
+      price_override: '55000',
+      is_on_sale: false,
+      sale_price: null,
+      service_pricing_type: null,
+      service_duration_minutes: null,
+    });
+    orders.create.mockImplementation(async () => (snapshot(), { id: 801 }));
+    receivables.registerPayment.mockImplementation(
+      async () => (snapshot(), { payment: { id: 901 }, ar: { id: 40 } }),
+    );
+    quotations.create.mockImplementation(async () => (snapshot(), { id: 601 }));
+    quotations.convertToOrder.mockImplementation(
+      async () => (snapshot(), { id: 601, converted_order_id: 802 }),
+    );
+    orders.applyOrderCoupon.mockReset().mockImplementation(async () => (snapshot(), { id: 801 }));
+    paymentLinks.create.mockImplementation(async () => (snapshot(), {
+      success: true,
+      data: { id: 55, checkout_url: 'https://checkout.wompi.co/l/abc' },
+    }));
+    actions = new WorkflowSalesActions(
+      prisma as never,
+      orders as never,
+      receivables as never,
+      quotations as never,
+      paymentLinks as never,
+    );
+  });
+
+  const expectPublisherContext = (i = 0) =>
+    expect(seen[i]).toMatchObject({ store_id: 1, organization_id: 2, user_id: 5, is_owner: false });
+
+  it('registers the sales actions of the registry', () => {
+    expect(Object.keys(actions.handlers).sort()).toEqual(
+      [
+        'vendix.order.create',
+        'vendix.receivable.register_payment',
+        'vendix.quotation.create',
+        'vendix.quotation.convert_to_order',
+        'vendix.order.apply_coupon',
+        'vendix.payment_link.create',
+      ].sort(),
+    );
+  });
+
+  describe('vendix.order.create (Vender)', () => {
+    it('sells one line at the shelf price as the publisher, through the orders service', async () => {
+      const result = await run('vendix.order.create', {
+        product_id: '7',
+        quantity: '3',
+        customer_id: '12',
+        notes: 'Pedido por WhatsApp',
+      });
+      expect(result).toEqual({ record_id: 801 });
+      expect(prisma.products.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 7 } }),
+      );
+      expect(orders.create).toHaveBeenCalledWith(
+        {
+          customer_id: 12,
+          notes: 'Pedido por WhatsApp',
+          subtotal: 150000,
+          total_amount: 150000,
+          items: [
+            {
+              product_id: 7,
+              product_name: 'Camiseta',
+              quantity: 3,
+              unit_price: 50000,
+              total_price: 150000,
+            },
+          ],
+        },
+        { id: 5 },
+        { enforcePriceOverridePermission: true },
+      );
+      expect(orders.create.mock.calls[0][0]).toBeInstanceOf(CreateOrderDto);
+      expect(orders.create.mock.calls[0][0].items[0].is_price_overridden).toBeUndefined();
+      expectPublisherContext(0);
+      expectPublisherContext(1);
+    });
+
+    it('uses the variant price and name, and a declared unit price wins', async () => {
+      await run('vendix.order.create', { product_id: '7', product_variant_id: '70', quantity: '2' });
+      expect(prisma.product_variants.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 70, product_id: 7 } }),
+      );
+      expect(orders.create.mock.calls[0][0]).toMatchObject({
+        subtotal: 110000,
+        items: [{ product_variant_id: 70, product_name: 'Camiseta - Talla M', unit_price: 55000 }],
+      });
+
+      await run('vendix.order.create', { product_id: '7', quantity: '2', unit_price: '45000' });
+      expect(orders.create.mock.calls[1][0]).toMatchObject({
+        total_amount: 90000,
+        items: [{ unit_price: 45000, total_price: 90000 }],
+      });
+    });
+
+    it('marks a declared price as an edited price of the flow and lets the domain apply the POS override rule', async () => {
+      await run('vendix.order.create', { product_id: '7', quantity: '2', unit_price: '45000' });
+      const [dto, user, options] = orders.create.mock.calls[0];
+      expect(dto.items[0]).toMatchObject({
+        unit_price: 45000,
+        is_price_overridden: true,
+        price_override_reason: 'Precio indicado por el flujo FLU-000001',
+      });
+      expect(user).toEqual({ id: 5 });
+      expect(options).toEqual({ enforcePriceOverridePermission: true });
+    });
+
+    it('rejects an order the orders DTO would reject (validated like the screen route)', async () => {
+      prisma.products.findFirst.mockResolvedValueOnce({
+        name: 'x'.repeat(300),
+        base_price: '1000',
+        product_type: 'physical',
+        is_on_sale: false,
+        sale_price: null,
+        service_pricing_type: null,
+        service_duration_minutes: null,
+      });
+      await expect(run('vendix.order.create', { product_id: '7', quantity: '1' })).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a product of another store or a variant of another product (no sale)', async () => {
+      prisma.products.findFirst.mockResolvedValueOnce(null);
+      await expect(run('vendix.order.create', { product_id: '99', quantity: '1' })).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      prisma.product_variants.findFirst.mockResolvedValueOnce(null);
+      await expect(
+        run('vendix.order.create', { product_id: '7', product_variant_id: '5', quantity: '1' }),
+      ).rejects.toBeInstanceOf(WorkflowActionInputError);
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a quantity below 1 and a missing product before touching the store', async () => {
+      await expect(run('vendix.order.create', { product_id: '7', quantity: '0' })).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      await expect(run('vendix.order.create', { quantity: '1' })).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      expect(prisma.products.findFirst).not.toHaveBeenCalled();
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('lets the domain rejection (no stock) reach the executor unchanged', async () => {
+      const shortage = new Error('Sin stock suficiente');
+      orders.create.mockRejectedValueOnce(shortage);
+      await expect(run('vendix.order.create', { product_id: '7', quantity: '1' })).rejects.toBe(shortage);
+    });
+  });
+
+  describe('vendix.order.create · customer of the store', () => {
+    it('rejects a customer of another store without selling', async () => {
+      prisma.store_users.findFirst.mockResolvedValue(null);
+      await expect(
+        run('vendix.order.create', { product_id: '7', quantity: '1', customer_id: '99' }),
+      ).rejects.toThrow(new WorkflowActionInputError('El cliente de la venta no existe en esta tienda.'));
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('does not look up a customer when the sale has none', async () => {
+      await run('vendix.order.create', { product_id: '7', quantity: '1' });
+      expect(prisma.store_users.findFirst).not.toHaveBeenCalled();
+      expect(orders.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('vendix.receivable.register_payment (Cobrar cartera)', () => {
+    it('registers the payment as the publisher; record_id is the payment row', async () => {
+      const result = await run('vendix.receivable.register_payment', {
+        receivable_id: '40',
+        amount: '25000.555',
+        payment_method: 'cash',
+        reference: 'R-1',
+      });
+      expect(result).toEqual({ record_id: 901 });
+      expect(receivables.registerPayment).toHaveBeenCalledWith(
+        40,
+        {
+          amount: 25000.56,
+          payment_method: 'cash',
+          reference: 'R-1',
+          notes: 'Registrado por el flujo FLU-000001',
+        },
+        5,
+      );
+      expectPublisherContext();
+    });
+
+    it('rejects an amount of zero without calling the service', async () => {
+      await expect(
+        run('vendix.receivable.register_payment', { receivable_id: '40', amount: '0' }),
+      ).rejects.toBeInstanceOf(WorkflowActionInputError);
+      expect(receivables.registerPayment).not.toHaveBeenCalled();
+    });
+
+    it('fails with the domain message when the store requires an open cash session', async () => {
+      const noSession = new Error('Debes abrir una sesión de caja');
+      receivables.registerPayment.mockRejectedValueOnce(noSession);
+      await expect(
+        run('vendix.receivable.register_payment', { receivable_id: '40', amount: '1000' }),
+      ).rejects.toBe(noSession);
+    });
+  });
+  describe('vendix.quotation.create (QUI-1225 F3)', () => {
+    it('quotes one line at the shelf price as the publisher, destination sale', async () => {
+      const result = await run('vendix.quotation.create', {
+        product_id: '7',
+        quantity: '3',
+        customer_id: '12',
+        valid_until: '2026-12-31',
+        notes: 'Para el lunes',
+      });
+      expect(result).toEqual({ record_id: 601 });
+      const dto = quotations.create.mock.calls[0][0];
+      expect(dto).toBeInstanceOf(CreateQuotationDto);
+      expect({ ...dto, items: dto.items.map((i: object) => ({ ...i })) }).toEqual({
+        destination: 'sale',
+        customer_id: 12,
+        valid_until: '2026-12-31',
+        notes: 'Para el lunes',
+        items: [
+          { product_id: 7, product_name: 'Camiseta', quantity: 3, unit_price: 50000, total_price: 150000 },
+        ],
+      });
+      expectPublisherContext(1);
+    });
+
+    it('uses the variant and a declared unit price', async () => {
+      await run('vendix.quotation.create', {
+        product_id: '7',
+        product_variant_id: '70',
+        quantity: '2',
+        unit_price: '45000.555',
+      });
+      expect(quotations.create.mock.calls[0][0].items[0]).toMatchObject({
+        product_variant_id: 70,
+        product_name: 'Camiseta - Talla M',
+        unit_price: 45000.56,
+        total_price: 90001.12,
+      });
+    });
+
+    it('rejects invalid input without calling the service', async () => {
+      for (const map of [
+        { product_id: '7', quantity: '0' },
+        { product_id: '', quantity: '1' },
+        { product_id: '7', quantity: '1', valid_until: '31/12/2026' },
+      ]) {
+        await expect(run('vendix.quotation.create', map)).rejects.toBeInstanceOf(
+          WorkflowActionInputError,
+        );
+      }
+      expect(quotations.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a customer of another store without quoting (users is global)', async () => {
+      prisma.store_users.findFirst.mockResolvedValue(null);
+      await expect(
+        run('vendix.quotation.create', { product_id: '7', quantity: '1', customer_id: '99' }),
+      ).rejects.toThrow(new WorkflowActionInputError('El cliente de la cotización no existe en esta tienda.'));
+      expect(prisma.store_users.findFirst).toHaveBeenCalledWith({
+        where: { user_id: 99 },
+        select: { id: true },
+      });
+      expect(quotations.create).not.toHaveBeenCalled();
+    });
+
+    it('lets a domain error propagate', async () => {
+      quotations.create.mockRejectedValue(new Error('Sin contexto de tienda'));
+      await expect(run('vendix.quotation.create', { product_id: '7', quantity: '1' })).rejects.toThrow(
+        'Sin contexto de tienda',
+      );
+    });
+  });
+
+  describe('vendix.quotation.convert_to_order (QUI-1225 F3)', () => {
+    it('converts as the publisher and returns the order created', async () => {
+      const result = await run('vendix.quotation.convert_to_order', { quotation_id: '601' });
+      expect(result).toEqual({ record_id: 802 });
+      expect(quotations.convertToOrder).toHaveBeenCalledWith(601);
+      expectPublisherContext(0);
+    });
+
+    it('fails when the service returns no order', async () => {
+      quotations.convertToOrder.mockResolvedValue({ id: 601, converted_order_id: null });
+      await expect(run('vendix.quotation.convert_to_order', { quotation_id: '601' })).rejects.toThrow(
+        'returned no id',
+      );
+    });
+
+    it('rejects an empty id and lets a domain error propagate', async () => {
+      await expect(run('vendix.quotation.convert_to_order', {})).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      expect(quotations.convertToOrder).not.toHaveBeenCalled();
+      quotations.convertToOrder.mockRejectedValue(new Error('La cotización no está aceptada'));
+      await expect(run('vendix.quotation.convert_to_order', { quotation_id: '601' })).rejects.toThrow(
+        'La cotización no está aceptada',
+      );
+    });
+  });
+
+  describe('vendix.order.apply_coupon (QUI-1225 F3)', () => {
+    it('applies the code through the orders service as the publisher', async () => {
+      const result = await run('vendix.order.apply_coupon', { order_id: '801', coupon_code: ' verano10 ' });
+      expect(result).toEqual({ record_id: 801 });
+      const [orderId, dto] = orders.applyOrderCoupon.mock.calls[0];
+      expect(orderId).toBe(801);
+      expect(dto).toBeInstanceOf(ApplyOrderCouponDto);
+      expect(dto.coupon_code).toBe('VERANO10');
+      expectPublisherContext(0);
+    });
+
+    it('rejects an empty code or order without calling the service', async () => {
+      for (const map of [{ order_id: '801', coupon_code: '  ' }, { order_id: '', coupon_code: 'X' }]) {
+        await expect(run('vendix.order.apply_coupon', map)).rejects.toBeInstanceOf(
+          WorkflowActionInputError,
+        );
+      }
+      expect(orders.applyOrderCoupon).not.toHaveBeenCalled();
+    });
+
+    it('lets the domain refuse a paid order', async () => {
+      orders.applyOrderCoupon.mockRejectedValue(new Error('La venta ya está pagada'));
+      await expect(run('vendix.order.apply_coupon', { order_id: '801', coupon_code: 'X1' })).rejects.toThrow(
+        'La venta ya está pagada',
+      );
+    });
+  });
+
+  describe('vendix.payment_link.create (QUI-1225 F3)', () => {
+    it('creates a single-use link in cents and hands url and id to the output map', async () => {
+      const result = await actions.handlers['vendix.payment_link.create']!({
+        ...ctx({
+          name: 'Anticipo',
+          amount: '150000.5',
+          order_id: '801',
+          expires_at: '2026-12-31',
+        }),
+        output: { link: 'url', link_id: 'id' },
+      });
+      expect(result).toEqual({
+        record_id: 55,
+        fields: { link: 'https://checkout.wompi.co/l/abc', link_id: 55 },
+        data: { id: 55, url: 'https://checkout.wompi.co/l/abc' },
+      });
+      const dto = paymentLinks.create.mock.calls[0][0];
+      expect(dto).toBeInstanceOf(CreatePaymentLinkDto);
+      expect({ ...dto }).toEqual({
+        name: 'Anticipo',
+        description: 'Anticipo',
+        single_use: true,
+        collect_shipping: false,
+        amount_in_cents: 15000050,
+        order_id: 801,
+        // End of that day in the store's zone (Bogotá, UTC-5).
+        expires_at: '2027-01-01T04:59:59.000Z',
+      });
+      expectPublisherContext(0);
+    });
+
+    it('with a sale just created (remaining_balance 0, no payment) and no amount, charges its grand total', async () => {
+      prisma.orders.findFirst.mockImplementation(async () => (
+        snapshot(),
+        { grand_total: '120000.00', remaining_balance: '0.00', payment_form: '1', payments: [] }
+      ));
+      await run('vendix.payment_link.create', { name: 'Saldo', order_id: '801' });
+      expect(prisma.orders.findFirst).toHaveBeenCalledWith({
+        where: { id: 801 },
+        select: {
+          grand_total: true,
+          remaining_balance: true,
+          payment_form: true,
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
+        },
+      });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 12000000 });
+      expectPublisherContext(0);
+    });
+
+    it('with a partially paid sale, charges what is left', async () => {
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '80000.50',
+        payment_form: '1',
+        payments: [{ state: 'succeeded', amount: '39999.50', withheld_amount: '0' }],
+      });
+      await run('vendix.payment_link.create', { name: 'Saldo', order_id: '801' });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 8000050 });
+    });
+
+    it('with a credit sale, charges its receivable balance', async () => {
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '70000.00',
+        payment_form: '2',
+        payments: [{ state: 'succeeded', amount: '50000.00', withheld_amount: '0' }],
+      });
+      await run('vendix.payment_link.create', { name: 'Abono', order_id: '801' });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 7000000 });
+    });
+
+    it('rejects an amount above the balance, a paid sale and a sale of another store, without Wompi', async () => {
+      await expect(
+        run('vendix.payment_link.create', { name: 'X', amount: '200000.01', order_id: '801' }),
+      ).rejects.toThrow(
+        new WorkflowActionInputError(
+          'El valor del link (200000.01) supera el saldo pendiente de la venta 801 (200000).',
+        ),
+      );
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '0.00',
+        payment_form: '1',
+        payments: [{ state: 'succeeded', amount: '120000.00', withheld_amount: '0' }],
+      });
+      await expect(run('vendix.payment_link.create', { name: 'X', order_id: '801' })).rejects.toThrow(
+        new WorkflowActionInputError('La venta 801 no tiene saldo pendiente por cobrar.'),
+      );
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '0.00',
+        payment_form: '2',
+        payments: [{ state: 'succeeded', amount: '120000.00', withheld_amount: '0' }],
+      });
+      await expect(run('vendix.payment_link.create', { name: 'X', order_id: '801' })).rejects.toThrow(
+        new WorkflowActionInputError('La venta 801 no tiene saldo pendiente por cobrar.'),
+      );
+      prisma.orders.findFirst.mockResolvedValueOnce(null);
+      await expect(run('vendix.payment_link.create', { name: 'X', order_id: '999' })).rejects.toThrow(
+        new WorkflowActionInputError('La venta del link de pago no existe en esta tienda.'),
+      );
+      expect(paymentLinks.create).not.toHaveBeenCalled();
+    });
+
+    it('leaves the amount null when empty and returns no fields without an output map', async () => {
+      const result = await run('vendix.payment_link.create', { name: 'Libre', description: 'Pago libre' });
+      expect({ ...paymentLinks.create.mock.calls[0][0] }).toEqual({
+        name: 'Libre',
+        description: 'Pago libre',
+        single_use: true,
+        collect_shipping: false,
+        amount_in_cents: null,
+      });
+      expect(result.fields).toEqual({});
+    });
+
+    it('rejects a missing name or bad amount; keeps the Wompi-not-configured message', async () => {
+      await expect(run('vendix.payment_link.create', { name: '' })).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      await expect(
+        run('vendix.payment_link.create', { name: 'X', amount: 'abc' }),
+      ).rejects.toBeInstanceOf(WorkflowActionInputError);
+      expect(paymentLinks.create).not.toHaveBeenCalled();
+      paymentLinks.create.mockRejectedValue(new Error('Wompi no está configurado'));
+      await expect(run('vendix.payment_link.create', { name: 'X' })).rejects.toThrow(
+        'Wompi no está configurado',
+      );
+    });
+  });
+});

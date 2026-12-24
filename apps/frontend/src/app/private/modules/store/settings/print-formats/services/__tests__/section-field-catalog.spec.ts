@@ -1,5 +1,5 @@
 import { PrintFormatDefinition } from '../../../../../../../core/models/print-formats.model';
-import { catalogFieldsForSectionType, preparePosSaleTicketDraft } from '../section-field-catalog';
+import { catalogFieldsForSectionType, defaultFieldsForSectionType, mergeSectionFields, preparePosSaleTicketDraft } from '../section-field-catalog';
 
 describe('POS print section field catalog', () => {
   const definition = (sections: PrintFormatDefinition['sections'], extra: Partial<PrintFormatDefinition> = {}): PrintFormatDefinition => ({
@@ -8,6 +8,18 @@ describe('POS print section field catalog', () => {
     styles: { font_family: 'Courier New', primary_color: '#123456' },
     columns: [{ id: 'col_desc', key: 'description', label: 'Detalle propio', enabled: true, width_percent: 100, align: 'left' }],
     ...extra,
+  });
+
+  it('separates Cajero and Vendedor in document_info (same ids and keys as the backend catalog)', () => {
+    const fields = catalogFieldsForSectionType('document_info');
+    expect(fields).toContain(jasmine.objectContaining({ id: 'f_cashier', key: 'document.cashier_name', label: 'Cajero' }));
+    expect(fields).toContain(jasmine.objectContaining({ id: 'f_seller', key: 'document.seller_name', label: 'Vendedor' }));
+  });
+
+  it('keeps Vendedor out of the defaults and offers it to templates saved without it', () => {
+    expect(defaultFieldsForSectionType('document_info').map((f) => f.id)).not.toContain('f_seller');
+    const stored = [{ id: 'f_num', key: 'document.number' }, { id: 'f_cashier', key: 'order.cashier_name' }];
+    expect(mergeSectionFields(stored, 'document_info').map((f) => f.id)).toContain('f_seller');
   });
 
   it('exposes the disclaimer in the footer catalog', () => {

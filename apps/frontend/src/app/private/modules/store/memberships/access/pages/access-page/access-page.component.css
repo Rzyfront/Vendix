@@ -83,7 +83,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.2);
 }
@@ -117,7 +117,7 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
   padding: 2px 8px;
   border-radius: 9999px;
@@ -167,7 +167,7 @@
   font-size: 24px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
   border-radius: 12px;
 }
@@ -201,7 +201,7 @@
 }
 .aforo-btn.primary {
   background: var(--color-primary, #2f6f4e);
-  color: #ffffff;
+  color: var(--color-text-on-primary, #fff);
 }
 .aforo-btn.primary:hover:not(:disabled) {
   filter: brightness(0.95);
@@ -213,7 +213,7 @@
 }
 .aforo-btn.outline:hover:not(:disabled) {
   border-color: var(--color-primary, #2f6f4e);
-  color: var(--color-primary, #2f6f4e);
+  color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
 }
 .aforo-btn.ghost {
   background: transparent;
@@ -276,7 +276,7 @@
 .aforo-chip.active {
   border-color: var(--color-primary, #2f6f4e);
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.08);
-  color: var(--color-primary, #2f6f4e);
+  color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
 }
 .aforo-chip:disabled {
   opacity: 0.5;

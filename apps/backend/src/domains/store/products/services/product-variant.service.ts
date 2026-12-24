@@ -22,6 +22,65 @@ import { operationIsGoverned } from '../../workflows/gates/approval-gate';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { assertBarcodeUnique } from './barcode-uniqueness.util';
 
+/**
+ * Detaches every nullable reference to a variant and deletes its stock rows,
+ * so `product_variants` can be deleted without cascading over history. Used
+ * by `ProductVariantService.removeVariant` and by the undo of the universal
+ * importer (u3-03, §5.3.1 «Variante en producto ajeno» step 3), which runs it
+ * in the undo transaction only after the probe found no use of the variant.
+ * `prisma` is the transaction (or client) to write with; logic unchanged.
+ */
+export async function cleanupVariantForeignKeys(
+  prisma: any,
+  variantId: number,
+): Promise<void> {
+  await prisma.order_items.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  await prisma.invoice_items.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  await prisma.quotation_items.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  await prisma.layaway_items.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  await prisma.dispatch_note_items.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  await prisma.inventory_adjustments.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  await prisma.inventory_transactions.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  // `inventory_valuation_snapshots` faltaba en esta lista, así que borrar una
+  // variante que apareciera en cualquier snapshot de valuación reventaba con
+  // `inventory_valuation_snapshots_product_variant_id_fkey`. El try/catch del
+  // controlador lo devolvía como un error genérico, así que el borrado de
+  // variantes estaba roto sin que se notara: basta un ajuste de stock —que
+  // genera snapshot— para inhabilitarlo.
+  //
+  // Se pone a NULL, no se borra: el snapshot es histórico de valuación y
+  // eliminarlo alteraría cifras ya emitidas. La columna es nullable
+  // precisamente para esto, y es el mismo patrón de las 8 tablas de arriba.
+  await prisma.inventory_valuation_snapshots.updateMany({
+    where: { product_variant_id: variantId },
+    data: { product_variant_id: null },
+  });
+  await prisma.stock_levels.deleteMany({
+    where: { product_variant_id: variantId },
+  });
+}
+
 @Injectable()
 export class ProductVariantService {
   private readonly logger = new Logger(ProductVariantService.name);
@@ -63,7 +122,10 @@ export class ProductVariantService {
     await this.autoEntryService.validateProductAccountCodes(
       organization_id,
       [account_code],
-      { already_stored: [stored_account_code] },
+      {
+        already_stored: [stored_account_code],
+        store_id: RequestContextService.getStoreId(),
+      },
     );
   }
 
@@ -564,15 +626,18 @@ export class ProductVariantService {
         FROM stock_levels
         WHERE product_variant_id = ${variantId}
         GROUP BY location_id
-        HAVING COALESCE(SUM(quantity_available), 0) > 0
+        HAVING COALESCE(SUM(quantity_available), 0) <> 0
       `;
+      // QUI-1365 — un saldo negativo también cuenta: sin él, fijar 8 en una
+      // variante que está en −10 sumaba 8 y la dejaba en −2.
+      const withStock = stockRows.filter((row) => Number(row.total ?? 0) > 0);
 
       // Una cantidad sola no puede repartir stock entre varias ubicaciones. El
       // código aplicaba toda la diferencia en la ubicación por defecto, así que
       // fijar el total de una variante repartida vaciaba esa ubicación y dejaba
       // intactas las demás. Antes que adivinar el reparto, se rechaza y se
       // manda al flujo que sí sabe hacerlo.
-      if (stockRows.length > 1) {
+      if (withStock.length > 1) {
         throw new VendixHttpException(
           ErrorCodes.INV_STOCK_001,
           'Esta variante tiene existencias en varias ubicaciones. Ajusta el stock desde Ajustes de Stock o Transferencias, no desde el editor del producto.',
@@ -627,9 +692,11 @@ export class ProductVariantService {
         // el saldo se descontaba hasta 0 ahí y las unidades reales, en otra
         // ubicación, quedaban intactas. La ubicación por defecto sólo sirve de
         // destino cuando la variante todavía no tiene existencias en ninguna.
+        const targetRow =
+          stockRows.find((row) => Number(row.total ?? 0) > 0) ?? stockRows[0];
         const targetLocationId =
-          stockRows.length === 1
-            ? Number(stockRows[0].location_id)
+          targetRow
+            ? Number(targetRow.location_id)
             : (
                 await this.inventoryLocationsService.getDefaultLocation(
                   existingVariant.products.store_id,
@@ -660,51 +727,7 @@ export class ProductVariantService {
     prisma: any,
     variantId: number,
   ): Promise<void> {
-    await prisma.order_items.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    await prisma.invoice_items.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    await prisma.quotation_items.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    await prisma.layaway_items.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    await prisma.dispatch_note_items.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    await prisma.inventory_adjustments.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    await prisma.inventory_transactions.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    // `inventory_valuation_snapshots` faltaba en esta lista, así que borrar una
-    // variante que apareciera en cualquier snapshot de valuación reventaba con
-    // `inventory_valuation_snapshots_product_variant_id_fkey`. El try/catch del
-    // controlador lo devolvía como un error genérico, así que el borrado de
-    // variantes estaba roto sin que se notara: basta un ajuste de stock —que
-    // genera snapshot— para inhabilitarlo.
-    //
-    // Se pone a NULL, no se borra: el snapshot es histórico de valuación y
-    // eliminarlo alteraría cifras ya emitidas. La columna es nullable
-    // precisamente para esto, y es el mismo patrón de las 8 tablas de arriba.
-    await prisma.inventory_valuation_snapshots.updateMany({
-      where: { product_variant_id: variantId },
-      data: { product_variant_id: null },
-    });
-    await prisma.stock_levels.deleteMany({
-      where: { product_variant_id: variantId },
-    });
+    await cleanupVariantForeignKeys(prisma, variantId);
   }
 
   async removeVariant(variantId: number) {

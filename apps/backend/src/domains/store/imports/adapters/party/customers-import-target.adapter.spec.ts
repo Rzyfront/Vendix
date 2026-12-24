@@ -1,13 +1,12 @@
+import { ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
 import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
-import type {
-  ImportStagingRow,
+import {
+  importCanRevert,
+  type ImportStagingRow,
 } from '../../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-} from '../../contracts/imports-f0-legacy.types';
 import { CustomersImportTargetAdapter } from './customers-import-target.adapter';
 
 /**
@@ -15,7 +14,7 @@ import { CustomersImportTargetAdapter } from './customers-import-target.adapter'
  *
  * Como dueño de una tienda que importa su base de clientes en el Importador,
  * quiero que la revisión muestre lo mismo que hará la carga: un cliente que ya
- * existe en la organización (por documento, NIT sin su DV) solo recibe la
+ * existe en la tienda (por documento, NIT sin su DV) solo recibe la
  * dirección de la fila, un correo ya usado en la organización se rechaza, un
  * NIT con el DV equivocado se marca antes de cargar, y al deshacer un cliente
  * creado solo se archiva si nadie lo usó, para no duplicar clientes ni romper
@@ -26,9 +25,9 @@ import { CustomersImportTargetAdapter } from './customers-import-target.adapter'
  * «Este cliente ya existe…»; la fila con «900.123.456-1» muestra «El dígito de
  * verificación…». Historial → Deshacer: un cliente con ventas queda «Ya se usó
  * en ventas; no se archiva».
+ *
+ * El deshacer se prueba con filas en `party-import-targets.postgres.spec.ts`.
  */
-
-type Mock = jest.Mock;
 
 function setup() {
   const inner = {
@@ -51,23 +50,16 @@ function setup() {
     updateMany: jest.fn(),
     count: jest.fn(),
   };
-  const queryRaw: Mock = jest.fn().mockResolvedValue([{ found: false }]);
   const prisma: Record<string, unknown> = {
     users,
     import_staging_rows: staging,
-    $queryRaw: queryRaw,
     withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
-    $transaction: jest.fn(),
   };
-  (prisma.$transaction as Mock).mockImplementation(
-    (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
-  );
-
   const adapter = new CustomersImportTargetAdapter(
     inner,
     prisma as unknown as StorePrismaService,
   );
-  return { adapter, users, staging, queryRaw };
+  return { adapter, users, staging };
 }
 
 const ctx = {
@@ -76,6 +68,7 @@ const ctx = {
   store_id: 22,
   is_super_admin: false,
   is_owner: true,
+  permissions: ['store:imports:revert', 'store:customers:update'],
 };
 const inStore = <T>(fn: () => Promise<T>): Promise<T> =>
   RequestContextService.runIsolated(ctx, fn);
@@ -95,22 +88,6 @@ const row = (
   issues: [],
 });
 
-const item = (extra: Partial<ImportRunItem> = {}): ImportRunItem => ({
-  run_id: 1,
-  store_id: 22,
-  entity: 'customers',
-  entity_id: 70,
-  action: 'created',
-  before: null,
-  after_hash: null,
-  receipt: null,
-  reverted_at: null,
-  ...extra,
-});
-
-const sqlText = (call: unknown[]): string =>
-  ((call[0] as { strings: string[] }).strings ?? []).join('?');
-
 describe('CustomersImportTargetAdapter — contract', () => {
   it('exposes the customers target over the legacy writer', () => {
     const { adapter } = setup();
@@ -128,8 +105,44 @@ describe('CustomersImportTargetAdapter — contract', () => {
   });
 });
 
+describe('CustomersImportTargetAdapter — permissions (§5.5)', () => {
+  it('declares the load and undo columns of §5.5', () => {
+    const { adapter } = setup();
+    expect(adapter.movementPermissions).toEqual({
+      create: ['store:customers:create'],
+      upsert: ['store:customers:create', 'store:customers:update'],
+    });
+    expect(adapter.revertPermission).toEqual(['store:customers:update']);
+    expect(
+      importCanRevert('customers', ['store:imports:revert', 'store:customers:create'], {
+        is_author: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('store:customers:create without store:customers:update cannot undo, and nothing is read', async () => {
+    const { adapter, users } = setup();
+    const createOnly = {
+      ...ctx,
+      permissions: ['store:imports:revert', 'store:customers:create'],
+    };
+    await expect(
+      RequestContextService.runIsolated(createOnly, () =>
+        adapter.revertItems([], [], { tx: {} as never, revert_public_id: 'r', now: new Date() }),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      RequestContextService.runIsolated({ ...ctx, permissions: undefined }, () =>
+        adapter.revertItems([], [], { tx: {} as never, revert_public_id: 'r', now: new Date() }),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(users.findMany).not.toHaveBeenCalled();
+    expect(users.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('CustomersImportTargetAdapter — validateRows', () => {
-  it('matches a NIT written with dots and DV against the stored number, inside the organization', async () => {
+  it('matches a NIT written with dots and DV against the stored number, inside the store', async () => {
     const { adapter, users } = setup();
     users.findMany.mockResolvedValue([
       { id: 70, document_type: 'NIT', document_number: '900123456' },
@@ -164,6 +177,8 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     expect(keyFilter).toContain('"equals":"900123456"');
     expect(keyFilter).toContain('"state":{"not":"archived"}');
     expect(keyFilter).toContain('"name":"customer"');
+    // QUI-1265: solo clientes de esta tienda.
+    expect(keyFilter).toContain('"store_users":{"some":{"store_id":22}}');
     // Only the document resolves an existing customer.
     expect(keyFilter).not.toContain('"email"');
   });
@@ -230,6 +245,34 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     });
   });
 
+  it('QUI-1265: same email and document in another store is an update when the row has an address', async () => {
+    const run = async (document_number: string, user_roles = [{ id: 1 }]) => {
+      const { adapter, users } = setup();
+      users.findMany.mockImplementation((args: { where: unknown }) =>
+        Promise.resolve(
+          JSON.stringify(args.where).includes('"email":{"in"')
+            ? [{ id: 70, email: 'ana@acme.co', document_type: 'CC', document_number: '1020', user_roles }]
+            : [],
+        ),
+      );
+      const [v] = await inStore(() =>
+        adapter.validateRows(
+          [row(1, { first_name: 'Ana', email: 'ana@acme.co', document_number, address_line_1: 'Cra 1', city: 'Cali' })],
+          { table_id: '1', movement: 'upsert' },
+        ),
+      );
+      return v;
+    };
+    expect(await run('1020')).toMatchObject({ action: 'update', existing_id: 70, status: 'valid' });
+    expect((await run('9999')).issues).toContainEqual(
+      expect.objectContaining({ code: 'email_in_use' }),
+    );
+    // Staff user (no customer role): the writer rejects it, so does the preview.
+    expect((await run('1020', [])).issues).toContainEqual(
+      expect.objectContaining({ code: 'email_in_use' }),
+    );
+  });
+
   it('flags a NIT whose DV does not match the DIAN modulo 11', async () => {
     const { adapter } = setup();
     const [v] = await inStore(() =>
@@ -293,98 +336,11 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
   });
 });
 
-describe('CustomersImportTargetAdapter — revert', () => {
-  it('blocks archiving a customer that already has sales in the organization', async () => {
-    const { adapter, users, queryRaw } = setup();
-    users.findMany.mockResolvedValue([{ id: 70 }]);
-    queryRaw.mockResolvedValueOnce([{ found: true }]);
-
-    const outcome = await inStore(() => adapter.revert(item()));
-
-    expect(outcome).toEqual({
-      status: 'blocked',
-      reason: 'used_downstream',
-      message: 'Ya se usó en ventas; no se archiva.',
-    });
-    expect(sqlText(queryRaw.mock.calls[0])).toContain('FROM "orders" WHERE "customer_id"');
-    expect(users.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('blocks when the customer has an active membership or is linked to another store', async () => {
-    const { adapter, users, queryRaw } = setup();
-    users.findMany.mockResolvedValue([{ id: 70 }]);
-    queryRaw.mockImplementation((sql: { strings: string[]; values: unknown[] }) =>
-      Promise.resolve([
-        { found: sql.strings.join('?').includes('"store_users"') },
-      ]),
-    );
-
-    const outcome = await inStore(() => adapter.revert(item()));
-
-    expect(outcome.message).toBe(
-      'Ya se usó en otra tienda de la organización; no se archiva.',
-    );
-    const storeUsersCall = queryRaw.mock.calls.find((c) =>
-      sqlText(c).includes('"store_users"'),
-    );
-    expect(storeUsersCall?.[0].values).toEqual([70, 22]);
-    const memberships = queryRaw.mock.calls.find((c) =>
-      sqlText(c).includes('"memberships"'),
-    );
-    expect(sqlText(memberships!)).toContain(
-      "status NOT IN ('cancelled', 'expired')",
-    );
-  });
-
-  it('archives an unused created customer through the tenant filter', async () => {
+describe('CustomersImportTargetAdapter — before the load', () => {
+  it('reads nothing before the load: the writer never edits an existing customer (the «Departamento» field is not `users.state`)', async () => {
     const { adapter, users } = setup();
-    users.findMany.mockResolvedValue([{ id: 70 }]);
-
-    const outcome = await inStore(() => adapter.revert(item()));
-
-    expect(outcome).toEqual({ status: 'reverted' });
-    expect(users.updateMany).toHaveBeenCalledWith({
-      where: {
-        AND: [
-          {
-            AND: [
-              { id: 70 },
-              {
-                organization_id: 11,
-                user_roles: { some: { roles: { name: 'customer' } } },
-              },
-            ],
-          },
-          { organization_id: 11 },
-        ],
-      },
-      data: { state: 'archived' },
-    });
-  });
-
-  it('does not touch a customer of another organization', async () => {
-    const { adapter, users, queryRaw } = setup();
-    // The tenant filter hides it: the scoped read finds nothing.
-    users.findMany.mockResolvedValue([]);
-
-    const outcome = await inStore(() => adapter.revert(item()));
-
-    expect(outcome).toMatchObject({ status: 'skipped', reason: 'not_found' });
-    expect(queryRaw).not.toHaveBeenCalled();
-    expect(users.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('reports that an updated customer only received a location, which stays', async () => {
-    const { adapter, users } = setup();
-    // Ownership first proven through the scoped client (base adapter, F0).
-    users.findMany.mockResolvedValue([{ id: 70 }]);
-    const outcome = await inStore(() =>
-      adapter.revert(item({ action: 'updated', before: { phone: '1' }, after_hash: 'x' })),
-    );
-    expect(outcome.status).toBe('skipped');
-    expect(outcome.message).toBe(
-      'La importación agregó una dirección a este cliente existente y no cambió sus datos. La dirección no se quita sola: retírala desde la ficha del cliente si no la necesitas.',
-    );
-    expect(users.updateMany).not.toHaveBeenCalled();
+    const before = await inStore(() => adapter.snapshotBefore([70], ['state', 'phone']));
+    expect(before).toEqual({});
+    expect(users.findMany).not.toHaveBeenCalled();
   });
 });

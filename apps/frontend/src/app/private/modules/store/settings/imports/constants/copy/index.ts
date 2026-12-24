@@ -1,0 +1,6 @@
+/**
+ * Index of the texts of «Importación inteligente» (ODD §14.9, §14.11). Each
+ * screen unit owns its `copy/<pantalla>.ts`; the parent adds its line here.
+ */
+export * from './common';
+export * from './history';
