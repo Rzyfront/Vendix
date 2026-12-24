@@ -16,6 +16,7 @@ import {
   type PaymentSubmit,
 } from '../../../../../../../shared/components/index';
 
+import { PlanTaxSummaryComponent } from '../../../plans/components/plan-tax-summary/plan-tax-summary.component';
 import { GymMembership, RenewMembershipDto } from '../../interfaces';
 import { MembershipsService } from '../../services';
 
@@ -25,7 +26,7 @@ import { MembershipsService } from '../../services';
  * Thin wrapper around the shared `app-payment-modal` (charge-consolidation
  * Phase 4). The shared collector owns the payment-method grid, the optional
  * amount override and the live "Cobrar {total}" submit button; this wrapper
- * only supplies the suggested renewal amount (the plan price), maps the emitted
+ * only supplies the suggested renewal amount (the plan price, with its tax), maps the emitted
  * normalized {@link PaymentSubmit} to `RenewMembershipDto` and calls the SAME
  * backend endpoint as before (`MembershipsService.renew` →
  * `POST /store/memberships/:id/renew`).
@@ -38,7 +39,7 @@ import { MembershipsService } from '../../services';
 @Component({
   selector: 'app-membership-renew-modal',
   standalone: true,
-  imports: [PaymentModalComponent],
+  imports: [PaymentModalComponent, PlanTaxSummaryComponent],
   template: `
     <app-payment-modal
       [(open)]="open"
@@ -49,7 +50,11 @@ import { MembershipsService } from '../../services';
       [amount]="planPrice()"
       [isProcessing]="isSubmitting()"
       (submit)="onCollectorSubmit($event)"
-    />
+    >
+      @if (planTax(); as tax) {
+        <app-plan-tax-summary paymentHeader class="mb-3 block" [tax]="tax" />
+      }
+    </app-payment-modal>
   `,
 })
 export class RenewMembershipModalComponent {
@@ -63,9 +68,13 @@ export class RenewMembershipModalComponent {
 
   readonly isSubmitting = signal(false);
 
-  /** Plan base price coerced to a number (Decimal → string) as the suggested charge. */
+  readonly planTax = computed(() => this.membership()?.plan?.tax_breakdown ?? null);
+
+  /** Suggested charge: the plan price (Decimal → string), plus its tax if it has one. */
   readonly planPrice = computed(
-    () => Number(this.membership()?.plan?.price ?? 0) || 0,
+    () =>
+      this.planTax()?.total ??
+      (Number(this.membership()?.plan?.price ?? 0) || 0),
   );
 
   /** Keep the plan name visible now that the standalone summary card is gone. */
