@@ -33,6 +33,10 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
         approve: jest.fn(),
         cancel: jest.fn(),
         receive: jest.fn(),
+        previewApproval: jest.fn().mockResolvedValue({ held: null, will_request: false }),
+        previewPaymentApproval: jest
+          .fn()
+          .mockResolvedValue({ held: null, will_request: false }),
         ...overrides.purchaseOrdersService,
       } as any,
       suppliersService: {
@@ -855,6 +859,103 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
         expect.anything(),
       );
       expect(answer.status).toBe('partial');
+    });
+  });
+
+  describe('compras gobernadas por un flujo de aprobación', () => {
+    const DRAFT = { ...PO_ROW, status: 'draft' };
+    const pendingError = () =>
+      new VendixHttpException(
+        ErrorCodes.WORKFLOW_APPROVAL_PENDING,
+        'Pendiente de aprobación (Compras): solicitud C-1.',
+      );
+    const PAY = {
+      purchase_order_id: 501,
+      amount: 100,
+      payment_date: '2026-09-29',
+      payment_method: 'transferencia',
+    };
+    const RECEIVE = { items: [{ id: 1, quantity_received: 2 }] };
+    const CASES: Array<[string, string, Record<string, any>, string, string]> = [
+      [
+        'aprobar',
+        'approve_receive_purchase_order',
+        { purchase_order_id: 501, action: 'approve' },
+        'previewApproval',
+        'approve',
+      ],
+      [
+        'aprobar y recibir',
+        'approve_receive_purchase_order',
+        { purchase_order_id: 501, action: 'approve_and_receive', ...RECEIVE },
+        'previewApproval',
+        'approve',
+      ],
+      ['pagar', 'record_po_payment', PAY, 'previewPaymentApproval', 'registerPayment'],
+    ];
+
+    it.each(CASES)('%s: la tarjeta avisa antes', async (_name, name, args, peek) => {
+      const build = (approval: unknown) =>
+        buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            getPayments: jest.fn().mockResolvedValue([]),
+            [peek]: jest.fn().mockResolvedValue(approval),
+          },
+        }).tools;
+      const asks = await getTool(build({ held: null, will_request: true }), name).preview!(
+        args,
+        CONTEXT,
+      );
+      expect(asks.status).toBe('warning');
+      expect(asks.target).toContain('Pedir aprobación');
+      expect(asks.changes).toEqual([
+        expect.objectContaining({ field: 'approval_request', to: 'enviada' }),
+      ]);
+      const held = await getTool(
+        build({ held: 'Pendiente de aprobación: solicitud C-1.', will_request: false }),
+        name,
+      ).preview!(args, CONTEXT);
+      expect(held.status).toBe('error');
+      expect(held.message).toContain('C-1');
+    });
+
+    it.each(CASES)(
+      '%s: la solicitud enviada no se responde como error',
+      async (_name, name, args, _peek, method) => {
+        const receive = jest.fn();
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            getPayments: jest.fn().mockResolvedValue([]),
+            receive,
+            [method]: jest.fn().mockRejectedValue(pendingError()),
+          },
+        });
+        const answer = JSON.parse(await getTool(tools, name).handler!(args, CONTEXT));
+        expect(answer.error).toBeUndefined();
+        expect(answer.resumen).toContain('Solicitud de aprobación enviada');
+        expect(answer.detalle).toContain('C-1');
+        expect(receive).not.toHaveBeenCalled();
+      },
+    );
+
+    it('una solicitud rechazada sí es un error', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findOne: jest.fn().mockResolvedValue(DRAFT),
+          approve: jest
+            .fn()
+            .mockRejectedValue(new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_REJECTED)),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'approve_receive_purchase_order').handler!(
+          { purchase_order_id: 501, action: 'approve' },
+          CONTEXT,
+        ),
+      );
+      expect(answer.error).toMatch(/rechazada/);
     });
   });
 

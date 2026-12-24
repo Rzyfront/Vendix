@@ -61,7 +61,9 @@ import {
   ApprovalGateInput,
   consumeApproval,
   enforceApproval,
+  gateMessage,
   operationIsGoverned,
+  peekApproval,
   requestApproval,
 } from '../../workflows/gates/approval-gate';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -4590,6 +4592,63 @@ export class PurchaseOrdersService {
     return { plan, data, writes, freightShares, lines: existing };
   }
 
+  /**
+   * Si un flujo frena aprobar esta orden, sin pedir nada todavía: `held` es el
+   * motivo que lo impide y `will_request` avisa que intentarlo solo enviaría la
+   * solicitud.
+   */
+  async previewApproval(id: number) {
+    return this.previewGate(await this.approvalGateInput(id));
+  }
+
+  /** Lo mismo para registrar este pago a proveedor. */
+  async previewPaymentApproval(purchaseOrderId: number, dto: RegisterPaymentDto) {
+    if (!(await operationIsGoverned(this.prisma, 'supplier_payment.register'))) {
+      return this.previewGate(null);
+    }
+    const po = await this.prisma.purchase_orders.findUnique({
+      where: { id: purchaseOrderId },
+      select: { supplier_id: true },
+    });
+    return this.previewGate(
+      po ? this.paymentGateInput(purchaseOrderId, po.supplier_id, dto) : null,
+    );
+  }
+
+  private async previewGate(
+    input: ApprovalGateInput | null,
+  ): Promise<{ held: string | null; will_request: boolean }> {
+    if (!input) return { held: null, will_request: false };
+    const decision = await peekApproval(this.prisma, input);
+    return {
+      held:
+        decision.status === 'pending' || decision.status === 'rejected'
+          ? await gateMessage(this.prisma, decision.gate)
+          : null,
+      will_request: decision.status === 'would_request',
+    };
+  }
+
+  private paymentGateInput(
+    purchaseOrderId: number,
+    supplierId: number | null,
+    dto: RegisterPaymentDto,
+  ): ApprovalGateInput {
+    return {
+      operation: 'supplier_payment.register',
+      entity_type: 'purchase_order',
+      entity_id: purchaseOrderId,
+      amount: Number(dto.amount),
+      context: {
+        purchase_order_id: purchaseOrderId,
+        supplier_id: supplierId,
+        amount: dto.amount,
+        payment_method: dto.payment_method,
+      },
+      request: { method: 'registerPurchaseOrderPayment', args: [purchaseOrderId, dto] },
+    };
+  }
+
   async approve(id: number) {
     // Schema only carries `approved_by_user_id` (FK) — there is no
     // `approved_date` column. Audit timestamp is recorded via auditService.
@@ -7679,19 +7738,10 @@ export class PurchaseOrdersService {
     // request is approved; then it runs once, as the requester, with this
     // same DTO (`registerPurchaseOrderPayment` of the gate processor).
     const gate = (await operationIsGoverned(this.prisma, 'supplier_payment.register'))
-      ? await enforceApproval(this.prisma, {
-          operation: 'supplier_payment.register',
-          entity_type: 'purchase_order',
-          entity_id: purchaseOrderId,
-          amount: Number(dto.amount),
-          context: {
-            purchase_order_id: purchaseOrderId,
-            supplier_id: po.supplier_id,
-            amount: dto.amount,
-            payment_method: dto.payment_method,
-          },
-          request: { method: 'registerPurchaseOrderPayment', args: [purchaseOrderId, dto] },
-        })
+      ? await enforceApproval(
+          this.prisma,
+          this.paymentGateInput(purchaseOrderId, po.supplier_id, dto),
+        )
       : ({ status: 'free' } as const);
 
     const userId = RequestContextService.getUserId();

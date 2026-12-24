@@ -3,7 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { purchase_order_status_enum } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { PurchaseOrdersService } from '../../../domains/store/orders/purchase-orders/purchase-orders.service';
 import { SuppliersService } from '../../../domains/store/inventory/suppliers/suppliers.service';
 import { CreatePurchaseOrderDto } from '../../../domains/store/orders/purchase-orders/dto/create-purchase-order.dto';
@@ -96,6 +96,28 @@ function describeError(error: unknown): { code?: string; message: string } {
   }
   if (error instanceof Error) return { message: error.message };
   return { message: 'Error desconocido' };
+}
+
+/** El flujo de la tienda retuvo la operación y dejó la solicitud enviada. */
+const isApprovalPending = (error: unknown): boolean =>
+  error instanceof VendixHttpException &&
+  error.errorCode === ErrorCodes.WORKFLOW_APPROVAL_PENDING.code;
+
+function approvalRequestPreview(target: string, message: string): ToolPreview {
+  return {
+    status: 'warning',
+    target,
+    changes: [
+      {
+        field: 'approval_request',
+        label: 'Solicitud de aprobación',
+        from: null,
+        to: 'enviada',
+      },
+    ],
+    message,
+    domain: 'purchasing',
+  };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -284,6 +306,31 @@ export function createPurchasingTools(
             `La orden de compra ${purchaseOrderId} no existe en esta tienda.`,
         ),
       };
+    }
+  }
+
+  /** Aprueba; `null` = quedó aprobada, texto = respuesta de solicitud enviada. */
+  async function approveOrRequest(
+    order: { order_number?: string | null },
+    purchaseOrderId: number,
+    withReception: boolean,
+  ): Promise<string | null> {
+    try {
+      await purchaseOrdersService.approve(purchaseOrderId);
+      return null;
+    } catch (error) {
+      if (!isApprovalPending(error)) throw error;
+      return JSON.stringify({
+        resumen: `Solicitud de aprobación enviada: la OC ${order.order_number ?? purchaseOrderId} sigue en borrador hasta que la aprueben.${withReception ? ' No se recibió mercancía.' : ''}`,
+        purchase_order_id: purchaseOrderId,
+        detalle: describeError(error).message,
+        nota: 'No la pidas otra vez.',
+        ...(await readBack(
+          () => purchaseOrdersService.findOne(purchaseOrderId),
+          (saved: any) => ({ estado: saved.status }),
+          'get_purchase_order',
+        )),
+      });
     }
   }
 
@@ -969,6 +1016,18 @@ export function createPurchasingTools(
               );
             }
           }
+          const approval =
+            action === 'receive'
+              ? null
+              : await purchaseOrdersService.previewApproval(purchaseOrderId);
+          if (approval?.held) return previewError(label, approval.held);
+
+          if (approval?.will_request) {
+            return approvalRequestPreview(
+              `Pedir aprobación de ${label}`,
+              `Un flujo de la tienda exige aprobación para esta orden: esto solo envía la solicitud. La orden sigue en borrador hasta que la aprueben${action === 'approve_and_receive' ? ' y no se recibe mercancía' : ''}.`,
+            );
+          }
 
           if (action === 'receive' || action === 'approve_and_receive') {
             if (
@@ -1085,12 +1144,12 @@ export function createPurchasingTools(
                 `La OC ${fresh.order_number ?? purchaseOrderId} ya está en «${fresh.status}»: nada que aprobar.`,
               );
             }
-            const approved =
-              await purchaseOrdersService.approve(purchaseOrderId);
+            const requested = await approveOrRequest(fresh, purchaseOrderId, false);
+            if (requested) return requested;
             return JSON.stringify({
-              resumen: `OC ${approved.order_number ?? purchaseOrderId} aprobada`,
+              resumen: `OC ${fresh.order_number ?? purchaseOrderId} aprobada`,
               purchase_order_id: purchaseOrderId,
-              status: approved.status ?? 'approved',
+              status: 'approved',
               ...(await readBack(
                 () => purchaseOrdersService.findOne(purchaseOrderId),
                 (saved: any) => ({ estado: saved.status }),
@@ -1121,7 +1180,8 @@ export function createPurchasingTools(
                   `La OC ${fresh.order_number ?? purchaseOrderId} ya está en «${fresh.status}»: usa receive directamente.`,
                 );
               }
-              await purchaseOrdersService.approve(purchaseOrderId);
+              const requested = await approveOrRequest(fresh, purchaseOrderId, true);
+              if (requested) return requested;
             } else {
               // Re-verificación: la orden sigue siendo receivable.
               const fresh =
@@ -1309,6 +1369,18 @@ export function createPurchasingTools(
             );
           }
 
+          const approval = await purchaseOrdersService.previewPaymentApproval(
+            purchaseOrderId,
+            checked.dto,
+          );
+          if (approval.held) return previewError(label, approval.held);
+          if (approval.will_request) {
+            return approvalRequestPreview(
+              `Pedir aprobación del pago de $${amount} a ${label}`,
+              'Un flujo de la tienda exige aprobación para este pago: esto solo envía la solicitud. No se registra ningún pago hasta que la aprueben; entonces se registra solo.',
+            );
+          }
+
           return {
             status: 'ok',
             target: `${label} — pago de $${amount}`,
@@ -1416,6 +1488,15 @@ export function createPurchasingTools(
           });
         } catch (error) {
           const info = describeError(error);
+          if (isApprovalPending(error)) {
+            return JSON.stringify({
+              resumen: `Solicitud de aprobación enviada: el pago de $${checked.dto.amount} no está registrado todavía. Se registra solo cuando la aprueben.`,
+              purchase_order_id: purchaseOrderId,
+              payment_id: null,
+              detalle: info.message,
+              nota: 'No lo registres otra vez.',
+            });
+          }
           return toolError(
             info.message,
             'Lee la orden con get_purchase_order para ver su estado y pagos actuales.',

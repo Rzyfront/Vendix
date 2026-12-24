@@ -316,7 +316,7 @@ export async function requestApproval(
 /**
  * What {@link enforceApproval} would answer now, without opening a request or
  * touching any gate: a preview never writes. `would_request` = a flow governs
- * it and the attempt would only send the approval request. `hold` operations.
+ * it and the attempt would only send the approval request.
  */
 export async function peekApproval(
   prisma: RootDb,
@@ -325,18 +325,37 @@ export async function peekApproval(
   const storeId = RequestContextService.getStoreId();
   if (!storeId) return { status: 'free' };
   const db = root(prisma);
+  const spec = WORKFLOW_GATE_OPERATIONS[input.operation];
+  const entityType = input.entity_type ?? spec.subject;
+  const userId = RequestContextService.getContext()?.user_id ?? null;
   const amount = Math.abs(Number.isFinite(input.amount) ? input.amount : 0);
   const latest = (await db.workflow_approval_gates.findFirst({
     where: {
       store_id: storeId,
       operation: input.operation,
-      entity_type:
-        input.entity_type ?? WORKFLOW_GATE_OPERATIONS[input.operation].subject,
+      entity_type: entityType,
       entity_id: input.entity_id,
+      ...(spec.mode === 'defer'
+        ? {
+            request: {
+              path: ['hash'],
+              equals: gateRequestHash(
+                input.operation,
+                entityType,
+                input.entity_id,
+                userId,
+                input.request,
+              ),
+            },
+          }
+        : {}),
     },
     orderBy: { revision: 'desc' },
   })) as GateRow | null;
-  if (latest?.status === 'pending' || latest?.status === 'rejected') {
+  if (
+    latest?.status === 'pending' ||
+    (latest?.status === 'rejected' && spec.mode === 'hold')
+  ) {
     return { status: latest.status, gate: latest };
   }
   if (
