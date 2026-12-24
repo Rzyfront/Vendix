@@ -1,4 +1,9 @@
-import { matchDraftLines, repriceLine, savedLinePricing } from './purchase-order-draft-edit.util';
+import {
+  matchDraftLines,
+  repriceLine,
+  savedLinePricing,
+  splitGeneralDiscount,
+} from './purchase-order-draft-edit.util';
 
 describe('matchDraftLines', () => {
   const EXISTING = [
@@ -78,5 +83,57 @@ describe('savedLinePricing y repriceLine', () => {
       ok: false,
       reason: expect.stringMatching(/supera el nuevo valor/),
     });
+  });
+});
+
+describe('descuento con más de 2 decimales (la columna guarda solo 2)', () => {
+  /** 100 × $1.000 con 12,345 %: el monto se calculó exacto y la tarifa quedó en 12,35. */
+  const line = (over: Record<string, unknown> = {}) => ({
+    id: 1,
+    quantity_ordered: 100,
+    unit_price_net: 876.55,
+    discount_amount: 12345,
+    discount_percentage: 12.35,
+    ...over,
+  });
+  const noShare = (items: unknown[]) => items.map(() => 0);
+
+  it('sigue siendo un porcentaje: crece con la cantidad', () => {
+    const entries = splitGeneralDiscount([line()], 0, noShare)!;
+    expect(entries.get(1)).toEqual({
+      unit_price: 1000,
+      discount: { discount_percentage: 12.345 },
+      share: 0,
+    });
+  });
+
+  it('también con una parte del descuento general adentro', () => {
+    const entries = splitGeneralDiscount(
+      [line({ unit_price_net: 866.55, discount_amount: 13345 })],
+      1000,
+      () => [1000],
+    )!;
+    expect(entries.get(1)).toMatchObject({
+      discount: { discount_percentage: 12.345 },
+      share: 1000,
+    });
+  });
+
+  it('al cambiar el costo conserva el porcentaje', () => {
+    const pricing = savedLinePricing(line());
+    expect(pricing.exact_percentage).toBe(12.345);
+    expect(repriceLine(pricing, { unit_price: 2000 }, 100)).toMatchObject({
+      unit_price: 2000,
+      discount_percentage: 12.345,
+    });
+  });
+
+  it.each([
+    ['sin porcentaje guardado', { discount_percentage: 0 }],
+    ['con un porcentaje que no explica el monto', { discount_percentage: 12 }],
+  ])('un descuento en pesos sigue fijo: %s', (_name, over) => {
+    const entries = splitGeneralDiscount([line(over)], 0, noShare)!;
+    expect(entries.get(1)!.discount).toEqual({ discount_amount: 12345 });
+    expect(savedLinePricing(line(over)).exact_percentage).toBeNull();
   });
 });

@@ -1204,4 +1204,79 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       expect(answer.next_step).toMatch(/get_purchase_order/);
     });
   });
+
+  describe('compra sin impuesto confirmado', () => {
+    const line = (id: number, name: string, tax_rate: number | null, taxes: any[] = []) => ({
+      ...PO_ROW.purchase_order_items[0],
+      id,
+      products: { name },
+      quantity_received: 0,
+      tax_rate,
+      purchase_order_item_taxes: taxes,
+    });
+    const setup = (status: string, lines: any[]) => {
+      const { tools, deps } = buildTools({
+        purchaseOrdersService: {
+          findOne: jest.fn(async () => ({
+            ...PO_ROW,
+            status,
+            purchase_order_items: lines,
+          })),
+          receive: jest.fn(async () => ({ ...PO_ROW, status: 'received' })),
+        },
+      });
+      (deps as any).adjustmentsService = undefined;
+      return {
+        tool: getTool(tools, 'approve_receive_purchase_order'),
+        service: deps.purchaseOrdersService as any,
+      };
+    };
+    const ibua = [{ tax_type: 'ibua', calc_mode: 'fixed_per_unit', fixed_amount_per_unit: 400 }];
+    const PENDING = [line(1, 'Gaseosa', null), line(2, 'Pan', 0), line(3, 'Jugo', null, ibua)];
+    const items = [{ id: 1, quantity_received: 5 }];
+
+    it.each([
+      ['approve', 'draft'],
+      ['approve_and_receive', 'draft'],
+      ['receive', 'approved'],
+    ])('%s se frena y pregunta, en la tarjeta y al aplicar', async (action, status) => {
+      const { tool, service } = setup(status, PENDING);
+      const args = { action, purchase_order_id: 501, items };
+      const card = await tool.preview!(args, CONTEXT as any);
+      expect(card.status).toBe('error');
+      expect(card.message).toContain('Gaseosa');
+      expect(card.message).not.toMatch(/Pan|Jugo/);
+      const out = JSON.parse(await tool.handler!(args, CONTEXT as any));
+      expect(out.error).toContain('sin impuesto confirmado');
+      expect(service.approve).not.toHaveBeenCalled();
+      expect(service.receive).not.toHaveBeenCalled();
+    });
+
+    it('si la persona confirma que no cobra impuesto, sigue y la tarjeta lo dice', async () => {
+      const { tool, service } = setup('draft', PENDING);
+      const args = { action: 'approve', purchase_order_id: 501, no_tax_confirmed: true };
+      const card = await tool.preview!(args, CONTEXT as any);
+      expect(card.status).toBe('warning');
+      expect(card.message).toContain('Al aprobar confirmas que el proveedor no cobra impuesto por Gaseosa');
+      await tool.handler!(args, CONTEXT as any);
+      expect(service.approve).toHaveBeenCalledWith(501);
+    });
+
+    it('con los impuestos confirmados todo sigue igual', async () => {
+      const { tool, service } = setup('draft', [line(2, 'Pan', 0), line(4, 'Té', 19)]);
+      const args = { action: 'approve', purchase_order_id: 501 };
+      expect((await tool.preview!(args, CONTEXT as any)).status).toBe('ok');
+      await tool.handler!(args, CONTEXT as any);
+      expect(service.approve).toHaveBeenCalledTimes(1);
+    });
+
+    it('al recibir solo cuenta lo que llega', async () => {
+      const { tool } = setup('approved', PENDING);
+      const card = await tool.preview!(
+        { action: 'receive', purchase_order_id: 501, items: [{ id: 2, quantity_received: 5 }] },
+        CONTEXT as any,
+      );
+      expect(card.message ?? '').not.toContain('sin impuesto confirmado');
+    });
+  });
 });

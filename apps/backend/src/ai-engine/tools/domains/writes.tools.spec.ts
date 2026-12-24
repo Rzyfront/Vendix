@@ -1,3 +1,4 @@
+import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   createCustomerWriteTools,
   createOrderWriteTools,
@@ -514,5 +515,82 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     expect((await tool.preview!(args, ctx)).status).toBe('ok');
     await tool.handler!(args, ctx);
     expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(7, 'processing', expect.anything());
+  });
+});
+
+describe('writes.tools · update_product_price con impuesto', () => {
+  const ctx = { store_id: 10, organization_id: 6, user_id: 1 } as any;
+  const build = (is_inclusive: boolean | null, category: boolean | null = null) => {
+    const productsService = {
+      findProductForPriceChangeForAgent: jest.fn(async () => ({
+        id: 5,
+        name: 'Café',
+        sku: null,
+        state: 'active',
+        base_price: 10000,
+        product_tax_assignments: [
+          {
+            is_inclusive,
+            tax_categories: {
+              is_inclusive: category,
+              tax_rates: [{ rate: 0.19, is_inclusive: null }],
+            },
+          },
+        ],
+        product_variants: [],
+      })),
+      hasActiveStockReservationsForAgent: jest.fn(async () => false),
+      update: jest.fn(async () => ({})),
+    } as any;
+    return createProductWriteTools({ productsService }).find(
+      (t) => t.name === 'update_product_price',
+    )!;
+  };
+  const args = { product_id: 5, new_price: 11900 };
+
+  it.each([
+    ['en el producto', true, null],
+    ['en la categoría', null, true],
+  ])('si ya va incluido (%s) no lo suma otra vez', async (_name, own, category) => {
+    const tool = build(own, category);
+    const card = await tool.preview!(args, ctx);
+    expect(card.changes[0].label).toBe('Precio base (impuestos incluidos)');
+    expect(card.message).toContain('Precio al público con impuestos: 11900.');
+    expect(card.message).not.toContain('14161');
+    const out = JSON.parse(await tool.handler!(args, ctx));
+    expect(out.data.public_price_with_tax).toBe(11900);
+    expect(out.summary).toContain('impuestos incluidos');
+  });
+
+  it('si se suma aparte, el precio al público sí lo trae encima', async () => {
+    const tool = build(false);
+    const card = await tool.preview!(args, ctx);
+    expect(card.changes[0].label).toBe('Precio base (sin impuestos)');
+    expect(card.message).toContain('Precio al público con impuestos: 14161.');
+    const out = JSON.parse(await tool.handler!(args, ctx));
+    expect(out.data.public_price_with_tax).toBe(14161);
+  });
+
+  it('la ficha no pide quitarle el impuesto a un precio que lo incluye', () => {
+    const tool = build(true);
+    expect(tool.description).toContain('NO se le quita el impuesto');
+    expect(JSON.stringify(tool.parameters)).not.toContain('SIN impuestos');
+  });
+
+  it('la lectura trae si el impuesto va incluido, en los tres niveles', async () => {
+    const findFirst = jest.fn(async (_query: any) => null);
+    await ProductsService.prototype.findProductForPriceChangeForAgent.call(
+      { prisma: { products: { findFirst } } } as any,
+      5,
+    );
+    expect(findFirst.mock.calls[0][0].select.product_tax_assignments.select).toEqual({
+      is_inclusive: true,
+      tax_categories: {
+        select: {
+          is_inclusive: true,
+          tax_rates: { select: { rate: true, is_inclusive: true } },
+        },
+      },
+    });
   });
 });

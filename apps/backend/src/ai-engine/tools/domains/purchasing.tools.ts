@@ -16,6 +16,7 @@ import type {
 } from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
 import {
   DRAFT_EDIT_MAX_LINES,
+  hasUnconfirmedTax,
   savedLineSnapshot,
 } from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
 import { readBack } from './read-back';
@@ -302,6 +303,51 @@ export function createPurchasingTools(
   deps: PurchasingToolDeps,
 ): RegisteredTool[] {
   const { purchaseOrdersService, suppliersService, adjustmentsService } = deps;
+
+  /**
+   * Frena la compra con líneas sin impuesto confirmado: al recibir ya no se
+   * cambia y la deuda con el proveedor quedaría corta. Al aprobar cuentan todas
+   * las líneas; al recibir, solo las que llegan.
+   */
+  function unconfirmedTaxes(
+    order: any,
+    action: string,
+    args: Record<string, any>,
+  ): { blocked: string | null; nextStep: string; note: string } {
+    const received = new Set(
+      (Array.isArray(args.items) ? args.items : [])
+        .filter((raw: any) => Number(raw?.quantity_received) > 0)
+        .map((raw: any) => Number(raw.id)),
+    );
+    const names = (order.purchase_order_items ?? [])
+      .filter(
+        (line: any) =>
+          hasUnconfirmedTax(line) && (action !== 'receive' || received.has(line.id)),
+      )
+      .map((line: any) => line.products?.name ?? `la línea #${line.id}`);
+    if (!names.length) return { blocked: null, nextStep: '', note: '' };
+    const list =
+      names.length > 10
+        ? `${names.slice(0, 10).join(', ')} y ${names.length - 10} más`
+        : names.join(', ');
+    if (args.no_tax_confirmed === true) {
+      const verb = action === 'receive' ? 'recibir' : 'aprobar';
+      return {
+        blocked: null,
+        nextStep: '',
+        note: `Al ${verb} confirmas que el proveedor no cobra impuesto por ${list}.`,
+      };
+    }
+    return {
+      blocked: `La orden tiene productos sin impuesto confirmado: ${list}. Al recibir ya no se puede cambiar y la deuda con el proveedor quedaría corta.`,
+      nextStep: `Pregunta si el proveedor cobra IVA por ellos; no lo supongas. Si lo cobra, ${
+        order.status === 'draft'
+          ? 'corrige el borrador con manage_purchase_orders (update, tax_rate 19 en cada línea)'
+          : 'la orden ya no es borrador: hay que cancelarla y crearla de nuevo con su impuesto'
+      }. Si dice que no lo cobra, repite con no_tax_confirmed: true.`,
+      note: '',
+    };
+  }
 
   /** Líneas que se reciben de verdad, con su control de inventario. */
   function receptionControl(order: any, args: Record<string, any>) {
@@ -652,7 +698,7 @@ export function createPurchasingTools(
                 tax_rate: {
                   type: 'number',
                   description:
-                    'Porcentaje de IVA. En update envíalo solo si cambia: los demás impuestos de la línea se conservan.',
+                    'Porcentaje de IVA; 0 si el proveedor no lo cobra. En update envíalo solo si cambia: los demás impuestos de la línea se conservan.',
                 },
                 notes: { type: 'string' },
               },
@@ -1064,6 +1110,11 @@ export function createPurchasingTools(
             description:
               'Fecha de la factura del proveedor (YYYY-MM-DD): ubica el IVA descontable en el periodo correcto.',
           },
+          no_tax_confirmed: {
+            type: 'boolean',
+            description:
+              'true SOLO si la persona dijo que el proveedor no cobra impuesto por las líneas sin impuesto confirmado. No lo supongas.',
+          },
         },
         required: ['purchase_order_id', 'action'],
       },
@@ -1108,6 +1159,11 @@ export function createPurchasingTools(
               );
             }
           }
+          const taxes = unconfirmedTaxes(order, action, args);
+          if (taxes.blocked) {
+            return previewError(label, `${taxes.blocked} ${taxes.nextStep}`);
+          }
+
           const approval =
             action === 'receive'
               ? null
@@ -1169,7 +1225,10 @@ export function createPurchasingTools(
               .join('; ');
             const { off } = await receptionControl(order, args);
             return {
-              status: action === 'receive' || off.length ? 'warning' : 'ok',
+              status:
+                action === 'receive' || off.length || taxes.note
+                  ? 'warning'
+                  : 'ok',
               target: label,
               changes: [
                 ...(action === 'approve_and_receive'
@@ -1190,6 +1249,7 @@ export function createPurchasingTools(
                 },
               ],
               message: [
+                taxes.note,
                 off.length ? describeOff(off) : '',
                 offNextStep(off),
                 offNextStep(off)
@@ -1204,7 +1264,7 @@ export function createPurchasingTools(
           }
 
           return {
-            status: 'ok',
+            status: taxes.note ? 'warning' : 'ok',
             target: label,
             changes: [
               {
@@ -1214,6 +1274,7 @@ export function createPurchasingTools(
                 to: 'approved',
               },
             ],
+            ...(taxes.note ? { message: taxes.note } : {}),
             domain: 'purchasing',
           };
         } catch (error) {
@@ -1263,6 +1324,8 @@ export function createPurchasingTools(
                 `La OC ${fresh.order_number ?? purchaseOrderId} ya está en «${fresh.status}»: nada que aprobar.`,
               );
             }
+            const taxes = unconfirmedTaxes(fresh, action, args);
+            if (taxes.blocked) return toolError(taxes.blocked, taxes.nextStep);
             const requested = await approveOrRequest(fresh, purchaseOrderId, false);
             if (requested) return requested;
             return JSON.stringify({
@@ -1298,6 +1361,8 @@ export function createPurchasingTools(
                   `La OC ${fresh.order_number ?? purchaseOrderId} ya está en «${fresh.status}»: usa receive directamente.`,
                 );
               }
+              const taxes = unconfirmedTaxes(fresh, action, args);
+              if (taxes.blocked) return toolError(taxes.blocked, taxes.nextStep);
               const requested = await approveOrRequest(fresh, purchaseOrderId, true);
               if (requested) return requested;
             } else {
@@ -1307,6 +1372,8 @@ export function createPurchasingTools(
                   `La OC ${fresh.order_number ?? purchaseOrderId} está en «${fresh.status}»: solo una orden aprobada o parcial recibe mercancía.`,
                 );
               }
+              const taxes = unconfirmedTaxes(fresh, action, args);
+              if (taxes.blocked) return toolError(taxes.blocked, taxes.nextStep);
             }
 
             try {

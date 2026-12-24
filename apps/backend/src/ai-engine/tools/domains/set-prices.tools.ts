@@ -115,6 +115,9 @@ type UndoRow = [number, number | null, number | null, number];
 const keyOf = (productId: number, variantId: number | null) =>
   `${productId}:${variantId ?? 0}`;
 
+const CHECK_FIRST =
+  'Los precios sin confirmar pudieron quedar guardados: míralos con get_product_pricing y NO los vuelvas a proponer hasta saber cuáles no cambiaron.';
+
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
 /** Oferta que de verdad se cobra: una en cero es un campo sin llenar. */
@@ -634,6 +637,17 @@ export function createSetPricesTools(
     );
   }
 
+  /** ¿Ya quedó como se pidió? La oferta también tiene que estar prendida. */
+  function isApplied(products: any[], line: PriceLine, applyTo: ApplyTo): boolean {
+    if (storedPrice(products, line, applyTo) !== line.to) return false;
+    if (applyTo === 'base') return true;
+    const product = products.find((entry) => entry.id === line.productId);
+    const source = line.variantId
+      ? product?.product_variants?.find((entry: any) => entry.id === line.variantId)
+      : product;
+    return source?.is_on_sale === true;
+  }
+
   const reread = async (rows: ReadonlyArray<Pick<PriceLine, 'productId'>>) =>
     (
       await productsService.findProductsForPriceChangeForAgent({
@@ -650,7 +664,7 @@ export function createSetPricesTools(
     const applied: PriceLine[] = [];
     const failed: SetAside[] = [];
     // Una falla que no sea un rechazo pudo alcanzar a guardar.
-    let certain = true;
+    const fallen: Array<{ line: PriceLine; reason: string }> = [];
     // Variantes primero: si la lista también cambia su producto, ese cambio
     // propio no debe confundirse con el de otra persona.
     const ordered = [
@@ -675,15 +689,32 @@ export function createSetPricesTools(
         );
         applied.push(line);
       } catch (error) {
-        certain &&= isRefusal(error);
-        failed.push({ label: line.label, reason: describeError(error).message });
+        const reason = describeError(error).message;
+        if (isRefusal(error)) failed.push({ label: line.label, reason });
+        else fallen.push({ line, reason });
+      }
+    }
+    const unsure: SetAside[] = [];
+    if (fallen.length) {
+      // Se relee antes de sugerir repetir: el que ya quedó con su precio, cambió.
+      const products = await reread(fallen.map(({ line }) => line)).catch(
+        (): any[] => [],
+      );
+      for (const { line, reason } of fallen) {
+        if (isApplied(products, line, plan.applyTo)) applied.push(line);
+        else unsure.push({ label: line.label, reason });
       }
     }
     if (!applied.length) {
-      return (certain ? notApplied : toolError)(
-        `No se cambió ningún precio. ${describeAside(failed)}.`,
-        'Explica la razón; no repitas la misma propuesta sin corregirla.',
-      );
+      return unsure.length
+        ? toolError(
+            `No pude confirmar si cambiaron ${plural(unsure.length, 'precio', 'precios')}. ${describeAside(unsure)}.${failed.length ? ` No se cambiaron: ${describeAside(failed)}.` : ''}`,
+            CHECK_FIRST,
+          )
+        : notApplied(
+            `No se cambió ningún precio. ${describeAside(failed)}.`,
+            'Explica la razón; no repitas la misma propuesta sin corregirla.',
+          );
     }
 
     const check = await readBack(
@@ -700,7 +731,8 @@ export function createSetPricesTools(
     return JSON.stringify({
       summary: [
         `${applied.length - wrong.length} de ${plural(plan.lines.length, 'precio quedó cambiado', 'precios quedaron cambiados')}`,
-        failed.length ? `${failed.length} fallaron y NO cambiaron` : '',
+        failed.length ? `${failed.length} no se cambiaron` : '',
+        unsure.length ? `${unsure.length} sin confirmar` : '',
         wrong.length ? `${wrong.length} no quedaron con el precio pedido` : '',
         plan.aside.length ? `${plan.aside.length} se apartaron` : '',
       ]
@@ -725,6 +757,7 @@ export function createSetPricesTools(
         ]),
         ...(wrong.length && { no_quedaron: wrong }),
         ...(failed.length && { fallaron: describeAside(failed) }),
+        ...(unsure.length && { sin_confirmar: describeAside(unsure) }),
         ...(plan.aside.length && { apartados: describeAside(plan.aside) }),
       },
       verificado: check.verificado,
@@ -733,9 +766,15 @@ export function createSetPricesTools(
         para_volver_atras:
           'Si la persona pide devolverlos, propón set_prices con items y new_price = «antes».',
       }),
-      ...((failed.length || plan.aside.length) && {
-        next_step:
-          'Cuenta cuáles no cambiaron y por qué. Si la persona lo corrige, llama otra vez SOLO con esos productos.',
+      ...((failed.length || unsure.length || plan.aside.length) && {
+        next_step: [
+          failed.length || plan.aside.length
+            ? 'Cuenta cuáles no cambiaron y por qué. Si la persona lo corrige, llama otra vez SOLO con esos productos.'
+            : '',
+          unsure.length ? CHECK_FIRST : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
       }),
     });
   }

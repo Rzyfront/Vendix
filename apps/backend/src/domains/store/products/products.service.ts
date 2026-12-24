@@ -8336,10 +8336,15 @@ export class ProductsService {
         base_price: true,
         sale_price: true,
         is_on_sale: true,
+        // `is_inclusive`: ver findProductPricingForAgent.
         product_tax_assignments: {
           select: {
+            is_inclusive: true,
             tax_categories: {
-              select: { tax_rates: { select: { rate: true } } },
+              select: {
+                is_inclusive: true,
+                tax_rates: { select: { rate: true, is_inclusive: true } },
+              },
             },
           },
         },
