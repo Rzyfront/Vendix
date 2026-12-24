@@ -38,6 +38,7 @@ describe('ProductCreatePageComponent · Archivado = eliminado (QUI-1097)', () =>
       const router = jasmine.createSpyObj('Router', ['navigate']);
       const patchForm = jasmine.createSpy('patchForm');
       Object.assign(page, {
+        attachedPhotos: [],
         productsService: { getProductById: () => response },
         toastService: toast,
         router,
@@ -80,6 +81,7 @@ describe('ProductCreatePageComponent · Archivado = eliminado (QUI-1097)', () =>
     const page = Object.create(ProductCreatePageComponent.prototype) as Record<string, unknown>;
     const router = jasmine.createSpyObj('Router', ['navigate']);
     Object.assign(page, {
+      attachedPhotos: [],
       productsService: { getProductById: () => throwError(() => PRODUCT_DELETED_MESSAGE) },
       toastService: jasmine.createSpyObj('ToastService', ['error']),
       router,
