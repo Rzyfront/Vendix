@@ -500,7 +500,9 @@ export class NotificationsEventsListener {
       event.store_id,
       'payment_received',
       'Pago Recibido',
-      `Pago de $${received} ${event.currency} para orden #${event.order_number}`,
+      event.order_number
+        ? `Pago de $${received} ${event.currency} para orden #${event.order_number}`
+        : `Pago de $${received} ${event.currency}`,
       { order_id: event.order_id, payment_method: event.payment_method },
     );
 

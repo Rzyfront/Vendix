@@ -21,6 +21,9 @@ export class CommissionEventsListener {
     amount: number;
     payment_method: string;
   }) {
+    // Un aviso de cobro sin pago registrado (remisión sin orden) no tiene a qué
+    // atar la comisión.
+    if (!event.payment_id && !event.financial_account_id) return;
     try {
       const result = await this.calculator.calculateForPayment({
         payment_id: event.payment_id,
