@@ -1,0 +1,756 @@
+import { BadRequestException } from '@nestjs/common';
+import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { ProductsService } from '../../../domains/store/products/products.service';
+import {
+  UpdateProductDto,
+  UpdateProductVariantDto,
+} from '../../../domains/store/products/dto';
+import {
+  applyPriceAdjustment,
+  BULK_ADJUSTABLE_FIELD_MAX,
+  PriceAdjustmentInstruction,
+} from '../../../domains/store/products/services/bulk-price-adjustment.util';
+import {
+  approvedState,
+  asideNote,
+  bulkPreviewError,
+  describeAside,
+  INTERRUPTED,
+  isRefusal,
+  MAX_BULK_ITEMS,
+  notApplied,
+  pesos,
+  plural,
+  SetAside,
+  toNumberOrNull,
+  toolError,
+} from './bulk-write.helpers';
+import { readBack } from './read-back';
+import {
+  cleanString,
+  describeError,
+  toPositiveInt,
+  toValidatedDto,
+} from './tool-write-helpers';
+
+/**
+ * Precios de una lista o de una categoría entera en UNA aprobación.
+ *
+ * La tarjeta muestra el precio de hoy y el nuevo de cada producto, y ese par
+ * queda firmado con la propuesta: al aplicar, el que ya no tenga el precio que
+ * vio la persona se aparta en vez de recalcularse. Por eso repetir la misma
+ * aprobación no puede subir dos veces.
+ */
+
+export interface SetPricesToolDeps {
+  productsService: ProductsService;
+}
+
+const LABEL = 'Cambio de precios';
+const DOMAIN = 'products';
+const PRICE_MAX = Number(BULK_ADJUSTABLE_FIELD_MAX.base_price);
+
+type ApplyTo = 'base' | 'sale';
+
+interface PriceLine {
+  key: string;
+  productId: number;
+  variantId: number | null;
+  label: string;
+  /** Precio que se cobra hoy en ese campo; `null` si no tenía oferta. */
+  from: number | null;
+  to: number;
+  /** La variante usaba el precio del producto: deshacer es volver a heredar. */
+  inherited: boolean;
+  belowCost: number | null;
+  taxRate: number;
+  /** Sigue cobrando su precio de oferta aunque cambie el normal. */
+  onSale: boolean;
+}
+
+interface AsideRow extends SetAside {
+  key?: string;
+}
+
+interface PricePlan {
+  lines: PriceLine[];
+  aside: AsideRow[];
+  applyTo: ApplyTo;
+  rule: string | null;
+}
+
+type PlanResult =
+  | { ok: true; plan: PricePlan }
+  | { ok: false; message: string; nextStep?: string };
+
+/** Lo firmado: precio que mostró la tarjeta, precio nuevo y nombre. */
+type ApprovedPrices = Record<string, [number | null, number, string]>;
+
+/** Producto, variante, precio anterior (`null` = heredado) y precio puesto. */
+type UndoRow = [number, number | null, number | null, number];
+
+const keyOf = (productId: number, variantId: number | null) =>
+  `${productId}:${variantId ?? 0}`;
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+function taxRateOf(product: any): number {
+  let rate = 0;
+  for (const row of product.product_tax_assignments ?? []) {
+    for (const tax of row?.tax_categories?.tax_rates ?? []) {
+      rate += Number(tax.rate ?? 0);
+    }
+  }
+  return rate;
+}
+
+function labelOf(product: any, variant: any): string {
+  const base = product.sku ? `${product.name} (${product.sku})` : product.name;
+  return variant
+    ? `${base} — ${variant.name ?? variant.sku ?? `variante ${variant.id}`}`
+    : String(base);
+}
+
+/** La regla común (porcentaje o monto), o por qué no sirve. */
+function readRule(
+  args: Record<string, any>,
+): { rule: PriceAdjustmentInstruction | null } | { problem: string } {
+  const percent = toNumberOrNull(args.percent_change);
+  const amount = toNumberOrNull(args.amount_change);
+  const roundTo = toNumberOrNull(args.round_to);
+  if (percent !== null && amount !== null) {
+    return {
+      problem: 'Usa percent_change o amount_change, no los dos a la vez.',
+    };
+  }
+  if (args.round_to != null && (roundTo === null || roundTo <= 0)) {
+    return {
+      problem: 'round_to debe ser mayor que cero: 100 redondea a la centena.',
+    };
+  }
+  if (percent !== null && percent <= -100) {
+    return { problem: 'Bajar 100 % o más dejaría los precios en cero.' };
+  }
+  const change = percent ?? amount;
+  if (change === null) return { rule: null };
+  const kind = percent !== null ? 'pct' : 'amount';
+  return {
+    rule: {
+      op: `${change < 0 ? 'decrease' : 'increase'}_${kind}`,
+      value: Math.abs(change),
+      ...(roundTo !== null && { round_to: roundTo }),
+    },
+  };
+}
+
+function describeRule(rule: PriceAdjustmentInstruction | null): string | null {
+  if (!rule) return null;
+  const value = rule.op.endsWith('_pct')
+    ? `${rule.value} %`
+    : pesos(rule.value);
+  const verb = rule.op.startsWith('increase') ? 'Sube' : 'Baja';
+  return `${verb} ${value}${rule.round_to ? `, redondeado a ${pesos(rule.round_to)}` : ''}`;
+}
+
+/** Una línea lista para aplicar, o la razón por la que se aparta. */
+function planItem(
+  product: any,
+  item: { variantId: number | null; exact: number | null },
+  rule: PriceAdjustmentInstruction | null,
+  applyTo: ApplyTo,
+  reservedVariants: ReadonlySet<number>,
+): PriceLine | AsideRow {
+  const key = keyOf(product.id, item.variantId);
+  const variants: any[] = product.product_variants ?? [];
+  const variant = item.variantId
+    ? variants.find((row) => row.id === item.variantId)
+    : null;
+  const label = labelOf(product, variant);
+  const aside = (reason: string): AsideRow => ({ key, label, reason });
+
+  if (product.state === 'archived') return aside('está archivado');
+  if (item.variantId && !variant) {
+    return aside(`la variante ${item.variantId} no es de este producto`);
+  }
+  if (!variant) {
+    const own = variants.filter(
+      (row) => toNumberOrNull(row.price_override) !== null,
+    );
+    if (own.length) {
+      return aside(
+        `tiene variantes con precio propio, que no cambiarían (${own
+          .slice(0, 10)
+          .map((row) => `${row.name ?? row.sku ?? 'variante'}, id ${row.id}`)
+          .join('; ')})`,
+      );
+    }
+  }
+  if (variant && reservedVariants.has(variant.id)) {
+    return aside('tiene unidades apartadas en pedidos y no deja editarse');
+  }
+
+  const base = Number(product.base_price ?? 0);
+  const override = variant ? toNumberOrNull(variant.price_override) : null;
+  const normal = override ?? base;
+  const source = variant ?? product;
+  const sale = toNumberOrNull(source.sale_price);
+  const onSale = source.is_on_sale === true;
+  const from = applyTo === 'base' ? normal : onSale ? sale : null;
+
+  let to = item.exact;
+  if (to === null) {
+    if (!rule) return aside('falta decir su precio nuevo');
+    if (normal <= 0) return aside('no tiene precio sobre el cual calcular');
+    // La oferta se calcula sobre el precio normal: «15 % menos» es eso.
+    to = Number(applyPriceAdjustment(normal, rule).next);
+    if (to <= 0) return aside('quedaría en cero');
+  }
+  to = round2(to);
+  if (to < 0) return aside('el precio no puede ser negativo');
+  if (to > PRICE_MAX) return aside('el precio es demasiado alto');
+  if (to === 0 && (variant || applyTo === 'sale')) {
+    return aside('no puede quedar en cero');
+  }
+  if (applyTo === 'sale' && to >= normal) {
+    return aside(
+      `la oferta (${pesos(to)}) no es menor que su precio normal (${pesos(normal)})`,
+    );
+  }
+  if (applyTo === 'base' && onSale && (sale ?? 0) >= to) {
+    return aside(
+      `está en oferta a ${pesos(sale ?? 0)} y el precio nuevo no la supera`,
+    );
+  }
+  if (from === to) return aside(`ya cuesta ${pesos(to)}`);
+
+  const cost =
+    toNumberOrNull(variant?.cost_price) || toNumberOrNull(product.cost_price);
+  // Precio de N unidades («$5.000 el metro» con existencias en milímetros).
+  const scale = Math.max(Number(product.price_unit_quantity ?? 1), 1);
+  return {
+    key,
+    productId: product.id,
+    variantId: variant ? variant.id : null,
+    label,
+    from,
+    to,
+    inherited: !!variant && override === null,
+    belowCost: cost && to < cost * scale ? round2(cost * scale) : null,
+    taxRate: taxRateOf(product),
+    onSale: applyTo === 'base' && onSale,
+  };
+}
+
+/** Deja solo lo que la persona vio en la tarjeta, al precio que vio. */
+function keepApproved(plan: PricePlan, approved: ApprovedPrices): void {
+  const pending = new Map(Object.entries(approved));
+  plan.lines = plan.lines.filter((line) => {
+    const shown = pending.get(line.key);
+    pending.delete(line.key);
+    if (shown && shown[0] === line.from) {
+      line.to = shown[1];
+      return true;
+    }
+    plan.aside.push({
+      key: line.key,
+      label: line.label,
+      reason: shown
+        ? `cambió de precio después de aprobar (la tarjeta mostraba ${shown[0] === null ? 'sin oferta' : pesos(shown[0])} y ahora es ${line.from === null ? 'sin oferta' : pesos(line.from)})`
+        : 'no estaba en la tarjeta aprobada',
+    });
+    return false;
+  });
+  const explained = new Set(plan.aside.map((row) => row.key));
+  for (const [key, [, , label]] of pending) {
+    if (explained.has(key)) continue;
+    plan.aside.push({ key, label, reason: 'ya no está en la lista' });
+  }
+}
+
+export function createSetPricesTools(
+  deps: SetPricesToolDeps,
+): RegisteredTool[] {
+  const { productsService } = deps;
+
+  /**
+   * La corre la tarjeta para proponer y la vuelve a correr quien aplica: son
+   * dos lecturas distintas de la tienda, a propósito.
+   */
+  async function resolvePlan(
+    args: Record<string, any>,
+    storeId: number | undefined,
+  ): Promise<PlanResult> {
+    const fail = (message: string, nextStep?: string): PlanResult => ({
+      ok: false,
+      message,
+      nextStep,
+    });
+    if (!storeId) {
+      return fail(
+        'Sin tienda en contexto: los precios se cambian siempre dentro de una tienda.',
+      );
+    }
+    const applyTo = cleanString(args.apply_to) ?? 'base';
+    if (applyTo !== 'base' && applyTo !== 'sale') {
+      return fail('apply_to solo acepta "base" (precio normal) o "sale" (oferta).');
+    }
+    const read = readRule(args);
+    if ('problem' in read) return fail(read.problem);
+    const { rule } = read;
+
+    const items: any[] = Array.isArray(args.items) ? args.items : [];
+    const categoryId = toPositiveInt(args.category_id);
+    if (!items.length === !categoryId) {
+      return fail(
+        'Di a qué productos: items (la lista) o category_id (la categoría entera), uno de los dos.',
+        'Consigue los product_id con find_products o la categoría con list_categories.',
+      );
+    }
+    if (items.length > MAX_BULK_ITEMS) {
+      return fail(
+        `Caben hasta ${MAX_BULK_ITEMS} productos por aprobación y llegaron ${items.length}.`,
+        `Parte la lista en grupos de ${MAX_BULK_ITEMS} y propón el primero.`,
+      );
+    }
+    if (categoryId && !rule) {
+      return fail(
+        'Para una categoría entera falta percent_change o amount_change.',
+      );
+    }
+
+    const ids = items
+      .map((item) => toPositiveInt(item?.product_id))
+      .filter((id): id is number => id !== null);
+    const context = await productsService.findProductsForPriceChangeForAgent({
+      ...(categoryId ? { category_id: categoryId } : { ids: [...new Set(ids)] }),
+      take: MAX_BULK_ITEMS,
+    });
+    if (categoryId && !context.products.length) {
+      return fail(
+        'Esa categoría no existe en esta tienda o no tiene productos activos.',
+        'Revisa el category_id con list_categories.',
+      );
+    }
+    if (categoryId && context.total > MAX_BULK_ITEMS) {
+      return fail(
+        `La categoría tiene ${context.total} productos activos y caben hasta ${MAX_BULK_ITEMS} por aprobación.`,
+        `Lista sus productos con list_products y propón grupos de ${MAX_BULK_ITEMS} con items.`,
+      );
+    }
+
+    const byId = new Map(context.products.map((row) => [row.id, row]));
+    const reserved = new Set(context.reserved_variant_ids);
+    const wanted = categoryId
+      ? context.products.map((row) => ({ product_id: row.id }))
+      : items;
+    const times = new Map<string, number>();
+    const itemKey = (item: any) =>
+      keyOf(Number(item?.product_id), toPositiveInt(item?.product_variant_id));
+    for (const item of wanted) {
+      times.set(itemKey(item), (times.get(itemKey(item)) ?? 0) + 1);
+    }
+
+    const plan: PricePlan = {
+      lines: [],
+      aside: [],
+      applyTo,
+      rule: describeRule(rule),
+    };
+    const seen = new Set<string>();
+    for (const item of wanted as any[]) {
+      const key = itemKey(item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const product = byId.get(Number(item?.product_id));
+      if (!product) {
+        plan.aside.push({
+          key,
+          label: `Producto ${item?.product_id ?? 'sin id'}`,
+          reason: 'no se encontró en esta tienda',
+        });
+        continue;
+      }
+      if ((times.get(key) ?? 0) > 1) {
+        plan.aside.push({
+          key,
+          label: labelOf(product, null),
+          reason: 'viene repetido en la lista',
+        });
+        continue;
+      }
+      const outcome = planItem(
+        product,
+        {
+          variantId: toPositiveInt(item.product_variant_id),
+          exact: toNumberOrNull(item.new_price),
+        },
+        rule,
+        applyTo,
+        reserved,
+      );
+      if ('reason' in outcome) plan.aside.push(outcome);
+      else plan.lines.push(outcome);
+    }
+    if (!plan.lines.length) {
+      return fail(
+        `No hay ningún precio para cambiar. ${describeAside(plan.aside)}.`,
+        'Aclara estas dudas con la persona en un solo mensaje y vuelve a llamar una vez con la lista completa.',
+      );
+    }
+    return { ok: true, plan };
+  }
+
+  function warningsOf(plan: PricePlan): string[] {
+    const below = plan.lines.filter((line) => line.belowCost !== null);
+    const onSale = plan.lines.filter((line) => line.onSale);
+    const free = plan.lines.filter((line) => line.to === 0);
+    return [
+      below.length
+        ? `⚠ ${plural(below.length, 'producto quedaría', 'productos quedarían')} por debajo de su costo: van de primeros en la lista.`
+        : null,
+      free.length
+        ? `⚠ ${plural(free.length, 'producto quedaría', 'productos quedarían')} en cero: se podrían vender gratis.`
+        : null,
+      onSale.length
+        ? `${plural(onSale.length, 'está en oferta y sigue', 'están en oferta y siguen')} cobrando su precio de oferta.`
+        : null,
+      asideNote(plan.aside),
+    ].filter((note): note is string => note !== null);
+  }
+
+  function changeOf(line: PriceLine): ToolPreview['changes'][number] {
+    const publicPrice = round2(line.to * (1 + line.taxRate));
+    return {
+      field: `price:${line.key}`,
+      label: line.label,
+      from: line.from === null ? 'Sin oferta' : pesos(line.from),
+      to: [
+        pesos(line.to),
+        line.taxRate > 0 ? `(${pesos(publicPrice)} con impuestos)` : '',
+        line.belowCost !== null
+          ? `⚠ por debajo del costo (${pesos(line.belowCost)})`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    };
+  }
+
+  async function writePrice(
+    line: Pick<PriceLine, 'productId' | 'variantId'>,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    if (line.variantId) {
+      const checked = toValidatedDto(UpdateProductVariantDto, data);
+      if (!checked.ok) throw new BadRequestException(checked.message);
+      await productsService.updateVariant(line.variantId, checked.dto);
+      return;
+    }
+    const checked = toValidatedDto(UpdateProductDto, data);
+    if (!checked.ok) throw new BadRequestException(checked.message);
+    await productsService.update(line.productId, checked.dto, { lean: true });
+  }
+
+  /** Precio guardado hoy en el mismo campo que se cambió. */
+  function storedPrice(
+    products: any[],
+    row: Pick<PriceLine, 'productId' | 'variantId'>,
+    applyTo: ApplyTo,
+  ): number | null {
+    const product = products.find((entry) => entry.id === row.productId);
+    const source = row.variantId
+      ? product?.product_variants?.find(
+          (entry: any) => entry.id === row.variantId,
+        )
+      : product;
+    return toNumberOrNull(
+      applyTo === 'sale'
+        ? source?.sale_price
+        : row.variantId
+          ? source?.price_override
+          : source?.base_price,
+    );
+  }
+
+  const reread = async (rows: ReadonlyArray<Pick<PriceLine, 'productId'>>) =>
+    (
+      await productsService.findProductsForPriceChangeForAgent({
+        ids: [...new Set(rows.map((row) => row.productId))],
+        take: MAX_BULK_ITEMS,
+      })
+    ).products;
+
+  /** NO es atómico: cada precio se guarda aparte y se dice cuál no quedó. */
+  async function applyPlan(
+    plan: PricePlan,
+    signal: AbortSignal | undefined,
+  ): Promise<string> {
+    const applied: PriceLine[] = [];
+    const failed: SetAside[] = [];
+    // Una falla que no sea un rechazo pudo alcanzar a guardar.
+    let certain = true;
+    for (const line of plan.lines) {
+      if (signal?.aborted) {
+        failed.push({ label: line.label, reason: INTERRUPTED });
+        continue;
+      }
+      try {
+        await writePrice(
+          line,
+          plan.applyTo === 'sale'
+            ? { sale_price: line.to, is_on_sale: true }
+            : line.variantId
+              ? { price_override: line.to }
+              : { base_price: line.to },
+        );
+        applied.push(line);
+      } catch (error) {
+        certain &&= isRefusal(error);
+        failed.push({ label: line.label, reason: describeError(error).message });
+      }
+    }
+    if (!applied.length) {
+      return (certain ? notApplied : toolError)(
+        `No se cambió ningún precio. ${describeAside(failed)}.`,
+        'Explica la razón; no repitas la misma propuesta sin corregirla.',
+      );
+    }
+
+    const check = await readBack(
+      () => reread(applied),
+      (products) =>
+        applied
+          .filter(
+            (line) => storedPrice(products, line, plan.applyTo) !== line.to,
+          )
+          .map((line) => line.label),
+      'get_product_pricing',
+    );
+    const wrong = check.verificado ? check.quedo : [];
+    return JSON.stringify({
+      summary: [
+        `${applied.length - wrong.length} de ${plural(plan.lines.length, 'precio quedó cambiado', 'precios quedaron cambiados')}`,
+        failed.length ? `${failed.length} fallaron y NO cambiaron` : '',
+        wrong.length ? `${wrong.length} no quedaron con el precio pedido` : '',
+        plan.aside.length ? `${plan.aside.length} se apartaron` : '',
+      ]
+        .filter(Boolean)
+        .join('; ')
+        .concat('.'),
+      data: {
+        campo: plan.applyTo === 'sale' ? 'precio de oferta' : 'precio normal',
+        columnas: [
+          'product_id',
+          'product_variant_id',
+          'nombre',
+          'antes',
+          'ahora',
+        ],
+        cambiados: applied.map((line) => [
+          line.productId,
+          line.variantId,
+          line.label,
+          line.from,
+          line.to,
+        ]),
+        ...(wrong.length && { no_quedaron: wrong }),
+        ...(failed.length && { fallaron: describeAside(failed) }),
+        ...(plan.aside.length && { apartados: describeAside(plan.aside) }),
+      },
+      verificado: check.verificado,
+      ...(!check.verificado && { nota: check.nota }),
+      ...(plan.applyTo === 'base' && {
+        para_volver_atras:
+          'Si la persona pide devolverlos, propón set_prices con items y new_price = «antes».',
+      }),
+      ...((failed.length || plan.aside.length) && {
+        next_step:
+          'Cuenta cuáles no cambiaron y por qué. Si la persona lo corrige, llama otra vez SOLO con esos productos.',
+      }),
+    });
+  }
+
+  return [
+    {
+      name: 'set_prices',
+      version: '1',
+      domain: DOMAIN,
+      requiresConfirmation: true,
+      description:
+        'Cambia de una vez el precio de hasta 100 productos o variantes, o de una categoría entera. Úsala para «sube 8 % todo lo de aseo y redondea a cientos», «bájale $500 a estos» o una lista de precios nuevos. No la uses para un solo producto (update_product_price) ni para tarifas por volumen o cliente (manage_product_price_tiers). Requiere los product_id (find_products) o el category_id (list_categories), y precios sin impuestos. Devuelve el precio de antes y el de ahora de cada uno; aparta con su razón los dudosos y avisa los que quedan bajo el costo. Propónla como ÚNICO paso de propose_write_batch, con la lista completa: así la tarjeta ofrece Deshacer. Ejemplo: {"category_id": 7, "percent_change": 8, "round_to": 100}.',
+      parameters: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            minItems: 1,
+            maxItems: MAX_BULK_ITEMS,
+            description: 'La lista completa. Excluyente con category_id.',
+            items: {
+              type: 'object',
+              properties: {
+                product_id: { type: 'number' },
+                product_variant_id: {
+                  type: 'number',
+                  description: 'Si el cambio es de una sola presentación.',
+                },
+                new_price: {
+                  type: 'number',
+                  description:
+                    'Precio exacto; se guarda tal cual, sin redondear. Si falta, se calcula con la regla común.',
+                },
+              },
+              required: ['product_id'],
+            },
+          },
+          category_id: {
+            type: 'number',
+            description: 'Todos los productos activos de la categoría.',
+          },
+          percent_change: {
+            type: 'number',
+            description: '8 sube 8 %, -15 baja 15 %.',
+          },
+          amount_change: {
+            type: 'number',
+            description: 'Pesos que se suman (o se restan, si es negativo).',
+          },
+          round_to: {
+            type: 'number',
+            description: 'Redondea al múltiplo más cercano: 50, 100, 1000.',
+          },
+          apply_to: {
+            type: 'string',
+            enum: ['base', 'sale'],
+            description:
+              'base (por defecto): precio normal. sale: pone la oferta, calculada sobre el precio normal.',
+          },
+        },
+      },
+      discovery: {
+        examples: [
+          {
+            intent: 'Subir 8 % una categoría y redondear a cientos',
+            arguments: { category_id: 7, percent_change: 8, round_to: 100 },
+          },
+        ],
+        dependencies: ['find_products', 'list_categories'],
+      },
+      requiredPermissions: ['store:products:update'],
+      preview: async (args, context): Promise<ToolPreview> => {
+        const resolved = await resolvePlan(args, context.store_id);
+        if (!resolved.ok) {
+          return bulkPreviewError(
+            LABEL,
+            DOMAIN,
+            [resolved.message, resolved.nextStep].filter(Boolean).join(' '),
+          );
+        }
+        const { plan } = resolved;
+        const warnings = warningsOf(plan);
+        const field =
+          plan.applyTo === 'sale' ? 'precio de oferta' : 'precio normal';
+        return {
+          status: warnings.length ? 'warning' : 'ok',
+          target: plural(plan.lines.length, 'producto', 'productos'),
+          label: `Cambiar ${plural(plan.lines.length, 'precio', 'precios')}`,
+          // En 100 filas, los que pierden plata no pueden quedar perdidos.
+          changes: [
+            ...plan.lines.filter((line) => line.belowCost !== null),
+            ...plan.lines.filter((line) => line.belowCost === null),
+          ].map(changeOf),
+          message: [
+            `${plan.rule ? `${plan.rule} el` : 'Cambia el'} ${field} de ${plural(plan.lines.length, 'producto', 'productos')}, sin impuestos.`,
+            ...warnings,
+          ].join(' '),
+          domain: DOMAIN,
+          approvedState: Object.fromEntries(
+            plan.lines.map((line) => [
+              line.key,
+              [line.from, line.to, line.label],
+            ]),
+          ) satisfies ApprovedPrices as Record<string, unknown>,
+        };
+      },
+      handler: async (args, context) => {
+        try {
+          const resolved = await resolvePlan(args, context.store_id);
+          if (!resolved.ok) {
+            return notApplied(resolved.message, resolved.nextStep);
+          }
+          const { plan } = resolved;
+          const approved = approvedState<ApprovedPrices>(args);
+          if (approved) keepApproved(plan, approved);
+          if (!plan.lines.length) {
+            return notApplied(
+              `No se cambió ningún precio. ${describeAside(plan.aside)}.`,
+              'Cuéntale a la persona qué cambió y propón de nuevo SOLO si lo pide.',
+            );
+          }
+          return await applyPlan(plan, context.signal);
+        } catch (error) {
+          return toolError(
+            `No se pudieron cambiar los precios: ${describeError(error).message}`,
+            'Comprueba con get_product_pricing cuáles alcanzaron a cambiar antes de volver a proponer.',
+          );
+        }
+      },
+      compensate: {
+        label: 'Restaurar los precios anteriores',
+        // La oferta también prende «en oferta»: devolverla inventaría estado.
+        capture: async (args, context) => {
+          const resolved = await resolvePlan(args, context.store_id);
+          if (!resolved.ok || resolved.plan.applyTo === 'sale') return null;
+          const { plan } = resolved;
+          const approved = approvedState<ApprovedPrices>(args);
+          if (approved) keepApproved(plan, approved);
+          if (!plan.lines.length) return null;
+          return plan.lines.map((line): UndoRow => [
+            line.productId,
+            line.variantId,
+            line.inherited ? null : line.from,
+            line.to,
+          ]);
+        },
+        undo: async ({ snapshot }) => {
+          const rows = (snapshot as UndoRow[]).map(
+            ([productId, variantId, previous, applied]) => ({
+              productId,
+              variantId,
+              previous,
+              applied,
+            }),
+          );
+          const products = await reread(rows);
+          // Solo lo que sigue como lo dejó el lote: lo demás ya es de otro.
+          const intact = rows.filter(
+            (row) => storedPrice(products, row, 'base') === row.applied,
+          );
+          let restored = 0;
+          for (const row of intact) {
+            try {
+              await writePrice(
+                row,
+                row.variantId
+                  ? { price_override: row.previous }
+                  : { base_price: row.previous },
+              );
+              restored += 1;
+            } catch {
+              // Se cuenta abajo como no restaurado; los demás siguen.
+            }
+          }
+          if (!restored) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'Los precios cambiaron después del lote; no restauré ninguno.',
+            );
+          }
+          const left = rows.length - restored;
+          return `${plural(restored, 'precio restaurado', 'precios restaurados')}.${left ? ` ${left} no, porque ya no tenían el precio que puso el lote o no dejaron editarse.` : ''}`;
+        },
+      },
+    },
+  ];
+}

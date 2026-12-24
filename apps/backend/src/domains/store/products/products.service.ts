@@ -8175,6 +8175,85 @@ export class ProductsService {
   }
 
   /**
+   * Contexto de `set_prices`: lo mismo que `findProductForPriceChangeForAgent`
+   * para una lista o una categoría entera, más el costo, la escala del precio
+   * y las variantes con unidades apartadas (`updateVariant` las rechaza). Un
+   * número fijo de lecturas, sin importar cuántos productos vengan.
+   */
+  async findProductsForPriceChangeForAgent(params: {
+    ids?: number[];
+    category_id?: number;
+    take: number;
+  }): Promise<{
+    products: any[];
+    total: number;
+    reserved_variant_ids: number[];
+  }> {
+    const where: Prisma.productsWhereInput = params.category_id
+      ? {
+          state: 'active',
+          product_categories: { some: { category_id: params.category_id } },
+        }
+      : { id: { in: params.ids ?? [] } };
+    const products = await this.prisma.products.findMany({
+      where,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take: params.take,
+      select: {
+        id: true,
+        name: true,
+        sku: true,
+        state: true,
+        base_price: true,
+        sale_price: true,
+        is_on_sale: true,
+        cost_price: true,
+        price_unit_quantity: true,
+        product_tax_assignments: {
+          select: {
+            tax_categories: {
+              select: { tax_rates: { select: { rate: true } } },
+            },
+          },
+        },
+        product_variants: {
+          orderBy: { id: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            sku: true,
+            price_override: true,
+            sale_price: true,
+            is_on_sale: true,
+            cost_price: true,
+          },
+        },
+      },
+    });
+    const variantIds = products.flatMap((product) =>
+      product.product_variants.map((variant) => variant.id),
+    );
+    const total =
+      products.length < params.take
+        ? products.length
+        : await this.prisma.products.count({ where });
+    const reservations = variantIds.length
+      ? await this.prisma.stock_reservations.findMany({
+          where: { product_variant_id: { in: variantIds }, status: 'active' },
+          select: { product_variant_id: true },
+          distinct: ['product_variant_id'],
+        })
+      : [];
+    return {
+      products,
+      total,
+      reserved_variant_ids: reservations.map((row) =>
+        Number(row.product_variant_id),
+      ),
+    };
+  }
+
+  /**
    * Réplicas de lectura de las precondiciones de `create` (slug, SKU y código
    * de barras únicos dentro de la tienda — `PROD_DUP_001` /
    * `PROD_BARCODE_DUP_001`). `create_product` las consulta para proponer con
