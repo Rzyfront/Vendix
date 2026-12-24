@@ -315,7 +315,7 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
         'store/reports/payroll/summary/export-pdf', range, jasmine.any(Object));
       const blob = new Blob(['%PDF-']);
       exports[0].next(blob);
-      expect(save).toHaveBeenCalledOnceWith(blob, { base: 'resumen-nomina', range, extension: 'pdf' });
+      expect(save).toHaveBeenCalledOnceWith(blob, { base: 'resumen_nomina', range, extension: 'pdf' });
       expect(results).toEqual([ReportsActions.exportReportSuccess()]);
     });
 
