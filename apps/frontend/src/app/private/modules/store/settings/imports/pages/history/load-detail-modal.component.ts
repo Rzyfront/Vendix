@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -9,6 +10,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
@@ -69,6 +71,7 @@ import { ImportHistoryApi } from '../../services/history.api';
 })
 export class LoadDetailModalComponent {
   private readonly api = inject(ImportHistoryApi);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly settings = inject(StoreSettingsFacade);
 
   readonly loadId = input.required<number>();
@@ -108,10 +111,13 @@ export class LoadDetailModalComponent {
         this.load.set(null);
         this.failed.set(false);
       });
-      const request = this.api.load(id).subscribe({
-        next: (load) => this.load.set(load),
-        error: () => this.failed.set(true),
-      });
+      const request = this.api
+        .load(id)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (load) => this.load.set(load),
+          error: () => this.failed.set(true),
+        });
       onCleanup(() => request.unsubscribe());
     });
   }
