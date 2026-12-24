@@ -2892,7 +2892,7 @@ export class PosProductSelectionComponent {
 
       if (Number(product.stock ?? 0) <= 0 && !this.allowNegativeStock()) {
         this.toastService.warning(
-          `No puedes agregar ${product.name}: no hay unidades disponibles. Actualiza el inventario o pide habilitar «Permitir sobreventa» en Configuración → Logística.`,
+          `No puedes agregar ${product.name}: no hay unidades disponibles. Actualiza el inventario o pide habilitar «Permitir sobreventa» en Configuración → Inventario y compras.`,
         );
         return;
       }

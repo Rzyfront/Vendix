@@ -115,7 +115,7 @@ const DETAILS: Readonly<Record<string, readonly Detail[]>> = {
       control: { type: 'number', key: 'checkout.cross_sell.max_items' }, showIf: suggestionsOn,
     },
     {
-      id: 'sugerencias-categorias', name: 'Categorías a sugerir', hint: 'Elige una categoría o un producto',
+      id: 'sugerencias-categorias', name: 'Categorías a sugerir', hint: 'De ahí salen los productos',
       control: { type: 'list', key: 'checkout.cross_sell.category_ids' }, showIf: suggestionsOn,
     },
     {
@@ -203,6 +203,7 @@ const COLOMBIA: Readonly<Record<'general.currency' | 'general.locale' | 'general
                       [settingId]="detail.id"
                       [name]="detail.name"
                       [hint]="detail.hint ?? ''"
+                      [warning]="detail.control.type === 'list' ? (errorOf(detail.control.key) ?? '') : ''"
                       [layout]="isWide(detail.control) ? 'field' : 'inline'"
                     >
                       <ng-container

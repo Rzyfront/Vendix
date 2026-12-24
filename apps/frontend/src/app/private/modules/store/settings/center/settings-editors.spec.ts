@@ -2,17 +2,20 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { type Type, provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { ActivatedRoute, provideRouter } from '@angular/router';
 import { type Observable, Subject, of, throwError } from 'rxjs';
 
-import type { StoreSettings } from '../../../../../core/models/store-settings.interface';
+import { PRINT_FORMAT_LABELS, type StoreSettings } from '../../../../../core/models/store-settings.interface';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyService } from '../../../../../services/currency.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { PanelUiModulesEditorComponent } from '../../../../../shared/components/panel-ui-modules-editor/panel-ui-modules-editor.component';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { WeeklyHoursEditorComponent } from '../../../../../shared/components/weekly-hours-editor/weekly-hours-editor.component';
 import { PosCashRegisterService } from '../../pos/services/pos-cash-register.service';
+import { PosTicketService } from '../../pos/services/pos-ticket.service';
 import { InvoicingService } from '../../invoicing/services/invoicing.service';
 import { StoreSettingsService } from '../general/services/store-settings.service';
 import { SettingFieldComponent, parseSettingNumber } from './components/setting-field.component';
@@ -91,6 +94,7 @@ describe('Configuración · editores de General', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: CurrencyService, useValue: { getActiveCurrencies: () => Promise.resolve([]) } },
         { provide: InvoicingService, useValue: { getDianEmissionStatus: () => of({ data: { is_live: invoices } }) } },
+        { provide: PosTicketService, useValue: { buildSampleTicketHTML: () => Promise.resolve('<p>Muestra</p>') } },
         { provide: PosCashRegisterService, useValue: { getSessionHistory: () => openSessions() } },
         {
           provide: AuthFacade,
@@ -204,7 +208,8 @@ describe('Configuración · editores de General', () => {
   it('cada campo pertenece a un ajuste del buscador de su pestaña', () => {
     const groups = new Map(SETTINGS_SECTIONS.flatMap((section) => section.groups).map((group) => [group.id, group]));
     for (const [id, list] of Object.entries(SETTINGS_FIELDS)) {
-      const settings = groups.get(id)?.settings.map((setting) => setting.id) ?? [];
+      // The formats of «Recibos» are rows of their editor, not fields.
+      const settings = (groups.get(id)?.settings ?? []).map(({ id: setting }) => setting).filter((setting) => setting !== 'formato-recibo');
       expect([...new Set<string>(list.map((field) => field.setting))].sort()).withContext(id).toEqual([...settings].sort());
     }
   });
@@ -365,6 +370,51 @@ describe('Configuración · editores de General', () => {
     const { el } = await open(ReceiptsEditor);
     expect(row(el, 'Recibo por correo')).toBeUndefined();
     expect(row(el, 'Pie de página')).toBeDefined();
+  });
+
+  it('Recibos dice el formato que se imprime; el de la factura, solo si la tienda ya factura', async () => {
+    server = writePath(server, 'receipts.printing', { pos_ticket: { format: 'thermal_58' } }) as Record<string, unknown>;
+    const first = await open(ReceiptsEditor);
+    expect(row(first.el, 'Formato del tiquete').textContent).toContain(PRINT_FORMAT_LABELS.thermal_58);
+    expect(row(first.el, 'Formato del tiquete').querySelector('a')!.getAttribute('href')).toContain('/admin/settings/templates/print');
+    expect(row(first.el, 'Formato de la factura')).toBeUndefined();
+    first.fixture.destroy();
+    invoices = true;
+    const { el } = await open(ReceiptsEditor);
+    expect(row(el, 'Formato de la factura')).toBeDefined();
+    expect(sent).toEqual([]);
+  });
+
+  it('apagar y volver a encender un módulo no deja cambios', async () => {
+    const { fixture, store } = await open(ModulesEditor);
+    const list = fixture.debugElement.query(By.directive(PanelUiModulesEditorComponent));
+    list.triggerEventHandler('valueChange', { pos: false, customers: true });
+    expect(store.dirty()).toBeTrue();
+    list.triggerEventHandler('valueChange', { pos: true, customers: true });
+    expect(store.dirty()).toBeFalse();
+  });
+
+  it('guardar módulos conserva lo apagado en los de otra industria', async () => {
+    server = writePath(server, 'panel_ui.STORE_ADMIN', { restaurant_ops: false, pos: true }) as Record<string, unknown>;
+    const { fixture, store } = await open(ModulesEditor);
+    fixture.debugElement
+      .query(By.directive(PanelUiModulesEditorComponent))
+      .triggerEventHandler('valueChange', { pos: true, customers: false });
+    await store.save();
+    const saved = (sent[0]['panel_ui'] as Record<string, unknown>)['STORE_ADMIN'];
+    expect(saved).toEqual({ restaurant_ops: false, customers: false });
+  });
+
+  it('cambiar el tipo de tienda avisa qué sale del menú; el guardado no avisa', async () => {
+    server = writePath(server, 'general.store_type', 'physical') as Record<string, unknown>;
+    const { store, el, fixture } = await open(StoreDataEditor);
+    expect(el.textContent).not.toContain('Quita del menú');
+    store.set('general.store_type', 'online');
+    await settle(fixture);
+    expect(el.textContent).toContain('Quita del menú Punto de venta y Cajas');
+    store.set('general.store_type', 'physical');
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Quita del menú');
   });
 
   it('si no se puede cargar, lo dice y no muestra valores inventados', async () => {

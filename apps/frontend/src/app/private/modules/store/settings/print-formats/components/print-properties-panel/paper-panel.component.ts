@@ -303,7 +303,7 @@ function lookupGeometry(format: PrintPaperFormat) {
                   <a
                     routerLink="/admin/settings/general/facturacion"
                     class="underline font-medium"
-                  >Configuración → General → Facturación</a>.
+                  >Configuración → Facturación e impuestos → Emisión</a>.
                 </p>
               }
             </div>

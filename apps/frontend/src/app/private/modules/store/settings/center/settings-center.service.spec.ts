@@ -13,6 +13,8 @@ import { STORE_ADMIN_MENU_ITEMS } from '../../../../layouts/store-admin/store-ad
 import { SETTINGS_ENTRIES, SETTINGS_SECTIONS } from './settings-catalog';
 import { settingsCenterGuard } from './settings-center.guard';
 import { type SettingsAccess, SettingsCenterService } from './settings-center.service';
+import { settingsTabOf, settingsTabRoute } from './settings-link';
+import { movedSettingsUrl } from './settings-moved.guard';
 
 /**
  * QUI-1228 · Access by role, over the real sidebar tree and the real filter.
@@ -179,6 +181,23 @@ describe('Acceso a Configuración por rol', () => {
       expect(lost).toEqual([]);
     });
   }
+
+  it('una dirección vieja nunca lleva a nadie a un lugar que no puede abrir', async () => {
+    for (const [name, person] of Object.entries(PEOPLE)) {
+      const { sections } = await accessOf(person);
+      const router = TestBed.inject(Router);
+      const pages = new Set(
+        sections.flatMap((section) => section.groups.map((group) => settingsTabRoute(section.id, settingsTabOf(group).id))),
+      );
+      for (const { group } of SETTINGS_ENTRIES.filter((entry) => entry.group.route.startsWith('/admin/settings/'))) {
+        const url = movedSettingsUrl(router.createUrlTree([group.route], { fragment: group.fragment }), sections, router);
+        const path = url && router.serializeUrl(url).split(/[?#]/)[0];
+        expect(!path || pages.has(path) || (path === '/admin/configuracion' && sections.length > 0))
+          .withContext(`${name}: ${group.id} → ${path}`)
+          .toBeTrue();
+      }
+    }
+  });
 
   it('el dueño conserva Datos, Usuarios y Módulos aunque los hayan apagado', async () => {
     const access = await accessOf({

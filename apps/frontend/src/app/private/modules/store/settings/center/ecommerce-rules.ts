@@ -90,7 +90,12 @@ export function settle(stored: Rules, draft: Rules): Rules {
   const kept = Object.fromEntries(hidden.map((key) => [key, stored[key]])) as Partial<Rules>;
   const phone = draft['checkout.whatsapp_number'];
   const settled: Rules = { ...draft, ...kept };
-  if (settled['checkout.whatsapp_number'] === phone && phone !== stored['checkout.whatsapp_number']) {
+  // An old number without its code also gets it when the rule is switched on.
+  const switchedOn = draft['checkout.whatsapp_checkout'] && !stored['checkout.whatsapp_checkout'];
+  if (
+    settled['checkout.whatsapp_number'] === phone &&
+    (switchedOn || phone !== stored['checkout.whatsapp_number'])
+  ) {
     settled['checkout.whatsapp_number'] = withCountryCode(phone);
   }
   return settled;
@@ -123,6 +128,10 @@ export function rulesPayload(stored: Rules, draft: Rules): EcommerceRules {
   return payload as EcommerceRules;
 }
 
+/** Limits of the server (`EcommerceCrossSellDto`). */
+const MAX_CATEGORIES = 50;
+const MAX_PRODUCTS = 100;
+
 const PHONE = /^\+57[\d+#*\s()-]*$/;
 const inRange = (value: number | null, min: number, max = Number.MAX_SAFE_INTEGER): boolean =>
   value !== null && Number.isInteger(value) && value >= min && value <= max;
@@ -152,7 +161,10 @@ export function ruleErrors(stored: Rules, edited: Rules, whatsappConfirm: string
     const phone = draft['checkout.whatsapp_number'];
     if (!PHONE.test(phone) || phone.replace(/\D/g, '').length < 9) {
       errors['checkout.whatsapp_number'] = 'Escribe tu número';
-    } else if (changed.has('checkout.whatsapp_number') && phone !== withCountryCode(whatsappConfirm)) {
+    } else if (
+      edited['checkout.whatsapp_number'] !== stored['checkout.whatsapp_number'] &&
+      phone !== withCountryCode(whatsappConfirm)
+    ) {
       errors.whatsapp_confirm = 'Los números no coinciden';
     }
   }
@@ -163,6 +175,22 @@ export function ruleErrors(stored: Rules, edited: Rules, whatsappConfirm: string
     !inRange(draft['checkout.cross_sell.max_items'], 1, MAX_CROSS_SELL_ITEMS)
   ) {
     errors['checkout.cross_sell.max_items'] = `De 1 a ${MAX_CROSS_SELL_ITEMS}`;
+  }
+  if (draft['checkout.cross_sell.enabled']) {
+    const categories = draft['checkout.cross_sell.category_ids'];
+    const products = draft['checkout.cross_sell.product_ids'];
+    const touched = (['enabled', 'category_ids', 'product_ids'] as const).some((key) =>
+      changed.has(`checkout.cross_sell.${key}`),
+    );
+    // Without any of them the step never shows.
+    if (touched && !categories.length && !products.length) {
+      errors['checkout.cross_sell.category_ids'] = 'Elige una categoría o un producto';
+    } else if (changed.has('checkout.cross_sell.category_ids') && categories.length > MAX_CATEGORIES) {
+      errors['checkout.cross_sell.category_ids'] = `Máximo ${MAX_CATEGORIES}`;
+    }
+    if (changed.has('checkout.cross_sell.product_ids') && products.length > MAX_PRODUCTS) {
+      errors['checkout.cross_sell.product_ids'] = `Máximo ${MAX_PRODUCTS}`;
+    }
   }
   return errors;
 }

@@ -113,7 +113,7 @@
               <span class="format-readout__label">Formato de la factura</span>
               <span class="format-readout__value">{{ invoiceFormatLabel() }}</span>
               <span class="format-readout__meta">
-                <a class="text-xs font-semibold text-primary underline" [routerLink]="printTemplatesRoute">Cambiar formato</a>
+                <a class="inline-flex min-h-11 items-center text-xs font-semibold text-primary underline" [routerLink]="printTemplatesRoute">Cambiar formato</a>
               </span>
             </div>
             <button
@@ -142,7 +142,7 @@
             <span class="format-readout__label">Formato del tiquete POS</span>
             <span class="format-readout__value">{{ posTicketFormatLabel() }}</span>
             <span class="format-readout__meta">
-              <a class="text-xs font-semibold text-primary underline" [routerLink]="posTicketEditorRoute">Cambiar formato</a>
+              <a class="inline-flex min-h-11 items-center text-xs font-semibold text-primary underline" [routerLink]="posTicketEditorRoute">Cambiar formato</a>
             </span>
           </div>
           <button

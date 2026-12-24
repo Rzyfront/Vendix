@@ -208,7 +208,10 @@ export class MyNotificationsService {
     return given;
   }
 
-  /** Same rule as the send: chosen people and roles, or the administrators if they resolve to nobody. */
+  /**
+   * Same rule as the send: chosen people and roles, or the administrators if they
+   * resolve to nobody, or the whole store if it has no administrators.
+   */
   private async isRecipient(
     store_id: number,
     user_id: number,
@@ -216,16 +219,21 @@ export class MyNotificationsService {
   ): Promise<boolean> {
     try {
       const by_role = await this.recipients.userIdsByRoles(store_id, chosen.role_ids);
-      const ids = [...new Set([...chosen.user_ids, ...by_role])];
-      const people = await this.recipients.classify(store_id, ids);
-      const staff = ids.filter((id) => people.get(id)?.kind === 'staff');
+      const staff = await this.activeStaff(store_id, [...chosen.user_ids, ...by_role]);
       if (staff.length > 0) return staff.includes(user_id);
-      return (await this.recipients.adminUserIds(store_id)).includes(user_id);
+      const admins = await this.activeStaff(store_id, await this.recipients.adminUserIds(store_id));
+      return admins.length === 0 || admins.includes(user_id);
     } catch (error) {
       // Showing one notice too many is better than hiding one the person gets.
       this.logger.warn(`Store ${store_id} flow recipients unreadable: ${(error as Error)?.message}`);
       return true;
     }
+  }
+
+  private async activeStaff(store_id: number, user_ids: number[]): Promise<number[]> {
+    const ids = [...new Set(user_ids)];
+    const people = await this.recipients.classify(store_id, ids);
+    return ids.filter((id) => people.get(id)?.kind === 'staff');
   }
 
   private async storeEmailEnabled(store_id: number): Promise<boolean> {

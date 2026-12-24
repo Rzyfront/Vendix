@@ -4913,7 +4913,7 @@ export class OrderDetailsPageComponent {
     }
     if (enabled.length === 0) {
       this.toastService.warning(
-        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Ajustes > Logística.',
+        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.',
       );
       return;
     }

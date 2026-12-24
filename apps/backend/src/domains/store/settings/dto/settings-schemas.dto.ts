@@ -1400,6 +1400,32 @@ export class AvailabilitySettingsDto {
   working_days: number[];
 }
 
+/** Default tariff of a carrier without one of their own (Vendix Repartos). */
+export class CarrierDefaultTariffDto {
+  @ApiProperty({ enum: ['per_stop', 'per_route'], example: 'per_stop' })
+  @IsIn(['per_stop', 'per_route'])
+  mode: 'per_stop' | 'per_route';
+
+  @ApiProperty({ example: '1500.00', description: 'Decimal string, never a float' })
+  @Matches(/^\d{1,10}(\.\d{1,2})?$/, {
+    message: 'La tarifa del repartidor debe ser un valor de 0 en adelante',
+  })
+  amount: string;
+
+  @ApiProperty({ example: 'COP', required: false })
+  @IsOptional()
+  @IsIn(['COP'])
+  currency?: string;
+}
+
+export class CarrierSettingsDto {
+  @ApiProperty({ type: CarrierDefaultTariffDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CarrierDefaultTariffDto)
+  default_tariff?: CarrierDefaultTariffDto;
+}
+
 export class DispatchSettingsDto {
   @ApiProperty({
     enum: ['live', 'on_close'],

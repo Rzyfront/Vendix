@@ -1011,13 +1011,9 @@ export class EcommerceComponent {
               response.config.inicio?.favicon_url ||
               response.branding?.favicon_url ||
               this.getStoreBrandingFaviconUrl();
-            if (faviconUrl) {
-              this.faviconPreview.set(faviconUrl);
-              this.faviconKey = faviconUrl;
-            } else {
-              this.faviconPreview.set(null);
-              this.faviconKey = null;
-            }
+            // El ícono del panel solo se muestra: guardarlo lo volvería propio.
+            this.faviconPreview.set(faviconUrl || null);
+            this.faviconKey = response.config.inicio?.favicon_url || null;
 
             // Cargar imágenes del slider
             if (response.config.slider?.photos) {
@@ -1110,7 +1106,7 @@ export class EcommerceComponent {
           const faviconUrl =
             template.inicio?.favicon_url || this.getStoreBrandingFaviconUrl();
           this.faviconPreview.set(faviconUrl);
-          this.faviconKey = faviconUrl;
+          this.faviconKey = template.inicio?.favicon_url || null;
           this.sliderImages.set([]);
           this.activeImageIndex.set(0);
           // Cargar defaults del footer
