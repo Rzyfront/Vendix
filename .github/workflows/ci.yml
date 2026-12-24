@@ -918,6 +918,8 @@ jobs:
           src/ai-engine/tools/domains/writes.tools.spec.ts
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/parallel-reads.spec.ts
+          src/ai-engine/tools/domains/product-taxes.tools.spec.ts
+          src/ai-engine/tools/fiscal-responsibility-coverage.spec.ts
           src/ai-engine/tools/read-many.spec.ts
           src/ai-engine/ai-agent.parallel-reads.spec.ts
           src/ai-engine/tasks/agent-recovery.service.spec.ts
@@ -996,6 +998,10 @@ jobs:
           src/domains/store/products/products-bulk.service.spec.ts
           src/domains/store/products/products.service.spec.ts
           src/domains/store/products/services/product-variant.service.spec.ts
+          src/domains/store/products/tax-review/product-tax-match.util.spec.ts
+          src/domains/store/products/tax-review/product-tax-review.service.spec.ts
+          src/domains/store/products/tax-review/product-tax-excel.service.spec.ts
+          src/domains/store/products/tax-review/product-taxes.controller.spec.ts
           src/domains/store/reservations/reservations.service.spec.ts
           src/domains/store/workflows/engine/actions/operations.actions.spec.ts
           src/domains/store/workflows/engine/actions/people.actions.spec.ts
@@ -1546,6 +1552,7 @@ jobs:
           --include='**/core/utils/signup-attribution.spec.ts'
           --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
           --include='**/products/components/product-list/product-list.component.spec.ts'
+          --include='**/products/components/tax-excel-modal/tax-excel-modal.component.spec.ts'
           --include='**/products/products.component.url-filters.spec.ts'
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
