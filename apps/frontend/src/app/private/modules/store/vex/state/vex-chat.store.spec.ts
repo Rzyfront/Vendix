@@ -807,6 +807,96 @@ describe('VexChatStore', () => {
       });
     });
 
+    describe('a task that did not fit in one turn', () => {
+      const BUSY = new HttpErrorResponse({
+        status: 409,
+        error: { error_code: 'AI_CHAT_008' },
+      });
+      async function runOutOfTime(): Promise<void> {
+        const live = api.streams.at(-1)!;
+        live.next({ type: 'plan_continue' });
+        live.next({ type: 'done' });
+        live.complete();
+        await settle();
+      }
+
+      it('goes on in front of the person, who can still stop it', async () => {
+        await ask();
+        await runOutOfTime();
+        expect(api.intents.length).toBe(2);
+        expect(api.intents[1].content).toBe('');
+        expect(api.intents[1].options?.continuation).toBe('resume');
+        expect(store.is_agent_typing()).toBeTrue();
+        api.streams.at(-1)!.next({ type: 'text', content: 'Terminé.' });
+        expect(messages().at(-1)?.content).toBe('Terminé.');
+        store.stopStream();
+        expect(activity.only('stop')).toEqual(['stop:1:stream-2']);
+      });
+
+      it('a turn that wrote nothing leaves no empty bubble', async () => {
+        await open('1');
+        store.sendMessage('Revisa el inventario');
+        await settle();
+        await runOutOfTime();
+        expect(messages().filter((m) => !m.content).length).toBe(1);
+      });
+
+      it('an ordinary end does not ask for another turn', async () => {
+        await ask();
+        api.streams.at(-1)!.next({ type: 'done' });
+        api.streams.at(-1)!.complete();
+        await settle();
+        expect(api.intents.length).toBe(1);
+      });
+
+      it('when the server went first, waits as working and shows that turn', async () => {
+        await ask();
+        spyOn(api, 'createStreamIntent').and.returnValue(throwError(() => BUSY));
+        await runOutOfTime();
+        expect(store.is_agent_typing()).toBeTrue();
+        expect(messages().some((m) => m.error)).toBeFalse();
+        api.rows[0].turn = {
+          stream_id: 'stream-server',
+          status: 'running',
+          continuation: true,
+        };
+        jasmine.clock().tick(1_500);
+        await settle();
+        expect(api.attaches).toEqual([{ stream_id: 'stream-server', after: 0 }]);
+        api.streams.at(-1)!.next({ type: 'text', content: 'Terminé.' });
+        expect(messages().at(-1)?.content).toBe('Terminé.');
+      });
+
+      it('opened between two turns, it goes on instead of looking finished', async () => {
+        api.rows[0].turn = {
+          stream_id: 'stream-0',
+          status: 'done',
+          resuming: true,
+        };
+        await open('1');
+        expect(api.intents.map((i) => i.options?.continuation)).toEqual([
+          'resume',
+        ]);
+        expect(store.is_agent_typing()).toBeTrue();
+      });
+
+      it('a card decided meanwhile goes first', async () => {
+        await ask();
+        store.continueBatchDecision('b-1', 'approved', 1);
+        await runOutOfTime();
+        expect(api.intents.length).toBe(2);
+        expect(api.intents[1].options?.batchId).toBe('b-1');
+      });
+
+      it('never chains more than three turns by itself', async () => {
+        await ask();
+        for (let i = 0; i < 5; i++) await runOutOfTime();
+        expect(api.intents.length).toBe(4);
+        expect(store.is_agent_typing()).toBeFalse();
+        expect(messages().at(-1)?.pending_continuation).toBeTrue();
+      });
+    });
+
     it('a second tab keeps its unsent text and shows the turn that is running', async () => {
       await open('1');
       api.rows[0].turn = RUNNING;
