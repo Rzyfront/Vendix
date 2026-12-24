@@ -8,7 +8,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiOperation, ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -76,6 +76,9 @@ export class ImportRevertRequestDto implements ImportRevertRequest {
   retry?: ImportRevertRetry;
 }
 
+/** «Solicitar aprobación»: the same scope of the dialog; without it, everything. */
+export class ImportRevertApprovalRequestDto extends PartialType(ImportRevertRequestDto) {}
+
 /**
  * Undo of an import (§9.5, §11.1). `store:imports:revert` at the door; the
  * service then requires the «Deshacer» permission of every module of the
@@ -111,10 +114,11 @@ export class ImportRevertsController {
   @Post(':public_id/revert/approval')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.revert)
-  async requestApproval(@Param('public_id') publicId: string) {
+  async requestApproval(@Param('public_id') publicId: string, @Body() dto?: ImportRevertApprovalRequestDto) {
+    const counts = await this.reverts.requestApproval(publicId, { ...dto, scope: dto?.scope ?? 'all' });
     return this.responseService.success(
-      await this.reverts.requestApproval(publicId),
-      'Solicitud de aprobación enviada',
+      counts,
+      counts.required === 0 ? 'Esta reversión no necesita aprobación' : 'Solicitud de aprobación enviada',
     );
   }
 

@@ -60,7 +60,8 @@ export class ImportApplyProcessor extends WorkerHost {
     token?: string,
   ): Promise<{ outcome: ImportApplyOutcome | ImportRevertOutcome }> {
     const data = job.data;
-    const revert = job.name === IMPORT_REVERT_JOB_NAME && this.revertRunner ? this.revertRunner : null;
+    const revert = job.name === IMPORT_REVERT_JOB_NAME ? this.revertRunner : null;
+    if (revert === undefined) throw new Error('import-apply: no runner for the undo jobs');
     const outcome = await RequestContextService.runIsolated(
       {
         is_super_admin: data.roles?.includes('super_admin') ?? false,

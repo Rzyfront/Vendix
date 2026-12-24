@@ -24,7 +24,6 @@ import {
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import { ImportProgressCadence } from '../progress/import-progress.cadence';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
-import { propagateRevertBlocks } from './posterior-activity.probe';
 import {
   IMPORT_REVERT_MESSAGE_KEYS,
   ImportRevertEngine,
@@ -40,6 +39,8 @@ import {
   importRevertMissingPermissions,
   importRevertPages,
   importRevertRunTarget,
+  propagateImportRevertBlocks,
+  withRevertPermissions,
   type ImportRevertCounts,
   type ImportRevertCursor,
   type ImportRevertItem,
@@ -59,7 +60,8 @@ import {
  *    (`apply_job_id`), its `import_reverts` row is `queued` / `running`.
  * 2. Permissions read again (the snapshot may be stale): `:revert` plus the
  *    «Deshacer» column of every module left, and `:read` for someone else's
- *    run (§11.1). Missing → the undo stops before writing.
+ *    run (§11.1). Missing → the undo stops before writing. The adapters see
+ *    these permissions, not the ones of the snapshot.
  * 3. Locks (`queued`: wait in the queue up to `queuedMaxAttempts`; `running`,
  *    a chained job: renew). The lock value is the undo's `public_id`.
  * 4. Pre-pass (§9.3): every handler's `laterActivity` over what is left, in
@@ -204,7 +206,14 @@ export class ImportRevertRunner {
 
     const heartbeat = this.startHeartbeat(state);
     try {
-      return await this.work(state, plan, scope);
+      const as = {
+        user_id: data.user_id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        roles: data.roles,
+        request_id: data.request_id,
+      };
+      return await withRevertPermissions(as, scope, granted, () => this.work(state, plan, scope));
     } catch (error) {
       if (error instanceof ImportRevertOwnershipLostError) {
         this.logger.warn(`[ImportRevert] run=${run.public_id} job=${jobId}: ownership lost`);
@@ -260,7 +269,7 @@ export class ImportRevertRunner {
       .filter((i) => i.revert_id === revert.id)
       .map((i) => ({ item_id: i.id, reason: i.revert_status === 'blocked' && i.revert_reason ? i.revert_reason : 'used_downstream' }));
     let found = [...signals, ...decided];
-    let held = indexOf(propagateRevertBlocks(scope, found, plan.effects, plan.references));
+    let held = indexOf(propagateImportRevertBlocks(scope, found, plan.effects, plan.references));
     const leftIds = new Set(left.map((i) => i.id));
     const preBlocks = [...held.values()].filter((b) => leftIds.has(b.item_id));
     if (preBlocks.length > 0) await this.mark(state, preBlocks.map(importRevertBlockMark));
@@ -292,7 +301,7 @@ export class ImportRevertRunner {
             }) as LaterActivity);
           if (fresh.length > 0) {
             found = [...found, ...fresh];
-            held = indexOf(propagateRevertBlocks(scope, found, plan.effects, plan.references));
+            held = indexOf(propagateImportRevertBlocks(scope, found, plan.effects, plan.references));
           }
         }
         state.cursor = {
