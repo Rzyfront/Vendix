@@ -667,6 +667,151 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(balance(CASH)).toBe(0);
     });
 
+    describe('la comisión y su IVA juntos, con 4×1000 el mismo día', () => {
+      const charge = (first: number, date: string, amount: number) => {
+        fee(first, date, amount);
+        fee(first + 1, date, amount * 0.19, 'IVA CUOTA DE MANEJO');
+      };
+      const found = async () =>
+        (await overview()).proposals.map((item) => [
+          item.concept,
+          item.bank_transaction_ids,
+        ]);
+      const inBank = async () =>
+        (await findOne()).bank_transactions.map((line: Row) =>
+          line.suggestions.flatMap((item: Row) =>
+            item.supports.map((support: Row) => support.id),
+          ),
+        );
+
+      it.each(['Cuota de manejo', 'Cuota de manejo + IVA'])(
+        'un gasto «%s»: el gasto y la Caja quedan una sola vez',
+        async (description) => {
+          world.reconciliation({ statement_balance: -17_921.4 });
+          charge(1, '2026-11-05', 15_000);
+          fee(3, '2026-11-05', 71.4, '4X1000');
+          expense(12, '2026-11-05', 17_850, { description });
+          const { proposals } = await overview();
+          expect(proposals).toMatchObject([
+            {
+              key: 'expense:1202',
+              bank_transaction_ids: [1, 2],
+              amount: -17_850,
+            },
+            { key: 'gmf:debit:2026-11', bank_transaction_ids: [3] },
+          ]);
+          expect(proposals[1].notice).toBeUndefined();
+          await world.adjustments.approve(1, [
+            await choose('expense:1202'),
+            await choose('gmf:debit:2026-11'),
+          ]);
+          expect(balance(FEES)).toBe(17_850);
+          expect(balance(GMF)).toBe(71.4);
+          expect(balance(CASH)).toBe(0);
+          expect((await findOne()).can_complete).toBe(true);
+        },
+      );
+
+      it.each(['Gastos', 'el banco'])(
+        'el total del mes registrado en %s',
+        async (where) => {
+          world.reconciliation({ statement_balance: -22_700 });
+          charge(1, '2026-11-05', 15_000);
+          charge(3, '2026-11-19', 4_000);
+          fee(5, '2026-11-12', 90, '4X1000');
+          if (where === 'Gastos') {
+            expense(12, '2026-11-30', 22_610);
+            expect(await found()).toEqual([
+              ['recorded_expense', [1, 2, 3, 4]],
+              ['gmf', [5]],
+            ]);
+          } else {
+            world.entry(1, '2026-11-30', -22_610);
+            expect(await found()).toEqual([['gmf', [5]]]);
+            expect(await inBank()).toEqual([[1], [1], [1], [1], []]);
+          }
+        },
+      );
+
+      it('un cobro registrado en el banco el día 30', async () => {
+        world.reconciliation({ statement_balance: -17_921.4 });
+        charge(1, '2026-11-05', 15_000);
+        fee(3, '2026-11-05', 71.4, '4X1000');
+        world.entry(1, '2026-11-30', -17_850);
+        expect(await found()).toEqual([['gmf', [3]]]);
+        expect(await inBank()).toEqual([[1], [1], []]);
+      });
+
+      it.each(['Gastos', 'el banco'])(
+        'dos comisiones el mismo día y solo una registrada en %s',
+        async (where) => {
+          world.reconciliation({ statement_balance: -23_800 });
+          charge(1, '2026-11-05', 15_000);
+          charge(3, '2026-11-05', 5_000);
+          const rest = [
+            ['bank_fee', [3]],
+            ['bank_fee_vat', [4]],
+          ];
+          if (where === 'Gastos') {
+            expense(12, '2026-11-05', 17_850);
+            expect(await found()).toEqual([
+              ['recorded_expense', [1, 2]],
+              ...rest,
+            ]);
+          } else {
+            world.entry(1, '2026-11-30', -17_850);
+            expect(await found()).toEqual(rest);
+          }
+        },
+      );
+
+      it('cobros iguales: cada gasto toma uno distinto', async () => {
+        world.reconciliation({ statement_balance: -89_250 });
+        for (let item = 0; item < 5; item++) {
+          charge(item * 2 + 1, '2026-11-05', 15_000);
+          if (item > 0) expense(10 + item, '2026-11-05', 17_850);
+        }
+        const kinds = (await found()).map(([concept]) => concept);
+        expect(
+          kinds.filter((kind) => kind === 'recorded_expense'),
+        ).toHaveLength(4);
+        expect(kinds.filter((kind) => kind !== 'recorded_expense')).toEqual([
+          'bank_fee',
+          'bank_fee_vat',
+        ]);
+      });
+
+      it('la cuota de octubre pendiente no le quita el gasto a la de noviembre', async () => {
+        world.reconciliation({
+          period_start: day('2026-10-01'),
+          statement_balance: -35_700,
+        });
+        charge(1, '2026-10-05', 15_000);
+        charge(3, '2026-11-05', 15_000);
+        expense(12, '2026-11-06', 17_850);
+        expect(await found()).toEqual([
+          ['bank_fee', [1]],
+          ['bank_fee_vat', [2]],
+          ['recorded_expense', [3, 4]],
+        ]);
+      });
+    });
+
+    it('un gasto del banco que no coincide con nada se avisa en la tarjeta', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      expense(12, '2026-11-20', 16_000);
+      expense(13, '2026-11-20', 9_000, { description: 'Taxi' });
+      expense(14, '2026-12-20', 9_000);
+      const { proposals } = await overview();
+      expect(proposals).toMatchObject([
+        { key: 'bank_fee:debit:2026-11', amount: -15_000 },
+      ]);
+      expect(proposals[0].notice).toBe(
+        'Gasto #12 · Cuota de manejo (20/11/2026) no coincide con ningún movimiento. Revisa que no incluya este cobro',
+      );
+    });
+
     it.each([
       ['COMISION TRANSFERENCIA', 'bank_fee', '2026-11-06', true],
       ['COMISION TRANSFERENCIA', 'bank_fee', '2027-09-06', false],

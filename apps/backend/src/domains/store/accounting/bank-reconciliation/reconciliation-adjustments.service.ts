@@ -34,10 +34,10 @@ import {
   ROUNDING_LIMIT_CENTS,
   ROUNDING_SOURCE,
   cardFeePartLabel,
+  draftNotice,
   explainLines,
   money,
   namesBankCost,
-  similarNotice,
 } from './statement-causes.util';
 import {
   NEIGHBOR_DAYS,
@@ -211,7 +211,7 @@ export class ReconciliationAdjustmentsService {
             amount: item.amount,
           })),
         }),
-        ...(draft.similar && { notice: similarNotice(draft.similar) }),
+        notice: draftNotice(draft),
         /** Se aprueba repartido, con los valores del soporte. */
         ...(draft.concept === 'card_fee' && {
           parts: CARD_FEE_PARTS.map((concept) => ({

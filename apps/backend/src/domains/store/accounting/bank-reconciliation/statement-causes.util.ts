@@ -4,6 +4,7 @@
  * persona.
  */
 import {
+  farthestDays,
   MATCH_DAYS,
   NEIGHBOR_DAYS,
   ProposedMatch,
@@ -211,8 +212,11 @@ const RECORD_WORDS = new RegExp(
   'g',
 );
 const BANK_EXPENSE = new RegExp(
-  `^(?:(?:gastos?|cargos?|cobros?|servicios?|otros?) )*(?:bancos?|bancari[ao]s?|financier[ao]s?)${onlyBankWords}`,
+  `^(?:(?:gastos?|cargos?|cobros?|servicios?|otros?) )*(?:(?:bancos?|bancari[ao]s?|financier[ao]s?|chequeras?)${onlyBankWords}|(?:datafonos?|extractos?)(?: ${BANK_WORDS})+$)`,
 );
+/** «Cuota de manejo + IVA»: el IVA que acompaña a otro nombre. */
+const WITH_VAT =
+  /(?<=\S) (?:(?:mas|con|incluye|incluido) )?(?:el |su )?iva(?: incluido)?(?= |$)/g;
 
 /**
  * ¿El nombre de un gasto, o el de su categoría, dice que es un costo del
@@ -227,10 +231,12 @@ export function namesBankCost(name: string | null | undefined): boolean {
       ),
   );
   if (!text || SOMEONE_ELSE.test(text)) return false;
-  const named = text.replace(/^gasto /, '');
-  return (
-    conceptOf({ description: named, type: 'debit' }) !== null ||
-    BANK_EXPENSE.test(text)
+  return [text, text.replace(WITH_VAT, '')].some(
+    (item) =>
+      conceptOf({
+        description: item.replace(/^gasto /, ''),
+        type: 'debit',
+      }) !== null || BANK_EXPENSE.test(item),
   );
 }
 
@@ -308,6 +314,8 @@ export interface AdjustmentDraft {
   recorded?: RecordedCost[];
   /** Gastos del mismo valor que no dicen ser del banco: solo se avisan. */
   similar?: RecordedCost[];
+  /** Gastos del banco de esas fechas que no explican ningún movimiento. */
+  unrelated?: RecordedCost[];
 }
 
 export type CauseKind =
@@ -467,6 +475,15 @@ export function explainLines(input: CauseInput): {
     outside.filter(unexplained),
     records.filter((record) => !record.bank_cost),
   );
+  // Puede incluir uno de estos cobros con una suma que no se reconoce.
+  const explained = new Set([...recorded.values()].flat());
+  const unrelated = records.filter(
+    (record) =>
+      record.bank_cost &&
+      record.type === 'debit' &&
+      ['paid', 'unpaid', 'organization'].includes(record.origin) &&
+      !explained.has(record),
+  );
   const monthOf = (line: StatementLine): string =>
     (line.date < input.period_start ? input.period_start : line.date).slice(
       0,
@@ -494,10 +511,11 @@ export function explainLines(input: CauseInput): {
       same.line_ids.push(...draft.line_ids);
       same.cents += draft.cents;
       same.confidence = Math.min(same.confidence, draft.confidence);
-      if (draft.similar) {
-        same.similar = [
-          ...new Set([...(same.similar ?? []), ...draft.similar]),
-        ];
+      for (const field of ['similar', 'unrelated'] as const) {
+        const more = draft[field];
+        if (more) {
+          same[field] = [...new Set([...(same[field] ?? []), ...more])];
+        }
       }
     } else drafts.set(draft.key, draft);
   };
@@ -509,10 +527,16 @@ export function explainLines(input: CauseInput): {
       const alike = (similar.get(line.id) ?? []).filter((item) =>
         isNear(line, item),
       );
-      return propose(
-        line,
-        alike.length > 0 ? { ...draft, similar: alike } : draft,
-      );
+      // Si ya dijo que no era un gasto registrado, no se le insiste.
+      const loose =
+        draft.cents < 0 && !input.discarded.has(`recorded_expense|${line.id}`)
+          ? unrelated.filter((item) => isNear(line, item))
+          : [];
+      return propose(line, {
+        ...draft,
+        ...(alike.length > 0 && { similar: alike }),
+        ...(loose.length > 0 && { unrelated: loose }),
+      });
     }
     const [{ account_id }] = found;
     const near = found.every((item) => isNear(line, item));
@@ -700,9 +724,25 @@ const isNear = (line: StatementLine, record: RecordedCost): boolean =>
 const recordName = (record: RecordedCost, total: number): string =>
   `${[record.label, record.description].filter(Boolean).join(' · ')} (${shortDate(record.date)})${total > 1 ? ` y ${total - 1} más` : ''}`;
 
-/** Aviso de un gasto que solo coincide en el valor; decide la persona. */
-export const similarNotice = (similar: RecordedCost[]): string =>
-  `Mismo valor que ${recordName(similar[0], similar.length)}. Revisa que no sea este cobro`;
+/** Aviso de los gastos que podrían ser este cobro; decide la persona. */
+export function draftNotice({
+  similar,
+  unrelated,
+}: Pick<AdjustmentDraft, 'similar' | 'unrelated'>): string | undefined {
+  const notices = [
+    ...(similar
+      ? [
+          `Mismo valor que ${recordName(similar[0], similar.length)}. Revisa que no sea este cobro`,
+        ]
+      : []),
+    ...(unrelated
+      ? [
+          `${recordName(unrelated[0], unrelated.length)} no coincide con ningún movimiento. Revisa que no incluya este cobro`,
+        ]
+      : []),
+  ];
+  return notices.length > 0 ? notices.join('. ') : undefined;
+}
 
 /** Qué registro se parece y qué hacer con él. */
 function recordedReason(found: RecordedCost[], near: boolean): string {
@@ -777,13 +817,26 @@ function assignRecorded(
 
   // Primero lo del mismo valor y cercano; lo lejano, después de los totales.
   single((record, line) => record.bank_cost && isNear(line, record));
-  const cost_of = new Map(costs.map((line) => [line.id, line.cost]));
-  for (const match of suggestRecorded(
+  const line_of = new Map(costs.map((line) => [line.id, line]));
+  const groups = suggestRecorded(
     costs.filter((line) => !found.has(line.id)),
     records.filter((record) => !used.has(record.id)),
     new Map(),
-    (item) => cost_of.get(item.id) ?? conceptOf(item),
-  )) {
+    (item) => line_of.get(item.id)?.cost ?? conceptOf(item),
+  )
+    .map((match) => ({
+      match,
+      days: Math.max(
+        ...match.supports.map(({ date }) =>
+          farthestDays(
+            match.line_ids.map((id) => line_of.get(id)!),
+            date,
+          ),
+        ),
+      ),
+    }))
+    .sort((a, b) => a.days - b.days);
+  for (const { match } of groups) {
     if (
       match.line_ids.length + match.supports.length === 2 ||
       match.line_ids.some((id) => found.has(id)) ||

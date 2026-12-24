@@ -125,6 +125,15 @@ describe('namesBankCost · cómo llama una persona al gasto', () => {
     'Gasto 4x1000',
     'Pago de gastos financieros',
     'Financieros',
+    'Cuota manejo e IVA',
+    'Cuota de manejo + IVA',
+    'Comisión + IVA Bancolombia',
+    'Comisión bancaria con IVA',
+    'Comisión bancaria IVA incluido',
+    'Retención IVA',
+    'Chequera',
+    'Datáfono Redeban',
+    'Extracto bancario',
   ])('%s: sí', (name) => expect(namesBankCost(name)).toBe(true));
 
   it.each([
@@ -134,6 +143,10 @@ describe('namesBankCost · cómo llama una persona al gasto', () => {
     'Comisión vendedor noviembre',
     'Asesoría financiera',
     'Banco de alimentos',
+    'Asesoría + IVA',
+    'Comisión Juan Pérez + IVA',
+    'Datáfono Bold',
+    'Extracto de vainilla',
     'Pago',
     'Gasto',
     '',

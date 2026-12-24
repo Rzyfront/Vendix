@@ -729,6 +729,53 @@ export function suggestMatches(
   return result;
 }
 
+/** La comisión y su IVA: suelen registrarse juntos, sin el 4×1000. */
+const FEE = 'bank_fee';
+const FEE_VAT = 'bank_fee_vat';
+
+/** Días entre un registro y el más lejano de sus movimientos. */
+export const farthestDays = (
+  items: Array<{ date: string }>,
+  date: string,
+): number => Math.max(...items.map((item) => daysApart(item.date, date)));
+
+/** Primero lo más cercano: el mismo total puede repetirse cada mes. */
+const closestFirst = <T extends { date: string }>(
+  groups: T[][],
+  date: string,
+): T[][] =>
+  [...groups].sort((a, b) => farthestDays(a, date) - farthestDays(b, date));
+
+/**
+ * Cada comisión con el IVA de su mismo día, por `sentido|total`. Si hay varias
+ * iguales, cada una va con un IVA distinto.
+ */
+function feesWithVat(
+  costs: Array<GroupLine & { cost: string }>,
+): Map<string, GroupLine[][]> {
+  const pairs = new Map<string, GroupLine[][]>();
+  const days = groupBy(costs, ({ line }) => `${line.type}|${line.date}`);
+  for (const day of days.values()) {
+    const by_cents = (cost: string) => [
+      ...groupBy(
+        day.filter((item) => item.cost === cost),
+        ({ cents }) => `${cents}`,
+      ).values(),
+    ];
+    const vats = by_cents(FEE_VAT);
+    for (const fees of by_cents(FEE)) {
+      for (const taxes of vats) {
+        const key = `${fees[0].line.type}|${fees[0].cents + taxes[0].cents}`;
+        const same = fees
+          .slice(0, taxes.length)
+          .map((fee, index) => [fee, taxes[index]]);
+        pairs.set(key, [...(pairs.get(key) ?? []), ...same]);
+      }
+    }
+  }
+  return pairs;
+}
+
 /**
  * Lo que puede estar ya en los libros con otra fecha: quien registra las
  * comisiones a fin de mes, una por una o en un total, no las tiene cerca del
@@ -769,8 +816,8 @@ export function suggestRecorded(
       );
   }
 
-  // Un total por concepto, o de todos los costos del banco juntos. Con y sin
-  // lo que ya tiene un candidato: ese parecido puede ser casual.
+  // Un total por concepto, de las comisiones con su IVA o de todos los costos
+  // del banco juntos. Con y sin lo que ya tiene un candidato: ese parecido puede ser casual.
   const costs = lines.flatMap((line) => {
     const cost = costOf(line);
     return cost ? { ...asGroupLine(line), channel: null, cost } : [];
@@ -781,12 +828,16 @@ export function suggestRecorded(
   for (const set of alone.length === costs.length ? [costs] : [costs, alone]) {
     const pools = [
       ...groupBy(set, ({ line, cost }) => `${line.type}|${cost}`).values(),
+      ...groupBy(
+        set.filter(({ cost }) => cost === FEE || cost === FEE_VAT),
+        ({ line }) => line.type,
+      ).values(),
       ...groupBy(set, ({ line }) => line.type).values(),
     ];
     for (const pool of pools) {
       for (const support of available) {
         if (support.type !== pool[0].line.type) continue;
-        wholeGroups(toCents(support.amount), pool)
+        closestFirst(wholeGroups(toCents(support.amount), pool), support.date)
           .slice(0, MAX_GROUP_SUGGESTIONS)
           .forEach((group) =>
             add(
@@ -797,6 +848,25 @@ export function suggestRecorded(
             ),
           );
       }
+    }
+  }
+
+  // Un solo cobro con su IVA, aunque ese día haya otros. Cada registro toma el
+  // par libre más cercano, para que varios iguales no se disputen el mismo.
+  for (const [key, pairs] of feesWithVat(costs)) {
+    const free = new Set(pairs);
+    for (const support of by_value.get(key) ?? []) {
+      const days = (pair: GroupLine[]) => farthestDays(pair, support.date);
+      const pair = (free.size > 0 ? [...free] : pairs).reduce((best, item) =>
+        days(item) < days(best) ? item : best,
+      );
+      free.delete(pair);
+      add(
+        severalLines(
+          pair.map((item) => item.line),
+          support,
+        ),
+      );
     }
   }
 
