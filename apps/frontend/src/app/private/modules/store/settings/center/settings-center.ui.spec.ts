@@ -1,6 +1,6 @@
 import { Component, computed, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Router, provideRouter } from '@angular/router';
+import { Router, type Routes, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
@@ -12,7 +12,9 @@ import { SettingsSectionPage } from './pages/settings-section.page';
 import { SETTINGS_ENTRIES, SETTINGS_SECTIONS } from './settings-catalog';
 import { SettingsCenterService } from './settings-center.service';
 import { SettingsDraftService } from './settings-draft.service';
+import { SETTINGS_HOSTED_ROUTES } from './settings-hosted.routes';
 import { settingsLeaveGuard } from './settings-leave.guard';
+import { settingsTabGuard } from './settings-tab.guard';
 
 const drafts = (): SettingsDraftService => TestBed.inject(SettingsDraftService);
 
@@ -41,6 +43,17 @@ class EditorPage {
   }
 }
 
+/** Stands for the editor of a tab. */
+@Component({ standalone: true, template: `<p class="tab-page">editor</p>` })
+class TabPage {}
+
+const TAB_PAGES: Routes = SETTINGS_HOSTED_ROUTES.map(({ path, pathMatch, loadComponent }) => ({
+  path,
+  pathMatch,
+  canActivate: [settingsTabGuard],
+  ...(loadComponent ? { component: TabPage } : { children: [] }),
+}));
+
 describe('Configuración · plantilla', () => {
   let harness: RouterTestingHarness;
   let dialog: jasmine.SpyObj<DialogService>;
@@ -67,13 +80,17 @@ describe('Configuración · plantilla', () => {
             children: [
               { path: '', pathMatch: 'full', component: SettingsHomePage },
               { path: 'negocio', component: EditorPage, canDeactivate: [settingsLeaveGuard] },
-              { path: ':section', component: SettingsSectionPage, canDeactivate: [settingsLeaveGuard] },
+              { path: ':section', component: SettingsSectionPage, children: TAB_PAGES },
             ],
           },
         ]),
         {
           provide: SettingsCenterService,
-          useValue: { sections: signal(SETTINGS_SECTIONS), entries: signal(SETTINGS_ENTRIES) },
+          useValue: {
+            sections: signal(SETTINGS_SECTIONS),
+            entries: signal(SETTINGS_ENTRIES),
+            loadAccess: () => Promise.resolve({ sections: SETTINGS_SECTIONS }),
+          },
         },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },
@@ -103,8 +120,8 @@ describe('Configuración · plantilla', () => {
     expect(root().querySelector('app-settings-search-results a')?.textContent).toContain('Registrar propinas');
     input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
     expect(navigate).toHaveBeenCalledWith(
-      ['/admin/settings/general/venta'],
-      jasmine.objectContaining({ fragment: 'section-tips' }),
+      ['/admin/configuracion/ventas/propinas'],
+      jasmine.objectContaining({ queryParams: { ajuste: 'registrar-propinas' } }),
     );
   });
 
@@ -157,35 +174,56 @@ describe('Configuración · plantilla', () => {
     expect(root().querySelector('#settings-sections-menu')).toBeNull();
   });
 
-  it('cada grupo es una pestaña; la elegida queda en la dirección y no pasa a otra sección', async () => {
+  it('cada grupo es una pestaña; la elegida queda en la dirección y abre su editor', async () => {
     const tabs = () => Array.from(root().querySelectorAll<HTMLButtonElement>('[role="tab"]'));
     const active = () => tabs().find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent?.trim();
+    const url = () => TestBed.inject(Router).url;
     await harness.navigateByUrl('/admin/configuracion/ventas');
     await settle();
+    expect(url()).toBe('/admin/configuracion/ventas/punto-venta');
     expect(active()).toBe('Punto de venta');
-    expect(root().querySelectorAll('app-settings-group').length).toBe(1);
+    expect(root().querySelectorAll('.tab-page').length).toBe(1);
+    expect(root().querySelector('app-settings-group')).toBeNull();
 
     tabs().find((tab) => tab.textContent?.trim() === 'Propinas')!.click();
     await settle();
-    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas?grupo=propinas');
+    expect(url()).toBe('/admin/configuracion/ventas/propinas');
     expect(active()).toBe('Propinas');
-    expect(root().querySelector('app-settings-group')?.textContent).toContain('Registrar propinas');
 
+    // A tab still edited in its own screen lists its settings.
     await harness.navigateByUrl('/admin/configuracion/equipo');
     await settle();
     expect(active()).toBe('Usuarios');
+    expect(root().querySelectorAll('app-settings-group').length).toBe(1);
+    expect(root().querySelector('.tab-page')).toBeNull();
     // One group: nothing to choose.
     await harness.navigateByUrl('/admin/configuracion/plantillas');
     await settle();
     expect(tabs().length).toBe(0);
   });
 
-  it('un enlace con ?ajuste abre su pestaña y resalta solo esa fila', async () => {
+  it('un enlace con ?ajuste abre la pestaña de ese ajuste', async () => {
     await harness.navigateByUrl('/admin/configuracion/ventas?ajuste=registrar-propinas');
+    await settle();
+    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas/propinas?ajuste=registrar-propinas');
+
+    await harness.navigateByUrl('/admin/configuracion/plantillas?ajuste=plantillas');
     await settle();
     const marked = root().querySelectorAll('[data-highlighted]');
     expect(marked.length).toBe(1);
-    expect(marked[0].textContent).toContain('Registrar propinas');
+    expect(marked[0].textContent).toContain('Plantillas');
+  });
+
+  it('la pestaña de otra sección vuelve a la sección pedida', async () => {
+    await harness.navigateByUrl('/admin/configuracion/ventas/marca');
+    await settle();
+    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas/punto-venta');
+  });
+
+  it('cada pestaña con editor tiene su dirección, y al revés', () => {
+    const hosted = SETTINGS_SECTIONS.flatMap(({ groups }) => groups).filter((group) => group.hosted);
+    const paths = SETTINGS_HOSTED_ROUTES.map(({ path }) => path).filter((path) => path && path !== '**');
+    expect(paths.sort()).toEqual(hosted.map(({ id }) => id).sort());
   });
 
   it('la barra solo está con cambios; Descartar restaura y Guardar la retira', async () => {
@@ -231,13 +269,13 @@ describe('Configuración · plantilla', () => {
 
   describe('salir con cambios', () => {
     const leave = async (): Promise<string> => {
-      await harness.navigateByUrl('/admin/configuracion/ventas').catch(() => undefined);
+      await harness.navigateByUrl('/admin/configuracion/plantillas').catch(() => undefined);
       return TestBed.inject(Router).url;
     };
 
     it('sin cambios no pregunta', async () => {
       await openEditor();
-      expect(await leave()).toBe('/admin/configuracion/ventas');
+      expect(await leave()).toBe('/admin/configuracion/plantillas');
       expect(dialog.confirmChoice).not.toHaveBeenCalled();
     });
 
@@ -256,7 +294,7 @@ describe('Configuración · plantilla', () => {
       page.serverAccepts = false;
       expect(await leave()).toBe('/admin/configuracion/negocio');
       page.serverAccepts = true;
-      expect(await leave()).toBe('/admin/configuracion/ventas');
+      expect(await leave()).toBe('/admin/configuracion/plantillas');
       expect(page.stored()).toBe('nuevo');
     });
 
@@ -274,7 +312,7 @@ describe('Configuración · plantilla', () => {
       const page = await openEditor();
       page.value.set('nuevo');
       dialog.confirmChoice.and.resolveTo('cancel');
-      expect(await leave()).toBe('/admin/configuracion/ventas');
+      expect(await leave()).toBe('/admin/configuracion/plantillas');
       expect(page.stored()).toBe('guardado');
       expect(drafts().dirty()).toBeFalse();
     });
@@ -289,6 +327,6 @@ describe('Configuración · plantilla', () => {
     links.find((link) => link.textContent?.includes('Ventas y POS'))!.click();
     await fixture.whenStable();
     expect(fixture.componentInstance.isOpen()).toBeFalse();
-    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas');
+    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas/punto-venta');
   });
 });

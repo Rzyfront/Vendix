@@ -411,6 +411,7 @@
           <app-icon name="message-square" [size]="16" class="text-primary" />
           Motivo de los productos quitados
         </label>
+        <app-reason-chips [selected]="reason()" [disabled]="busy()" (picked)="pickReason($event)" />
         <textarea
           id="order-items-edit-reason"
           rows="2"
@@ -422,7 +423,7 @@
           [disabled]="busy()"
         ></textarea>
         @if (!reasonValid()) {
-          <p class="text-xs text-red-600" role="alert">Escribe un motivo de al menos 3 caracteres</p>
+          <p class="text-xs text-red-600" role="alert">{{ reasonHint() }}</p>
         }
       </div>
     }

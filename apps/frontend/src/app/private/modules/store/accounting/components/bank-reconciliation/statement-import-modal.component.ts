@@ -16,6 +16,7 @@ import type { SelectorOption, StepsLineItem } from '../../../../../../shared/com
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
 import { BulkUploadFileInfo } from '../../../bulk-uploads/bulk-upload-log.interface';
+import { suggestColumnMapping } from './statement-columns.util';
 import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.interface';
 
 @Component({
@@ -53,6 +54,7 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               placeholder="Seleccionar cuenta bancaria..."
               [options]="bankAccountOptions()"
               [(ngModel)]="selectedAccountId"
+              (ngModelChange)="accountChosen.set($event)"
             ></app-selector>
           </div>
 
@@ -122,46 +124,54 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               placeholder="Seleccionar..."
               [options]="columnOptions()"
               [(ngModel)]="columnMapping.date_column"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
             <app-selector
               label="Columna de Descripción *"
               placeholder="Seleccionar..."
               [options]="columnOptions()"
               [(ngModel)]="columnMapping.description_column"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
             <app-selector
               label="Columna de Monto (unica)"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.amount_column"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
             <app-selector
               label="Columna de Débito"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.debit_column"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
             <app-selector
               label="Columna de Crédito"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.credit_column"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
             <app-selector
               label="Columna de Referencia"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.reference_column"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
             <app-selector
               label="Formato de Fecha"
               [options]="dateFormatOptions"
               [(ngModel)]="columnMapping.date_format"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
             <app-selector
               label="Separador Decimal"
               [options]="decimalSeparatorOptions"
               [(ngModel)]="columnMapping.decimal_separator"
+              (ngModelChange)="syncMapping()"
             ></app-selector>
           </div>
         </div>
@@ -269,6 +279,8 @@ export class StatementImportModalComponent {
   private destroyRef = inject(DestroyRef);
   readonly isOpen = input(false);
   readonly bankAccounts = input<BankAccount[]>([]);
+  /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
+  readonly newFlow = input(false);
   readonly isOpenChange = output<boolean>();
   readonly importComplete = output<void>();
 
@@ -346,11 +358,26 @@ export class StatementImportModalComponent {
     return ext === 'csv' || ext === 'txt';
   });
 
+  /**
+   * Copias en señal de lo que se elige con `ngModel`: un `computed` no se
+   * entera de una propiedad normal y «Siguiente» quedaba apagado para siempre.
+   */
+  accountChosen = signal<number | null>(null);
+  private mappingChosen = signal<ColumnMappingConfig | null>(null);
+
   canAdvanceStep0 = computed(() => {
+    if (this.newFlow()) {
+      return this.accountChosen() !== null && this.selectedFile() !== null;
+    }
     return this.selectedAccountId !== null && this.selectedFile() !== null;
   });
 
   canAdvanceStep1 = computed(() => {
+    if (this.newFlow()) {
+      const chosen = this.mappingChosen();
+      return !!chosen?.date_column && !!chosen.description_column &&
+        (!!chosen.amount_column || (!!chosen.debit_column && !!chosen.credit_column));
+    }
     return !!this.columnMapping.date_column && !!this.columnMapping.description_column &&
       (!!this.columnMapping.amount_column || (!!this.columnMapping.debit_column && !!this.columnMapping.credit_column));
   });
@@ -396,7 +423,9 @@ export class StatementImportModalComponent {
         this.previewHeaders.set(headers);
 
         const rows: Record<string, string>[] = [];
-        for (let i = 1; i < Math.min(lines.length, 6); i++) {
+        // Las columnas se proponen con todas las filas; se muestran cinco.
+        const limit = this.newFlow() ? lines.length : Math.min(lines.length, 6);
+        for (let i = 1; i < limit; i++) {
           const values = lines[i].split(separator).map((v) => v.trim().replace(/^"|"$/g, ''));
           const row: Record<string, string> = {};
           headers.forEach((h, idx) => {
@@ -407,12 +436,28 @@ export class StatementImportModalComponent {
         this.previewRows.set(rows);
 
         // Auto-detect columns
-        this.autoDetectColumns(headers);
+        if (this.newFlow()) {
+          this.columnMapping = suggestColumnMapping(headers, rows, this.accountMapping());
+          this.syncMapping();
+        } else {
+          this.autoDetectColumns(headers);
+        }
       } catch {
         this.error.set('Error al leer el archivo CSV');
       }
     };
     reader.readAsText(file);
+  }
+
+  /** Lee la elección actual de columnas (cada selector avisa al cambiar). */
+  syncMapping(): void {
+    this.mappingChosen.set({ ...this.columnMapping });
+  }
+
+  /** Columnas usadas la última vez en la cuenta elegida. */
+  private accountMapping(): ColumnMappingConfig | undefined {
+    return this.bankAccounts().find((a) => a.id === this.selectedAccountId)
+      ?.column_mapping;
   }
 
   private autoDetectColumns(headers: string[]): void {
@@ -441,6 +486,15 @@ export class StatementImportModalComponent {
     if (!this.canAdvanceStep0()) return;
 
     if (this.isCSV()) {
+      if (this.newFlow()) {
+        // La cuenta pudo elegirse después del archivo.
+        this.columnMapping = suggestColumnMapping(
+          this.previewHeaders(),
+          this.previewRows(),
+          this.accountMapping(),
+        );
+        this.syncMapping();
+      }
       this.currentStep.set(1);
     } else {
       // OFX/QFX — skip column mapping, go directly to import preview
@@ -465,8 +519,10 @@ export class StatementImportModalComponent {
     if (this.importing()) return;
     this.importing.set(true);
     const accountId = this.selectedAccountId;
+    const mapping =
+      this.newFlow() && this.isCSV() ? { ...this.columnMapping } : undefined;
     const duplicate = await firstValueFrom(
-      this.reconciliationService.previewImport(accountId, file),
+      this.reconciliationService.previewImport(accountId, file, mapping),
     )
       .then((res) => (res.data as BulkUploadFileInfo | undefined)?.duplicate_of ?? null)
       .catch(() => null);
@@ -475,7 +531,7 @@ export class StatementImportModalComponent {
       return;
     }
 
-    this.reconciliationService.importStatement(this.selectedAccountId, file).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.reconciliationService.importStatement(this.selectedAccountId, file, mapping).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
         this.importing.set(false);
         this.importResult.set(res.data);
@@ -500,6 +556,8 @@ export class StatementImportModalComponent {
   }
 
   private resetState(): void {
+    this.accountChosen.set(null);
+    this.mappingChosen.set(null);
     this.currentStep.set(0);
     this.selectedAccountId = null;
     this.selectedFile.set(null);

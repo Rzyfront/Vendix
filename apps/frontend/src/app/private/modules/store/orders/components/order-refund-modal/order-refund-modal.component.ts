@@ -21,6 +21,11 @@ import { StepsLineComponent, StepsLineItem } from '../../../../../../shared/comp
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { ReasonChipsComponent } from '../../../../../../shared/components/reason-chips/reason-chips.component';
+import {
+  applyReason,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../../../../../shared/constants/cancel-reasons.constant';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import {
   Order,
@@ -44,11 +49,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
  * reembolso», que sigue siendo editable y obligatorio.
  */
 export const REFUND_REASON_PRESETS: readonly string[] = [
-  'Producto defectuoso',
+  'Cliente cambió de opinión',
   'Pedido equivocado',
-  'Cliente insatisfecho',
-  'Cobro duplicado',
-  'Demora en la entrega',
+  'Producto en mal estado',
+  'Demora',
+  'Agotado',
+  'Cobro o pedido doble',
+  'Prueba',
   'Otro',
 ];
 
@@ -344,7 +351,7 @@ interface RefundItemState {
                 [selected]="reason()"
                 [disabled]="isProcessing()"
                 label="Motivos rápidos del reembolso"
-                (picked)="reason.set($event)"
+                (picked)="pickReason($event)"
               />
               <app-textarea
                 label="Razón del reembolso"
@@ -354,6 +361,9 @@ interface RefundItemState {
                 [rows]="2"
                 placeholder="Describe la razón del reembolso..."
               ></app-textarea>
+              @if (reasonIncomplete()) {
+                <p role="alert" class="text-xs text-error">{{ otherReasonHint }}</p>
+              }
             </div>
           }
         }
@@ -909,6 +919,13 @@ export class OrderRefundModalComponent {
   itemsLoaded = signal(false);
   reason = signal('');
   readonly reasonPresets = REFUND_REASON_PRESETS;
+  /** QUI-1349 — «Otro» exige contar qué pasó. */
+  readonly reasonIncomplete = computed(() => reasonNeedsDetail(this.reason()));
+  readonly otherReasonHint = OTHER_REASON_HINT;
+
+  pickReason(reason: string): void {
+    this.reason.set(applyReason(this.reason(), reason, REFUND_REASON_PRESETS));
+  }
   notes = '';
   includeShipping = signal(false);
   /** QUI-1300 — modo de propina: 'full' (por defecto), 'amount' o 'none'. */
@@ -1195,7 +1212,8 @@ export class OrderRefundModalComponent {
     if (step === 0) {
       return (
         (this.selectedItems().length > 0 || this.canRefundTipOnly()) &&
-        this.reason().trim().length >= 3
+        this.reason().trim().length >= 3 &&
+        !this.reasonIncomplete()
       );
     }
     if (step === 1) {

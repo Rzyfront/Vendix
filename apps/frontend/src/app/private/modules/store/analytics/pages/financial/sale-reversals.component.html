@@ -1,0 +1,268 @@
+<div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">
+  <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
+    <app-stats
+      title="Cancelado"
+      [value]="(summary()?.cancellations?.amount ?? 0) | currency"
+      [smallText]="cancelledHint()"
+      iconName="circle-x"
+      iconBgColor="bg-red-100"
+      iconColor="text-red-600"
+      [loading]="loading() && !summary()"
+    ></app-stats>
+    <app-stats
+      title="Cancelado sobre lo vendido"
+      [value]="rateLabel()"
+      [smallText]="cancelledCountHint()"
+      iconName="percent"
+      iconBgColor="bg-yellow-100"
+      iconColor="text-yellow-600"
+      [loading]="loading() && !summary()"
+    ></app-stats>
+    <app-stats
+      title="Devuelto"
+      [value]="(summary()?.refunds?.amount ?? 0) | currency"
+      [smallText]="refundedHint()"
+      iconName="undo-2"
+      iconBgColor="bg-orange-100"
+      iconColor="text-orange-600"
+      [loading]="loading() && !summary()"
+    ></app-stats>
+    <app-stats
+      title="Para revisar"
+      [value]="summary()?.review?.total ?? 0"
+      smallText="Casos fuera de lo normal"
+      iconName="eye"
+      iconBgColor="bg-blue-100"
+      iconColor="text-blue-600"
+      [clickable]="true"
+      (click)="selectTab('review')"
+      [loading]="loading() && !summary()"
+    ></app-stats>
+  </div>
+
+  <app-card shadow="none" [padding]="false" overflow="hidden" [showHeader]="true">
+    <div slot="header" class="flex items-center justify-between gap-3 flex-wrap px-4 py-3">
+      <div class="flex items-center gap-2 min-w-0">
+        <app-icon name="undo-2" [size]="20" class="shrink-0 text-primary"></app-icon>
+        <h2 class="text-base md:text-lg font-bold text-text-primary leading-tight">
+          Devoluciones y cancelaciones
+        </h2>
+      </div>
+      <div class="flex items-end gap-2 flex-wrap shrink-0">
+        <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
+        <app-options-dropdown
+          [adaptive]="true"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          [debounceMs]="350"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onClearAllFilters()"
+        ></app-options-dropdown>
+      </div>
+    </div>
+
+    <div class="p-4 space-y-4">
+      <app-scrollable-tabs
+        size="sm"
+        [tabs]="tabs()"
+        [activeTab]="activeTab()"
+        ariaLabel="Vistas del reporte"
+        panelId="sale-reversals-panel"
+        tabTestIdPrefix="reversals-tab-"
+        (tabChange)="selectTab($event)"
+      ></app-scrollable-tabs>
+
+      @if (summaryError()) {
+        <app-alert-banner variant="danger" icon="alert-circle">
+          No se pudieron cargar los totales.
+          <div bannerActions class="mt-2">
+            <app-button variant="outline" size="sm" (clicked)="loadSummary()">Reintentar</app-button>
+          </div>
+        </app-alert-banner>
+      }
+      @if (summary()?.truncated) {
+        <app-alert-banner variant="warning" icon="alert-triangle">
+          Hay demasiados movimientos y los totales están incompletos. Elige un período más corto.
+        </app-alert-banner>
+      }
+
+      <div id="sale-reversals-panel" role="tabpanel" class="space-y-4">
+        @if (summary(); as s) {
+          @switch (activeTab()) {
+            @case ('cancellations') {
+              <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                <vendix-reversal-groups heading="Motivo" [groups]="s.cancellations.by_reason" />
+                <vendix-reversal-groups heading="Quién canceló" [groups]="s.cancellations.by_person" />
+                <vendix-reversal-groups heading="Mesero o cajero de la venta" [groups]="s.cancellations.by_seller" />
+                <vendix-reversal-groups heading="Producto" [groups]="s.cancellations.by_product" />
+                <vendix-reversal-groups heading="Hora" [groups]="s.cancellations.by_hour" />
+                @if (s.cancellations.by_table.length > 0) {
+                  <vendix-reversal-groups heading="Mesa" [groups]="s.cancellations.by_table" />
+                }
+              </div>
+            }
+            @case ('kitchen') {
+              @if (s.kitchen; as k) {
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <vendix-reversal-groups heading="Cuándo se canceló" [groups]="k.by_stage" />
+                  <section class="rounded-2xl border border-border bg-surface p-4" aria-label="Qué pasó con la comida">
+                    <h3 class="text-sm font-bold text-text-primary">Qué pasó con la comida</h3>
+                    <dl class="mt-3 space-y-3 text-sm">
+                      <div class="flex justify-between gap-3">
+                        <dt class="text-text-primary">Se perdió · {{ k.lost.count }}</dt>
+                        <dd class="font-semibold text-text-primary">{{ k.lost.cost | currency }} de costo</dd>
+                      </div>
+                      <div class="flex justify-between gap-3">
+                        <dt class="text-text-primary">Volvió a inventario · {{ k.returned.count }}</dt>
+                        <dd class="font-semibold text-text-primary">{{ k.returned.cost | currency }} de costo</dd>
+                      </div>
+                    </dl>
+                    @if (k.items_without_cost > 0) {
+                      <p class="mt-3 text-xs text-text-secondary">
+                        {{ k.items_without_cost }} sin costo registrado
+                      </p>
+                    }
+                  </section>
+                </div>
+              }
+            }
+            @case ('refunds') {
+              <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                <vendix-reversal-groups heading="Motivo" [groups]="s.refunds.by_reason" />
+                <vendix-reversal-groups heading="Quién devolvió" [groups]="s.refunds.by_person" />
+                <vendix-reversal-groups heading="Quién cobró la venta" [groups]="s.refunds.by_collector" />
+                <vendix-reversal-groups heading="Medio de devolución" [groups]="s.refunds.by_method" />
+                <vendix-reversal-groups heading="Productos más devueltos" [groups]="s.refunds.by_product" />
+                <section class="rounded-2xl border border-border bg-surface p-4" aria-label="Tiempo entre el cobro y la devolución">
+                  <h3 class="text-sm font-bold text-text-primary">Tiempo entre el cobro y la devolución</h3>
+                  <p class="mt-3 text-2xl font-bold text-text-primary">{{ refundDelayLabel() }}</p>
+                  <p class="text-xs text-text-secondary">La mitad se devolvió antes de este tiempo</p>
+                </section>
+              </div>
+            }
+            @case ('review') {
+              @if (s.review.signals.length === 0) {
+                <p class="py-10 text-center text-sm text-text-secondary">Nada fuera de lo normal en este período</p>
+              }
+              <ul class="space-y-3">
+                @for (signal of s.review.signals; track $index) {
+                  <li class="rounded-2xl border border-border bg-surface p-4">
+                    <div class="flex items-start justify-between gap-3">
+                      <h3 class="text-sm font-bold text-text-primary">{{ signal.title }}</h3>
+                      <span class="shrink-0 text-sm font-bold text-text-primary">{{ signal.amount | currency }}</span>
+                    </div>
+                    <p class="mt-1 text-sm text-text-secondary">{{ signal.explanation }}</p>
+                    <p class="mt-1 text-xs text-text-secondary">{{ signal.person }} · {{ dateTime(signal.at) }}</p>
+                    <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm">
+                      @for (order of signal.orders; track order.order_id) {
+                        <a class="font-semibold text-primary underline" [routerLink]="['/admin/orders', order.order_id]">{{ order.order_number }}</a>
+                      }
+                      @if (signal.orders_total > signal.orders.length) {
+                        <span class="text-text-secondary">y {{ signal.orders_total - signal.orders.length }} más</span>
+                      }
+                    </div>
+                  </li>
+                }
+              </ul>
+              @if (s.review.total > s.review.signals.length) {
+                <p class="text-xs text-text-secondary">
+                  Se muestran {{ s.review.signals.length }} de {{ s.review.total }}. El Excel los trae todos.
+                </p>
+              }
+            }
+          }
+        }
+
+        @if (activeTab() !== 'review') {
+          @if (listError()) {
+            <app-alert-banner variant="danger" icon="alert-circle">
+              No se pudo cargar el detalle.
+              <div bannerActions class="mt-2">
+                <app-button variant="outline" size="sm" (clicked)="loadList()">Reintentar</app-button>
+              </div>
+            </app-alert-banner>
+          } @else if (activeTab() === 'sales') {
+            @if (listLoading()) {
+              <div class="space-y-3" aria-busy="true">
+                @for (i of [1, 2, 3]; track i) {
+                  <div class="h-28 animate-pulse rounded-2xl border border-border bg-surface"></div>
+                }
+              </div>
+            } @else if (sales().length === 0) {
+              <p class="py-10 text-center text-sm text-text-secondary">Sin devoluciones ni cancelaciones en este período</p>
+            } @else {
+              <ul class="space-y-3" data-testid="reversals-sales">
+                @for (sale of sales(); track sale.order_id) {
+                  <li class="rounded-2xl border border-border bg-surface p-4">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                      <div class="min-w-0">
+                        <a class="text-sm font-bold text-primary underline" [routerLink]="['/admin/orders', sale.order_id]">{{ sale.order_number }}</a>
+                        <p class="text-xs text-text-secondary">{{ saleLine(sale) }}</p>
+                      </div>
+                      <dl class="flex flex-wrap gap-4 text-right text-sm">
+                        <div>
+                          <dt class="text-xs text-text-secondary">Venta</dt>
+                          <dd class="font-semibold text-text-primary">{{ sale.order_total | currency }}</dd>
+                        </div>
+                        @if (sale.cancelled_amount > 0) {
+                          <div>
+                            <dt class="text-xs text-text-secondary">Cancelado</dt>
+                            <dd class="font-bold text-error">{{ sale.cancelled_amount | currency }}</dd>
+                          </div>
+                        }
+                        @if (sale.refunded_amount > 0) {
+                          <div>
+                            <dt class="text-xs text-text-secondary">Devuelto</dt>
+                            <dd class="font-bold text-error">{{ sale.refunded_amount | currency }}</dd>
+                          </div>
+                        }
+                      </dl>
+                    </div>
+                    <ul class="mt-3 divide-y divide-border border-t border-border">
+                      @for (m of sale.movements; track m.key) {
+                        <li class="flex items-start justify-between gap-3 py-2 text-sm">
+                          <div class="min-w-0">
+                            <p class="text-text-primary">
+                              <span class="font-semibold">{{ m.kind === 'refund' ? 'Devolución' : 'Cancelación' }}</span>
+                              · {{ productLabel(m) }}
+                            </p>
+                            <p class="text-xs text-text-secondary">{{ movementLine(m) }}</p>
+                          </div>
+                          <span class="shrink-0 font-semibold text-text-primary">{{ m.amount | currency }}</span>
+                        </li>
+                      }
+                    </ul>
+                  </li>
+                }
+              </ul>
+            }
+          } @else {
+            <app-responsive-data-view
+              [data]="details()"
+              [columns]="columns()"
+              [cardConfig]="cardConfig()"
+              [actions]="rowActions"
+              [loading]="listLoading()"
+              rowIdKey="key"
+              tableSize="sm"
+              emptyIcon="undo-2"
+              emptyMessage="Sin movimientos en este período"
+            ></app-responsive-data-view>
+          }
+          @if (listTotal() > listLimit) {
+            <app-pagination
+              [currentPage]="listPage()"
+              [totalPages]="listTotalPages()"
+              [total]="listTotal()"
+              [limit]="listLimit"
+              infoStyle="range"
+              (pageChange)="onPageChange($event)"
+            ></app-pagination>
+          }
+        }
+      </div>
+    </div>
+  </app-card>
+</div>

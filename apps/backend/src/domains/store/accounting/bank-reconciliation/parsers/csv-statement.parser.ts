@@ -50,13 +50,13 @@ export class CsvStatementParser {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown error';
           result.errors.push(`Row ${rowNum}: ${message}`);
-          this.logger.warn(`Error parsing row ${rowNum}: ${message}`);
+          this.logger.warn(`Error parsing row ${rowNum}`);
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       result.errors.push(`Failed to parse CSV: ${message}`);
-      this.logger.error(`CSV parsing failed: ${message}`);
+      this.logger.error('CSV parsing failed');
     }
 
     return result;

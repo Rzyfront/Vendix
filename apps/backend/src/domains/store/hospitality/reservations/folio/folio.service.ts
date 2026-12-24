@@ -26,6 +26,7 @@ import { depositTotals } from '../deposits/lodging-deposit-math';
 import { AddFolioChargeDto, FolioPaymentDto, VoidFolioChargeDto } from './folio.dto';
 import { nightLineDescription } from './folio-nights';
 import { createReservationFolioInTx, WHOLE_STAY_BOUND } from './reservation-folio';
+import { NIGHT_NOT_SLEPT_REASON, NIGHT_NOT_SOLD_REASON } from './night-release-reasons';
 import {
   exemptNightTaxRows,
   isVatExemptRow,
@@ -67,8 +68,7 @@ const FOLIO_SELECT = {
 } as const;
 
 /** QUI-1063 — reasons of the night lines a stay change takes off the folio. */
-export const NIGHT_NOT_SOLD_REASON = 'Noche que ya no se vende (reserva modificada)';
-export const NIGHT_NOT_SLEPT_REASON = 'Salida anticipada: noche no dormida';
+export { NIGHT_NOT_SLEPT_REASON, NIGHT_NOT_SOLD_REASON };
 
 /** H6.6 — what an online payment still has open: not applied, not kept as penalty. */
 const openCents = (row: { amount: Cents; applied_amount: Cents; retained_amount?: Cents }) =>

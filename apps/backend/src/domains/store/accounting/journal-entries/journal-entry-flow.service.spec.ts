@@ -36,6 +36,7 @@ describe('JournalEntryFlowService.void', () => {
         create: jest.fn().mockResolvedValue({ id: 41, entry_number: 'AE-2026-000042' }),
       },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
@@ -140,6 +141,7 @@ describe('JournalEntryFlowService.void · FQ6', () => {
         create: jest.fn().mockResolvedValue({ id: 71, entry_number: 'AE-2027-000001' }),
       },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
