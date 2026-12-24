@@ -66,6 +66,7 @@ describe('orders.tools · contrato T4', () => {
       refundFlowService: {
         previewRefund: jest.fn(),
         createRefund: jest.fn(),
+        getOrderRefunds: jest.fn(),
       } as any,
       stockValidatorService: {
         findInsufficientLines: jest.fn(),
@@ -1065,6 +1066,14 @@ describe('orders.tools · contrato T4', () => {
         state: 'created',
         grand_total: 10000,
       });
+      deps.ordersService.findOne.mockResolvedValue({
+        order_number: 'ORD260800301',
+        state: 'created',
+        grand_total: 11900,
+        total_paid: 0,
+        remaining_balance: 11900,
+        order_items: [{ quantity: 2, product_name: 'Coca Cola 1L' }],
+      });
 
       const answer = await run(tools, 'create_order', {
         customer_id: 501,
@@ -1072,11 +1081,15 @@ describe('orders.tools · contrato T4', () => {
       });
 
       expect(answer).toEqual({
-        orden_creada: {
-          order_id: 301,
+        orden_creada: { order_id: 301, numero: 'ORD260800301' },
+        verificado: true,
+        quedo: {
           numero: 'ORD260800301',
           estado: 'created',
-          total: 10000,
+          total: 11900,
+          pagado: 0,
+          saldo_pendiente: 11900,
+          renglones: '2× Coca Cola 1L',
         },
         next_step:
           'La orden quedó creada con stock reservado. Usa pay_order para cobrarla.',
@@ -1257,7 +1270,14 @@ describe('orders.tools · contrato T4', () => {
 
     it('(b) happy: reemplaza la lista y acredita la reserva propia', async () => {
       const { deps, tools } = buildTools();
-      deps.ordersService.findOne.mockResolvedValue(EDITABLE);
+      deps.ordersService.findOne.mockResolvedValue({
+        ...EDITABLE,
+        grand_total: 5000,
+        order_items: [
+          { quantity: 1, product_name: 'Coca Cola 1L' },
+          { quantity: 1, product_name: 'Pan viejo', cancelled_at: new Date() },
+        ],
+      });
       deps.stockValidatorService.findInsufficientLines.mockResolvedValue([]);
       deps.ordersService.updateOrderItems.mockResolvedValue({
         id: 301,
@@ -1273,11 +1293,12 @@ describe('orders.tools · contrato T4', () => {
         ],
       });
 
-      expect(answer.orden_actualizada).toEqual({
-        order_id: 301,
+      expect(answer.orden_actualizada).toEqual({ order_id: 301 });
+      expect(answer.quedo).toMatchObject({
         numero: 'ORD260800301',
         estado: 'created',
         total: 5000,
+        renglones: '1× Coca Cola 1L',
       });
       expect(
         deps.stockValidatorService.findInsufficientLines,
@@ -1348,8 +1369,8 @@ describe('orders.tools · contrato T4', () => {
         store_payment_method_id: 4,
       });
 
-      expect(answer.cobro).toEqual({
-        order_id: 301,
+      expect(answer.cobro).toEqual({ order_id: 301 });
+      expect(answer.quedo).toEqual({
         numero: 'ORD260800301',
         estado: 'processing',
         total: 59500,
@@ -1363,6 +1384,27 @@ describe('orders.tools · contrato T4', () => {
           payment_type: 'direct',
         }),
       );
+    });
+
+    it('un cobro en línea sin confirmar no se da por pagado', async () => {
+      const { deps, tools } = buildTools();
+      const old = { id: 1, state: 'pending', amount: 100 };
+      deps.ordersService.findOne
+        .mockResolvedValueOnce({ ...PENDING, payments: [old] })
+        .mockResolvedValueOnce({
+          ...PENDING,
+          payments: [old, { id: 2, state: 'pending', amount: 59500 }],
+        });
+      deps.orderFlowService.payOrder.mockResolvedValue({});
+
+      const answer = await run(tools, 'pay_order', {
+        order_id: 301,
+        store_payment_method_id: 4,
+        payment_type: 'online',
+      });
+
+      expect(answer.quedo.cobro_por_confirmar).toBe(59500);
+      expect(answer.next_step).toContain('todavía no está confirmado');
     });
 
     it('(e) preview: con la caja cerrada no sale tarjeta y ofrece abrirla', async () => {
@@ -1452,8 +1494,8 @@ describe('orders.tools · contrato T4', () => {
         tracking_number: 'GUIA-1',
       });
 
-      expect(answer.despacho).toEqual({
-        order_id: 301,
+      expect(answer.despacho).toEqual({ order_id: 301 });
+      expect(answer.quedo).toMatchObject({
         numero: 'ORD260800301',
         estado: 'shipped',
       });
@@ -1496,10 +1538,38 @@ describe('orders.tools · contrato T4', () => {
   describe('cancel_order', () => {
     it('(b) happy: cancela y libera reservas', async () => {
       const { deps, tools } = buildTools();
+      const live = { ...ORDER_ROW, state: 'processing', total_paid: 0 };
+      deps.ordersService.findOne
+        .mockResolvedValueOnce(live)
+        .mockResolvedValueOnce({
+          ...live,
+          state: 'cancelled',
+          refunds: [{ state: 'processing', amount: 59500 }],
+        });
+      deps.orderFlowService.cancelOrder.mockResolvedValue({});
+
+      const answer = await run(tools, 'cancel_order', {
+        order_id: 301,
+        reason: 'El cliente desistió',
+      });
+
+      expect(answer.cancelacion).toEqual({ order_id: 301 });
+      expect(answer.quedo).toMatchObject({
+        estado: 'cancelled',
+        devoluciones: [{ estado: 'processing', monto: 59500 }],
+      });
+      expect(answer.nota).toContain('disponible se restauró');
+      expect(deps.orderFlowService.cancelOrder).toHaveBeenCalledWith(
+        301,
+        expect.objectContaining({ reason: 'El cliente desistió' }),
+      );
+    });
+
+    it('si la orden guardada no quedó cancelada, no dice que sí', async () => {
+      const { deps, tools } = buildTools();
       deps.ordersService.findOne.mockResolvedValue({
         ...ORDER_ROW,
         state: 'processing',
-        total_paid: 0,
       });
       deps.orderFlowService.cancelOrder.mockResolvedValue({});
 
@@ -1508,15 +1578,9 @@ describe('orders.tools · contrato T4', () => {
         reason: 'El cliente desistió',
       });
 
-      expect(answer.cancelacion).toEqual({
-        order_id: 301,
-        estado: 'cancelled',
-      });
-      expect(answer.nota).toContain('disponible se restauró');
-      expect(deps.orderFlowService.cancelOrder).toHaveBeenCalledWith(
-        301,
-        expect.objectContaining({ reason: 'El cliente desistió' }),
-      );
+      expect(answer.quedo.estado).toBe('processing');
+      expect(answer.nota).toContain('quedó en «processing»');
+      expect(answer.nota).not.toContain('disponible se restauró');
     });
 
     it('(e) preview warning cuando ya hay pagos', async () => {
@@ -1832,14 +1896,17 @@ describe('orders.tools · contrato T4', () => {
         total_refund: 10000,
         state: 'completed',
       });
+      deps.refundFlowService.getOrderRefunds.mockResolvedValue([
+        { id: 8, state: 'completed', amount: 1, refund_method: 'cash' },
+        { id: 9, state: 'completed', amount: 9500, refund_method: 'cash' },
+      ]);
 
       const answer = await run(tools, 'refund_order', ARGS);
 
-      expect(answer.reembolso).toEqual({
-        refund_id: 9,
-        order_id: 301,
-        monto: 10000,
+      expect(answer.reembolso).toEqual({ refund_id: 9, order_id: 301 });
+      expect(answer.quedo).toEqual({
         estado: 'completed',
+        monto: 9500,
         metodo: 'cash',
       });
       expect(deps.refundFlowService.createRefund).toHaveBeenCalledWith(
@@ -1856,6 +1923,15 @@ describe('orders.tools · contrato T4', () => {
       deps.ordersService.findOne.mockResolvedValue(FINISHED);
       deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
       deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, ...created });
+      // Sin poder releer, el aviso se conserva junto al de «sin comprobar».
+      const blind = await run(tools, 'refund_order', ARGS);
+      expect(blind.verificado).toBe(false);
+      expect(blind.nota).toContain(text);
+      expect(blind.nota).toContain('No lo repitas');
+
+      deps.refundFlowService.getOrderRefunds.mockResolvedValue([
+        { id: 9, amount: 10000, ...created },
+      ]);
       expect((await run(tools, 'refund_order', ARGS)).nota).toContain(text);
     });
 
@@ -2143,11 +2219,10 @@ describe('orders.tools · contrato T4', () => {
 
     it('(b) happy: deliver shipped→delivered con sujeto humano', async () => {
       const { deps, tools } = buildTools();
-      deps.ordersService.findOne.mockResolvedValue(SHIPPED);
-      deps.orderFlowService.deliverOrder.mockResolvedValue({
-        ...SHIPPED,
-        state: 'delivered',
-      });
+      deps.ordersService.findOne
+        .mockResolvedValueOnce(SHIPPED)
+        .mockResolvedValueOnce({ ...SHIPPED, state: 'delivered' });
+      deps.orderFlowService.deliverOrder.mockResolvedValue({});
 
       const answer = await run(tools, 'deliver_order_items', {
         order_id: 301,
@@ -2156,10 +2231,14 @@ describe('orders.tools · contrato T4', () => {
       });
 
       expect(answer).toEqual({
-        entrega: {
-          order_id: 301,
+        entrega: { order_id: 301 },
+        verificado: true,
+        quedo: {
           numero: 'ORD260800301',
           estado: 'delivered',
+          total: 59500,
+          pagado: 59500,
+          saldo_pendiente: 0,
         },
         nota: expect.stringContaining('confirm_delivery'),
       });
@@ -2188,21 +2267,17 @@ describe('orders.tools · contrato T4', () => {
 
     it('(b) happy: confirm_delivery cierra delivered', async () => {
       const { deps, tools } = buildTools();
-      deps.ordersService.findOne.mockResolvedValue({
-        ...SHIPPED,
-        state: 'delivered',
-      });
-      deps.orderFlowService.confirmDelivery.mockResolvedValue({
-        ...SHIPPED,
-        state: 'finished',
-      });
+      deps.ordersService.findOne
+        .mockResolvedValueOnce({ ...SHIPPED, state: 'delivered' })
+        .mockResolvedValueOnce({ ...SHIPPED, state: 'finished' });
+      deps.orderFlowService.confirmDelivery.mockResolvedValue({});
 
       const answer = await run(tools, 'deliver_order_items', {
         order_id: 301,
         action: 'confirm_delivery',
       });
 
-      expect(answer.entrega.estado).toBe('finished');
+      expect(answer.quedo.estado).toBe('finished');
       expect(deps.orderFlowService.confirmDelivery).toHaveBeenCalledWith(301);
     });
 
@@ -2441,13 +2516,23 @@ describe('orders.tools · contrato T4', () => {
 
     it('(b) happy: aplica y reporta por orden', async () => {
       const { deps, tools } = buildTools();
-      deps.ordersBulkService.previewTransition.mockResolvedValue(DRY_RUN);
+      // Tras aplicar: la 301 quedó en su destino y la 302 no.
+      deps.ordersBulkService.previewTransition
+        .mockResolvedValueOnce(DRY_RUN)
+        .mockResolvedValueOnce({
+          items: [
+            { id: 301, current_state: 'delivered' },
+            { id: 302, current_state: 'shipped' },
+            { id: 303, current_state: 'pending_payment' },
+            { id: 999, current_state: 'desconocido' },
+          ],
+        });
       deps.ordersBulkService.bulkTransition.mockResolvedValue({
         total: 4,
         successful: 2,
         failed: 2,
         results: [
-          { id: 301, status: 'ok', message: 'Orden 301 → delivered' },
+          { id: 301, status: 'ok', message: 'Orden 301 → delivered', warnings: ['Aviso de la 301'] },
           { id: 302, status: 'ok', message: 'Orden 302 → delivered' },
           { id: 303, status: 'error', code: 'X', message: 'falló' },
           { id: 999, status: 'error', code: 'Y', message: 'no existe' },
@@ -2462,7 +2547,14 @@ describe('orders.tools · contrato T4', () => {
         aplicadas: 2,
         fallidas: 2,
       });
-      expect(answer.por_orden).toHaveLength(4);
+      expect(answer.quedo.en_destino).toBe(1);
+      expect(answer.quedo.estados).toHaveLength(4);
+      expect(answer.errores).toEqual([
+        { order_id: 303, detalle: 'falló' },
+        { order_id: 999, detalle: 'no existe' },
+      ]);
+      expect(answer.avisos).toEqual(['Aviso de la 301']);
+      expect(answer.nota).toContain('la orden 302 quedó en «shipped»');
       expect(answer.next_step).toContain('get_order_timeline');
       const [dto] = deps.ordersBulkService.bulkTransition.mock.calls[0];
       expect(dto.ids).toEqual([301, 302, 303, 999]);

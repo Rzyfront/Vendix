@@ -991,6 +991,8 @@ jobs:
           src/ai-engine/tools/domains/settings-admin.tools.spec.ts
           src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
           src/ai-engine/tools/domains/payments.tools.spec.ts
+          src/ai-engine/tools/domains/invoicing.tools.spec.ts
+          src/ai-engine/tools/domains/write-readback.spec.ts
           src/ai-engine/tools/domains/dispatch.tools.spec.ts
           src/ai-engine/tools/domains/reporting.tools.spec.ts
           src/ai-engine/tools/tool-sheets.spec.ts

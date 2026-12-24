@@ -661,6 +661,9 @@ describe('invoicing.tools · contrato canónico T4', () => {
         status: 'validated',
         total_amount: '119000',
       });
+      deps.invoicingService.findOne
+        .mockResolvedValueOnce(DRAFT)
+        .mockResolvedValueOnce({ ...DRAFT, status: 'validated', total_amount: '119000' });
 
       const answer = await run(tools, 'validate_invoice', { invoice_id: 11 });
 
@@ -668,12 +671,20 @@ describe('invoicing.tools · contrato canónico T4', () => {
         applied: true,
         resource_ids: { invoice_id: 11 },
         invoice_id: 11,
-        invoice_number: 'FV-011',
-        status: 'validated',
-        total_amount: 119000,
+        verificado: true,
+        quedo: { numero: 'FV-011', estado: 'validated', total: 119000 },
         enables: 'send_invoice_dian',
       });
       expect(deps.invoiceFlowService.validate).toHaveBeenCalledWith(11);
+    });
+
+    it('si la guardada sigue en borrador, no la da por validada', async () => {
+      const { deps, tools } = readyDeps();
+      deps.invoiceFlowService.validate.mockResolvedValue({});
+      const answer = await run(tools, 'validate_invoice', { invoice_id: 11 });
+      expect(answer.quedo.estado).toBe('draft');
+      expect(answer.nota).toContain('quedó en «draft»');
+      expect(answer.applied).toBeUndefined();
     });
 
     it('(c) no-draft no propone y el sad no toca validate', async () => {
@@ -793,6 +804,16 @@ describe('invoicing.tools · contrato canónico T4', () => {
         transmission_status: 'accepted',
         cufe: 'cufe-1',
       });
+      deps.invoicingService.findOne
+        .mockResolvedValueOnce(INVOICE)
+        .mockResolvedValueOnce({
+          ...INVOICE,
+          status: 'accepted',
+          send_status: 'sent_ok',
+          transmission_status: 'accepted',
+          cufe: 'cufe-leido',
+          total_amount: '119000',
+        });
 
       const answer = await run(tools, 'send_invoice_dian', { invoice_id: 12 });
 
@@ -800,11 +821,15 @@ describe('invoicing.tools · contrato canónico T4', () => {
         applied: true,
         resource_ids: { invoice_id: 12 },
         invoice_id: 12,
-        invoice_number: 'FV-012',
-        status: 'sent',
-        send_status: 'sent_ok',
-        transmission_status: 'accepted',
-        cufe: 'cufe-1',
+        verificado: true,
+        quedo: {
+          numero: 'FV-012',
+          estado: 'accepted',
+          total: 119000,
+          estado_envio: 'sent_ok',
+          estado_dian: 'accepted',
+          cufe: 'cufe-leido',
+        },
         is_resend: false,
         issuer_dian: {
           party_tax_scheme: { id: 'ZA', name: 'IVA e INC' },
@@ -953,16 +978,18 @@ describe('invoicing.tools · contrato canónico T4', () => {
       expect(card.target).toBe('Aceptar factura FV-013 de Comercial Andina');
       expect(card.message).toContain('asientos contables');
 
+      deps.invoicingService.findOne
+        .mockResolvedValueOnce(SENT)
+        .mockResolvedValueOnce({ ...SENT, status: 'accepted', total_amount: '119000' });
       const answer = await run(tools, 'accept_invoice', {
         invoice_id: 13,
         action: 'accept',
       });
       expect(answer).toEqual({
         invoice_id: 13,
-        invoice_number: 'FV-013',
         action: 'accept',
-        status: 'accepted',
-        note_attached: false,
+        verificado: true,
+        quedo: { numero: 'FV-013', estado: 'accepted', total: 119000 },
       });
       expect(deps.invoiceFlowService.accept).toHaveBeenCalledWith(13);
       // Paso 15: el preview consulta las salidas al dueño, no a un espejo.
@@ -990,11 +1017,14 @@ describe('invoicing.tools · contrato canónico T4', () => {
       expect(card.message).toContain(
         'Un documento electrónico emitido ante la DIAN no se puede deshacer',
       );
+      deps.invoicingService.findOne
+        .mockResolvedValueOnce({ ...SENT, status: 'rejected' })
+        .mockResolvedValueOnce({ ...SENT, status: 'voided' });
       const answer = await run(tools, 'accept_invoice', {
         invoice_id: 13,
         action: 'void',
       });
-      expect(answer.status).toBe('voided');
+      expect(answer.quedo.estado).toBe('voided');
     });
 
     it('(c) aceptada no se toca: pide nota crédito', async () => {
@@ -1035,12 +1065,19 @@ describe('invoicing.tools · contrato canónico T4', () => {
         card.changes.find((change: any) => change.field === 'nota')?.to,
       ).toBe('Duplicada del mostrador');
 
+      draftCase.deps.invoicingService.findOne
+        .mockResolvedValueOnce({ ...SENT, status: 'draft' })
+        .mockResolvedValueOnce({
+          ...SENT,
+          status: 'cancelled',
+          notes: 'Duplicada del mostrador',
+        });
       const ok = await run(draftCase.tools, 'accept_invoice', {
         invoice_id: 13,
         action: 'cancel',
         note: 'Duplicada del mostrador',
       });
-      expect(ok.note_attached).toBe(true);
+      expect(ok.quedo.nota_guardada).toBe('Duplicada del mostrador');
       expect(draftCase.deps.invoicingService.update).toHaveBeenCalledWith(13, {
         notes: 'Duplicada del mostrador',
       });
@@ -1084,6 +1121,14 @@ describe('invoicing.tools · contrato canónico T4', () => {
         id: 21,
         invoice_number: 'FV-021',
         status: 'draft',
+        subtotal_amount: '1',
+        tax_amount: '1',
+        total_amount: '1',
+      });
+      deps.invoicingService.findOne.mockResolvedValue({
+        id: 21,
+        invoice_number: 'FV-021',
+        status: 'draft',
         subtotal_amount: '100000',
         tax_amount: '19000',
         total_amount: '119000',
@@ -1103,12 +1148,15 @@ describe('invoicing.tools · contrato canónico T4', () => {
         applied: true,
         resource_ids: { invoice_id: 21, order_id: 9 },
         invoice_id: 21,
-        invoice_number: 'FV-021',
-        status: 'draft',
         order_id: 9,
-        subtotal: 100000,
-        tax_amount: 19000,
-        total_amount: 119000,
+        verificado: true,
+        quedo: {
+          numero: 'FV-021',
+          estado: 'draft',
+          total: 119000,
+          subtotal: 100000,
+          impuestos: 19000,
+        },
         next_step: 'Evalúa el borrador con get_emit_readiness.',
       });
       expect(deps.invoicingService.createFromOrder).toHaveBeenCalledWith(9);

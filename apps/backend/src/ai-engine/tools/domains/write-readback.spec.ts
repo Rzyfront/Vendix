@@ -3,11 +3,14 @@ import { createCashRegisterTools } from './cash-register.tools';
 import { createCostCenterVexTools } from './cost-center-vex.tools';
 import { createDispatchTools } from './dispatch.tools';
 import { createExpenseTools } from './expenses.tools';
+import { createInvoicingTools } from './invoicing.tools';
 import { createKitchenTools } from './kitchen.tools';
 import { createMarketingTools } from './marketing.tools';
+import { createOrdersTools } from './orders.tools';
 import { createPaymentTools } from './payments.tools';
 import { createPurchasingTools } from './purchasing.tools';
 import { createReservationsTools } from './reservations.tools';
+import { createOrderWriteTools } from './writes.tools';
 
 /**
  * «Listo» de verdad: estas escrituras responden con lo que quedó guardado,
@@ -31,6 +34,37 @@ interface Case {
 
 const PO = { id: 5, order_number: 'OC-5', status: 'draft', total_amount: 1, purchase_order_items: [] };
 const ROUTE = { id: 9, route_number: 'PLN-9', status: 'in_transit', stops: [] };
+const ORDER = { id: 4, order_number: 'ORD-4', state: 'created', order_items: [] };
+const INVOICE = { id: 8, invoice_number: 'FV-8', status: 'draft' };
+const LINES = [{ product_name: 'Café', quantity: 1, unit_price: 1 }];
+
+/** Herramientas de pedidos: `read` es la lectura de la pantalla de la orden. */
+const orderTools = (over: Record<string, any> = {}) => (read: jest.Mock) =>
+  createOrdersTools({
+    ordersService: { findOne: read, ...over.orders },
+    orderFlowService: over.flow,
+    stockValidatorService: { findInsufficientLines: jest.fn().mockResolvedValue([]) },
+  } as any);
+
+/** Herramientas de facturas, con la emisión habilitada. */
+const invoiceTools = (over: Record<string, any> = {}) => (read: jest.Mock) =>
+  createInvoicingTools({
+    invoicingService: { findOne: read, ...over.invoicing },
+    invoiceFlowService: {
+      getEmitReadiness: jest.fn().mockResolvedValue({ emittable: true }),
+      getIssuerEmissionGate: jest
+        .fn()
+        .mockResolvedValue({ can_emit: true, vat_responsible: true, tax_responsibilities: ['O-48'] }),
+      getValidTransitions: jest.fn().mockReturnValue(['accepted', 'cancelled']),
+      ...over.flow,
+    },
+    dianConfigService: { getEmissionStatus: jest.fn().mockResolvedValue({ is_live: true }) },
+    resolutionsService: {
+      findAll: jest.fn().mockResolvedValue([
+        { id: 3, prefix: 'FV', is_active: true, from_number: 1, to_number: 1000, current_number: 1 },
+      ]),
+    },
+  } as any);
 const PAID = { data: { status: 'succeeded', amount: 100 } };
 
 const CASES: Case[] = [
@@ -290,6 +324,184 @@ const CASES: Case[] = [
     before: [[{ id: 6, code: 'BOD', name: 'Bodega', kind: 'operational', is_active: true }]],
     saved: [{ id: 6, code: 'BOD', name: 'nombre-leido', is_active: true }],
     truth: 'nombre-leido',
+  },
+  {
+    name: 'create_pos_payment',
+    args: {
+      mode: 'new_order',
+      amount: 1,
+      store_payment_method_id: 5,
+      customer_email: 'a@b.co',
+      customer_name: 'Ana',
+      items: [{ product_id: 1, product_name: 'Café', quantity: 1, unit_price: 1, total_price: 1 }],
+    },
+    build: (read) =>
+      createPaymentTools({
+        paymentsService: {
+          processPaymentWithOrder: jest.fn().mockResolvedValue({
+            data: { success: true, status: 'succeeded', transactionId: 'TX' },
+          }),
+          getSavedPayment: read,
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue({ name: 'Efectivo' }) },
+      } as any),
+    before: [],
+    saved: { state: 'succeeded', amount: 777, order_id: 4, order_number: 'ORD-4' },
+    truth: '777',
+  },
+  {
+    name: 'create_order',
+    args: { items: LINES },
+    build: orderTools({
+      orders: { create: jest.fn().mockResolvedValue({ ...ORDER, grand_total: 1 }) },
+    }),
+    before: [],
+    saved: { ...ORDER, grand_total: 777 },
+    truth: '777',
+  },
+  {
+    name: 'manage_order_items',
+    args: { order_id: 4, items: LINES },
+    build: orderTools({
+      orders: { updateOrderItems: jest.fn().mockResolvedValue({ ...ORDER, grand_total: 1 }) },
+    }),
+    before: [],
+    saved: { ...ORDER, grand_total: 777 },
+    truth: '777',
+  },
+  {
+    name: 'pay_order',
+    args: { order_id: 4, store_payment_method_id: 5 },
+    build: orderTools({ flow: { payOrder: jest.fn().mockResolvedValue({}) } }),
+    before: [ORDER],
+    saved: { ...ORDER, state: 'processing', total_paid: 777 },
+    truth: '777',
+  },
+  {
+    name: 'ship_order',
+    args: { order_id: 4 },
+    build: orderTools({ flow: { shipOrder: jest.fn().mockResolvedValue({}) } }),
+    before: [{ ...ORDER, state: 'processing' }],
+    saved: { ...ORDER, state: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'cancel_order',
+    args: { order_id: 4, reason: 'Desistió' },
+    build: orderTools({ flow: { cancelOrder: jest.fn().mockResolvedValue({}) } }),
+    before: [ORDER],
+    saved: { ...ORDER, state: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'refund_order',
+    args: {
+      order_id: 4,
+      items: [{ order_item_id: 1, quantity: 1, inventory_action: 'no_return' }],
+      refund_method: 'cash',
+      reason: 'Dañado',
+      techo_preview: 1,
+    },
+    build: (read) =>
+      createOrdersTools({
+        ordersService: { findOne: jest.fn().mockResolvedValue({ ...ORDER, state: 'finished' }) },
+        refundFlowService: {
+          previewRefund: jest.fn().mockResolvedValue({ max_refundable: 1, total_refund: 1, items: [] }),
+          createRefund: jest.fn().mockResolvedValue({ id: 6, state: 'completed', amount: 1 }),
+          getOrderRefunds: read,
+        },
+      } as any),
+    before: [],
+    saved: [{ id: 6, state: 'completed', amount: 777, refund_method: 'cash' }],
+    truth: '777',
+  },
+  {
+    name: 'deliver_order_items',
+    args: { order_id: 4, action: 'deliver' },
+    build: orderTools({ flow: { deliverOrder: jest.fn().mockResolvedValue({}) } }),
+    before: [{ ...ORDER, state: 'shipped' }],
+    saved: { ...ORDER, state: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'deliver_order_items',
+    args: { order_id: 4, action: 'deliver_item', order_item_id: 1 },
+    build: orderTools({ flow: { deliverOrderItem: jest.fn().mockResolvedValue({}) } }),
+    before: [{ ...ORDER, order_items: [{ id: 1, delivered_at: null }] }],
+    saved: { ...ORDER, order_items: [{ id: 1, delivered_at: '2026-12-24' }] },
+    truth: '"entregado":true',
+  },
+  {
+    name: 'deliver_order_items',
+    args: { order_id: 4, action: 'confirm_delivery' },
+    build: orderTools({ flow: { confirmDelivery: jest.fn().mockResolvedValue({}) } }),
+    before: [{ ...ORDER, state: 'delivered' }],
+    saved: { ...ORDER, state: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'bulk_transition_orders',
+    args: { order_ids: [4], target_state: 'finished' },
+    build: (read) =>
+      createOrdersTools({
+        ordersBulkService: {
+          previewTransition: read,
+          bulkTransition: jest
+            .fn()
+            .mockResolvedValue({ total: 1, successful: 1, failed: 0, results: [{ id: 4, status: 'ok' }] }),
+        },
+      } as any),
+    before: [{ items: [{ id: 4, current_state: 'delivered', status: 'ok' }] }],
+    saved: { items: [{ id: 4, current_state: 'estado-leido' }] },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'update_order_status',
+    args: { order_id: 4, new_state: 'processing' },
+    build: (read) =>
+      createOrderWriteTools({
+        orderFlowService: {
+          findOrderForStatusTransitionForAgent: read,
+          forceOrderState: jest.fn().mockResolvedValue({}),
+        },
+      } as any),
+    before: [ORDER],
+    saved: { ...ORDER, state: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'validate_invoice',
+    args: { invoice_id: 8 },
+    build: invoiceTools({ flow: { validate: jest.fn().mockResolvedValue({ id: 8, status: 'validated' }) } }),
+    before: [INVOICE],
+    saved: { ...INVOICE, status: 'validated', total_amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'send_invoice_dian',
+    args: { invoice_id: 8 },
+    build: invoiceTools({ flow: { send: jest.fn().mockResolvedValue({ id: 8, status: 'sent' }) } }),
+    before: [{ ...INVOICE, status: 'validated' }],
+    saved: { ...INVOICE, status: 'accepted', cufe: 'cufe-leido' },
+    truth: 'cufe-leido',
+  },
+  {
+    name: 'accept_invoice',
+    args: { invoice_id: 8, action: 'cancel' },
+    build: invoiceTools({ flow: { cancel: jest.fn().mockResolvedValue({ id: 8, status: 'cancelled' }) } }),
+    before: [INVOICE],
+    saved: { ...INVOICE, status: 'cancelled', invoice_number: 'numero-leido' },
+    truth: 'numero-leido',
+  },
+  {
+    name: 'create_invoice_from_order',
+    args: { order_id: 4 },
+    build: invoiceTools({
+      invoicing: { createFromOrder: jest.fn().mockResolvedValue({ ...INVOICE, total_amount: 1 }) },
+    }),
+    before: [],
+    saved: { ...INVOICE, total_amount: 777 },
+    truth: '777',
   },
 ];
 

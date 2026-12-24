@@ -12,6 +12,7 @@ import {
   TypedTaxRate,
 } from '../../../domains/store/taxes/utils/final-price.util';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import { readBack } from './read-back';
 import {
   cleanString,
   describeError,
@@ -2163,23 +2164,45 @@ export function createOrderWriteTools(
           const reason =
             cleanString(args.reason) ?? 'Cambio de estado solicitado al asistente IA';
 
-          await orderFlowService.forceOrderState(
+          const result: any = await orderFlowService.forceOrderState(
             transition.orderId,
             transition.to,
             { reason },
           );
+          const check = await readBack(
+            () =>
+              orderFlowService.findOrderForStatusTransitionForAgent(
+                transition.orderId,
+              ),
+            (order: any) => ({
+              estado: String(order.state),
+              saldo_pendiente: Number(order.remaining_balance ?? 0),
+            }),
+            'get_order',
+          );
+          const reached =
+            check.verificado && check.quedo.estado === transition.to;
+          // Lo que no salió al cancelar (p. ej. la pasarela no devolvió el dinero).
+          const avisos: unknown[] = Array.isArray(result?.warnings)
+            ? result.warnings
+            : [];
 
           return JSON.stringify({
-            summary: `${transition.label}: ${transition.from} → ${transition.to}.`,
+            summary: !check.verificado
+              ? `${transition.label}: se pidió pasarla de ${transition.from} a ${transition.to}, sin confirmar.`
+              : reached
+                ? `${transition.label}: ${transition.from} → ${transition.to}.`
+                : `${transition.label}: quedó en ${check.quedo.estado}, no en ${transition.to}. Dilo así; no digas que quedó hecho.`,
             data: {
               order_id: transition.orderId,
               order_number: transition.orderNumber,
               previous_state: transition.from,
-              new_state: transition.to,
               forced: transition.forced,
               reason,
             },
-            note: STATE_EFFECTS[transition.to],
+            ...check,
+            ...(avisos.length && { avisos }),
+            ...(reached && { note: STATE_EFFECTS[transition.to] }),
           });
         } catch (error) {
           const { message } = describeError(error);

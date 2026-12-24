@@ -516,6 +516,23 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     await tool.handler!(args, ctx);
     expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(7, 'processing', expect.anything());
   });
+
+  it('responde el estado guardado y pasa los avisos; si no cambió, no lo da por hecho (QUI-1371)', async () => {
+    const { tool, orderFlowService } = build('1');
+    orderFlowService.forceOrderState.mockResolvedValue({ warnings: ['La pasarela no devolvió el dinero.'] });
+    const stuck = JSON.parse(String(await tool.handler!(args, ctx)));
+    expect(stuck.quedo.estado).toBe('cancelled');
+    expect(stuck.summary).toContain('quedó en cancelled, no en processing');
+    expect(stuck.avisos).toEqual(['La pasarela no devolvió el dinero.']);
+
+    const before = await orderFlowService.findOrderForStatusTransitionForAgent(7);
+    orderFlowService.findOrderForStatusTransitionForAgent
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce({ ...before, state: 'processing' });
+    const moved = JSON.parse(String(await tool.handler!(args, ctx)));
+    expect(moved.summary).toBe('Orden CR-7: cancelled → processing.');
+    expect(moved.quedo.estado).toBe('processing');
+  });
 });
 
 describe('writes.tools · update_product_price con impuesto', () => {
