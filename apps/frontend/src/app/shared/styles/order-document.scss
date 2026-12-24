@@ -618,6 +618,13 @@ kbd {
     display: none;
   }
 
+  .line__discount.has-discount {
+    display: block;
+    grid-column: 1 / 4;
+    grid-row: 5;
+    text-align: right;
+  }
+
   .line__tax {
     grid-column: 1;
     text-align: left;

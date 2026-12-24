@@ -1,7 +1,8 @@
 /** Igual que el lector del POS (`PosBarcodeService`): más lento ya es una persona. */
 const SCAN_KEY_GAP_MS = 50;
 const SCAN_MIN_LENGTH = 4;
-const CELL_SELECTOR = '.line__qty input, .line__price input, .line__discount input';
+const CELL_SELECTOR =
+  '.line__qty input, .line__price input, .line__discount input, input[data-scan-guard]';
 const MODIFIER_KEYS = new Set(['Shift', 'CapsLock', 'AltGraph']);
 
 export interface LineCellKeysOptions<Draft> {

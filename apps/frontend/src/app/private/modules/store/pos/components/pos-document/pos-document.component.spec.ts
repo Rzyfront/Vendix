@@ -4,7 +4,7 @@ import { Component, Type, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { firstValueFrom, of, throwError } from 'rxjs';
+import { firstValueFrom, map, of, throwError, timer } from 'rxjs';
 
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -77,6 +77,7 @@ const product = (id: number, name: string, price: number) => ({
 });
 const RICE = product(1, 'Arroz', 5000);
 const OIL = product(2, 'Aceite', 11900);
+const SUGAR = product(3, 'Panela', 2000);
 const WHOLESALE = { id: 7, name: 'Mayorista', is_active: true, discount_percentage: 10 };
 const DEALER = { id: 8, name: 'Distribuidor', is_active: true, discount_percentage: 20 };
 const tiered = (base: ReturnType<typeof product>, ...tierIds: number[]) => ({
@@ -763,5 +764,156 @@ describe('Venta en tabla (QUI-1224)', () => {
     search.codeSettled();
     await enter('7700002');
     expect(codes).toEqual(['7700001', '7700002']);
+  });
+
+  describe('cambios seguidos en una orden guardada', () => {
+    const SAVE_MS = 60;
+    const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    type SavedLine = { product_id: number; quantity: number; final_unit_price: number };
+
+    /** Servidor simulado: guarda la lista completa que recibe y la devuelve con ids nuevos. */
+    async function openSavedOrder() {
+      const catalog = [RICE, OIL, SUGAR].map((p) => ({ ...p, allow_pos_price_override: true }));
+      let rows: SavedLine[] = [
+        { product_id: 2, quantity: 1, final_unit_price: 11900 },
+        { product_id: 1, quantity: 1, final_unit_price: 5000 },
+      ];
+      let nextId = 1;
+      const order = () => ({
+        id: 90, order_number: 'ORD90', state: 'draft', notes: '', order_promotions: [], coupon_uses: [],
+        order_items: rows.map((row) => ({
+          ...row,
+          id: nextId++,
+          unit_price: row.final_unit_price,
+          total_price: row.final_unit_price * row.quantity,
+          tax_amount_item: 0,
+          products: catalog.find((p) => p.id === String(row.product_id)),
+        })),
+      });
+      const reject = { next: false };
+      const api = TestBed.inject(PosApiService) as unknown as Record<string, unknown>;
+      const save = jasmine.createSpy('updateOrderItems').and.callFake((_id: number, items: SavedLine[]) =>
+        timer(SAVE_MS).pipe(
+          map(() => {
+            if (reject.next) {
+              reject.next = false;
+              throw new Error('sin red');
+            }
+            rows = items;
+            return { id: 90 };
+          }),
+        ),
+      );
+      api['updateOrderItems'] = save;
+      api['getOrderById'] = () => timer(SAVE_MS).pipe(map(order));
+
+      const fixture = await mount(SaleHost);
+      const host = fixture.componentInstance;
+      const cart = TestBed.inject(PosCartService);
+      spyOn(host.document(), 'canOverridePrices').and.returnValue(true);
+      document.body.appendChild(fixture.nativeElement);
+      await firstValueFrom(cart.loadFromOrder(order()));
+      await settle(fixture);
+      const cell = (index: number) =>
+        fixture.nativeElement.querySelectorAll('.line__price input')[index] as HTMLInputElement;
+      const write = (index: number, text: string) => {
+        cell(index).focus();
+        typePrice(cell(index), text);
+      };
+      const finish = async () => {
+        await later(SAVE_MS * 7);
+        await settle(fixture);
+      };
+      const prices = () => rows.map((row) => row.final_unit_price);
+      return { fixture, host, cart, cell, write, finish, prices, save, reject, rows: () => rows };
+    }
+
+    it('dos precios seguidos quedan los dos', async () => {
+      const { fixture, cart, cell, write, finish, prices, save } = await openSavedOrder();
+      write(0, '10000');
+      write(1, '4000');
+      cell(1).blur();
+      await finish();
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(prices()).toEqual([10000, 4000]);
+      expect(cart.getCurrentState().items.map((item) => item.finalPrice)).toEqual([10000, 4000]);
+      expect([cell(0).value, cell(1).value]).toEqual(['10.000', '4.000']);
+      expect(cart.loading()).toBeFalse();
+      fixture.nativeElement.remove();
+    });
+
+    it('lo que se está escribiendo no se pierde cuando llega la respuesta del anterior', async () => {
+      const { fixture, cell, write, finish, prices } = await openSavedOrder();
+      write(0, '9000');
+      write(1, '3000');
+      const writing = cell(1);
+      await finish();
+      expect(prices()).toEqual([9000, 5000]);
+      expect(cell(1)).toBe(writing);
+      expect(document.activeElement).toBe(writing);
+      expect(writing.value).toBe('3.000');
+      writing.blur();
+      await finish();
+      expect(prices()).toEqual([9000, 3000]);
+      fixture.nativeElement.remove();
+    });
+
+    it('la cantidad y la nota cambiadas mientras se guarda un precio no se pierden', async () => {
+      const { fixture, host, cart, cell, write, finish, rows } = await openSavedOrder();
+      write(0, '7000');
+      cell(0).blur();
+      const rice = cart.getCurrentState().items[1].id;
+      host.document().updateQuantity(rice, 3);
+      cart.updateNotes('Entregar en la puerta').subscribe();
+      await finish();
+      const state = cart.getCurrentState();
+      expect(state.items[0].finalPrice).toBe(7000);
+      expect(state.items.find((item) => item.id === rice)?.quantity).toBe(3);
+      expect(state.notes).toBe('Entregar en la puerta');
+      // El siguiente guardado ya lleva esa cantidad.
+      write(0, '6000');
+      cell(0).blur();
+      await finish();
+      expect(rows().map((row) => [row.final_unit_price, row.quantity])).toEqual([[6000, 1], [5000, 3]]);
+      expect(cart.getCurrentState().notes).toBe('Entregar en la puerta');
+      fixture.nativeElement.remove();
+    });
+
+    it('agregar otro producto mientras se guarda un precio conserva el precio', async () => {
+      const { fixture, cart, cell, write, finish, rows } = await openSavedOrder();
+      write(0, '7000');
+      cell(0).blur();
+      cart.addToCart({ product: SUGAR, quantity: 1 } as never).subscribe();
+      await finish();
+      expect(rows().find((row) => row.product_id === 2)?.final_unit_price).toBe(7000);
+      expect(rows().map((row) => row.product_id).sort()).toEqual([1, 2, 3]);
+      fixture.nativeElement.remove();
+    });
+
+    it('F9 no cobra si uno de los precios en espera se rechazó, y el otro queda', async () => {
+      const { fixture, host, cell, write, finish, prices, reject } = await openSavedOrder();
+      reject.next = true;
+      write(0, '10000');
+      write(1, '4000');
+      host.document().handleShortcut(new KeyboardEvent('keydown', { key: 'F9' }));
+      await finish();
+      expect(host.charged).toBe(0);
+      expect(prices()).toEqual([11900, 4000]);
+      expect([cell(0).value, cell(1).value]).toEqual(['11.900', '4.000']);
+      host.document().handleShortcut(new KeyboardEvent('keydown', { key: 'F9' }));
+      expect(host.charged).toBe(1);
+      fixture.nativeElement.remove();
+    });
+
+    it('vaciar mientras se guarda un precio no vuelve a traer la orden', async () => {
+      const { fixture, cart, cell, write, finish } = await openSavedOrder();
+      write(0, '7000');
+      cell(0).blur();
+      cart.clearCart().subscribe();
+      await finish();
+      expect(cart.getCurrentState().items).toEqual([]);
+      expect(cart.getCurrentState().linkedOrderId).toBeNull();
+      fixture.nativeElement.remove();
+    });
   });
 });

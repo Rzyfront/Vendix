@@ -65,6 +65,7 @@ export const POP_CART_TOTALS = `          <div class="space-y-1.5 mb-4">
               <div class="flex items-center gap-2">
                 <input
                   type="number"
+                  data-scan-guard
                   class="w-20 px-2 py-0.5 text-right border border-border rounded bg-surface focus:outline-none focus:ring-1 focus:ring-primary"
                   [ngModel]="discountAmount()"
                   (ngModelChange)="updateGeneralDiscount($event)"

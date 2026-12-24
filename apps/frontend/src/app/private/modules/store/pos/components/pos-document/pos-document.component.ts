@@ -467,7 +467,11 @@ ${POS_CART_LINE_QUANTITY}
                   }
                 }
               </div>
-              <span class="line__discount num" role="cell">
+              <span
+                class="line__discount num"
+                role="cell"
+                [class.has-discount]="getItemDiscountAmount(item) > 0"
+              >
                 <small class="line__tag">Descuento</small>
                 {{ getItemDiscountAmount(item) > 0 ? '-' + formatCurrency(getItemDiscountAmount(item)) : '—' }}
               </span>
@@ -1037,11 +1041,18 @@ export class PosDocumentComponent extends PosCartComponent {
     if (this.cartService.loading()) {
       // En una orden guardada el precio viaja al servidor: se cobra cuando quedó.
       const before = this.cartService.getCurrentState();
+      const rejected = this.cartService.rejectedSaveCount();
       this.waitingToCharge = true;
       await this.cartSaved();
       this.waitingToCharge = false;
-      // Si el servidor lo rechazó, el carrito no cambió: el cajero lo revisa antes de cobrar.
-      if (this.destroyRef.destroyed || this.cartService.getCurrentState() === before) return;
+      // Si el servidor rechazó alguno, el cajero lo revisa antes de cobrar.
+      if (
+        this.destroyRef.destroyed ||
+        this.cartService.rejectedSaveCount() !== rejected ||
+        this.cartService.getCurrentState() === before
+      ) {
+        return;
+      }
       if (this.isEmpty() || this.isCharging()) return;
     }
     if (this.isQuotationMode()) this.quote.emit();

@@ -368,6 +368,27 @@ describe('Compra en tabla (QUI-1224)', () => {
     el.remove();
   });
 
+  it('leer con el cursor en el descuento general no lo cambia y agrega el producto', async () => {
+    const { fixture, host, cart, el } = await mount();
+    document.body.appendChild(el);
+    scan(host.search(), '770001');
+    await settle(fixture);
+    const discount = el.querySelector('input[data-scan-guard]') as HTMLInputElement;
+    discount.focus();
+    discount.value = '500';
+    discount.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle(fixture);
+    const before = cart.currentState.summary.total;
+    await pause();
+    readInto(discount, '770002');
+    await settle(fixture);
+    expect(discount.value).toBe('500');
+    expect(host.document().discountAmount()).toBe(500);
+    expect(cart.currentState.items.map((item) => item.product.name)).toEqual(['Aceite', 'Arroz']);
+    expect(cart.currentState.summary.total).toBeGreaterThan(before);
+    el.remove();
+  });
+
   it('por peso: un código que empieza en 0 no borra la línea ni cambia su cantidad', async () => {
     const { fixture, host, cart, el } = await mount();
     document.body.appendChild(el);
