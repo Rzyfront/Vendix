@@ -3,6 +3,7 @@ import {
   buildRouteReconciliation,
   buildStopsData,
   computeRouteTotals,
+  deriveExpectedCollection,
   derivePendingAmount,
   deriveStopIsPrepaid,
   resolveIsPrepaid,
@@ -334,5 +335,65 @@ describe('derivePendingAmount', () => {
   it('falls back to grand_total without an order balance, 0 without a note', () => {
     expect(derivePendingAmount(stop({ grand_total: 80 }))).toBe(80);
     expect(derivePendingAmount(stop(null))).toBe(0);
+  });
+});
+
+describe('deriveExpectedCollection (QUI-1376)', () => {
+  it('a rejected or released stop expects nothing', () => {
+    expect(deriveExpectedCollection({ grand_total: 595, result: 'rejected' })).toBe(0);
+    expect(deriveExpectedCollection({ grand_total: 595, result: 'released' })).toBe(0);
+  });
+
+  it('what was paid before the route is not expected again, before or after collecting', () => {
+    const half_paid = { grand_total: 595, order_remaining_balance: 395 };
+    expect(deriveExpectedCollection(half_paid)).toBe(395);
+    expect(
+      deriveExpectedCollection({
+        ...half_paid,
+        result: 'delivered',
+        collected_amount: 395,
+        order_remaining_balance: 0,
+      }),
+    ).toBe(395);
+  });
+
+  it('what the customer withheld is not money the driver brings', () => {
+    expect(
+      deriveExpectedCollection({
+        grand_total: 595,
+        result: 'delivered',
+        collected_amount: 582.5,
+        withholding_amount: 12.5,
+        order_remaining_balance: 0,
+      }),
+    ).toBe(582.5);
+  });
+
+  it('a delivered_only partial expects what was delivered, to the cent', () => {
+    expect(
+      deriveExpectedCollection({
+        grand_total: 140.3,
+        result: 'partial',
+        partial_collection_mode: 'delivered_only',
+        undelivered_amount: 81.47,
+      }),
+    ).toBe(58.83);
+  });
+
+  it('a rejected prepaid stop does not count as prepaid', () => {
+    expect(
+      aggregateRouteTotals([
+        {
+          is_prepaid: true,
+          result: 'rejected',
+          dispatch_note_grand_total: 595,
+          collected_amount: 0,
+          anticipo_amount: 0,
+          change_amount: 0,
+          withholding_amount: 0,
+          credit_amount: 0,
+        } as any,
+      ]).total_prepaid,
+    ).toBe(0);
   });
 });

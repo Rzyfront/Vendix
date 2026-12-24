@@ -66,6 +66,40 @@ export class PartialStopItemDto {
   @IsString()
   @MaxLength(255)
   disposition_reason?: string;
+
+  /**
+   * QUI-1376 — serials that were NOT delivered. Required when the line carries
+   * serials and only part of it comes back.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  serial_number_ids?: number[];
+}
+
+const toAmount = ({ value }: { value: unknown }) =>
+  value === null || value === undefined || value === '' ? 0 : Number(value);
+
+/** Combined collection (QUI-1376): amount per payment method. */
+export class StopPaymentBreakdownDto {
+  @IsOptional()
+  @Transform(toAmount)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  cash?: number;
+
+  @IsOptional()
+  @Transform(toAmount)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  transfer?: number;
+
+  @IsOptional()
+  @Transform(toAmount)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  card?: number;
 }
 
 /**
@@ -150,6 +184,15 @@ export class SettleStopDto {
   @IsString()
   @MaxLength(40)
   payment_method?: string;
+
+  /**
+   * QUI-1376 — the customer paid with more than one method: amount of each one.
+   * Must add up to `collected_amount`; `payment_method` is then ignored.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => StopPaymentBreakdownDto)
+  payment_breakdown?: StopPaymentBreakdownDto;
 
   @IsOptional()
   @IsString()

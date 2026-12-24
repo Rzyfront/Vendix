@@ -815,11 +815,39 @@ export class DispatchRoutesService {
       };
     });
 
+    await this.attachLineSerials(stops_with_alias);
+
     const reconciliation = this.buildReconciliation({
       ...route,
       stops: stops_with_alias,
     });
     return { ...route, stops: stops_with_alias, reconciliation };
+  }
+
+  /**
+   * QUI-1376 — serials of each remisión line, so the partial delivery can ask
+   * which ones were not delivered. Only lines with serials get the field.
+   */
+  private async attachLineSerials(stops: any[]): Promise<void> {
+    const lines: any[] = stops.flatMap(
+      (stop) => stop.dispatch_note?.dispatch_note_items ?? [],
+    );
+    if (lines.length === 0) return;
+    const links = await this.prisma.sales_document_serials.findMany({
+      where: {
+        document_item_type: 'dispatch_note_item',
+        document_item_id: { in: lines.map((line) => line.id) },
+      },
+      select: {
+        document_item_id: true,
+        serial: { select: { id: true, serial_number: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const line of lines) {
+      const own = links.filter((link) => link.document_item_id === line.id);
+      if (own.length > 0) line.serials = own.map((link) => link.serial);
+    }
   }
 
   /**
@@ -844,6 +872,11 @@ export class DispatchRoutesService {
       dispatch_note_grand_total: Number(stop.dispatch_note?.grand_total ?? 0),
       partial_collection_mode: stop.partial_collection_mode,
       undelivered_amount: Number(stop.undelivered_amount ?? 0),
+      withholding_amount: Number(stop.withholding_amount ?? 0),
+      order_remaining_balance:
+        stop.dispatch_note?.order?.remaining_balance == null
+          ? null
+          : Number(stop.dispatch_note.order.remaining_balance),
     }));
 
     return buildRouteReconciliation(stops, {

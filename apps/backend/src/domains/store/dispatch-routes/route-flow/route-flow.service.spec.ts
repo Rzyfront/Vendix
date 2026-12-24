@@ -121,7 +121,6 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       listOpenSessions: jest.fn().mockResolvedValue([]),
       emitPaymentReceived: jest.fn(),
       emitCreditSale: jest.fn(),
-      emitRefundCompleted: jest.fn(),
       emitWithholding: jest.fn(),
     };
 
@@ -129,7 +128,10 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
     // Single order-state writer: the route defers to this reconciler (invoked by
     // the dispatch_note.delivered listener), never writing orders.state itself.
-    orderFlowServiceMock = { reconcileOrderFromDispatch: jest.fn() };
+    orderFlowServiceMock = {
+      reconcileOrderFromDispatch: jest.fn(),
+      applyDispatchCodPayment: jest.fn().mockResolvedValue(null),
+    };
 
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(context);
 
@@ -347,7 +349,6 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
     expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
     expect(cashSettlementMock.emitCreditSale).not.toHaveBeenCalled();
-    expect(cashSettlementMock.emitRefundCompleted).not.toHaveBeenCalled();
     expect(cashSettlementMock.emitWithholding).not.toHaveBeenCalled();
 
     // The stop is still updated (settlement recorded) even when prepaid.

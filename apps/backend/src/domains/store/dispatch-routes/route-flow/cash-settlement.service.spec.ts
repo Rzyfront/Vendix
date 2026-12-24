@@ -239,6 +239,28 @@ describe('CashSettlementService — cierre de planilla contra caja', () => {
     });
   });
 
+  it('QUI-1376: un cobro combinado entra al cajón repartido por medio', async () => {
+    const { service, tx } = build();
+    await service.recordRouteCloseMovements(tx, {
+      ...base,
+      stops: [
+        stop(1),
+        stop(2, {
+          payment_method: 'mixed',
+          collected_amount: 595,
+          payment_breakdown: { cash: 300, transfer: 295 },
+        }),
+      ],
+    });
+    const amounts = tx.cash_register_movements.create.mock.calls.map(
+      ([{ data }]: any[]) => [data.payment_method, data.amount],
+    );
+    expect(amounts).toEqual([
+      ['cash', 400],
+      ['transfer', 295],
+    ]);
+  });
+
   it('A1/B20: cobro sin método en una parada se trata como cash solo en el cierre de ruta (no falla la planilla) y avisa', async () => {
     const { service, tx } = build();
     const warn = jest
@@ -336,42 +358,6 @@ describe('CashSettlementService.listOpenSessions — B20 sesiones de quien liqui
       store_id: 12,
       status: 'open',
     });
-  });
-});
-
-describe('CashSettlementService.emitRefundCompleted — vuelto en ruta (QUI-893)', () => {
-  it('no escribe movimiento de caja: el recaudo ya es neto del vuelto', async () => {
-    const prisma = {
-      refunds: { create: jest.fn().mockResolvedValue({ id: 61 }) },
-      cash_register_movements: { create: jest.fn(), findFirst: jest.fn() },
-      cash_register_sessions: { findFirst: jest.fn() },
-    };
-    const eventEmitter = { emit: jest.fn() };
-    const sessions = { assertSessionForSales: jest.fn() };
-    const service = new CashSettlementService(
-      prisma as any,
-      eventEmitter as any,
-      sessions as any,
-    );
-
-    await service.emitRefundCompleted({
-      store_id: 12,
-      route_id: 3,
-      stop_id: 5,
-      dispatch_note_id: 8,
-      sales_order_id: 900,
-      amount: 5000,
-      user_id: 7,
-      reason: 'Cambio/devolución en ruta',
-    } as any);
-
-    expect(prisma.cash_register_movements.create).not.toHaveBeenCalled();
-    expect(prisma.cash_register_sessions.findFirst).not.toHaveBeenCalled();
-    expect(sessions.assertSessionForSales).not.toHaveBeenCalled();
-    expect(eventEmitter.emit).toHaveBeenCalledWith(
-      'refund.completed',
-      expect.objectContaining({ source_type: 'dispatch_route_change', amount: 5000 }),
-    );
   });
 });
 

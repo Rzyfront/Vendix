@@ -12,6 +12,7 @@ import {
   dispatch_route_partial_collection_enum,
   dispatch_route_status_enum,
   dispatch_route_stop_status_enum,
+  sales_document_item_type_enum,
 } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { resolveCustomerSnapshotName } from '../../../../common/helpers/customer-display-name.helper';
@@ -23,7 +24,10 @@ import {
   PaymentReceivedInput,
 } from './cash-settlement.service';
 import { PdfExportService } from './pdf-export.service';
-import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import {
+  OrderFlowService,
+  type DispatchCodPaymentResult,
+} from '../../orders/order-flow/order-flow.service';
 import { assertCreditSaleTakesPayments } from '../../orders/order-flow/credit-sale-closed.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
@@ -46,6 +50,10 @@ import {
 import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
 import { buildCustomerReturnNoteData } from '../../dispatch-notes/utils/customer-return-note.builder';
+import {
+  MIXED_PAYMENT_METHOD,
+  breakdownLines,
+} from '../utils/stop-payment-breakdown';
 import { computeCashCollected } from '../../analytics/analytics-metrics.contract';
 import {
   PRINT_DEFAULTS,
@@ -133,6 +141,8 @@ const SETTLE_STOP_INCLUDE = {
           product_id: true,
           product_variant_id: true,
           location_id: true,
+          lot_serial: true,
+          sales_order_item_id: true,
           ordered_quantity: true,
           dispatched_quantity: true,
           unit_price: true,
@@ -166,6 +176,8 @@ interface PartialReturnLine {
   product_id: number;
   product_variant_id: number | null;
   location_id: number | null;
+  lot_serial: string | null;
+  sales_order_item_id: number | null;
   ordered_quantity: number;
   undelivered_quantity: number;
   unit_price: number;
@@ -176,6 +188,8 @@ interface PartialReturnLine {
   reason_note?: string;
   disposition: 'restock' | 'discard';
   disposition_reason?: string;
+  /** Serials that come back with the line (only lines dispatched with them). */
+  serial_ids?: number[];
 }
 
 /** Validated partial-delivery data of a settle (QUI-1127). */
@@ -220,6 +234,7 @@ interface PreparedStopRelease {
   kind: 'release';
   route_id: number;
   stop_id: number;
+  store_id: number;
   user_id: number | undefined;
   from_status: dispatch_route_stop_status_enum;
   reason: string;
@@ -1053,6 +1068,7 @@ export class RouteFlowService {
 
     // Validate amounts
     const net = Number(stop.dispatch_note.grand_total);
+    dto = this.normalizePaymentBreakdown(dto);
     const collected = Number(dto.collected_amount || 0);
     const withholding = Number(dto.withholding_amount || 0);
     const anticipo = Number(dto.anticipo_amount || 0);
@@ -1066,7 +1082,10 @@ export class RouteFlowService {
     // QUI-1127: validate the undelivered lines and value the return.
     const partial =
       dto.result === 'partial'
-        ? this.preparePartial(dto, stop, stopOwesNothing)
+        ? await this.withReturnedSerials(
+            this.preparePartial(dto, stop, stopOwesNothing),
+            dto,
+          )
         : null;
 
     // Ya pagada: no se cobra NADA sobre ella, sea cual sea el resultado
@@ -1087,6 +1106,19 @@ export class RouteFlowService {
         dto.result === 'delivered' || dto.result === 'partial'
           ? `Esta orden ya está pagada: no hay nada que recaudar (recibiste ${total_paid + withholding}). Entrégala con recaudo 0.`
           : `Esta orden ya está pagada: no se registra cobro sobre ella (recibiste ${total_paid + withholding}).`,
+      );
+    }
+
+    // QUI-1376 — lo que no se entrega no se cobra: un rechazo o una liberación
+    // con dinero creaba un pago que el cierre de caja nunca recibía.
+    if (
+      dto.result !== 'delivered' &&
+      dto.result !== 'partial' &&
+      toCents(total_paid + withholding) > 0
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_COLLECTION_MISMATCH,
+        'Esta remisión no se entregó: deja el recaudo en 0. Si el cliente recibió algo, usa «Entrega parcial».',
       );
     }
 
@@ -1208,6 +1240,35 @@ export class RouteFlowService {
     };
   }
 
+  /**
+   * Recaudo combinado: las partes suman lo recaudado. Con un solo medio queda
+   * como un cobro normal de ese medio.
+   */
+  private normalizePaymentBreakdown(dto: SettleStopDto): SettleStopDto {
+    const { payment_breakdown, ...rest } = dto;
+    if (!payment_breakdown) return dto;
+    const lines = breakdownLines(payment_breakdown);
+    if (lines.length === 0) return rest;
+    if (lines.length === 1) return { ...rest, payment_method: lines[0].method };
+    const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
+    const total = lines.reduce((sum, line) => sum + cents(line.amount), 0);
+    if (total !== cents(dto.collected_amount) || cents(dto.anticipo_amount) > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_COLLECTION_MISMATCH,
+        `Lo recibido por cada medio de pago (${total / 100}) debe sumar el recaudo (${
+          cents(dto.collected_amount) / 100 + cents(dto.anticipo_amount) / 100
+        }).`,
+      );
+    }
+    return {
+      ...rest,
+      payment_method: MIXED_PAYMENT_METHOD,
+      payment_breakdown: Object.fromEntries(
+        lines.map((line) => [line.method, line.amount]),
+      ),
+    };
+  }
+
   private partialInvalid(message: string, details?: Record<string, unknown>) {
     return new VendixHttpException(
       ErrorCodes.DISPATCH_ROUTE_PARTIAL_INVALID,
@@ -1239,6 +1300,8 @@ export class RouteFlowService {
       product_id: number;
       product_variant_id: number | null;
       location_id: number | null;
+      lot_serial?: string | null;
+      sales_order_item_id?: number | null;
       ordered_quantity: number | null;
       dispatched_quantity: number;
       unit_price: unknown;
@@ -1301,6 +1364,8 @@ export class RouteFlowService {
         product_id: line.product_id,
         product_variant_id: line.product_variant_id,
         location_id: line.location_id,
+        lot_serial: line.lot_serial ?? null,
+        sales_order_item_id: line.sales_order_item_id ?? null,
         ordered_quantity: qty,
         undelivered_quantity: qty,
         unit_price,
@@ -1365,6 +1430,62 @@ export class RouteFlowService {
   }
 
   /**
+   * Lines dispatched with serials: which ones come back (QUI-1376). The whole
+   * line brings back all of them; part of it needs the user's choice, because
+   * nobody else knows which unit the customer kept.
+   */
+  private async withReturnedSerials(
+    partial: PartialSettlePlan,
+    dto: SettleStopDto,
+  ): Promise<PartialSettlePlan> {
+    const links = await this.prisma.sales_document_serials.findMany({
+      where: {
+        document_item_type: sales_document_item_type_enum.dispatch_note_item,
+        document_item_id: {
+          in: partial.lines.map((l) => l.dispatch_note_item_id),
+        },
+      },
+      select: {
+        document_item_id: true,
+        serial_number_id: true,
+        serial: { select: { serial_number: true } },
+      },
+    });
+    if (links.length === 0) return partial;
+    return {
+      ...partial,
+      lines: partial.lines.map((line) => {
+        const own = links.filter(
+          (link) => link.document_item_id === line.dispatch_note_item_id,
+        );
+        if (own.length === 0) return line;
+        const asked = new Set(
+          dto.partial_items?.find(
+            (item) => item.dispatch_note_item_id === line.dispatch_note_item_id,
+          )?.serial_number_ids ?? [],
+        );
+        const back =
+          line.undelivered_quantity >= own.length
+            ? own
+            : own.filter((link) => asked.has(link.serial_number_id));
+        if (back.length !== Math.min(line.undelivered_quantity, own.length)) {
+          throw this.partialInvalid(
+            `Elige ${line.undelivered_quantity} serial(es) no entregado(s) del ítem #${line.dispatch_note_item_id}.`,
+          );
+        }
+        return {
+          ...line,
+          serial_ids: back.map((link) => link.serial_number_id),
+          lot_serial: back
+            .map((link) => link.serial.serial_number)
+            .join(', ')
+            .slice(0, 100),
+        };
+      }),
+    };
+  }
+
+  /**
    * Writes of a prepared settle, inside the caller's transaction. Returns the
    * updated stop and the `dispatch_note.delivered` payload to emit AFTER the
    * transaction commits (`null` ⇒ no transition, no emit).
@@ -1374,6 +1495,7 @@ export class RouteFlowService {
     plan: PreparedStopSettle,
   ): Promise<AppliedSettle> {
     const { dto, stop } = plan;
+    await this.lockOpenRouteInTx(tx, plan.route_id, plan.store_id);
 
     // QUI-1361 — con la orden bloqueada: si alguien canceló la venta a crédito
     // mientras se liquidaba la parada, no se registra el recaudo.
@@ -1416,6 +1538,13 @@ export class RouteFlowService {
         withholding_amount: plan.withholding,
         withholding_breakdown: dto.withholding_breakdown as any,
         payment_method: dto.payment_method,
+        ...(dto.payment_breakdown
+          ? {
+              payment_breakdown: {
+                ...dto.payment_breakdown,
+              } as Prisma.InputJsonObject,
+            }
+          : {}),
         notes: dto.notes,
         ...(plan.partial && returnNote
           ? {
@@ -1555,7 +1684,7 @@ export class RouteFlowService {
       tx,
     );
     const now = new Date();
-    return tx.dispatch_notes.create({
+    const created = await tx.dispatch_notes.create({
       data: {
         ...buildCustomerReturnNoteData({
           store_id: plan.store_id,
@@ -1573,6 +1702,8 @@ export class RouteFlowService {
             product_id: l.product_id,
             product_variant_id: l.product_variant_id,
             location_id: l.location_id,
+            lot_serial: l.lot_serial,
+            sales_order_item_id: l.sales_order_item_id,
             ordered_quantity: l.ordered_quantity,
             dispatched_quantity: l.undelivered_quantity,
             unit_price: l.unit_price,
@@ -1587,8 +1718,26 @@ export class RouteFlowService {
         confirmed_at: now,
         confirmed_by_user_id: plan.user_id,
       },
-      select: { id: true, dispatch_number: true },
+      select: {
+        id: true,
+        dispatch_number: true,
+        dispatch_note_items: { select: { id: true }, orderBy: { id: 'asc' } },
+      },
     });
+    // Los seriales que vuelven pasan a la línea de la devolución: así la entrega
+    // no los marca vendidos y al recibirla regresan a bodega.
+    for (const [index, line] of partial.lines.entries()) {
+      if (!line.serial_ids?.length) continue;
+      await tx.sales_document_serials.updateMany({
+        where: {
+          document_item_type: sales_document_item_type_enum.dispatch_note_item,
+          document_item_id: line.dispatch_note_item_id,
+          serial_number_id: { in: line.serial_ids },
+        },
+        data: { document_item_id: created.dispatch_note_items[index].id },
+      });
+    }
+    return created;
   }
 
   /**
@@ -1607,7 +1756,7 @@ export class RouteFlowService {
     const { stop, dto, store_id, user_id } = plan;
     const id = plan.route_id;
     const stopId = plan.stop_id;
-    const { change, withholding, net } = plan;
+    const { withholding, net } = plan;
 
     // Emit domain events to drive accounting / AR / notifications.
     // Only for non-prepaid stops with actual collection (DERIVED prepaid).
@@ -1615,42 +1764,15 @@ export class RouteFlowService {
       const paymentInput = plan.paymentInput;
       if (paymentInput) {
         await this.runPostCommit(plan, 'payment.received', () =>
-          this.cashSettlement.emitPaymentReceived(paymentInput, {
-            cashMovementHandled: true,
-          }),
+          this.registerAndAnnounceCollection(plan, paymentInput),
         );
       }
       // No hay rama de venta a crédito: una parada entregada está cobrada al
       // 100% (o es prepaga), así que la liquidación nunca genera
       // `accounts_receivable` ni emite `credit_sale.created`.
-      if (change > 0) {
-        await this.runPostCommit(plan, 'refund.completed', () =>
-          this.cashSettlement.emitRefundCompleted({
-            store_id,
-            route_id: id,
-            stop_id: stopId,
-            dispatch_note_id: stop.dispatch_note_id,
-            sales_order_id: stop.dispatch_note.sales_order_id,
-            amount: change,
-            user_id,
-            reason: 'Cambio/devolución en ruta',
-          }),
-        );
-      }
       if (withholding > 0) {
         // Withholding suffered by the store: persist withholding_calculations
         // (role='suffered'). Fall back to retefuente if the breakdown is absent.
-        const breakdown =
-          (dto.withholding_breakdown as {
-            retefuente?: number;
-            reteiva?: number;
-            reteica?: number;
-          }) || {};
-        const hasBreakdown =
-          Number(breakdown.retefuente || 0) +
-            Number(breakdown.reteiva || 0) +
-            Number(breakdown.reteica || 0) >
-          0;
         await this.runPostCommit(plan, 'withholding', () =>
           this.cashSettlement.emitWithholding({
             store_id,
@@ -1660,8 +1782,13 @@ export class RouteFlowService {
             dispatch_note_id: stop.dispatch_note_id,
             customer_id: stop.dispatch_note.customer_id,
             sales_order_id: stop.dispatch_note.sales_order_id,
-            net_amount: net,
-            breakdown: hasBreakdown ? breakdown : { retefuente: withholding },
+            order_id: stop.dispatch_note.order_id ?? null,
+            net_amount:
+              plan.partial?.collection_mode === 'delivered_only'
+                ? Math.round((net - plan.partial.undelivered_amount) * 100) /
+                  100
+                : net,
+            breakdown: this.withholdingBreakdownOf(plan),
             user_id,
           }),
         );
@@ -1684,6 +1811,91 @@ export class RouteFlowService {
     this.logger.log(
       `Parada #${stopId} liquidada: result=${dto.result} collected=${plan.collected} withholding=${withholding}`,
     );
+  }
+
+  /**
+   * Registra el recaudo de la parada en la orden y, con el pago ya creado,
+   * emite `payment.received` (QUI-1376). El asiento y la comisión se atan al
+   * `payment_id`: sin él, el segundo recaudo de la tienda se tomaba por
+   * repetido y se perdía. Si el registro falla, el evento sale sin pago y el
+   * puente (`PaymentFromDispatchRouteListener`, idempotente) lo reintenta.
+   */
+  private async registerAndAnnounceCollection(
+    plan: PreparedStopSettle,
+    paymentInput: PaymentReceivedInput,
+  ): Promise<void> {
+    const key = `dispatch_route_stop:${plan.stop_id}`;
+    const lines = breakdownLines(plan.dto.payment_breakdown);
+    // Un pago por medio; la retención es una sola y va con el primero.
+    const payments =
+      lines.length > 1
+        ? lines.map((line, index) => ({
+            ...paymentInput,
+            amount: line.amount,
+            payment_method: line.method,
+            ...(index > 0
+              ? {
+                  withholding_breakdown: undefined,
+                  correlation_key: `${key}:${line.method}`,
+                }
+              : {}),
+          }))
+        : [paymentInput];
+
+    for (const [index, payment] of payments.entries()) {
+      let registered: DispatchCodPaymentResult | null = null;
+      try {
+        registered = await this.orderFlowService.applyDispatchCodPayment({
+          storeId: plan.store_id,
+          dispatchNoteId: payment.dispatch_note_id,
+          stopId: plan.stop_id,
+          amount: payment.amount,
+          correlationKey: payment.correlation_key ?? key,
+          currency: 'COP',
+          paymentMethod: payment.payment_method,
+          collectedByUserId: plan.user_id ?? null,
+          ...(index === 0 && plan.withholding > 0
+            ? {
+                withholdingAmount: plan.withholding,
+                withholdingBreakdown: this.withholdingBreakdownOf(plan),
+              }
+            : {}),
+        });
+      } catch (err) {
+        this.logger.error(
+          `Ruta #${plan.route_id} parada #${plan.stop_id}: no se pudo registrar el pago en la orden; lo reintenta el evento: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+          err instanceof Error ? err.stack : undefined,
+        );
+      }
+      if (registered?.already_registered) continue;
+      await this.cashSettlement.emitPaymentReceived(
+        { ...payment, ...(registered ? { registered } : {}) },
+        { cashMovementHandled: true },
+      );
+    }
+    // Con el saldo de la orden ya abonado: lo pagado antes de la ruta deja de
+    // contarse como pendiente de recaudo.
+    await this.refreshRouteTotals(this.prisma, plan.route_id);
+  }
+
+  /** Desglose de la retención de la parada; sin él, todo es retefuente. */
+  private withholdingBreakdownOf(plan: PreparedStopSettle): {
+    retefuente?: number;
+    reteiva?: number;
+    reteica?: number;
+  } {
+    const breakdown = plan.dto.withholding_breakdown as
+      | { retefuente?: number; reteiva?: number; reteica?: number }
+      | undefined;
+    const total =
+      Number(breakdown?.retefuente || 0) +
+      Number(breakdown?.reteiva || 0) +
+      Number(breakdown?.reteica || 0);
+    return breakdown && total > 0
+      ? breakdown
+      : { retefuente: plan.withholding };
   }
 
   /**
@@ -1756,10 +1968,36 @@ export class RouteFlowService {
       kind: 'release',
       route_id: route.id,
       stop_id: stopId,
+      store_id: this.getStoreId(),
       user_id,
       from_status: stop.status,
       reason,
     };
+  }
+
+  /**
+   * Bloquea la planilla y comprueba que sigue en ruta: liquidar mientras otro
+   * equipo la cierra o la anula dejaba cobros fuera del cuadre (QUI-1376).
+   * Mismo orden de bloqueo que `close`: primero la planilla.
+   */
+  private async lockOpenRouteInTx(
+    tx: Prisma.TransactionClient,
+    route_id: number,
+    store_id: number,
+  ): Promise<void> {
+    const [route] = await tx.$queryRaw<{ status: string }[]>`
+      SELECT status FROM dispatch_routes
+      WHERE id = ${route_id} AND store_id = ${store_id}
+      FOR UPDATE
+    `;
+    if (route && ['closed', 'voided'].includes(route.status)) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_STOP_ALREADY_SETTLED,
+        route.status === 'closed'
+          ? 'La planilla ya se cerró en otro equipo. Recárgala para ver cómo quedó.'
+          : 'La planilla ya se anuló en otro equipo. Recárgala para ver cómo quedó.',
+      );
+    }
   }
 
   /**
@@ -1778,6 +2016,7 @@ export class RouteFlowService {
     tx: Prisma.TransactionClient,
     plan: PreparedStopRelease,
   ) {
+    await this.lockOpenRouteInTx(tx, plan.route_id, plan.store_id);
     // Same conditional write as the settle (see applySettleInTx).
     const guard = await tx.dispatch_route_stops.updateMany({
       where: {
@@ -2174,7 +2413,10 @@ export class RouteFlowService {
       total_credit = agg.total_credit;
       // cash_variance = declared_cash - cash collected (fórmula única en el
       // contrato de analytics; solo efectivo de paradas no prepagas).
-      cash_variance = declared_cash - computeCashCollected(fresh.stops);
+      cash_variance =
+        Math.round(
+          (declared_cash - computeCashCollected(fresh.stops)) * 100,
+        ) / 100;
 
       let settlement_cash_user_id: number | undefined;
       if (session_id) {
@@ -2204,6 +2446,8 @@ export class RouteFlowService {
         });
       }
 
+      // «A cobrar» y «prepagado» quedan con el saldo vivo del cierre.
+      await this.refreshRouteTotals(tx, id);
       const updated_route = await tx.dispatch_routes.update({
         where: { id },
         data: {
@@ -2429,7 +2673,9 @@ export class RouteFlowService {
         route_id: route.id,
         route_number: route.route_number,
         store_id,
-        organization_id: route.stores?.organization_id,
+        organization_id:
+          route.stores?.organization_id ??
+          RequestContextService.getContext()?.organization_id,
         transporter_supplier_id: carrier_id,
         gross_cost,
         deliveries_count,
@@ -2461,13 +2707,15 @@ export class RouteFlowService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await this.lockOpenRouteInTx(tx, id, store_id);
       // Auto-release stops that are still in non-terminal states (pending or
       // in_progress) so their dispatch_notes can be reassigned. Settled stops
       // stay as-is because reversing their cash/AR impact requires manual
       // accounting entries outside the scope of an "anular".
-      const releasable = route.stops.filter(
-        (s) => s.status === 'pending' || s.status === 'in_progress',
-      );
+      const releasable = await tx.dispatch_route_stops.findMany({
+        where: { route_id: id, status: { in: ['pending', 'in_progress'] } },
+        select: { id: true, status: true },
+      });
       for (const stop of releasable) {
         await tx.dispatch_route_stops.update({
           where: { id: stop.id },
