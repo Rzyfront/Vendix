@@ -1207,6 +1207,9 @@ jobs:
       - name: Límite de peso por pantalla
         working-directory: apps/frontend
         run: node scripts/bundle-budget.cjs dist/vendix
+      # Aquí y no en Audits: karma.conf.js carga sus plugins de node_modules.
+      - name: Configuración de Karma en CI
+        run: node --test apps/frontend/scripts/karma-ci.test.cjs
       # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
       - name: Karma zoneless (subconjunto de regresiones)
         working-directory: apps/frontend
@@ -1943,6 +1946,7 @@ jobs:
           --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
           --include='**/settings/imports/**/*.spec.ts'
           --include='**/settings/templates/shared/template-editor-layout.component.spec.ts'
+          --include='**/settings/templates/shared/template-removal.component.spec.ts'
           --include='**/settings/templates/email/email-template-draft.spec.ts'
           --include='**/settings/templates/email/email-template-editor.page.spec.ts'
           --include='**/templates/email/lib/utils/email-designer-blocks.spec.ts'
