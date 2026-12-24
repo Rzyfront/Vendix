@@ -81,8 +81,7 @@ export class CatalogCopyService {
 
   /** Versión vigente de la tienda; `null` = responder sin copia. */
   async version(store_id: number | null | undefined): Promise<string | null> {
-    // Con sesión iniciada la respuesta nunca sale de la copia.
-    if (!this.on || !store_id || RequestContextService.getUserId()) return null;
+    if (!this.on || !store_id) return null;
     if (Date.now() < this.redisPausedUntil) return null;
     try {
       if (!(await this.hasTriggers())) return null;
@@ -101,6 +100,8 @@ export class CatalogCopyService {
   /**
    * Devuelve las copias pedidas. `load` arma las que faltan con datos de la base
    * y debe lanzar si algo falló: un resultado a medias no se puede guardar.
+   *
+   * Con sesión iniciada la copia no se lee ni se guarda: todo sale de la base.
    */
   async many<T>(
     store_id: number,
@@ -113,7 +114,9 @@ export class CatalogCopyService {
     if (ids.length === 0) return found;
     const keyOf = (id: number) => `catalog:copy:${FORMAT}:${store_id}:${version}:${kind}:${id}`;
 
-    const saved = await this.askRedis(() => this.redis.mget(ids.map(keyOf)));
+    const useCopy = !RequestContextService.hasSession();
+
+    const saved = useCopy ? await this.askRedis(() => this.redis.mget(ids.map(keyOf))) : null;
     saved?.forEach((text, i) => {
       if (text) found.set(ids[i], JSON.parse(text) as T);
     });
@@ -128,7 +131,7 @@ export class CatalogCopyService {
       // siguientes son idénticas.
       found.set(id, JSON.parse(text) as T);
     }
-    if (texts.size > 0) {
+    if (useCopy && texts.size > 0) {
       await this.askRedis(() => {
         const batch = this.redis.pipeline();
         texts.forEach((text, id) => batch.set(keyOf(id), text, 'PX', TTL_MS));

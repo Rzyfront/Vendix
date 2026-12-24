@@ -122,12 +122,24 @@ describe('CatalogCopyService', () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
-  it('no usa la copia si está apagada, sin tienda, con sesión o si la base falla', async () => {
+  it('con sesión ni lee ni guarda la copia', async () => {
+    const service = build();
+    await service.many(94, '1-10', 'card', [1], async () => new Map([[1, { from: 'copia' }]]));
+    const keys = saved.size;
+    redis.mget.mockClear();
+    const session = { store_id: 94, is_super_admin: false, is_owner: false, has_credentials: true };
+    const seen = await RequestContextService.runIsolated(session, () =>
+      service.many(94, '1-10', 'card', [1, 2], load),
+    );
+    expect(load).toHaveBeenCalledWith([1, 2]);
+    expect(seen.get(1)).toEqual({ id: 1 });
+    expect(redis.mget).not.toHaveBeenCalled();
+    expect(saved.size).toBe(keys);
+  });
+
+  it('no usa la copia si está apagada, sin tienda o si la base falla', async () => {
     expect(await build('off').version(94)).toBeNull();
     expect(await build().version(null)).toBeNull();
-    const user = jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(7);
-    expect(await build().version(94)).toBeNull();
-    user.mockRestore();
     prisma.$queryRaw.mockRejectedValueOnce(new Error('sin tabla'));
     expect(await build().version(94)).toBeNull();
   });

@@ -1,6 +1,12 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Client } from 'pg';
+import * as request from 'supertest';
+import { RequestContextInterceptor } from '@common/interceptors/request-context.interceptor';
+import { PublicImagesService } from '@common/public-images/public-images.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
@@ -10,8 +16,11 @@ import { PriceResolverService } from '../../store/products/services/price-resolv
 import { StorefrontPriceService } from '../shared/services/storefront-price.service';
 import { PromotionEngineService } from '../../store/promotions/promotion-engine/promotion-engine.service';
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { CatalogController } from './catalog.controller';
 import { CatalogService } from './catalog.service';
 import { CATALOG_COPY_TABLES, CatalogCopyService } from './catalog-copy.service';
+import { ServicePlanPublicService } from './service-plan-public.service';
 
 /**
  * Como dueño de tienda, quiero que al guardar un cambio mi tienda lo muestre en
@@ -201,6 +210,68 @@ describeDestructiveE2E('Copia del catálogo contra Postgres real', () => {
       expect(await ask(shop)).toEqual(expected); // la usa
     }
     expect((await list(shop)).data).toHaveLength(1);
+  });
+
+  describe('por la ruta pública, con el guard y el contexto de la API', () => {
+    let app: INestApplication;
+    const routes = () => [
+      '/ecommerce/catalog?page=1&limit=20&include_variants=true',
+      `/ecommerce/catalog/${shop.slug}`,
+      '/ecommerce/catalog/menus',
+    ];
+    const visit = async (route: string, authorization?: string) => {
+      const ask = request(app.getHttpServer()).get(route);
+      const { body } = await (authorization ? ask.set('Authorization', authorization) : ask).expect(200);
+      if (body.data?.now) delete body.data.now; // la hora de cada respuesta
+      return body;
+    };
+
+    beforeAll(async () => {
+      const module = await Test.createTestingModule({
+        controllers: [CatalogController],
+        providers: [
+          { provide: CatalogService, useValue: withCopy },
+          { provide: ServicePlanPublicService, useValue: {} },
+          { provide: PublicImagesService, useValue: { config: {} } },
+          { provide: APP_GUARD, useClass: JwtAuthGuard },
+          { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor },
+        ],
+      }).compile();
+      app = module.createNestApplication();
+      // En la API lo resuelve el dominio de la tienda.
+      app.use((req: any, _res: unknown, next: () => void) => {
+        req.domain_context = { store_id: shop.id, organization_id };
+        next();
+      });
+      app.useGlobalPipes(
+        new ValidationPipe({ transform: true, transformOptions: { enableImplicitConversion: true } }),
+      );
+      await app.init();
+    });
+    afterAll(() => app?.close());
+
+    it('sin sesión usa la copia; con sesión recibe lo mismo, pero de la base', async () => {
+      const read = jest.spyOn(redis, 'mget');
+      const write = jest.spyOn(redis, 'pipeline');
+      try {
+        for (const route of routes()) {
+          saved.clear();
+          const visitor = await visit(route);
+          expect(saved.size).toBeGreaterThan(0);
+
+          saved.clear();
+          read.mockClear();
+          write.mockClear();
+          expect(await visit(route, 'Bearer sesion-de-un-cliente')).toEqual(visitor);
+          expect(read).not.toHaveBeenCalled();
+          expect(write).not.toHaveBeenCalled();
+          expect(saved.size).toBe(0);
+        }
+      } finally {
+        read.mockRestore();
+        write.mockRestore();
+      }
+    });
   });
 
   it('la copia no guarda existencias', async () => {
