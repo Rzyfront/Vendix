@@ -1249,7 +1249,7 @@ interface ImportEntriesOptions {
 
 ### 6.4 Coordinación con inventario y cartera (doble conteo, D17)
 
-Un balance trae inventario (1435), clientes (1305) y proveedores (2205). Si además se carga stock inicial (DR 1435 / CR 3105) y CxC/CxP con asiento, esos saldos quedan dos veces en el mayor. Matriz cerrada en `I/adapters/accounting/double-count.rule.ts` (u3-12). «Asiento previo» = asiento `posted` no anulado de la entidad que sea (a) de stock inicial: `source_type = 'inventory.adjusted'` unido a `inventory_adjustments` por `source_id` con `adjustment_type = 'initial_load'`, o (b) de cartera: `source_type IN ('import_opening_receivable','import_opening_payable')`; **y que no sea del mismo run** (se excluyen los ajustes con `source_module = importSourceModule(run.public_id)` y los `ref_id` de los efectos `accounting_entry` del run).
+Un balance trae inventario (1435), clientes (1305) y proveedores (2205). Si además se carga stock inicial (DR 1435 / CR 3105) y CxC/CxP con asiento, esos saldos quedan dos veces en el mayor. Matriz cerrada en `I/adapters/accounting/double-count.rule.ts` (u3-12). «Asiento previo» = asiento `posted` no anulado de la entidad que sea (a) de stock inicial: `source_type = 'inventory.adjusted'` unido a `inventory_adjustments` por `source_id` con `adjustment_type = 'initial_load'`, o (b) de cartera: `source_type IN ('import_opening_receivable','import_opening_payable')`; «No anulado» se decide por la cadena de reversiones, no por el original (§6.5.1, punto 1.5): una carga inicial revertida y luego restablecida cuenta como vigente, con la misma función pura que usa el adaptador. **Y que no sea del mismo run** (se excluyen los ajustes con `source_module = importSourceModule(run.public_id)` y los `ref_id` de los efectos `accounting_entry` del run).
 
 | Situación | Qué pasa |
 |---|---|
@@ -1302,15 +1302,65 @@ La nueva la registra u3-10, con el OK de Perla, en `default-account-mappings.dat
 | Cuentas con submódulo | Asientos que mueven 14xx, 13xx o 22xx → aviso «Estos asientos mueven inventario o cartera en contabilidad; no crean stock ni documentos de cartera». |
 | Numeración | Número Vendix nuevo; el original va en `description` («Origen: CE-000123»). |
 | Con automáticos | Periodos con asientos `auto_*` publicados (`schema.prisma:6908-6918`) → tarjeta `auto_entries_overlap` «En Octubre 2026 Vendix ya contabilizó 312 asientos automáticos»: A) Excluir esos periodos (recomendada); B) Importar igual (confirmación escrita). |
-| Con el stock inicial del importador | Los asientos anteriores ya traen el inventario. Si la tienda tiene asientos `inventory.adjusted` de carga inicial, de cualquier periodo, la misma tarjeta los muestra con su valor y el saldo de inventario antes y después: A) cargar completos los históricos y revertir esos asientos de carga inicial con `voidEntryWithReversal` (recomendada). Hay uno por producto con costo: hasta 500 (supuesto) van en la misma transacción; por encima, en páginas reanudables antes de publicar los históricos (u3-11); B) cargar todo (confirmación escrita). **Nunca se quitan líneas a un asiento**: quedaría descuadrado. Si un asiento inicial está en un periodo cerrado o declarado, A se bloquea y pide un ajuste del contador. Espera el visto bueno de Perla (`u3-hold-apertura`): el contrato no cubre este caso. |
-| Deshacer | Un ítem por asiento (`action = 'posted'`, `entity_id = entry_id`), reversión por asiento (§6.6), parcial. Specs en u3-11: total, parcial (uno conciliado), otro año, declaración, reintento idempotente. |
+| Con el stock inicial | Si el archivo mueve cuentas de inventario y la entidad tiene cargas iniciales vigentes (del importador o no), la misma tarjeta pide decidir: A) cargar completos los históricos y revertir las cargas iniciales elegidas (recomendada); B) cargar todo (confirmación escrita). **Nunca se quitan líneas a un asiento.** Reglas completas, aprobadas por Perla el 2026-12-23: §6.5.1. |
+| Deshacer | Un ítem por asiento (`action = 'posted'`, `entity_id = entry_id`), reversión por asiento (§6.6), parcial. Si la carga revirtió cargas iniciales, deshacerla las restablece según §6.5.1, punto 1.4. Specs en u3-11: total, parcial (uno conciliado), otro año, declaración, reintento idempotente. |
+
+#### 6.5.1 Históricos y stock inicial: reglas de Perla (2026-12-23, vinculantes)
+
+Las implementa u3-11; u3-12 usa la función de cadena del punto 1.5.
+
+**1.1 Cuándo aplica la opción A**
+- Solo si el archivo mueve las cuentas de inventario (subárbol de `inventory.adjusted.inventory`, resuelto con `AccountMappingService`). Si no las mueve, no hay doble conteo: no sale la tarjeta y no se revierte nada.
+- La tarjeta compara el saldo de inventario que dejan los históricos hasta la fecha de cada carga inicial con el valor de las cargas que se van a revertir, y muestra el saldo antes y después.
+  - Si no coinciden, muestra la diferencia y pide confirmación escrita. Nunca crea una línea de cuadre: la ajusta el contador.
+  - Si A deja el inventario con saldo contrario, A se bloquea: el histórico no trae ese inventario completo.
+- Las cargas se eligen por grupo (importación o día, y tienda), no todas por obligación. Salen premarcadas las de fecha hasta el fin del mes siguiente al último asiento del archivo; las posteriores, sin marcar, porque el histórico no puede traerlas. En entidad de organización se listan las de todas sus tiendas, con el nombre de cada una.
+- Cuentan todas las cargas `initial_load` vigentes, también las que no hizo el importador.
+- B (cargar todo) queda como está, con confirmación escrita.
+
+**1.2 Reverso**
+- Uno por asiento, por `ImportEntryReversalAdapter`, con la misma fecha y periodo del original. No se aprueba un asiento global que las compense: dejaría vivos los originales, y deshacer el stock después los revertiría otra vez.
+- **Más estricto que «Anular».** Hoy el adaptador, si el mes está cerrado pero es del mismo año y no hay declaración, fecha el reverso hoy. Para la opción A eso NO vale: el mes cerrado seguiría con el inventario doble. A exige periodo `open`, sin declaración presentada y sin conciliación en TODAS las cargas elegidas. Si una falla, se bloquea A completa, se lista cuál y se pide el ajuste del contador. Nunca a medias.
+
+**1.3 Volumen**
+- Hasta 500: misma transacción que los históricos. Los reversos van al FINAL, justo antes de la renumeración: cada reverso toma su número definitivo al crearse, y si va primero puede dejar esperando a los asientos de ventas en vivo hasta que cierre la transacción.
+- Más de 500: páginas de 100, reanudables e idempotentes, antes de publicar los históricos. 500 y 100 son topes de partida: medirlos en u3-11 y bajarlos si una página pasa de 30 s.
+- Antes de publicar se vuelve a comprobar que todas las elegidas siguen revertidas y sus periodos abiertos.
+- Si la importación se cancela o falla sin publicar, las páginas ya revertidas se restablecen con 1.4. Mientras tanto, el run muestra «Inventario inicial revertido, falta publicar los asientos» y no se puede cerrar el periodo.
+
+**1.4 Si luego se deshace la carga de históricos**
+- La carga inicial debe volver a contar **una vez**, con las mismas cuentas, valor, tercero y fecha. Se hace **revirtiendo el reverso** con `voidEntryWithReversal`. El asiento original no se reabre (`voided` es final) ni se recrea: el índice único `accounting_entries_source_entity_uq` no admite otro `inventory.adjusted` del mismo ajuste. Tampoco se vuelven a resolver las cuentas.
+- Va en la misma transacción que el último histórico de inventario que se deshace, o en páginas si son más de 500.
+- **Deshacer parcial:** no se restablece mientras quede vivo un histórico del run que mueva inventario. Se avisa: «El inventario inicial sigue revertido porque quedan N asientos que lo incluyen».
+- **Antes de deshacer** se comprueba que todos los restablecimientos caben (1.2). Si no, se bloquea el deshacer de los históricos que mueven inventario.
+- Si entre tanto se deshizo el stock inicial, su asiento NO se restablece.
+
+**1.5 Estado vigente: por la cadena, no por el original**
+Tras restablecer, el original sigue `voided` y quien cuenta es el último asiento de la cadena `reversal_of_entry_id`. Hoy el código mira solo el original, así que hay que cambiar dos sitios:
+1. **Adaptador (`decide`)**: con el original `voided` responde `already_reverted`. Si se deshace el stock después de un restablecimiento, saldría la mercancía y quedaría su asiento vivo. Debe seguir la cadena hasta el último `posted` y revertir ese si el efecto sigue vigente.
+2. **«Asiento previo» de §6.4 (u3-12)**: un `inventory.adjusted` «posted no anulado» no vería la carga restablecida, y el balance la contaría dos veces. Usar la misma función de cadena.
+
+Una sola función pura para los dos, en el importador.
+
+**1.6 Error que ya existe en develop**
+`inventory-reconciliation.service.ts:333` suma solo `status: 'posted'`. Al anular un asiento cuenta el reverso sin el original, y la conciliación de inventario queda restada de más. Los demás reportes usan `REPORT_ENTRY_STATUSES` (`posted` y `voided`). Con la opción A se vería en cada tienda. Va corregido en u3-11, o antes, usando esa constante, con su spec.
+
+**1.7 Specs mínimos de u3-11**
+- Compra histórica + stock inicial → inventario contado una vez y todos los asientos cuadrados.
+- Archivo sin cuentas de inventario → sin tarjeta ni reversos.
+- Saldo del histórico distinto → diferencia visible, sin línea de cuadre; saldo contrario → A bloqueada.
+- Una de N cargas en mes cerrado del mismo año → A bloqueada y nada escrito.
+- 5.000 cargas: corte a mitad y reanudación sin reversos dobles; cancelación → todas restablecidas.
+- Deshacer total → la carga cuenta una vez; parcial → no se restablece y avisa.
+- Deshacer históricos y después el stock → efecto neto 0.
+- Conciliación de inventario igual al balance de prueba en cada paso.
 
 ### 6.6 Reversión contable — adaptador sobre `voidEntryWithReversal`
 
 u3-02 crea `I/accounting/import-entry-reversal.adapter.ts` (ILUSTRATIVO). Recibe `ctx = { tx, revert_public_id, now }` y corre **dentro** de la `Serializable` del ítem; resuelve los bloqueos antes de escribir y sin lanzar; toda lectura lleva `organization_id`/`accounting_entity_id` explícitos (§4.5):
 
 1. Lee el asiento con sus líneas y su periodo.
-2. Ya `voided` con reversión (`reversal_of_entry_id = id`) → el ítem queda `reverted` con `revert_reason = 'already_reverted'` (cuenta como deshecho para el estado del run, §9.5).
+2. Ya `voided` con reversión (`reversal_of_entry_id = id`) → el ítem queda `reverted` con `revert_reason = 'already_reverted'` (cuenta como deshecho para el estado del run, §9.5). Excepción (u3-11, §6.5.1, punto 1.5): si esa reversión fue a su vez revertida, sigue la cadena `reversal_of_entry_id` hasta el último asiento `posted` y revierte ese si el efecto sigue vigente.
 3. `bank_reconciliation_matches` → `entry_reconciled`; `tax_declaration_drafts` `submitted/accepted/paid` que cubre `entry_date` → `declaration_presented` (también en periodo abierto).
 4. Ubicación (`placement`), **nunca `undefined`** (sin ella la reversión se fecha hoy dentro del periodo del original, `journal-entry-flow.service.ts:121-124`, `:170-171`; `resolveVoidPlacement` devuelve `null` para `open`, `:373`):
    - Periodo `open` → `placement = { fiscal_period_id: entry.fiscal_period_id, entry_date: entry.entry_date, description_suffix: '' }`: la reversión cae en la misma fecha y el balance al corte deja de mostrar lo deshecho.
@@ -3345,6 +3395,7 @@ Ids retirados (no se reutilizan): e2-01 → u3-14, e2-02 → u4-07, e2-08 → u2
 | `B/domains/store/accounting/chart-of-accounts/chart-of-accounts.service.ts` (`importAccountsForEntity`, a la que delega `importAccounts`) | u3-09 | Spec de no regresión de `importAccounts`. `default-chart-of-accounts-seeder.service.ts` no se toca |
 | `B/common/ai-ingest/documents/document-pages.service.ts` | u4-00 | u4-01 y u4-02 solo consumen su API nueva |
 | `journal-entries.service.ts` (`importEntries` con opciones y `enforce_opening_uniqueness`) | u3-10 | u3-11 y u3-12 dependen de u3-10 y no lo editan |
+| `I/accounting/import-entry-reversal.adapter.ts` | u3-02 (integrada); u3-11 agrega la cadena de reversiones | u3-12 depende de u3-11 y solo usa la función de cadena |
 | `B/common/services/data/default-account-mappings.data.ts` y `system-account-meanings.data.ts` (contrato contable), `F/accounting/components/account-mappings/account-mappings.component.ts` y `F/accounting/components/shared/mapping-groups.ts` | u3-10 (`opening_balance.equity`), con el OK de Perla | u3-11, u3-12 y u3-21 no los editan |
 | `B/domains/store/accounts-receivable/accounts-receivable.service.ts` | u3-21 (evento `ar.payment_registered`), luego u3-12 (`createFromEvent` `issue_date?`, guards `cancelled`) | — |
 | `accounting-events.listener.ts` y `auto-entry.service.ts` | u3-21 (tras #1836, que los reescribe) | Ninguna unidad del importador los edita |
@@ -3430,8 +3481,8 @@ Ids retirados (no se reutilizan): e2-01 → u3-14, e2-02 → u4-07, e2-08 → u2
 | u3-08 | O3 | listas de precio (overrides por producto) | u3-01 | M · alto | delegado + verificador |
 | u3-09 | O3 | plan de cuentas (PUC) con jerarquía, normalización y siembra opcional | u0-03, u1-01, u3-01 | L · alto | delegado + verificador |
 | u3-10 | O3 | saldos iniciales sobre importEntries (un solo writer), cuadre, periodo y reemplazo | u3-02, u3-09, u0-06, u3-13, u3-21, u3-hold-apertura | L · alto | delegado + verificador |
-| u3-11 | O3 | asientos históricos sobre el writer de asientos existente | u3-02, u3-09, u0-06, u3-10, u3-hold-apertura | M · alto | delegado + verificador |
-| u3-12 | O3 | CxC y CxP de apertura y coordinación de doble conteo | u3-05, u3-10, u3-21, u6-00b | L · alto | delegado + verificador |
+| u3-11 | O3 | asientos históricos sobre el writer de asientos existente | u3-02, u3-09, u0-06, u3-10, u3-hold-apertura | L · alto | delegado + verificador |
+| u3-12 | O3 | CxC y CxP de apertura y coordinación de doble conteo | u3-05, u3-10, u3-21, u6-00b, u3-11 | L · alto | delegado + verificador |
 | u3-14 | O3 | extractos bancarios como handler (OFX, MT940, CSV) | u0-01, u0-06, u3-01, u4-01, u4-02 | L · alto | delegado + verificador |
 | u3-15 | O3 | gastos en lote como handler | u0-01, u0-06, u3-01, u4-01, u4-02 | M · alto | delegado + verificador |
 | u3-16 | O3 | líneas de documento para POP y remisiones (document_lines) | u0-01, u0-06, u3-01, u4-01, u4-02 | M · medio | delegado |
@@ -3443,6 +3494,7 @@ Ids retirados (no se reutilizan): e2-01 → u3-14, e2-02 → u4-07, e2-08 → u2
 | u3-22 | O3 | platos, recetas, servicios y estaciones cargables por el runner | u2-05, u3-04, u3-07 | L · medio | delegado |
 | u3-hold-perla | O3 | Perla revisa diff motor/listener de u3-21 contra su contrato antes del PR de O3 | u3-21 | — · — | manual (padre) |
 | u3-hold-apertura | O3 | Perla aprueba el inventario inicial frente a los asientos históricos (§6.5) y la unificación de las dos llaves de apertura (§18.6.1) | — | — · — | manual (padre) |
+| u3-hold-mapeos | O3 | Perla revisa el diff de mapeos y la migración de u3-10 antes del PR de O3 | u3-10 | — · — | manual (padre) |
 | u4-00 | O4 | PDF por rangos con coordenadas y techo propio del importador (aditivo) | u0-03 | M · medio | delegado |
 | u4-01 | O4 | tablas deterministas de PDF con texto y set dorado | u1-04, u4-00 | M · medio | delegado |
 | u4-02 | O4 | lector genérico de PDF, fotos y texto libre para todos los módulos | u1-02, u1-04, u1-01, u4-00, u2-01, u2-02 | L · alto | delegado + verificador |
@@ -3627,7 +3679,8 @@ Una línea por unidad, generada desde `UNITS-ODD2.json` y el estado del orquesta
 | u3-16 | O3 | S7, S8, S2, S19 | R7, R8, D10, D11 | delegado | integrada | d6b2a7cb03 |
 | u3-21 | O3 | S12, S18 | Q23, D9, D2 | delegado + dos revisores ciegos + verificador | pendiente | — |
 | u3-hold-perla | O3 | — | — | manual (padre) | pendiente | — |
-| u3-hold-apertura | O3 | — | — | manual (padre) | pendiente | — |
+| u3-hold-apertura | O3 | — | — | manual (padre) | aprobado 2026-12-23 | — |
+| u3-hold-mapeos | O3 | — | — | manual (padre) | pendiente | — |
 | u3-09 | O3 | S4, S8, S18, S12 | D9, R4, R8, D2 | delegado + verificador | pendiente | — |
 | u3-22 | O3 | S7, S12 | D21, R7, D2 | delegado | pendiente | — |
 | u3-17 | O3 | S7, S12, S2, S19 | R7, D2, D10, D11 | delegado + verificador | pendiente | — |
@@ -3717,6 +3770,7 @@ Una línea por unidad, generada desde `UNITS-ODD2.json` y el estado del orquesta
 - **L22 (2026-12-23, corrección de la revisión D21 r3, 76/100, 0 P0, 5 P1, 5 P2):** «Guardar archivo» cuando no hay nada nuevo que cargar y tope de 10.000 contado después de clasificar (u6-00, u6-01, u6-21); el reintento hereda el original del padre (u6-01); marca de página y adopción tras una caída (u6-20); el gerente conserva `use`, `read` y `revert` (u6-00b); los asientos históricos nunca pierden líneas y el asiento inicial se revierte, con freno `u3-hold-apertura`; borrado real de la tienda, permiso de nómina al descargar y §6.2 y §16.3 alineadas con el contrato §4b.
 - **L23 (2026-12-23, corrección de la revisión D21 r4, 58/100, 2 P0, 2 P1, 3 P2):** el análisis se conecta de verdad (u6-24, nueva) y la carga crea categorías y marcas y mete el inventario (u6-25, nueva); la carga interrumpida sale de u6-20 a u6-26; la columna «Proveedor» de Productos no crea proveedores (R21-5 = A, supuesto sin respuesta de Rafael); el recuento solo cuenta filas físicas y muestra aparte lo creado sin inventario; descartadas con pie y sin títulos; una hoja oculta de nómina exige su permiso al descargar.
 - **L24 (2026-12-23, corrección de la revisión D21 r5, 74/100, 1 P0, 3 P1, 7 P2; cierre 1):** clientes, proveedores y socios pasan al contrato que el runner acepta (u3-04, ahora L y alto); platos, recetas, servicios y estaciones, en u3-22 (nueva, O3); el stock inicial hace un asiento por producto y así se dice; clientes homónimos sin llave (R21-6 = A, supuesto sin respuesta de Rafael); el recuento se parte en u6-21a (lectura) y u6-21 (resultado); topes de 20 hojas y 200 columnas declarados; reversión por páginas de los asientos iniciales, pendiente de Perla. Los 11 hallazgos se comprobaron en el código; en H6 el texto dice «Carga Masiva», el nombre que tiene ese botón en B1 (`adjustment-list.component.ts:83`).
+- **L25 (2026-12-23, respuesta de Perla a `u3-hold-apertura`):** idea aprobada con cambios, copiados en §6.5.1 y §18.6.1. u3-11 pasa a L (reverso y restablecimiento de cargas iniciales, función de cadena, conciliación de inventario); u3-10 suma el grupo `opening_equity` y su migración; u3-12 depende de u3-11; freno nuevo `u3-hold-mapeos`.
 
 ## Cambios ODD v1 → v2
 
@@ -3950,10 +4004,19 @@ El contrato contable no cubre este caso. `u6-hold-perla` frena u6-09 y u6-10 has
 
 Por `JournalEntriesService.importEntries`, con `source_type` propio y cuentas de `AccountMappingService`; validación en la vista previa y bloqueo si una cuenta no sirve, sin transitoria; sin llaves nuevas. No se emite `wallet.credited`, que registraría una entrada de caja que no existió. Si los saldos iniciales ya traen estos anticipos, se cargan sin asiento (§6.4).
 
-**Una sola cuenta de apertura.** `inventory.initial_load.equity` (stock inicial, u6-22) y `opening_balance.equity` (u3-10, u3-12, u6-09, u6-10) significan lo mismo; el contrato §7 deja su unificación pendiente. Se cierra con Perla antes de u3-10 (`u3-hold-apertura`) y el resultado se escribe aquí. No frena B1: u6-22 usa una llave que ya existe.
+**Una sola cuenta de apertura (Perla, 2026-12-23, vinculante; u3-10).** No frena B1: u6-22 usa una llave que ya existe.
+
+- **Canónica:** `opening_balance.equity` (370505). **Deriva:** `inventory.initial_load.equity`.
+- **Cómo:** grupo nuevo `opening_equity` en `MAPPING_BALANCE_GROUPS`, con la segunda como miembro explícito. No se renombra ni se borra, y el motor no cambia: `getMappingRow` ya lee la canónica. En Mapeos se edita solo «Apertura: patrimonio»; la de inventario sale como «sigue a».
+- **Migración obligatoria:** con el grupo, el motor ignora la fila propia de la llave derivada. Un comercio que eligió otra cuenta para su carga inicial la perdería. La migración copia cada fila activa `origin = 'user'` de `inventory.initial_load.equity` a `opening_balance.equity`, en el mismo ámbito (organización y tienda) y con el mismo `origin`. Solo INSERT, idempotente, sin pisar una canónica existente, con timestamp posterior al último de develop. Lleva `DATA IMPACT` con el conteo real de producción (solo lectura), `Approval` y `Snapshot`.
+- No se tocan asientos ya contabilizados.
+- **Quién:** u3-10, con mi OK del diff antes de integrarlo. Autorizo solo estos archivos del contrato: `default-account-mappings.data.ts` (llave y grupo) y `system-account-meanings.data.ts` (mismo significado que la de inventario). Además, `mapping-groups.ts`, la etiqueta en Mapeos y la migración.
+- **Specs:** cambiar la canónica mueve la carga inicial y la apertura de cartera; guardar la derivada guarda la canónica; fila `user` anterior → misma cuenta después de migrar; segunda pasada → 0 cambios.
+
+El OK de ese diff es el freno `u3-hold-mapeos`: sin él no sale el PR de O3.
 
 ### 18.7 Orden y conteo
-B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 18 · O2 5 · O3 12 · O4 4 · O5 20 · O6 17 = **76**. El orquestador solo lanza unidades de B1 hasta que B1 esté en `develop`; después sigue sin esperar, primero con O2.
+B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 18 · O2 5 · O3 13 · O4 4 · O5 20 · O6 17 = **77**. El orquestador solo lanza unidades de B1 hasta que B1 esté en `develop`; después sigue sin esperar, primero con O2.
 
 ### 18.8 Riesgos
 | Riesgo | Mitigación |
@@ -3962,7 +4025,7 @@ B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 18 · O2 5 · O3 12 · O4 
 | En producción nadie tiene los permisos | Migración propia (u6-00b) y prueba con una base sin seed (u6-qa1) |
 | No poder guardar el original en producción | Confirmar falla sin cargar nada, alerta al primer fallo y prueba de humo antes de publicar |
 | Escribirle a clientes reales el día de la migración (reservas, planes separe, saldos) | Escritores de apertura sin avisos ni Flujos, con spec de cero mensajes (u6-09 a u6-11) |
-| Contar dos veces (saldos, anticipos, ventas, stock inicial con asientos anteriores) | Regla única de §6.4 y tarjeta de §6.5, con el visto bueno de Perla (`u3-hold-apertura`); las ventas anteriores nunca entran a reportes (u6-06) |
+| Contar dos veces (saldos, anticipos, ventas, stock inicial con asientos anteriores) | Regla única de §6.4 y tarjeta de §6.5, con las reglas de Perla (§6.5.1); las ventas anteriores nunca entran a reportes (u6-06) |
 | Guardar datos personales por más tiempo | Permisos, auditoría, HMAC en el índice, borrado por el dueño desde B1 y por persona en O6 |
 | Un recuento que cuadra porque perdió filas | El lector cuenta aparte lo que entrega y el análisis falla si no coincide; cifras escritas a mano en los specs (u6-21a) |
 | Memoria del worker | Tope de 10.000 filas por cargar hasta la medición de u5-15; u6-qa1 mide además un archivo de 50.000 filas leídas |
