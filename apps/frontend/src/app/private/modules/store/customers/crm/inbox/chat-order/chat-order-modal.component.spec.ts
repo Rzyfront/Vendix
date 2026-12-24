@@ -7,6 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
@@ -58,8 +59,10 @@ class ShippingStepStub {
   readonly initialMethodId = input<number | null>(null);
   readonly canOverridePrice = input(false);
   readonly methodsLoaded = signal(true);
+  /** The only municipality the store delivers to, when there is one. */
+  static only: Record<string, unknown> | null = null;
   readonly addressScope = signal({
-    single_municipality: { city: 'Cali', state_province: 'Valle', country_code: 'CO' },
+    single_municipality: ShippingStepStub.only,
     postal_code_relevant: false,
   });
   readonly selectedShippingMethod = computed(() => ({ id: this.initialMethodId() }));
@@ -80,6 +83,8 @@ class ShippingStepStub {
     return { shippingMethodId: 4, shippingCost: 6000, deliveryType: 'home_delivery', shippingAddress: this.address() };
   }
 }
+
+const CALI = { city: 'Cali', state_province: 'Valle', country_code: 'CO' };
 
 const product = (id: number, name: string, price: number, extra: Record<string, unknown> = {}) => ({
   id: String(id),
@@ -183,6 +188,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   const STORAGE = 'vendix_pos_cart_1';
 
   beforeEach(() => {
+    ShippingStepStub.only = CALI;
     settings = {};
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
@@ -306,6 +312,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       add: { imports: [ShippingStepStub], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
     });
     fixture = TestBed.createComponent(ChatOrderModalComponent);
+    // As inside the thread's `@defer`: the inputs arrive after a microtask.
+    await Promise.resolve();
     fixture.componentRef.setInput('conversation', chat);
     fixture.componentRef.setInput('messages', messages);
     fixture.componentRef.setInput('initialIds', [1, 2, 3]);
@@ -351,6 +359,27 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     );
     expect(created).toEqual([{ order_id: 90, order_number: 'ORD90', replayed: false }]);
     expect(restaurant.fireOrderItems).not.toHaveBeenCalled();
+  });
+
+  it('the address takes the city said, else the only one served, else the one of the store', async () => {
+    const area = { city: 'Yumbo', state_province: 'Valle', country_code: 'CO' };
+    const cityFor = async (only: Record<string, unknown> | null, city: string | null, own: typeof area | null) => {
+      ShippingStepStub.only = only;
+      inbox.orderDraft.and.returnValue(of(draftOf({ delivery: { ...draftOf().delivery, city, area: own } })));
+      await open();
+      const address = sentAddress();
+      fixture.destroy();
+      TestBed.resetTestingModule();
+      return address;
+    };
+    const sentAddress = () => {
+      const step = fixture.debugElement.query(By.directive(ShippingStepStub));
+      const address = (step.componentInstance as ShippingStepStub).address();
+      return [address?.['city'], address?.['state_province']];
+    };
+    expect(await cityFor(CALI, null, area)).toEqual(['Cali', 'Valle']);
+    expect(await cityFor(null, null, area)).toEqual(['Yumbo', 'Valle']);
+    expect(await cityFor(CALI, 'Palmira', null)).toEqual(['Palmira', null]);
   });
 
   it('a doubtful product shows its options with their match and changes with a tap', async () => {

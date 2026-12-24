@@ -2,6 +2,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   DestroyRef,
+  OnInit,
   computed,
   effect,
   inject,
@@ -120,7 +121,7 @@ type DeliveryMode = 'pickup' | 'delivery';
   ],
   templateUrl: './chat-order-modal.component.html',
 })
-export class ChatOrderModalComponent {
+export class ChatOrderModalComponent implements OnInit {
   private readonly inbox = inject(CrmInboxService);
   protected readonly cart = inject(ChatOrderCartService);
   private readonly payments = inject(PosPaymentService);
@@ -334,7 +335,11 @@ export class ChatOrderModalComponent {
       const timer = setTimeout(() => this.placeAddress(step, text, customer));
       onCleanup(() => clearTimeout(timer));
     });
-    queueMicrotask(() => void this.start());
+  }
+
+  /** Not in the constructor: inside `@defer` the inputs arrive after a tick. */
+  ngOnInit(): void {
+    void this.start();
   }
 
   // ── Reading ───────────────────────────────────────────────────────────────
@@ -597,18 +602,22 @@ export class ChatOrderModalComponent {
     // Same customer and the address was corrected by hand: it is the good one.
     if (before && before.customer === customer && current && current !== before.line) return;
     this.placed = { text, customer, line: text };
-    const saved = this.customer()?.addresses?.find((address) => sameStreet(address.address_line1, text));
+    const saved = this.customer()?.addresses?.find((address) => sameText(address.address_line1, text));
     if (saved) {
       step.selectSavedAddress(saved.id);
       this.placed.line = saved.address_line1;
       return;
     }
     const read = this.draft();
-    const scope = step.addressScope()?.single_municipality;
+    const said = read?.delivery.city ?? null;
+    const area = read?.delivery.area ?? null;
+    // The city the customer named is never replaced by the one of the store.
+    const only = step.addressScope()?.single_municipality ?? null;
+    const scope = !said || (only && sameText(only.city, said)) ? (only ?? area) : area;
     step.prefillTypedAddress({
       address_line1: text,
       address_line2: null,
-      city: scope?.city ?? read?.delivery.city ?? null,
+      city: scope?.city ?? said,
       state_province: scope?.state_province ?? null,
       country_code: scope?.country_code || 'CO',
       postal_code: null,
@@ -810,8 +819,8 @@ interface KitchenItem {
 const productIds = (lines: ChatOrderLine[]): number[] =>
   lines.flatMap((line) => (line.product_id === null ? [] : [line.product_id]));
 
-/** «Calle 10 #5-20» and «calle 10 5 20» are the same street. */
-function sameStreet(saved: string | null | undefined, text: string): boolean {
+/** «Calle 10 #5-20» and «calle 10 5 20» are the same. */
+function sameText(saved: string | null | undefined, text: string): boolean {
   const clean = (value: string | null | undefined) =>
     (value ?? '')
       .normalize('NFD')

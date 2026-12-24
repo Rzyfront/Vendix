@@ -663,6 +663,17 @@ export type ThreadAction =
             (created)="onOrderCreated()"
             (customerChanged)="customerChanged.emit($event)"
           ></app-crm-chat-order-modal>
+        } @error {
+          <p
+            class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] bg-surface px-3 py-2 text-sm text-error"
+            role="alert"
+            data-testid="order-window-failed"
+          >
+            No se pudo abrir la orden. Revisa la conexión y recarga la página.
+            <button type="button" class="min-h-10 font-semibold underline" (click)="orderOpen.set(false)">
+              Cerrar
+            </button>
+          </p>
         }
       }
 

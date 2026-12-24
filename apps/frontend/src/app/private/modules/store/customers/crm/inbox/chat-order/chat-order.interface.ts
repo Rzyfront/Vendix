@@ -48,6 +48,8 @@ export interface ChatOrderDraftDelivery {
   address: string | null;
   city: string | null;
   phrase: string | null;
+  /** Municipality of the store, when the customer did not name another one. */
+  area?: { city: string; state_province: string | null; country_code: string } | null;
 }
 
 export interface ChatOrderDraftPayment {
