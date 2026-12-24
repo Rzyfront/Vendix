@@ -749,6 +749,10 @@ export type InventoryScope = 'main_location' | 'all_locations';
  */
 export type PosStockScope = InventoryScope | 'register_location';
 
+/** QUI-1224 — catálogo con fotos (`graphic`) o documento con tabla (`table`). */
+export const LAYOUT_MODES = ['graphic', 'table'] as const;
+export type LayoutMode = (typeof LAYOUT_MODES)[number];
+
 export interface InventorySettings {
   low_stock_threshold: number;
   out_of_stock_action: 'hide' | 'show' | 'disable' | 'allow_backorder';
@@ -791,6 +795,8 @@ export interface InventorySettings {
    * before.
    */
   allow_ingredient_overuse: boolean;
+  /** QUI-1224 — «Diseño del punto de compra». Default `table`. */
+  purchase_layout_mode?: LayoutMode;
 }
 
 export interface CheckoutSettings {
@@ -933,6 +939,8 @@ export interface PosSettings {
   barcode_scanner?: BarcodeScannerSettings;
   default_payment_form?: 'contado' | 'credito';
   show_onscreen_keypad: boolean;
+  /** QUI-1224 — «Diseño del punto de venta». Default `graphic`. */
+  layout_mode?: LayoutMode;
   customer_queue?: CustomerQueueSettings;
 }
 

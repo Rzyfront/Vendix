@@ -358,6 +358,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-pos',
         former: ['General › Venta', 'Ventas y Operación'],
         settings: [
+          { id: 'diseno-venta', name: 'Diseño del punto de venta', hint: 'Con fotos o en tabla', keywords: 'pos gráfico vista pantalla' },
           { id: 'ventas-anonimas', name: 'Ventas anónimas', hint: 'Cobrar sin elegir cliente', keywords: 'consumidor final' },
           { id: 'anonima-defecto', name: 'Anónima por defecto', hint: 'Cada venta empieza sin cliente', labels: ['Anónimas por Defecto'] },
           { id: 'venta-referencia', name: 'Venta con nombre o referencia', hint: 'Para reconocer cada venta' },
@@ -797,6 +798,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-inventory',
         former: ['General › Logística'],
         settings: [
+          { id: 'diseno-compra', name: 'Diseño del punto de compra', hint: 'Con fotos o en tabla', keywords: 'gráfico vista pantalla' },
           {
             id: 'stock-bajo', name: 'Alerta de stock bajo', hint: 'Cantidad mínima y bodegas', keywords: 'umbral agotado',
             labels: ['Umbral de stock bajo', 'Bodegas que se consideran para la alerta'],

@@ -447,8 +447,9 @@ export interface BankAccount {
   bank_name: string;
   bank_code?: string;
   currency: string;
-  opening_balance: number;
-  current_balance: number;
+  /** `null`: cuenta compartida cuyos saldos solo ve su responsable. */
+  opening_balance: number | null;
+  current_balance: number | null;
   status: 'active' | 'inactive' | 'closed';
   store_id?: number | null;
   store?: { id: number; name: string } | null;
@@ -637,6 +638,59 @@ export interface ImportStatementResult {
   imported: number;
   duplicates_skipped: number;
   errors: string[];
+}
+
+/** QUI-1330 — lo que la persona escribe o confirma al cargar un extracto. */
+export interface StatementOptions {
+  password?: string;
+  opening_balance?: number;
+  closing_balance?: number;
+  include_similar?: boolean;
+}
+
+/** QUI-1330 — extracto leído, antes de cargarlo. */
+export interface StatementPreview {
+  transactions: {
+    date: string;
+    description: string;
+    amount: number;
+    type: 'credit' | 'debit';
+  }[];
+  total_parsed: number;
+  duplicates_found: number;
+  new_transactions: number;
+  errors: string[];
+  account_number?: string | null;
+  opening_balance: number | null;
+  closing_balance: number | null;
+  statement: {
+    bank: { code: string; name: string; tested: boolean } | null;
+    account_check: 'match' | 'mismatch' | 'unknown';
+    period_start: string;
+    period_end: string;
+    period_source: 'header' | 'movements';
+    read_method: 'rules' | 'ai';
+    credits: number;
+    debits: number;
+    gap: number | null;
+    break_at: string | null;
+    similar: number;
+    problem:
+      | 'account_mismatch'
+      | 'bank_mismatch'
+      | 'balances_missing'
+      | 'balances_mismatch'
+      | null;
+  };
+}
+
+/** QUI-1330 — extracto original guardado. */
+export interface BankStatementFile {
+  id: number;
+  file_name: string;
+  period_start: string | null;
+  period_end: string | null;
+  has_file: boolean;
 }
 
 export interface AutoMatchResult {

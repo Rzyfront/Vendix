@@ -313,6 +313,7 @@ type LineFilter = 'pending' | 'matched' | 'all';
               <app-input
                 label="Saldo inicial del extracto"
                 [currency]="true"
+                [currencyDecimals]="2"
                 [allowNegative]="true"
                 [ngModel]="openingBalance()"
                 (ngModelChange)="openingBalance.set($event)"
@@ -320,6 +321,7 @@ type LineFilter = 'pending' | 'matched' | 'all';
               <app-input
                 label="Saldo final del extracto"
                 [currency]="true"
+                [currencyDecimals]="2"
                 [allowNegative]="true"
                 [ngModel]="statementBalance()"
                 (ngModelChange)="statementBalance.set($event)"

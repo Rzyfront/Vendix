@@ -146,6 +146,7 @@ class PaymentStub {
   readonly fulfillment = input('entrega');
   readonly sessionId = input<number | null>(null);
   readonly sellerOrderId = input<number | null>(null);
+  readonly preferredMethodId = input<string | null>(null);
   readonly askSellerWithoutOwner = input(false);
   readonly isAnonymous = input(false);
   readonly isAlias = input(false);
@@ -832,6 +833,31 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
     await fixture.whenStable();
     expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1224: abre con el tipo de venta del encabezado, y reabrir toma el que se cambió allí', async () => {
+    const createdAt = new Date('2026-12-23T12:00:00.000Z');
+    const reopen = async (choice: 'llevar' | 'enviar' | null) => {
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('headerEntrega', choice);
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      wireStubs();
+      fixture.detectChanges();
+    };
+    fixture.componentRef.setInput('cartState', checkoutCart(createdAt));
+    fixture.componentRef.setInput('initialEntrega', 'llevar');
+    await reopen('enviar');
+    expect(component.entregaChoice()).toBe('enviar');
+    expect(component.entregaPicked()).toBeTrue();
+    await reopen('llevar');
+    expect(component.entregaChoice()).toBe('llevar');
+    // Sin encabezado (vista gráfica) se conserva lo elegido en el cobro.
+    component.entregaChoice.set('enviar');
+    await reopen(null);
+    expect(component.entregaChoice()).toBe('enviar');
   });
 
   it('preserva envío, dirección, notas, cursor y collector al cerrar/reabrir el mismo checkout', async () => {

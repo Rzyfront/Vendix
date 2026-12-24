@@ -59,4 +59,10 @@ describe('PosSettingsForm — código de vendedor (QUI-1284)', () => {
     expect(c.sellerCodeRequiredControl.enabled).toBeTrue();
     expect(c.sellerCodeRequiredControl.value).toBeTrue();
   });
+
+  it('QUI-1224: el diseño nace gráfico y respeta el que la tienda guardó', () => {
+    expect(create(base).layoutModeControl.value).toBe('graphic');
+    TestBed.resetTestingModule();
+    expect(create({ ...base, layout_mode: 'table' }).layoutModeControl.value).toBe('table');
+  });
 });

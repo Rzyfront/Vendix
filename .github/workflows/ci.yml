@@ -360,6 +360,7 @@ jobs:
           src/domains/store/settings/settings.service.ciiu.spec.ts
           src/domains/organization/settings/settings.service.ciiu.spec.ts
           src/domains/store/settings/settings.service.dian-nit-warning.spec.ts
+          src/domains/store/settings/defaults/default-store-settings.spec.ts
           src/domains/organization/settings/settings.service.dian-nit-warning.spec.ts
           src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
           src/domains/superadmin/stores/stores.service.identity.spec.ts
@@ -981,6 +982,8 @@ jobs:
           src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
           src/domains/store/accounting/bank-reconciliation/bank-transactions.service.spec.ts
           src/domains/store/accounting/bank-reconciliation/reconciliation-isolation.spec.ts
+          src/domains/store/accounting/bank-reconciliation/bank-statements.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/parsers/statement-reader.service.spec.ts
           src/domains/store/products/products-bulk.service.spec.ts
           src/domains/store/products/products.service.spec.ts
           src/domains/store/products/services/product-variant.service.spec.ts
@@ -1170,6 +1173,15 @@ jobs:
           --include='**/pos/components/pos-session-open-modal.component.spec.ts'
           --include='**/pos/components/pos-cash-movement-modal.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
+          --include='**/core/utils/layout-mode.util.spec.ts'
+          --include='**/shared/directives/currency-input.directive.spec.ts'
+          --include='**/shared/components/quantity-control/quantity-control.component.spec.ts'
+          --include='**/pos/components/pos-document/pos-document.component.spec.ts'
+          --include='**/inventory/pop/components/pop-document.component.spec.ts'
+          --include='**/inventory/pop/components/pop-checkout-shell/steps/pop-payment-step.component.spec.ts'
+          --include='**/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts'
+          --include='**/pos/components/pos-checkout-shell/steps/pos-payment-step.collector-mount.spec.ts'
+          --include='**/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts'
           --include='**/pos/components/pos-cart-modal.component.spec.ts'
           --include='**/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts'
           --include='**/pos/components/pos-category-pills/pos-category-pills.component.spec.ts'

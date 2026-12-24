@@ -25,6 +25,7 @@ import { BadgeComponent } from '../../../../../../shared/components/badge/badge.
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 
+import type { PopProductVariant } from '../interfaces/pop-cart.interface';
 import { PopCartService } from '../services/pop-cart.service';
 import { ProductsService } from '../../../products/services/products.service';
 import {
@@ -342,10 +343,10 @@ export class PopProductSelectionComponent {
   readonly productAddedToCart = output<{ product: any; quantity: number }>();
   readonly scanInvoice = output<void>();
 
-  private destroyRef = inject(DestroyRef);
+  protected destroyRef = inject(DestroyRef);
   private productsService = inject(ProductsService);
-  private cartService = inject(PopCartService);
-  private toastService = inject(ToastService);
+  protected cartService = inject(PopCartService);
+  protected toastService = inject(ToastService);
   private storeSettingsFacade = inject(StoreSettingsFacade);
   private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+distinctUntilChanged search stream
   private productsRequest$ = new Subject<void>(); // LEGÍTIMO — switchMap descarta respuestas de búsquedas viejas (QUI-947)
@@ -405,6 +406,7 @@ export class PopProductSelectionComponent {
             catchError(() => {
               this.loading.set(false);
               this.toastService.error('Error al cargar productos');
+              this.onProductsSettled(false);
               return EMPTY;
             }),
           );
@@ -417,10 +419,14 @@ export class PopProductSelectionComponent {
           response.pagination?.total ?? response.data?.length ?? 0,
         );
         this.loading.set(false);
+        this.onProductsSettled(true);
       });
   }
 
-  private filterProducts(): void {
+  /** QUI-1224: la búsqueda terminó (`false` = falló). Lo usa la vista en tabla. */
+  protected onProductsSettled(_loaded: boolean): void {}
+
+  protected filterProducts(): void {
     this.productsRequest$.next();
   }
 
@@ -445,6 +451,15 @@ export class PopProductSelectionComponent {
     this.addingToCart.delete(product.id);
   }
 
+  /** QUI-1224: costo con el que entra la línea. La vista en tabla cuida el escrito a mano. */
+  protected lineUnitCost(
+    proposed: number,
+    _result: PopProductConfigResult,
+    _variant?: PopProductVariant | null,
+  ): number {
+    return proposed;
+  }
+
   onProductConfigConfirmed(result: PopProductConfigResult): void {
     if (!this.configModalProduct()) return;
 
@@ -462,7 +477,7 @@ export class PopProductSelectionComponent {
             product,
             variant,
             quantity: 1,
-            unit_cost: variantPurchaseUnitCost(variant, result),
+            unit_cost: this.lineUnitCost(variantPurchaseUnitCost(variant, result), result, variant),
             lot_info: result.lot_info,
             // QUI-978: sin esto «Compra = kg» se perdía y 1000 kg entraban como 1000 g.
             ...configResultCartFields(result),
@@ -483,7 +498,7 @@ export class PopProductSelectionComponent {
           product,
           variant: result.variant,
           quantity: result.quantity,
-          unit_cost: result.unit_cost,
+          unit_cost: this.lineUnitCost(result.unit_cost, result, result.variant),
           lot_info: result.lot_info,
           // QUI-978: unidad de compra/inventario y configuración de venta del modal.
           ...configResultCartFields(result),
