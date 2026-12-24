@@ -331,6 +331,10 @@ jobs:
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
+          src/domains/auth/store-security-permission.spec.ts
+          src/domains/auth/strategies/jwt.strategy.spec.ts
+          src/domains/auth/services/concurrent-sessions.service.spec.ts
+          src/domains/store/security/store-security.service.spec.ts
           src/testing/permission-decorator-scan.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts
@@ -1072,6 +1076,7 @@ jobs:
           --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
           --include='**/invoice-sections/invoice-section-aiu.logic.spec.ts'
           --include='**/interceptors/auth.interceptor.spec.ts'
+          --include='**/store/settings/security/security-settings.component.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
           --include='**/core/services/environment-switch.service.spec.ts'

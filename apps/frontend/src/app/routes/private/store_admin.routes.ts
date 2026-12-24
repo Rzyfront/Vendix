@@ -979,11 +979,10 @@ export const storeAdminRoutes: Routes = [
             ],
           },
           {
+            // QUI-1228: la marca (logo y colores) vive en Negocio.
             path: 'appearance',
-            loadComponent: () =>
-              import('../../private/modules/store/settings/appearance/appearance-settings.component').then(
-                (c) => c.AppearanceSettingsComponent,
-              ),
+            pathMatch: 'full',
+            redirectTo: '/admin/settings/general/negocio',
           },
           {
             path: 'security',

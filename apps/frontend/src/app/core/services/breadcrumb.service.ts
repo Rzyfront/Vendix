@@ -2199,12 +2199,6 @@ export class BreadcrumbService {
       icon: 'pencil',
     },
     {
-      path: '/admin/settings/appearance',
-      title: 'Apariencia',
-      parent: 'Configuración',
-      icon: 'palette',
-    },
-    {
       path: '/admin/settings/security',
       title: 'Seguridad',
       parent: 'Configuración',

@@ -963,11 +963,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'marketing_social_sales',
       },
       {
-        label: 'Apariencia',
-        icon: 'circle',
-        route: '/admin/settings/appearance',
-      },
-      {
         // QUI-1004: a leaf without a panel key is dropped by the filter's
         // defensive fallback (only groups with children survive), so it
         // reuses the general-settings key.
