@@ -5,12 +5,17 @@ import {
   type StoreIndustry,
   getModulesHiddenByIndustries,
 } from '../../../../../../shared/constants/industry-modules.constant';
+import { sameValue } from '../same-value';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
 import { SettingsEditorStore } from '../settings-editor.store';
 
 const MODULES = 'panel_ui.STORE_ADMIN';
 
 type Modules = Record<string, boolean>;
+
+/** Only what is off is saved: an absent module is visible. */
+const switchedOff = (modules: Modules): Modules =>
+  Object.fromEntries(Object.entries(modules).filter(([, on]) => on === false));
 
 /** «Módulos visibles»: what the menu shows to everyone in the store. */
 @Component({
@@ -43,8 +48,12 @@ export class ModulesEditor {
     return getModulesHiddenByIndustries(industries.length ? industries : ['retail']);
   });
 
-  /** Only what is off is saved: an absent module is visible. */
   protected onChange(next: Modules): void {
-    this.store.set(MODULES, Object.fromEntries(Object.entries(next).filter(([, on]) => on === false)), {});
+    const saved = (this.store.savedValue(MODULES) ?? {}) as Modules;
+    const wereOff = switchedOff(saved);
+    // The list leaves out the modules of other industries: they keep what they had.
+    const others = Object.fromEntries(Object.entries(wereOff).filter(([key]) => !(key in next)));
+    const off = { ...others, ...switchedOff(next) };
+    this.store.set(MODULES, sameValue(off, wereOff) ? saved : off, {});
   }
 }

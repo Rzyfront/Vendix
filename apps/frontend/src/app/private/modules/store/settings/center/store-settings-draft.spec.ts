@@ -124,6 +124,20 @@ describe('StoreSettingsDraft', () => {
     expect(draft.dirty()).toBeFalse();
   });
 
+  it('la tarifa del repartidor se guarda completa; volver a la guardada no deja cambios', async () => {
+    stored = { ...stored, carrier: { default_tariff: { mode: 'per_stop', amount: '5000.00' } } };
+    const draft = await open();
+    draft.update('carrier', { default_tariff: { mode: 'per_route', amount: '5000.00' } });
+    expect(draft.dirty()).toBeTrue();
+    draft.update('carrier', { default_tariff: { mode: 'per_stop', amount: '5000.00' } });
+    expect(draft.dirty()).toBeFalse();
+    draft.update('carrier', { default_tariff: { mode: 'per_stop', amount: '7000.00' } });
+    await draft.save();
+    expect(api.saveSettingsNow.calls.mostRecent().args[0]).toEqual({
+      carrier: { default_tariff: { mode: 'per_stop', amount: '7000.00' } },
+    });
+  });
+
   it('volver al valor guardado retira el cambio; Descartar restaura todo', async () => {
     const draft = await open();
     draft.update('membership', { max_capacity: 50 });

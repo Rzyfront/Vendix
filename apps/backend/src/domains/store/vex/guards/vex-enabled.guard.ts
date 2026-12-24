@@ -8,7 +8,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
  * Refuses every Vex endpoint unless the store switched the agent on.
  *
  * A mirror of `VexiEnabledGuard` with its own switch (`settings.vex.enabled`)
- * and its own copy path (Configuración → Agentes IA, pestaña Vex): Vex and
+ * and its own copy path (Configuración → Inteligencia artificial): Vex and
  * Vexi are enabled independently, and Vex burns far more budget per turn
  * (longer iterations, bigger catalog), so sharing one toggle would let a store
  * that only wanted the dock pay for the full agent.
@@ -44,7 +44,7 @@ export class VexEnabledGuard implements CanActivate {
     if (settings?.vex?.enabled !== true) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_004,
-        'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Agentes IA, pestaña Vex.',
+        'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Inteligencia artificial.',
       );
     }
 

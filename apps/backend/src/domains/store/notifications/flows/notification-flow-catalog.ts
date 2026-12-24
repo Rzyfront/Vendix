@@ -612,7 +612,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'credit_installment_reminder',
     'receivables',
     'Cuota de crédito por vencer',
-    'Cuando una cuota de una venta a crédito entra en un recordatorio de Configuración → Venta → Ventas a crédito.',
+    'Cuando una cuota de una venta a crédito entra en un recordatorio de Configuración → Ventas y POS → Ventas a crédito.',
     {
       keywords: ['crédito', 'cuota', 'cartera', 'cobro', 'recordatorio'],
       user_preference: { group: 'credit', kind: 'broadcast' },

@@ -183,7 +183,7 @@ interface UnitTypeForm {
             type="number"
             [min]="0"
             [max]="99"
-            [placeholder]="isEditMode() ? '0' : 'Valor de Ajustes → Hotelería'"
+            [placeholder]="isEditMode() ? '0' : 'Valor de Configuración'"
             [helperText]="overbookingHelp()"
             customWrapperClass="mt-0"
           />

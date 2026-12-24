@@ -11,7 +11,7 @@
     </div>
   </header>
 
-  <!-- Same schedule as Ajustes → Venta -->
+  <!-- Same schedule as Configuración → Negocio → Horarios -->
   <p class="text-xs text-text-secondary" data-testid="shared-schedule-notice">
     También rige el punto de venta.
     @if (inheritingProviders() !== null) {
@@ -25,9 +25,10 @@
     }
     <a
       [routerLink]="salesSettingsRoute"
-      class="font-semibold text-primary underline"
+      fragment="section-hours"
+      class="inline-flex min-h-11 items-center font-semibold text-primary underline"
       data-testid="sales-settings-link"
-    >Ver en Ajustes → Venta</a>
+    >Ver en Configuración → Negocio → Horarios</a>
   </p>
 
   @if (loading()) {

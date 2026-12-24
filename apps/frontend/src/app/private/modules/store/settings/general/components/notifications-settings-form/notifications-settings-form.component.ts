@@ -121,7 +121,7 @@ const SUBSCRIPTION_META: Readonly<Record<string, SubscriptionMeta>> = {
   credit_installment_reminder: {
     label: 'Cuota de crédito por vencer',
     trigger:
-      'Cuando una cuota de una venta a crédito entra en un recordatorio de Configuración → Venta → Ventas a crédito.',
+      'Cuando una cuota de una venta a crédito entra en un recordatorio de Configuración → Ventas y POS → Ventas a crédito.',
     icon: 'calendar-clock',
   },
   ap_installment_due_soon: {

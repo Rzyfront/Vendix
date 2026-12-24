@@ -307,6 +307,11 @@ export class QuantityControlComponent {
       return;
     }
 
+    // Teclas de función: son atajos de la pantalla o del navegador, no texto.
+    if (/^F\d{1,2}$/.test(key)) {
+      return;
+    }
+
     // Block everything else (+, -, ., e, E, and other non-digit characters)
     event.preventDefault();
   }

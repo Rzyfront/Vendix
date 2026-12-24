@@ -40,6 +40,8 @@ describe('Buscador de Configuración', () => {
 
   // Copied from the screens of today, not from the catalog: what people read and type.
   const ON_SCREEN: Record<string, string> = {
+    'Diseño del punto de venta': 'diseno-venta',
+    'Diseño del punto de compra': 'diseno-compra',
     'Slug (URL)': 'direccion-web',
     'Código Postal': 'direccion-local',
     'Favicon de la app': 'icono-negocio',
