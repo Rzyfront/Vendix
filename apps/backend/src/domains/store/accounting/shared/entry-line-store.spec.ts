@@ -59,6 +59,8 @@ describe('AutoEntryService.postAutoEntry · store of each line (F9-R5)', () => {
         store_id: header_store_id,
       })),
     },
+    // Sin cierre anual: el año admite asientos.
+    fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     accounting_entry_lines: { createMany: jest.fn() },
     invoices: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     fiscal_transmissions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
