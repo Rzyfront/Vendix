@@ -1949,6 +1949,55 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
     });
   });
 
+  /** Como cajera, si acordé un precio y leo otra unidad, quiero que siga el que escribí. */
+  it('QUI-1224 T37.2: repetir un producto con precio escrito a mano conserva ese precio', (done) => {
+    const product = inclusiveProduct();
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItemPrice({ itemId: first.items[0].id, finalPrice: 10800, reason: 'Acuerdo' })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 2 }).subscribe((merged) => {
+            expect(merged.items.length).toBe(1);
+            const [line] = merged.items;
+            expect(line.quantity).toBe(3);
+            expect(line.finalPrice).toBe(10800);
+            expect(line.unitPrice).toBe(10000);
+            expect(line.totalPrice).toBe(32400);
+            expect(line.taxAmount).toBe(2400);
+            expect(line.isPriceOverridden).toBeTrue();
+            expect(line.priceOverrideReason).toBe('Acuerdo');
+            expect(line.originalFinalPrice).toBe(18500);
+            expect(merged.summary.total).toBe(32400);
+            done();
+          });
+        });
+    });
+  });
+
+  it('QUI-1224 T37.2: con una adición por línea el precio escrito tampoco cambia al repetir', (done) => {
+    const request = {
+      product: inclusiveProduct(),
+      quantity: 1,
+      option_ids: [12],
+      option_delta: 3000,
+      option_delta_parts: { per_unit: 0, per_line: 3000 },
+    } as any;
+    service.addToCart(request).subscribe((first) => {
+      service
+        .updateCartItemPrice({ itemId: first.items[0].id, finalPrice: 1000 })
+        .subscribe(() => {
+          service.addToCart(request).subscribe(({ items: [line] }) => {
+            expect(line.quantity).toBe(2);
+            expect(line.finalPrice).toBe(1000);
+            expect(line.totalPrice).toBe(2000);
+            expect(line.option_delta).toBe(1500);
+            expect(line.originalFinalPrice).toBe(20000);
+            done();
+          });
+        });
+    });
+  });
+
   it('QUI-1162: un servicio no agendable se repite como ítem normal: suma cantidad en la misma línea', (done) => {
     const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
 
@@ -2501,6 +2550,40 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
         expect(item.totalPrice).toBe(63000);
         done();
       });
+  });
+
+  it('QUI-1224 T37.2: leer otra vez la presentación con precio escrito suma sin cambiarlo', async () => {
+    const pack = { product, quantity: 1, scannedPriceTierId: 5 } as any;
+    const { items } = await firstValueFrom(service.addToCart(pack));
+    await firstValueFrom(service.updateCartItemPrice({ itemId: items[0].id, finalPrice: 28000 }));
+    const state = await firstValueFrom(service.addToCart(pack));
+    expect(state.items.length).toBe(1);
+    expect(state.items[0].quantity).toBe(2);
+    expect(state.items[0].finalPrice).toBe(28000);
+    expect(state.items[0].applied_price_tier_id).toBe(5);
+    expect(state.summary.total).toBe(56000);
+  });
+
+  it('QUI-1224 T37.2: la presentación no se mezcla con la unidad suelta de precio escrito', async () => {
+    const { items } = await firstValueFrom(service.addToCart({ product, quantity: 1 }));
+    await firstValueFrom(service.updateCartItemPrice({ itemId: items[0].id, finalPrice: 5000 }));
+    const state = await firstValueFrom(
+      service.addToCart({ product, quantity: 1, scannedPriceTierId: 5 } as any),
+    );
+    expect(state.items.map((item) => [item.quantity, item.finalPrice])).toEqual([[1, 30000], [1, 5000]]);
+  });
+
+  it('QUI-1224 T37.2: si la presentación responde tarde no pisa el precio recién escrito', async () => {
+    const late = new Subject<any>();
+    TestBed.inject(PriceTierCacheService).getProductOverrides = () => late;
+    service.addToCart({ product, quantity: 1, scannedPriceTierId: 5 } as any).subscribe();
+    const itemId = service.getCurrentState().items[0].id;
+    await firstValueFrom(service.updateCartItemPrice({ itemId, finalPrice: 5000 }));
+    late.next([]);
+    late.complete();
+    const [line] = service.getCurrentState().items;
+    expect(line.finalPrice).toBe(5000);
+    expect(line.isPriceOverridden).toBeTrue();
   });
 
   it('sin adiciones la presentación cobra solo su precio (regresión)', (done) => {
@@ -3686,7 +3769,7 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
       });
   });
 
-  it('QUI-1158 P1-1: en orden adoptada (mesa), agregar otra unidad de una línea con precio editado limpia isPriceOverridden al volver al precio de catálogo', (done) => {
+  it('QUI-1224 T37.2: en orden adoptada (mesa), agregar otra unidad de una línea con precio editado conserva ese precio', (done) => {
     const dishProduct = {
       id: '88',
       name: 'Bandeja Paisa',
@@ -3770,9 +3853,10 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
             expect(orderId).toBe(902);
             expect(payload.length).toBe(1);
             expect(payload[0].quantity).toBe(2);
-            expect(payload[0].final_unit_price).toBe(25000);
-            expect(payload[0].is_price_overridden).toBeUndefined();
-            expect(payload[0].price_override_reason).toBeUndefined();
+            expect(payload[0].final_unit_price).toBe(15000);
+            expect(payload[0].is_price_overridden).toBeTrue();
+            expect(payload[0].price_override_reason).toBe('Cortesía supervisor');
+            expect(payload[0].catalog_final_price).toBe(25000);
             done();
           });
       });

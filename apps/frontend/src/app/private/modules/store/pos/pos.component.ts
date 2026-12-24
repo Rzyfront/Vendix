@@ -2118,6 +2118,8 @@ export class PosComponent {
     itemIds: string[],
   ): Observable<unknown> {
     const followUp = followUpRestorePrompt(prompt, itemIds);
+    // Un precio escrito mientras se consulta la tarifa manda sobre ella.
+    const since = this.cartService.getCurrentState().items;
 
     const tier$: Observable<PriceTier | null | undefined> =
       prompt.mode === 'restore'
@@ -2136,7 +2138,7 @@ export class PosComponent {
         if (tier === undefined) {
           throw new Error(`La tarifa ${prompt.tier.name} ya no está activa`);
         }
-        return this.cartService.applyTierToCartItems(itemIds, tier);
+        return this.cartService.applyTierToCartItems(itemIds, tier, since);
       }),
       tap(() => {
         this.toastService.success(

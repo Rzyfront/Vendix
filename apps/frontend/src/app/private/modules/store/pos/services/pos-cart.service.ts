@@ -549,10 +549,18 @@ export class PosCartService {
     }
 
     return of(request).pipe(
-      map((req) => this.processAddToCart(req)),
-      tap((newState) => this.cartState.set(newState)),
-      switchMap((newState) =>
-        request.scannedPriceTierId != null
+      map((req) => {
+        const before = this.cartState().items;
+        const state = this.processAddToCart(req);
+        // QUI-1224 (T37.2): sumó a una línea con precio escrito; la lista no lo pisa.
+        const typed = state.items.some(
+          (item) => item.isPriceOverridden === true && !before.includes(item),
+        );
+        return { state, typed };
+      }),
+      tap(({ state }) => this.cartState.set(state)),
+      switchMap(({ state: newState, typed }) =>
+        request.scannedPriceTierId != null && !typed
           ? this.applyScannedPresentation(newState, request)
           : of(newState),
       ),
@@ -579,6 +587,7 @@ export class PosCartService {
       (item) =>
         String(item.product.id) === String(request.product.id) &&
         item.applied_price_tier_id == null &&
+        item.isPriceOverridden !== true &&
         this.optionKey(item.option_ids) === this.optionKey(request.option_ids),
     );
     if (!Number.isFinite(tierId) || !Number.isFinite(productId) || !target) {
@@ -600,6 +609,9 @@ export class PosCartService {
       switchMap(({ tiers, overrides }) => {
         const tier = tiers.find((candidate) => candidate.id === tierId) ?? null;
         if (!tier) return of(this.cartState());
+        // Vale el precio que el cajero escribió mientras se consultaba.
+        const line = this.cartState().items.find(({ id }) => id === target.id);
+        if (line && this.repricedSince(target, line)) return of(this.cartState());
         return this.applyTierToCartItem(
           target.id,
           tier,
@@ -686,13 +698,15 @@ export class PosCartService {
    * producto y reutiliza `processApplyTierToCartItem`, el mismo cálculo del
    * selector por línea. Las líneas que ya no están en el carrito se ignoran, y
    * también las que cambiaron de precio o de tarifa mientras se consultaba: vale
-   * lo último que hizo el cajero.
+   * lo último que hizo el cajero. `since` son las líneas de cuando la pidió, si
+   * hubo otra consulta antes de llegar aquí.
    */
   applyTierToCartItems(
     itemIds: string[],
     tier: PriceTier | null,
+    since: CartItem[] = this.cartState().items,
   ): Observable<CartState> {
-    const items = this.cartState().items.filter((item) =>
+    const items = since.filter((item) =>
       itemIds.includes(item.id),
     );
     const productIds = [
@@ -3476,6 +3490,29 @@ export class PosCartService {
   }
 
   /**
+   * QUI-1224 (T37.2) — repetir un producto con precio escrito a mano suma
+   * cantidad y conserva ese precio. Solo el de catálogo, que sirve para
+   * compararlo, sigue el reparto de las adiciones por línea.
+   */
+  private keepTypedPrice(
+    item: CartItem,
+    lineUnits: number,
+    optionDelta: number,
+  ): Partial<CartItem> {
+    return {
+      totalPrice: this.roundMoney(item.finalPrice * lineUnits),
+      taxAmount: this.roundMoney((item.finalPrice - item.unitPrice) * lineUnits),
+      ...(item.originalFinalPrice != null && item.option_ids?.length
+        ? {
+            originalFinalPrice: this.roundMoney(
+              item.originalFinalPrice - (item.option_delta ?? 0) + optionDelta,
+            ),
+          }
+        : {}),
+    };
+  }
+
+  /**
    * Process add to cart
    */
   private processAddToCart(request: AddToCartRequest): CartState {
@@ -3519,10 +3556,16 @@ export class PosCartService {
     const keepsOwnServiceLine = (item: CartItem): boolean =>
       request.product.product_type === 'service' &&
       (item.isPriceOverridden === true || !!item.notes);
-    const existingItemIndex =
+    // QUI-1224 (T37.2): un precio escrito a mano vale para su presentación. Leer
+    // otra presentación del producto abre su propia línea; leer la misma suma ahí.
+    const scannedTierId =
+      request.scannedPriceTierId != null ? Number(request.scannedPriceTierId) : null;
+    const typedForScannedTier = (item: CartItem): boolean =>
+      item.isPriceOverridden === true && item.applied_price_tier_id === scannedTierId;
+    const mergeableItems =
       isWeightProduct || hasSerials || isServiceOrBooking || request.capturedByScale === true
-        ? -1 // Don't combine weight items / serialized lines / booked services
-        : currentState.items.findIndex(
+        ? [] // Don't combine weight items / serialized lines / booked services
+        : currentState.items.filter(
             (item) =>
               item.product.id === request.product.id &&
               (item.variant_id || null) === (request.variant?.id || null) &&
@@ -3539,6 +3582,12 @@ export class PosCartService {
               !item.booking &&
               !keepsOwnServiceLine(item),
           );
+    const mergeTarget =
+      scannedTierId == null
+        ? mergeableItems[0]
+        : (mergeableItems.find(typedForScannedTier) ??
+          mergeableItems.find((item) => item.isPriceOverridden !== true));
+    const existingItemIndex = mergeTarget ? currentState.items.indexOf(mergeTarget) : -1;
 
     // Variant-aware pricing (+ adiciones: vista previa del delta por unidad;
     // el servidor recalcula el precio real a partir de `option_ids`). Con las
@@ -3577,16 +3626,18 @@ export class PosCartService {
       updatedItems[existingItemIndex] = {
         ...existingItem,
         quantity: newQuantity,
-        taxAmount: this.calculateItemTaxWithBase(request.product, basePrice, mergedUnits),
-        finalPrice: finalUnitPrice,
-        totalPrice: mergedUnits * finalUnitPrice,
-        originalFinalPrice: finalUnitPrice,
-        isPriceOverridden: false,
-        priceOverrideReason: undefined,
+        ...(existingItem.isPriceOverridden === true
+          ? this.keepTypedPrice(existingItem, mergedUnits, optionDelta)
+          : {
+              taxAmount: this.calculateItemTaxWithBase(request.product, basePrice, mergedUnits),
+              finalPrice: finalUnitPrice,
+              totalPrice: mergedUnits * finalUnitPrice,
+              originalFinalPrice: finalUnitPrice,
+              isPriceOverridden: false,
+              priceOverrideReason: undefined,
+              ...(existingItem.option_ids?.length ? { unitPrice: basePrice } : {}),
+            }),
         notes: request.notes || existingItem.notes,
-        ...(existingItem.option_ids?.length || existingItem.isPriceOverridden
-          ? { unitPrice: basePrice }
-          : {}),
         ...(existingItem.option_ids?.length
           ? { option_delta: optionDelta > 0 ? optionDelta : undefined }
           : {}),

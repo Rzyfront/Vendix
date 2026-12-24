@@ -538,6 +538,18 @@ describe('Venta en tabla (QUI-1224)', () => {
       expect(cart.applyingTier()).toBeFalse();
     });
 
+    it('ni aunque se lea otra unidad después de escribirlo', async () => {
+      const { fixture, host, cart, price, arrive } = await lateTier();
+      const { id } = cart.getCurrentState().items[0];
+      await firstValueFrom(cart.updateCartItemPrice({ itemId: id, finalPrice: 4000 }));
+      await host.search().onAddToCart(tiered(RICE, WHOLESALE.id));
+      await settle(fixture);
+      expect(cart.getCurrentState().items[0].quantity).toBe(2);
+      expect(price()).toBe(4000);
+      await arrive();
+      expect(price()).toBe(4000);
+    });
+
     it('si el cajero vuelve a precio normal antes, ya no se aplica', async () => {
       const { doc, cart, price, arrive } = await lateTier();
       doc.onHeaderTierChange(0);
