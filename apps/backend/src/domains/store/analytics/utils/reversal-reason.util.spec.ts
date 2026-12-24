@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   classifyReversalReason,
   isMeaninglessReason,
@@ -19,6 +21,17 @@ describe('QUI-1349 · motivos agrupados por parecido', () => {
     ['Cobro duplicado', 'duplicate'],
     ['Prueba', 'test'],
     ['Otro: cumpleaños aplazado', 'other'],
+    ['Cobro o pedido doble', 'duplicate'],
+    // El comentario no cambia el motivo elegido.
+    ['Demora: ya no hay tiempo', 'delay'],
+    ['Error del mesero: marcó doble', 'service_error'],
+    ['Error del mesero: no hay ese plato', 'service_error'],
+    ['Plato en mal estado: se demoró mucho', 'bad_condition'],
+    ['Cliente cambió de opinión: estaba de prueba', 'customer_change'],
+    ['Otro: era una prueba', 'other'],
+    // Texto libre que solo empieza parecido: sigue por parecido.
+    ['Demora no, estaba dañado', 'delay'],
+    ['Pedido de prueba: borrar', 'test'],
     // Lista anterior, ya guardada en órdenes.
     ['Error de mesero', 'service_error'],
     ['Cliente canceló', 'customer_change'],
@@ -47,6 +60,31 @@ describe('QUI-1349 · motivos agrupados por parecido', () => {
     ['cumpleaños aplazado', 'other'],
   ])('«%s» → %s', (text, expected) => {
     expect(classifyReversalReason(text)).toBe(expected);
+  });
+
+  it('ningún comentario cambia el grupo de los motivos que ofrecen las pantallas', () => {
+    const app = join(__dirname, '../../../../../../frontend/src/app');
+    const listOf = (file: string, name: string) => {
+      const text = readFileSync(join(app, file), 'utf8');
+      const body = text.split(`export const ${name}: readonly string[] = [`)[1].split(']')[0];
+      return [...body.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    };
+    const reasons = [
+      ...listOf('shared/constants/cancel-reasons.constant.ts', 'CANCEL_REASON_PRESETS'),
+      ...listOf(
+        'private/modules/store/orders/components/order-refund-modal/order-refund-modal.component.ts',
+        'REFUND_REASON_PRESETS',
+      ),
+    ];
+    expect(reasons).toHaveLength(16);
+    const comments = ['prueba', 'cobro doble', 'agotado', 'demora', 'dañado', 'error', 'ya no'];
+    for (const reason of reasons) {
+      const groups = comments.map((comment) => classifyReversalReason(`${reason}: ${comment}`));
+      expect({ reason, groups: [...new Set(groups)] }).toEqual({
+        reason,
+        groups: [classifyReversalReason(reason)],
+      });
+    }
   });
 
   it('reconoce los textos sin sentido y no marca los cortos que sí dicen algo', () => {

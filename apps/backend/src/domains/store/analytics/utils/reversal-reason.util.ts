@@ -5,8 +5,8 @@
  * the ones picked from the list.
  *
  * The labels a person picks live in the frontend
- * (`shared/constants/cancel-reasons.constant.ts`); the first rule of each group
- * must keep recognizing them.
+ * (`shared/constants/cancel-reasons.constant.ts` and `REFUND_REASON_PRESETS`)
+ * and must be in `PICKED_REASONS`.
  */
 export const REVERSAL_REASON_CATEGORIES = [
   'customer_change',
@@ -64,7 +64,36 @@ const NO_REASON = new Set([
   'n/a',
 ]);
 
-/** Order matters: the first rule that matches wins. */
+/**
+ * Reasons picked from a list, already normalized. The picked reason decides the
+ * group: the comment after it («Demora: ya no hay tiempo») never changes it.
+ */
+const PICKED_REASONS: ReadonlyMap<string, ReversalReasonCategory> = new Map<
+  string,
+  ReversalReasonCategory
+>([
+  ['cliente cambio de opinion', 'customer_change'],
+  ['error del mesero', 'service_error'],
+  ['pedido equivocado', 'service_error'],
+  ['agotado', 'out_of_stock'],
+  ['demora', 'delay'],
+  ['plato en mal estado', 'bad_condition'],
+  ['producto en mal estado', 'bad_condition'],
+  ['pedido doble', 'duplicate'],
+  ['cobro o pedido doble', 'duplicate'],
+  ['prueba', 'test'],
+  ['otro', 'other'],
+  // Previous lists, already saved in orders.
+  ['error de mesero', 'service_error'],
+  ['cliente cancelo', 'customer_change'],
+  ['producto agotado', 'out_of_stock'],
+  ['demora en la preparacion', 'delay'],
+  ['demora en la entrega', 'delay'],
+  ['producto defectuoso', 'bad_condition'],
+  ['cliente insatisfecho', 'bad_condition'],
+]);
+
+/** For free text. Order matters: the first rule that matches wins. */
 const RULES: ReadonlyArray<[ReversalReasonCategory, RegExp]> = [
   ['automatic', /cancelacion automatica|no completado en \d+ hora|pago rechazado|la cuenta de la mesa se cobro de otra forma/],
   ['other', /^otr[oa]s?\b/],
@@ -82,6 +111,8 @@ export function classifyReversalReason(
 ): ReversalReasonCategory {
   const reason = normalizeReason(text);
   if (!reason || !/[a-z]/.test(reason) || NO_REASON.has(reason)) return 'none';
+  const picked = PICKED_REASONS.get(reason.split(':', 1)[0].trim());
+  if (picked) return picked;
   for (const [category, pattern] of RULES) {
     if (pattern.test(reason)) return category;
   }

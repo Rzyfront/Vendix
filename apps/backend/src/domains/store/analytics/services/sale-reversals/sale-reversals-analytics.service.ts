@@ -49,8 +49,9 @@ const SIGNALS_LIMIT = 50;
 const SIGNAL_ORDERS_LIMIT = 10;
 const LIST_DEFAULT_LIMIT = 20;
 const LIST_MAX_LIMIT = 500;
-/** Same text on this many sales within a minute is not a person at work. */
+/** Same text on this many sales within this window is not a person at work. */
 const BULK_MIN_SALES = 10;
+const BULK_WINDOW_MS = 2 * 60_000;
 
 const METHOD_LABELS: Record<string, string> = {
   original_payment: 'Medio de pago original',
@@ -252,6 +253,8 @@ export class SaleReversalsAnalyticsService {
     const cancelledAmount = sum(cancellations);
     const refundedAmount = sum(refunds);
     const growth = (now: number, then: number) => {
+      // An incomplete previous period would make the comparison false.
+      if (previous.truncated) return null;
       const value = computeGrowth(now, then);
       return value === null ? null : round2(value);
     };
@@ -969,7 +972,19 @@ export class SaleReversalsAnalyticsService {
         LEFT JOIN store_payment_methods spm ON spm.id = p.store_payment_method_id
         LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
         WHERE o.store_id = ${storeId} AND p.order_id = ANY(${orderIds}::int[])
-          AND p.state IN (${sqlStateList(CASH_INCOME_PAYMENT_STATES)})
+          AND (
+            p.state IN (${sqlStateList(CASH_INCOME_PAYMENT_STATES)})
+            -- Cancelling a paid order leaves the money it received as
+            -- 'cancelled': it keeps paid_at, or the refund points to it.
+            OR (p.state = 'cancelled' AND (
+              (o.state = 'cancelled' AND p.paid_at IS NOT NULL)
+              OR EXISTS (
+                SELECT 1 FROM refunds r
+                WHERE r.order_id = p.order_id AND r.payment_id = p.id
+                  AND r.state NOT IN ('failed', 'cancelled')
+              )
+            ))
+          )
         ORDER BY COALESCE(p.paid_at, p.created_at), p.id`),
       this.read<{ order_id: number; closed_at: Date }>(Prisma.sql`
         SELECT DISTINCT m.order_id, s.closed_at
@@ -1141,25 +1156,46 @@ function foodOf(type: string | null, stage: KitchenStage | null) {
 
 /** Marks tests, automatic ones and bulk or support work, so they can be left out. */
 function tagRows(rows: ReversalRow[]): void {
-  const burst = new Map<string, Set<number>>();
-  const burstKey = (r: ReversalRow) =>
-    `${Math.floor(r.at.getTime() / 60_000)}|${normalizeReason(r.reason)}`;
-  for (const row of rows) {
-    if (row.kind !== 'cancellation') continue;
-    const key = burstKey(row);
-    burst.set(key, (burst.get(key) ?? new Set()).add(row.order_id));
-  }
+  const bulk = bulkRows(rows);
   for (const row of rows) {
     if (row.reason_category === 'test') row.tags.push('test');
     if (row.reason_category === 'automatic' || row.person.id === SYSTEM_PERSON.id) {
       row.tags.push('automatic');
-    } else if (
-      isSupportReason(row.reason) ||
-      (row.kind === 'cancellation' && (burst.get(burstKey(row))?.size ?? 0) >= BULK_MIN_SALES)
-    ) {
+    } else if (isSupportReason(row.reason) || bulk.has(row)) {
       row.tags.push('bulk');
     }
   }
+}
+
+/** Cancellations with the same text on many sales inside a moving window. */
+function bulkRows(rows: readonly ReversalRow[]): Set<ReversalRow> {
+  const byReason = new Map<string, ReversalRow[]>();
+  for (const row of rows) {
+    if (row.kind !== 'cancellation') continue;
+    const reason = normalizeReason(row.reason);
+    const list = byReason.get(reason);
+    if (list) list.push(row);
+    else byReason.set(reason, [row]);
+  }
+  const bulk = new Set<ReversalRow>();
+  for (const list of byReason.values()) {
+    list.sort((a, b) => a.at.getTime() - b.at.getTime());
+    const perOrder = new Map<number, number>();
+    let first = 0;
+    let marked = 0;
+    list.forEach((row, last) => {
+      perOrder.set(row.order_id, (perOrder.get(row.order_id) ?? 0) + 1);
+      while (row.at.getTime() - list[first].at.getTime() > BULK_WINDOW_MS) {
+        const left = list[first++].order_id;
+        const count = (perOrder.get(left) ?? 0) - 1;
+        if (count > 0) perOrder.set(left, count);
+        else perOrder.delete(left);
+      }
+      if (perOrder.size < BULK_MIN_SALES) return;
+      for (marked = Math.max(marked, first); marked <= last; marked++) bulk.add(list[marked]);
+    });
+  }
+  return bulk;
 }
 
 function saleFields(orderId: number, sale: SaleContext | undefined) {

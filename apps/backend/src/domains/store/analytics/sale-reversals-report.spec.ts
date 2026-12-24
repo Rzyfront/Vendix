@@ -105,6 +105,8 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
       },
     ],
   ],
+  // Before the refunds: this query also mentions them.
+  [/FROM payments p/, []],
   [
     /FROM refunds r/,
     [
@@ -145,7 +147,6 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
   [/inventory_transactions/, [{ order_item_id: 1, cost: '3500' }]],
   [/FROM refund_items ri\s+JOIN order_items/, [{ refund_id: 41, product_id: 5, product_name: 'Jugo', quantity: 2, refund_amount: '11900' }]],
   [/o\.order_number/, [sale(1), sale(2, { state: 'cancelled' }), sale(3), sale(4)]],
-  [/FROM payments p/, []],
   [/cash_register_movements/, []],
 ];
 
@@ -230,6 +231,62 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     Object.assign(orders[0], before);
     const order = (data as any[]).find((s) => s.order_id === 2);
     expect(new Set(order.movements.map((m: any) => m.person_name))).toEqual(new Set(['Automático']));
+  });
+
+  /** Changes what one query answers, only inside `run`. */
+  const answering = async (source: string, rows: unknown[], run: () => Promise<void>) => {
+    const answer = ANSWERS.find(([p]) => p.source === source)!;
+    const before = answer[1];
+    answer[1] = rows;
+    try {
+      await run();
+    } finally {
+      answer[1] = before;
+    }
+  };
+
+  it('una venta pagada y luego cancelada conserva quién la cobró y avisa si fue cerca del cierre', async () => {
+    const paid = {
+      order_id: 4, paid_at: at('18:30'), collector_id: 7, collector_name: 'Ana Ruiz',
+      method: 'Efectivo', is_cash: true,
+    };
+    await answering('FROM payments p', [paid], () =>
+      answering('cash_register_movements', [{ order_id: 4, closed_at: at('20:30') }], async () => {
+        const { data } = await service.getList({ ...period, view: 'refunds' } as never);
+        expect(data[0]).toMatchObject({ collector_name: 'Ana Ruiz', payment_methods: ['Efectivo'] });
+        const { review } = await service.getSummary(period as never);
+        expect(review.signals.map((s) => s.type)).toContain('same_person_near_close');
+      }),
+    );
+    // The money of a cancelled order stays in `cancelled`: only if it was received.
+    const sql = queries.find((q) => /FROM payments p/.test(q.text))!.text.replace(/\s+/g, ' ');
+    expect(sql).toContain("p.state = 'cancelled' AND ( (o.state = 'cancelled' AND p.paid_at IS NOT NULL)");
+    expect(sql).toContain('r.payment_id = p.id');
+  });
+
+  it('marca como masivas las cancelaciones seguidas aunque cambie el minuto, y no las espaciadas', async () => {
+    const source = "oi\\.cancelled_at >=";
+    const cancelledEvery = (seconds: number) =>
+      Array.from({ length: 12 }, (_, i) =>
+        line({
+          id: 100 + i,
+          order_id: 100 + i,
+          cancelled_at: new Date(at('17:00').getTime() + 30_000 + i * seconds * 1000),
+          cancellation_reason: 'Agotado',
+        }),
+      );
+    const bulkRows = async (rows: unknown[]) => {
+      let count = 0;
+      await answering(source, rows, async () => {
+        const { data } = await service.getList({
+          ...period, view: 'cancellations', reason_category: ['out_of_stock'], limit: 100,
+        } as never);
+        count = (data as any[]).filter((r) => r.tags.includes('bulk')).length;
+      });
+      return count;
+    };
+    expect(await bulkRows(cancelledEvery(5))).toBe(12); // 6 before and 6 after 17:01
+    expect(await bulkRows(cancelledEvery(60))).toBe(0);
   });
 
   it('el resumen separa lo cancelado de lo devuelto y no inventa crecimiento', async () => {
