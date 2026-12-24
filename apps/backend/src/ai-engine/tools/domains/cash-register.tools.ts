@@ -3,6 +3,7 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
+import { readBack } from './read-back';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { MovementsService } from '../../../domains/store/cash-registers/movements/movements.service';
 import { CloseSessionDto } from '../../../domains/store/cash-registers/dto/close-session.dto';
@@ -85,7 +86,19 @@ const MAX_OUTFLOWS = 50;
 const SESSION_STATUSES = ['open', 'closed', 'suspended'] as const;
 const MOVEMENT_TYPES = ['cash_in', 'cash_out'] as const;
 
+/** Los textos de estos códigos están en inglés y la persona los lee en la tarjeta. */
+const CASH_ERROR_TEXT: Record<string, string> = {
+  CASH_MOVEMENT_FOREIGN_SESSION_001:
+    'Esa caja la abrió otra persona: solo puedes registrar movimientos en tu propia caja.',
+  CASH_MOVEMENT_NOTES_REQUIRED_001:
+    'Un egreso exige el motivo: pregúntalo y pásalo en notes.',
+  CASH_MOVEMENT_AMOUNT_INVALID_001:
+    'El monto debe ser mayor que cero, con máximo 2 decimales y dentro del tope permitido.',
+};
+
 function describeError(error: any): string {
+  const known = CASH_ERROR_TEXT[error?.errorCode];
+  if (known) return known;
   const detail = error?.response?.message ?? error?.message ?? String(error);
   return Array.isArray(detail) ? detail.join('; ') : String(detail);
 }
@@ -653,6 +666,15 @@ export function createCashRegisterTools(
           resumen: `${sessionLabel(row)} abierta con base $${opening}.`,
           session_id: row.id,
           resultado: row,
+          ...(await readBack(
+            () => deps.sessionsService.findOne(row.id),
+            (saved: any) => ({
+              estado: saved.status,
+              caja: saved.register?.name ?? null,
+              base: Number(saved.opening_amount),
+            }),
+            'get_active_cash_session',
+          )),
         };
       }),
     },
@@ -939,6 +961,11 @@ export function createCashRegisterTools(
             Number(row.actual_closing_amount) === actual
               ? { applied: true, resource_ids: { session_id: id } }
               : {}),
+            ...(await readBack(
+              () => deps.sessionsService.findOne(id),
+              (saved: any) => ({ estado: saved.status }),
+              'list_cash_sessions',
+            )),
           };
         }
         return {
@@ -961,6 +988,16 @@ export function createCashRegisterTools(
           ) < 0.001
             ? { applied: true, resource_ids: { session_id: id } }
             : {}),
+          ...(await readBack(
+            () => deps.sessionsService.findOne(id),
+            (saved: any) => ({
+              estado: saved.status,
+              contado: Number(saved.actual_closing_amount),
+              esperado: Number(saved.expected_closing_amount),
+              diferencia: Number(saved.difference),
+            }),
+            'list_cash_sessions',
+          )),
         };
       }),
     },
@@ -972,7 +1009,7 @@ export function createCashRegisterTools(
       domain: 'cash-register',
       irreversible: true,
       description:
-        'Registra un movimiento manual de efectivo en una sesión abierta: cash_in (ingreso) o cash_out (egreso) con monto, reference y notes opcionales. Cadena: get_active_cash_session para la sesión.',
+        'Registra un movimiento manual de efectivo en una sesión abierta: cash_in (ingreso) o cash_out (egreso) con monto y reference opcional. Un egreso (cash_out) exige el motivo en notes; pregúntalo si no lo dijeron. Cadena: get_active_cash_session para la sesión.',
       parameters: {
         type: 'object',
         properties: {
@@ -993,7 +1030,7 @@ export function createCashRegisterTools(
             type: 'string',
             description: 'Referencia (opcional).',
           },
-          notes: { type: 'string', description: 'Notas (opcional).' },
+          notes: { type: 'string', description: 'Motivo del movimiento. Obligatorio en cash_out.' },
         },
         required: ['session_id', 'type', 'amount'],
       },
@@ -1036,6 +1073,16 @@ export function createCashRegisterTools(
             `Solo se mueve en sesiones open; está en "${session.status}".`,
           );
         }
+        const notes = typeof args?.notes === 'string' ? args.notes.trim() : '';
+        try {
+          await deps.movementsService.checkManualMovement(id, {
+            type: args.type as 'cash_in' | 'cash_out',
+            amount,
+            ...(notes ? { notes } : {}),
+          });
+        } catch (error: any) {
+          return previewError(sessionLabel(session), describeError(error));
+        }
         const kind = args.type === 'cash_in' ? 'Ingreso' : 'Egreso';
         return {
           status: 'ok',
@@ -1048,6 +1095,9 @@ export function createCashRegisterTools(
               to: args.type === 'cash_in' ? 'ingreso' : 'egreso',
             },
             { field: 'amount', label: 'Monto', from: null, to: amount },
+            ...(notes
+              ? [{ field: 'notes', label: 'Motivo', from: null, to: notes }]
+              : []),
           ],
           domain: 'cash-register',
         };
@@ -1105,6 +1155,19 @@ export function createCashRegisterTools(
           resumen: `${kind} $${amount} registrado en ${sessionLabel(session)}.`,
           movement_id: row.id,
           session_id: id,
+          ...(await readBack(
+            async () =>
+              ((await deps.movementsService.findBySession(id)) as any[]).find(
+                (m) => m.id === row.id,
+              ),
+            (fresh: any) => ({
+              tipo: fresh.type,
+              monto: Number(fresh.amount),
+              motivo: fresh.notes ?? null,
+              referencia: fresh.reference ?? null,
+            }),
+            'list_cash_session_movements',
+          )),
         };
       }),
     },

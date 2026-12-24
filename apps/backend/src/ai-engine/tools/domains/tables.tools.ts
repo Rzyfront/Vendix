@@ -172,7 +172,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           if (tableId) {
             const [table, qr] = await Promise.all([
               tablesService.findOne(tableId),
-              tablesService.getQr(tableId),
+              tablesService.getExistingQr(tableId),
             ]);
             return JSON.stringify({
               mesa: {
@@ -185,10 +185,15 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
                 pos_y: (table as any)?.pos_y ?? null,
                 active_session: (table as any)?.active_session ?? null,
               },
-              qr: {
-                public_url: (qr as any)?.public_url,
-                qr_data_url: (qr as any)?.qr_data_url,
-              },
+              qr: qr
+                ? { public_url: qr.public_url, qr_data_url: qr.qr_data_url }
+                : null,
+              ...(qr
+                ? {}
+                : {
+                    qr_nota:
+                      'Esta mesa todavía no tiene QR: se crea al abrirlo en Restaurante > Mesas.',
+                  }),
               next_step:
                 'Para operar la sesión abierta usa manage_table_session; para editar la mesa usa manage_tables.',
             });
