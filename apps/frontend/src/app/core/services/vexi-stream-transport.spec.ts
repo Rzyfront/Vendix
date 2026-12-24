@@ -95,6 +95,33 @@ describe('H frontend SSE replay/cancellation', () => {
     expect(test.subscription.closed).toBe(true);
     expect(test.sources[1].close).toHaveBeenCalled();
   });
+  it('attaches to a running turn and accepts a merged frame only when nothing is missing', () => {
+    const urls: string[] = [];
+    const source = new Source();
+    const frames: Frame[] = [];
+    const errors: unknown[] = [];
+    replayEventSource<Frame>(
+      'opaque',
+      (cursor) => replayStreamUrl('/stream?stream_id=opaque', cursor),
+      true,
+      (url) => {
+        urls.push(url);
+        return source as unknown as EventSource;
+      },
+      undefined,
+      { stream_id: 'opaque', sequence: 0 },
+    ).subscribe({
+      next: (frame) => frames.push(frame),
+      error: (error) => errors.push(error),
+    });
+    expect(urls[0]).toContain('after_sequence=0');
+    source.frame({ type: 'text', replay: { ...replay(5), from: 1 } });
+    source.frame({ type: 'text', replay: { ...replay(9), from: 6 } });
+    expect(frames).toHaveSize(2);
+    source.frame({ type: 'text', replay: { ...replay(12), from: 11 } });
+    expect(frames).toHaveSize(2);
+    expect(errors).toHaveSize(1);
+  });
   it('knows H from handshake even when the initial socket dies before its first frame', () => {
     const test = fixture(true);
     for (let attempt = 0; attempt < 3; attempt++) {

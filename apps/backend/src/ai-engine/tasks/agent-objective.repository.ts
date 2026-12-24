@@ -737,6 +737,26 @@ export class AgentObjectiveRepository {
   }
 
   /**
+   * Frees the lease of an executor known to be dead (its process is gone), so
+   * the person does not wait for the TTL. Fenced twice: only that generation
+   * is released, and it moves on so a zombie could never write again.
+   */
+  async releaseDeadLease(
+    id: string,
+    leaseGeneration: number,
+  ): Promise<boolean> {
+    const scope = this.scope();
+    this.validId(id);
+    if (!Number.isSafeInteger(leaseGeneration)) return false;
+    return this.transaction(
+      async (tx) =>
+        (await tx.$executeRaw(
+          Prisma.sql`UPDATE ai_agent_objectives SET lease_until=NULL,lease_generation=lease_generation+1,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=${id}::uuid AND ${scopeSql(scope)} AND lease_generation=${leaseGeneration} AND lease_until IS NOT NULL`,
+        )) === 1,
+    );
+  }
+
+  /**
    * Narrow D1 crash recovery, not a domain verifier/retry: a durable known applied
    * receipt may have committed before its tool-result checkpoint. Recover only
    * the waiting lifecycle; never replay a write or assert completed_verified.

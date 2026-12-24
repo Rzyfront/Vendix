@@ -146,6 +146,11 @@ export class VexiStreamIntentService {
     return intent;
   }
 
+  /** The intent is still waiting for whoever starts it. Never consumes it. */
+  async isPending(streamId: string): Promise<boolean> {
+    return (await this.redis.exists(this.key(streamId))) === 1;
+  }
+
   /**
    * Marca `streamId` como el único turno vigente de la conversación. Un turno
    * nuevo desplaza al anterior: el bucle del agente consulta `isCurrentTurn`
