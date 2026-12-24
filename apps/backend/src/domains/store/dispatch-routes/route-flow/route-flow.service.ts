@@ -2252,7 +2252,11 @@ export class RouteFlowService {
 
     // Paradas re-leídas bajo lock para que totales y movimientos no usen un
     // snapshot previo a la liquidación concurrente de una parada.
-    const fresh = this.withDerivedStopPrepaid(
+    const fresh = this.withDerivedStopPrepaid<{
+      route_number: string;
+      notes: string | null;
+      stops: SettleStopRecord[];
+    }>(
       await tx.dispatch_routes.findFirstOrThrow({
         where: { id, store_id },
         include: ROUTE_INCLUDE,
@@ -2746,10 +2750,10 @@ export class RouteFlowService {
       needs_withholding,
       card_due_amount: delivering ? card_due : 0,
       refund_due:
-        delivering && !is_credit
+        action !== 'release' && !is_credit
           ? fromCents(
               Math.max(
-                moneyToCents(undelivered_amount) -
+                moneyToCents(delivering ? undelivered_amount : base.grand_total) -
                   moneyToCents(pending) -
                   moneyToCents(card_due),
                 0,

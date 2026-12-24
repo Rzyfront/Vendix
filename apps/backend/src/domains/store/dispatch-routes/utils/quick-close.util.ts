@@ -108,7 +108,7 @@ export interface QuickCloseRow {
   needs_withholding: boolean;
   /** Datáfono payment pending on the order; not a route collection. */
   card_due_amount: number;
-  /** Money to give back: the customer had paid more than what was delivered. */
+  /** Money to give back: the customer had paid what came back to stock. */
   refund_due: number;
   /** Credit sale with undelivered items: the receivable keeps the whole debt. */
   credit_keeps_debt: boolean;
@@ -166,7 +166,7 @@ export function summarizeQuickClose(rows: QuickCloseRow[]): QuickCloseSummary {
     delivered_amount: sum(delivered, (r) => r.delivered_amount),
     already_paid: sum(delivered, (r) => r.already_paid),
     withholding_total: sum(delivered, (r) => r.withholding_amount),
-    refund_due_total: sum(delivered, (r) => r.refund_due),
+    refund_due_total: sum(rows, (r) => r.refund_due),
     expected_total: sum(rows.filter(isCollectable), (r) => r.collected_amount),
     // Same function `close()` uses for `cash_variance`.
     expected_cash: fromCents(

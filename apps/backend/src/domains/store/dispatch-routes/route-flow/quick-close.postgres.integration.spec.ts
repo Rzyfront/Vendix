@@ -653,6 +653,13 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     emitted = [];
     const fast = await openRoute(SEEDS, settings);
     await settleFirst(fast);
+    // Rechazar una remisión ya pagada también avisa el dinero por devolver.
+    const paidRejected = await asStaff(fast, () =>
+      routes.previewQuickClose(fast.routeId, {
+        stops: toChoices(fast, { 3: { action: 'reject' }, 6: { action: 'release' } }),
+      }),
+    );
+    expect(paidRejected.summary.refund_due_total).toBe(50_000);
     const { preview } = await closeFast(fast, DECISIONS, -2_000);
     await drain();
 
