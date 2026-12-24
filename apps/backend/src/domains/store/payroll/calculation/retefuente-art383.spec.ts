@@ -35,6 +35,28 @@ describe('retefuente-art383 (art. 383 ET, procedimiento 1)', () => {
     });
   });
 
+  describe('tabla oficial (QUI-1208)', () => {
+    const input = {
+      taxable_earnings: 10_000_000,
+      health_deduction: 400_000,
+      pension_deduction: 400_000,
+      year: 2026,
+      uvt_value: UVT_2026,
+    };
+
+    it('sin tabla oficial, o con una igual a la del código, retiene lo mismo', () => {
+      const before = calculateLaborWithholding(input);
+      for (const table of [undefined, null, [], ART_383_TABLE_2020]) {
+        expect(calculateLaborWithholding({ ...input, table })).toEqual(before);
+      }
+    });
+
+    it('con una tabla nueva usa la nueva', () => {
+      const table = [{ from_uvt: 0, to_uvt: null, marginal_rate: 0, add_uvt: 0 }];
+      expect(calculateLaborWithholding({ ...input, table }).retention).toBe(0);
+    });
+  });
+
   describe('constants', () => {
     it('exposes the 25% exempt rate and the 790/12 UVT monthly cap', () => {
       expect(EXEMPT_RATE_ART_206).toBe(0.25);

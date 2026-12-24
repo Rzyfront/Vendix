@@ -40,7 +40,7 @@ const lineLabel = (item: CartItem): string =>
  * precio no cambiaría; el backend rechaza (`PRICE_TIER_NOT_ALLOWED`) una
  * tarifa no habilitada.
  */
-const acceptsTier = (item: CartItem, tierId: number): boolean =>
+export const acceptsTier = (item: CartItem, tierId: number): boolean =>
   item.itemType !== 'custom' &&
   item.captured_by_scale !== true &&
   !item.is_weight_product &&

@@ -15,7 +15,11 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     };
     const lateWithholding = { registerPending: jest.fn().mockResolvedValue(undefined) };
     const service = new InvoiceFlowService(
-      {} as never,
+      {
+        products: {
+          findMany: jest.fn().mockResolvedValue([{ id: 9, product_type: 'service' }]),
+        },
+      } as never,
       {} as never,
       {} as never,
       {} as never,
@@ -92,6 +96,26 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     expect(withholdingFlow.persistWithholdingLines).toHaveBeenCalledWith(
       expect.objectContaining({ year: 2025, uvt_value_used: 49799 }),
     );
+  });
+
+  it('QUI-1208: el documento soporte dice si cada línea es un bien o un servicio', async () => {
+    const { service, withholdingFlow } = build(
+      jest.fn().mockResolvedValue({ lines: [], uvt_value_used: 0, counterparty_type: null }),
+    );
+    await service.resolveWithholdingBatches(
+      {
+        ...invoice,
+        invoice_items: [
+          { product_id: 9, total_amount: '1190.00', tax_amount: '190.00' },
+          { product_id: null, total_amount: '500.00', tax_amount: '0' },
+        ],
+      },
+      true,
+    );
+    expect(withholdingFlow.resolvePracticed.mock.calls[0][0].items).toEqual([
+      { product_type: 'service', base: 1000, ivaAmount: 190 },
+      { product_type: null, base: 500, ivaAmount: 0 },
+    ]);
   });
 
   it('otro error de retención sigue degradando a vacío sin pendiente', async () => {

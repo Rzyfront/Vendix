@@ -73,6 +73,9 @@ import {
 } from '../utils/product-tax-inclusive.util';
 import { CategoryQuickCreateComponent } from './category-quick-create.component';
 import { TaxQuickCreateComponent } from './tax-quick-create.component';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { FiscalCategoryPickerComponent } from './fiscal-category-picker.component';
+import { TaxPrefill, withCreatedTax } from '../utils/fiscal-category.util';
 import { taxCategoryBlockReason } from '../utils/product-tax-combination.util';
 import { AccountCodeSelectComponent } from './account-code-select.component';
 import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../shared/utils/account-prefixes';
@@ -91,6 +94,7 @@ import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../shared/utils/account-pr
     TooltipComponent,
     CategoryQuickCreateComponent,
     TaxQuickCreateComponent,
+    FiscalCategoryPickerComponent,
     AccountCodeSelectComponent,
     TaxInclusiveChipComponent,
   ],
@@ -231,7 +235,20 @@ export class ProductCreateModalComponent {
    */
   readonly isAccountingOpen = signal(false);
 
-  private allTaxCategories: TaxCategory[] = [];
+  /** Impuestos de la tienda para la categoría fiscal (QUI-1208). */
+  readonly taxCatalog = signal<TaxCategory[]>([]);
+  readonly isVatBlocked = inject(AuthFacade).isVatBlocked;
+  /** Impuesto sugerido por la categoría fiscal; `null` = creación libre. */
+  readonly taxPrefill = signal<TaxPrefill | null>(null);
+
+  openTaxCreate(prefill: TaxPrefill | null): void {
+    this.taxPrefill.set(prefill);
+    this.isTaxCategoryCreateOpen.set(true);
+  }
+
+  private get allTaxCategories(): TaxCategory[] {
+    return this.taxCatalog();
+  }
   private isInitialized = signal(false);
 
   constructor() {
@@ -288,6 +305,8 @@ export class ProductCreateModalComponent {
       category_ids: [[]],
       brand_ids: [[]],
       tax_category_ids: [[] as number[]],
+      fiscal_category_code: [null as string | null],
+      iva_excluded: [false],
       allow_pos_price_override: [false],
       min_stock_level: [null, [Validators.min(0)]],
       state: [ProductState.ACTIVE],
@@ -301,6 +320,8 @@ export class ProductCreateModalComponent {
     this.productForm.reset({
       base_price: 0,
       tax_category_ids: [],
+      fiscal_category_code: null,
+      iva_excluded: false,
       allow_pos_price_override: false,
       state: ProductState.ACTIVE,
       account_code: null,
@@ -321,6 +342,8 @@ export class ProductCreateModalComponent {
       category_ids: val.category_ids || [],
       brand_ids: val.brand_ids || [],
       tax_category_ids: val.tax_category_ids || [],
+      fiscal_category_code: val.fiscal_category_code || null,
+      iva_excluded: val.iva_excluded === true,
       allow_pos_price_override: !!val.allow_pos_price_override,
       min_stock_level: val.min_stock_level ?? null,
       state: val.state || 'active',
@@ -389,6 +412,8 @@ export class ProductCreateModalComponent {
       tax_category_ids: (prod.product_tax_assignments || []).map(
         (ta: any) => ta.tax_category_id,
       ),
+      fiscal_category_code: prod.fiscal_category_code ?? null,
+      iva_excluded: prod.iva_excluded === true,
       allow_pos_price_override: prod.allow_pos_price_override === true,
       min_stock_level: prod.min_stock_level ?? null,
       state: prod.state || ProductState.ACTIVE,
@@ -436,7 +461,7 @@ export class ProductCreateModalComponent {
   private loadTaxCategories(): void {
     this.taxesService.getTaxCategories().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (taxCategories: TaxCategory[]) => {
-        this.allTaxCategories = taxCategories;
+        this.taxCatalog.set(taxCategories);
         // F-024: solo rellena entradas ausentes; la asignación ya hidratada
         // nunca se sobrescribe con el default del catálogo.
         const map = { ...this.taxInclusiveMap() };
@@ -526,13 +551,15 @@ export class ProductCreateModalComponent {
         description: taxCategory.description,
       },
     ]);
-    this.allTaxCategories = [...this.allTaxCategories, taxCategory];
     const currentIds = this.productForm.get('tax_category_ids')?.value || [];
     if (taxCategory && taxCategory.id) {
       this.productForm.patchValue({
-        tax_category_ids: [...currentIds, taxCategory.id],
+        tax_category_ids: this.taxPrefill()
+          ? withCreatedTax(currentIds, taxCategory, this.taxCatalog())
+          : [...currentIds, taxCategory.id],
       });
     }
+    this.taxCatalog.update((catalog) => [...catalog, taxCategory]);
   }
 
   onCancel() {
@@ -560,6 +587,8 @@ export class ProductCreateModalComponent {
       category_ids: val.category_ids || [],
       brand_id: val.brand_ids?.[0] ? Number(val.brand_ids[0]) : null,
       tax_category_ids: val.tax_category_ids || [],
+      fiscal_category_code: val.fiscal_category_code || null,
+      iva_excluded: val.iva_excluded === true,
       // F-021: el mapa viaja en el camino principal, filtrado a ids efectivos
       // (contrato A.2; deploy backend-primero, F-030).
       tax_inclusive_map: buildTaxInclusivePayload(

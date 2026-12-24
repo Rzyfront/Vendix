@@ -6487,6 +6487,49 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Solo se puede registrar la UVT hasta el año siguiente.',
   },
+  // QUI-1208: tabla oficial fiscal (súper admin) y su uso en las tiendas.
+  OFFICIAL_FISCAL_NOT_FOUND: {
+    code: 'OFFICIAL_FISCAL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese dato de la tabla oficial no existe o no está vigente.',
+  },
+  OFFICIAL_FISCAL_EXISTS: {
+    code: 'OFFICIAL_FISCAL_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya hay una versión de ese código con la misma fecha de inicio.',
+  },
+  OFFICIAL_FISCAL_INVALID: {
+    code: 'OFFICIAL_FISCAL_INVALID',
+    httpStatus: 422,
+    devMessage: 'Revisa los datos de la tabla oficial.',
+  },
+  OFFICIAL_FISCAL_LOCKED: {
+    code: 'OFFICIAL_FISCAL_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'Esa versión ya está vigente: crea una versión nueva para cambiarla.',
+  },
+  PROD_IVA_EXCLUDED_001: {
+    code: 'PROD_IVA_EXCLUDED_001',
+    httpStatus: 400,
+    devMessage:
+      'Un producto excluido no lleva IVA. Quita el IVA o desmarca «Excluido de IVA».',
+  },
+  PROD_FISCAL_CATEGORY_001: {
+    code: 'PROD_FISCAL_CATEGORY_001',
+    httpStatus: 400,
+    devMessage: 'Esa categoría fiscal no está vigente en la tabla oficial.',
+  },
+  OFFICIAL_DOCUMENT_NOT_FOUND: {
+    code: 'OFFICIAL_DOCUMENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese documento no existe o ya no está publicado.',
+  },
+  OFFICIAL_DOCUMENT_FILE_INVALID: {
+    code: 'OFFICIAL_DOCUMENT_FILE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Sube un PDF, Excel (.xlsx o .xls) o CSV de máximo 20 MB.',
+  },
   // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
   EXOGENOUS_FORMAT_UNAVAILABLE: {
     code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
@@ -11105,6 +11148,34 @@ export const ErrorCodes = {
     code: 'CRM_CHAT_PAYMENT_003',
     httpStatus: 400,
     devMessage: 'Indica un monto mayor a cero o elige un pedido del cliente.',
+  },
+  // QUI-1312: orden desde los mensajes seleccionados.
+  CRM_CHAT_ORDER_001: {
+    code: 'CRM_CHAT_ORDER_001',
+    httpStatus: 422,
+    devMessage:
+      'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
+  },
+  // `details.orders`: las que ya salieron de esos mensajes.
+  CRM_CHAT_ORDER_002: {
+    code: 'CRM_CHAT_ORDER_002',
+    httpStatus: 409,
+    devMessage: 'Estos mensajes ya generaron una orden.',
+  },
+  CRM_CHAT_ORDER_003: {
+    code: 'CRM_CHAT_ORDER_003',
+    httpStatus: 422,
+    devMessage: 'La forma de pago elegida ya no está disponible en la tienda.',
+  },
+  CRM_CHAT_ORDER_004: {
+    code: 'CRM_CHAT_ORDER_004',
+    httpStatus: 503,
+    devMessage: 'No se pudo crear la orden. Intenta de nuevo.',
+  },
+  CRM_CHAT_ORDER_005: {
+    code: 'CRM_CHAT_ORDER_005',
+    httpStatus: 422,
+    devMessage: 'El punto de venta está fuera del horario de atención.',
   },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',

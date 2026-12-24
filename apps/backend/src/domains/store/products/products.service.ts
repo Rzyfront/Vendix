@@ -63,6 +63,7 @@ import {
   syncProductSaleUoms,
   SaleUomRow,
 } from './services/sale-uoms-sync.util';
+import { PRODUCT_NOT_PLAN_WHERE } from './services/product-plan.util';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   assertSaleUomsValid as assertSaleUomsValidShared,
@@ -172,7 +173,14 @@ import {
 } from './services/product-search-trigram.util';
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
-import { assertProductTaxComboValid } from './services/product-tax-combination.util';
+import {
+  assertProductTaxComboValid,
+  effectiveTaxType,
+} from './services/product-tax-combination.util';
+import {
+  colombiaToday,
+  resolveOfficialFiscalTable,
+} from '@common/services/official-fiscal-resolver';
 import {
   assertBarcodeUnique as assertBarcodeUniqueIn,
   findDuplicateBarcodes as findDuplicateBarcodesIn,
@@ -335,20 +343,6 @@ interface OnlinePurchaseData {
   online_purchase_generated_at: Date;
 }
 
-/**
- * Products that are NOT a service plan (`isPlanProduct`: a booked group
- * package, except a station-rate package). Positive form so a NULL
- * `service_pricing_type` (any normal product or service) stays listed.
- */
-const PRODUCT_NOT_PLAN_WHERE: Prisma.productsWhereInput = {
-  OR: [
-    { service_pricing_type: null },
-    { service_pricing_type: { not: 'package' } },
-    { requires_booking: false },
-    { requires_station: true, rental_pricing_mode: 'station_rate' },
-  ],
-};
-
 @Injectable()
 export class ProductsService {
   private readonly logger = new Logger(ProductsService.name);
@@ -499,6 +493,61 @@ export class ProductsService {
       return;
     }
     assertCanChargeVat(fiscalData, 'product');
+  }
+
+  /**
+   * QUI-1208 — «Excluido» (no causa IVA) y «exento» (IVA 0 %) son figuras
+   * distintas: un producto excluido no puede llevar una categoría de IVA.
+   *
+   * - Se pide excluido y queda con IVA ⇒ 400.
+   * - Era excluido y se le asigna IVA sin mencionar la marca (edición masiva,
+   *   importación) ⇒ deja de ser excluido.
+   *
+   * Un producto que ni es ni pide ser excluido no hace ninguna consulta.
+   */
+  private async resolveIvaExcluded(params: {
+    requested?: boolean;
+    current: boolean;
+    tax_category_ids?: number[];
+    product_id?: number;
+  }): Promise<boolean | undefined> {
+    const { requested, current, product_id } = params;
+    if (!(requested ?? current)) return requested;
+
+    let ids = params.tax_category_ids;
+    if (ids === undefined && product_id !== undefined) {
+      const assigned = await this.prisma.product_tax_assignments.findMany({
+        where: { product_id },
+        select: { tax_category_id: true },
+      });
+      ids = assigned.map((row) => row.tax_category_id);
+    }
+    if (!ids?.length) return requested;
+
+    const categories = await this.prisma.tax_categories.findMany({
+      where: { id: { in: ids } },
+      select: { tax_type: true },
+    });
+    const has_iva = categories.some(
+      (category) => effectiveTaxType(category.tax_type) === 'iva',
+    );
+    if (!has_iva) return requested;
+    if (requested) {
+      throw new VendixHttpException(ErrorCodes.PROD_IVA_EXCLUDED_001);
+    }
+    return false;
+  }
+
+  /** La categoría fiscal elegida debe estar vigente en la tabla oficial. */
+  private async assertFiscalCategoryExists(code: string): Promise<void> {
+    const table = await resolveOfficialFiscalTable(this.prisma, {
+      kind: 'product_category',
+      on_date: colombiaToday(),
+      codes: [code],
+    });
+    if (!table.has(code)) {
+      throw new VendixHttpException(ErrorCodes.PROD_FISCAL_CATEGORY_001);
+    }
   }
 
   /**
@@ -1474,6 +1523,15 @@ export class ProductsService {
         // original; si no, las neutralizaciones de insumo y de naturaleza de
         // uso se descartaban y se persistían los flags crudos del cliente.
       } = sanitizedDto;
+
+      if (productData.fiscal_category_code) {
+        await this.assertFiscalCategoryExists(productData.fiscal_category_code);
+      }
+      await this.resolveIvaExcluded({
+        requested: productData.iva_excluded,
+        current: false,
+        tax_category_ids: tax_category_ids ?? [],
+      });
 
       if (!productData.is_recurring) {
         productData.recurrence_interval_days = null;
@@ -4930,6 +4988,20 @@ export class ProductsService {
         combo_items: _comboItems,
         ...productData
       } = sanitizedDto as UpdateProductDto & { price?: number };
+
+      if (
+        productData.fiscal_category_code &&
+        productData.fiscal_category_code !== existingProduct.fiscal_category_code
+      ) {
+        await this.assertFiscalCategoryExists(productData.fiscal_category_code);
+      }
+      const iva_excluded = await this.resolveIvaExcluded({
+        requested: productData.iva_excluded,
+        current: existingProduct.iva_excluded === true,
+        tax_category_ids,
+        product_id: id,
+      });
+      if (iva_excluded !== undefined) productData.iva_excluded = iva_excluded;
 
       if (productData.is_recurring === false) {
         productData.recurrence_interval_days = null;

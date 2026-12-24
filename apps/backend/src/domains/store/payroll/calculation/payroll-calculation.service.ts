@@ -23,6 +23,7 @@ import {
 import {
   Art387Deductions,
   RetentionProcedure,
+  type Art383Bracket,
   calculateLaborWithholding,
   LaborWithholdingResult,
 } from './retefuente-art383';
@@ -241,6 +242,8 @@ export class PayrollCalculationService {
       fiscal_year,
       payroll_run.accounting_entity_id ?? null,
     );
+    const salary_table =
+      await this.payroll_rules_service.getSalaryTable(period_start);
 
     // A recalculation must not deduct the same installments twice: give back
     // whatever this run already applied BEFORE computing the new deductions
@@ -281,6 +284,7 @@ export class PayrollCalculationService {
       rules,
       uvt_value,
       fiscal_year,
+      salary_table,
       run_novelties,
       advance_deductions_map,
     });
@@ -400,6 +404,8 @@ export class PayrollCalculationService {
       fiscal_year,
       input.accounting_entity_id ?? null,
     );
+    const salary_table =
+      await this.payroll_rules_service.getSalaryTable(period_start);
     const advance_deductions_map = await this.loadAdvanceDeductions(employees);
     const run_novelties = await this.novelties_service.findPendingForPeriod(
       employees.map((employee) => employee.id),
@@ -412,6 +418,7 @@ export class PayrollCalculationService {
       rules,
       uvt_value,
       fiscal_year,
+      salary_table,
       run_novelties,
       advance_deductions_map,
     });
@@ -482,6 +489,7 @@ export class PayrollCalculationService {
     rules: PayrollRules;
     uvt_value: number | null;
     fiscal_year: number;
+    salary_table: Art383Bracket[] | null;
     run_novelties: Array<PayrollNoveltyRecord & { employee_id: number }>;
     advance_deductions_map: Map<number, number>;
   }): Promise<PayrollItemCalculation[]> {
@@ -491,6 +499,7 @@ export class PayrollCalculationService {
       rules,
       uvt_value,
       fiscal_year,
+      salary_table,
       run_novelties,
       advance_deductions_map,
     } = input;
@@ -562,6 +571,7 @@ export class PayrollCalculationService {
         uvt_value,
         fiscal_year,
         novelties_by_employee.get(employee.id) || [],
+        salary_table,
       );
       calculations.push(calc);
     }
@@ -598,6 +608,7 @@ export class PayrollCalculationService {
     uvt_value: number | null = null,
     year: number = new Date().getFullYear(),
     novelties: ValuatedNovelty[] = [],
+    salary_table: Art383Bracket[] | null = null,
   ): PayrollItemCalculation {
     const salary = Number(employee.base_salary);
 
@@ -855,6 +866,7 @@ export class PayrollCalculationService {
         pension_deduction,
         uvt_value,
         year,
+        table: salary_table,
         ...(art_387_deductions ? { art_387_deductions } : {}),
         ...(fiscal_profile?.retention_procedure
           ? { procedure: fiscal_profile.retention_procedure }

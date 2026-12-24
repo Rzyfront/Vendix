@@ -89,7 +89,11 @@ export type OrderEventType =
   | 'order_scheduled'
   /** QUI-1311: una orden vaciada que ya tuvo dinero siguió en otra. Payload:
    * `to_order_id`/`to_order_number` en la anterior, `from_*` en la nueva. */
-  | 'order_continued';
+  | 'order_continued'
+  /** QUI-1312: orden creada desde mensajes de una conversación. Payload:
+   * `channel`, `conversation_id`, `message_ids`, `client_request_id`,
+   * `agreed_payments` (forma de pago dicha por el cliente; NO es un pago). */
+  | 'order_created_from_chat';
 
 /** Un campo que cambió: valor anterior y nuevo, ya normalizados a JSON. */
 export interface OrderFieldChange {

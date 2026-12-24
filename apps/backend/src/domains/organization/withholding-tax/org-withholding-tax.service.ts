@@ -107,6 +107,45 @@ export class OrgWithholdingTaxService {
     );
   }
 
+  // ===== Tabla oficial (QUI-1208) =====
+
+  async findOfficialConcepts(store_id_filter?: number) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeWithholdingTax.findOfficialConcepts(),
+    );
+  }
+
+  async followOfficialConcept(
+    official_code: string,
+    concept_id: number | undefined,
+    store_id_filter?: number,
+  ) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeWithholdingTax.followOfficialConcept(official_code, concept_id),
+    );
+  }
+
+  async unfollowOfficialConcept(id: number, store_id_filter?: number) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeWithholdingTax.unfollowOfficialConcept(id),
+    );
+  }
+
   // ===== UVT Values =====
 
   async findAllUvt(store_id_filter?: number) {

@@ -424,6 +424,9 @@ const TRANSACTIONAL: Record<string, string> = {
     TRANSFER_DOC,
   'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.update':
     TRANSFER_DOC,
+  // QUI-1312: una sola orden, con el mismo cuerpo que el POS.
+  'domains/store/customers/crm/chat-orders/chat-orders.controller.ts#ChatOrdersController.create':
+    POS,
   'domains/store/payments/payments.controller.ts#PaymentsController.processPaymentWithOrder':
     POS,
   'domains/store/payments/payments.controller.ts#PaymentsController.processPosPayment':
@@ -757,6 +760,8 @@ const NOT_BULK: Record<string, string> = {
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/notification-sounds/notification-sounds.controller.ts#NotificationSoundsController.create':
+    MEDIA_OR_ATTACHMENT,
+  'domains/superadmin/official-fiscal/reference-documents.controller.ts#ReferenceDocumentsController.create':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/organizations/organizations.controller.ts#OrganizationsController.create':
     SINGLE_RECORD,
