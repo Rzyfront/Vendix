@@ -23,6 +23,8 @@ export interface TaxPlanProduct {
   fiscal_category_code: string | null;
   /** Precio base efectivo (con oferta si la tiene), antes de impuestos. */
   price: number;
+  /** Alguna variante se vende con un precio distinto al base. */
+  variant_prices?: boolean;
   assignments: Array<{ is_inclusive: boolean; category: StoreTaxCategory }>;
 }
 
@@ -210,7 +212,11 @@ function priceEffect(
     text: !changes
       ? 'El precio final al cliente no cambia'
       : product.price > 0
-        ? `El precio final al cliente pasa de ${money.format(before)} a ${money.format(after)}`
+        ? `El precio final al cliente pasa de ${money.format(before)} a ${money.format(after)}${
+            product.variant_prices
+              ? '; las variantes con precio propio cambian en la misma proporción'
+              : ''
+          }`
         : 'El precio final al cliente cambia',
   };
 }

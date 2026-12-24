@@ -448,8 +448,11 @@ export class TaxExcelModalComponent {
         error: (error: unknown) => {
           this.fail(error);
           // Lo que alcanzó a aplicarse se informa; lo demás se puede reintentar
-          // con el mismo archivo.
+          // con el mismo archivo. Sin respuesta, el servidor pudo haber
+          // guardado: la lista y el historial se refrescan igual.
           if (applied) finish();
+          else this.changed.emit();
+          this.loadHistory();
         },
         complete: finish,
       });

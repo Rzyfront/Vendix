@@ -4,10 +4,15 @@ import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
   isIncResponsible,
   isVatResponsible,
 } from '@common/helpers/vat-responsibility.helper';
+import {
+  localDateString,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { COMPLETED_SALE_STATES } from '../../analytics/analytics-metrics.contract';
 import {
@@ -90,6 +95,17 @@ const PRODUCT_SELECT = {
   sale_price: true,
   is_on_sale: true,
   iva_excluded: true,
+  // Basta saber si alguna variante se vende con un precio distinto al base.
+  product_variants: {
+    where: {
+      OR: [
+        { price_override: { gt: 0 } },
+        { is_on_sale: true, sale_price: { gt: 0 } },
+      ],
+    },
+    select: { id: true },
+    take: 1,
+  },
   fiscal_category_code: true,
   product_categories: { select: { categories: { select: { name: true } } } },
   product_tax_assignments: {
@@ -113,6 +129,8 @@ export interface TaxReviewContext {
   store_id: number;
   official: FiscalCategorySuggestion[];
   taxes: StoreTaxCategory[];
+  /** Los impuestos los administra la organización, no la tienda. */
+  organization_taxes: boolean;
   restaurant: boolean;
   retail: boolean;
   charges_iva: boolean;
@@ -137,13 +155,14 @@ export class ProductTaxReviewService {
     private readonly officialFiscal: OfficialFiscalQueryService,
     private readonly settingsService: SettingsService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly fiscalScope: FiscalScopeService,
   ) {}
 
   // ─── Lectura ───────────────────────────────────────────────────────────
 
   async loadContext(): Promise<TaxReviewContext> {
     const store_id = this.requireStoreId();
-    const [table, taxes, store, fiscal] = await Promise.all([
+    const [table, taxes, store, fiscal, owner] = await Promise.all([
       this.officialFiscal.getTable(),
       this.loadStoreTaxes(),
       this.prisma.stores.findUnique({
@@ -151,12 +170,14 @@ export class ProductTaxReviewService {
         select: { industries: true },
       }),
       this.settingsService.getFiscalData(),
+      this.taxOwner(),
     ]);
     const industries = (store?.industries ?? []).map(String);
     return {
       store_id,
       official: table.categories,
       taxes,
+      organization_taxes: owner.by_organization,
       restaurant: industries.includes('restaurant'),
       retail: industries.includes('retail'),
       charges_iva: isVatResponsible(fiscal),
@@ -164,13 +185,33 @@ export class ProductTaxReviewService {
     };
   }
 
-  /** Impuestos de venta activos que `ProductsService.update` acepta asignar. */
+  /**
+   * Impuestos de venta activos que `ProductsService.update` acepta asignar. Con
+   * alcance fiscal de organización son los de ella, igual que en
+   * `TaxesService.findAll`: el filtro por tienda no los trae.
+   */
   async loadStoreTaxes(): Promise<StoreTaxCategory[]> {
-    return this.prisma.tax_categories.findMany({
-      where: { archived_at: null, AND: [salesTaxTypeWhere()] },
-      select: TAX_CATEGORY_SELECT,
-      orderBy: { id: 'asc' },
-    });
+    const { organization_id, by_organization } = await this.taxOwner();
+    const where: Prisma.tax_categoriesWhereInput = {
+      archived_at: null,
+      AND: [salesTaxTypeWhere()],
+    };
+    const page = { select: TAX_CATEGORY_SELECT, orderBy: { id: 'asc' as const } };
+    return by_organization
+      ? this.prisma.withoutScope().tax_categories.findMany({
+          where: { ...where, organization_id, store_id: null },
+          ...page,
+        })
+      : this.prisma.tax_categories.findMany({ where, ...page });
+  }
+
+  /** Fecha de hoy en la zona horaria de la tienda (`AAAA-MM-DD`). */
+  async localToday(): Promise<string> {
+    const timezone = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      RequestContextService.getStoreId(),
+    );
+    return localDateString(new Date(), timezone);
   }
 
   async loadProducts(
@@ -279,7 +320,9 @@ export class ProductTaxReviewService {
       if (!target) {
         doubt = {
           for: 'tienda',
-          text: `Tu tienda no tiene creado el impuesto «${suggestion.tax.name}». Créalo en Impuestos y vuelve a revisar.`,
+          text: context.organization_taxes
+            ? `Tu organización no tiene creado el impuesto «${suggestion.tax.name}». Lo crea quien administra los impuestos de la organización.`
+            : `Tu tienda no tiene creado el impuesto «${suggestion.tax.name}». Créalo en Impuestos y vuelve a revisar.`,
         };
       } else {
         change = planTaxChange(product, target, suggestion.category.code);
@@ -487,12 +530,15 @@ export class ProductTaxReviewService {
   async history(
     filter: { product_id?: number; batch_id?: string } = {},
   ): Promise<TaxHistoryBatch[]> {
+    const base = {
+      store_id: this.requireStoreId(),
+      action: PRODUCT_TAX_CHANGE_ACTION,
+      resource: 'products',
+      ...(filter.product_id && { resource_id: filter.product_id }),
+    };
     const rows = await this.prisma.audit_logs.findMany({
       where: {
-        store_id: this.requireStoreId(),
-        action: PRODUCT_TAX_CHANGE_ACTION,
-        resource: 'products',
-        ...(filter.product_id && { resource_id: filter.product_id }),
+        ...base,
         ...(filter.batch_id && {
           metadata: { path: ['batch_id'], equals: filter.batch_id },
         }),
@@ -512,7 +558,11 @@ export class ProductTaxReviewService {
 
     const batches = new Map<
       string,
-      TaxHistoryBatch & { user_id: number | null; ids: Set<number> }
+      TaxHistoryBatch & {
+        user_id: number | null;
+        ids: Set<number>;
+        undone: string | null;
+      }
     >();
     const reverted = new Map<string, Set<number>>();
     for (const row of rows) {
@@ -537,6 +587,7 @@ export class ProductTaxReviewService {
           items: [],
           user_id: row.user_id,
           ids: new Set(),
+          undone,
         };
         batches.set(key, batch);
       }
@@ -568,15 +619,36 @@ export class ProductTaxReviewService {
         [user.first_name, user.last_name].filter(Boolean).join(' '),
       ]),
     );
-    return recent.map(({ user_id, ids, ...batch }) => ({
-      ...batch,
-      products: ids.size,
-      // Con una parte sin deshacer, el resto todavía se puede deshacer.
-      reverted:
-        batch.batch_id !== null &&
-        [...ids].every((id) => reverted.get(batch.batch_id ?? '')?.has(id)),
-      approved_by: user_id ? (names.get(user_id) ?? null) : null,
-    }));
+    // Con la lectura llena, un lote grande puede venir a medias: se cuenta.
+    const truncated = rows.length === HISTORY_ROWS;
+    const countBy = (key: string, value: string) =>
+      this.prisma.audit_logs.count({
+        where: { ...base, metadata: { path: [key], equals: value } },
+      });
+    return Promise.all(
+      recent.map(async ({ user_id, ids, undone, ...batch }) => {
+        const { batch_id } = batch;
+        let products = ids.size;
+        // Con una parte sin deshacer, el resto todavía se puede deshacer.
+        let is_reverted =
+          batch_id !== null &&
+          [...ids].every((id) => reverted.get(batch_id)?.has(id));
+        if (truncated && undone) {
+          products = await countBy('reverts_batch_id', undone);
+        } else if (truncated && batch_id !== null) {
+          products = await countBy('batch_id', batch_id);
+          is_reverted =
+            is_reverted &&
+            (await countBy('reverts_batch_id', batch_id)) >= products;
+        }
+        return {
+          ...batch,
+          products,
+          reverted: is_reverted,
+          approved_by: user_id ? (names.get(user_id) ?? null) : null,
+        };
+      }),
+    );
   }
 
   // ─── Reglas ────────────────────────────────────────────────────────────
@@ -597,11 +669,29 @@ export class ProductTaxReviewService {
     if (proposal) {
       const suggestion = byCode(proposal.fiscal_category_code);
       if (!suggestion) return null;
+      // Quien propone no puede quitar una duda: el nombre se vuelve a comparar
+      // con la tabla, salvo que el producto ya esté clasificado así.
+      const match =
+        product.fiscal_category_code === suggestion.category.code
+          ? null
+          : matchTaxCategory(product, context.official);
+      const disputed =
+        !!match &&
+        (match.alternatives.length > 0 ||
+          (match.confidence === 'alta' &&
+            match.suggestion.tax.code !== suggestion.tax.code));
       return {
         suggestion,
-        confidence: proposal.confidence ?? 'media',
+        confidence:
+          match?.confidence === 'baja'
+            ? 'baja'
+            : (proposal.confidence ?? 'media'),
         reason: proposal.reason?.trim() || `Es «${suggestion.category.name}».`,
-        ambiguous: [],
+        ambiguous: disputed
+          ? [match.suggestion.category.name, ...match.alternatives].filter(
+              (name) => name !== suggestion.category.name,
+            )
+          : [],
       };
     }
     const saved = product.fiscal_category_code
@@ -766,6 +856,7 @@ export class ProductTaxReviewService {
       product_type: String(row.product_type ?? 'physical'),
       iva_excluded: row.iva_excluded === true,
       fiscal_category_code: row.fiscal_category_code ?? null,
+      variant_prices: (row.product_variants ?? []).length > 0,
       price: row.is_on_sale && sale > 0 ? sale : Number(row.base_price ?? 0),
       categories: (row.product_categories ?? []).flatMap((link) =>
         link.categories?.name ? [link.categories.name] : [],
@@ -777,15 +868,52 @@ export class ProductTaxReviewService {
     };
   }
 
+  /** De la tienda, de su organización o generales; nunca de otra organización. */
   private async loadTaxesByIds(
     ids: number[],
   ): Promise<Map<number, StoreTaxCategory>> {
     if (!ids.length) return new Map();
-    const rows: StoreTaxCategory[] = await this.prisma.tax_categories.findMany({
-      where: { id: { in: [...new Set(ids)] } },
-      select: TAX_CATEGORY_SELECT,
-    });
+    const { store_id, organization_id } = await this.taxOwner();
+    const rows: StoreTaxCategory[] = await this.prisma
+      .withoutScope()
+      .tax_categories.findMany({
+        where: {
+          id: { in: [...new Set(ids)] },
+          OR: [
+            { store_id },
+            { store_id: null, organization_id },
+            { store_id: null, organization_id: null },
+          ],
+        },
+        select: TAX_CATEGORY_SELECT,
+      });
     return new Map(rows.map((row) => [row.id, row]));
+  }
+
+  /** De quién son los impuestos que usa la tienda. */
+  private async taxOwner(): Promise<{
+    store_id: number;
+    organization_id: number;
+    by_organization: boolean;
+  }> {
+    const store_id = this.requireStoreId();
+    const organization_id =
+      RequestContextService.getOrganizationId() ??
+      (
+        await this.prisma.stores.findUnique({
+          where: { id: store_id },
+          select: { organization_id: true },
+        })
+      )?.organization_id;
+    if (!organization_id) {
+      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
+    }
+    const scope = await this.fiscalScope.requireFiscalScope(organization_id);
+    return {
+      store_id,
+      organization_id,
+      by_organization: scope === 'ORGANIZATION',
+    };
   }
 
   private restoreChange(

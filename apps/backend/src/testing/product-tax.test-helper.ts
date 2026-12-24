@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EventEmitter2 } from '@nestjs/event-emitter';
+import type { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import type { StorePrismaService } from '../prisma/services/store-prisma.service';
 import type {
   FiscalCategorySuggestion,
@@ -55,6 +56,7 @@ export function officialTable(): FiscalCategorySuggestion[] {
 
 export const STORE_ID = 7;
 export const USER_ID = 3;
+export const ORGANIZATION_ID = 1;
 
 export const storeTax = (
   id: number,
@@ -71,6 +73,20 @@ export const storeTax = (
     is_inclusive,
     archived_at: null,
     tax_rates: [{ rate, store_id: STORE_ID, is_inclusive }],
+  }) as unknown as StoreTaxCategory;
+
+/** Impuesto de una organización: sin tienda, como lo guarda `TaxesService`. */
+export const organizationTax = (
+  id: number,
+  name: string,
+  rate: number,
+  organization_id = ORGANIZATION_ID,
+): StoreTaxCategory =>
+  ({
+    ...storeTax(id, name, 'iva', rate),
+    store_id: null,
+    organization_id,
+    tax_rates: [{ rate, store_id: null, is_inclusive: true }],
   }) as unknown as StoreTaxCategory;
 
 export const IVA_19 = storeTax(19, 'IVA 19 %', 'iva', 0.19);
@@ -95,6 +111,7 @@ export interface FakeProduct {
     is_inclusive: boolean;
     tax_categories: StoreTaxCategory;
   }>;
+  product_variants: Array<{ id: number }>;
 }
 
 export function product(
@@ -120,6 +137,7 @@ export function product(
     product_tax_assignments: tax
       ? [{ is_inclusive: inclusive, tax_categories: tax }]
       : [],
+    product_variants: [],
     ...rest,
   };
 }
@@ -173,6 +191,7 @@ export function fakeStore(
     industries?: string[];
     responsibilities?: string[];
     official?: FiscalCategorySuggestion[];
+    fiscal_scope?: 'STORE' | 'ORGANIZATION';
   } = {},
 ) {
   const taxes = options.taxes ?? [IVA_19, IVA_5, EXENTO, INC_8];
@@ -220,7 +239,31 @@ export function fakeStore(
       });
     },
   );
+  const taxMatches = (tax: StoreTaxCategory, where: Where): boolean => {
+    const row = { organization_id: null, ...tax } as Where;
+    return (
+      (!where.id || where.id.in.includes(tax.id)) &&
+      (where.archived_at === undefined || !tax.archived_at) &&
+      ['store_id', 'organization_id'].every(
+        (key) => where[key] === undefined || row[key] === where[key],
+      ) &&
+      (!where.OR || where.OR.some((c: Where) => taxMatches(tax, c)))
+    );
+  };
+  const logMatches = (row: Where, where: Where): boolean =>
+    row.store_id === where.store_id &&
+    row.action === where.action &&
+    (!where.metadata ||
+      row.metadata[where.metadata.path[0]] === where.metadata.equals) &&
+    (where.resource_id === undefined ||
+      (where.resource_id.in ?? [where.resource_id]).includes(row.resource_id));
   const prisma = {
+    withoutScope: () => ({
+      tax_categories: {
+        findMany: async ({ where }: { where: Where }) =>
+          taxes.filter((tax) => taxMatches(tax, where)),
+      },
+    }),
     products: {
       findMany: async ({ where, take }: { where: Where; take?: number }) =>
         structuredClone(
@@ -231,8 +274,9 @@ export function fakeStore(
     },
     tax_categories: {
       findMany: async ({ where }: { where: Where }) =>
-        taxes.filter((t) =>
-          where.id ? where.id.in.includes(t.id) : !t.archived_at,
+        // El filtro automático real: solo los de la tienda.
+        taxes.filter(
+          (tax) => tax.store_id === STORE_ID && taxMatches(tax, where),
         ),
     },
     stores: {
@@ -245,20 +289,20 @@ export function fakeStore(
       ],
     },
     audit_logs: {
-      findMany: async ({ where, orderBy }: { where: Where; orderBy: any }) => {
-        const found = logs.filter(
-          (row) =>
-            row.store_id === where.store_id &&
-            row.action === where.action &&
-            (!where.metadata ||
-              row.metadata.batch_id === where.metadata.equals) &&
-            (where.resource_id === undefined ||
-              (where.resource_id.in ?? [where.resource_id]).includes(
-                row.resource_id,
-              )),
-        );
-        return orderBy.id === 'desc' ? found.reverse() : found;
+      findMany: async ({
+        where,
+        orderBy,
+        take,
+      }: {
+        where: Where;
+        orderBy: any;
+        take?: number;
+      }) => {
+        const found = logs.filter((row) => logMatches(row, where));
+        return (orderBy.id === 'desc' ? found.reverse() : found).slice(0, take);
       },
+      count: async ({ where }: { where: Where }) =>
+        logs.filter((row) => logMatches(row, where)).length,
     },
   };
   const official = {
@@ -279,6 +323,9 @@ export function fakeStore(
       }),
     } as unknown as SettingsService,
     { emit } as unknown as EventEmitter2,
+    {
+      requireFiscalScope: async () => options.fiscal_scope ?? 'STORE',
+    } as unknown as FiscalScopeService,
   );
   return { review, prisma, update, logs, emit, official, products };
 }

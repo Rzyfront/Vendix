@@ -185,8 +185,20 @@ describe('TaxExcelModalComponent (QUI-1209)', () => {
       data: { batch_id: 'lote', applied: 100, results: [] },
     });
     post('/excel/apply').flush({}, { status: 500, statusText: 'Error' });
+    http.expectOne((r) => r.url.endsWith('/taxes/changes')).flush({ data: [] });
     await settle();
     expect(text()).toContain('100 productos con impuesto nuevo.');
+    expect(document.querySelector('[role=alert]')).not.toBeNull();
+    expect(changed).toBe(1);
+  });
+
+  it('si se corta en la primera tanda, refresca la lista y el historial', async () => {
+    await open();
+    await upload(plan());
+    await click('Aplicar a 2 productos');
+    post('/excel/apply').error(new ProgressEvent('error'));
+    http.expectOne((r) => r.url.endsWith('/taxes/changes')).flush({ data: [] });
+    await settle();
     expect(document.querySelector('[role=alert]')).not.toBeNull();
     expect(changed).toBe(1);
   });

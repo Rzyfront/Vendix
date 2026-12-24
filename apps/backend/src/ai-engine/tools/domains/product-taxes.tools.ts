@@ -320,8 +320,10 @@ export function createProductTaxTools({
         const { suggestion } = first;
         const aside = asideText(plan.aside);
         const priced = plan.items.filter((row) => row.change.price.changes);
+        // La condición la confirma quien aprueba: se le dice en la tarjeta.
+        const confirms = first.condition_ok && !!suggestion?.condition;
         return {
-          status: aside || priced.length ? 'warning' : 'ok',
+          status: aside || priced.length || confirms ? 'warning' : 'ok',
           target:
             plan.items.length === 1 ? first.name : plural(plan.items.length),
           label: `${suggestion?.category}: ${suggestion?.tax} en ${plural(plan.items.length)}`,
@@ -337,7 +339,8 @@ export function createProductTaxTools({
             priced.length
               ? `El precio final al cliente cambia en ${plural(priced.length)}.`
               : 'El precio final al cliente no cambia.',
-            suggestion?.condition && `Condición: ${suggestion.condition}`,
+            suggestion?.condition &&
+              `${confirms ? 'Al aprobar confirmas que se cumple' : 'Condición'}: ${suggestion.condition}`,
             suggestion?.source && `Norma: ${suggestion.source}.`,
             PAST_SALES_NOTE,
             aside,
@@ -708,7 +711,7 @@ function describeReview(
         ? 'Antes de proponer los de confianza media, comprueba que el nombre sí sea de esa categoría; si no, corrígelos con proposals.'
         : '',
       doubts.length
-        ? 'Las dudas no se cambian: di cuáles son para el contador y cuáles confirma la persona.'
+        ? 'Las dudas no se cambian, aunque las vuelvas a enviar con proposals: di cuáles son para el contador y cuáles confirma la persona.'
         : '',
       unknown.length
         ? 'Clasifica los de without_suggestion con get_official_tax_table y vuelve a revisar con proposals.'

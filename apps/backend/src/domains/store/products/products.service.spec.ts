@@ -1523,6 +1523,22 @@ describe('ProductsService', () => {
       });
     });
 
+    it('el «antes» se lee con la fila bloqueada, no antes de la transacción', async () => {
+      arrange([row(4, 'Consumo 8%')], [row(3, 'IVA 19%')]);
+      const stale = await mockPrismaService.products.findFirst();
+      // Otra persona marcó la categoría mientras este guardado empezaba.
+      mockPrismaService.products.findFirst.mockImplementation(
+        async (query: any) =>
+          query?.select?.iva_excluded && !query.select.id
+            ? { iva_excluded: false, fiscal_category_code: 'LECHE' }
+            : stale,
+      );
+      await save({ tax_category_ids: [3] });
+      expect(taxLogs()[0].old_values).toMatchObject({
+        fiscal_category_code: 'LECHE',
+      });
+    });
+
     it('si ya no está como se aprobó, 409 y no escribe impuestos', async () => {
       const write = arrange([row(3, 'IVA 19%')], []);
       await expect(

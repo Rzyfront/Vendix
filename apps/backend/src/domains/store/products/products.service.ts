@@ -5169,6 +5169,23 @@ export class ProductsService {
             });
             if (locked.count === 0) throw productTaxConflict();
           }
+          // Sin `expected`, la fila también se bloquea antes de leer el «antes»:
+          // lo leído fuera de la transacción puede estar viejo.
+          let flagsBefore: {
+            iva_excluded: boolean | null;
+            fiscal_category_code: string | null;
+          } = existingProduct;
+          if (touchesTax && !taxChange?.expected) {
+            await prisma.products.updateMany({
+              where: { id, store_id: existingProduct.store_id },
+              data: { updated_at: new Date() },
+            });
+            flagsBefore =
+              (await prisma.products.findFirst({
+                where: { id, store_id: existingProduct.store_id },
+                select: { iva_excluded: true, fiscal_category_code: true },
+              })) ?? existingProduct;
+          }
 
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
@@ -5207,9 +5224,8 @@ export class ProductsService {
           const taxBefore: ProductTaxState | null = touchesTax
             ? {
                 assignments: await this.readTaxAssignments(prisma, id),
-                iva_excluded: existingProduct.iva_excluded === true,
-                fiscal_category_code:
-                  existingProduct.fiscal_category_code ?? null,
+                iva_excluded: flagsBefore.iva_excluded === true,
+                fiscal_category_code: flagsBefore.fiscal_category_code ?? null,
               }
             : null;
           if (

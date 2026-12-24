@@ -57,7 +57,7 @@ export class ProductTaxesController {
   async exportExcel(@Res() res: Response) {
     // Sin try/catch: si falla, responde el filtro global con el error real.
     const buffer = await this.excel.exportWorkbook();
-    const date = new Date().toISOString().split('T')[0];
+    const date = await this.review.localToday();
     res.set({
       'Content-Type':
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

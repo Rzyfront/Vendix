@@ -4,6 +4,7 @@ import {
   fakeStore,
   INC_8,
   IVA_19,
+  organizationTax,
   product,
   stateOf,
   STORE_ID,
@@ -77,6 +78,18 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
       expect(inside.price).toMatchObject({ before: 11900, after: 11900, changes: false });
       expect(inside.price.text).toContain('no cambia');
       expect(added.price).toMatchObject({ before: 11900, after: 10000, changes: true });
+    });
+
+    it('con variantes de precio propio dice que la cifra es del precio base', async () => {
+      const [change] = await changesOf(
+        fakeStore([
+          product(1, 'Queso campesino', IVA_19, {
+            inclusive: false,
+            product_variants: [{ id: 1 }],
+          }),
+        ]),
+      );
+      expect(change.price.text).toContain('variantes con precio propio');
     });
 
     it('cuenta las ventas recientes que no se tocan', async () => {
@@ -167,6 +180,89 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
     });
   });
 
+  describe('una propuesta no quita la duda del nombre', () => {
+    const propose = async (
+      name: string,
+      fiscal_category_code: string,
+      over: Parameters<typeof product>[3] = {},
+    ) => {
+      const store = fakeStore([product(1, name, IVA_19, over)]);
+      return (
+        await store.review.evaluateProposals([
+          {
+            product_id: 1,
+            fiscal_category_code,
+            confidence: 'alta',
+            condition_ok: true,
+          },
+        ])
+      ).items[0];
+    };
+
+    it('coincidencia débil: sigue siendo para el contador', async () => {
+      expect(await propose('Leche condensada', 'LECHE')).toMatchObject({
+        change: null,
+        confidence: 'baja',
+        doubt_for: 'contador',
+      });
+    });
+
+    it('el nombre es claro y la propuesta paga otro impuesto: al contador', async () => {
+      const item = await propose('Queso campesino', 'COMPUTADOR_50');
+      expect(item).toMatchObject({ change: null, doubt_for: 'contador' });
+      expect(item.doubt).toContain('Queso fresco');
+    });
+
+    it('un nombre que la tabla no conoce sí se puede clasificar', async () => {
+      expect((await propose('Zxqwv', 'QUESO_FRESCO')).change).not.toBeNull();
+    });
+
+    it('lo que ya está clasificado así no vuelve a quedar en duda', async () => {
+      const item = await propose('Leche condensada', 'LECHE', {
+        fiscal_category_code: 'LECHE',
+      });
+      expect(item.change).not.toBeNull();
+    });
+  });
+
+  describe('impuestos de la organización', () => {
+    const ORG_19 = organizationTax(119, 'IVA 19 %', 0.19);
+    const ORG_0 = organizationTax(110, 'Exento', 0);
+    const FOREIGN_0 = organizationTax(90, 'Exento', 0, 2);
+    const scoped = (taxes = [FOREIGN_0, ORG_19, ORG_0]) =>
+      fakeStore([product(1, 'Queso campesino', ORG_19)], {
+        taxes,
+        fiscal_scope: 'ORGANIZATION',
+      });
+
+    it('revisa, aplica y deshace con ellos, sin tomar los de otra', async () => {
+      const store = scoped();
+      const before = store.products.map(stateOf);
+      const changes = await changesOf(store);
+      expect(changes[0].after.assignments[0].tax_category_id).toBe(110);
+      await store.review.apply(changes, { via: 'vex', batch_id: BATCH });
+      expect(await store.review.revertBatch(BATCH)).toMatchObject({
+        applied: 1,
+        failed: 0,
+      });
+      expect(store.products.map(stateOf)).toEqual(before);
+    });
+
+    it('si falta el impuesto, no manda a crearlo en la tienda', async () => {
+      const [item] = (await scoped([FOREIGN_0, ORG_19]).review.review()).items;
+      expect(item.change).toBeNull();
+      expect(item.doubt).toContain('Tu organización no tiene creado');
+    });
+
+    it('una tienda con impuestos propios no recibe los de la organización', async () => {
+      const store = fakeStore([product(1, 'Queso campesino', IVA_19)], {
+        taxes: [IVA_19, ORG_0],
+      });
+      const [item] = (await store.review.review()).items;
+      expect(item).toMatchObject({ change: null, doubt_for: 'tienda' });
+    });
+  });
+
   describe('aplicar y deshacer', () => {
     const three = () =>
       fakeStore([
@@ -247,6 +343,20 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
         remaining: 0,
       });
       expect(await store.review.history()).toHaveLength(2);
+    });
+
+    it('un cambio más grande que la lectura del historial muestra su total', async () => {
+      const store = three();
+      await store.review.apply((await changesOf(store)).slice(0, 1), {
+        via: 'excel',
+        batch_id: BATCH,
+      });
+      const [log] = store.logs;
+      for (let id = 2; id <= 5200; id++) {
+        store.logs.push({ ...log, id, resource_id: id });
+      }
+      const [entry] = await store.review.history();
+      expect(entry).toMatchObject({ products: 5200, reverted: false });
     });
 
     it('no deshace lo que alguien cambió después', async () => {

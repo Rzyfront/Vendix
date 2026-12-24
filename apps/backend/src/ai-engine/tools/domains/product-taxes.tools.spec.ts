@@ -156,17 +156,37 @@ describe('product-taxes.tools (QUI-1209)', () => {
     expect(store.update).not.toHaveBeenCalled();
   });
 
-  it('lo dudoso se aparta aunque el modelo lo mande a asignar', async () => {
+  it.each([
+    ['QUESO_FRESCO', 'baja'],
+    ['LECHE', 'baja'],
+    ['LECHE', 'alta'],
+  ])('lo dudoso se aparta aunque el modelo lo mande a asignar (%s, %s)', async (fiscal_category_code, confidence) => {
     const { tools, run, store } = setup(mixed());
     const args = {
-      fiscal_category_code: 'QUESO_FRESCO',
+      fiscal_category_code,
       product_ids: [3],
-      confidence: 'baja',
+      confidence,
     };
     const preview = await tools.get('assign_product_taxes')!.preview!(args, {} as any);
     expect(preview.status).toBe('error');
     expect((await run('assign_product_taxes', args)).error).toBeTruthy();
     expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it('la tarjeta dice que quien aprueba confirma la condición', async () => {
+    const { tools } = setup([product(1, 'Equipo Zxqwv', IVA_19)]);
+    const preview = await tools.get('assign_product_taxes')!.preview!(
+      {
+        fiscal_category_code: 'COMPUTADOR_50',
+        product_ids: [1],
+        confidence: 'alta',
+        condition_ok: true,
+      },
+      {} as any,
+    );
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('Al aprobar confirmas que se cumple:');
+    expect(preview.message).toContain('50 UVT');
   });
 
   it('deshace un cambio completo desde el historial', async () => {
