@@ -18,9 +18,11 @@ export interface DraftLineInput {
   product_variant_id?: number;
   /** `0` quita la línea de la orden. */
   quantity?: number;
-  /** Costo unitario sin impuestos. */
+  /** Costo unitario sin impuestos y ANTES del descuento de la línea. */
   unit_price?: number;
+  /** Sobre el costo antes de descuento. Sin nombrarlo se conserva el guardado. */
   discount_percentage?: number;
+  /** Tarifa de IVA. Los demás impuestos de la línea se conservan. */
   tax_rate?: number;
   notes?: string;
 }
@@ -55,7 +57,21 @@ export interface DraftHeaderChange {
 
 export interface DraftLineSnapshot {
   quantity: number;
+  /** Costo unitario neto: sin impuestos y con el descuento ya restado. */
   unit_cost: number;
+  /** Solo si la línea tiene descuento. */
+  discount?: { list_cost: number; percentage: number };
+  /** Impuestos legibles: «IVA 19 %», «IBUA $400/u». */
+  taxes?: string[];
+  /** Solo si la edición cambia la nota. */
+  notes?: string | null;
+}
+
+/** Lo que ya hay pagado y cómo queda el estado de pago con el nuevo total. */
+export interface DraftPaymentChange {
+  paid: number;
+  status_before: string;
+  status_after: string;
 }
 
 export interface DraftLineChange {
@@ -77,6 +93,8 @@ export interface DraftEditPlan {
   skipped: DraftSkippedLine[];
   total_before: number;
   total_after: number;
+  /** Presente cuando la orden ya tiene pagos o cambia su estado de pago. */
+  payment?: DraftPaymentChange;
   warnings: string[];
   /** Impide aplicar cualquier cosa. */
   problem: string | null;
@@ -85,6 +103,204 @@ export interface DraftEditPlan {
 export type MatchedDraftLine<L extends DraftExistingLine> =
   | { kind: 'existing'; input: DraftLineInput; line: L }
   | { kind: 'new'; input: DraftLineInput & { product_id: number; quantity: number; unit_price: number } };
+
+/** Lo que se lee de un impuesto, venga de la fila guardada o recién calculado. */
+export interface DraftTaxRow {
+  tax_type: string | null;
+  calc_mode?: string | null;
+  tax_rate?: unknown;
+  fixed_amount_per_unit?: unknown;
+  tax_amount?: unknown;
+  is_inclusive?: boolean | null;
+}
+
+const isFixed = (tax: DraftTaxRow) => tax.calc_mode === 'fixed_per_unit';
+const round4 = (n: number) => Math.round(n * 10000) / 10000;
+const numberFormat = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 });
+
+export function describeTax(tax: DraftTaxRow, quantity: number): string {
+  const type = tax.tax_type ?? 'iva';
+  const name = type === 'inc' ? 'Impoconsumo' : type.toUpperCase();
+  if (!isFixed(tax)) return `${name} ${numberFormat.format(Number(tax.tax_rate ?? 0))} %`;
+  const perUnit =
+    tax.fixed_amount_per_unit != null
+      ? Number(tax.fixed_amount_per_unit)
+      : quantity > 0
+        ? Number(tax.tax_amount ?? 0) / quantity
+        : 0;
+  return `${name} $${numberFormat.format(perUnit)}/u`;
+}
+
+/**
+ * Impuestos de una línea guardada. Las órdenes anteriores al multi-impuesto no
+ * tienen filas hijas: su único impuesto vive en las columnas de la línea.
+ */
+export function savedLineTaxes(line: any): any[] {
+  const rows: any[] = line.purchase_order_item_taxes ?? [];
+  if (rows.length > 0 || !(Number(line.tax_rate ?? 0) > 0)) return rows;
+  const type = ['iva', 'inc', 'icui', 'ibua'].includes(line.tax_type) ? line.tax_type : 'iva';
+  return [
+    {
+      tax_type: type,
+      calc_mode: 'percent',
+      tax_rate: Number(line.tax_rate),
+      tax_amount: line.tax_amount,
+      is_inclusive: line.prices_include_tax === true,
+    },
+  ];
+}
+
+/**
+ * Aplica la tarifa pedida SOLO al IVA y conserva los demás impuestos. Un
+ * porcentaje suelto no dice de qué impuesto habla: si la línea tiene otro
+ * impuesto porcentual, o ninguno que sea IVA, se aparta en vez de adivinar.
+ */
+export function retaxLine<T extends DraftTaxRow>(
+  taxes: T[],
+  rate: number,
+  quantity: number,
+): { ok: true; changed: boolean; taxes: Array<T | DraftTaxRow> } | { ok: false; reason: string } {
+  const newIva: DraftTaxRow = { tax_type: 'iva', calc_mode: 'percent', tax_rate: rate };
+  if (taxes.length === 0) {
+    return rate === 0
+      ? { ok: true, changed: false, taxes }
+      : { ok: true, changed: true, taxes: [newIva] };
+  }
+  const percent = taxes.filter((t) => !isFixed(t));
+  const target = percent.find((t) => t.tax_type === 'iva') ?? (percent.length === 1 ? percent[0] : undefined);
+  if (target && Number(target.tax_rate ?? 0) === rate) {
+    return { ok: true, changed: false, taxes };
+  }
+  if (target?.tax_type !== 'iva' || percent.length > 1) {
+    return {
+      ok: false,
+      reason: `tiene ${taxes.map((t) => describeTax(t, quantity)).join(' + ')} y no es claro cuál impuesto cambiar: cámbialo en la orden`,
+    };
+  }
+  return {
+    ok: true,
+    changed: true,
+    // Nombre y tarifa del catálogo eran de la tarifa anterior: se regeneran.
+    taxes: taxes.flatMap((t) =>
+      t !== target
+        ? [t]
+        : rate === 0
+          ? []
+          : [{ ...t, tax_rate: rate, tax_rate_id: null, tax_name: null }],
+    ),
+  };
+}
+
+export interface SavedLinePricing {
+  net: number;
+  /** Costo unitario sin impuestos antes del descuento. */
+  list: number;
+  /** Descuento por unidad, sin impuestos. */
+  discount_per_unit: number;
+  /** Porcentaje guardado si explica el descuento completo; si no, `null`. */
+  exact_percentage: number | null;
+  /** Porcentaje para mostrar. */
+  percentage: number;
+}
+
+/**
+ * Costo antes y después del descuento. `discount_amount` es de toda la línea y,
+ * si el precio traía el impuesto incluido, también lo trae el descuento.
+ */
+export function savedLinePricing(line: any): SavedLinePricing {
+  const quantity = Number(line.quantity_ordered ?? 0);
+  const net = Number(line.unit_price_net ?? line.unit_cost ?? 0);
+  const amount = Number(line.discount_amount ?? 0);
+  if (!(amount > 0) || !(quantity > 0)) {
+    return { net, list: net, discount_per_unit: 0, exact_percentage: null, percentage: 0 };
+  }
+  const inclusive = savedLineTaxes(line).filter((t) => t.is_inclusive === true && !isFixed(t));
+  const ratio =
+    net > 0
+      ? inclusive.reduce((sum, t) => sum + Number(t.tax_amount ?? 0), 0) / (net * quantity)
+      : inclusive.reduce((sum, t) => sum + Number(t.tax_rate ?? 0) / 100, 0);
+  const perUnit = amount / quantity / (1 + ratio);
+  const list = round4(net + perUnit);
+  const stored = Number(line.discount_percentage ?? 0);
+  // Tolerancia de un centavo por el redondeo del descuento y otro por el neto.
+  const explains =
+    stored > 0 && Math.abs((list * stored) / 100 - perUnit) * quantity <= 0.02 + quantity * 0.0001;
+  return {
+    net,
+    list,
+    discount_per_unit: perUnit,
+    exact_percentage: explains ? stored : null,
+    percentage: explains ? stored : Math.round((perUnit / list) * 10000) / 100,
+  };
+}
+
+/** Línea guardada, con todo lo que define su costo. */
+export function savedLineSnapshot(line: any): DraftLineSnapshot {
+  const quantity = Number(line.quantity_ordered ?? 0);
+  const pricing = savedLinePricing(line);
+  return {
+    quantity,
+    unit_cost: pricing.net,
+    ...(pricing.discount_per_unit > 0
+      ? { discount: { list_cost: pricing.list, percentage: pricing.percentage } }
+      : {}),
+    taxes: savedLineTaxes(line).map((t) => describeTax(t, quantity)),
+  };
+}
+
+/**
+ * Costo y descuento con los que se recalcula una línea existente. Lo que no se
+ * nombra se conserva.
+ */
+export function repriceLine(
+  pricing: SavedLinePricing,
+  input: Pick<DraftLineInput, 'unit_price' | 'discount_percentage'>,
+  quantity: number,
+):
+  | { ok: true; changed: false }
+  | {
+      ok: true;
+      changed: true;
+      unit_price: number;
+      discount_percentage: number;
+      discount_amount?: number;
+    }
+  | { ok: false; reason: string } {
+  const { unit_price: price, discount_percentage: discount } = input;
+  const discounted = pricing.discount_per_unit > 0;
+  const resendsNet = discounted && price === pricing.net && price !== pricing.list;
+  if (resendsNet && discount !== undefined && discount > 0) {
+    return {
+      ok: false,
+      reason: `$${numberFormat.format(pricing.net)} ya tiene descuento: indica solo el nuevo descuento, que se aplica sobre $${numberFormat.format(pricing.list)}`,
+    };
+  }
+  const target =
+    price === undefined || (resendsNet && discount === undefined) ? pricing.list : price;
+  const discountChanged =
+    discount !== undefined &&
+    (discounted ? discount !== pricing.exact_percentage : discount > 0);
+  if (target === pricing.list && !discountChanged) return { ok: true, changed: false };
+
+  const percentage = discount ?? (discounted ? pricing.exact_percentage : 0);
+  if (percentage !== null) {
+    return { ok: true, changed: true, unit_price: target, discount_percentage: percentage };
+  }
+  // Descuento en plata (o con parte del descuento de la orden): se conserva por unidad.
+  if (pricing.discount_per_unit > target) {
+    return {
+      ok: false,
+      reason: `el descuento guardado ($${numberFormat.format(pricing.discount_per_unit)} por unidad) supera el nuevo costo: indica también el descuento`,
+    };
+  }
+  return {
+    ok: true,
+    changed: true,
+    unit_price: target,
+    discount_percentage: 0,
+    discount_amount: Math.round(pricing.discount_per_unit * quantity * 100) / 100,
+  };
+}
 
 function describeInput(input: DraftLineInput): string {
   if (input.line_id !== undefined) return `línea #${input.line_id}`;
@@ -109,9 +325,6 @@ function invalidNumbers(input: DraftLineInput): string | null {
     if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > 100)) {
       return `${label} debe ser un porcentaje entre 0 y 100`;
     }
-  }
-  if (discount_percentage !== undefined && unit_price === undefined) {
-    return 'para cambiar el descuento hay que indicar también el costo unitario';
   }
   return null;
 }

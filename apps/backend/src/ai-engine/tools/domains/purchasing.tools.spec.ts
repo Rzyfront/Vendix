@@ -229,6 +229,9 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
               received: 40,
               pending: 60,
               unit_cost: 10000,
+              taxes: [],
+              tax_amount: 0,
+              notes: null,
             },
           ],
           calendario_pagos: [{ scheduled_date: '2026-10-02' }],
@@ -462,6 +465,79 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
             ],
           }),
         );
+      });
+
+      it('la tarjeta muestra descuento, impuestos, nota y estado de pago', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue({
+              ...PLAN,
+              lines: [
+                {
+                  ...PLAN.lines[0],
+                  before: {
+                    quantity: 10,
+                    unit_cost: 900,
+                    discount: { list_cost: 1000, percentage: 10 },
+                    taxes: ['IVA 19 %', 'IBUA $400/u'],
+                    notes: null,
+                  },
+                  after: { quantity: 10, unit_cost: 1000, taxes: [], notes: 'urgente' },
+                },
+              ],
+              payment: { paid: 60000, status_before: 'paid', status_after: 'partial' },
+            }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(ARGS, CONTEXT);
+        expect(preview.changes.map(({ label, from, to }) => [label, from, to])).toEqual([
+          [
+            'Arroz 500g',
+            '10 × $1.000 − 10 % = $900 · IVA 19 % + IBUA $400/u · sin nota',
+            '10 × $1.000 · sin impuestos · nota «urgente»',
+          ],
+          ['Total de la orden', '$60.000', '$240.000'],
+          ['Estado de pago (pagado $60.000)', 'Pagada', 'Pago parcial'],
+        ]);
+      });
+
+      it('la relectura trae descuento, impuestos y nota de cada línea', async () => {
+        const saved = {
+          ...DRAFT,
+          purchase_order_items: [
+            {
+              ...DRAFT.purchase_order_items[0],
+              quantity_ordered: 10,
+              unit_cost: '900',
+              unit_price_net: '900',
+              discount_amount: '1000',
+              discount_percentage: '10',
+              tax_amount: '1710',
+              notes: 'urgente',
+              purchase_order_item_taxes: [
+                { tax_type: 'iva', calc_mode: 'percent', tax_rate: '19', tax_amount: '1710' },
+              ],
+            },
+          ],
+        };
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValueOnce(DRAFT).mockResolvedValueOnce(saved),
+            applyDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const answer = JSON.parse(
+          await getTool(tools, 'manage_purchase_orders').handler!(ARGS, CONTEXT),
+        );
+        expect(answer.quedo.lineas[0]).toMatchObject({
+          unit_cost: 900,
+          unit_cost_before_discount: 1000,
+          discount_percentage: 10,
+          taxes: ['IVA 19 %'],
+          tax_amount: 1710,
+          notes: 'urgente',
+        });
       });
 
       it('lo dudoso se dice en la tarjeta y no impide aprobar el resto', async () => {

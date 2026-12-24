@@ -15,7 +15,10 @@ import type {
   DraftEditPlan,
   DraftLineSnapshot,
 } from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
-import { DRAFT_EDIT_MAX_LINES } from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
+import {
+  DRAFT_EDIT_MAX_LINES,
+  savedLineSnapshot,
+} from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
 import { readBack } from './read-back';
 
 export interface PurchasingToolDeps {
@@ -125,6 +128,7 @@ function compactPurchaseOrder(o: any) {
 function compactPurchaseOrderLine(item: any) {
   const ordered = Number(item.quantity_ordered ?? item.quantity ?? 0);
   const received = Number(item.quantity_received ?? 0);
+  const { discount, taxes } = savedLineSnapshot(item);
   return {
     line_id: item.id,
     product_id: item.product_id,
@@ -139,6 +143,16 @@ function compactPurchaseOrderLine(item: any) {
       item.unit_cost !== undefined && item.unit_cost !== null
         ? Number(item.unit_cost)
         : null,
+    // `unit_cost` ya trae el descuento restado: para editarlo hace falta el de antes.
+    ...(discount
+      ? {
+          unit_cost_before_discount: discount.list_cost,
+          discount_percentage: discount.percentage,
+        }
+      : {}),
+    taxes: taxes ?? [],
+    tax_amount: Number(item.tax_amount ?? 0),
+    notes: item.notes ?? null,
   };
 }
 
@@ -176,8 +190,29 @@ function toDraftEditInput(args: Record<string, any>): DraftEditInput {
   };
 }
 
-function describeDraftLine(line: DraftLineSnapshot | null): string | null {
-  return line ? `${line.quantity} × ${pesos(line.unit_cost)}` : null;
+const PAYMENT_STATUS_LABEL: Record<string, string> = {
+  unpaid: 'Sin pagar',
+  partial: 'Pago parcial',
+  paid: 'Pagada',
+};
+
+/** Todo lo que define la línea; `other` es el otro lado del antes y después. */
+function describeDraftLine(
+  line: DraftLineSnapshot | null,
+  other: DraftLineSnapshot | null = null,
+): string | null {
+  if (!line) return null;
+  const cost = line.discount
+    ? `${pesos(line.discount.list_cost)} − ${amountFormat.format(line.discount.percentage)} % = ${pesos(line.unit_cost)}`
+    : pesos(line.unit_cost);
+  const taxes = line.taxes?.length
+    ? line.taxes.join(' + ')
+    : other?.taxes?.length
+      ? 'sin impuestos'
+      : null;
+  const notes =
+    line.notes === undefined ? null : line.notes ? `nota «${line.notes}»` : 'sin nota';
+  return [`${line.quantity} × ${cost}`, taxes, notes].filter(Boolean).join(' · ');
 }
 
 function describeSkipped(plan: DraftEditPlan): string | null {
@@ -475,9 +510,21 @@ export function createPurchasingTools(
                 product_id: { type: 'number' },
                 product_variant_id: { type: 'number' },
                 quantity: { type: 'number' },
-                unit_price: { type: 'number' },
-                discount_percentage: { type: 'number' },
-                tax_rate: { type: 'number' },
+                unit_price: {
+                  type: 'number',
+                  description:
+                    'Costo unitario sin impuestos y antes del descuento (unit_cost_before_discount si la línea ya tiene descuento).',
+                },
+                discount_percentage: {
+                  type: 'number',
+                  description:
+                    'Descuento sobre el costo antes de descuento. En update basta enviarlo solo; si no se envía, se conserva el guardado.',
+                },
+                tax_rate: {
+                  type: 'number',
+                  description:
+                    'Porcentaje de IVA. En update envíalo solo si cambia: los demás impuestos de la línea se conservan.',
+                },
                 notes: { type: 'string' },
               },
             },
@@ -651,8 +698,8 @@ export function createPurchasingTools(
               ...plan.lines.map((line) => ({
                 field: line.line_id ? `line_${line.line_id}` : `new_${line.product_id}`,
                 label: line.name,
-                from: describeDraftLine(line.before),
-                to: describeDraftLine(line.after) ?? 'Se quita de la orden',
+                from: describeDraftLine(line.before, line.after),
+                to: describeDraftLine(line.after, line.before) ?? 'Se quita de la orden',
               })),
               ...(plan.lines.length
                 ? [
@@ -661,6 +708,20 @@ export function createPurchasingTools(
                       label: 'Total de la orden',
                       from: pesos(plan.total_before),
                       to: pesos(plan.total_after),
+                    },
+                  ]
+                : []),
+              ...(plan.payment
+                ? [
+                    {
+                      field: 'payment_status',
+                      label: `Estado de pago (pagado ${pesos(plan.payment.paid)})`,
+                      from:
+                        PAYMENT_STATUS_LABEL[plan.payment.status_before] ??
+                        plan.payment.status_before,
+                      to:
+                        PAYMENT_STATUS_LABEL[plan.payment.status_after] ??
+                        plan.payment.status_after,
                     },
                   ]
                 : []),

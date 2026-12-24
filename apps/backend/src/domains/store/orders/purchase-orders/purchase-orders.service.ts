@@ -33,7 +33,13 @@ import {
   DraftEditPlan,
   DraftHeaderChange,
   DraftLineChange,
+  describeTax,
   matchDraftLines,
+  repriceLine,
+  retaxLine,
+  savedLinePricing,
+  savedLineSnapshot,
+  savedLineTaxes,
 } from './purchase-order-draft-edit.util';
 import { RequestedAllocation } from './purchase-order-schedule-allocation';
 import {
@@ -4027,7 +4033,7 @@ export class PurchaseOrdersService {
       // Se lee con el cliente de la tienda, no con `tx`: el de la transacción no
       // filtra por tenant y dejaría colar una orden o un producto ajenos. El
       // candado ya tomado impide que la orden cambie entre leer y escribir.
-      const { plan, data, writes, freightShares } = await this.resolveDraftEdit(
+      const { plan, data, writes, freightShares, lines } = await this.resolveDraftEdit(
         id,
         input,
       );
@@ -4048,7 +4054,11 @@ export class PurchaseOrdersService {
           where: { id: { in: removedIds }, purchase_order_id: id },
         });
       }
+      const savedFreight = new Map(
+        lines.map((l) => [l.id, Number(l.allocated_shipping_amount ?? 0)]),
+      );
       for (const [lineId, amount] of freightShares) {
+        if (savedFreight.get(lineId) === amount) continue;
         await tx.purchase_order_items.update({
           where: { id: lineId },
           data: { allocated_shipping_amount: amount },
@@ -4076,6 +4086,13 @@ export class PurchaseOrdersService {
         }
       }
       await tx.purchase_orders.update({ where: { id }, data });
+      if (data.total_amount !== undefined) {
+        // Un borrador puede tener pagos: con otro total, «pagada» puede dejar de serlo.
+        await tx.purchase_orders.update({
+          where: { id },
+          data: { payment_status: await this.recalculatePaymentStatus(id, tx) },
+        });
+      }
       return plan;
     }, PO_TX_OPTIONS);
   }
@@ -4132,7 +4149,7 @@ export class PurchaseOrdersService {
     const freightShares = new Map<number, number>();
     const stop = (problem: string) => {
       plan.problem = problem;
-      return { plan, data, writes, freightShares };
+      return { plan, data, writes, freightShares, lines: existing };
     };
 
     // ── Cabecera ────────────────────────────────────────────────────────
@@ -4246,7 +4263,7 @@ export class PurchaseOrdersService {
           line_id: line.id,
           product_id: line.product_id,
           name: lineName(line.products?.name, line.product_variants?.name, line.product_id),
-          before: { quantity: oldQty, unit_cost: oldNet },
+          before: savedLineSnapshot(line),
           after: null,
         };
         if (m.input.quantity === 0) {
@@ -4256,31 +4273,41 @@ export class PurchaseOrdersService {
           continue;
         }
         const quantity = m.input.quantity ?? oldQty;
-        const repriced = m.input.unit_price !== undefined;
-        const retaxed = m.input.tax_rate !== undefined;
+        const pricing = savedLinePricing(line);
+        const price = repriceLine(pricing, m.input, quantity);
+        if (price.ok === false) {
+          plan.skipped.push({ item: change.name, reason: price.reason });
+          continue;
+        }
+        const savedTaxes = savedLineTaxes(line);
+        const retaxed =
+          m.input.tax_rate === undefined
+            ? { ok: true as const, changed: false, taxes: savedTaxes }
+            : retaxLine(savedTaxes, m.input.tax_rate, oldQty);
+        if (retaxed.ok === false) {
+          plan.skipped.push({ item: change.name, reason: retaxed.reason });
+          continue;
+        }
         const changesNotes = m.input.notes !== undefined && m.input.notes !== (line.notes ?? '');
-        if (
-          quantity === oldQty &&
-          !retaxed &&
-          !changesNotes &&
-          (!repriced ||
-            (m.input.unit_price === oldNet && m.input.discount_percentage === undefined))
-        ) {
+        if (quantity === oldQty && !retaxed.changed && !changesNotes && !price.changed) {
           plan.skipped.push({ item: change.name, reason: 'ya está así en la orden' });
           continue;
         }
-        // Los impuestos de la línea se conservan. Los porcentuales se vuelven a
+        // Los impuestos no nombrados se conservan. Los porcentuales se vuelven a
         // calcular sobre el nuevo neto; los fijos por unidad que solo guardan el
         // valor impreso de la línea escalan con la cantidad.
-        const taxRows: any[] = retaxed ? [] : (line.purchase_order_item_taxes ?? []);
+        const taxRows: any[] = retaxed.taxes;
+        // Al cambiar costo o IVA la línea queda expresada sin impuesto incluido.
+        const restated = price.changed || retaxed.changed;
         const derived = this.resolveLineTaxes(
           {
-            unit_price: repriced ? m.input.unit_price : oldNet,
+            unit_price: price.changed ? price.unit_price : oldNet,
             quantity,
             prices_include_tax: false,
-            discount_percentage: m.input.discount_percentage,
-            tax_rate: retaxed ? m.input.tax_rate : Number(line.tax_rate ?? 0),
-            tax_type: retaxed ? 'iva' : line.tax_type,
+            discount_percentage: price.changed ? price.discount_percentage : undefined,
+            discount_amount: price.changed ? price.discount_amount : undefined,
+            tax_rate: 0,
+            tax_type: line.tax_type,
             taxes: taxRows.map((t) => ({
               tax_rate_id: t.tax_rate_id,
               tax_name: t.tax_name,
@@ -4312,28 +4339,49 @@ export class PurchaseOrdersService {
             tax_amount: derived.tax_amount,
             tax_rate: derived.legacy_tax_rate,
             tax_type: derived.legacy_tax_type,
-            ...(repriced
+            ...(price.changed
               ? {
                   discount_amount: derived.discount_total,
-                  discount_percentage: m.input.discount_percentage ?? 0,
-                  prices_include_tax: false,
+                  discount_percentage: price.discount_percentage,
                 }
               : {
-                  discount_amount:
-                    oldQty > 0
+                  discount_amount: retaxed.changed
+                    ? round2(pricing.discount_per_unit * quantity)
+                    : oldQty > 0
                       ? round2((Number(line.discount_amount ?? 0) * quantity) / oldQty)
                       : 0,
                 }),
+            ...(restated ? { prices_include_tax: false } : {}),
             ...(changesNotes ? { notes: m.input.notes } : {}),
           },
           taxes: (this.buildItemTaxRows(derived)?.create ?? []).map((t) => ({
             ...t,
-            is_inclusive: !repriced && (wasInclusive.get(t.tax_type) ?? false),
+            is_inclusive: !restated && (wasInclusive.get(t.tax_type) ?? false),
           })),
         });
+        const discountAfter = price.changed
+          ? derived.discount_total > 0
+            ? {
+                list_cost: price.unit_price,
+                percentage:
+                  price.discount_percentage ||
+                  round2((derived.discount_total / (price.unit_price * quantity)) * 100),
+              }
+            : undefined
+          : change.before?.discount;
         plan.lines.push({
           ...change,
-          after: { quantity, unit_cost: derived.unit_price_net },
+          before: {
+            ...change.before!,
+            ...(changesNotes ? { notes: line.notes ?? null } : {}),
+          },
+          after: {
+            quantity,
+            unit_cost: derived.unit_price_net,
+            ...(discountAfter ? { discount: discountAfter } : {}),
+            taxes: derived.taxes.map((t) => describeTax({ ...t, tax_rate: t.rate }, quantity)),
+            ...(changesNotes ? { notes: m.input.notes } : {}),
+          },
         });
         resulting.set(line.id, {
           net_unit: derived.unit_price_net,
@@ -4408,7 +4456,22 @@ export class PurchaseOrdersService {
         product_id: product.id,
         name: lineName(product.name, variant?.name),
         before: null,
-        after: { quantity: wanted.quantity, unit_cost: derived.unit_price_net },
+        after: {
+          quantity: wanted.quantity,
+          unit_cost: derived.unit_price_net,
+          ...(derived.discount_total > 0
+            ? {
+                discount: {
+                  list_cost: wanted.unit_price,
+                  percentage: wanted.discount_percentage ?? 0,
+                },
+              }
+            : {}),
+          taxes: derived.taxes.map((t) =>
+            describeTax({ ...t, tax_rate: t.rate }, wanted.quantity),
+          ),
+          ...(wanted.notes ? { notes: wanted.notes } : {}),
+        },
       });
       resulting.set(`new:${writes.length - 1}`, {
         net_unit: derived.unit_price_net,
@@ -4456,6 +4519,25 @@ export class PurchaseOrdersService {
       data.tax_amount = tax;
       data.total_amount = round2(subtotal + tax + shippingCost);
       plan.total_after = data.total_amount as number;
+
+      const { _sum } = await db.purchase_order_payments.aggregate({
+        where: { purchase_order_id: id },
+        _sum: { amount: true },
+      });
+      const paid = Number(_sum.amount ?? 0);
+      // Si ya estaba pagada de más, subir el total la acerca a cuadrar: se permite.
+      if (paid > plan.total_after + 0.005 && plan.total_after < plan.total_before) {
+        const cop = (n: number) =>
+          `$${new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(n)}`;
+        return stop(
+          `La orden ya tiene ${cop(paid)} pagados y quedaría en ${cop(plan.total_after)}: el total no puede bajar de lo pagado.`,
+        );
+      }
+      const statusBefore = String(order.payment_status ?? 'unpaid');
+      const statusAfter = PurchaseOrdersService.paymentStatusFor(paid, plan.total_after);
+      if (paid > 0 || statusBefore !== statusAfter) {
+        plan.payment = { paid, status_before: statusBefore, status_after: statusAfter };
+      }
       if (
         (order.payment_schedules ?? []).length > 0 &&
         plan.total_after !== plan.total_before
@@ -4465,7 +4547,7 @@ export class PurchaseOrdersService {
         );
       }
     }
-    return { plan, data, writes, freightShares };
+    return { plan, data, writes, freightShares, lines: existing };
   }
 
   async approve(id: number) {
@@ -8626,7 +8708,6 @@ export class PurchaseOrdersService {
     purchaseOrderId: number,
     tx: any,
   ): Promise<'unpaid' | 'partial' | 'paid'> {
-    const EPS = 0.005;
     const po = await tx.purchase_orders.findUnique({
       where: { id: purchaseOrderId },
       select: { total_amount: true },
@@ -8640,8 +8721,16 @@ export class PurchaseOrdersService {
       _sum: { amount: true },
     });
     const totalPaid = Number(agg._sum.amount || 0);
-    if (totalPaid >= grossTotal - EPS) return 'paid';
-    if (totalPaid > EPS) return 'partial';
+    return PurchaseOrdersService.paymentStatusFor(totalPaid, grossTotal);
+  }
+
+  private static paymentStatusFor(
+    paid: number,
+    total: number,
+  ): 'unpaid' | 'partial' | 'paid' {
+    const EPS = 0.005;
+    if (paid >= total - EPS) return 'paid';
+    if (paid > EPS) return 'partial';
     return 'unpaid';
   }
 

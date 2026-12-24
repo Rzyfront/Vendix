@@ -1,4 +1,4 @@
-import { matchDraftLines } from './purchase-order-draft-edit.util';
+import { matchDraftLines, repriceLine, savedLinePricing } from './purchase-order-draft-edit.util';
 
 describe('matchDraftLines', () => {
   const EXISTING = [
@@ -45,5 +45,38 @@ describe('matchDraftLines', () => {
     );
     expect(matched).toHaveLength(1);
     expect(skipped[0].reason).toMatch(/repetido/);
+  });
+});
+
+describe('savedLinePricing y repriceLine', () => {
+  it('con IVA incluido, el descuento también lo traía', () => {
+    // 10 × $1.190 con IVA, menos $1.190 de descuento: neto $900, antes $1.000.
+    const pricing = savedLinePricing({
+      quantity_ordered: 10,
+      unit_price_net: 900,
+      discount_amount: 1190,
+      discount_percentage: 10,
+      purchase_order_item_taxes: [
+        { tax_type: 'iva', calc_mode: 'percent', tax_rate: 19, tax_amount: 1710, is_inclusive: true },
+      ],
+    });
+    expect(pricing).toMatchObject({ net: 900, list: 1000, exact_percentage: 10 });
+  });
+
+  it('un descuento en plata se conserva por unidad, y no puede superar el costo', () => {
+    const pricing = savedLinePricing({
+      quantity_ordered: 10,
+      unit_price_net: 850,
+      discount_amount: 1500,
+      discount_percentage: 0,
+    });
+    expect(repriceLine(pricing, { unit_price: 2000 }, 20)).toMatchObject({
+      unit_price: 2000,
+      discount_amount: 3000,
+    });
+    expect(repriceLine(pricing, { unit_price: 100 }, 10)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/supera el nuevo costo/),
+    });
   });
 });
