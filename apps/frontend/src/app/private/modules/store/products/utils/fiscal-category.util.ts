@@ -94,7 +94,8 @@ export function planFiscalSuggestion(
 ): FiscalSuggestionPlan {
   const { tax_type, treatment, rate } = suggestion.tax.data;
   if (treatment === 'excluido') {
-    return { status: 'ready', taxIds: withoutIva(selected, catalog), excluded: true };
+    // También quita el consumo: puede venir de una categoría elegida por error.
+    return { status: 'ready', taxIds: without(selected, catalog, isIvaOrInc), excluded: true };
   }
   if ((tax_type !== 'iva' && tax_type !== 'inc') || rate === null) {
     return { status: 'informative' };

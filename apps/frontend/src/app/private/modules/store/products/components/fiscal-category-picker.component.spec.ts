@@ -92,6 +92,30 @@ describe('FiscalCategoryPickerComponent (QUI-1208)', () => {
     );
   });
 
+  it('de restaurante a una categoría excluida quita el consumo y conserva los demás', async () => {
+    const { fixture, cmp, form, host } = await setup({ tax: [9] });
+    cmp.choose('RESTAURANTE');
+    expect(form.value.tax_category_ids).toEqual([9, 4]);
+    cmp.choose('FRUTAS');
+    await fixture.whenStable();
+    expect(form.value).toEqual({
+      tax_category_ids: [9],
+      fiscal_category_code: 'FRUTAS',
+      iva_excluded: true,
+    });
+    expect(host.textContent).toContain('Ya está puesto en este producto');
+  });
+
+  it('producto guardado con consumo en categoría excluida: no dice que ya está puesto', async () => {
+    const { fixture, cmp, form, host } = await setup({ tax: [4], code: 'FRUTAS', excluded: true });
+    expect(form.value.tax_category_ids).toEqual([4]);
+    expect(host.textContent).not.toContain('Ya está puesto en este producto');
+    cmp.apply();
+    await fixture.whenStable();
+    expect(form.value.tax_category_ids).toEqual([]);
+    expect(host.textContent).toContain('Ya está puesto en este producto');
+  });
+
   it('abrir un producto guardado no le cambia el impuesto; solo ofrece usarlo', async () => {
     const { form, host, cmp } = await setup({ tax: [1], code: 'EMBUTIDOS' });
     expect(form.value.tax_category_ids).toEqual([1]);
@@ -111,13 +135,16 @@ describe('FiscalCategoryPickerComponent (QUI-1208)', () => {
     expect(form.value.fiscal_category_code).toBe('FRUTAS');
   });
 
-  it('marcar excluido a mano quita el IVA y conserva los demás', async () => {
-    const { fixture, cmp, form } = await setup({ tax: [1, 9] });
-    cmp.setExcluded(true);
-    await fixture.whenStable();
-    expect(form.value).toEqual(
-      jasmine.objectContaining({ tax_category_ids: [9], iva_excluded: true }),
-    );
+  it('marcar excluido a mano quita el IVA y conserva los demás, también el consumo', async () => {
+    for (const [tax, kept] of [[[1, 9], [9]], [[4, 9], [4, 9]]]) {
+      TestBed.resetTestingModule();
+      const { fixture, cmp, form } = await setup({ tax });
+      cmp.setExcluded(true);
+      await fixture.whenStable();
+      expect(form.value).toEqual(
+        jasmine.objectContaining({ tax_category_ids: kept, iva_excluded: true }),
+      );
+    }
   });
 
   it('si la tienda no tiene el impuesto, no toca nada y ofrece crearlo', async () => {
