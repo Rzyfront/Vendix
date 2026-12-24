@@ -335,6 +335,25 @@ describe('listas de la tienda · guardar', () => {
     expect(out.no_incluidos).toContain('Fletes: cambió después');
   });
 
+  it('una tarjeta vieja no vence entera porque cambió un elemento: solo ese se aparta', async () => {
+    const { save, service, rows } = setup();
+    // Así lo lee el lote cuando la tarjeta esperó más de 30 minutos.
+    expect(save.revalidatesRows).toBe(true);
+    const { card, args } = await approve(save, [
+      { id: 1, price: 15 },
+      { id: 2, price: 30 },
+      { name: 'Nómina', price: 5 },
+    ]);
+    rows[0].price = 12;
+    // Comparar la tarjeta entera la habría vencido sin guardar nada.
+    expect(await save.preview!({ items: args.items }, CONTEXT)).not.toEqual(card);
+    const out = await run(save, args);
+    expect(out).toMatchObject({ created_ids: [3], updated_ids: [2] });
+    expect(out.no_incluidos).toContain('Fletes: cambió después');
+    expect(rows[0].price).toBe(12);
+    expect(service.update).toHaveBeenCalledTimes(1);
+  });
+
   it('un elemento agregado al pedido después de aprobar no se guarda', async () => {
     const { save, service } = setup();
     const { args } = await approve(save, [{ name: 'Nómina' }]);
