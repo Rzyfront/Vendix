@@ -16,6 +16,10 @@ import { WHOLE_LIST_MAX_CHARS } from '../tools/surface-tools';
 /** Internal row in `ai_agent_tool_results`; never listed as a business result. */
 export const TASK_MEMORY_TOOL = 'agent_task_memory';
 
+/** The person may leave the questions unanswered and ask for something else. */
+export const TASK_MEMORY_SCOPE =
+  'MEMORIA DE LA TAREA. Si la persona pide ahora otra cosa, que no responde ni continúa esta tarea, ignora todo este bloque y atiende solo lo nuevo, sin mencionar lo anterior.';
+
 /** Same read, same arguments, same turn: answered from memory up to this age. */
 export const REPEATED_READ_MAX_AGE_MS = 5 * 60_000;
 /** Past this, an earlier read is not offered to the next turn. */
@@ -205,7 +209,8 @@ export class AgentTaskMemory {
       parts.push(
         `LO QUE YA PREGUNTASTE EN ESTA TAREA. La persona lo responde en sus mensajes; no lo preguntes otra vez. Si dejó algo sin responder, aparta ese elemento, dilo y sigue con el resto.\n${this.answered.map((q) => `- ${q}`).join('\n')}`,
       );
-    return parts.length ? parts.join('\n\n') : null;
+    if (!parts.length) return null;
+    return [TASK_MEMORY_SCOPE, ...parts].join('\n\n');
   }
 
   /** What the next turn may need, bounded; `null` when there is nothing. */

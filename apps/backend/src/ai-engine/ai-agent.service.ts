@@ -92,9 +92,10 @@ import {
   toolReceipt,
 } from './tools/tool-result.normalizer';
 import { ToolRecovery } from './tools/tool-recovery';
-import type {
-  AgentDurableSession,
-  ObjectiveProgress,
+import {
+  hasRoomForAnotherTurn,
+  type AgentDurableSession,
+  type ObjectiveProgress,
 } from './tasks/agent-durable-session.service';
 import {
   semanticToolOutcome,
@@ -217,6 +218,8 @@ const VEX_MAX_ITERATIONS = 40;
 const VEX_TIMEOUT_MS = 300_000;
 const VEX_PLANNED_MAX_ITERATIONS = 60;
 const VEX_PLANNED_TIMEOUT_MS = 600_000;
+/** With less than this left no tool call starts: the turn ends there. */
+const TURN_CLOCK_RESERVE_MS = 300;
 
 /**
  * Absolute wall-clock ceiling for a turn with an explicit per-agent timeout
@@ -1784,14 +1787,15 @@ export class AIAgentService {
         }
       }
       const result = step.value;
-      if (!result.aborted)
-        try {
-          await session.saveTaskMemory?.();
-        } catch (error) {
-          this.logger.warn(
-            `Task memory not saved: ${error instanceof Error ? error.message : 'unknown error'}`,
-          );
-        }
+      // Also after «Detener»: «sigue» goes on from there. A turn that lost its
+      // lease only leaves an audit row, never read back.
+      try {
+        await session.saveTaskMemory?.();
+      } catch (error) {
+        this.logger.warn(
+          `Task memory not saved: ${error instanceof Error ? error.message : 'unknown error'}`,
+        );
+      }
       result.objective = await session.finish(result);
       if (result.objective.semantic_status === 'completed_verified') {
         try {
@@ -2920,6 +2924,33 @@ export class AIAgentService {
         );
         return '';
       }
+    };
+
+    // The turn ran out (rounds or clock) with the plan open: the client or the
+    // server fires another one. Not when the objective has no room left for it.
+    const canResumePlan = async (): Promise<boolean> =>
+      !!params.plan &&
+      !!(await params.plan.snapshot()) &&
+      (!params.durable ||
+        hasRoomForAnotherTurn(
+          params.durable.objective,
+          cumulativeActiveAtStart + Date.now() - startTime - waitedMs,
+        ));
+    const resumePlan = (): AgentResult => {
+      this.eventEmitter.emit('ai.agent.completed', {
+        iterations: iteration,
+        tools_used: toolsUsed.length,
+        total_tokens: totalTokens,
+        store_id: context?.store_id,
+      });
+      return {
+        content: '',
+        iterations: iteration,
+        tools_used: toolsUsed,
+        total_tokens: totalTokens,
+        success: true,
+        plan_continue: true,
+      };
     };
 
     try {
@@ -4431,6 +4462,9 @@ export class AIAgentService {
               const previousAttempts = recovery.attempts;
               let suppressed: ToolExecutionResult | null = null;
               if (robust) {
+                // Out of clock is the end of the turn, not a failure of this
+                // call: recorded as one, the next turn could not repeat it.
+                if (isVex) deadline?.assertCanStart(TURN_CLOCK_RESERVE_MS);
                 if (
                   recoveryDecision?.action === 'retry_read' &&
                   this.toolRegistry.isReadOnly(toolName)
@@ -5022,6 +5056,27 @@ export class AIAgentService {
                 yield { type: 'ui_block', ui_block: block };
               }
             } catch (error: any) {
+              // The turn's clock cut a read: it did not fail, and the next turn
+              // may make it again. A write, or the batch that may already have
+              // left its card, keeps the cautious path below.
+              if (
+                isVex &&
+                error?.code === 'AGENT_DEADLINE_EXCEEDED' &&
+                deadline?.signal.aborted &&
+                this.toolRegistry.isReadOnly(toolName) &&
+                toolName !== 'propose_write_batch'
+              ) {
+                yield {
+                  type: 'tool_result',
+                  tool: {
+                    id: toolCall.id,
+                    name: toolName,
+                    summary: 'No alcancé a terminar esta consulta.',
+                    failed: true,
+                  },
+                };
+                throw error;
+              }
               // A confirmation demand is not a failure — it is the proposal
               // step of the write protocol. The registry answers `AI_AGENT_005`
               // carrying the diff and a single-use token; the model needs both
@@ -5539,31 +5594,13 @@ export class AIAgentService {
       // close with a summary the person did not ask for. Signal the client to
       // fire another turn; the persisted plan carries the state over.
       // Not when it stopped for going in circles: another turn would do the same.
-      if (
-        !semanticHalt &&
-        !noProgress &&
-        params.plan &&
-        (await params.plan.snapshot())
-      ) {
-        this.eventEmitter.emit('ai.agent.completed', {
-          iterations: iteration,
-          tools_used: toolsUsed.length,
-          total_tokens: totalTokens,
-          store_id: context?.store_id,
-        });
+      if (!semanticHalt && !noProgress && (await canResumePlan())) {
         yield { type: 'plan_continue' };
         yield {
           type: 'done',
           usage: { promptTokens: 0, completionTokens: 0, totalTokens },
         };
-        return {
-          content: '',
-          iterations: iteration,
-          tools_used: toolsUsed,
-          total_tokens: totalTokens,
-          success: true,
-          plan_continue: true,
-        };
+        return resumePlan();
       }
 
       // The last iteration may itself have used the remaining clock budget.
@@ -5635,6 +5672,24 @@ export class AIAgentService {
       };
     } catch (error: any) {
       if ((robust || hTransport) && isAgentAbort(error)) {
+        // The clock almost always runs out inside a call, not between rounds:
+        // same ending as running out of rounds, unless a change is pending.
+        if (
+          isVex &&
+          error.code === 'AGENT_DEADLINE_EXCEEDED' &&
+          !semanticHalt &&
+          !uncertainEffect &&
+          !pendingConfirmation &&
+          vexProposals.length === 0 &&
+          (await canResumePlan().catch(() => false))
+        ) {
+          yield { type: 'plan_continue' };
+          yield {
+            type: 'done',
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens },
+          };
+          return resumePlan();
+        }
         const content =
           'Se me acabó el tiempo para este turno. Si quieres, sigo desde donde quedé; no repetiré ningún cambio sin revisarlo antes.';
         yield { type: 'text', content };

@@ -2111,9 +2111,10 @@ export class VexChatStore {
 
   /**
    * Another turn holds this conversation's next one (a batch continuation or
-   * the rest of a task): another tab, the server on its own, or the turn a reload just cut, still winding down on the server. Shows
-   * Vex working (the person can still write: it is a resuming turn) and reads
-   * the conversation again until that turn lands its answer or frees the batch.
+   * the rest of a task): another tab, the server on its own, or the turn a
+   * reload just cut, still winding down on the server. Shows Vex working (the
+   * person can still write: it is a resuming turn) and reads the conversation
+   * again until that turn lands its answer or frees the batch.
    */
   private awaitBatchContinuation(
     conversation_id: string,

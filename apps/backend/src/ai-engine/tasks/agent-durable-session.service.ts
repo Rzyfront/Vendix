@@ -46,6 +46,24 @@ export function objectiveProgress(row: AgentObjective): ObjectiveProgress {
     requires_revalidation: row.requires_revalidation,
   };
 }
+/** Finite across automatic plan_continue; does not widen ANY turn budget. */
+const MAX_PROVIDER_ATTEMPTS = 240;
+const MAX_TOOLS = 1000;
+const MAX_ACTIVE_RUNTIME_MS = 1_800_000;
+/** With less than this left, another turn would end before doing anything. */
+const MIN_NEXT_TURN_MS = 60_000;
+/** Whether one more turn of the same objective still fits in its own limits. */
+export function hasRoomForAnotherTurn(
+  row: AgentObjective,
+  active_runtime_ms = row.budget.active_runtime_ms,
+): boolean {
+  return (
+    row.budget.provider_attempts < MAX_PROVIDER_ATTEMPTS &&
+    row.budget.tools < MAX_TOOLS &&
+    active_runtime_ms <= MAX_ACTIVE_RUNTIME_MS - MIN_NEXT_TURN_MS &&
+    new Date(row.expires_at).getTime() - Date.now() >= MIN_NEXT_TURN_MS
+  );
+}
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object')
@@ -333,11 +351,10 @@ export class AgentDurableSession {
     await this.assertCurrent(options);
     await this.accountRuntime();
     const b = this.objective.budget;
-    // Finite across automatic plan_continue; does not widen ANY turn budget.
     if (
-      b.provider_attempts >= 240 ||
-      b.tools >= 1000 ||
-      b.active_runtime_ms >= 1_800_000
+      b.provider_attempts >= MAX_PROVIDER_ATTEMPTS ||
+      b.tools >= MAX_TOOLS ||
+      b.active_runtime_ms >= MAX_ACTIVE_RUNTIME_MS
     )
       throw new ConflictException('AI_OBJECTIVE_BUDGET_EXHAUSTED');
   }
@@ -623,8 +640,9 @@ export class AgentDurableSessionService {
     // holds the chat while the effect ledger still has the uncertain write: a
     // browser command that never answered (ui_*) is not a business effect.
     if (row.semantic_status === 'awaiting_approval') return false;
+    // Out of its own limits it cannot run again: «sigue» needs a new one.
     const stuck =
-      new Date(row.expires_at).getTime() <= Date.now() ||
+      !hasRoomForAnotherTurn(row) ||
       [
         'expired',
         'blocked',
