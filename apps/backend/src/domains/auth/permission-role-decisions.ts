@@ -200,6 +200,8 @@ const R = {
     'Corregir el vendedor de una orden cambia a quién se atribuye la venta: solo quien administra usuarios (QUI-1284)',
   STORE_SECURITY_OWNER_ADMIN:
     'Sesiones, accesos y auditoría del personal: solo quien administra usuarios (QUI-1228)',
+  ATTENDANCE_OWNER_ADMIN:
+    'Reporte, correcciones y configuración de asistencia: «llegan solos a dueño y administrador» (QUI-1375)',
   STORE_USERS_OWNER_ADMIN:
     'Gestión de usuarios de tienda exclusiva de owner/admin por decisión de negocio: el manager no administra usuarios (seed, managerPermissions).',
   CRM_CAMPAIGNS_SPEND_MONEY:
@@ -400,6 +402,18 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
   'store:orders:seller:update': {
     since: '2026-12-17',
     reason: R.SELLER_CORRECTION_OWNER_ADMIN,
+  },
+  'store:attendance:configure': {
+    since: '2026-12-24',
+    reason: R.ATTENDANCE_OWNER_ADMIN,
+  },
+  'store:attendance:correct': {
+    since: '2026-12-24',
+    reason: R.ATTENDANCE_OWNER_ADMIN,
+  },
+  'store:attendance:read': {
+    since: '2026-12-24',
+    reason: R.ATTENDANCE_OWNER_ADMIN,
   },
   'store:security:read': {
     since: '2026-12-23',

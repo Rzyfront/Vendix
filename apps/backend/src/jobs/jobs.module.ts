@@ -36,6 +36,8 @@ import { SubscriptionArchivedPlanNotifierJob } from './subscription-archived-pla
 import { PaymentMethodExpiryNotifierJob } from './payment-method-expiry-notifier.job';
 import { MembershipExpiryNotifierJob } from './membership-expiry-notifier.job';
 import { BatchExpiryNotifierJob } from './batch-expiry-notifier.job';
+import { AttendanceRolloverJob } from './attendance-rollover.job';
+import { AttendanceModule } from '../domains/store/attendance/attendance.module';
 import { CreditInstallmentOverdueJob } from './credit-installment-overdue.job';
 import { SubscriptionRenewalUpcomingJob } from './subscription-renewal-upcoming.job';
 import { MembershipAforoJob } from './membership-aforo.job';
@@ -76,6 +78,7 @@ import { ServiceAllocationModule } from '../domains/store/reservations/service-a
 
 @Module({
   imports: [
+    AttendanceModule,
     ScheduleModule.forRoot(),
     OrderFlowModule,
     PrismaModule,
@@ -141,6 +144,7 @@ import { ServiceAllocationModule } from '../domains/store/reservations/service-a
     PaymentMethodExpiryNotifierJob,
     MembershipExpiryNotifierJob,
     BatchExpiryNotifierJob,
+    AttendanceRolloverJob,
     CreditInstallmentOverdueJob,
     SubscriptionRenewalUpcomingJob,
     MembershipAforoJob,
