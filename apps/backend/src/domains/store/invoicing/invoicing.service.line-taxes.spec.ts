@@ -283,6 +283,7 @@ describe('InvoicingService · desglose de tributos por línea', () => {
       (Object.create(InvoicingService.prototype) as any).needsPersistedLineTaxes(
         header_taxes,
         lines,
+        [],
       );
 
     /** Línea normal: lo que grava es exactamente lo que vale. */
@@ -358,6 +359,13 @@ describe('InvoicingService · desglose de tributos por línea', () => {
 
     it('mixto con una línea inclusiva entre agregadas: parte', () => {
       expect(needsOrderLineTaxSplit(2, [agr(5000), incl(4629.62)])).toBe(true);
+    });
+
+    it('exento junto a un producto excluido: parte; sin la marca, como siempre (QUI-1208)', () => {
+      const exempt = [{ ...agr(5000)[0], tax_rate: 0, tax_amount: 0 }];
+      expect(needsOrderLineTaxSplit(1, [exempt, []], [false, true])).toBe(true);
+      expect(needsOrderLineTaxSplit(1, [exempt, []], [false, false])).toBe(false);
+      expect(needsOrderLineTaxSplit(1, [exempt, []])).toBe(false);
     });
 
     it('sin líneas: no parte', () => {

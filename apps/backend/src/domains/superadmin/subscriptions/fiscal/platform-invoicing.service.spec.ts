@@ -194,3 +194,89 @@ describe('PlatformInvoicingService.enrichNoteRows', () => {
     });
   });
 });
+
+/** QUI-1208 — la lista propone la tarifa que rige en la fecha de la factura. */
+describe('PlatformInvoicingService.listWithholdingConceptsForPlatform — tabla oficial', () => {
+  const row = (over: Record<string, unknown>) => ({
+    id: 1,
+    code: 'RTE',
+    name: 'Compras',
+    rate: '0.0250',
+    withholding_type: 'retefuente',
+    account_code: null,
+    min_uvt_threshold: '27',
+    official_code: null,
+    official_since: null,
+    ...over,
+  });
+  const official = {
+    id: 90,
+    code: 'compras',
+    name: 'Compras generales',
+    data: {
+      concept_type: 'retefuente',
+      withholding_type: 'retefuente',
+      applies_to: 'purchase',
+      operation: 'purchases',
+      rate: 0.03,
+      min_uvt_threshold: 10,
+    },
+    effective_from: new Date('2026-01-01T00:00:00.000Z'),
+    source_ref: null,
+    source_url: null,
+  };
+  const findVersions = jest.fn();
+  const list = (rows: unknown[], on_date?: string) => {
+    const service = new PlatformInvoicingService(
+      {
+        withholding_concepts: { findMany: jest.fn().mockResolvedValue(rows) },
+        official_fiscal_versions: { findMany: findVersions },
+      } as never,
+      ...(Array(8).fill(null) as [never, never, never, never, never, never, never, never]),
+    );
+    return service.listWithholdingConceptsForPlatform(1, on_date);
+  };
+
+  beforeEach(() => findVersions.mockReset().mockResolvedValue([official]));
+
+  const linked = row({
+    official_code: 'compras',
+    official_since: new Date('2026-12-20T00:00:00.000Z'),
+  });
+
+  it('un concepto que sigue la tabla trae la tarifa y la base mínima oficiales', async () => {
+    const { data } = await list([linked], '2026-12-24');
+    expect(data[0]).toMatchObject({ rate: 0.03, min_uvt_threshold: 10 });
+    expect(data[0]).not.toHaveProperty('official_code');
+    expect(findVersions.mock.calls[0][0].where.effective_from).toEqual({
+      lte: new Date('2026-12-24T00:00:00.000Z'),
+    });
+  });
+
+  it('con una fecha anterior a la aceptación conserva la tarifa propia', async () => {
+    const { data } = await list([linked], '2026-12-19');
+    expect(data[0]).toMatchObject({ rate: 0.025, min_uvt_threshold: 27 });
+  });
+
+  it('un concepto propio no cambia ni consulta la tabla', async () => {
+    const { data } = await list([row({})]);
+    expect(data).toEqual([
+      {
+        id: 1,
+        code: 'RTE',
+        name: 'Compras',
+        rate: 0.025,
+        withholding_type: 'retefuente',
+        account_code: null,
+        min_uvt_threshold: 27,
+      },
+    ]);
+    expect(findVersions).not.toHaveBeenCalled();
+  });
+
+  it('rechaza una fecha que no existe', async () => {
+    await expect(list([linked], '2027-02-30')).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_INVALID',
+    });
+  });
+});

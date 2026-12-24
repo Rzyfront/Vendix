@@ -14,6 +14,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import {
+  AbstractControl,
   FormArray,
   FormBuilder,
   FormControl,
@@ -29,10 +30,12 @@ import {
   catchError,
   debounceTime,
   distinctUntilChanged,
+  filter,
   map,
   startWith,
   switchMap,
   take,
+  tap,
 } from 'rxjs/operators';
 
 import { environment } from '../../../../../../../../environments/environment';
@@ -500,6 +503,21 @@ export class PlatformInvoiceCreateComponent implements OnInit {
    * («RCO01») produce un 400 en la emisión, no un aviso en pantalla.
    */
   readonly withholdingConcepts = signal<PlatformWithholdingConcept[]>([]);
+  /** Tarifa (%) que el catálogo puso en cada fila de retención. */
+  private readonly proposedWithholdingRates = new WeakMap<
+    AbstractControl,
+    { conceptId: number; ratePercent: number }
+  >();
+
+  /** Se están pidiendo las tarifas de la fecha del documento. */
+  private readonly withholdingRatesLoading = signal(false);
+  /**
+   * QUI-1208 — con retenciones puestas, no se crea la factura hasta tener las
+   * tarifas de su fecha: saldría con la de la fecha anterior.
+   */
+  readonly withholdingRatesPending = computed(
+    () => this.withholdingRatesLoading() && this.withholdingsValue().length > 0,
+  );
 
   readonly withholdingConceptOptions = computed<SelectorOption[]>(() =>
     this.withholdingConcepts().map((c) => ({
@@ -1194,9 +1212,26 @@ export class PlatformInvoiceCreateComponent implements OnInit {
   }
 
   private loadWithholdingConcepts(): void {
-    this.http
+    const issueDate = this.invoiceForm.get('issue_date') as AbstractControl;
+    issueDate.valueChanges
+      .pipe(
+        startWith(issueDate.value),
+        map((value) => String(value ?? '')),
+        filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)),
+        distinctUntilChanged(),
+        tap(() => this.withholdingRatesLoading.set(true)),
+        switchMap((date) => this.fetchWithholdingConcepts(date)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((concepts) => this.applyWithholdingConcepts(concepts));
+  }
+
+  /** Conceptos con la tarifa que rige en `onDate` ('YYYY-MM-DD'). */
+  private fetchWithholdingConcepts(onDate: string): Observable<PlatformWithholdingConcept[]> {
+    return this.http
       .get<any>(
         `${environment.apiUrl}/superadmin/subscriptions/fiscal/withholding-concepts`,
+        { params: { on_date: onDate } },
       )
       .pipe(
         map((res) => {
@@ -1207,9 +1242,43 @@ export class PlatformInvoiceCreateComponent implements OnInit {
         // La sección de retenciones es OPCIONAL: si el catálogo no está
         // disponible el formulario debe seguir emitiendo sin ella, no romperse.
         catchError(() => of([] as PlatformWithholdingConcept[])),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((concepts) => this.withholdingConcepts.set(concepts));
+      );
+  }
+
+  /**
+   * QUI-1208 — la tarifa oficial depende de la fecha de la factura: al
+   * cambiarla, las filas que siguen con la tarifa que propuso el catálogo toman
+   * la nueva. La que la persona escribió, o la que trajo un perfil, no se toca.
+   * Mismo comportamiento que la factura manual de la tienda.
+   */
+  private applyWithholdingConcepts(concepts: PlatformWithholdingConcept[]): void {
+    this.withholdingRatesLoading.set(false);
+    // La fecha solo cambia las tarifas, no qué conceptos hay: si ya había, una
+    // lista vacía es una recarga fallida.
+    if (concepts.length === 0 && this.withholdingConcepts().length > 0) {
+      this.toast.warning(
+        'No se pudieron actualizar las retenciones para la nueva fecha. Revisa la tarifa antes de emitir.',
+      );
+      return;
+    }
+    this.withholdingConcepts.set(concepts);
+    for (const row of this.withholdingsArray.controls) {
+      const proposed = this.proposedWithholdingRates.get(row);
+      const concept = concepts.find((c) => c.id === Number(row.get('concept_id')?.value));
+      if (!proposed || !concept || proposed.conceptId !== concept.id) continue;
+      if (Number(row.get('rate')?.value) !== proposed.ratePercent) continue;
+      this.proposeWithholdingRate(row, concept);
+    }
+  }
+
+  private proposeWithholdingRate(
+    row: AbstractControl,
+    concept: PlatformWithholdingConcept,
+  ): void {
+    if (concept.rate == null) return;
+    const ratePercent = Number((concept.rate * 100).toFixed(4));
+    this.proposedWithholdingRates.set(row, { conceptId: concept.id, ratePercent });
+    row.get('rate')?.setValue(ratePercent);
   }
 
   get resolutionControl(): FormControl<number | null> {
@@ -1339,14 +1408,15 @@ export class PlatformInvoiceCreateComponent implements OnInit {
     }),
   );
 
-  /** Tarifa de catálogo del concepto elegido, para contrastarla con la escrita. */
+  /** Tarifa (%) del concepto en la fecha de la factura, para contrastarla. */
   readonly catalogRateForBound = (index: number): string | null => {
+    if (this.withholdingRatesLoading()) return null;
     const row = this.withholdingControls()[index];
     if (!row) return null;
     const conceptId = Number(row.get('concept_id')?.value);
     const concept = this.withholdingConcepts().find((c) => c.id === conceptId);
     if (!concept || concept.rate == null) return null;
-    return `${(concept.rate * 100).toFixed(2)}%`;
+    return String(Number((concept.rate * 100).toFixed(4)));
   };
 
   /**
@@ -1889,9 +1959,7 @@ export class PlatformInvoiceCreateComponent implements OnInit {
     if (!row) return;
     const conceptId = Number(row.get('concept_id')?.value);
     const concept = this.withholdingConcepts().find((c) => c.id === conceptId);
-    if (concept?.rate != null) {
-      row.get('rate')?.setValue(Number((concept.rate * 100).toFixed(4)));
-    }
+    if (concept) this.proposeWithholdingRate(row, concept);
   }
 
   // ── Contabilidad ─────────────────────────────────────────────────
@@ -2121,6 +2189,27 @@ export class PlatformInvoiceCreateComponent implements OnInit {
     this.clearDraftMarks();
     this.draftApplyToken += 1;
     const token = this.draftApplyToken;
+    const issued = String(result.invoice?.issue_date?.value ?? '');
+    if (
+      !result.withholdings?.length ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(issued) ||
+      issued === this.invoiceForm.get('issue_date')?.value
+    ) {
+      this.applyScannedDraft(result, token);
+      return;
+    }
+    // Las retenciones leídas se cruzan por tarifa: hace falta la que regía en
+    // la fecha del documento, no la de hoy (QUI-1208).
+    this.fetchWithholdingConcepts(issued)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((concepts) => {
+        if (token !== this.draftApplyToken) return;
+        if (concepts.length > 0) this.withholdingConcepts.set(concepts);
+        this.applyScannedDraft(result, token);
+      });
+  }
+
+  private applyScannedDraft(result: InvoiceDraftScanResult, token: number): void {
     const raw = this.invoiceForm.getRawValue() as Record<string, unknown>;
     const plan = planPlatformInvoiceDraft(result, {
       today: toLocalDateString(),
@@ -2794,7 +2883,7 @@ export class PlatformInvoiceCreateComponent implements OnInit {
   async submit(): Promise<void> {
     // Guarda de doble clic: el botón se deshabilita con `submitting`, pero un
     // segundo clic puede entrar antes de que la plantilla se repinte.
-    if (this.submitting()) return;
+    if (this.submitting() || this.withholdingRatesPending()) return;
     // Faltantes en pantalla ANTES de ir al backend: se lleva al operador al
     // primero en vez de dejar que la DIAN lo rechace.
     const missing = this.emitMissing();

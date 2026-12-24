@@ -435,6 +435,7 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     expect(c.isPoMode()).toBeFalse();
     expect(text(f)).toContain('Tipo de documento');
     expect(text(f)).not.toContain('Forma de pago');
+    expect(text(f)).toContain('Si pagas honorarios o arriendo, revisa antes esa retención');
 
     c.form.patchValue({ supplier_id: 5 });
     c.addItem();

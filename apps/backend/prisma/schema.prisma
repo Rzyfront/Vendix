@@ -1070,6 +1070,53 @@ model official_uvt_values {
   updated_at     DateTime? @default(now()) @db.Timestamp(6)
 }
 
+// QUI-1208: tabla oficial fiscal (la administra el súper admin). Una fila por
+// versión: en una fecha rige la activa más reciente. `data` depende de `kind`
+// (ver src/common/services/official-fiscal-resolver.ts).
+model official_fiscal_versions {
+  id             Int       @id @default(autoincrement())
+  /// withholding | salary_table | tax_rate | product_category
+  kind           String    @db.VarChar(30)
+  code           String    @db.VarChar(40)
+  name           String    @db.VarChar(150)
+  data           Json
+  effective_from DateTime  @db.Date
+  /// draft | active
+  status         String    @default("draft") @db.VarChar(10)
+  /// Sin confirmar en fuente oficial: lista «Para validar con el contador».
+  needs_review   Boolean   @default(false)
+  source_ref     String?   @db.VarChar(255)
+  source_url     String?   @db.VarChar(500)
+  notes          String?   @db.Text
+  updated_by     Int?
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  updated_at     DateTime? @default(now()) @db.Timestamp(6)
+
+  @@unique([kind, code, effective_from])
+}
+
+/// QUI-1208: biblioteca de documentos de referencia (PDF, Excel, CSV) que sube
+/// el súper admin y descargan las tiendas. `file_key` es la clave de S3.
+model official_reference_documents {
+  id           Int       @id @default(autoincrement())
+  title        String    @db.VarChar(200)
+  source       String    @db.VarChar(255)
+  year         Int
+  valid_from   DateTime? @db.Date
+  valid_until  DateTime? @db.Date
+  file_key     String    @db.VarChar(500)
+  file_name    String    @db.VarChar(255)
+  mime_type    String    @db.VarChar(120)
+  size_bytes   Int
+  is_published Boolean   @default(false)
+  archived_at  DateTime? @db.Timestamp(6)
+  uploaded_by  Int?
+  created_at   DateTime? @default(now()) @db.Timestamp(6)
+  updated_at   DateTime? @default(now()) @db.Timestamp(6)
+
+  @@index([is_published, archived_at])
+}
+
 model organization_payment_policies {
   id              Int @id @default(autoincrement())
   organization_id Int @unique
@@ -2712,6 +2759,11 @@ model products {
   /// contabiliza es el snapshot `invoice_items.account_code`, capturado al
   /// facturar. Ver el orden de resolución en `resolveInvoiceRevenueLines()`.
   account_code                   String?                          @db.VarChar(20)
+  /// QUI-1208: categoría fiscal oficial elegida por la tienda (solo propone el
+  /// impuesto; el que factura es el asignado en product_tax_assignments).
+  fiscal_category_code String? @db.VarChar(40)
+  /// QUI-1208: excluido de IVA (no lo causa). Distinto de exento, que es IVA 0 %.
+  iva_excluded Boolean @default(false)
   created_at                     DateTime?                        @default(now()) @db.Timestamp(6)
   updated_at                     DateTime?                        @default(now()) @db.Timestamp(6)
   inventory_adjustments          inventory_adjustments[]
@@ -9286,6 +9338,9 @@ model invoice_items {
   /// `withholding_concepts.account_code`. NULL ⇒ resolver por el mapping vigente
   /// (comportamiento histórico).
   account_code            String?             @db.VarChar(20)
+  /// QUI-1208: el producto estaba marcado «Excluido de IVA» al facturar. false =
+  /// nadie lo marcó (todo el histórico), y la línea sale como siempre.
+  iva_excluded            Boolean             @default(false)
   /// Componente AIU al que pertenece la línea: Administración, Imprevistos o
   /// Utilidad. Marca qué parte del contrato entra a la base gravable del IVA
   /// (`CustomizationID` = '09', ver `invoices.operation_type`).
@@ -12535,6 +12590,11 @@ model withholding_concepts {
   /// r7 H4: 'system' when the system gave the account (validated by meaning
   /// when posting), 'user' when the merchant chose it (respected).
   account_origin       String                         @default("user") @db.VarChar(10)
+  /// QUI-1208: concepto oficial que la organización aceptó seguir. NULL = usa
+  /// solo sus propios valores.
+  official_code        String?                        @db.VarChar(40)
+  /// Desde qué fecha de documento sigue el oficial; antes, valores propios.
+  official_since       DateTime?                      @db.Date
   is_active            Boolean                        @default(true)
   created_at           DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at           DateTime?                      @default(now()) @db.Timestamp(6)

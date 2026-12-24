@@ -13,6 +13,7 @@ import { FiscalExplanationPanelComponent } from '../../fiscal-explanation-panel/
 import { PopCartState } from '../../../interfaces/pop-cart.interface';
 import { PopFiscalExplanation } from '../../../interfaces';
 import { PopPaymentPlan } from './pop-payment-step.component';
+import { formatFraction } from '../../../../../../../../shared/official-fiscal/official-fiscal.model';
 
 /**
  * Paso Confirmación del wizard POP: resumen final de la compra.
@@ -74,6 +75,23 @@ export class PopConfirmStepComponent {
   readonly orderTotal = computed<number>(
     () => Math.round(Number(this.cartState()?.summary?.total ?? 0) * 100) / 100,
   );
+
+  /** Retenciones que se practican al proveedor, según el backend. */
+  readonly withholdingLines = computed(() =>
+    (this.cartState()?.summary?.withholding_lines ?? []).filter(
+      (line) => Number(line.amount) > 0,
+    ),
+  );
+
+  /** La compra no distingue honorarios ni arriendos de otros servicios. */
+  readonly withholdingReview = computed<string>(() => {
+    const names = this.cartState()?.summary?.withholding_review ?? [];
+    if (names.length === 0) return '';
+    const list = names.map((name) => `«${name}»`).join(' o ');
+    return `Si compras honorarios o arriendos, revisa la retención con tu contador: no se aplicó ${list}.`;
+  });
+
+  readonly formatRate = (rate: number): string => formatFraction(Number(rate));
 
   readonly isRetry = computed<boolean>(() => !!this.retryOrderRef());
 

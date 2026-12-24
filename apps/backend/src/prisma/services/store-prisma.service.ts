@@ -1962,6 +1962,16 @@ export class StorePrismaService extends BasePrismaService {
     return this.baseClient.official_uvt_values;
   }
 
+  // QUI-1208: biblioteca oficial de documentos (global, sin alcance)
+  get official_reference_documents() {
+    return this.baseClient.official_reference_documents;
+  }
+
+  // QUI-1208: tabla oficial fiscal de la plataforma (global, sin alcance)
+  get official_fiscal_versions() {
+    return this.baseClient.official_fiscal_versions;
+  }
+
   get fiscal_obligations() {
     return this.scoped_client.fiscal_obligations;
   }

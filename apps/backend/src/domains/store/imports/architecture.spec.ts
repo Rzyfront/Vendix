@@ -763,6 +763,8 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/notification-sounds/notification-sounds.controller.ts#NotificationSoundsController.create':
     MEDIA_OR_ATTACHMENT,
+  'domains/superadmin/official-fiscal/reference-documents.controller.ts#ReferenceDocumentsController.create':
+    MEDIA_OR_ATTACHMENT,
   'domains/superadmin/organizations/organizations.controller.ts#OrganizationsController.create':
     SINGLE_RECORD,
   'domains/superadmin/organizations/organizations.controller.ts#OrganizationsController.update':
