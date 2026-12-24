@@ -198,18 +198,22 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'trial-balance': {
     label: 'Balance de prueba',
     data: 'store/accounting/reports/trial-balance',
+    export: 'store/accounting/reports/trial-balance/export',
   },
   'balance-sheet': {
     label: 'Balance general',
     data: 'store/accounting/reports/balance-sheet',
+    export: 'store/accounting/reports/balance-sheet/export',
   },
   'income-statement': {
     label: 'Estado de resultados',
     data: 'store/accounting/reports/income-statement',
+    export: 'store/accounting/reports/income-statement/export',
   },
   'general-ledger': {
     label: 'Libro mayor',
     data: 'store/accounting/reports/general-ledger',
+    export: 'store/accounting/reports/general-ledger/export',
   },
   'tax-summary': {
     label: 'Resumen de impuestos',
@@ -219,6 +223,7 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'financial-refunds': {
     label: 'Reembolsos',
     data: 'store/analytics/financial/refunds',
+    export: 'store/analytics/financial/refunds/export',
   },
   'cash-sessions': {
     label: 'Cierres de caja',
@@ -233,7 +238,7 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'profit-loss': {
     label: 'Pérdidas y ganancias',
     data: 'store/analytics/financial/profit-loss',
-    export: 'store/analytics/financial/export',
+    export: 'store/analytics/financial/profit-loss/export',
   },
   'payroll-summary': {
     label: 'Resumen de nómina',

@@ -458,9 +458,9 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       );
     });
 
-    it('FV2 · TV2: los contables sin exportación siguen guiando, sin archivo inventado', async () => {
+    it('FV2 · TV2: un reporte sin exportación sigue guiando, sin archivo inventado', async () => {
       const { deps, tools } = buildTools();
-      const answer = await run(tools, 'export_report', { report_id: 'trial-balance' });
+      const answer = await run(tools, 'export_report', { report_id: 'inventory-overview' });
       expect(answer.error).toContain('no tiene descarga XLSX');
       expect(fetchMock).not.toHaveBeenCalled();
       expect(deps.s3.uploadFile).not.toHaveBeenCalled();
