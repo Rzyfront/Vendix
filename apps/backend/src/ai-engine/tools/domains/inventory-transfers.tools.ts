@@ -7,6 +7,13 @@ import { LocationsService } from '../../../domains/store/inventory/locations/loc
 import { StockTransfersService } from '../../../domains/store/orders/stock-transfers/stock-transfers.service';
 import { CreateTransferDto } from '../../../domains/store/orders/stock-transfers/dto/create-transfer.dto';
 import { TRANSFER_SUPPORT_DOCUMENT_TYPES } from '../../../domains/store/orders/stock-transfers/transfer-transport';
+import {
+  StockControlReader,
+  describeOff,
+  offNextStep,
+  planStockControl,
+  stockControlResult,
+} from './stock-control.helper';
 import { transferLineKey } from '../../../domains/store/orders/stock-transfers/transfer-item-rules';
 
 /**
@@ -44,6 +51,8 @@ import { transferLineKey } from '../../../domains/store/orders/stock-transfers/t
 export interface InventoryTransferToolServices {
   locationsService: LocationsService;
   transfersService: StockTransfersService;
+  /** Dice qué productos manejan inventario. */
+  adjustmentsService?: StockControlReader;
 }
 
 export const TRANSFER_TOOL_MAX_LINES = 100;
@@ -637,6 +646,23 @@ export function createInventoryTransferTools(
             });
           }
 
+          const control = await planStockControl(
+            services.adjustmentsService,
+            parsed.lines,
+          );
+          if (control.off.length) {
+            return previewError(
+              `${target}: ${from} → ${to}`,
+              [
+                describeOff(control.off),
+                offNextStep(control.off),
+                'Resuélvelo primero o quítalos de la transferencia.',
+              ]
+                .filter(Boolean)
+                .join(' '),
+            );
+          }
+
           changes.push({
             field: 'summary',
             label: 'Total',
@@ -787,6 +813,16 @@ export function createInventoryTransferTools(
         }
 
         try {
+          const control = await planStockControl(
+            services.adjustmentsService,
+            parsed.lines,
+          );
+          if (control.off.length) {
+            return toolError(
+              describeOff(control.off),
+              offNextStep(control.off) || undefined,
+            );
+          }
           const result =
             parsed.mode === 'quick'
               ? await services.transfersService.createAndComplete(dto)
@@ -810,6 +846,7 @@ export function createInventoryTransferTools(
             modo: parsed.mode === 'quick' ? 'inmediato' : 'orden pendiente',
             unidades: units,
             productos: parsed.lines.length,
+            ...stockControlResult(control),
             ...(parsed.mode === 'draft'
               ? {
                   siguiente_paso:

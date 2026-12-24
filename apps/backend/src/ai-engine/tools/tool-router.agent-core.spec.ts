@@ -36,10 +36,10 @@ import { createWriteBatchTools } from './domains/write-batch.tools';
 import { createComputeTools } from './domains/compute.tools';
 import {
   createCustomerWriteTools,
-  createInventoryWriteTools,
   createOrderWriteTools,
   createProductWriteTools,
 } from './domains/writes.tools';
+import { createInventoryWriteTools } from './domains/stock-adjust.tools';
 
 /**
  * Paso 6 / P0-6, P0-7 — núcleo fijo de routing con el REGISTRY REAL.

@@ -8,6 +8,9 @@ import {
 } from './reporting.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
+/** Su descarga exige `fiscal_period_id` (`ReportQueryDto`); la tool solo tiene fechas. */
+const BY_FISCAL_PERIOD = ['trial-balance', 'balance-sheet', 'income-statement', 'general-ledger'];
+
 /**
  * Paso 8 track A — contrato A-1 `export_report` / A-2 `analyze_report`.
  *
@@ -129,8 +132,8 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       const expo = getTool(tools, 'export_report');
       expect(analyze.parameters.required).toEqual(['report_id']);
       expect(expo.parameters.required).toEqual(['report_id']);
-      // 51 reportes del registry del frontend.
-      expect(analyze.parameters.properties.report_id.enum).toHaveLength(51);
+      // 51 del registry del frontend y los 2 de devoluciones y cancelaciones.
+      expect(analyze.parameters.properties.report_id.enum).toHaveLength(53);
       expect(analyze.parameters.properties.report_id.enum).toContain(
         'sales-summary',
       );
@@ -225,6 +228,32 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       expect(answer.rows).toHaveLength(50);
       expect(answer.rows[0]).toEqual({ producto: 'P-51', total: 51000 });
       expect(answer.next_step).toContain('offset 100');
+    });
+
+    it('un reporte paginado dice cuántas filas hay en total y que faltan', async () => {
+      const page = (count: number, total: number) =>
+        jsonResponse({
+          success: true,
+          data: Array.from({ length: count }, (_, i) => ({ orden: i })),
+          meta: { total, page: 1, limit: count },
+        });
+      const { tools } = buildTools();
+      const ask = (args: object) =>
+        run(tools, 'analyze_report', { report_id: 'returns-cancellations-by-sale', ...args });
+
+      fetchMock.mockResolvedValueOnce(page(50, 120));
+      expect(await ask({})).toMatchObject({
+        row_count: 120,
+        truncated: true,
+        next_step: expect.stringContaining('offset 50'),
+      });
+      fetchMock.mockResolvedValueOnce(page(120, 120));
+      expect(await ask({ offset: 100 })).toMatchObject({ row_count: 120, truncated: false });
+      // Tope del endpoint: ya no llegan más filas, pero sí las hay.
+      fetchMock.mockResolvedValueOnce(page(500, 900));
+      const beyond = await ask({ offset: 500 });
+      expect(beyond).toMatchObject({ row_count: 900, truncated: true, rows: [] });
+      expect(beyond.next_step).toContain('Acorta el rango');
     });
 
     it('(fix router) nunca envía offset al endpoint: la tool pagina localmente', async () => {
@@ -377,10 +406,11 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       );
     });
 
-    it('FV2 · TV2: los contables sin exportación siguen guiando, sin archivo inventado', async () => {
+    it.each(BY_FISCAL_PERIOD)('%s: envía al módulo de Reportes, sin pedir un archivo que siempre falla', async (report_id) => {
       const { deps, tools } = buildTools();
-      const answer = await run(tools, 'export_report', { report_id: 'trial-balance' });
-      expect(answer.error).toContain('no tiene descarga XLSX');
+      const answer = await run(tools, 'export_report', { report_id, date_from: '2026-12-01' });
+      expect(answer.error).toContain('elegir el período fiscal');
+      expect(answer.next_step).toContain('módulo de Reportes');
       expect(fetchMock).not.toHaveBeenCalled();
       expect(deps.s3.uploadFile).not.toHaveBeenCalled();
     });
@@ -415,7 +445,8 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
  * FV2 · TV2: `export_report` reusa el registro del frontend
  * (`report-registry.ts`), no lo reinventa. Para los reportes contables,
  * fiscales y de nómina, el catálogo del backend exporta exactamente lo que el
- * registro declara: mismo endpoint cuando hay botón, ninguno cuando no.
+ * registro declara: mismo endpoint cuando hay botón, ninguno cuando no. La
+ * excepción son los que exigen un período fiscal, que la tool no puede elegir.
  */
 describe('reporting.tools · catálogo = report-registry (contable, fiscal y nómina)', () => {
   const REGISTRY = join(
@@ -447,8 +478,13 @@ describe('reporting.tools · catálogo = report-registry (contable, fiscal y nó
       expect.arrayContaining(['trial-balance', 'tax-summary', 'payroll-summary', 'payroll-by-employee', 'payroll-provisions']),
     );
     const mismatches = checked
+      .filter(([id]) => !BY_FISCAL_PERIOD.includes(id))
       .filter(([id, e]) => (REPORT_CATALOG[id].export ?? null) !== e.exportEndpoint)
       .map(([id, e]) => `${id}: registro=${e.exportEndpoint} catálogo=${REPORT_CATALOG[id].export ?? null}`);
     expect(mismatches).toEqual([]);
+    for (const id of BY_FISCAL_PERIOD) {
+      expect(REPORT_CATALOG[id].export).toBeUndefined();
+      expect(REPORT_CATALOG[id].exportFromReports).toContain('período fiscal');
+    }
   });
 });

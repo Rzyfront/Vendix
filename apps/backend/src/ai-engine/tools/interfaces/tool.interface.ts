@@ -275,6 +275,12 @@ export interface ToolCompensation {
   }) => Promise<string>;
 }
 
+/**
+ * Argument where the registry signs `ToolPreview.approvedState`. Never part of
+ * a tool's schema: whatever a caller sends here is replaced by the preview.
+ */
+export const APPROVED_STATE_ARG = '_approved_state';
+
 export interface ToolPreview {
   status: 'ok' | 'warning' | 'error';
   /** Human-readable subject of the change: "Coca Cola 1L", not "#4821". */
@@ -308,6 +314,13 @@ export interface ToolPreview {
    * tool's own preview), so the card shows the responsibility notice.
    */
   fiscalResponsibility?: FiscalResponsibility;
+  /**
+   * What the card is showing, for a handler that must refuse whatever moved
+   * between the proposal and the approval. The registry takes it out of the
+   * preview and signs it with the arguments (`APPROVED_STATE_ARG`), so click,
+   * plan, batch and voice all hand the handler the state that was approved.
+   */
+  approvedState?: Record<string, unknown>;
 }
 
 export interface ToolRegistrationFn {

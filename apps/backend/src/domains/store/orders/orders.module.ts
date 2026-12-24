@@ -17,6 +17,8 @@ import { DispatchRoutesModule } from '../dispatch-routes/dispatch-routes.module'
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
+import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
+import { InventoryAdjustmentsService } from '../inventory/adjustments/inventory-adjustments.service';
 import { InventoryTransactionsService } from '../inventory/transactions/inventory-transactions.service';
 import { OrderEtaService } from './services/order-eta.service';
 import { OrderShippingTaxRepairService } from './services/order-shipping-tax-repair.service';
@@ -85,6 +87,8 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     OrderHistoryModule,
     ServiceAllocationModule,
     KitchenFireModule,
+    // Las herramientas de reembolso dicen qué productos manejan inventario.
+    InventoryAdjustmentsModule,
   ],
   controllers: [OrdersController, OrdersBulkController, OrderItemChangesController],
   providers: [
@@ -125,6 +129,7 @@ export class OrdersModule implements OnModuleInit {
     // Dueño del carril masivo preview/transition (O-28). Provider local de
     // este módulo (ver `providers`): cero imports nuevos.
     private readonly ordersBulkService: OrdersBulkService,
+    private readonly adjustmentsService: InventoryAdjustmentsService,
   ) {}
 
   onModuleInit(): void {
@@ -144,6 +149,7 @@ export class OrdersModule implements OnModuleInit {
         refundFlowService: this.refundFlowService,
         stockValidatorService: this.stockValidatorService,
         ordersBulkService: this.ordersBulkService,
+        adjustmentsService: this.adjustmentsService,
       }),
     );
 

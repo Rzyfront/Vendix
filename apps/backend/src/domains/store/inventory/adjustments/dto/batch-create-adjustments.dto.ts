@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -64,6 +65,11 @@ export class AdjustmentItemDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  /** Ver `CreateAdjustmentDto.enable_inventory_control`. */
+  @IsOptional()
+  @IsBoolean()
+  enable_inventory_control?: boolean;
 }
 
 export class BatchCreateAdjustmentsDto {

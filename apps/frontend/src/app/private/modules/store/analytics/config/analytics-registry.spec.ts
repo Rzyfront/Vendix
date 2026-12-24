@@ -37,8 +37,8 @@ describe('AnalyticsRegistry', () => {
   });
 
   describe('ANALYTICS_VIEWS', () => {
-    it('should have 40 views', () => {
-      expect(ANALYTICS_VIEWS).toHaveSize(40);
+    it('should have 41 views', () => {
+      expect(ANALYTICS_VIEWS).toHaveSize(41);
     });
 
     it('should have unique keys', () => {
