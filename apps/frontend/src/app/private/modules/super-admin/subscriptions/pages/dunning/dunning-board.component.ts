@@ -95,6 +95,7 @@ import { SubscriptionDetailModalComponent } from '../../components/subscription-
             [showOptions]="false"
           >
             <app-options-dropdown
+              [adaptive]="true"
               [filters]="filters()"
               [filterValues]="filterValues()"
               [showActions]="false"

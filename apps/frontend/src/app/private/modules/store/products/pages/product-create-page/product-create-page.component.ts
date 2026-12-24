@@ -6701,7 +6701,7 @@ export class ProductCreatePageComponent {
       },
       error: (err) => {
         console.error('Error creating adjustments', err);
-        this.toastService.error('Error al realizar los ajustes');
+        this.toastService.error(err || 'Error al realizar los ajustes');
         this.isAdjusting = false;
       },
     });
@@ -6720,7 +6720,7 @@ export class ProductCreatePageComponent {
       },
       error: (err) => {
         console.error('Error creating adjustments', err);
-        this.toastService.error('Error al realizar los ajustes');
+        this.toastService.error(err || 'Error al realizar los ajustes');
         this.isAdjusting = false;
       },
     });

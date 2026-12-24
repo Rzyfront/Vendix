@@ -17,6 +17,9 @@ import {
 } from '../../../../../../shared/components';
 import type { SelectorOption } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { bankReconciliationPath } from './bank-reconciliation-path.util';
+import { parseMoneyField } from './money-field.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
   BankAccount,
@@ -167,7 +170,7 @@ import {
                           class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded"
                           [class]="getStatusClasses(rec.status)"
                         >
-                          {{ getStatusLabel(rec.status) }}
+                          {{ rec.previous_method ? 'Método anterior' : getStatusLabel(rec.status) }}
                         </span>
                       </div>
                       <div class="text-xs text-text-secondary mt-1">
@@ -178,22 +181,28 @@ import {
                         <span class="text-xs text-text-secondary"
                           >Extracto:
                           <span class="font-semibold text-text-primary">{{
-                            rec.statement_balance | currency: 0
+                            rec.statement_balance === null ? '—' : (rec.statement_balance | currency: 0)
                           }}</span>
                         </span>
                         <span
                           class="text-xs"
-                          [class]="
-                            rec.difference === 0
-                              ? 'text-success'
-                              : 'text-error'
-                          "
+                          [class]="differenceClass(rec)"
                         >
                           Dif:
-                          {{ rec.difference | currency: 0 }}
+                          {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: differenceDecimals(rec)) }}
                         </span>
                       </div>
                     </div>
+                    @if (newFlow() && rec.status !== 'completed' && canDeleteReconciliation(rec)) {
+                      <button
+                        type="button"
+                        aria-label="Eliminar conciliación"
+                        (click)="onDelete(rec, $event)"
+                        class="p-2 rounded text-text-secondary hover:text-error hover:bg-error-light"
+                      >
+                        <app-icon name="trash-2" [size]="16"></app-icon>
+                      </button>
+                    }
                     <app-icon
                       name="chevron-right"
                       [size]="18"
@@ -221,27 +230,25 @@ import {
                   <div
                     class="col-span-2 text-sm text-right font-mono text-text-primary"
                   >
-                    {{ rec.statement_balance | currency: 0 }}
+                    {{ rec.statement_balance === null ? '—' : (rec.statement_balance | currency: 0) }}
                   </div>
                   <div
                     class="col-span-2 text-sm text-right font-mono text-text-primary"
                   >
-                    {{ rec.reconciled_balance | currency: 0 }}
+                    {{ rec.reconciled_balance === null ? '—' : (rec.reconciled_balance | currency: 0) }}
                   </div>
                   <div
                     class="col-span-1 text-sm text-right font-semibold"
-                    [class]="
-                      rec.difference === 0 ? 'text-success' : 'text-error'
-                    "
+                    [class]="differenceClass(rec)"
                   >
-                    {{ rec.difference | currency: 0 }}
+                    {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: differenceDecimals(rec)) }}
                   </div>
                   <div class="col-span-1 text-center">
                     <span
                       class="text-xs px-2 py-0.5 rounded-full"
                       [class]="getStatusClasses(rec.status)"
                     >
-                      {{ getStatusLabel(rec.status) }}
+                      {{ rec.previous_method ? 'Método anterior' : getStatusLabel(rec.status) }}
                     </span>
                   </div>
                   <div class="col-span-2 flex items-center justify-end gap-1">
@@ -286,6 +293,23 @@ import {
             type="date"
             [(ngModel)]="newRecForm.period_end"
           ></app-input>
+          @if (newFlow()) {
+            <app-input
+              label="Saldo inicial del extracto (opcional)"
+              [currency]="true"
+              [currencyDecimals]="2"
+              [allowNegative]="true"
+              [(ngModel)]="newRecForm.opening_balance"
+            ></app-input>
+            <app-input
+              label="Saldo final del extracto"
+              [currency]="true"
+              [currencyDecimals]="2"
+              [allowNegative]="true"
+              [required]="true"
+              [(ngModel)]="newRecForm.statement_balance"
+            ></app-input>
+          }
         </div>
         <div
           slot="footer"
@@ -323,6 +347,11 @@ export class ReconciliationListComponent {
   searchTerm = signal('');
   isCreateModalOpen = signal(false);
 
+  /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
+  newFlow = signal(false);
+
+  basePath = computed(() => bankReconciliationPath(this.newFlow()));
+
   editableAccounts = computed(() =>
     this.bankAccounts().filter((a) => a.can_edit !== false),
   );
@@ -337,11 +366,9 @@ export class ReconciliationListComponent {
     bank_account_id: number | null;
     period_start: string;
     period_end: string;
-  } = {
-    bank_account_id: null,
-    period_start: '',
-    period_end: '',
-  };
+    opening_balance: number | string | null;
+    statement_balance: number | string | null;
+  } = this.emptyForm();
 
   filteredReconciliations = computed(() => {
     const term = this.searchTerm().toLowerCase();
@@ -379,6 +406,13 @@ export class ReconciliationListComponent {
   private loadData(): void {
     this.loading.set(true);
     this.reconciliationService
+      .getCapabilities()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.newFlow.set(res.data?.enabled === true),
+        error: () => this.newFlow.set(false),
+      });
+    this.reconciliationService
       .getBankAccountScopeContext()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -410,6 +444,7 @@ export class ReconciliationListComponent {
   }
 
   canDeleteReconciliation(rec: BankReconciliation): boolean {
+    if (rec.can_operate === false) return false;
     if (this.scopeContext()?.can_manage_accounts ?? this.scopeContextFailed()) {
       return true;
     }
@@ -417,13 +452,19 @@ export class ReconciliationListComponent {
     return account ? account.can_edit !== false : false;
   }
 
-  openCreateModal(): void {
-    if (!this.canCreateReconciliation()) return;
-    this.newRecForm = {
-      bank_account_id: null,
+  private emptyForm() {
+    return {
+      bank_account_id: null as number | null,
       period_start: '',
       period_end: '',
+      opening_balance: null as number | string | null,
+      statement_balance: null as number | string | null,
     };
+  }
+
+  openCreateModal(): void {
+    if (!this.canCreateReconciliation()) return;
+    this.newRecForm = this.emptyForm();
     this.isCreateModalOpen.set(true);
   }
 
@@ -436,12 +477,21 @@ export class ReconciliationListComponent {
       this.toastService.error('Completa todos los campos');
       return;
     }
+    const statement_balance = parseMoneyField(this.newRecForm.statement_balance);
+    const opening_balance = parseMoneyField(this.newRecForm.opening_balance);
+    if (this.newFlow() && statement_balance === null) {
+      this.toastService.error('Escribe el saldo final del extracto');
+      return;
+    }
     this.creating.set(true);
     this.reconciliationService
       .createReconciliation({
         bank_account_id: this.newRecForm.bank_account_id,
         period_start: this.newRecForm.period_start,
         period_end: this.newRecForm.period_end,
+        ...(this.newFlow() &&
+          statement_balance !== null && { statement_balance }),
+        ...(this.newFlow() && opening_balance !== null && { opening_balance }),
       })
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (res) => {
@@ -449,20 +499,23 @@ export class ReconciliationListComponent {
           this.isCreateModalOpen.set(false);
           this.toastService.success('Conciliación creada');
           this.router.navigate([
-            '/store/accounting/bank-reconciliation/reconciliations',
+            `${this.basePath()}/reconciliations`,
             res.data.id,
           ]);
         },
-        error: () => {
+        error: (err) => {
           this.creating.set(false);
-          this.toastService.error('Error al crear la conciliación');
+          this.toastService.error(
+            (this.newFlow() && parseApiError(err).userMessage) ||
+              'Error al crear la conciliación',
+          );
         },
       });
   }
 
   openWorkspace(rec: BankReconciliation): void {
     this.router.navigate([
-      '/store/accounting/bank-reconciliation/reconciliations',
+      `${this.basePath()}/reconciliations`,
       rec.id,
     ]);
   }
@@ -484,13 +537,39 @@ export class ReconciliationListComponent {
             this.toastService.success('Conciliación eliminada');
             this.loadData();
           },
-          error: () => this.toastService.error('Error al eliminar'),
+          error: (err) => {
+            this.toastService.error(
+              (this.newFlow() && parseApiError(err).userMessage) ||
+                'Error al eliminar',
+            );
+            // Otra persona pudo completarla: se muestra lo que hay ahora.
+            if (this.newFlow()) this.loadData();
+          },
         });
       });
   }
 
   goBack(): void {
-    this.router.navigate(['/store/accounting/bank-reconciliation']);
+    this.router.navigate([this.basePath()]);
+  }
+
+  /** Con el flujo nuevo: banco − libros (o lo que falta por cruzar). */
+  differenceOf(rec: BankReconciliation): number | null {
+    return rec.difference_to_explain === undefined
+      ? rec.difference
+      : rec.difference_to_explain;
+  }
+
+  /** Unos centavos sin explicar no pueden leerse como «$0». */
+  differenceDecimals(rec: BankReconciliation): number {
+    return this.newFlow() && !Number.isInteger(this.differenceOf(rec)) ? 2 : 0;
+  }
+
+  /** Una diferencia desconocida («—») no es un descuadre. */
+  differenceClass(rec: BankReconciliation): string {
+    const difference = this.differenceOf(rec);
+    if (difference === null) return 'text-text-secondary';
+    return difference === 0 ? 'text-success' : 'text-error';
   }
 
   getStatusLabel(status: string): string {

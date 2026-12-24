@@ -89,14 +89,16 @@ describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
     await open();
     const labels = chips().map((b) => b.textContent?.trim());
     expect(labels).toEqual([
-      'Producto defectuoso',
+      'Cliente cambió de opinión',
       'Pedido equivocado',
-      'Cliente insatisfecho',
-      'Cobro duplicado',
-      'Demora en la entrega',
+      'Producto en mal estado',
+      'Demora',
+      'Agotado',
+      'Cobro o pedido doble',
+      'Prueba',
       'Otro',
     ]);
-    expect(labels).not.toContain('Error de mesero');
+    expect(labels).not.toContain('Error del mesero');
 
     const chipsGroup = host().querySelector('app-reason-chips')!;
     const field = host().querySelector('app-textarea')!;
@@ -110,20 +112,20 @@ describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
     component.toggleSelectAll();
     await fixture.whenStable();
 
-    chips().find((b) => b.textContent?.trim() === 'Cobro duplicado')!.click();
+    chips().find((b) => b.textContent?.trim() === 'Cobro o pedido doble')!.click();
     await fixture.whenStable();
-    expect(component.reason()).toBe('Cobro duplicado');
-    expect(reasonTextarea().value).toBe('Cobro duplicado');
-    expect(chips().find((b) => b.textContent?.trim() === 'Cobro duplicado')!
+    expect(component.reason()).toBe('Cobro o pedido doble');
+    expect(reasonTextarea().value).toBe('Cobro o pedido doble');
+    expect(chips().find((b) => b.textContent?.trim() === 'Cobro o pedido doble')!
       .getAttribute('aria-pressed')).toBe('true');
     expect(component.canAdvance()).toBeTrue();
 
     const textarea = reasonTextarea();
-    textarea.value = 'Cobro duplicado: pagó dos veces con tarjeta';
+    textarea.value = 'Cobro o pedido doble: pagó dos veces con tarjeta';
     textarea.dispatchEvent(new Event('input'));
     await fixture.whenStable();
-    expect(component.reason()).toBe('Cobro duplicado: pagó dos veces con tarjeta');
-    expect(component['buildDto']().reason).toBe('Cobro duplicado: pagó dos veces con tarjeta');
+    expect(component.reason()).toBe('Cobro o pedido doble: pagó dos veces con tarjeta');
+    expect(component['buildDto']().reason).toBe('Cobro o pedido doble: pagó dos veces con tarjeta');
   });
 
   it('el campo sigue siendo obligatorio: sin motivo no se puede avanzar', async () => {
@@ -133,5 +135,14 @@ describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
     expect(component.reason()).toBe('');
     expect(component.canAdvance()).toBeFalse();
     expect(chips().every((b) => b.getAttribute('aria-pressed') === 'false')).toBeTrue();
+  });
+
+  it('«Otro» sin explicación no deja avanzar', async () => {
+    const component = await open();
+    component.toggleSelectAll();
+    component.pickReason('Otro');
+    expect(component.canAdvance()).toBeFalse();
+    component.reason.set('Otro: se fue la luz');
+    expect(component.canAdvance()).toBeTrue();
   });
 });

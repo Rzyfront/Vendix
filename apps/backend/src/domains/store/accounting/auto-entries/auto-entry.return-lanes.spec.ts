@@ -245,8 +245,9 @@ const build = () => {
   let clock = 0;
   const tick = () => new Date(2026, 0, 1, 0, ++clock);
   const money = (n: number) => Math.round(n * 100) / 100;
-  const items = (parts: Record<number, number>) =>
+  const items = (parts: Record<number, number>, units?: number) =>
     Object.entries(parts).map(([product, gross]) => ({
+      ...(units ? { quantity: units } : {}),
       product_id: Number(product),
       product_variant_id: null,
       total_amount: gross,
@@ -264,7 +265,7 @@ const build = () => {
     account_code: null,
   });
 
-  const invoice = async (id: number, opts: { base?: number; self?: number; status?: string } = {}) => {
+  const invoice = async (id: number, opts: { base?: number; self?: number; status?: string; units?: number } = {}) => {
     const base = opts.base ?? 1000;
     const total = money(base * 1.19);
     t.invoices.push({
@@ -278,7 +279,7 @@ const build = () => {
       tax_amount: money(base * 0.19),
       invoice_taxes: [{ tax_type: 'iva', tax_amount: money(base * 0.19), tax_rate: 19 }],
       created_at: tick(),
-      invoice_items: items({ [A]: total / 2, [B]: total / 2 }),
+      invoice_items: items({ [A]: total / 2, [B]: total / 2 }, opts.units),
     });
     return service.onInvoiceValidated({
       invoice_id: id,
@@ -354,7 +355,7 @@ const build = () => {
   const note = async (
     id: number,
     base: number,
-    opts: { of?: number; refund_id?: number; product?: number; parts?: Record<number, number> } = {},
+    opts: { of?: number; refund_id?: number; product?: number; units?: number; parts?: Record<number, number> } = {},
   ) => {
     const total = money(base * 1.19);
     const related = t.invoices.find((i) => i.id === (opts.of ?? 10))!;
@@ -373,7 +374,7 @@ const build = () => {
         related_invoice_id: related.id,
         related_invoice: related,
         created_at: tick(),
-        invoice_items: items(opts.parts ?? { [opts.product ?? A]: total }),
+        invoice_items: items(opts.parts ?? { [opts.product ?? A]: total }, opts.units),
       });
     }
     return service.onCreditNoteAccepted({
@@ -392,6 +393,7 @@ const build = () => {
     base: number,
     opts: {
       product?: number;
+      units?: number;
       no_items?: boolean;
       channel?: string;
       withholding?: number;
@@ -420,6 +422,7 @@ const build = () => {
           ? []
           : [
               {
+                ...(opts.units ? { quantity: opts.units } : {}),
                 refund_amount: total,
                 tax_amount: tax,
                 order_items: {
@@ -968,6 +971,166 @@ describe('Devoluciones de una venta a crédito del POS facturada (QUI-1280)', ()
     await ctx.note(20, 400, { refund_id: 31 });
     await ctx.refund(32, 300, { product: B });
     expectBooks(ctx, { paid: 1190, returned: 700, refunded: 700 });
+  });
+});
+
+/**
+ * QUI-1342 — Como responsable de la contabilidad, quiero que cada devolución de
+ * una venta a crédito se descuente completa y una sola vez, y que volver a
+ * facturar la venta vuelva a registrar su ingreso, para declarar lo correcto.
+ */
+describe('Venta a crédito: devoluciones distintas y volver a facturar (QUI-1342)', () => {
+  const round = (n: number) => Math.round(n * 100) / 100 || 0;
+  /** 1.000 de venta: 5 unidades de A y 5 de B, a 100 cada una. */
+  const sold = async () => {
+    const ctx = build();
+    ctx.creditSale();
+    await ctx.invoice(10, { units: 5 });
+    return ctx;
+  };
+  /** Sale still in the books, without tax. */
+  const income = (ctx: Ctx) => round(0 - ctx.balance('413505') - ctx.balance('417505'));
+  const expectSale = (ctx: Ctx, base: number) => {
+    expect(income(ctx)).toBe(base);
+    expect(ctx.balance('240802')).toBe(round(-base * 0.19));
+  };
+  const both = [
+    ['reembolso y luego nota', false],
+    ['nota y luego reembolso', true],
+  ] as const;
+  const run = async (events: (() => Promise<unknown>)[], reverse: boolean) => {
+    for (const event of reverse ? [...events].reverse() : events) await event();
+  };
+
+  it.each(both)('%s: nota sin ligar de otras unidades del mismo producto, se restan las dos', async (_name, note_first) => {
+    const ctx = await sold();
+    await run([
+      () => ctx.refund(31, 200, { units: 2 }),
+      () => ctx.note(20, 300, { units: 3 }),
+    ], note_first);
+    expectSale(ctx, 500);
+  });
+
+  it.each(both)('%s: al ligar después la nota del reembolso no se resta otra vez', async (_name, note_first) => {
+    const ctx = await sold();
+    await run([
+      () => ctx.refund(31, 200, { units: 2 }),
+      () => ctx.note(20, 300, { units: 3 }),
+    ], note_first);
+    await ctx.note(21, 200, { units: 2, refund_id: 31 });
+    expectSale(ctx, 500);
+  });
+
+  it.each(both)('%s: mismas unidades es la misma devolución', async (_name, note_first) => {
+    const ctx = await sold();
+    await run([
+      () => ctx.refund(31, 200, { units: 2 }),
+      () => ctx.note(20, 200, { units: 2 }),
+    ], note_first);
+    expectSale(ctx, 800);
+  });
+
+  it('una nota que junta dos reembolsos no se resta otra vez', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 200, { units: 2 });
+    await ctx.refund(32, 100, { units: 1 });
+    await ctx.note(20, 300, { units: 3 });
+    expectSale(ctx, 700);
+  });
+
+  it('dos notas que documentan por partes un reembolso no se restan otra vez', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 500, { units: 5 });
+    await ctx.note(20, 200, { units: 2 });
+    await ctx.note(21, 300, { units: 3 });
+    expectSale(ctx, 500);
+  });
+
+  it('si juntas pasan de lo vendido, es la misma devolución', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 300, { units: 3 });
+    await ctx.note(20, 400, { units: 4 });
+    expectSale(ctx, 600);
+  });
+
+  it('una venta pagada en el POS conserva su regla', async () => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.invoice(10, { units: 5 });
+    await ctx.refund(31, 200, { units: 2 });
+    const before = ctx.t.accounting_entries.length;
+    await ctx.note(20, 300, { units: 3 });
+    const plain = build();
+    plain.posSale();
+    await plain.invoice(10);
+    await plain.refund(31, 200);
+    await plain.note(20, 300);
+    expect(ctx.t.accounting_entries.length).toBeGreaterThanOrEqual(before);
+    expect(income(ctx)).toBe(income(plain));
+  });
+
+  describe('factura anulada con nota y vuelta a facturar', () => {
+    const billedAgain = async (base = 1000) => {
+      const ctx = await sold();
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      expectSale(ctx, 0);
+      await ctx.invoice(25, { base, units: 5 });
+      return ctx;
+    };
+
+    it('la factura nueva vuelve a registrar el ingreso y la deuda, una sola vez', async () => {
+      const ctx = await billedAgain();
+      expectSale(ctx, 1000);
+      expect(ctx.balance('130505')).toBe(1190);
+      const entries = JSON.stringify(ctx.t.accounting_entries);
+      const row = ctx.t.invoices.findIndex((i) => i.id === 25);
+      const [copy] = ctx.t.invoices.splice(row, 1);
+      await ctx.invoice(25, { units: 5 });
+      ctx.t.invoices.splice(row, 1, copy);
+      expect(JSON.stringify(ctx.t.accounting_entries)).toBe(entries);
+    });
+
+    it.each(both)('%s: devolver la venta facturada de nuevo la deja en cero', async (_name, note_first) => {
+      const ctx = await billedAgain();
+      await run([
+        () => ctx.refund(31, 1000, { no_items: true }),
+        () => ctx.note(26, 1000, { of: 25, refund_id: 31, parts: { [A]: 595, [B]: 595 } }),
+      ], note_first);
+      expectSale(ctx, 0);
+    });
+
+    it('solo reembolso, sin nota de la factura nueva', async () => {
+      const ctx = await billedAgain();
+      await ctx.refund(31, 400, { units: 4 });
+      expectSale(ctx, 600);
+    });
+
+    it('anulada y facturada dos veces: el ingreso queda una vez', async () => {
+      const ctx = await billedAgain();
+      await ctx.note(26, 1000, { of: 25, parts: { [A]: 595, [B]: 595 } });
+      expectSale(ctx, 0);
+      await ctx.invoice(27, { units: 5 });
+      expectSale(ctx, 1000);
+    });
+
+    it('con una devolución anterior, la factura nueva solo registra lo que cobra', async () => {
+      const ctx = await sold();
+      await ctx.refund(31, 400, { units: 4 });
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      expectSale(ctx, 0);
+      await ctx.invoice(25, { base: 600, units: 3 });
+      expectSale(ctx, 600);
+    });
+
+    it('reemitida a otro titular: la nota no quitó el ingreso y la factura nueva no lo repite', async () => {
+      const ctx = await sold();
+      const request: Row = { order_id: ORDER, invoice_id: 10, status: 'processing', new_invoice_id: null };
+      ctx.t.invoice_data_requests.push(request);
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      await ctx.invoice(25, { units: 5 });
+      Object.assign(request, { status: 'completed', new_invoice_id: 25 });
+      expectSale(ctx, 1000);
+    });
   });
 });
 

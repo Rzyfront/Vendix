@@ -189,6 +189,26 @@ describe('OrderTicketService — sección Crédito (QUI-979)', () => {
     expect(credit.pending_installments.map((p) => p.number)).toEqual([2]);
   });
 
+  it('QUI-1360: el sobrante abonado a la misma venta sale una sola vez', () => {
+    const surplus = (applied: number) =>
+      payment({
+        amount: 30000,
+        gateway_response: { applied_amount: applied, reconciliation_required: true },
+      });
+    const abono = (amount: number, from_customer_credit: boolean) => ({
+      id: 5, amount, payment_date: '2026-09-10T15:00:00.000Z', payment_method: null,
+      collector: { kind: 'user', user_id: 3, name: 'Juan Paz' }, from_customer_credit,
+    });
+    const printed = (applied: number, collections: any[]) =>
+      service
+        .toTicketData(baseOrder({ payments: [surplus(applied)] as any, receivable_collections: collections }))
+        .credit!.payments.map((p) => p.amount);
+
+    expect(printed(0, [abono(30000, true)])).toEqual([30000]);
+    expect(printed(10000, [abono(20000, true)])).toEqual([10000, 20000]);
+    expect(printed(10000, [])).toEqual([10000]);
+  });
+
   it('crédito libre: totales + historial, sin calendario ni nota de cuotas', () => {
     const ticket = service.toTicketData(
       baseOrder({

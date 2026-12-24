@@ -180,6 +180,9 @@ export const VEX_COPY = {
     delete_confirm: 'Borrar definitivamente',
     running_title: 'No se puede borrar todavía',
     stop_task: 'Detener tarea',
+    turn_working: 'Vex está trabajando',
+    turn_ready: 'Respuesta nueva',
+    turn_approval: 'Necesita tu aprobación',
     understood: 'Entendido',
     cancel: 'Cancelar',
     close: 'Cerrar',
@@ -455,6 +458,8 @@ export const VEX_COPY = {
   },
   store: {
     stream_cut: 'Se perdió la conexión con Vex.',
+    reconnecting: 'Reconectando con Vex…',
+    stop_failed: 'No se pudo detener. Vex sigue trabajando.',
     default_title: 'Conversación',
     voice_title: 'Conversación por voz',
     plan_title: 'Vex propone un plan',

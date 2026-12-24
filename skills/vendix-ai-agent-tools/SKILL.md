@@ -53,7 +53,7 @@ metadata:
 - Invoking a `requiresConfirmation` tool without `confirmationToken` runs `preview()` and throws `AI_AGENT_005` with the diff and a single-use token bound to `(user, tool, args)`. **The rejection is the proposal**: callers turn it into a `tool_result` with `pending_confirmation`, never a failure.
 - Token consumed by Lua compare-and-delete (double click applies once). It proves the user saw this diff; it authorizes nothing: `executeTool()` re-checks permissions and the `handler` must re-verify preconditions (`preview` is a projection, not a dry-run).
 - `ToolPreview` mirrors `BulkEditPreviewItemDto`; `domain` tells the browser which module to refresh. Name a human subject ("Coca Cola 1L", not "#4821").
-- A write without `preview` makes the user approve blind; `create_stock_adjustment` (`inventory.tools.ts`) still lacks one.
+- A write without `preview` makes the user approve blind.
 - Result semantics (`ok`, `unknown_effect`, `applied`): `vendix-agent-execution-contract`.
 
 ## Compensation and write batches

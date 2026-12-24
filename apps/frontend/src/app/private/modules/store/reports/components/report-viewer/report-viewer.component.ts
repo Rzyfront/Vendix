@@ -28,6 +28,8 @@ import {
   ItemListCardConfig,
 } from '../../../../../../shared/components';
 import type { TableAction } from '../../../../../../shared/components/table/table.component';
+import { ExportButtonComponent } from '../../../analytics/components/export-button/export-button.component';
+import { reportPeriodNote, reportRange, reportUsesTime } from '../../utils/report-period.util';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 
 interface StatCard {
@@ -165,6 +167,7 @@ function formatStatValue(value: any, type: string): string | number {
     RouterLink,
     OptionsDropdownComponent,
     DateRangeFilterComponent,
+    ExportButtonComponent,
   ],
   template: `
     <div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">
@@ -267,20 +270,29 @@ function formatStatValue(value: any, type: string): string | number {
           <div class="flex items-end gap-2 flex-wrap shrink-0">
             @if (report()?.requiresDateRange) {
               <vendix-date-range-filter
-                [value]="dateRange()"
+                [value]="period()"
+                [calendar]="true"
+                [withTime]="usesTime()"
+                [calendarNote]="periodNote()"
                 (valueChange)="onHeaderDateRangeChange($event)"
               ></vendix-date-range-filter>
             }
+            @if (report()?.exportEndpoint) {
+              <vendix-export-button
+                [loading]="exportLoading()"
+                (export)="exportClick.emit()"
+              ></vendix-export-button>
+            }
             @if (exportActions().length > 0 || filterConfigs().length > 0) {
             <app-options-dropdown
-              [panelFit]="true"
+              [adaptive]="true"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
               [actions]="exportActions()"
               [showActions]="exportActions().length > 0"
               title="Filtros"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
+              [triggerLabel]="filterConfigs().length > 0 ? 'Filtros' : 'Acciones'"
+              [triggerIcon]="filterConfigs().length > 0 ? 'filter' : 'plus'"
               [isLoading]="exportLoading()"
               (filterChange)="onFiltersDropdownChange($event)"
               (clearAllFilters)="onFiltersDropdownClearAll()"
@@ -434,6 +446,15 @@ export class ReportViewerComponent {
   readonly exportLoading = input<boolean>(false);
   readonly dateRange = input<any>(undefined);
 
+  /** Rango que el reporte aplica: sin hora si cuenta por días completos. */
+  readonly period = computed<DateRangeFilter | undefined>(() => {
+    const report = this.report();
+    const range = this.dateRange() as DateRangeFilter | undefined;
+    return report && range ? reportRange(report, range) : range;
+  });
+  readonly usesTime = computed(() => reportUsesTime(this.report()));
+  readonly periodNote = computed(() => reportPeriodNote(this.report()));
+
   /**
    * Filtros del dropdown: SÓLO los filtros de datos que el reporte declara
    * (`dataFilters`: orden, categoría...). El período es un control suelto
@@ -525,7 +546,7 @@ export class ReportViewerComponent {
     if (!range?.start_date || !range?.end_date) {
       return;
     }
-    const current = this.dateRange() as DateRangeFilter | undefined;
+    const current = this.period();
     if (
       current?.start_date === range.start_date &&
       current?.end_date === range.end_date &&
@@ -581,7 +602,8 @@ export class ReportViewerComponent {
 
   /**
    * Acciones expuestas en el `<app-options-dropdown>` "Acciones" del header:
-   * refrescar datos y exportar a XLSX si el reporte lo soporta.
+   * refrescar datos y exportar a PDF si el reporte lo soporta. El Excel tiene
+   * su propio botón, siempre a la vista.
    */
   readonly exportActions = computed<DropdownAction[]>(() => {
     const actions: DropdownAction[] = [];
@@ -590,13 +612,6 @@ export class ReportViewerComponent {
         action: 'refresh',
         label: 'Actualizar',
         icon: 'refresh-cw',
-      });
-    }
-    if (this.report()?.exportEndpoint) {
-      actions.push({
-        action: 'export-xlsx',
-        label: 'Exportar XLSX',
-        icon: 'download',
       });
     }
     if (this.report()?.pdfEndpoint) {
@@ -612,8 +627,6 @@ export class ReportViewerComponent {
   onActionsDropdownClick(action: string): void {
     if (action === 'refresh') {
       this.refreshClick.emit();
-    } else if (action === 'export-xlsx') {
-      this.exportClick.emit();
     } else if (action === 'export-pdf') {
       this.exportPdfClick.emit();
     }

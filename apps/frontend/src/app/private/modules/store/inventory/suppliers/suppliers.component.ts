@@ -18,6 +18,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 // Interfaces
 import {
   Supplier,
+  SupplierState,
   SupplierAssignableState,
   CreateSupplierDto,
   UpdateSupplierDto,
@@ -29,6 +30,20 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 // Child Components
 import { SupplierFormModalComponent } from './components/supplier-form-modal.component';
 import { SupplierListComponent } from './components/supplier-list/supplier-list.component';
+
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlOneOf,
+} from '../../../../../shared/services/list-url-state.service';
+
+/** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/inventory/suppliers',
+  rules: {
+    state: urlOneOf(['active', 'inactive', 'archived']),
+  },
+};
 
 @Component({
   selector: 'app-suppliers',
@@ -109,6 +124,8 @@ import { SupplierListComponent } from './components/supplier-list/supplier-list.
         [totalPages]="totalPages()"
         [limit]="filters().limit"
         [canMutate]="canMutate()"
+        [initialSearch]="initialSearch"
+        [initialState]="initialState"
         (refresh)="loadSuppliers()"
         (search)="onSearch($event)"
         (filter)="onFilterChange($event)"
@@ -137,7 +154,12 @@ export class SuppliersComponent implements OnInit {
   suppliers = signal<Supplier[]>([]);
   selected_supplier = signal<Supplier | null>(null);
 
-  filters = signal({ page: 1, limit: 10 });
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+  readonly initialSearch = this.restored.search;
+  readonly initialState = (this.restored.values['state'] ?? '') as '' | SupplierState;
+
+  filters = signal({ page: this.restored.page, limit: 10 });
   totalItems = signal(0);
 
   stats = signal({
@@ -154,8 +176,10 @@ export class SuppliersComponent implements OnInit {
    * ciclo y el filtro debe poder recomponerse sin depender del orden de
    * asignación.
    */
-  status_filter = signal<'all' | 'active' | 'inactive' | 'archived'>('all');
-  search_term = signal('');
+  status_filter = signal<'all' | 'active' | 'inactive' | 'archived'>(
+    this.initialState || 'all',
+  );
+  search_term = signal(this.initialSearch);
 
   is_loading = signal(false);
   is_modal_open = signal(false);
@@ -238,10 +262,21 @@ export class SuppliersComponent implements OnInit {
     }));
   }
 
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad(): void {
+    const status = this.status_filter();
+    this.listUrl.write(LIST_URL, {
+      search: this.search_term(),
+      page: this.filters().page,
+      values: { state: status === 'all' ? null : status },
+    });
+    this.loadSuppliers();
+  }
+
   onSearch(term: string): void {
     this.search_term.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadSuppliers();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
@@ -256,12 +291,12 @@ export class SuppliersComponent implements OnInit {
     );
 
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadSuppliers();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadSuppliers();
+    this.saveAndLoad();
   }
 
   onSort(event: { column: string; direction: 'asc' | 'desc' | null }): void {

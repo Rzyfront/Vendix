@@ -87,6 +87,14 @@ describe('OrdersController', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
+  it('«export» se declara antes que «:id» para no caer en ParseIntPipe', () => {
+    const routes = Object.getOwnPropertyNames(OrdersController.prototype)
+      .map((name) => Reflect.getMetadata('path', (OrdersController.prototype as any)[name]))
+      .filter(Boolean);
+    expect(routes).toContain('export');
+    expect(routes.indexOf('export')).toBeLessThan(routes.indexOf(':id'));
+  });
+
   describe('findAll', () => {
     it('should return paginated orders successfully', async () => {
       const query: OrderQueryDto = { page: 1, limit: 10 };

@@ -198,6 +198,8 @@ const R = {
     'Escritura de proveedores de tienda movida a ORG_ADMIN: el filtro del manager la excluye a propósito (seed, managerPermissions). Hueco de front: el gerente en alcance STORE ve los botones (suppliers.component.ts:177-179) y recibe 403.',
   SELLER_CORRECTION_OWNER_ADMIN:
     'Corregir el vendedor de una orden cambia a quién se atribuye la venta: solo quien administra usuarios (QUI-1284)',
+  STORE_SECURITY_OWNER_ADMIN:
+    'Sesiones, accesos y auditoría del personal: solo quien administra usuarios (QUI-1228)',
   STORE_USERS_OWNER_ADMIN:
     'Gestión de usuarios de tienda exclusiva de owner/admin por decisión de negocio: el manager no administra usuarios (seed, managerPermissions).',
   CRM_CAMPAIGNS_SPEND_MONEY:
@@ -398,6 +400,14 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
   'store:orders:seller:update': {
     since: '2026-12-17',
     reason: R.SELLER_CORRECTION_OWNER_ADMIN,
+  },
+  'store:security:read': {
+    since: '2026-12-23',
+    reason: R.STORE_SECURITY_OWNER_ADMIN,
+  },
+  'store:security:sessions:close': {
+    since: '2026-12-23',
+    reason: R.STORE_SECURITY_OWNER_ADMIN,
   },
   'store:users:create': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
   'store:users:read': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },

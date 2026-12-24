@@ -4,6 +4,7 @@ import {
   ParsedTransaction,
   StatementParseResult,
 } from './interfaces/parsed-transaction.interface';
+import { calendarDate } from './statement-date.util';
 
 @Injectable()
 export class OfxStatementParser {
@@ -39,15 +40,13 @@ export class OfxStatementParser {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown error';
           result.errors.push(`Transaction ${i + 1}: ${message}`);
-          this.logger.warn(
-            `Error parsing OFX transaction ${i + 1}: ${message}`,
-          );
+          this.logger.warn(`Error parsing OFX transaction ${i + 1}`);
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       result.errors.push(`Failed to parse OFX: ${message}`);
-      this.logger.error(`OFX parsing failed: ${message}`);
+      this.logger.error('OFX parsing failed');
     }
 
     return result;
@@ -112,6 +111,10 @@ export class OfxStatementParser {
       seconds = parseInt(cleaned.substring(12, 14), 10);
     }
 
+    // Un día que no existe pasaría al mes siguiente, o a otro año.
+    if (!/^\d{8}/.test(cleaned) || !calendarDate(year, month, day)) {
+      throw new Error(`La fecha "${dateStr}" no existe o no trae el año.`);
+    }
     return new Date(year, month - 1, day, hours, minutes, seconds);
   }
 

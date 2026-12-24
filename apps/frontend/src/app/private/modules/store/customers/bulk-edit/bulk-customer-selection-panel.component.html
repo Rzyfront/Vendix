@@ -109,29 +109,15 @@
           />
         </label>
 
-        <label class="flex flex-col gap-1">
-          <span class="text-[10px] font-semibold uppercase text-text-secondary">
-            Alta desde
-          </span>
-          <input
-            type="date"
-            class="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-text-primary"
-            [value]="filters().created_from ?? ''"
-            (change)="onDateFilter('created_from', $event)"
-          />
-        </label>
-
-        <label class="flex flex-col gap-1">
-          <span class="text-[10px] font-semibold uppercase text-text-secondary">
-            Alta hasta
-          </span>
-          <input
-            type="date"
-            class="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-text-primary"
-            [value]="filters().created_to ?? ''"
-            (change)="onDateFilter('created_to', $event)"
-          />
-        </label>
+        <app-date-range-picker
+          class="block"
+          label="Fecha de alta"
+          [block]="true"
+          [withTime]="true"
+          [initialFrom]="filters().created_from || null"
+          [initialTo]="filters().created_to || null"
+          (dateRangeChange)="onCreatedRange($event)"
+        ></app-date-range-picker>
       </div>
 
       <!-- Chips de filtros activos: siempre visibles, removibles uno a uno -->

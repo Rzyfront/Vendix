@@ -22,7 +22,13 @@ describe('Flujos P1.1 producer: supplier_payment.registered (PurchaseOrdersServi
         }),
       },
       accounts_payable: { findFirst: jest.fn().mockResolvedValue(null) },
-      purchase_orders: { update: jest.fn().mockResolvedValue({}) },
+      purchase_orders: {
+        // The overpay guard re-reads the total once the order row is locked.
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ total_amount: new Prisma.Decimal(1000) }),
+        update: jest.fn().mockResolvedValue({}),
+      },
       // QUI-714: the payment reads (and locks) the order's cuotas; none here.
       $queryRaw: jest.fn().mockResolvedValue([]),
     };

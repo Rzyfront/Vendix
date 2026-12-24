@@ -376,6 +376,8 @@ function projectSettlement(settlement: SettlementRow) {
     },
     gross_settlement: toNumberOrNull(row.gross_settlement),
     net_settlement: toNumberOrNull(row.net_settlement),
+    calculation_steps: row.calculation_detail?.steps ?? [],
+    warnings: row.calculation_detail?.warnings ?? [],
     approved_at: toIsoDate(row.approved_at),
     notes: row.notes ?? null,
   };
@@ -1278,7 +1280,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Perfil fiscal del empleado (art. 387 ET): dependientes, deducciones mensuales (vivienda, medicina prepagada, pensión voluntaria, AFC) y procedimiento de retención. Solo lectura (misma lectura que GET :id/fiscal-profile; si no existe, el service dueño crea el perfil vacío por defecto como en el HTTP).',
+        'Perfil fiscal del empleado (art. 387 ET): dependientes, deducciones mensuales (vivienda, medicina prepagada, pensión voluntaria, AFC) y procedimiento de retención. Solo lectura: si el empleado aún no tiene perfil guardado, responde los valores por defecto con guardado=false y no crea nada.',
       parameters: {
         type: 'object',
         properties: {
@@ -1297,8 +1299,24 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         }
         try {
           const profile =
-            await employeeFiscalProfileService.getOrCreate(employeeId);
-          return JSON.stringify(projectFiscalProfile(profile as any));
+            await employeeFiscalProfileService.findCurrent(employeeId);
+          if (!profile) {
+            return JSON.stringify({
+              ...projectFiscalProfile({
+                employee_id: employeeId,
+                certificate_year: new Date().getFullYear(),
+                dependents_count: 0,
+                retention_procedure: 'proc1',
+                housing_interest_monthly: 0,
+                prepaid_medicine_monthly: 0,
+                voluntary_pension_monthly: 0,
+                afc_monthly: 0,
+              }),
+              guardado: false,
+              nota: 'Este empleado aún no tiene perfil fiscal guardado: estos son los valores por defecto que usaría la nómina.',
+            });
+          }
+          return JSON.stringify(projectFiscalProfile(profile));
         } catch (error) {
           return readToolError(
             `No pude leer el perfil fiscal del empleado #${employeeId}: ${describeReadError(error)}`,
@@ -1834,6 +1852,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'number',
             description: 'Días de salario pendientes (opcional).',
           },
+          vacation_days_taken: {
+            type: 'number',
+            description:
+              'Días hábiles de vacaciones ya disfrutados o pagados en todo el contrato (opcional). Sin él se restan los registrados en la nómina.',
+          },
           contract_end_date: {
             type: 'string',
             description:
@@ -1853,6 +1876,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           termination_reason: args.termination_reason,
           ...(args.pending_salary_days !== undefined && {
             pending_salary_days: args.pending_salary_days,
+          }),
+          ...(args.vacation_days_taken !== undefined && {
+            vacation_days_taken: args.vacation_days_taken,
           }),
           ...(args.contract_end_date !== undefined && {
             contract_end_date: args.contract_end_date,
@@ -1911,6 +1937,16 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               from: null,
               to: toNumberOrNull((employee as any).base_salary),
             },
+            ...(dto.vacation_days_taken !== undefined
+              ? [
+                  {
+                    field: 'vacaciones_disfrutadas',
+                    label: 'Días de vacaciones ya disfrutados',
+                    from: null,
+                    to: dto.vacation_days_taken,
+                  },
+                ]
+              : []),
           ],
           message:
             'Cadena verificada: empleado activo (F-59). Crea la liquidación calculada; aprobar (F-66) y pagar (F-67) son pasos aparte.',
@@ -1924,6 +1960,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           termination_reason: args.termination_reason,
           ...(args.pending_salary_days !== undefined && {
             pending_salary_days: args.pending_salary_days,
+          }),
+          ...(args.vacation_days_taken !== undefined && {
+            vacation_days_taken: args.vacation_days_taken,
           }),
           ...(args.contract_end_date !== undefined && {
             contract_end_date: args.contract_end_date,

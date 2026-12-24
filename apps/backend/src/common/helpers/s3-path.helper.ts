@@ -188,6 +188,15 @@ export class S3PathHelper {
   }
 
   /**
+   * QUI-1330 — extractos bancarios originales. Privados: solo se bajan con un
+   * enlace firmado corto, nunca se publican.
+   * @returns {storePath}/bank-statements
+   */
+  buildBankStatementPath(org: S3OrgContext, store: S3StoreContext): string {
+    return `${this.buildStorePath(org, store)}/bank-statements`;
+  }
+
+  /**
    * QUI-855 — documentos de factura de compra escaneados con IA (antes de que
    * exista la orden de compra que los liga).
    * @returns {storePath}/purchase-orders/scans

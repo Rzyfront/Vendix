@@ -28,9 +28,9 @@ export const PARTNER_DIAN_STATUSES = [
   'error',
 ] as const;
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/;
 const DATE_MESSAGE = (field: string) =>
-  `${field} debe ser una fecha real con formato AAAA-MM-DD`;
+  `${field} debe ser una fecha real con formato AAAA-MM-DD, con hora opcional (AAAA-MM-DDTHH:mm)`;
 
 /** «Documentos» (S17): filters by comercio, type, DIAN status and dates. */
 export class ListPartnerDocumentsQueryDto {
@@ -48,14 +48,14 @@ export class ListPartnerDocumentsQueryDto {
   @IsIn(PARTNER_DIAN_STATUSES as unknown as string[])
   dian_status?: (typeof PARTNER_DIAN_STATUSES)[number];
 
-  /** `YYYY-MM-DD`, inclusive civil day in the comercio timezone (America/Bogota across comercios). */
+  /** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, inclusive, in the comercio timezone (America/Bogota across comercios). */
   @IsOptional()
   @Matches(DATE, { message: DATE_MESSAGE('date_from') })
   // `strict` rejects impossible days (2026-02-30, month 13) the regex lets through.
   @IsDateString({ strict: true }, { message: DATE_MESSAGE('date_from') })
   date_from?: string;
 
-  /** `YYYY-MM-DD`, inclusive civil day in the comercio timezone (America/Bogota across comercios). */
+  /** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, inclusive, in the comercio timezone (America/Bogota across comercios). */
   @IsOptional()
   @Matches(DATE, { message: DATE_MESSAGE('date_to') })
   // `strict` rejects impossible days (2026-02-30, month 13) the regex lets through.

@@ -7,7 +7,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Store } from '@ngrx/store';
 import { Subject, catchError, of, switchMap, tap } from 'rxjs';
 
 import {
@@ -21,7 +20,6 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import type {
-  DropdownAction,
   FilterConfig,
   FilterValues,
 } from '../../../../../../shared/components';
@@ -32,7 +30,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import {
   formatDateOnlyUTC,
   formatStoreDateTime,
-  storeToday,
+  rangeDay,
 } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -50,8 +48,9 @@ import {
   SupportReportStatus,
 } from '../../interfaces/support-documents-report.interface';
 import { SupportDocumentsReportService } from '../../services/support-documents-report.service';
-import { ReportExportService } from '../../services/report-export.service';
-import { selectDateRange } from '../../state/reports.selectors';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../analytics/components/export-button/export-button.component';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { getDefaultDateRange } from '../../state/reports.state';
 
 const PAGE_LIMIT = 25;
@@ -147,6 +146,7 @@ const asArray = (v: FilterValues[string]): string[] =>
   imports: [
     CardComponent,
     DateRangeFilterComponent,
+    ExportButtonComponent,
     OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
@@ -160,18 +160,12 @@ export class SupportDocumentsReportPageComponent {
   private readonly suppliersService = inject(SuppliersService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly currencyService = inject(CurrencyFormatService);
-  private readonly exportService = inject(ReportExportService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly toast = inject(ToastService);
-  private readonly store = inject(Store);
 
   // ── Estado ──────────────────────────────────────────────────────────────
-  /**
-   * Arranca con el período que traen las demás pestañas de Compras. Solo se
-   * lee: despachar `setDateRange` recargaría el reporte genérico anterior.
-   */
-  readonly dateRange = signal<DateRangeFilter>(
-    this.store.selectSignal(selectDateRange)() ?? getDefaultDateRange(),
-  );
+  /** Período compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
   readonly statuses = signal<SupportReportStatus[]>([]);
   readonly dianStatuses = signal<SupportReportDianStatus[]>([]);
   readonly types = signal<SupportReportDocumentType[]>([]);
@@ -249,16 +243,6 @@ export class SupportDocumentsReportPageComponent {
         value: String(s.id),
         label: s.tax_id ? `${s.name} (${s.tax_id})` : s.name,
       })),
-    },
-  ]);
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      label: this.exporting() ? 'Exportando…' : 'Exportar XLSX',
-      icon: 'download',
-      action: 'export-xlsx',
-      variant: 'outline',
-      disabled: this.exporting() || this.loading(),
     },
   ]);
 
@@ -445,8 +429,9 @@ export class SupportDocumentsReportPageComponent {
       query.date_preset = range.preset;
     } else {
       query.date_preset = 'custom';
-      query.date_from = range.start_date;
-      query.date_to = range.end_date;
+      // Cuenta por día de emisión: la hora elegida en otra vista no aplica.
+      query.date_from = rangeDay(range.start_date);
+      query.date_to = rangeDay(range.end_date);
     }
     if (this.statuses().length) query.status = [...this.statuses()];
     if (this.dianStatuses().length) query.dian_status = [...this.dianStatuses()];
@@ -518,35 +503,16 @@ export class SupportDocumentsReportPageComponent {
     this.reload$.next();
   }
 
-  onActionClick(action: string): void {
-    if (action === 'export-xlsx') this.exportXlsx();
-  }
-
-  private exportXlsx(): void {
-    if (this.exporting()) return;
-    this.exporting.set(true);
+  exportReport(): void {
     // Dataset completo: sin page/limit (el backend exporta todo el rango).
     const query = this.currentQuery();
     delete query.page;
     delete query.limit;
-    this.service
-      .exportXlsx(query)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          this.exporting.set(false);
-          this.exportService.downloadBlob(
-            blob,
-            `documentos_soporte_${storeToday(this.settingsFacade.timezone())}`,
-          );
-        },
-        error: (err) => {
-          this.exporting.set(false);
-          this.toast.error(
-            extractApiErrorMessage(err) || 'No se pudo exportar el reporte',
-          );
-        },
-      });
+    this.downloads.download(
+      this.service.exportXlsx(query),
+      { base: 'documentos_soporte', range: this.dateRange(), dayOnly: true },
+      this.exporting,
+    );
   }
 
   formatMoney(v: number | null | undefined): string {

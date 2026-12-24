@@ -655,6 +655,7 @@ export class StorePrismaService extends BasePrismaService {
       'budgets', // Org scoped
       'consolidation_sessions', // Org scoped
       'intercompany_transactions', // Org scoped
+      'bank_statements', // Org scoped (QUI-1330 — extractos originales)
       'bank_transactions', // Relational
       'bank_reconciliations', // Relational
       'bank_reconciliation_matches', // Relational
@@ -972,6 +973,7 @@ export class StorePrismaService extends BasePrismaService {
       'employee_advances',
       'bank_accounts',
       'bank_account_stores',
+      'bank_statements',
       'fixed_asset_categories',
       'fixed_assets',
       'budgets',
@@ -1753,6 +1755,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get bank_account_stores() {
     return this.scoped_client.bank_account_stores;
+  }
+
+  get bank_statements() {
+    return this.scoped_client.bank_statements;
   }
 
   get bank_transactions() {

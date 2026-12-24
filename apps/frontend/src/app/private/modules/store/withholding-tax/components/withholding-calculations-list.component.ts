@@ -78,6 +78,7 @@ const MONTH_LABELS = [
           </h2>
           <app-options-dropdown
             class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+            [adaptive]="true"
             [filters]="filterConfigs"
             [filterValues]="filterValues()"
             [isLoading]="loading()"

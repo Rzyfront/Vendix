@@ -45,6 +45,7 @@ describe('payroll.tools · contrato canónico T4', () => {
       },
       employeeFiscalProfileService: {
         getOrCreate: jest.fn(),
+        findCurrent: jest.fn(),
       },
       noveltiesService: {
         findAll: jest.fn(),
@@ -1094,7 +1095,7 @@ describe('payroll.tools · contrato canónico T4', () => {
   describe('get_employee_fiscal_profile (F-60)', () => {
     it('(b) happy: perfil art. 387 con deducciones numéricas', async () => {
       const { deps, tools } = buildTools();
-      deps.employeeFiscalProfileService.getOrCreate.mockResolvedValue({
+      deps.employeeFiscalProfileService.findCurrent.mockResolvedValue({
         employee_id: 4,
         certificate_year: 2026,
         dependents_count: 2,
@@ -1112,7 +1113,7 @@ describe('payroll.tools · contrato canónico T4', () => {
       });
 
       expect(
-        deps.employeeFiscalProfileService.getOrCreate,
+        deps.employeeFiscalProfileService.findCurrent,
       ).toHaveBeenCalledWith(4);
       expect(out).toEqual({
         employee_id: 4,
@@ -1128,9 +1129,25 @@ describe('payroll.tools · contrato canónico T4', () => {
       });
     });
 
+    it('D9: sin perfil guardado responde los valores por defecto y no escribe', async () => {
+      const { deps, tools } = buildTools();
+      deps.employeeFiscalProfileService.findCurrent.mockResolvedValue(null);
+
+      const out = await run(tools, 'get_employee_fiscal_profile', { employee_id: 4 });
+
+      expect(out).toMatchObject({
+        employee_id: 4,
+        retention_procedure: 'proc1',
+        dependents_count: 0,
+        afc_monthly: 0,
+        guardado: false,
+      });
+      expect(deps.employeeFiscalProfileService.getOrCreate).not.toHaveBeenCalled();
+    });
+
     it('(c) empleado inexistente → {error, next_step} a F-58', async () => {
       const { deps, tools } = buildTools();
-      deps.employeeFiscalProfileService.getOrCreate.mockRejectedValue(
+      deps.employeeFiscalProfileService.findCurrent.mockRejectedValue(
         new Error('Employee not found'),
       );
 
@@ -1541,6 +1558,36 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(out.employee_name).toBe('Ana Ríos');
       expect(out.net_settlement).toBe(5681000);
       expect(out.earnings.severance).toBe(1300000);
+    });
+
+    it('lleva las vacaciones ya disfrutadas a la vista previa y al cálculo (QUI-1126)', async () => {
+      const { deps, tools } = buildTools();
+      deps.employeesService.findOne.mockResolvedValue(activeEmployee);
+      deps.settlementFlowService.createAndCalculate.mockResolvedValue({
+        ...calculatedSettlement,
+        calculation_detail: {
+          steps: [{ concept: 'vacation', amount: 0 }],
+          warnings: ['Revisa'],
+        },
+      });
+      const args = { ...settlementArgs, vacation_days_taken: 12 };
+
+      const card = await preview(tools, 'calculate_settlement', args);
+      expect(card.changes).toContainEqual({
+        field: 'vacaciones_disfrutadas',
+        label: 'Días de vacaciones ya disfrutados',
+        from: null,
+        to: 12,
+      });
+
+      const out = await run(tools, 'calculate_settlement', args);
+      expect(
+        deps.settlementFlowService.createAndCalculate,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({ vacation_days_taken: 12 }),
+      );
+      expect(out.calculation_steps).toHaveLength(1);
+      expect(out.warnings).toEqual(['Revisa']);
     });
 
     it('(a) sad: motivo inválido no toca services', async () => {

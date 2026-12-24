@@ -17,6 +17,7 @@ describe('OrderFlowService — reparto financiero saldado (mesa)', () => {
   }) => {
     const state = { value: opts.state ?? 'draft' };
     const prisma: any = {
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       table_sessions: { findFirst: jest.fn(async () => (opts.table === false ? null : { id: 910 })) },
       orders: {
         updateMany: jest.fn(async () => ({ count: 1 })),

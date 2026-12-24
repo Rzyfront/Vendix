@@ -28,4 +28,6 @@ export class RegisterArPaymentDto {
  */
 export interface RegisterArPaymentInput extends RegisterArPaymentDto {
   payment_id?: number;
+  /** QUI-1360 — el dinero ya había entrado (sobrante de un pago en línea): no toca la caja. */
+  already_received?: boolean;
 }

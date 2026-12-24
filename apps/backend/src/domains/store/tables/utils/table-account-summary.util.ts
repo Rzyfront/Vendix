@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { getUnpaidBalanceForFinish } from '../../orders/order-flow/order-action-policy.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 
 /**
@@ -16,6 +17,7 @@ export const TABLE_ACCOUNT_ORDER_SELECT = {
   remaining_balance: true,
   payment_form: true,
   payments: { select: { state: true, amount: true, withheld_amount: true } },
+  refunds: COMPLETED_REFUNDS_NET_SELECT,
   order_items: {
     where: { cancelled_at: null },
     select: {

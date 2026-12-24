@@ -1435,3 +1435,35 @@ describe('MovementsService.resolveSaleActor (B17/B18, R3 #5)', () => {
     await expect(service.resolveSaleActor({ store_id: 7, order_id: 9 })).resolves.toBeNull();
   });
 });
+
+describe('MovementsService.checkManualMovement (vista previa de Vex)', () => {
+  const check = (opened_by: number, data: any, roles: string[] = []) => {
+    const prisma = {
+      cash_register_sessions: { findFirst: jest.fn().mockResolvedValue({ opened_by }) },
+      $transaction: jest.fn(),
+    };
+    const service = Object.create(MovementsService.prototype);
+    service.prisma = prisma;
+    return RequestContextService.run(
+      { store_id: 10, organization_id: 1, user_id: 7, roles } as any,
+      () => service.checkManualMovement(5, data) as Promise<void>,
+    );
+  };
+
+  it.each([
+    ['egreso sin motivo', 7, { type: 'cash_out', amount: 10 }, 'CASH_MOVEMENT_NOTES_REQUIRED_001'],
+    ['monto con más de dos decimales', 7, { type: 'cash_in', amount: 1.234 }, 'CASH_MOVEMENT_AMOUNT_INVALID_001'],
+    ['caja de otra persona', 8, { type: 'cash_in', amount: 10 }, 'CASH_MOVEMENT_FOREIGN_SESSION_001'],
+  ])('rechaza %s con la misma regla que el registro', async (_n, opened_by, data, errorCode) => {
+    await expect(check(opened_by, data)).rejects.toMatchObject({ errorCode });
+  });
+
+  it('acepta lo válido y deja a un administrador usar una caja ajena', async () => {
+    await expect(
+      check(7, { type: 'cash_out', amount: 10, notes: 'Taxi' }),
+    ).resolves.toBeUndefined();
+    await expect(
+      check(8, { type: 'cash_in', amount: 10 }, ['admin']),
+    ).resolves.toBeUndefined();
+  });
+});

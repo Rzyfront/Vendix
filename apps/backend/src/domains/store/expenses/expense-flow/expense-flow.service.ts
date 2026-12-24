@@ -11,6 +11,8 @@ import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outb
 import {
   consumeApproval,
   enforceApproval,
+  gateMessage,
+  peekApproval,
 } from '../../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from '../expense-approval-gate';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -86,6 +88,26 @@ export class ExpenseFlowService {
           `Valid transitions from '${currentState}': [${validTargets.join(', ') || 'none (terminal state)'}]`,
       );
     }
+  }
+
+  /**
+   * Si aprobar este gasto está frenado por un flujo, sin pedir nada todavía:
+   * `held` es el motivo que lo impide y `will_request` avisa que intentarlo
+   * solo enviaría la solicitud de aprobación.
+   */
+  async previewApproval(
+    id: number,
+  ): Promise<{ held: string | null; will_request: boolean }> {
+    const gateInput = await expenseApprovalGateInput(this.prisma, id);
+    if (!gateInput) return { held: null, will_request: false };
+    const decision = await peekApproval(this.prisma, gateInput);
+    return {
+      held:
+        decision.status === 'pending' || decision.status === 'rejected'
+          ? await gateMessage(this.prisma, decision.gate)
+          : null,
+      will_request: decision.status === 'would_request',
+    };
   }
 
   async approve(id: number) {

@@ -12,7 +12,16 @@ import {
   PayrollReportKind,
   payrollTotals,
 } from '../../../../common/reports/payroll-report.shared';
-import { resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveStoreTimezone,
+} from '../../../../common/utils/store-timezone.util';
+import {
+  assertReportHasRows,
+  buildFiltersSheet,
+  buildRangedReportFilename,
+  ReportExportContext,
+} from '../../../../common/reports/report-export';
 import { PayrollReportsService } from './payroll-reports.service';
 
 export type PayrollExportFormat = 'xlsx' | 'pdf';
@@ -58,18 +67,31 @@ export class PayrollReportsExportService {
     });
 
     if (format === 'xlsx') {
+      const sheets = [
+        {
+          name: definition.title,
+          columns: definition.columns,
+          rows,
+          totals,
+          tz,
+        },
+      ];
+      const ctx: ReportExportContext = {
+        title: definition.title,
+        tz: tz ?? DEFAULT_STORE_TIMEZONE,
+        range: query,
+        dayOnly: true,
+      };
+      assertReportHasRows(sheets);
       const buffer = await buildReportBuffer({
-        sheets: [
-          {
-            name: definition.title,
-            columns: definition.columns,
-            rows,
-            totals,
-            tz,
-          },
-        ],
+        sheets: [...sheets, buildFiltersSheet(ctx)],
       });
-      return { buffer, filename, totals, row_count: rows.length };
+      return {
+        buffer,
+        filename: buildRangedReportFilename(definition.filename, ctx),
+        totals,
+        row_count: rows.length,
+      };
     }
 
     const buffer = await buildReportPdf({

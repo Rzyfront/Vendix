@@ -8751,12 +8751,13 @@ describe('OrderFlowService.fastTrackOrder — pickup/dine_in sin método de env�
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: { findFirst: jest.fn(async () => ({ id: 1, state: 'finished' })) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new OrderFlowService(
       prismaMock, { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any, {} as any, {} as any, {} as any, {} as any,
       {} as any, {} as any, {} as any,
     );
-    return { service };
+    return { service, prismaMock };
   };
 
   const orderRow = (delivery_type: string, state: string) => ({
@@ -8824,6 +8825,25 @@ describe('OrderFlowService.fastTrackOrder — pickup/dine_in sin método de env�
     const error: any = await service.fastTrackOrder(1, {} as any).catch((e) => e);
 
     expect(error).toBeInstanceOf(VendixHttpException);
+    expect(error.errorCode).toBe('ORD_FAST_TRACK_PAYMENT_REQUIRED_001');
+  });
+
+  it('QUI-1360: exige cobrar lo anulado aunque lo devuelto sin entregar parezca cubrirlo', async () => {
+    const { service, prismaMock } = buildService();
+    prismaMock.refunds.findMany.mockResolvedValue([{
+      state: 'completed', amount: 50000,
+      refund_items: [{ refund_amount: 50000, tax_amount: 0, order_items: { cancelled_at: new Date() } }],
+    }]);
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...orderRow('pickup', 'processing'),
+      grand_total: 50000,
+      remaining_balance: 40000,
+      payment_form: '1',
+      payments: [{ state: 'partially_refunded', amount: 60000 }, { state: 'cancelled', amount: 40000 }],
+    });
+
+    const error: any = await service.fastTrackOrder(1, {} as any).catch((e) => e);
+
     expect(error.errorCode).toBe('ORD_FAST_TRACK_PAYMENT_REQUIRED_001');
   });
 });
@@ -10341,6 +10361,30 @@ describe('getAvailableActions / canConfirmDelivery — saldo pendiente', () => {
     const order = { grand_total: 100, remaining_balance: 100, payment_form: '1', payments: [] as any[] };
     expect(getUnpaidBalanceForFinish(order)).toBe(100);
     expect(getUnpaidBalanceForFinish(order, 0)).toBe(0);
+  });
+
+  it('QUI-1360: lo devuelto antes de entregar no paga lo que falta', () => {
+    const order = (second: string, remaining_balance: number, cancelled_at: Date | null = new Date()) => ({
+      state: 'delivered', payment_form: '1', grand_total: 50000, remaining_balance,
+      payments: [
+        { state: 'partially_refunded', amount: 60000, withheld_amount: 0 },
+        { state: second, amount: 40000, withheld_amount: 0 },
+      ],
+      refunds: [{
+        state: 'completed', amount: 50000,
+        refund_items: [{ refund_amount: 50000, tax_amount: 0, order_items: { cancelled_at } }],
+      }],
+    });
+    // Anulado el cobro de 40.000 quedan 10.000 en la tienda y se deben 40.000.
+    expect(getUnpaidBalanceForFinish(order('cancelled', 40000))).toBe(40000);
+    expect(canConfirmDelivery(order('cancelled', 40000))).toEqual({
+      enabled: false,
+      reason: 'ORD_FINISH_UNPAID_BALANCE_001',
+    });
+    // Con los dos cobros vigentes está saldada, aunque el saldo guardado diga otra cosa.
+    expect(getUnpaidBalanceForFinish(order('succeeded', 40000))).toBe(0);
+    // Productos ya entregados: el total no bajó y la regla no cambia.
+    expect(getUnpaidBalanceForFinish(order('cancelled', 40000, null))).toBe(0);
   });
 });
 

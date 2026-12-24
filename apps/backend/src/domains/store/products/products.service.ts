@@ -7782,6 +7782,8 @@ export class ProductsService {
         state: true,
         product_type: true,
         track_inventory: true,
+        is_combo: true,
+        is_batch_produced: true,
         product_variants: {
           orderBy: { id: 'asc' },
           select: { id: true, name: true, sku: true },
@@ -7856,6 +7858,8 @@ export class ProductsService {
             state: true,
             product_type: true,
             track_inventory: true,
+            is_combo: true,
+            is_batch_produced: true,
             product_variants: {
               orderBy: { id: 'asc' },
               select: { id: true, name: true, sku: true },

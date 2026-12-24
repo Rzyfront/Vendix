@@ -355,7 +355,8 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   reports_payroll: ['/admin/reports/payroll'],
   // The fiscal wizard routes answer to `settings` through
   // `MODULE_ROUTE_ALIASES` (QUI-680), which this index also reads.
-  settings: ['/admin/settings'],
+  // QUI-1228: `settingsCenterGuard` decides who opens `/admin/configuracion`.
+  settings: ['/admin/settings', '/admin/configuracion'],
   settings_ai_agents: ['/admin/settings/ai-agents'],
   help: ['/admin/help'],
   restaurant_ops: ['/admin/restaurant-ops'],
@@ -502,6 +503,11 @@ export const STORE_MODULE_BY_KEY: Record<string, StoreModuleCatalogEntry> =
     {} as Record<string, StoreModuleCatalogEntry>,
   );
 
+/** Previous names (normalized) people still use for a renamed module. */
+const FORMER_MODULE_LABELS: Record<string, string> = {
+  'caja registradora': 'settings_cash_registers',
+};
+
 /**
  * Best-effort resolution of free text ("punto de compra", "compras", "pop")
  * onto a module. Used when the model passes a name instead of a key.
@@ -529,6 +535,9 @@ export function resolveStoreModule(
 
   const byKey = STORE_MODULE_BY_KEY[query.trim()];
   if (byKey) return byKey;
+
+  const formerKey = FORMER_MODULE_LABELS[needle];
+  if (formerKey) return STORE_MODULE_BY_KEY[formerKey] ?? null;
 
   const exactLabel = STORE_MODULE_CATALOG.filter(
     (entry) => normalize(entry.label) === needle,

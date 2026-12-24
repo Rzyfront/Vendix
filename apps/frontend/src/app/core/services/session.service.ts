@@ -13,6 +13,8 @@ export type LogoutReason =
   // QUI-1093: tope de usuarios conectados a la vez del plan.
   | 'session_closed_by_owner'
   | 'session_limit_reached'
+  // QUI-1228: cerrada desde Configuración → Seguridad.
+  | 'session_closed_from_security'
   | 'store_inactive';
 
 /**
@@ -26,6 +28,8 @@ const SESSION_NOTICES: Partial<Record<LogoutReason, string>> = {
     'El dueño de la tienda cerró tu sesión para entrar, porque el plan alcanzó su límite de usuarios conectados a la vez.',
   session_limit_reached:
     'Tu sesión se cerró porque la tienda alcanzó el límite de usuarios conectados a la vez de su plan.',
+  session_closed_from_security:
+    'Cerraron tu sesión desde Seguridad. Inicia sesión de nuevo.',
   store_inactive:
     'Tu sesión se cerró porque la tienda está inactiva. Elige otra tienda o pide que la reactiven.',
 };
@@ -143,6 +147,7 @@ export class SessionService {
         break;
       case 'session_closed_by_owner':
       case 'session_limit_reached':
+      case 'session_closed_from_security':
       case 'store_inactive': {
         const notice = SESSION_NOTICES[reason] ?? '';
         this.toast.warning(notice, 'Sesión cerrada', 6000);

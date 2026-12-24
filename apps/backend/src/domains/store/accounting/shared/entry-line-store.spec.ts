@@ -59,6 +59,8 @@ describe('AutoEntryService.postAutoEntry · store of each line (F9-R5)', () => {
         store_id: header_store_id,
       })),
     },
+    // Sin cierre anual: el año admite asientos.
+    fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     accounting_entry_lines: { createMany: jest.fn() },
     invoices: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     fiscal_transmissions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -175,6 +177,7 @@ describe('JournalEntryFlowService.void · store of the reversal lines (F9-R5)', 
         create: jest.fn().mockResolvedValue({ id: 41, entry_number: 'AE-2026-000042' }),
       },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },

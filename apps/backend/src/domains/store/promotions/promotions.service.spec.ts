@@ -117,6 +117,34 @@ describe('PromotionsService', () => {
     });
   });
 
+  describe('resolveDraftTargets (vista previa de Vex)', () => {
+    it('separa lo que sirve de lo que no, por nombre y con su razón', async () => {
+      prisma.promotions.findFirst.mockResolvedValue(null);
+      prisma.products = {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 5, name: 'Café 500g', state: 'active' },
+          { id: 6, name: 'Café viejo', state: 'archived' },
+        ]),
+      };
+      await expect(
+        service.resolveDraftTargets({ scope: 'product', product_ids: [5, 6, 77] }),
+      ).resolves.toEqual({
+        targets: [{ id: 5, name: 'Café 500g' }],
+        skipped: [
+          { item: 'Café viejo', reason: 'está archivado' },
+          { item: 'producto #77', reason: 'no existe en esta tienda' },
+        ],
+        code_problem: null,
+      });
+    });
+
+    it('avisa el código repetido sin lanzar error', async () => {
+      prisma.coupons.findFirst.mockResolvedValue({ id: 3 });
+      const result = await service.resolveDraftTargets({ scope: 'order', code: 'CAFE' });
+      expect(result.code_problem).toContain('CAFE');
+    });
+  });
+
   describe('fechas al crear y editar (reloj de la tienda)', () => {
     const txWith = (tx: any) =>
       prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));

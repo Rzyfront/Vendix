@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { dateOnlyFilter } from '@common/utils/store-timezone.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
@@ -137,14 +138,8 @@ export async function entryFilterConditions(
       },
     });
   }
-  if (query.date_from || query.date_to) {
-    conditions.push({
-      entry_date: {
-        ...(query.date_from && { gte: new Date(query.date_from) }),
-        ...(query.date_to && { lte: new Date(query.date_to) }),
-      },
-    });
-  }
+  const entry_date = dateOnlyFilter(query.date_from, query.date_to);
+  if (entry_date) conditions.push({ entry_date });
   if (query.amount_min != null || query.amount_max != null) {
     conditions.push({
       total_debit: {

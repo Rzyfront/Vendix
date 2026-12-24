@@ -59,6 +59,13 @@ import {
 } from '../../services';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import { ReasonChipsComponent } from '../../../../../../../shared/components/reason-chips/reason-chips.component';
+import {
+  applyReason,
+  CANCEL_REASON_PRESETS,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../../../../../../shared/constants/cancel-reasons.constant';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
   parseApiError,
@@ -121,6 +128,7 @@ export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string 
     KdsTicketDetailModalComponent,
     ModalComponent,
     ButtonComponent,
+    ReasonChipsComponent,
     KitchenConfirmModalComponent,
     KdsSessionStatusBarComponent,
     KdsVoiceBarComponent,
@@ -733,7 +741,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       case 'error':
         return 'Sin conexión';
       case 'closed':
-        return 'Cerrado';
+        return 'Sin conexión';
     }
   });
 
@@ -759,7 +767,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    */
   readonly isManualMode = computed(() => this.mode() === 'manual');
 
-  readonly modeLabel = computed(() => this.isManualMode() ? 'Manual' : 'En vivo');
+  /** QUI-1368 — «En vivo» solo si de verdad está conectado. */
+  readonly modeLabel = computed(() => this.isManualMode() ? 'Manual' : this.connectionLabel());
 
   readonly modeIcon = computed(() => this.isManualMode() ? 'wifi-off' : 'radio');
 
@@ -1470,26 +1479,47 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   cancelTicket(ticket: KitchenTicket): void {
     if (ticket.status !== 'pending') {
+      this.cancelReason.set('');
       this.cancelDispositionTicket.set(ticket);
       return;
     }
     this.dialogService
-      .confirm({
+      .prompt({
         title: 'Cancelar ticket',
         message: `¿Cancelar el ticket #${ticket.id}? Aún está pendiente: los insumos se reintegrarán automáticamente al inventario.`,
+        placeholder: 'Describe el motivo (mínimo 3 caracteres)',
+        maxLength: 500,
         confirmText: 'Cancelar ticket',
         cancelText: 'Volver',
         confirmVariant: 'danger',
+        suggestions: CANCEL_REASON_PRESETS,
       })
-      .then((confirmed) => {
-        if (!confirmed) return;
+      .then((reasonInput) => {
+        if (reasonInput === undefined) return;
+        const reason = reasonInput.trim();
+        if (reason.length < 3) {
+          this.toastService.error('El motivo debe tener al menos 3 caracteres');
+          return;
+        }
         this.runMutation(ticket.id, () =>
-          this.ticketsService.cancel(ticket.id),
+          this.ticketsService.cancel(ticket.id, reason),
         );
       });
   }
 
   readonly cancelDispositionTicket = signal<KitchenTicket | null>(null);
+
+  /** QUI-1349 — por qué se cancela, con la misma lista de la orden y la mesa. */
+  readonly cancelReason = signal('');
+  readonly cancelReasonNeedsDetail = computed(() => reasonNeedsDetail(this.cancelReason()));
+  readonly cancelReasonReady = computed(
+    () => this.cancelReason().trim().length >= 3 && !this.cancelReasonNeedsDetail(),
+  );
+  readonly otherReasonHint = OTHER_REASON_HINT;
+
+  pickCancelReason(reason: string): void {
+    this.cancelReason.update((text) => applyReason(text, reason, CANCEL_REASON_PRESETS));
+  }
 
   closeCancelDisposition(): void {
     this.cancelDispositionTicket.set(null);
@@ -1497,9 +1527,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   confirmCancelDisposition(disposition: 'reuse' | 'waste'): void {
     const ticket = this.cancelDispositionTicket();
-    if (!ticket) return;
+    if (!ticket || !this.cancelReasonReady()) return;
+    const reason = this.cancelReason().trim();
     this.cancelDispositionTicket.set(null);
-    this.runMutation(ticket.id, () => this.ticketsService.cancel(ticket.id, disposition));
+    this.runMutation(ticket.id, () =>
+      this.ticketsService.cancel(ticket.id, reason, disposition),
+    );
   }
 
   /**

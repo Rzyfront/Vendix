@@ -233,7 +233,10 @@ describe('governed domain services (P1.3)', () => {
       stock_levels: {
         findFirst: jest.fn().mockResolvedValue({ quantity_on_hand: 42 }),
       },
-      products: { findFirst: jest.fn().mockResolvedValue({ name: 'Resma' }) },
+      products: {
+        findFirst: jest.fn().mockResolvedValue({ name: 'Resma' }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       $transaction: tx,
     };
     const svc = bare(InventoryAdjustmentsService, { prisma });
@@ -255,6 +258,7 @@ describe('governed domain services (P1.3)', () => {
     const prisma = {
       $queryRaw: jest.fn().mockResolvedValue([]),
       stock_levels: { findFirst: jest.fn().mockResolvedValue(null) },
+      products: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest
         .fn()
         .mockRejectedValue(new Error('reached the service')),
@@ -275,6 +279,7 @@ describe('governed domain services (P1.3)', () => {
 
   it('an initial stock load is not a correction and is never held', async () => {
     const prisma = {
+      products: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn().mockRejectedValue(new Error('reached the write')),
     };
     const svc = bare(InventoryAdjustmentsService, { prisma });
@@ -480,7 +485,7 @@ describe('governed domain services (P1.3)', () => {
             { approval: { status: 'approved', gate: { id: 5 } } as never },
           ),
         ),
-      ).rejects.toMatchObject({ errorCode: 'WORKFLOW_APPROVAL_PENDING' });
+      ).rejects.toMatchObject({ errorCode: 'WORKFLOW_APPROVAL_USED' });
       expect(mockEnforce).not.toHaveBeenCalled();
       expect(callerTx.workflow_approval_gates.updateMany).toHaveBeenCalledWith({
         where: { id: 5, status: 'approved', consumed_at: null },

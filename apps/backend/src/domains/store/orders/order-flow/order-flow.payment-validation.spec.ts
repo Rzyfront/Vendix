@@ -56,7 +56,9 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
       orders: ['update', 'updateMany', 'findFirst'],
       payments: ['update', 'updateMany'],
       order_events: ['findFirst'],
+      refunds: ['findMany'],
     });
+    prismaMock.refunds.findMany.mockResolvedValue([]);
     prismaMock.order_events.findFirst.mockResolvedValue(null);
     prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'pending_payment' }]);
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });

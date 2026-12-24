@@ -68,9 +68,9 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   list_entry_failures:
     'listUnresolved filters by organization and store since FQ1 (withoutScope() plus explicit tenant where); reopening in codemode waits for FV0 with its own test',
   get_employee_fiscal_profile:
-    'creates missing employee_fiscal_profiles rows in getOrCreate() and queries via withoutScope() filtering only by organization_id',
+    'queries via withoutScope() filtering only by organization_id',
   list_tables:
-    'passing table_id calls getQr(), which updates tables.public_token in the database',
+    'passing table_id returns the table QR (public token and image); read-only since getExistingQr(), kept out until it has its own codemode test',
   get_crm_pipeline:
     'listPipelines() calls ensureDefaultCrmPipeline(), inserting default CRM pipeline and stages',
   get_store_settings:

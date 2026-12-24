@@ -688,6 +688,15 @@ export class TablesService {
   }
 
   /**
+   * El QR de una mesa que ya lo tiene, sin crear nada: `null` si todavía no.
+   * `getQr` genera el token en la primera lectura; una consulta no debe hacerlo.
+   */
+  async getExistingQr(id: number): Promise<TableQrResult | null> {
+    const table = await this.getById(id);
+    return table.public_token ? this.getQr(id) : null;
+  }
+
+  /**
    * Genera la URL pública de la mesa + el QR (data URL PNG) que apunta a
    * esa URL. El QR contiene `${ecommerceUrl}/?mesa=${public_token}`.
    *
