@@ -71,5 +71,7 @@ describe('ProductsService: excluido de IVA y categoría fiscal (QUI-1208)', () =
       iva_excluded: true,
     });
     expect(validateSync(dto)).toEqual([]);
+    // `iva_excluded: null` es «no lo cambies»: la columna no admite nulos.
+    expect(plainToInstance(UpdateProductDto, { iva_excluded: null }).iva_excluded).toBeUndefined();
   });
 });

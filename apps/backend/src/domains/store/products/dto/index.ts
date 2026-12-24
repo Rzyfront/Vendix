@@ -926,6 +926,8 @@ export class CreateProductDto {
     description:
       'Excluido de IVA: no causa IVA. Distinto de exento, que es IVA al 0 %.',
   })
+  // La columna no admite nulos: `null` es «no lo cambies».
+  @Transform(({ value }) => value ?? undefined)
   @IsOptional()
   @IsBoolean()
   iva_excluded?: boolean;
@@ -1621,6 +1623,8 @@ export class UpdateProductDto {
     description:
       'Excluido de IVA: no causa IVA. Distinto de exento, que es IVA al 0 %.',
   })
+  // La columna no admite nulos: `null` es «no lo cambies».
+  @Transform(({ value }) => value ?? undefined)
   @IsOptional()
   @IsBoolean()
   iva_excluded?: boolean;
