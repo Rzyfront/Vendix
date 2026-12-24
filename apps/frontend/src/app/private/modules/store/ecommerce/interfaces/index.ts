@@ -281,6 +281,12 @@ export interface UpdateEcommerceSettingsDto {
   ecommerce: EcommerceSettings;
 }
 
+/** Operating rules shared by every sales app of the store (QUI-1228). */
+export type EcommerceRules = Pick<
+  EcommerceSettings,
+  'general' | 'catalog' | 'cart' | 'checkout' | 'orders'
+>;
+
 /**
  * Upload response from S3
  */

@@ -4,6 +4,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AIToolDefinition } from '../interfaces/ai-provider.interface';
 import {
+  APPROVED_STATE_ARG,
   DEFAULT_TOOL_VERSION,
   FISCAL_RESPONSIBILITY_VALUES,
   RegisteredTool,
@@ -99,6 +100,21 @@ export function stampFiscalResponsibility(
   return tool.fiscalResponsibility
     ? { ...rest, fiscalResponsibility: tool.fiscalResponsibility }
     : rest;
+}
+
+/**
+ * Signs the state the person is about to approve with the arguments of the
+ * proposal, in place: every surface stores and sends back that same object.
+ */
+function bindApprovedState<T extends ToolPreview | undefined>(
+  args: Record<string, any>,
+  preview: T,
+): T {
+  delete args?.[APPROVED_STATE_ARG];
+  if (!preview?.approvedState) return preview;
+  const { approvedState, ...shown } = preview;
+  args[APPROVED_STATE_ARG] = approvedState;
+  return shown as T;
 }
 
 export interface ToolExecutionOptions {
@@ -633,7 +649,10 @@ export class AIToolRegistry {
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
     const raw = await tool.preview(args, context);
-    const preview = raw ? stampFiscalResponsibility(tool, raw) : raw;
+    const preview = bindApprovedState(
+      args,
+      raw ? stampFiscalResponsibility(tool, raw) : raw,
+    );
     if (!preview || preview.status === 'error')
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_005,
@@ -886,9 +905,12 @@ export class AIToolRegistry {
     conversationId?: number,
   ): Promise<void> {
     if (!confirmationToken) {
-      const preview = tool.preview
-        ? await this.stampedPreview(tool, args, context)
-        : undefined;
+      const preview = bindApprovedState(
+        args,
+        tool.preview
+          ? await this.stampedPreview(tool, args, context)
+          : undefined,
+      );
 
       // A preview that already knows the change is impossible must not hand
       // out a token — approving it would only surface the same failure later.
@@ -925,9 +947,13 @@ export class AIToolRegistry {
     }
 
     if (expectedPreviewHash !== undefined) {
-      const preview = tool.preview
-        ? await this.stampedPreview(tool, args, context)
-        : undefined;
+      // Bound to a copy: the arguments keep the state that was approved.
+      const preview = bindApprovedState(
+        { ...args },
+        tool.preview
+          ? await this.stampedPreview(tool, args, context)
+          : undefined,
+      );
       if (
         !preview ||
         preview.status === 'error' ||

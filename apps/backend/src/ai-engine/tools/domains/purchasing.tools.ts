@@ -20,9 +20,18 @@ import {
   savedLineSnapshot,
 } from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
 import { readBack } from './read-back';
+import {
+  StockControlReader,
+  describeOff,
+  offNextStep,
+  planStockControl,
+  stockControlResult,
+} from './stock-control.helper';
 
 export interface PurchasingToolDeps {
   purchaseOrdersService: PurchaseOrdersService;
+  /** Dice qué productos manejan inventario. */
+  adjustmentsService?: StockControlReader;
   suppliersService: SuppliersService;
 }
 
@@ -288,7 +297,22 @@ function savedPurchaseOrder(order: any) {
 export function createPurchasingTools(
   deps: PurchasingToolDeps,
 ): RegisteredTool[] {
-  const { purchaseOrdersService, suppliersService } = deps;
+  const { purchaseOrdersService, suppliersService, adjustmentsService } = deps;
+
+  /** Líneas que se reciben de verdad, con su control de inventario. */
+  function receptionControl(order: any, args: Record<string, any>) {
+    const received = new Set(
+      (Array.isArray(args.items) ? args.items : [])
+        .filter((raw: any) => Number(raw?.quantity_received) > 0)
+        .map((raw: any) => Number(raw.id)),
+    );
+    return planStockControl(
+      adjustmentsService,
+      (order?.purchase_order_items ?? []).filter((line: any) =>
+        received.has(Number(line.id)),
+      ),
+    );
+  }
 
   async function resolveOrderOrPreviewError(
     purchaseOrderId: number,
@@ -926,7 +950,7 @@ export function createPurchasingTools(
       domain: 'purchasing',
       irreversible: true,
       description:
-        'Aprueba una OC en borrador y/o recibe mercancía contra ella. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.',
+        'Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto no maneja inventario, sus unidades no entran: ANTES de recibir, carga con adjust_stock lo que ya hay en la bodega sin contar lo que llega (0 si no hay nada); esa aprobación enciende el control y la recepción suma. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.',
       parameters: {
         type: 'object',
         properties: {
@@ -1049,6 +1073,24 @@ export function createPurchasingTools(
             const lines = (order.purchase_order_items ?? []).map(
               compactPurchaseOrderLine,
             );
+            // Mismo tope que aplica la recepción, que suma las entradas repetidas
+            // de una línea: aprobar algo que se va a rechazar no sirve.
+            const over = lines.find(
+              (line: any) =>
+                items
+                  .filter((raw: any) => Number(raw?.id) === line.line_id)
+                  .reduce(
+                    (sum: number, raw: any) =>
+                      sum + Math.max(0, Number(raw.quantity_received) || 0),
+                    0,
+                  ) > Math.max(0, line.pending),
+            );
+            if (over) {
+              return previewError(
+                label,
+                `De ${over.product ?? `la línea #${over.line_id}`} solo quedan ${Math.max(0, over.pending)} unidades pendientes: no se puede recibir más. Pregunta si la cantidad es otra; si llegó mercancía de más, va en otra orden de compra.`,
+              );
+            }
             const detail = items
               .map((raw: any) => {
                 const line = lines.find((l: any) => l.line_id === Number(raw.id));
@@ -1057,8 +1099,9 @@ export function createPurchasingTools(
                 return `${name}: ${raw.quantity_received}u${pending}`;
               })
               .join('; ');
+            const { off } = await receptionControl(order, args);
             return {
-              status: action === 'receive' ? 'warning' : 'ok',
+              status: action === 'receive' || off.length ? 'warning' : 'ok',
               target: label,
               changes: [
                 ...(action === 'approve_and_receive'
@@ -1078,8 +1121,16 @@ export function createPurchasingTools(
                   to: detail,
                 },
               ],
-              message:
+              message: [
+                off.length ? describeOff(off) : '',
+                offNextStep(off),
+                offNextStep(off)
+                  ? 'Hazlo antes de recibir y sin contar lo que llega: después, la recepción lo suma.'
+                  : '',
                 'La recepción mueve stock real a la bodega y recalcula costos. Guarda PO_VARIANT_001: una línea sin variante sobre un producto con variantes rechaza la recepción.',
+              ]
+                .filter(Boolean)
+                .join(' '),
               domain: 'purchasing',
             };
           }
@@ -1171,10 +1222,9 @@ export function createPurchasingTools(
             const checked = buildReceiveDto();
             if (!checked.ok) return toolError(checked.message);
 
+            const fresh = await purchaseOrdersService.findOne(purchaseOrderId);
             if (action === 'approve_and_receive') {
               // Re-verificación: la orden sigue en borrador antes de aprobar.
-              const fresh =
-                await purchaseOrdersService.findOne(purchaseOrderId);
               if (fresh.status !== 'draft') {
                 return toolError(
                   `La OC ${fresh.order_number ?? purchaseOrderId} ya está en «${fresh.status}»: usa receive directamente.`,
@@ -1184,8 +1234,6 @@ export function createPurchasingTools(
               if (requested) return requested;
             } else {
               // Re-verificación: la orden sigue siendo receivable.
-              const fresh =
-                await purchaseOrdersService.findOne(purchaseOrderId);
               if (!['approved', 'partial'].includes(fresh.status)) {
                 return toolError(
                   `La OC ${fresh.order_number ?? purchaseOrderId} está en «${fresh.status}»: solo una orden aprobada o parcial recibe mercancía.`,
@@ -1194,12 +1242,13 @@ export function createPurchasingTools(
             }
 
             try {
+              const control = await receptionControl(fresh, args);
               const received = await purchaseOrdersService.receive(
                 purchaseOrderId,
                 checked.dto,
               );
               return JSON.stringify({
-                resumen: `Recepción registrada en OC ${received.order_number ?? purchaseOrderId}: ${items.length} línea(s)`,
+                resumen: `Recepción registrada en OC ${received.order_number ?? purchaseOrderId}: ${items.length} línea(s)${control.off.length ? `. ${describeOff(control.off)}` : ''}`,
                 purchase_order_id: purchaseOrderId,
                 status: received.status ?? null,
                 ...(await readBack(
@@ -1219,6 +1268,7 @@ export function createPurchasingTools(
                   }),
                   'get_purchase_order',
                 )),
+                ...stockControlResult(control),
               });
             } catch (error) {
               const info = describeError(error);

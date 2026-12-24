@@ -172,6 +172,13 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya hay una sesión activa y alcanzaste el límite de tu plan. Cierra una sesión para entrar.',
   AUTH_SESSION_CLOSED_001:
     'El dueño de la tienda cerró tu sesión para entrar. Inicia sesión de nuevo cuando haya un cupo libre.',
+  AUTH_SESSION_CLOSED_002:
+    'Cerraron tu sesión desde Seguridad. Inicia sesión de nuevo.',
+  STORE_SECURITY_SESSION_NOT_FOUND_001: 'Esta sesión ya no está abierta.',
+  STORE_SECURITY_CURRENT_SESSION_001:
+    'Esta es tu sesión actual. Para salir usa «Cerrar sesión».',
+  STORE_SECURITY_RANK_001:
+    'No puedes cerrar la sesión de alguien con un rol superior al tuyo.',
   AUTH_CREDENTIALS_001: 'Email o contraseña incorrectos.',
   AUTH_PASSWORD_001: 'La contraseña es incorrecta.',
   AUTH_ROLE_001: 'Rol no encontrado.',
@@ -557,6 +564,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No hay stock suficiente para uno o más productos o insumos. Quítalos de la orden o desactiva «Maneja inventario» en el producto.',
   INV_LOC_001: 'Ubicación no encontrada.',
   INV_ADJ_001: 'Ajuste no encontrado.',
+  INV_ADJ_CONTROL_OFF_001:
+    'Este producto no maneja inventario. Enciende el control de inventario para ajustar sus existencias.',
+  INV_ADJ_STOCK_CHANGED_001:
+    'Las existencias cambiaron después de aprobar. Confirma la cantidad antes de ajustar.',
+  INV_ADJ_CONTROL_NOT_ALLOWED_001:
+    'Este producto no puede manejar existencias propias.',
   INV_BULK_001: 'El archivo está vacío o no contiene datos válidos.',
   INV_BULK_002: 'Se excedió el límite máximo de 10.000 items por carga.',
 
@@ -664,6 +677,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AI_CHAT_002: 'This conversation has been archived.',
   AI_CHAT_003: 'You do not have access to this conversation.',
   AI_CHAT_004: 'Please enter a message.',
+  AI_CHAT_008:
+    'Vex todavía está trabajando en esta conversación. Espera a que termine o toca «Detener».',
+  AI_CHAT_009:
+    'Vex se interrumpió antes de terminar. No se aplicó ningún cambio sin tu aprobación.',
 
   // AI Agent
   AI_AGENT_001:

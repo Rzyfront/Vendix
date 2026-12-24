@@ -8,6 +8,7 @@ import {
   SettingsResponse,
   UploadImageResponse,
   UpdateEcommerceSettingsDto,
+  EcommerceRules,
 } from '../interfaces';
 
 @Injectable({ providedIn: 'root' })
@@ -66,6 +67,16 @@ export class EcommerceService {
       map((response) => this.unwrapResponse<EcommerceSettings>(response)),
       catchError(this.handleError),
     );
+  }
+
+  /**
+   * QUI-1228: changes only the rules it receives; the rest stays as stored.
+   * The raw error goes through, for `parseApiError`.
+   */
+  updateRules(rules: EcommerceRules): Observable<EcommerceSettings> {
+    return this.http
+      .patch<unknown>(`${this.apiBaseUrl}/rules`, rules)
+      .pipe(map((response) => this.unwrapResponse<EcommerceSettings>(response)));
   }
 
   generateQrCode(): Observable<EcommerceQrCodeResponse> {

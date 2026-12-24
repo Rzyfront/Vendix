@@ -10,9 +10,19 @@ import { VendixHttpException } from '../../../common/errors';
 import { ReturnOrdersService } from '../../../domains/store/orders/return-orders/return-orders.service';
 import { CreateReturnOrderDto } from '../../../domains/store/orders/return-orders/dto/create-return-order.dto';
 import { UpdateReturnOrderDto } from '../../../domains/store/orders/return-orders/dto/update-return-order.dto';
+import {
+  StockControlReader,
+  describeOff,
+  isOff,
+  offNextStep,
+  planStockControl,
+  stockControlResult,
+} from './stock-control.helper';
 
 export interface ReturnToolDeps {
   returnOrdersService: ReturnOrdersService;
+  /** Dice qué productos manejan inventario. */
+  adjustmentsService?: StockControlReader;
 }
 
 // QUI-893 B1 — only supplier returns live here. A customer return (goods and
@@ -155,7 +165,20 @@ function returnLabel(r: any): string {
  * handler, porque el preview es proyección, no transacción.
  */
 export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
-  const { returnOrdersService } = deps;
+  const { returnOrdersService, adjustmentsService } = deps;
+
+  /** Líneas que se procesan y cuáles no manejan inventario (solo informa). */
+  async function processControl(order: any, items: any[]) {
+    const ids = new Set(items.map((raw) => Number(raw.id)));
+    const lines: any[] = (order.return_order_items ?? []).filter((line: any) =>
+      ids.has(Number(line.id)),
+    );
+    const control = await planStockControl(adjustmentsService, lines);
+    return {
+      control,
+      moved: lines.filter((line) => !isOff(control, line)).length,
+    };
+  }
 
   async function resolveReturnOrPreviewError(
     returnId: number,
@@ -442,6 +465,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                 return `${line?.product ?? `línea #${raw.id}`} x${line?.quantity ?? '?'} → ${what}`;
               })
               .join('; ');
+            const { control, moved } = await processControl(order, items);
             return {
               status: 'warning',
               target: label,
@@ -450,7 +474,9 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                   field: 'status',
                   label: 'Estado',
                   from: 'draft',
-                  to: 'processed (mueve stock, sin mover dinero)',
+                  to: moved
+                    ? 'processed (mueve stock, sin mover dinero)'
+                    : 'processed (sin mover stock ni dinero)',
                 },
                 {
                   field: 'items',
@@ -459,8 +485,15 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                   to: detail,
                 },
               ],
-              message:
-                'Procesar es irreversible: reingresa o da de baja el stock.',
+              message: [
+                control.off.length ? describeOff(control.off) : '',
+                offNextStep(control.off),
+                moved
+                  ? 'Procesar es irreversible: reingresa o da de baja el stock.'
+                  : 'Procesar es irreversible.',
+              ]
+                .filter(Boolean)
+                .join(' '),
               domain: 'returns',
             };
           }
@@ -646,6 +679,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                 );
               }
             }
+            const { control, moved } = await processControl(fresh, items);
             const processed = await returnOrdersService.process(
               returnId,
               items.map((raw: any) => ({
@@ -658,9 +692,13 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               })),
             );
             return JSON.stringify({
-              resumen: `Devolución #${returnId} procesada: ${items.length} línea(s) con stock movido`,
+              resumen: `Devolución #${returnId} procesada: ${moved} línea(s) con stock movido${control.off.length ? `. ${describeOff(control.off)}` : ''}`,
               return_id: returnId,
               status: processed.status ?? 'processed',
+              ...(adjustmentsService && stockControlResult(control)),
+              ...(offNextStep(control.off) && {
+                next_step: offNextStep(control.off),
+              }),
             });
           }
 
