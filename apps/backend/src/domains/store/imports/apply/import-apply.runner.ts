@@ -1073,7 +1073,10 @@ export class ImportApplyRunner {
           tx,
           run.store_id,
           run.id,
-          [...found].flatMap(([row_id, verdict]) => (verdict.kind === 'skip' ? [{ row_id, verdict }] : [])),
+          loadable.flatMap((row) => {
+            const verdict = found.get(row.id);
+            return verdict?.kind === 'skip' ? [{ row, verdict }] : [];
+          }),
         );
         return found;
       }, IMPORT_LIMITS.tx.applyPage),
@@ -1112,12 +1115,14 @@ export class ImportApplyRunner {
       }
       const { rows } = next;
       let page: { cursor: ImportApplyCursor; delta: ImportApplyCountersDelta; stock?: boolean };
+      /** Rows with two keys of two records: they keep their own error. */
+      let conflicts: ReadonlyMap<number, ImportApplyRowError> = new Map();
       try {
-        const rejected = await this.recheckExisting(plan, rows, decisions, state);
-        await this.prepareReferences(plan, rows.filter((row) => !rejected.has(row.id)), decisions, state);
+        conflicts = await this.recheckExisting(plan, rows, decisions, state);
+        await this.prepareReferences(plan, rows.filter((row) => !conflicts.has(row.id)), decisions, state);
         page = await this.withRetry(handler, () =>
           this.tx.run(
-            (tx) => this.writePage(tx, plan, next, cursor, decisions, state, true, rejected),
+            (tx) => this.writePage(tx, plan, next, cursor, decisions, state, true, conflicts),
             IMPORT_LIMITS.tx.applyPage,
           ),
         );
@@ -1135,18 +1140,20 @@ export class ImportApplyRunner {
           this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} infra: ${(cause as Error)?.message}`, (cause as Error)?.stack);
           return { kind: 'infra', code: 'apply_infra' };
         }
-        // A deterministic failure of the page: its rows get the error and
-        // the load goes on.
+        // A deterministic failure of the page: the rows it was going to write
+        // get the error (a repeated one keeps saying what it repeats) and the
+        // load goes on.
         this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} page failed: ${(error as Error)?.message}`);
         const rowError: ImportApplyRowError = rejected
           ? IMPORT_APPLY_APPROVAL_REJECTED
           : { code: 'IMPORT_ROW_INVALID', message: 'No se pudo cargar esta fila.' };
+        const failed = rows.filter((row) => row.action !== 'skip');
         try {
           page = await this.tx.run(async (tx) => {
             await this.assertOwner(tx, state);
             const after: ImportApplyCursor = { ...cursor, last_row_id: next.last_row_id, pages_seen: cursor.pages_seen + 1 };
-            await this.repo.markRowErrors(tx, run.store_id, run.id, rows.map((r) => ({ row_id: BigInt(r.id), error: rowError })));
-            const delta = { ...emptyDelta(), errors: rows.length };
+            await this.repo.markRowErrors(tx, run.store_id, run.id, failed.map((r) => ({ row_id: BigInt(r.id), error: conflicts.get(r.id) ?? rowError })));
+            const delta = { ...emptyDelta(), errors: failed.length, skipped: rows.length - failed.length };
             await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { cursor: after });
             await this.repo.addCounters(tx, run.store_id, run.id, delta);
             return { cursor: after, delta };

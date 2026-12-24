@@ -21,6 +21,7 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { derivedIssues } from '../match/import-existing.core';
 import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
@@ -455,20 +456,21 @@ export class ImportApplyRepository {
 
   /**
    * Rows that repeat a record that appeared after the preview (§18.4.1): they
-   * stay as «Ya existe» or «Posible repetido» and are not written.
+   * stay as «Ya existe» or «Posible repetido» and are not written. The notice
+   * of a derived key stays, as in the preview.
    */
   async markExistingRows(
     db: ImportApplyDb,
     storeId: number,
     runId: number,
-    rows: readonly { row_id: number; verdict: Extract<ImportExistingVerdict, { kind: 'skip' }> }[],
+    rows: readonly { row: ImportMatchRow; verdict: Extract<ImportExistingVerdict, { kind: 'skip' }> }[],
   ): Promise<void> {
     if (rows.length === 0) return;
-    const values = rows.map(({ row_id, verdict }) => ({
-      id: row_id,
+    const values = rows.map(({ row, verdict }) => ({
+      id: row.id,
       matched_by: verdict.matched_by,
       existing_id: verdict.existing_id,
-      errors: [verdict.issue],
+      errors: [...derivedIssues(row.issues), verdict.issue],
     }));
     await importScopedExecuteRaw(
       db,
