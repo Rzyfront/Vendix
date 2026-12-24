@@ -8,6 +8,7 @@ import { SettingFieldsComponent } from '../components/setting-fields.component';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
 import { SettingsEditorStore } from '../settings-editor.store';
 import { type SettingField, settingsFieldsOf } from '../settings-fields';
+import { CashCloseSendSetting } from './cash-close-send.setting';
 
 const CASH_ENABLED = 'pos.cash_register.enabled';
 
@@ -17,11 +18,12 @@ const CASH_ENABLED = 'pos.cash_register.enabled';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [SettingsEditorStore],
-  imports: [SettingFieldsComponent, SettingsEditorComponent],
+  imports: [CashCloseSendSetting, SettingFieldsComponent, SettingsEditorComponent],
   template: `
     <app-settings-editor label="Reglas de caja">
       <ng-template #rows><app-setting-fields [fields]="fields" (changed)="onChanged($event)" /></ng-template>
     </app-settings-editor>
+    <app-cash-close-send-setting class="mt-4" />
   `,
 })
 export class CashRulesEditor {

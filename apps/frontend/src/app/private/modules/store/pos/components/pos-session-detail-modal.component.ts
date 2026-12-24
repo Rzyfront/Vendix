@@ -19,6 +19,8 @@ import {
 } from '../services/pos-cash-register.service';
 import { CashSessionReportComponent, cashMethodLabel } from './cash-session-report.component';
 import { CashSessionProductsComponent } from './cash-session-products.component';
+import { CashSessionSendsComponent } from './cash-session-sends.component';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -57,7 +59,7 @@ export function takeCashSessionReturnParam(): number | null {
 @Component({
   selector: 'app-pos-session-detail-modal',
   standalone: true,
-  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent],
+  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionSendsComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -222,6 +224,11 @@ export function takeCashSessionReturnParam(): number | null {
               Reintentar
             </app-button>
           </div>
+        }
+
+        <!-- QUI-1379: a quién le llegó este cierre -->
+        @if (sendsVisible()) {
+          <app-cash-session-sends [sessionId]="session()!.id"></app-cash-session-sends>
         }
 
         <!-- Movements List -->
@@ -792,6 +799,14 @@ export class PosSessionDetailModalComponent {
   private toastService = inject(ToastService);
   private settingsFacade = inject(StoreSettingsFacade);
   private storeSettingsService = inject(StoreSettingsService);
+  private auth = inject(AuthFacade);
+
+  /** QUI-1379 — solo de una caja cerrada y con el permiso de reportes de caja. */
+  readonly sendsVisible = computed(
+    () =>
+      this.session()?.status === 'closed' &&
+      (this.auth.isOwner() || this.auth.hasPermission('store:cash_registers:reports')),
+  );
 
   /**
    * QUI-1171 — el POS pasa `true`: con «Cierre de caja ciego» activo el cajero

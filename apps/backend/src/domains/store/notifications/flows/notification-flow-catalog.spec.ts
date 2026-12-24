@@ -493,7 +493,8 @@ describe('notification flow catalog', () => {
       // plus the CRM opportunity assignment notice (QUI-1220) and the 80 %
       // voice-minutes warning split from the AI balance notice (QUI-1297).
       // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
-      expect(adminFlows).toHaveLength(123);
+      // plus «Enviar cada cierre» of the cash registers (QUI-1379).
+      expect(adminFlows).toHaveLength(124);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -762,16 +763,20 @@ describe('notification flow catalog', () => {
     it('emitters that send their own email are marked, so the hub never sends it twice', () => {
       expect(
         adminFlows.filter((f) => f.email_sender === 'emitter').map((f) => f.key).sort(),
-      ).toEqual(['cash_blind_close_email', 'fiscal_scope_changed', 'pqr_new', 'reminder_due', 'workflow_step_notice']);
+      ).toEqual(['cash_blind_close_email', 'cash_close_report', 'fiscal_scope_changed', 'pqr_new', 'reminder_due', 'workflow_step_notice']);
       for (const flow of customerFlows) {
         expect([flow.key, flow.email_sender]).toEqual([flow.key, 'emitter']);
       }
     });
 
-    it('email-only flows are exactly the daily digest, the blind cash close and the suspension mail of Vendix', () => {
+    it('email-only flows are exactly the daily digest, the cash close emails and the suspension mail of Vendix', () => {
       expect(adminFlows.filter((f) => f.delivery === 'email_only').map((f) => f.key).sort()).toEqual(
-        ['cash_blind_close_email', 'crm_task_digest', 'subscription_suspended'],
+        ['cash_blind_close_email', 'cash_close_report', 'crm_task_digest', 'subscription_suspended'],
       );
+    });
+
+    it('only «Enviar cada cierre» goes to recipients the store writes (QUI-1379)', () => {
+      expect(NOTIFICATION_FLOWS.filter((f) => f.external_recipients).map((f) => f.key)).toEqual(['cash_close_report']);
     });
 
     /**
