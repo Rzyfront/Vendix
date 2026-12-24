@@ -144,7 +144,12 @@ export interface TaxReviewContext {
   charges_inc: boolean;
 }
 
-type Doubt = { text: string; for: 'contador' | 'tienda' };
+type Doubt = {
+  text: string;
+  for: 'contador' | 'tienda';
+  /** Se responde una vez por negocio, no producto por producto. */
+  business?: boolean;
+};
 
 /**
  * QUI-1209 — revisar y asignar impuestos sobre la tabla oficial (QUI-1208).
@@ -315,6 +320,7 @@ export class ProductTaxReviewService {
           : 'El nombre no alcanza para saber en qué categoría de la tabla va.',
         doubt: null,
         doubt_for: null,
+        asks_business: false,
         change: null,
       };
     }
@@ -354,6 +360,7 @@ export class ProductTaxReviewService {
       reason,
       doubt: status === 'correcto' ? null : (doubt?.text ?? null),
       doubt_for: status === 'correcto' ? null : (doubt?.for ?? null),
+      asks_business: status !== 'correcto' && doubt?.business === true,
       change,
     };
   }
@@ -873,6 +880,8 @@ export class ProductTaxReviewService {
       for: 'tienda',
       text: [text, condition].filter(Boolean).join(' '),
     });
+    // La condición de un plato (la franquicia) es del negocio entero.
+    const business = !!condition && wantedKind === 'prepared' && kind === 'prepared';
     const wanted = officialTaxKey(tax.data);
     // Una palabra de más puede sacar al producto de un trato especial, no de la
     // tarifa general. Un plato se reconoce por su tipo, no por cómo se llame.
@@ -891,12 +900,15 @@ export class ProductTaxReviewService {
           `Está clasificado como «${category.name}», pero hoy tiene otro impuesto y quizá alguien lo corrigió. Confirma que sí es «${category.name}» antes de bajárselo.`,
         );
       }
-      return ask(
-        `El cambio le baja el impuesto. Confirma que es «${category.name}» antes de hacerlo.`,
-      );
+      return {
+        ...ask(
+          `El cambio le baja el impuesto. Confirma que es «${category.name}» antes de hacerlo.`,
+        ),
+        business,
+      };
     }
     if (condition && (confidence !== 'alta' || /\buvt\b/i.test(condition))) {
-      return ask('Confirma esto antes de cambiarlo:');
+      return { ...ask('Confirma esto antes de cambiarlo:'), business };
     }
     return null;
   }
