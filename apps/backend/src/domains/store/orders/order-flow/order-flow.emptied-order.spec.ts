@@ -1,4 +1,6 @@
 import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
+import { findReplacementInvoiceBlock } from '../utils/invoice-lock.util';
+import { CreditSaleReplacementService } from './services/credit-sale-replacement.service';
 import { Prisma } from '@prisma/client';
 import { customerCreditAmount } from '../../payments/utils/credit-payment-legs.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
@@ -11,6 +13,8 @@ import {
   canFastTrack,
   canCreditPayment,
   canEditOrder,
+  canReactivate,
+  canReplaceCreditSale,
   isEmptiedReopen,
   pushEmptiedOrderExits,
 } from './order-action-policy.util';
@@ -374,6 +378,77 @@ describe('orden sin ítems activos — reglas puras', () => {
       expect(left(payments, [refund(10, 100, { refund_method: 'original_payment' })])).toEqual([[10, 0, 0], [11, 100, 100]]);
       expect(left(payments, [refund(10, 100, { refund_method: 'cash' })])).toEqual([[10, 100, 100], [11, 0, 0]]);
     });
+  });
+});
+
+describe('QUI-1341 — venta nueva en lugar de una venta a crédito sin productos', () => {
+  const credit = (over: Record<string, unknown> = {}) =>
+    snapshot({ state: 'pending_payment', payment_form: '2', total_paid: 0, ...UNPAID, ...over });
+  const off = (reason: string) => ({ enabled: false, reason });
+
+  it('se ofrece en toda venta a crédito sin productos, tenga o no abonos', () => {
+    expect(canReplaceCreditSale(credit())).toEqual({ enabled: true });
+    expect(
+      canReplaceCreditSale(credit({ total_paid: 40, payments: [pay(10, 'succeeded', 40)] })),
+    ).toEqual({ enabled: true });
+  });
+
+  it('no aplica de contado ni con productos vigentes', () => {
+    expect(canReplaceCreditSale(credit({ payment_form: '1' })).enabled).toBe(false);
+    expect(canReplaceCreditSale(credit({ order_items: [{ quantity: 1 }] })).enabled).toBe(false);
+    const actions: any[] = [];
+    pushEmptiedOrderExits(actions, snapshot(), ADMIN);
+    expect(actions.map((a) => a.code)).not.toContain('replace_credit_sale');
+  });
+
+  it.each([
+    [{ replacementInvoiceBlock: 'issued' }, 'ORD_INVOICED_LOCKED_001'],
+    [{ replacementInvoiceBlock: 'draft' }, 'ORD_EMPTIED_DRAFT_INVOICE_001'],
+    [{ continues_in: { id: 9 } }, 'ORD_EMPTIED_CONTINUED_001'],
+    [{ openServiceSession: true }, 'ORD_EMPTIED_SERVICE_SESSION_001'],
+    [{ undeliveredDispatchNote: true }, 'ORD_EMPTIED_DISPATCH_PENDING_001'],
+    [{ refunds: [refund(10, 5, { state: 'processing' })] }, 'ORD_EMPTIED_REFUND_PENDING_001'],
+    [{ lodging_folio: { id: 1 } }, 'ORD_RESERVATION_LOCKED_001'],
+  ])('bloqueada con su motivo: %j', (over, reason) => {
+    expect(canReplaceCreditSale(credit(over))).toEqual(off(reason));
+    const actions: any[] = [];
+    pushEmptiedOrderExits(actions, credit(over), ADMIN);
+    expect(actions.find((a) => a.code === 'replace_credit_sale')).toMatchObject(off(reason));
+  });
+
+  it('una venta a crédito reemplazada no se reactiva: reviviría la deuda; las demás sí', () => {
+    const cancelled = { state: 'cancelled', payment_form: '2' };
+    expect(canReactivate({ ...cancelled, continues_in: { id: 9 } })).toEqual(
+      off('ORD_EMPTIED_CONTINUED_001'),
+    );
+    expect(canReactivate({ ...cancelled, continues_in: null })).toEqual({ enabled: true });
+    expect(canReactivate({ state: 'cancelled', payment_form: '1', continues_in: { id: 9 } })).toEqual({
+      enabled: true,
+    });
+  });
+
+  it.each([
+    ['sin factura', [], null],
+    ['borrador', [{ status: 'draft', invoice_type: 'sales_invoice' }], 'draft'],
+    ['aceptada', [{ id: 5, status: 'accepted', invoice_type: 'sales_invoice', total_amount: D(100) }], 'issued'],
+    ['acreditada en parte', [{ id: 5, status: 'accepted', invoice_type: 'sales_invoice', total_amount: D(100) }], 'issued', 60],
+    ['acreditada completa', [{ id: 5, status: 'accepted', invoice_type: 'sales_invoice', total_amount: D(100) }], null, 100],
+    ['rechazada', [{ status: 'rejected', invoice_type: 'sales_invoice' }], 'issued'],
+    ['documento equivalente POS', [{ status: 'accepted', invoice_type: 'pos_equivalent_document' }], 'issued'],
+  ])('factura %s', async (_name, rows: any[], expected, credited = 0) => {
+    const notes = credited ? [{ related_invoice_id: 5, total_amount: D(credited) }] : [];
+    const findMany = async ({ where }: any) => (where.invoice_type === 'credit_note' ? notes : rows);
+    const prisma: any = { invoices: { findMany } };
+    expect(await findReplacementInvoiceBlock(prisma, { id: 1, store_id: 1 })).toBe(expected);
+  });
+
+  it('si la cancelación falla no tumba la venta nueva: informa que la anterior sigue por cancelar', async () => {
+    const orderFlow = { cancelOrder: jest.fn().mockRejectedValue(new Error('caja cerrada')) };
+    const service = new CreditSaleReplacementService(orderFlow as any);
+    (service as any).logger = { error: jest.fn() };
+    await expect(
+      service.cancelReplaced({ id: 1, order_number: 'A-1' }, { order_number: 'A-2' }),
+    ).resolves.toEqual({ id: 1, order_number: 'A-1', cancelled: false, warnings: [] });
   });
 });
 

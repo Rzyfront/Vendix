@@ -911,6 +911,17 @@ export class CreatePosPaymentDto {
   table_session_id?: number;
 
   /**
+   * QUI-1341 — venta a crédito sin productos que esta venta reemplaza. Al
+   * confirmarse, la anterior se cancela (deuda, cuotas y abonos) y las dos quedan
+   * enlazadas. Solo para el mismo cliente y con una venta que queda en firme.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  replaces_order_id?: number;
+
+  /**
    * QUI-535 — optional table id for the restaurant POS.
    *
    * Mutually exclusive with `table_session_id`, and they encode two
@@ -993,6 +1004,8 @@ export interface PosPaymentWithholdingSummary {
 export class PosPaymentResponseDto {
   success: boolean;
   message: string;
+  /** QUI-1341 — venta a crédito que esta reemplazó (`cancelled: false` = sigue por cancelar). */
+  replaced_order?: { id: number; order_number: string; cancelled: boolean; warnings: string[] };
   /** Prior status only when POS opened a new table session during this charge. */
   previous_table_status?: table_status_enum;
   order?: {

@@ -28,6 +28,7 @@ import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import {
   assertOrderNotInvoiceLocked,
   findReopenInvoiceBlock,
+  findReplacementInvoiceBlock,
   isOrderInvoiceLocked,
 } from './utils/invoice-lock.util';
 import {
@@ -2759,8 +2760,12 @@ export class OrdersService {
           reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, id),
           undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, id),
           openServiceSession: await hasOpenServiceSession(this.prisma, id),
+          ...(order.payment_form === '2'
+            ? { replacementInvoiceBlock: await findReplacementInvoiceBlock(this.prisma, order) }
+            : {}),
         }
-      : {};
+      : // QUI-1341 — una venta reemplazada por otra no se reactiva.
+        { continues_in: links.continues_in };
     // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
     const uncredited_invoices = isEmptiedOrder(order)
       ? await findUncreditedInvoices(this.prisma, { id, store_id: (order as any).store_id })

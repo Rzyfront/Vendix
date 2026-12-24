@@ -1,5 +1,6 @@
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { findUncreditedInvoices } from './uncredited-invoices.util';
 
 /**
  * Bloqueo por factura — con un documento de venta VIGENTE (`validated`,
@@ -70,4 +71,33 @@ export async function findReopenInvoiceBlock(
   });
   if (invoices.length === 0) return null;
   return invoices.some((invoice) => invoice.status !== 'draft') ? 'issued' : 'draft';
+}
+
+/**
+ * QUI-1341 — factura que impide reemplazar una venta a crédito sin ítems
+ * activos. Una factura que su nota crédito ya cubrió completa no está vigente y
+ * no bloquea. La rechazada por la DIAN y el documento equivalente POS sí: no
+ * tienen nota crédito que los cierre.
+ */
+export async function findReplacementInvoiceBlock(
+  prisma: Pick<StorePrismaService, 'invoices'>,
+  order: { id: number; store_id: number },
+): Promise<'issued' | 'draft' | null> {
+  const invoices = await prisma.invoices.findMany({
+    where: {
+      order_id: order.id,
+      invoice_type: {
+        in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
+      },
+      status: { notIn: ['voided', 'cancelled'] },
+    },
+    select: { status: true, invoice_type: true },
+  });
+  const issued = invoices.filter((invoice) => invoice.status !== 'draft');
+  const creditable = (invoice: (typeof invoices)[number]) =>
+    invoice.invoice_type !== 'pos_equivalent_document' &&
+    ['accepted', 'validated', 'sent'].includes(invoice.status);
+  if (issued.some((invoice) => !creditable(invoice))) return 'issued';
+  if (issued.length > 0 && (await findUncreditedInvoices(prisma, order)).length > 0) return 'issued';
+  return invoices.length > issued.length ? 'draft' : null;
 }

@@ -112,6 +112,7 @@ import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import {
   assertOrderNotInvoiceLocked,
   findReopenInvoiceBlock,
+  findReplacementInvoiceBlock,
   isOrderInvoiceLocked,
 } from '../utils/invoice-lock.util';
 import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
@@ -6101,8 +6102,13 @@ export class OrderFlowService {
             reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, orderId),
             undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, orderId),
             openServiceSession: await hasOpenServiceSession(this.prisma, orderId),
-            continues_in: (await findOrderLinks(this.prisma, orderId)).continues_in,
+            ...(order.payment_form === '2'
+              ? { replacementInvoiceBlock: await findReplacementInvoiceBlock(this.prisma, order) }
+              : {}),
           }
+        : {}),
+      ...(isEmptiedOrder(order) || (state === 'cancelled' && order.payment_form === '2')
+        ? { continues_in: (await findOrderLinks(this.prisma, orderId)).continues_in }
         : {}),
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
@@ -10310,19 +10316,10 @@ export class OrderFlowService {
     // efectivo), sin la consulta: `getOrder` ya trae el método de cada pago.
     // QUI-893 r2: solo si ese efectivo entró al cajón (dejó su `sale`); un
     // cobro hecho con la caja apagada no saca nada del cajón al cancelar.
-    await this.assertCashSessionForCashOut(async () => {
-      const cashIds = (emptiedSettlement?.payments ?? order.payments)
-        .filter(
-          (payment) =>
-            payment.state === 'succeeded' &&
-            !isDepositAdvancePayment(payment.transaction_id) &&
-            (CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
-              payment.store_payment_method?.system_payment_method?.type ?? '',
-            ),
-        )
-        .map((payment) => payment.id);
-      return (await this.cashPaymentIdsInDrawer(orderId, cashIds)).size > 0;
-    });
+    await this.assertCashSessionForCancellation(
+      orderId,
+      emptiedSettlement?.payments ?? order.payments,
+    );
 
     // cod-auto-invoicing S5 — nota crédito TOTAL confirmada por el operador,
     // ANTES del claim: el gate DIAN de la transacción exige la nota `accepted`.
@@ -11384,10 +11381,6 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     previousOrderId: number,
   ): Promise<{ id: number; order_number: string }> {
-    const history = this.orderHistoryService;
-    if (!history) {
-      throw new InternalServerErrorException('OrderHistoryService no disponible para enlazar la orden nueva');
-    }
     const previous = await this.getOrder(previousOrderId, tx);
     const { store_id } = previous;
     // Una mesa que ya cerró no se vuelve a abrir: la orden va sin mesa.
@@ -11440,22 +11433,61 @@ export class OrderFlowService {
         );
       }
     }
+    await this.linkContinuationInTx(tx, previous, created);
+    return created;
+  }
+
+  /** Enlace entre la orden anterior y la que siguió, en el historial de las dos. */
+  async linkContinuationInTx(
+    tx: Prisma.TransactionClient,
+    previous: {
+      id: number;
+      order_number: string;
+      store_id: number;
+      stores?: { organization_id: number } | null;
+    },
+    next: { id: number; order_number: string },
+  ): Promise<void> {
+    if (!this.orderHistoryService) {
+      throw new InternalServerErrorException('OrderHistoryService no disponible para enlazar la orden nueva');
+    }
     const link = {
-      storeId: store_id,
+      storeId: previous.store_id,
       organizationId: previous.stores?.organization_id,
       type: 'order_continued' as const,
     };
-    await history.record(tx, {
+    await this.orderHistoryService.record(tx, {
       ...link,
-      orderId: previousOrderId,
-      payload: { to_order_id: created.id, to_order_number: created.order_number },
+      orderId: previous.id,
+      payload: { to_order_id: next.id, to_order_number: next.order_number },
     });
-    await history.record(tx, {
+    await this.orderHistoryService.record(tx, {
       ...link,
-      orderId: created.id,
-      payload: { from_order_id: previousOrderId, from_order_number: previous.order_number },
+      orderId: next.id,
+      payload: { from_order_id: previous.id, from_order_number: previous.order_number },
     });
-    return created;
+  }
+
+  /**
+   * QUI-1341 — lo que `cancelOrder` exigiría para cancelar esta orden sin ítems
+   * activos, sin escribir nada. Se revisa con la orden bloqueada antes de crear
+   * la venta que la reemplaza, para no descubrir el bloqueo después.
+   */
+  async assertEmptiedCancellableInTx(
+    tx: Prisma.TransactionClient,
+    order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+  ): Promise<void> {
+    assertNoActiveFinancialSplit(order);
+    await this.assertNoOpenTableForDraft(order, tx);
+    await assertNoLiveDepositAdvanceOf(tx, order.id);
+    const settlement = await this.resolveEmptiedCancellation(order, tx);
+    if (!settlement) throw new VendixHttpException(ErrorCodes.ORD_REPLACE_NOT_AVAILABLE_001);
+    await this.resolveCancelPaymentLegs(
+      this.emptiedLegsInput(order, settlement),
+      tx,
+      settlement.remainders,
+    );
+    await this.assertCashSessionForCancellation(order.id, settlement.payments);
   }
 
   /** QUI-1311 — la mesa abierta pasó a otra orden: el mapa de mesas la recarga. */
@@ -11618,6 +11650,26 @@ export class OrderFlowService {
    * mayoritario (venta con tarjeta, orden sin cobrar, cancelación desde un
    * webhook de pago rechazado).
    */
+  /** Caja que exige cancelar: solo si su efectivo entró a un cajón. */
+  private async assertCashSessionForCancellation(
+    orderId: number,
+    payments: Awaited<ReturnType<OrderFlowService['getOrder']>>['payments'],
+  ): Promise<void> {
+    await this.assertCashSessionForCashOut(async () => {
+      const cashIds = payments
+        .filter(
+          (payment) =>
+            payment.state === 'succeeded' &&
+            !isDepositAdvancePayment(payment.transaction_id) &&
+            (CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
+              payment.store_payment_method?.system_payment_method?.type ?? '',
+            ),
+        )
+        .map((payment) => payment.id);
+      return (await this.cashPaymentIdsInDrawer(orderId, cashIds)).size > 0;
+    });
+  }
+
   /**
    * QUI-893 — gate de caja para salidas de dinero ejecutadas por personal
    * (anular pago, cancelar orden). Sin usuario en contexto (webhook/job) no
@@ -12488,6 +12540,11 @@ export class OrderFlowService {
           `Cannot reactivate order in state '${order.state}'. ` +
             `Reactivation is only allowed from 'cancelled'.`,
         );
+      }
+
+      // QUI-1341 — otra venta la reemplazó: reactivarla reviviría la deuda anulada.
+      if (order.payment_form === '2' && (await findOrderLinks(tx, orderId)).continues_in) {
+        throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_CONTINUED_001);
       }
 
       // 3. Resolve target state from previous_state metadata.
