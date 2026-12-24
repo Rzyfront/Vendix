@@ -1399,6 +1399,156 @@ describe('ProductsService', () => {
     );
   });
 
+  describe('QUI-1209 — registro del cambio de impuesto', () => {
+    const iva = {
+      id: 3,
+      name: 'IVA 19%',
+      tax_type: 'iva',
+      is_inclusive: true,
+      tax_rates: [{ is_inclusive: true, store_id: 1 }],
+    };
+    const inc = { ...iva, id: 4, name: 'Consumo 8%', tax_type: 'inc' };
+    const row = (tax_category_id: number, name: string) => ({
+      tax_category_id,
+      is_inclusive: true,
+      tax_categories: { name },
+    });
+    const expected = {
+      assignments: [{ tax_category_id: 4, name: 'Consumo 8%', is_inclusive: true }],
+      iva_excluded: false,
+      fiscal_category_code: null,
+    };
+    const taxLogs = () =>
+      mockPrismaService.audit_logs.create.mock.calls
+        .map((call) => call[0].data)
+        .filter((data) => data.action === 'PRODUCT_TAX_CHANGED');
+
+    function arrange(before: unknown[], after: unknown[], catalog = [iva]) {
+      const existing = {
+        id: 1,
+        store_id: 1,
+        name: 'Queso campesino',
+        base_price: 20000,
+        iva_excluded: false,
+        fiscal_category_code: null,
+        usage_nature: 'sale',
+        is_ingredient: false,
+        is_sellable: true,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+      mockPrismaService.products.findFirst.mockResolvedValue(existing);
+      mockPrismaService.products.update.mockResolvedValue(existing);
+      mockPrismaService.products.updateMany.mockResolvedValue({ count: 1 });
+      mockPrismaService.tax_categories.findMany.mockResolvedValue(catalog);
+      const assignments = mockPrismaService.product_tax_assignments as Record<
+        string,
+        jest.Mock
+      >;
+      let written = false;
+      const write = jest.fn().mockImplementation(async () => {
+        written = true;
+        return { count: 1 };
+      });
+      assignments.upsert = write;
+      assignments.deleteMany = write;
+      assignments.createMany = write;
+      assignments.findMany = jest
+        .fn()
+        .mockImplementation(async () => (written ? after : before));
+      mockSettingsService.getFiscalData.mockResolvedValueOnce({
+        tax_regime: 'COMUN',
+      });
+      mockPrismaService.$transaction.mockImplementation((callback) =>
+        callback(mockPrismaService),
+      );
+      mockPrismaService.audit_logs.create.mockClear();
+      return write;
+    }
+
+    const save = (
+      dto: Partial<UpdateProductDto>,
+      tax_change?: Record<string, unknown>,
+    ) =>
+      service.update(1, dto as UpdateProductDto, {
+        lean: true,
+        skip_embedding_event: true,
+        ...(tax_change && { tax_change: tax_change as any }),
+      });
+
+    it('desde el formulario queda como manual, con antes y después', async () => {
+      arrange([row(4, 'Consumo 8%')], [row(3, 'IVA 19%')]);
+      await save({ tax_category_ids: [3] });
+      expect(taxLogs()).toHaveLength(1);
+      expect(taxLogs()[0]).toMatchObject({
+        store_id: 1,
+        resource: 'products',
+        resource_id: 1,
+        old_values: { assignments: [{ tax_category_id: 4, name: 'Consumo 8%' }] },
+        new_values: { assignments: [{ tax_category_id: 3, name: 'IVA 19%' }] },
+        metadata: { via: 'manual', product_name: 'Queso campesino' },
+      });
+      expect(taxLogs()[0]).toHaveProperty('user_id');
+    });
+
+    it.each(['excel', 'vex'])('por %s guarda la vía y el lote', async (via) => {
+      arrange([row(4, 'Consumo 8%')], [row(3, 'IVA 19%')]);
+      await save(
+        { tax_category_ids: [3] },
+        { via, batch_id: 'lote', reason: 'motivo', expected },
+      );
+      expect(taxLogs()[0].metadata).toMatchObject({
+        via,
+        batch_id: 'lote',
+        reason: 'motivo',
+      });
+    });
+
+    it('volver a guardar el mismo impuesto, o solo el nombre, no registra', async () => {
+      arrange([row(3, 'IVA 19%')], [row(3, 'IVA 19%')]);
+      await save({ tax_category_ids: [3] });
+      await save({ name: 'Otro nombre' });
+      expect(taxLogs()).toHaveLength(0);
+    });
+
+    it('marcar excluido de IVA también se registra', async () => {
+      arrange([], []);
+      await save({ iva_excluded: true });
+      expect(taxLogs()[0]).toMatchObject({
+        old_values: { iva_excluded: false },
+        new_values: { iva_excluded: true },
+      });
+    });
+
+    it('si ya no está como se aprobó, 409 y no escribe impuestos', async () => {
+      const write = arrange([row(3, 'IVA 19%')], []);
+      await expect(
+        save({ tax_category_ids: [3] }, { via: 'vex', expected }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+      mockPrismaService.products.updateMany.mockResolvedValue({ count: 0 });
+      await expect(
+        save({ tax_category_ids: [3] }, { via: 'vex', expected }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+      expect(write).not.toHaveBeenCalled();
+      expect(taxLogs()).toHaveLength(0);
+    });
+
+    it('deshacer devuelve una combinación antigua que hoy no se podría elegir', async () => {
+      const both = [row(3, 'IVA 19%'), row(4, 'Consumo 8%')];
+      arrange([row(3, 'IVA 19%')], both, [iva, inc]);
+      await save({ tax_category_ids: [3, 4] }, { via: 'revert', batch_id: 'r' });
+      expect(taxLogs()[0].metadata).toMatchObject({ via: 'revert' });
+
+      arrange([row(3, 'IVA 19%')], both, [iva, inc]);
+      await expect(save({ tax_category_ids: [3, 4] })).rejects.toMatchObject({
+        errorCode: 'PROD_TAX_COMBO_001',
+      });
+    });
+  });
+
   // r5 H2 — el formulario de producto reenvía siempre account_code (y el de
   // cada variante). Al editar, los códigos ya guardados en el producto y sus
   // variantes no se vuelven a juzgar: un producto con una cuenta anterior a la
