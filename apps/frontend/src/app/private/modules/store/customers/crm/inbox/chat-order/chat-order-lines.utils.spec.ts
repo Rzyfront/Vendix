@@ -10,6 +10,7 @@ import {
   paymentsIssue,
   returnedLines,
   reviewRequests,
+  stillPending,
   touch,
   unappliedRequests,
   unmatchedRequests,
@@ -80,6 +81,38 @@ describe('chat order lines (QUI-1312)', () => {
     expect(lineNote(line, taken)).toBe('rosada');
     expect(lineNote(line, { ...taken, option_ids: [] })).toBe('bbq, rosada');
     expect(lineNote(line, all(line))).toBe('');
+  });
+
+  it('the product it already has is only confirmed, with everything of the line', () => {
+    const line: ChatOrderLine = {
+      ...withProduct(lineFromDraft(draftLine()), 2),
+      variant_id: 22,
+      option_ids: [5, 6],
+      option_notes: [{ option_id: 6, note: 'aparte' }],
+      note: 'bien asada',
+      measure: { label: '300 g', request: { quantity: 300 } },
+      touched: ['options', 'note', 'quantity'],
+    };
+    expect(withProduct(line, 2)).toEqual({ ...line, touched: ['options', 'note', 'quantity', 'product'] });
+    expect(withProduct(line, 1).option_ids).toEqual([]);
+  });
+
+  it('an add-on to review stays until the choice answers it, also after a new reading', () => {
+    const [first] = draftLine().candidates;
+    const draft = draftLine({
+      additions: ['doble queso'],
+      candidates: [{ ...first, option_ids: [5], matched_additions: [{ option_id: 5, text: 'doble queso' }], unmatched_additions: ['doble queso'], review_additions: ['doble queso'] }],
+    });
+    const line = lineFromDraft(draft);
+    const taking = (option_ids: number[], ...option_names: string[]) => ({ product_name: 'Hamburguesa', option_ids, option_names });
+    const before = taking([5], 'Queso');
+    expect(stillPending(line, before, taking([5, 8], 'Queso', 'Medio'))).toEqual(['doble queso']);
+    expect(stillPending(line, before, taking([9], 'Queso doble'))).toEqual([]);
+    const chosen = { ...line, touched: touch(line, 'options'), pending_additions: ['doble queso'] };
+    expect(lineNote(chosen, before)).toBe('sin cebolla, doble queso');
+    expect(reviewRequests(mergeLines([chosen], [], [draft])[0], before)).toEqual(['doble queso']);
+    const [gone] = mergeLines([chosen], [], [draftLine()]);
+    expect(reviewRequests(gone, before)).toEqual([]);
   });
 
   it('the variant the name of the product already says is not missing', () => {

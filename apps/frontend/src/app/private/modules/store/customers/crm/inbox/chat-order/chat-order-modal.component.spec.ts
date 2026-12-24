@@ -282,7 +282,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     }
   }
 
-  async function open(chat: CrmConversation = conversation): Promise<void> {
+  async function open(chat: CrmConversation = conversation, realAddOns = false): Promise<void> {
     TestBed.configureTestingModule({
       imports: [ChatOrderModalComponent],
       providers: [
@@ -323,7 +323,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
           useValue: {
             buildDraftPayload: (state: ReturnType<PosCartService['cartState']>, _user: number, _alias: undefined, shipping: { deliveryType: string } | null, takeaway = false) => ({
               customer_id: state.customer?.id,
-              items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes, ...(takeaway ? { is_takeaway: true } : {}) })),
+              items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes, ...(i.option_ids?.length ? { option_ids: i.option_ids } : {}), ...(i.option_notes?.length ? { option_notes: i.option_notes } : {}), ...(takeaway ? { is_takeaway: true } : {}) })),
               tiers: state.items.map((i) => i.applied_price_tier_id ?? null),
               ...(shipping ? { delivery_type: shipping.deliveryType } : {}),
             }),
@@ -373,7 +373,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         imports: [
           PosShippingStepComponent,
           PosCustomerSelectorComponent,
-          PosOptionSelectorComponent,
+          ...(realAddOns ? [] : [PosOptionSelectorComponent]),
           PosVariantSelectorComponent,
           CustomerModalComponent,
           ContactMatchModalComponent,
@@ -987,6 +987,184 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       await press('create-order');
       expect(notes()).toEqual(['sin cebolla']);
     });
+  });
+
+  describe('editing a line already made never loses what was asked', () => {
+    const option = (id: number, name: string, price_delta = 0) => ({ id, name, price_delta });
+    const EXTRAS = {
+      id: 1, name: 'Extras', min_select: 0, max_select: 2, is_required: false, scope: 'per_unit',
+      options: [option(5, 'Queso', 3000), option(6, 'Tocineta', 4000), option(7, 'Maíz', 1000)],
+    };
+    const DONENESS = {
+      id: 2, name: 'Término', min_select: 1, max_select: 1, is_required: true, scope: 'per_unit',
+      options: [option(8, 'Medio'), option(9, 'Bien asada')],
+    };
+    const [burger, coke] = draftOf().lines;
+    const QUESO = { option_id: 5, text: 'queso' };
+
+    const asking = (...matched_additions: Array<{ option_id: number; text: string }>) =>
+      inbox.orderDraft.and.returnValue(
+        of(draftOf({
+          delivery: { type: null, address: null, city: null, phrase: null },
+          lines: [{
+            ...burger,
+            quantity: 1,
+            status: 'doubtful',
+            additions: matched_additions.map(({ text: said }) => said),
+            candidates: [
+              { ...burger.candidates[0], option_ids: matched_additions.map(({ option_id }) => option_id), matched_additions },
+              coke.candidates[0],
+            ],
+          }],
+        })),
+      );
+
+    beforeEach(() => {
+      settings = { product_options: { enabled: true } };
+      optionGroups.and.returnValue(of([EXTRAS]));
+      asking(QUESO);
+    });
+
+    const selector = () => document.querySelector<HTMLElement>('app-pos-option-selector');
+    const buttons = () => Array.from(selector()!.querySelectorAll<HTMLButtonElement>('button'));
+    const ticked = () =>
+      buttons().filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent!.trim().split(/\s+\+/)[0]);
+    const tap = async (label: string) => {
+      buttons().find((b) => b.textContent!.includes(label))!.click();
+      await settle();
+    };
+    const write = async (name: string, value: string) => {
+      const field = selector()!.querySelector<HTMLInputElement>(`input[aria-label="Nota para ${name}"]`)!;
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+      await settle();
+    };
+    const noteOf = (name: string) =>
+      selector()!.querySelector<HTMLInputElement>(`input[aria-label="Nota para ${name}"]`)?.value;
+    const item = () => (sent().sale['items'] as Array<Record<string, unknown>>)[0];
+
+    it('an optional group opens with the add-on of the message and adds another', async () => {
+      await open(conversation, true);
+      expect(text('order-total')).toContain('23000');
+      await press('line-options');
+      expect(ticked()).toEqual(['Queso']);
+      await tap('Tocineta');
+      await tap('Agregar');
+      expect(selector()).toBeNull();
+      expect(text('line-options')).toContain('Queso, Tocineta');
+      expect(text('order-total')).toContain('27000');
+      await press('create-order');
+      expect(item()['option_ids']).toEqual([5, 6]);
+    });
+
+    it('opening and confirming without touching anything leaves the same order', async () => {
+      await open(conversation, true);
+      await press('line-options');
+      await tap('Agregar');
+      expect(text('order-total')).toContain('23000');
+      await press('create-order');
+      expect(item()['option_ids']).toEqual([5]);
+      expect(item()['notes']).toBe('sin cebolla');
+    });
+
+    it('completing a mandatory group keeps the add-on and says the one that did not fit', async () => {
+      optionGroups.and.returnValue(of([{ ...EXTRAS, max_select: 1 }, DONENESS]));
+      asking(QUESO, { option_id: 7, text: 'maíz' });
+      await open(conversation, true);
+      expect(text('line-issue')).toContain('Falta elegir: Término');
+      await press('line-options');
+      expect(ticked()).toEqual(['Queso']);
+      await tap('Medio');
+      await tap('Agregar');
+      expect(all('line-issue').length).toBe(0);
+      expect(text('line-options')).toContain('Queso, Medio');
+      expect(text('line-review-additions')).toContain('maíz');
+      await press('create-order');
+      expect(item()['option_ids']).toEqual([5, 8]);
+      expect(item()['notes']).toBe('sin cebolla, maíz');
+    });
+
+    it('choosing the one that did not fit answers it', async () => {
+      optionGroups.and.returnValue(of([{ ...EXTRAS, max_select: 1 }]));
+      asking(QUESO, { option_id: 7, text: 'maíz' });
+      await open(conversation, true);
+      await press('line-options');
+      await tap('Maíz');
+      await tap('Agregar');
+      expect(all('line-review-additions').length).toBe(0);
+      await press('create-order');
+      expect(item()['option_ids']).toEqual([7]);
+      expect(item()['notes']).toBe('sin cebolla');
+    });
+
+    it('the notes of each add-on are there when it opens again', async () => {
+      await open(conversation, true);
+      await press('line-options');
+      await write('Queso', 'aparte');
+      await tap('Agregar');
+      await press('line-options');
+      expect(noteOf('Queso')).toBe('aparte');
+      await tap('Tocineta');
+      await write('Tocineta', 'crocante');
+      await tap('Agregar');
+      await press('create-order');
+      expect(item()['option_notes']).toEqual([
+        { option_id: 5, note: 'aparte' },
+        { option_id: 6, note: 'crocante' },
+      ]);
+    });
+
+    it('a new price of the order does not reset what is being chosen', async () => {
+      await open(conversation, true);
+      await press('line-options');
+      await tap('Tocineta');
+      fixture.componentInstance['lines'].update((lines) => lines.map((line) => ({ ...line })));
+      await settle();
+      expect(ticked()).toEqual(['Queso', 'Tocineta']);
+    });
+
+    it('tapping the product it already has only confirms it', async () => {
+      await open(conversation, true);
+      await press('line-options');
+      await tap('Tocineta');
+      await write('Tocineta', 'crocante');
+      await tap('Agregar');
+      expect(text('line-match')).toContain('Revisa');
+      await press('line-candidate', 0);
+      expect(text('line-match')).toBe('97 %');
+      expect(text('order-total')).toContain('27000');
+      await press('create-order');
+      expect(item()['option_ids']).toEqual([5, 6]);
+      expect(item()['option_notes']).toEqual([{ option_id: 6, note: 'crocante' }]);
+    });
+
+    it('the same variant again keeps the weight; another one asks for it', async () => {
+      await open();
+      const window = fixture.componentInstance;
+      const measure = { label: '300 g', request: { quantity: 300 } };
+      window['lines'].update(([line]) => [{ ...line, variant_id: 21, measure }]);
+      const choose = (id: number) => {
+        window['variantFor'].set(window['lines']()[0].key);
+        window['onVariant']({ id } as unknown as Parameters<(typeof window)['onVariant']>[0]);
+        return window['lines']()[0];
+      };
+      expect([choose(21).measure, choose(21).option_ids]).toEqual([measure, [5]]);
+      const other = choose(22);
+      expect([other.variant_id, other.measure, other.option_ids]).toEqual([22, null, [5]]);
+    });
+  });
+
+  it('the window cannot be edited while the order is being created', async () => {
+    const answer = new Subject<never>();
+    inbox.createOrder.and.returnValue(answer);
+    await open();
+    const content = all('chat-order-modal')[0];
+    expect(content.hasAttribute('inert')).toBeFalse();
+    await press('create-order');
+    expect(content.hasAttribute('inert')).toBeTrue();
+    answer.error({ status: 500 });
+    await settle();
+    expect(content.hasAttribute('inert')).toBeFalse();
   });
 
   describe('the data of the product is still loading or failed', () => {

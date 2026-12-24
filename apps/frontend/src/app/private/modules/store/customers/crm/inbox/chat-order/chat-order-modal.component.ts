@@ -87,6 +87,7 @@ import {
   paymentAmounts,
   paymentsIssue,
   returnedLines,
+  stillPending,
   touch,
   withProduct,
 } from './chat-order-lines.utils';
@@ -238,6 +239,11 @@ export class ChatOrderModalComponent implements OnInit {
   protected readonly priced = signal<ReadonlyMap<string, ChatOrderPricedLine>>(new Map());
   protected readonly variantFor = signal<string | null>(null);
   protected readonly optionsFor = signal<string | null>(null);
+  /** What the line had when its add-ons were opened: a new price never resets what is being chosen. */
+  protected readonly optionsInitial = signal<{ ids: number[]; notes: ChatOrderLine['option_notes'] }>({
+    ids: [],
+    notes: [],
+  });
   protected readonly variantLine = computed(() => this.lineOf(this.variantFor()));
   protected readonly optionsLine = computed(() => this.lineOf(this.optionsFor()));
   protected readonly variantProduct = computed(() => this.cart.product(this.variantLine()?.product_id ?? null));
@@ -597,27 +603,38 @@ export class ChatOrderModalComponent implements OnInit {
     const line = this.variantLine();
     this.variantFor.set(null);
     if (!line) return;
+    const variantId = Number(variant.id);
     this.updateLine({
       ...line,
-      variant_id: Number(variant.id),
-      measure: null,
+      variant_id: variantId,
+      // The weight already typed is only asked again for another variant.
+      measure: variantId === line.variant_id ? line.measure : null,
       touched: touch(line, 'product'),
     });
   }
 
   protected askOptions(line: ChatOrderLine): void {
-    if (this.cart.optionGroups(line.product_id).length) this.optionsFor.set(line.key);
+    if (!this.cart.optionGroups(line.product_id).length) return;
+    this.optionsInitial.set({
+      ids: this.cart.chosenOptions(line).map(({ option }) => option.id),
+      notes: line.option_notes,
+    });
+    this.optionsFor.set(line.key);
   }
 
   protected onOptions(selection: PosOptionSelection): void {
     const line = this.optionsLine();
     this.optionsFor.set(null);
     if (!line) return;
-    this.updateLine({
+    const next: ChatOrderLine = {
       ...line,
       option_ids: selection.option_ids,
       option_notes: selection.option_notes ?? [],
       touched: touch(line, 'options'),
+    };
+    this.updateLine({
+      ...next,
+      pending_additions: stillPending(line, this.cart.taken(line), this.cart.taken(next)),
     });
   }
 

@@ -9,7 +9,8 @@
   (closed)="closed.emit()"
   (cancel)="closed.emit()"
 >
-  <div class="flex flex-col gap-5" data-testid="chat-order-modal">
+  <!-- Lo que se cambie mientras se crea no entraría en la orden. -->
+  <div class="flex flex-col gap-5" data-testid="chat-order-modal" [attr.inert]="creating() ? '' : null">
     <!-- Mensajes -->
     <section id="chat-order-messages" class="vx-ai-surface rounded-xl p-3" aria-label="Mensajes usados">
       <div class="flex flex-wrap items-center gap-2">
@@ -448,6 +449,8 @@
     [productName]="product.name"
     [groups]="cart.optionGroups(+product.id)"
     [basePrice]="optionsBasePrice()"
+    [initialOptionIds]="optionsInitial().ids"
+    [initialNotes]="optionsInitial().notes"
     (confirmed)="onOptions($event)"
     (closed)="optionsFor.set(null)"
   ></app-pos-option-selector>

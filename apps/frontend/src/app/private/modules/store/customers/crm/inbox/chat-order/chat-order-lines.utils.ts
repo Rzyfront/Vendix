@@ -33,6 +33,8 @@ export interface ChatOrderLine {
   variant_id: number | null;
   option_ids: number[];
   option_notes: Array<{ option_id: number; note: string }>;
+  /** Asked for, not taken and not answered by the add-ons the person chose. */
+  pending_additions: string[];
   quantity: number;
   /** What was read or typed; see `lineNote` for the one that is saved. */
   note: string;
@@ -90,6 +92,7 @@ export function lineFromDraft(draft: ChatOrderDraftLine): ChatOrderLine {
     variant_id: best?.variant_id ?? null,
     option_ids: best?.option_ids ?? [],
     option_notes: [],
+    pending_additions: [],
     quantity: read.quantity,
     note: draft.note ?? '',
     measure: null,
@@ -117,6 +120,7 @@ export function manualLine(key: string): ChatOrderLine {
     variant_id: null,
     option_ids: [],
     option_notes: [],
+    pending_additions: [],
     quantity: 1,
     note: '',
     measure: null,
@@ -132,8 +136,12 @@ export const touch = (line: ChatOrderLine, ...fields: ChatOrderField[]): ChatOrd
   ...new Set([...line.touched, ...fields]),
 ];
 
-/** Another product for the line: its variant, add-ons and weight start over. */
+/**
+ * Another product for the line: its variant, add-ons and weight start over.
+ * The one it already had is only confirmed.
+ */
 export function withProduct(line: ChatOrderLine, productId: number): ChatOrderLine {
+  if (productId === line.product_id) return { ...line, touched: touch(line, 'product') };
   const candidate = line.candidates.find((c) => c.product_id === productId);
   return {
     ...line,
@@ -141,6 +149,7 @@ export function withProduct(line: ChatOrderLine, productId: number): ChatOrderLi
     variant_id: candidate?.variant_id ?? null,
     option_ids: candidate?.option_ids ?? [],
     option_notes: [],
+    pending_additions: [],
     measure: null,
     touched: touch(line, 'product').filter((field) => field !== 'options'),
     // The new product starts from the last reading: only the rest can be pending.
@@ -193,7 +202,7 @@ function droppedAdditions(line: ChatOrderLine, taken: ChatOrderTaken): string[] 
 
 /** What the customer asked for and the line does not represent. */
 export function unmatchedRequests(line: ChatOrderLine, taken: ChatOrderTaken): string[] {
-  // Choosing the add-ons answers for the ones the product has, not for the rest.
+  // Choosing the add-ons answers for the ones the product has, except the pending ones.
   const chosen = line.touched.includes('options');
   const candidate = line.candidates.find((c) => c.product_id === line.product_id);
   const variant = line.variant_id === null ? line.variant_text : null;
@@ -205,16 +214,37 @@ export function unmatchedRequests(line: ChatOrderLine, taken: ChatOrderTaken): s
           !chosen ||
           !(candidate?.review_additions.includes(text) || taken.option_names.some((name) => nameSays(name, text))),
       ),
-      ...(chosen ? [] : droppedAdditions(line, taken)),
+      ...(chosen ? line.pending_additions : droppedAdditions(line, taken)),
     ]),
   ];
 }
 
 /** Of those, the add-ons the product may have: the person decides. */
 export function reviewRequests(line: ChatOrderLine, taken: ChatOrderTaken): string[] {
-  if (line.touched.includes('options')) return [];
+  if (line.touched.includes('options')) return line.pending_additions;
   const candidate = line.candidates.find((c) => c.product_id === line.product_id);
   return [...new Set([...(candidate?.review_additions ?? []), ...droppedAdditions(line, taken)])];
+}
+
+/**
+ * Of the add-ons to review, the ones that the person's choice does not answer:
+ * opening the window for something else (a mandatory group) never drops them.
+ */
+export function stillPending(line: ChatOrderLine, before: ChatOrderTaken, after: ChatOrderTaken): string[] {
+  const candidate = line.candidates.find((c) => c.product_id === line.product_id);
+  const added = after.option_ids.filter((id) => !before.option_ids.includes(id));
+  return reviewRequests(line, before).filter(
+    (text) =>
+      !(candidate?.matched_additions ?? []).some((match) => match.text === text && added.includes(match.option_id)) &&
+      !after.option_names.some((name) => namesAll(name, text)),
+  );
+}
+
+/** Every word of the request, in any order: «Queso doble» answers «doble queso». */
+function namesAll(name: string, text: string): boolean {
+  const words = nameWords(name);
+  const wanted = nameWords(text).filter((word) => word.length > 2);
+  return nameSays(name, text) || (wanted.length > 0 && wanted.every((word) => words.includes(word)));
 }
 
 /**
@@ -397,6 +427,7 @@ function keepTouched(line: ChatOrderLine, before: ChatOrderLine): ChatOrderLine 
           variant_id: before.variant_id,
           option_ids: before.option_ids,
           option_notes: before.option_notes,
+          pending_additions: before.pending_additions.filter((text) => line.additions.includes(text)),
         }
       : {}),
     ...(has('quantity') ? { quantity: before.quantity } : {}),
