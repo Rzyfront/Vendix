@@ -1008,6 +1008,8 @@ jobs:
           src/domains/store/bulk-import/bulk-import.module.spec.ts
           src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
           src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
+          src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.spec.ts
+          src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
           src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
           src/domains/store/imports/match/import-existing.postgres.spec.ts
           src/domains/store/imports/cleanup/import-store-purge.spec.ts
