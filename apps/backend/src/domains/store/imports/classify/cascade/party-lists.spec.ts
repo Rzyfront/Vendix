@@ -24,11 +24,11 @@ function realCatalog(): RegistryCascadeTargetCatalog {
   return new RegistryCascadeTargetCatalog(registry);
 }
 
-async function targetOf(name: string, rows: string[][]) {
+async function targetOf(name: string, rows: string[][], context_hint?: string) {
   const service = new ImportCascadeService(realCatalog(), { openBudget: jest.fn(), askPayload: jest.fn() } as never, { check: jest.fn(), charge: jest.fn() } as never, undefined, undefined, {});
   const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: 's1', locator: name, rows });
   const result = await service.classify({
-    store_id: 1, organization_id: 1, run_id: 1, run_public_id: '00000000-0000-4000-8000-000000000001', user_id: 1, revision: 1, attempt: 1, ai_disabled: true,
+    store_id: 1, organization_id: 1, run_id: 1, run_public_id: '00000000-0000-4000-8000-000000000001', user_id: 1, revision: 1, attempt: 1, ai_disabled: true, context_hint,
     tables: [{ table_id: 't1', source_id: 1, table_key: 's1', locator: name, sheet_name: name, format: 'sheet', table }],
   } as never);
   const [out] = result.tables;
@@ -58,6 +58,62 @@ describe('Clientes, Proveedores y Productos con pocas columnas (u6-21)', () => {
       key: 'customers',
       asks: false,
     });
+  });
+
+  /** One optional column that suppliers know and customers do not is not a reason to be a supplier. */
+  const OPTIONAL_ONLY: string[][] = [
+    ['Nombre', 'NIT', 'Contacto', 'Teléfono'],
+    ['Nombre', 'NIT', 'Teléfono', 'Celular'],
+    ['Nombre', 'NIT', 'Celular', 'Correo', 'Notas'],
+    ['Nombre', 'NIT', 'Condiciones de pago'],
+  ];
+  const VALUES: Record<string, string[]> = {
+    Nombre: ['Distribuidora Andina SAS', 'Lácteos del Sur SAS'],
+    'Nombre cliente': ['Distribuidora Andina SAS', 'Lácteos del Sur SAS'],
+    'Nombre proveedor': ['Distribuidora Andina SAS', 'Lácteos del Sur SAS'],
+    Código: ['C-01', 'C-02'],
+    NIT: ['900123456', '901234567'],
+    Contacto: ['Ana Ruiz', 'Luis Díaz'],
+    Teléfono: ['6012345678', '6018765432'],
+    Celular: ['3001234567', '3007654321'],
+    Correo: ['ana@x.co', 'luis@x.co'],
+    Notas: ['Paga a tiempo', 'Llamar antes'],
+    'Condiciones de pago': ['30 días', '60 días'],
+    Moneda: ['COP', 'COP'],
+    'Días de entrega': ['3', '5'],
+  };
+  const list = (headers: string[]) => [headers, ...[0, 1].map((i) => headers.map((h) => VALUES[h][i]))];
+
+  it.each(OPTIONAL_ONLY.map((headers) => [headers.join(' · '), headers] as const))('%s: manda el nombre de la hoja; sin él, se pregunta', async (_what, headers) => {
+    expect(await targetOf('Clientes', list(headers))).toEqual({ key: 'customers', asks: false });
+    expect(await targetOf('Proveedores', list(headers))).toEqual({ key: 'suppliers', asks: false });
+    expect(await targetOf('Hoja1', list(headers))).toEqual({ key: null, asks: true });
+    expect(await targetOf('Clientes y proveedores', list(headers))).toEqual({ key: null, asks: true });
+  });
+
+  it('una columna que dice «cliente» o «proveedor» vale como el nombre de la hoja', async () => {
+    expect(await targetOf('Hoja1', list(['Nombre cliente', 'NIT', 'Teléfono', 'Notas']))).toEqual({ key: 'customers', asks: false });
+    expect(await targetOf('Clientes', list(['Nombre cliente', 'NIT', 'Teléfono', 'Notas']))).toEqual({ key: 'customers', asks: false });
+    expect(await targetOf('Hoja1', list(['Nombre proveedor', 'NIT', 'Teléfono']))).toEqual({ key: 'suppliers', asks: false });
+    // The sheet says one and the column the other.
+    expect(await targetOf('Clientes', list(['Nombre proveedor', 'NIT', 'Teléfono']))).toEqual({ key: null, asks: true });
+  });
+
+  it('con «Código»: sin nombre útil es de proveedores, que lo exige; en una hoja «Clientes» no', async () => {
+    const headers = ['Código', 'Nombre', 'NIT', 'Teléfono'];
+    expect(await targetOf('Hoja1', list(headers))).toEqual({ key: 'suppliers', asks: false });
+    expect(await targetOf('Clientes', list(headers))).toEqual({ key: 'customers', asks: false });
+  });
+
+  it('el nombre dice un módulo y las columnas no son de él: pregunta, nunca elige el otro', async () => {
+    expect(await targetOf('Clientes', list(['Nombre', 'NIT', 'Condiciones de pago', 'Moneda', 'Días de entrega']))).toEqual({ key: null, asks: true });
+    expect(await targetOf('Proveedores', list(['Nombre', 'Teléfono', 'Correo']))).toEqual({ key: null, asks: true });
+  });
+
+  it('sin nombre útil, la pantalla desde la que se abrió desempata', async () => {
+    const rows = list(['Nombre', 'NIT', 'Contacto', 'Teléfono']);
+    expect(await targetOf('Hoja1', rows, 'customers')).toEqual({ key: 'customers', asks: false });
+    expect(await targetOf('Hoja1', rows, 'suppliers')).toEqual({ key: 'suppliers', asks: false });
   });
 
   it('productos con código de barras y sin SKU → Productos', async () => {
