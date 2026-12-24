@@ -12,6 +12,19 @@ Sin equipos vinculados o sin reglas no interviene: todo se imprime con el cuadro
 La respuesta del paso 1 trae `jobs` (salen directo) y `browser_documents` (sin destino: la pantalla los imprime como
 siempre con `print-formats/render`; aceptan el mismo id).
 
+### Desde las pantallas
+
+Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` antes de abrir el cuadro:
+
+- **Comandas** (física e híbrida, al enviar, al pasar a preparación, a mano y correcciones), **ticket** y **factura POS**.
+- **Sigue en el navegador** lo que el servidor no puede armar desde un documento guardado o no tiene regla: cuenta de un
+  carrito sin guardar, ticket de una cuenta dividida, tiquete de reembolso, varias órdenes a la vez y despacho.
+- Sin equipos, sin regla, sin permiso o si el servidor rechaza el envío: el cuadro de siempre.
+- Si nadie contesta, se repite una vez con el mismo `request_id`. Si tampoco, se avisa la falla y **no** se imprime en el
+  navegador: la hoja pudo quedar en la cola. Volver a tocar «Imprimir» en dos minutos repite el mismo envío.
+- `notices` lleva los rótulos que el navegador le pone al tiquete: `pre_bill` («Pre-cuenta») y `fe_pending` («Copia
+  informativa»). El servidor los escribe en la hoja, y un reintento los conserva.
+
 ## Reglas de destino
 
 - Comanda: la impresora de su estación; si no tiene, la regla general de comandas.
