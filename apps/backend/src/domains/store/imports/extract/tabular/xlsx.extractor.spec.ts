@@ -387,6 +387,25 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     ]);
   });
 
+  it.each(['xlsx', 'xls'] as const)('%s: long numbers keep every digit, and the formats of a cell stay as they are seen', async (type) => {
+    const buffer = buildXlsx(
+      {
+        Hoja1: [
+          ['barras', 'sku', 'valor', 'ceros', 'peso', 'fecha', 'cientifico', 'corto'],
+          [7701234567890, 12345678901234, 123456789.12, 42, 0.125, 46085, 7701234567891, 0.1 + 0.2],
+          [-770123456789, 'SKU-7.70123E+12', 0.00000012, 7, 1.25, 46360, 1500, 12.5],
+        ],
+      },
+      type,
+      { formats: { D2: '00000', D3: '00000', E2: '0.000', E3: '0.000', F2: 'm/d/yy', F3: 'm/d/yy', G2: '0.00E+00', G3: '0.00E+00' } },
+    );
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer, `lista.${type}`), ctx));
+    expect(rowsOf(chunks).slice(1)).toEqual([
+      ['7701234567890', '12345678901234', '123456789.12', '00042', '0.125', '3/4/26', '7701234567891', '0.3'],
+      ['-770123456789', 'SKU-7.70123E+12', '0.00000012', '00007', '1.250', '12/4/26', '1500', '12.5'],
+    ]);
+  });
+
   it('hands the merged ranges of each sheet in its first chunk only (u6-24)', async () => {
     const wb = XLSX.utils.book_new();
     const long = [['Categoría', 'Producto'], ...Array.from({ length: 1_500 }, (_, i) => [i ? '' : 'Granos', `P${i}`])];
