@@ -1023,38 +1023,55 @@ export function dateOnlyFilter(
 }
 
 /**
- * Filter by FISCAL day over `invoices.issue_date`, which mixes real instants
- * with bare calendar dates stored as naive UTC midnight. Follows the same split
+ * Filter over a column that mixes real instants with bare calendar dates stored
+ * as naive UTC midnight (`invoices.issue_date`, `purchase_orders.order_date`).
+ * An instant is compared in the store timezone; a bare date belongs to the day
+ * it says, whatever hour is asked, because it has none.
+ */
+export function mixedDateFilter<C extends string>(
+  column: C,
+  from: string | null | undefined,
+  to: string | null | undefined,
+  tz: string,
+): { OR: Array<Record<C, Record<string, unknown>>> } | undefined {
+  const instants = localInstantFilter(from, to, tz);
+  if (!instants) return undefined;
+  const on = (condition: Record<string, unknown>) =>
+    ({ [column]: condition }) as Record<C, Record<string, unknown>>;
+  const naive = (value: string, plus = 0) => {
+    // tz-audit:ignore — naive midnight of an ALREADY-LOCAL calendar date.
+    const date = new Date(`${rangeCalendarDay(value)}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + plus);
+    return date;
+  };
+  return {
+    OR: [
+      on({
+        ...instants,
+        // The day after's bare date falls inside the last local evening.
+        ...(to && isLocalRangeEnd(to) && { not: naive(to, 1) }),
+      }),
+      // The first day's bare date falls before its local 00:00.
+      ...(from && isLocalRangeEnd(from) ? [on({ equals: naive(from) })] : []),
+    ],
+  };
+}
+
+/**
+ * {@link mixedDateFilter} by FISCAL day over `invoices.issue_date`: same split
  * as {@link fiscalIssueDate}, so a document is found on the day it declares.
  */
 export function fiscalDayFilter(
   from: string | null | undefined,
   to: string | null | undefined,
   tz: string,
-): { OR: Array<{ issue_date: Record<string, unknown> }> } | undefined {
-  const day_from = from ? rangeCalendarDay(from) : undefined;
-  const day_to = to ? rangeCalendarDay(to) : undefined;
-  const instants = localInstantFilter(day_from, day_to, tz);
-  if (!instants) return undefined;
-  const naive = (day: string, plus = 0) => {
-    // tz-audit:ignore — naive midnight of an ALREADY-LOCAL calendar date.
-    const date = new Date(`${day}T00:00:00.000Z`);
-    date.setUTCDate(date.getUTCDate() + plus);
-    return date;
-  };
-  return {
-    OR: [
-      {
-        issue_date: {
-          ...instants,
-          // The day after's bare date falls inside the last local evening.
-          ...(day_to && { not: naive(day_to, 1) }),
-        },
-      },
-      // The first day's bare date falls before its local 00:00.
-      ...(day_from ? [{ issue_date: { equals: naive(day_from) } }] : []),
-    ],
-  };
+) {
+  return mixedDateFilter(
+    'issue_date',
+    from ? rangeCalendarDay(from) : undefined,
+    to ? rangeCalendarDay(to) : undefined,
+    tz,
+  );
 }
 
 /**

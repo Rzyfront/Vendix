@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import {
+  localInstantFilter,
+  resolveStoreTimezoneOrDefault,
+} from '../../../common/utils/store-timezone.util';
 import { WalletBalanceService } from './services/wallet-balance.service';
 import { WalletQueryDto } from './dto/wallet-query.dto';
 import { TopUpWalletDto } from './dto/top-up-wallet.dto';
@@ -93,9 +97,11 @@ export class WalletService {
     }
 
     if (date_from || date_to) {
-      where.created_at = {};
-      if (date_from) where.created_at.gte = new Date(date_from);
-      if (date_to) where.created_at.lte = new Date(date_to);
+      const tz = await resolveStoreTimezoneOrDefault(
+        this.prisma,
+        RequestContextService.getContext()?.store_id,
+      );
+      where.created_at = localInstantFilter(date_from, date_to, tz);
     }
 
     const [data, total] = await Promise.all([

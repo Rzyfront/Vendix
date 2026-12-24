@@ -1,6 +1,8 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { MovementsService } from '../domains/store/inventory/movements/movements.service';
 import { PurchaseOrdersService } from '../domains/store/orders/purchase-orders/purchase-orders.service';
+import { WalletService } from '../domains/store/wallet/wallet.service';
+import { CustomersBulkEditService } from '../domains/store/customers/customers-bulk-edit.service';
 import { SessionsService } from '../domains/store/cash-registers/sessions/sessions.service';
 import { InvoicingService } from '../domains/store/invoicing/invoicing.service';
 import { MembershipAccessService } from '../domains/store/membership-access/membership-access.service';
@@ -72,12 +74,13 @@ const LISTS: Array<{
       }).findAll({ start_date, end_date }),
   },
   {
-    name: 'órdenes de compra',
-    column: 'order_date',
-    run: (seen, start_date, end_date) =>
-      bare(PurchaseOrdersService, {
-        prisma: client('purchase_orders', seen),
-      }).findAll({ start_date, end_date }),
+    name: 'billetera del cliente',
+    column: 'created_at',
+    run: (seen, date_from, date_to) =>
+      bare(WalletService, {
+        prisma: client('wallet_transactions', seen),
+        getOrCreateWallet: async () => ({ id: 1 }),
+      }).getHistory(1, { date_from, date_to }),
   },
   {
     name: 'cajas',
@@ -167,6 +170,42 @@ describe('Rango de fechas de las listas', () => {
       { gte: GTE_DAY, lte: LTE_DAY },
       { gte: GTE_HOUR, lte: LTE_HOUR },
     ]);
+  });
+
+  it('órdenes de compra: por hora, y las guardadas sólo con el día cuentan en su día', async () => {
+    const seen: Where[] = [];
+    await bare(PurchaseOrdersService, {
+      prisma: client('purchase_orders', seen),
+    }).findAll({
+      search: 'OC-1',
+      start_date: '2026-12-01T08:00',
+      end_date: '2026-12-12T18:30',
+    });
+    expect(seen[0].OR).toHaveLength(4);
+    expect(seen[0].AND).toEqual([
+      {
+        OR: [
+          {
+            order_date: {
+              gte: GTE_HOUR,
+              lte: LTE_HOUR,
+              not: new Date('2026-12-13T00:00:00.000Z'),
+            },
+          },
+          { order_date: { equals: new Date('2026-12-01T00:00:00.000Z') } },
+        ],
+      },
+    ]);
+  });
+
+  it('selección masiva de clientes: fecha de alta en días de la tienda', async () => {
+    const seen: Where[] = [];
+    await bare(CustomersBulkEditService, {
+      prisma: client('users', seen),
+    }).listIds(1, { created_from: '2026-12-01', created_to: '2026-12-12' });
+    expect(seen[0].AND).toContainEqual({
+      created_at: { gte: GTE_DAY, lte: LTE_DAY },
+    });
   });
 
   it('facturas: la búsqueda y la fecha se cumplen a la vez', async () => {

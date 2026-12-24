@@ -63,7 +63,7 @@ import {
   localDateString,
   dateOnlyString,
   daysBetweenDateStrings,
-  localInstantFilter,
+  mixedDateFilter,
   resolveStoreTimezone,
   resolveStoreTimezoneOrDefault,
   DEFAULT_STORE_TIMEZONE,
@@ -3284,7 +3284,10 @@ export class PurchaseOrdersService {
         this.prisma,
         RequestContextService.getContext()?.store_id,
       );
-      where.order_date = localInstantFilter(query.start_date, query.end_date, tz);
+      // En AND: la búsqueda ya ocupa el `OR`. Hay órdenes guardadas sólo con el día.
+      where.AND = [
+        mixedDateFilter('order_date', query.start_date, query.end_date, tz),
+      ];
     }
 
     // Add total amount range filter
