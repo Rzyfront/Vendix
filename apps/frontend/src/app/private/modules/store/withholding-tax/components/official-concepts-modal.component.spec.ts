@@ -49,7 +49,7 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
     fixture.componentRef.setInput('concepts', concepts);
     fixture.componentRef.setInput('api', api);
     await fixture.whenStable();
-    return { cmp: fixture.componentInstance, api };
+    return { cmp: fixture.componentInstance, api, host: fixture.nativeElement as HTMLElement };
   };
 
   it('abrirla no aplica nada; aceptar enlaza el concepto propio', async () => {
@@ -60,6 +60,14 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
     expect(row.candidates[0].label).toBe('Mi concepto (hoy 3,5 % desde 27 UVT)');
     cmp.follow(row);
     expect(api.follow).toHaveBeenCalledOnceWith('COMPRAS', 5);
+  });
+
+  it('avisa de las compras pendientes solo a quien ya sigue un valor oficial', async () => {
+    for (const [official_code, warns] of [[null, false], ['COMPRAS', true], ['OTRO', true]] as const) {
+      TestBed.resetTestingModule();
+      const { cmp, host } = await setup([{ ...own, official_code }]);
+      expect((host.textContent ?? '').includes(cmp.pendingNotice)).toBe(warns);
+    }
   });
 
   it('con dos conceptos posibles la persona debe elegir', async () => {

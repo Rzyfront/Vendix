@@ -72,11 +72,8 @@ interface OfficialRow {
     >
       <div class="flex flex-col gap-4">
         <app-alert-banner variant="info" icon="info" heading="Tú decides">
-          El concepto que siga la tabla usará el valor oficial en los documentos desde hoy, y se
-          actualizará solo cuando cambie la ley. Los documentos anteriores no cambian. Si después
-          vuelves a tu valor o eliges otro concepto oficial, las retenciones de compras anteriores
-          que sigan pendientes se calcularán con tu propio valor. La última palabra la tiene tu
-          contador.
+          El valor oficial rige en los documentos desde hoy y se actualiza solo cuando cambia la
+          ley. La última palabra la tiene tu contador.
         </app-alert-banner>
 
         @if (error(); as msg) {
@@ -108,6 +105,7 @@ interface OfficialRow {
                   <app-button variant="ghost" size="sm" [disabled]="busy() !== null" (clicked)="unfollow(concept)">
                     Volver a mi valor ({{ fraction(concept.rate) }})
                   </app-button>
+                  <p class="w-full text-xs text-text-secondary">{{ pendingNotice }}</p>
                 </div>
               }
 
@@ -130,6 +128,9 @@ interface OfficialRow {
                     (clicked)="follow(row)"
                   >Usar el valor oficial</app-button>
                 </div>
+                @if (followsAnother(row)) {
+                  <p class="text-xs text-text-secondary">{{ pendingNotice }}</p>
+                }
               } @else if (row.followers.length === 0) {
                 <app-button
                   class="self-start"
@@ -164,6 +165,10 @@ export class OfficialConceptsModalComponent implements OnInit {
   /** Un concepto empezó o dejó de seguir la tabla: hay que recargar la lista. */
   readonly changed = output<void>();
   readonly closed = output<void>();
+
+  /** Consecuencia de soltar o cambiar el concepto oficial: va junto a la acción. */
+  readonly pendingNotice =
+    'Si lo cambias, las retenciones pendientes de compras anteriores usarán tu propio valor.';
 
   readonly official = signal<OfficialWithholdingConcept[]>([]);
   readonly loading = signal(false);
@@ -232,6 +237,12 @@ export class OfficialConceptsModalComponent implements OnInit {
     const choice = this.choices()[row.official.code];
     if (row.candidates.some((option) => option.value === choice)) return choice as number;
     return row.candidates.length === 1 ? Number(row.candidates[0].value) : null;
+  }
+
+  /** El concepto elegido ya sigue otro valor oficial. */
+  followsAnother(row: OfficialRow): boolean {
+    const id = this.selected(row);
+    return this.concepts().some((concept) => concept.id === id && !!concept.official_code);
   }
 
   select(code: string, value: string | number | null): void {

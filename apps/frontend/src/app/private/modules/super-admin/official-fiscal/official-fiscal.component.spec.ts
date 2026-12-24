@@ -29,7 +29,7 @@ const version = (over: Partial<OfficialVersion>): OfficialVersion => ({
 });
 
 describe('OfficialFiscalComponent (QUI-1208)', () => {
-  const setup = async (versions: OfficialVersion[], confirmed = true) => {
+  const setup = async (versions: OfficialVersion[], confirmed = true, tab?: string) => {
     const api = jasmine.createSpyObj<OfficialFiscalAdminService>('OfficialFiscalAdminService', [
       'getVersions',
       'activate',
@@ -38,7 +38,7 @@ describe('OfficialFiscalComponent (QUI-1208)', () => {
     api.getVersions.and.returnValue(of(versions));
     api.activate.and.returnValue(of({}));
     api.activateConfirmed.and.returnValue(of({ activated: 1, skipped: [] }));
-    const params = convertToParamMap({});
+    const params = convertToParamMap(tab ? { tab } : {});
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -66,6 +66,23 @@ describe('OfficialFiscalComponent (QUI-1208)', () => {
     cmp.filter.set('review');
     expect(cmp.rows().map((row) => row.name)).toEqual(['Software']);
     expect(cmp.rows()[0].summary).toBe('2,5 % desde 10 UVT · Compras');
+  });
+
+  it('la categoría muestra la tarifa vigente aunque haya un borrador más nuevo', async () => {
+    const rate = (id: number, value: number, state: OfficialVersion['state']) =>
+      version({
+        id,
+        kind: 'tax_rate',
+        code: 'IVA_REDUCIDO',
+        state,
+        data: { tax_type: 'iva', treatment: 'gravado', rate: value, detail: null },
+      });
+    const { cmp } = await setup([
+      rate(3, 0.06, 'draft'),
+      rate(2, 0.05, 'current'),
+      version({ id: 4, kind: 'product_category', data: { tax_rate_code: 'IVA_REDUCIDO', examples: [], condition: null } }),
+    ], true, 'product_category');
+    expect(cmp.rows()[0].summary).toBe('IVA 5 %');
   });
 
   it('no activa nada sin la confirmación de que se validó', async () => {

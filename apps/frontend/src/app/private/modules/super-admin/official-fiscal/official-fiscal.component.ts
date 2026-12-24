@@ -489,9 +489,11 @@ export class OfficialFiscalComponent {
         return describeTaxRate(item.data as OfficialTaxRateData);
       case 'product_category': {
         const { tax_rate_code } = item.data as OfficialProductCategoryData;
-        const rate = this.versions().find(
+        const rates = this.versions().filter(
           (version) => version.kind === 'tax_rate' && version.code === tax_rate_code,
         );
+        // La que rige hoy; un borrador solo si todavía no hay ninguna vigente.
+        const rate = rates.find((version) => version.state === 'current') ?? rates[0];
         return rate
           ? describeTaxRate(rate.data as OfficialTaxRateData)
           : tax_rate_code;
