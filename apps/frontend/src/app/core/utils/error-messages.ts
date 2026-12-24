@@ -159,6 +159,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   STORE_SLUG_INVALID:
     'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
   AUTH_PERM_001: 'No tiene permisos para realizar esta acción.',
+  AUTH_PERM_ADJUSTMENTS_001:
+    'Solo el dueño o el contador pueden aprobar ajustes.',
+  AUTH_PERM_PAYMENT_METHODS_001:
+    'No tienes permiso para configurar Métodos de pago. Pídeselo al dueño de la tienda.',
+  PROD_TAX_APPROVE_001:
+    'Solo el dueño o el contador pueden aprobar cambios de impuestos de varios productos.',
   BANK_ACCOUNT_NOT_FOUND: 'No se encontró la cuenta bancaria.',
   BANK_ACCOUNT_DUPLICATE: 'Ya existe una cuenta bancaria con ese número.',
   BANK_ACCOUNT_ORG_MANAGED:
@@ -1936,6 +1942,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La tienda u organización de la factura no existe o no pertenece a la plataforma.',
   INVOICING_TRANSITION_001:
     'La transmisión no se puede cancelar en el estado en que está.',
+  PO_TAX_UNCONFIRMED_001:
+    'Falta decir si esta compra lleva IVA. Confírmalo en Compras para aprobarla.',
   PO_DELETE_SUPPORT_DOCUMENT_001:
     'La orden de compra tiene un documento soporte asociado y no se puede eliminar; cancélala si ya no la necesitas.',
   API_V1_XML_NOT_AVAILABLE:

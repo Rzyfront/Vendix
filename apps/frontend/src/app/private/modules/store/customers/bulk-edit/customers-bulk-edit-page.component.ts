@@ -96,6 +96,7 @@ import {
   MAX_BULK_CUSTOMER_FILTER_IDS,
 } from './bulk-edit-customers.interface';
 import { CustomersBulkEditService } from './customers-bulk-edit.service';
+import { ListUrlStateService } from '../../../../../shared/services/list-url-state.service';
 
 /** Tamaño de página del panel de resultados. */
 const PAGE_SIZE = 20;
@@ -117,6 +118,7 @@ const PAGE_SIZE = 20;
 })
 export class CustomersBulkEditPageComponent {
   private readonly bulkEditService = inject(CustomersBulkEditService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly customersService = inject(CustomersService);
   private readonly crmService = inject(CrmService);
   private readonly priceTiersService = inject(PriceTiersService);
@@ -503,7 +505,9 @@ export class CustomersBulkEditPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/customers/all']);
+      void this.router.navigate(['/admin/customers/all'], {
+        queryParams: this.listUrl.returnParams('/admin/customers/all'),
+      });
       return;
     }
     if (actionId === 'apply') {

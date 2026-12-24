@@ -216,7 +216,7 @@ describe('Configuración · plantilla', () => {
     expect(root().querySelector('.tab-page')).toBeNull();
     await harness.navigateByUrl('/admin/configuracion/plantillas');
     await settle();
-    expect(tabs().map((tab) => tab.textContent?.trim())).toEqual(['Impresión', 'Correo', 'WhatsApp']);
+    expect(tabs().map((tab) => tab.textContent?.trim())).toEqual(['Impresión', 'Impresoras', 'Correo', 'WhatsApp']);
   });
 
   it('una pestaña con editor lo muestra ahí mismo, sin el encabezado de su módulo', async () => {

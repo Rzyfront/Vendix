@@ -68,6 +68,7 @@ import {
   RecipeProductVariant,
   ReplaceRecipeItemDto,
 } from '../../interfaces';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 interface RecipeFormShape {
   // Recetas por variante (paso 6): la selección del yield es una clave
@@ -133,6 +134,7 @@ function atLeastOneItemValidator(control: AbstractControl): ValidationErrors | n
 export class RecipeFormPageComponent implements OnInit {
   private readonly fb = inject(FormBuilder);
   private readonly recipesService = inject(RecipesService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly productsService = inject(ProductsService);
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
@@ -916,7 +918,9 @@ export class RecipeFormPageComponent implements OnInit {
       void this.router.navigateByUrl(target);
       return;
     }
-    void this.router.navigate(['/admin/restaurant-ops/recipes']);
+    void this.router.navigate(['/admin/restaurant-ops/recipes'], {
+      queryParams: this.listUrl.returnParams('/admin/restaurant-ops/recipes'),
+    });
   }
 
   private cancel(): void {

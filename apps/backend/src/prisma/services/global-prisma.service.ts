@@ -881,6 +881,23 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.store_notification_flows;
   }
 
+  // QUI-1379 · destinatarios elegidos por la tienda para un aviso y sus envíos
+  get cash_registers() {
+    return this.baseClient.cash_registers;
+  }
+
+  get cash_register_sessions() {
+    return this.baseClient.cash_register_sessions;
+  }
+
+  get notice_recipients() {
+    return this.baseClient.notice_recipients;
+  }
+
+  get notice_recipient_deliveries() {
+    return this.baseClient.notice_recipient_deliveries;
+  }
+
   // Booking reminder logs
   get booking_reminder_logs() {
     return this.baseClient.booking_reminder_logs;

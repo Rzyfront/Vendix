@@ -148,6 +148,15 @@ describe('Buscador de Configuración', () => {
     expect(ids('buzón de facturas')).toContain('recepcion-documentos');
   });
 
+  it('las impresoras se encuentran por Vendix Print y por lo que la gente busca', () => {
+    for (const query of ['impresoras', 'Vendix Print', 'vincular equipo', 'descargar', 'impresora cocina', 'impresora caja', 'PC']) {
+      expect(ids(query)[0]).withContext(query).toBe('impresoras');
+    }
+    expect(ids('comanda')).toContain('impresoras');
+    expect(ids('herramientas')).toContain('impresoras');
+    expect(ids('impresora')).toContain('plantillas');
+  });
+
   it('lo que se quiere hacer no impide encontrarlo', () => {
     expect(ids('cambiar logo')[0]).toBe('logo-negocio');
     expect(ids('agregar usuario')[0]).toBe('usuarios');
