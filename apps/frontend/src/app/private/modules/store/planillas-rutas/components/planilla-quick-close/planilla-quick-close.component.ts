@@ -184,7 +184,7 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
             @let open = expanded().has(row.stop_id);
             <li
               class="rounded-2xl border border-border bg-surface md:rounded-none md:border-0 md:border-b"
-              [class.bg-muted/30]="action !== 'deliver'"
+              [class.bg-text-secondary/5]="action !== 'deliver'"
               [attr.data-testid]="'row-' + row.stop_id"
             >
               <div class="flex items-start gap-3 p-3 md:items-center md:py-2">
@@ -258,7 +258,7 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
                       } @else {
                         <p class="font-bold text-text-primary" [attr.data-testid]="'due-' + row.stop_id">
                           <span class="font-normal text-text-secondary md:hidden">Por cobrar </span>
-                          {{ row.collected_amount | currency }}
+                          <span class="whitespace-nowrap">{{ row.collected_amount | currency }}</span>
                         </p>
                         @if (row.already_paid > 0) {
                           <p class="text-xs text-text-secondary">
@@ -311,7 +311,7 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
                   }
                 </div>
 
-                <div class="flex shrink-0 gap-1">
+                <div class="flex shrink-0 justify-end gap-1 md:w-16">
                   <button
                     type="button"
                     [class]="iconBtn"
@@ -365,7 +365,7 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
                 <div class="space-y-2 px-3 pb-3 md:pl-11">
                   @for (item of row.items; track item.id) {
                     @let delivered = deliveredUnits(row, item);
-                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-muted/30 px-3 py-2 text-sm">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-text-secondary/5 px-3 py-2 text-sm">
                       <div class="min-w-0 flex-1 basis-40">
                         <p class="break-words text-text-primary" [class.line-through]="delivered === 0">
                           {{ item.name }}
