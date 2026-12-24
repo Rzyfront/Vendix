@@ -223,6 +223,35 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
       });
     });
 
+    it('una planilla de más de 50 paradas sale completa; con limit sigue por páginas', async () => {
+      const stops = Array.from({ length: 63 }, (_, i) => ({
+        ...ROUTE_DRAFT.stops[0],
+        id: i + 1,
+        stop_sequence: i + 1,
+      }));
+      const { tools } = buildTools({
+        dispatchRoutesService: {
+          findOne: jest.fn().mockResolvedValue({ ...ROUTE_DRAFT, stops }),
+        },
+      });
+      const { handler } = getTool(tools, 'list_dispatch_routes');
+
+      // El verificador solo certifica una lectura completa (has_more false).
+      const whole = JSON.parse(await handler!({ route_id: 9 }, CONTEXT));
+      expect(whole.planilla.paradas).toHaveLength(63);
+      expect(whole).toMatchObject({ total: 63, has_more: false });
+
+      const page = JSON.parse(
+        await handler!({ route_id: 9, limit: 20, offset: 60 }, CONTEXT),
+      );
+      expect(page.planilla.paradas).toHaveLength(3);
+      const first = JSON.parse(
+        await handler!({ route_id: 9, limit: 20 }, CONTEXT),
+      );
+      expect(first.planilla.paradas).toHaveLength(20);
+      expect(first.has_more).toBe(true);
+    });
+
     it('happy: route_id devuelve detalle con paradas + conciliación (cadena D-3)', async () => {
       const { tools } = buildTools({
         dispatchRoutesService: {
