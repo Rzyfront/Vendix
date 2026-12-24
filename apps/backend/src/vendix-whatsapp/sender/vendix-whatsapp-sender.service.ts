@@ -1,0 +1,252 @@
+import { randomBytes } from 'crypto';
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Prisma } from '@prisma/client';
+import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { OutboundTemplate, SendResult } from '../../messaging/interfaces/messaging.interface';
+import { MessagingService } from '../../messaging/messaging.service';
+import { MetaCloudMessagingProvider } from '../../messaging/providers/meta-cloud.provider';
+import { BUTTON_LINK_TTL_DAYS } from '../vendix-whatsapp.constants';
+import {
+  VendixWhatsappConfigService,
+  VendixWhatsappRuntime,
+} from '../config/vendix-whatsapp-config.service';
+import {
+  SETTINGS_BUTTON_SUFFIX,
+  VENDIX_WHATSAPP_TEMPLATES,
+  VENDIX_WHATSAPP_TEMPLATE_LANGUAGE,
+  VendixWhatsappTemplateKey,
+  templateVariable,
+} from '../templates/vendix-whatsapp-templates';
+import { VendixWhatsappUsageService } from '../usage/vendix-whatsapp-usage.service';
+
+export type VendixWhatsappSendOutcome =
+  | { status: 'sent' }
+  /** Meta no confirmó: pudo llegar, así que no se repite (S15). */
+  | { status: 'unknown' }
+  | { status: 'duplicate' }
+  | { status: 'off' }
+  | { status: 'limit' }
+  | { status: 'failed'; retryable: boolean; error: string };
+
+export interface VendixWhatsappNoticeMessage {
+  /** Clave estable del aviso: la misma nunca sale dos veces. */
+  reference: string;
+  kind: string;
+  store_id: number;
+  user_id: number;
+  link_id: number;
+  to: string;
+  template: VendixWhatsappTemplateKey;
+  variables: string[];
+  /** Pantalla de Vendix que abre «Ver detalle». */
+  path: string;
+}
+
+export interface VendixWhatsappReply {
+  reference: string;
+  kind: string;
+  to: string;
+  body: string;
+  link_id?: number | null;
+  user_id?: number | null;
+  store_id?: number | null;
+}
+
+/**
+ * Única salida del canal. Envía siempre desde el número de Vendix: no conoce
+ * los canales de las tiendas ni los usa como reemplazo (S1).
+ */
+@Injectable()
+export class VendixWhatsappSenderService {
+  private readonly logger = new Logger(VendixWhatsappSenderService.name);
+  private readonly provider: MetaCloudMessagingProvider;
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly config: VendixWhatsappConfigService,
+    private readonly usage: VendixWhatsappUsageService,
+    private readonly messaging: MessagingService,
+    env: ConfigService,
+  ) {
+    this.provider = new MetaCloudMessagingProvider(env);
+  }
+
+  /** Aviso con plantilla: cuenta para el tope mensual de la tienda. */
+  async sendNotice(message: VendixWhatsappNoticeMessage): Promise<VendixWhatsappSendOutcome> {
+    const runtime = await this.config.runtime();
+    if (!runtime.enabled || !runtime.configured) return { status: 'off' };
+
+    const period = this.usage.period();
+    const cost = runtime.price_per_message;
+    const link_token = randomBytes(24).toString('base64url');
+    const id = await this.claim(message.reference, {
+      kind: message.kind,
+      store_id: message.store_id,
+      user_id: message.user_id,
+      link_id: message.link_id,
+      template_name: VENDIX_WHATSAPP_TEMPLATES[message.template].name,
+      category: 'UTILITY',
+      link_token,
+      link_path: message.path,
+      link_expires_at: new Date(Date.now() + BUTTON_LINK_TTL_DAYS * 86_400_000),
+    });
+    if (id === null) return { status: 'duplicate' };
+
+    let reserved = false;
+    try {
+      reserved = await this.usage.reserve(message.store_id, period, cost);
+    } catch (error) {
+      await this.markFailed(id, (error as Error).message);
+      throw error;
+    }
+    if (!reserved) {
+      await this.markFailed(id, 'Tope mensual de la tienda');
+      return { status: 'limit' };
+    }
+
+    const result = await this.deliver(runtime, message.to, message.store_id, id, {
+      template: {
+        name: VENDIX_WHATSAPP_TEMPLATES[message.template].name,
+        language: VENDIX_WHATSAPP_TEMPLATE_LANGUAGE,
+        variables: message.variables.map((value) => templateVariable(value)),
+        buttons: [
+          { index: 0, sub_type: 'url', value: link_token },
+          { index: 1, sub_type: 'url', value: `${link_token}${SETTINGS_BUTTON_SUFFIX}` },
+        ],
+      },
+    });
+    return this.record(id, result, { store_id: message.store_id, period, cost });
+  }
+
+  /**
+   * Respuesta a quien acaba de escribir (dentro de las 24 horas de Meta). Se
+   * mide, pero no gasta el tope de avisos de la tienda. Nunca lanza.
+   */
+  async reply(message: VendixWhatsappReply): Promise<VendixWhatsappSendOutcome> {
+    try {
+      const runtime = await this.config.runtime();
+      if (!runtime.enabled || !runtime.configured) return { status: 'off' };
+      const id = await this.claim(message.reference, {
+        kind: message.kind,
+        store_id: message.store_id ?? null,
+        user_id: message.user_id ?? null,
+        link_id: message.link_id ?? null,
+        category: 'SERVICE',
+      });
+      if (id === null) return { status: 'duplicate' };
+      const result = await this.deliver(runtime, message.to, message.store_id ?? 0, id, {
+        body: message.body,
+      });
+      return await this.record(id, result, { cost: runtime.price_per_message });
+    } catch (error) {
+      this.logger.error(`Reply ${message.reference} failed: ${(error as Error).message}`);
+      return { status: 'failed', retryable: false, error: (error as Error).message };
+    }
+  }
+
+  /**
+   * Reserva la referencia antes de enviar. Una fila que quedó `sending` es un
+   * envío que pudo salir: no se repite. Solo se retoma la que falló con certeza.
+   */
+  private async claim(
+    reference: string,
+    data: Omit<Prisma.platform_whatsapp_messagesUncheckedCreateInput, 'direction' | 'status' | 'reference'>,
+  ): Promise<number | null> {
+    const row = { ...data, reference, direction: 'outbound' as const, status: 'sending' as const };
+    const { count } = await this.prisma.platform_whatsapp_messages.createMany({
+      data: [row],
+      skipDuplicates: true,
+    });
+    if (count === 0) {
+      const retaken = await this.prisma.platform_whatsapp_messages.updateMany({
+        where: { reference, status: 'failed', provider_message_id: null },
+        data: { ...row, error: null, cost: 0, period_start: null },
+      });
+      if (retaken.count === 0) return null;
+    }
+    const saved = await this.prisma.platform_whatsapp_messages.findUnique({
+      where: { reference },
+      select: { id: true },
+    });
+    return saved?.id ?? null;
+  }
+
+  private async deliver(
+    runtime: VendixWhatsappRuntime,
+    to: string,
+    store_id: number,
+    id: number,
+    content: { template: OutboundTemplate } | { body: string },
+  ): Promise<SendResult> {
+    // Fuera de producción no sale nada, igual que el resto de la mensajería.
+    if (this.messaging.isDryRun()) {
+      this.logger.log(`[dry-run] mensaje ${id}: ${'template' in content ? content.template.name : 'respuesta'}`);
+      return {
+        status: 'sent',
+        provider: 'console',
+        provider_message_id: `dry-run-${id}-${Date.now()}`,
+        retryable: false,
+      };
+    }
+    return this.provider.send(
+      { store_id, channel: 'whatsapp', to, idempotency_key: `vendix-whatsapp:${id}`, ...content },
+      {
+        id: 0,
+        store_id,
+        channel_type: 'whatsapp',
+        provider: 'meta_cloud',
+        phone_number_id: runtime.phone_number_id,
+        waba_id: runtime.waba_id,
+        access_token: runtime.access_token,
+        graph_version: runtime.graph_version,
+      },
+    );
+  }
+
+  private async record(
+    id: number,
+    result: SendResult,
+    charge: { cost: number; store_id?: number; period?: string },
+  ): Promise<VendixWhatsappSendOutcome> {
+    const charged = {
+      cost: charge.cost,
+      period_start: charge.period ? new Date(charge.period) : null,
+    };
+    if (result.status === 'sent') {
+      await this.prisma.platform_whatsapp_messages.update({
+        where: { id },
+        data: { status: 'sent', provider_message_id: result.provider_message_id, ...charged },
+      });
+      return { status: 'sent' };
+    }
+    const error = (result.error_message ?? result.error_code ?? 'unknown').slice(0, 500);
+    if (isUncertain(result)) {
+      await this.prisma.platform_whatsapp_messages.update({
+        where: { id },
+        data: { error, ...charged },
+      });
+      return { status: 'unknown' };
+    }
+    await this.markFailed(id, error);
+    if (charge.store_id && charge.period) {
+      await this.usage.release(charge.store_id, charge.period, charge.cost);
+    }
+    return { status: 'failed', retryable: result.retryable, error };
+  }
+
+  private async markFailed(id: number, error: string): Promise<void> {
+    await this.prisma.platform_whatsapp_messages.update({
+      where: { id },
+      data: { status: 'failed', error: error.slice(0, 500), link_token: null },
+    });
+  }
+}
+
+/** Meta pudo aceptar el mensaje aunque no lo confirmara. */
+function isUncertain(result: SendResult): boolean {
+  return (
+    result.error_code === 'TIMEOUT' ||
+    (result.error_code === 'PROVIDER_ERROR' && !result.retryable)
+  );
+}

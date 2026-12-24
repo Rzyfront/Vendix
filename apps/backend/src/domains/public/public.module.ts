@@ -5,6 +5,7 @@ import { PublicPwaModule } from './pwa/public-pwa.module';
 import { PublicPlansModule } from './subscriptions/public-plans.module';
 import { PublicLegalModule } from './legal/public-legal.module';
 import { MetaWhatsappWebhookModule } from './meta-whatsapp/meta-whatsapp-webhook.module';
+import { VendixWhatsappPublicModule } from './vendix-whatsapp/vendix-whatsapp-public.module';
 
 /**
  * 🌐 Public Domain Module
@@ -27,6 +28,7 @@ import { MetaWhatsappWebhookModule } from './meta-whatsapp/meta-whatsapp-webhook
     PublicPlansModule,
     PublicLegalModule,
     MetaWhatsappWebhookModule,
+    VendixWhatsappPublicModule,
   ],
 })
 export class PublicDomainModule {}

@@ -1,0 +1,225 @@
+import { createHash } from 'crypto';
+import { Injectable, Logger } from '@nestjs/common';
+import { platform_whatsapp_links } from '@prisma/client';
+import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { INVALID_CODES_PER_HOUR } from '../vendix-whatsapp.constants';
+import { VendixWhatsappLinksService, WhatsappSender } from '../links/vendix-whatsapp-links.service';
+import { VendixWhatsappSenderService } from '../sender/vendix-whatsapp-sender.service';
+import { VendixWhatsappTemplatesService } from '../templates/vendix-whatsapp-templates.service';
+import { VendixWhatsappUsageService } from '../usage/vendix-whatsapp-usage.service';
+import { VendixWhatsappInboundJob } from './vendix-whatsapp-inbound.types';
+
+type MessageJob = Extract<VendixWhatsappInboundJob, { type: 'message' }>;
+type StatusJob = Extract<VendixWhatsappInboundJob, { type: 'status' }>;
+
+const HOUR_MS = 3_600_000;
+/** Estados que cada aviso de Meta puede reemplazar: nunca retrocede. */
+const STATUS_FROM = {
+  sent: ['sending'],
+  delivered: ['sending', 'sent'],
+  read: ['sending', 'sent', 'delivered'],
+  failed: ['sending', 'sent'],
+} as const;
+
+const TEXT = {
+  hidden_phone:
+    'No podemos ver tu número. Permite que Vendix lo vea en la privacidad de WhatsApp y envía otra vez el código.',
+  invalid_code:
+    'Ese código no sirve: ya se usó o venció. Genera otro en Vendix, en Mis notificaciones.',
+  unknown:
+    'Hola. Este es el WhatsApp de Vendix. Para recibir tus avisos, entra a Vendix y conecta tu celular en Mis notificaciones.',
+  linked:
+    'Por aquí recibes tus avisos de Vendix. Escribe BAJA para no recibirlos, ALTA para volver a recibirlos o DESVINCULAR para desconectar este celular.',
+  stopped:
+    'Listo, no recibirás más avisos por WhatsApp. Tus correos y la campana de Vendix siguen igual. Escribe ALTA para volver a recibirlos.',
+  started: 'Listo, vuelves a recibir tus avisos por WhatsApp. Escribe BAJA cuando quieras parar.',
+  unlinked: 'Listo, este celular ya no está conectado a Vendix.',
+  cancelled: 'Listo, este celular no se conectará a esa cuenta.',
+};
+
+/**
+ * Mensajes al número de Vendix. Nunca crea clientes ni conversaciones: no usa
+ * ninguna tabla del CRM (S2). BAJA y DESVINCULAR se cumplen aunque el canal
+ * esté apagado; sin canal, solo falta la respuesta.
+ */
+@Injectable()
+export class VendixWhatsappInboundService {
+  private readonly logger = new Logger(VendixWhatsappInboundService.name);
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly links: VendixWhatsappLinksService,
+    private readonly sender: VendixWhatsappSenderService,
+    private readonly templates: VendixWhatsappTemplatesService,
+    private readonly usage: VendixWhatsappUsageService,
+  ) {}
+
+  /** `false`: un estado cuyo mensaje aún no está guardado. */
+  async process(job: VendixWhatsappInboundJob, is_retry: boolean): Promise<boolean> {
+    if (job.type === 'template') {
+      await this.templates.applyMetaUpdate(job);
+      return true;
+    }
+    if (job.type === 'status') return this.applyStatus(job);
+    await this.handleMessage(job, is_retry);
+    return true;
+  }
+
+  private async handleMessage(job: MessageJob, is_retry: boolean): Promise<void> {
+    const sender_key = senderKey(job.from);
+    const { count } = await this.prisma.platform_whatsapp_messages.createMany({
+      data: [
+        {
+          direction: 'inbound',
+          provider_message_id: job.message_id,
+          sender_key,
+          kind: `in:${job.intent.kind}`,
+          status: 'received',
+        },
+      ],
+      skipDuplicates: true,
+    });
+    // Meta repitió la entrega de un mensaje ya atendido.
+    if (count === 0 && !is_retry) return;
+
+    if (job.intent.kind === 'code') return this.handleCode(job, job.intent.code_hash, sender_key);
+
+    const link = await this.links.findBySender(job.from);
+    switch (job.intent.kind) {
+      case 'cancel':
+      case 'not_me': {
+        const cancelled = await this.links.cancelByPhone(job.from);
+        if (link && job.intent.kind === 'not_me') await this.links.close(link, 'not_me', null);
+        else if (!cancelled) return this.help(job, link, sender_key);
+        return this.answer(job, 'cancelled', TEXT.cancelled, link);
+      }
+      case 'stop':
+        await this.links.cancelByPhone(job.from);
+        if (!link) return this.help(job, null, sender_key);
+        await this.links.changeReceiving(link, false, 'whatsapp');
+        return this.answer(job, 'stopped', TEXT.stopped, link);
+      case 'start':
+        if (!link) return this.help(job, null, sender_key);
+        await this.links.changeReceiving(link, true, 'whatsapp');
+        return this.answer(job, 'started', TEXT.started, link);
+      case 'unlink':
+        await this.links.cancelByPhone(job.from);
+        if (!link) return this.help(job, null, sender_key);
+        await this.links.close(link, 'chat', link.user_id);
+        return this.answer(job, 'unlinked', TEXT.unlinked, link);
+      default:
+        return this.help(job, link, sender_key);
+    }
+  }
+
+  private async handleCode(job: MessageJob, code_hash: string, sender_key: string): Promise<void> {
+    if (!job.from.phone) return this.answer(job, 'hidden_phone', TEXT.hidden_phone, null);
+    const invalid = await this.prisma.platform_whatsapp_messages.count({
+      where: {
+        sender_key,
+        kind: 'in:code_invalid',
+        created_at: { gt: new Date(Date.now() - HOUR_MS) },
+      },
+    });
+    // Alguien probando códigos: ni se comparan ni se contestan.
+    if (invalid >= INVALID_CODES_PER_HOUR) return;
+
+    const account = await this.links.receiveCode(code_hash, job.from);
+    if (!account) {
+      await this.prisma.platform_whatsapp_messages.updateMany({
+        where: { provider_message_id: job.message_id },
+        data: { kind: 'in:code_invalid' },
+      });
+      return this.answer(job, 'invalid_code', TEXT.invalid_code, null);
+    }
+    await this.sender.reply({
+      reference: `reply:${job.message_id}`.slice(0, 191),
+      kind: 'confirm_in_vendix',
+      to: job.from.phone,
+      body: `Este WhatsApp se va a conectar a la cuenta de ${account.name} en ${account.store_name}. Vuelve a Vendix y toca «Sí, es mío». Si no fuiste tú, escribe CANCELAR.`,
+      user_id: account.user_id,
+      store_id: account.store_id,
+    });
+  }
+
+  /** Una guía corta: cada hora si está conectado, una vez al día si no. */
+  private async help(
+    job: MessageJob,
+    link: platform_whatsapp_links | null,
+    sender_key: string,
+  ): Promise<void> {
+    const recent = await this.prisma.platform_whatsapp_messages.count({
+      where: {
+        sender_key,
+        kind: 'in:helped',
+        created_at: { gt: new Date(Date.now() - (link ? HOUR_MS : 24 * HOUR_MS)) },
+      },
+    });
+    if (recent > 0) return;
+    await this.prisma.platform_whatsapp_messages.updateMany({
+      where: { provider_message_id: job.message_id },
+      data: { kind: 'in:helped' },
+    });
+    await this.answer(job, 'help', link ? TEXT.linked : TEXT.unknown, link);
+  }
+
+  private async answer(
+    job: MessageJob,
+    kind: string,
+    body: string,
+    link: platform_whatsapp_links | null,
+  ): Promise<void> {
+    const to = job.from.phone ?? job.from.meta_user_id;
+    if (!to) return;
+    await this.sender.reply({
+      reference: `reply:${job.message_id}`.slice(0, 191),
+      kind,
+      to,
+      body,
+      link_id: link?.id,
+      user_id: link?.user_id,
+    });
+  }
+
+  private async applyStatus(job: StatusJob): Promise<boolean> {
+    const message = await this.prisma.platform_whatsapp_messages.findUnique({
+      where: { provider_message_id: job.message_id },
+    });
+    if (!message) return false;
+    const { count } = await this.prisma.platform_whatsapp_messages.updateMany({
+      where: { id: message.id, status: { in: [...STATUS_FROM[job.status]] } },
+      data: {
+        status: job.status,
+        ...(job.category ? { category: job.category.slice(0, 20) } : {}),
+        ...(job.error ? { error: job.error.slice(0, 500) } : {}),
+        ...(job.status === 'failed' ? { cost: 0 } : {}),
+      },
+    });
+    if (count === 0) return true;
+    if (job.status === 'failed' && message.store_id && message.period_start) {
+      // Meta no cobra lo que no entrega: se devuelve al cupo de la tienda.
+      await this.usage.release(
+        message.store_id,
+        message.period_start.toISOString().slice(0, 10),
+        Number(message.cost),
+      );
+    }
+    if (job.opted_out && message.link_id) {
+      const link = await this.prisma.platform_whatsapp_links.findUnique({
+        where: { id: message.link_id },
+      });
+      if (link?.status === 'active') await this.links.changeReceiving(link, false, 'whatsapp');
+    }
+    if (job.category && message.category && job.category !== message.category) {
+      this.logger.warn(
+        `Meta charged ${message.template_name ?? message.kind} as ${job.category}, expected ${message.category}`,
+      );
+    }
+    return true;
+  }
+}
+
+/** Huella de quien escribe: limita intentos sin guardar su celular. */
+function senderKey(from: WhatsappSender): string {
+  return createHash('sha256').update(from.phone ?? from.meta_user_id ?? '').digest('hex');
+}

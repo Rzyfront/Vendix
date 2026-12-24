@@ -5,6 +5,7 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { ChannelEncryptionService } from '../../store/integrations/channels/channel-encryption.service';
 import { resolveMetaWhatsappPlatformConfig } from '../../store/integrations/channels/meta-whatsapp-platform-config.resolver';
 import { CrmInboundQueue } from './inbound/crm-inbound.queue';
+import { vendixWhatsappPhoneNumberId } from '../../../vendix-whatsapp/config/vendix-whatsapp-config';
 
 @Injectable()
 export class MetaWhatsappWebhookService {
@@ -31,9 +32,13 @@ export class MetaWhatsappWebhookService {
     throw new ForbiddenException('Token de verificación inválido');
   }
 
-  async ingest(payload: any, rawBody?: string, signature?: string) {
+  async ingest(received: any, rawBody?: string, signature?: string) {
     await this.validateSignature(rawBody, signature);
 
+    const payload = await this.withoutVendixNumber(received);
+    if (!payload) {
+      return { received: true, event_id: null, matched_channel: false, queued: false };
+    }
     const eventMeta = this.extractEventMeta(payload);
     const channel = await this.findChannel(eventMeta);
 
@@ -60,6 +65,31 @@ export class MetaWhatsappWebhookService {
       matched_channel: Boolean(channel),
       queued: true,
     };
+  }
+
+  /**
+   * QUI-1380: el número propio de Vendix tiene su entrada aparte. Si Meta manda
+   * aquí uno de sus eventos se descarta, para que el personal nunca aparezca
+   * como cliente de una tienda. Se compara el número y no la cuenta (WABA): el
+   * número del CRM de Vendix puede compartirla. `null` = no queda nada.
+   */
+  private async withoutVendixNumber(payload: any): Promise<any> {
+    const own = await vendixWhatsappPhoneNumberId(this.prisma);
+    if (!own || !Array.isArray(payload?.entry)) return payload;
+    let dropped = 0;
+    const entry = payload.entry
+      .map((item: any) => {
+        if (!Array.isArray(item?.changes)) return item;
+        const changes = item.changes.filter(
+          (change: any) => change?.value?.metadata?.phone_number_id !== own,
+        );
+        dropped += item.changes.length - changes.length;
+        return { ...item, changes };
+      })
+      .filter((item: any) => !Array.isArray(item?.changes) || item.changes.length > 0);
+    if (dropped === 0) return payload;
+    this.logger.warn(`Dropped ${dropped} change(s) of the Vendix number from the store webhook`);
+    return entry.length > 0 ? { ...payload, entry } : null;
   }
 
   private async validateSignature(rawBody?: string, signature?: string) {

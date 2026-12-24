@@ -593,8 +593,6 @@ const REQUIRED_COLUMNS = [
   'crm_conversations.wa_user_id',
   'crm_conversations.contact_username',
   'store_users.whatsapp_username',
-  // QUI-1380 (20270505090100): la leen la bandeja de avisos y su preferencia.
-  'notification_subscriptions.whatsapp_always',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -662,6 +660,7 @@ const REQUIRED_TABLES = [
   'platform_whatsapp_link_codes',
   'platform_whatsapp_consents',
   'platform_whatsapp_messages',
+  'platform_whatsapp_preferences',
   'platform_whatsapp_store_settings',
   'platform_whatsapp_usage',
   'platform_whatsapp_templates',

@@ -291,7 +291,9 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
           parameters: [
             button.sub_type === 'copy_code'
               ? { type: 'coupon_code', coupon_code: button.value }
-              : { type: 'text', text: button.value },
+              : button.sub_type === 'quick_reply'
+                ? { type: 'payload', payload: button.value }
+                : { type: 'text', text: button.value },
           ],
         });
       }

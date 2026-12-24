@@ -280,7 +280,8 @@ describe('notification flow catalog', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
       // QUI-1220: + crm_opportunity_assigned.
-      expect(enumTypes.length).toBe(117);
+      // QUI-1380: + vendix_whatsapp_limit_reached.
+      expect(enumTypes.length).toBe(118);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -489,7 +490,8 @@ describe('notification flow catalog', () => {
       // booking states of the customer (feat notif-reservas-cliente).
       // plus the CRM opportunity assignment notice (QUI-1220) and the 80 %
       // voice-minutes warning split from the AI balance notice (QUI-1297).
-      expect(adminFlows).toHaveLength(122);
+      // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
+      expect(adminFlows).toHaveLength(123);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -705,6 +707,8 @@ describe('notification flow catalog', () => {
       'subscription_payment_reminder_soft', 'subscription_payment_reminder_hard',
       'auto_renew_disabled_no_credential', 'auto_renew_charge_failed', 'subscription_reactivated',
       'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
+      // QUI-1380: the cap of the Vendix WhatsApp is told once a month.
+      'vendix_whatsapp_limit_reached',
       'vexi_task_failed',
       // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
       // without the store switching anything on.

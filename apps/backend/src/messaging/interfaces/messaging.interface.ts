@@ -31,8 +31,8 @@ export interface OutboundTemplate {
   header_media?: { type: 'image' | 'document' | 'video'; url: string; filename?: string };
   /** Value of the header text `{{1}}`, when the template has one. */
   header_text?: string;
-  /** Dynamic part of a button: URL suffix or coupon code, by button index. */
-  buttons?: { index: number; sub_type: 'url' | 'copy_code'; value: string }[];
+  /** Dynamic part of a button: URL suffix, coupon code or quick reply payload, by button index. */
+  buttons?: { index: number; sub_type: 'url' | 'copy_code' | 'quick_reply'; value: string }[];
   /** Carousel template: the file, variables and buttons of every card. */
   carousel?: OutboundCarouselCard[];
   /** Limited-time offer with countdown: when the offer ends (ms since epoch). */

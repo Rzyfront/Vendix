@@ -1224,6 +1224,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando la tienda llega al tope de gasto en SMS de sus campañas y mensajes.',
     { keywords: ['sms', 'tope', 'gasto', 'campaña'] },
   ),
+  admin(
+    'vendix_whatsapp_limit_reached',
+    'vendix_account',
+    'Tope de avisos por WhatsApp',
+    'Cuando la tienda usa los mensajes del mes del WhatsApp de Vendix. Los avisos siguen por correo y en la campana.',
+    { keywords: ['whatsapp', 'tope', 'avisos', 'mensajes'] },
+  ),
   admin('vexi_task_completed', 'vendix_account', 'Tarea de Vexi terminada', 'Cuando Vexi termina una tarea que le pediste.', {
     keywords: ['vexi', 'ia', 'asistente', 'tarea'],
     delivery: 'targeted',

@@ -2,14 +2,14 @@
 -- registro de mensajes, consumo por tienda y estado de plantillas.
 --
 -- DATA IMPACT:
---   Tables affected: 7 tablas nuevas platform_whatsapp_* y una columna nueva en
---   notification_subscriptions (whatsapp_always, default constante false: solo
---   metadatos, sin reescritura).
+--   Tables affected: ninguna existente. 8 tablas nuevas platform_whatsapp_*.
 --   Expected row changes: 0. Sin DML: sin configuración el canal está apagado.
---   Destructive operations: ninguna. Sin DROP, UPDATE, DELETE ni CASCADE.
+--   Destructive operations: ninguna. Sin DROP, UPDATE ni DELETE.
 --   FK/cascade risk: users y stores son padres con ON DELETE SET NULL (la prueba
---   del permiso y el registro se conservan) o RESTRICT (interruptor y consumo,
---   igual que notification_deliveries).
+--   del permiso y el registro se conservan) o RESTRICT (interruptor, consumo y
+--   preferencias por tienda, igual que notification_deliveries). El único
+--   CASCADE borra las preferencias propias de un usuario borrado, igual que
+--   notification_subscriptions: no son datos del negocio.
 --   Idempotency: IF NOT EXISTS, y pg_type / pg_constraint donde no existe.
 
 SET LOCAL lock_timeout = '5s';
@@ -43,8 +43,6 @@ DO $$ BEGIN
     CREATE TYPE "platform_whatsapp_message_status_enum" AS ENUM ('received', 'sending', 'sent', 'delivered', 'read', 'failed');
   END IF;
 END $$;
-
-ALTER TABLE "notification_subscriptions" ADD COLUMN IF NOT EXISTS "whatsapp_always" BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS "platform_whatsapp_links" (
     "id" SERIAL NOT NULL,
@@ -143,6 +141,17 @@ CREATE TABLE IF NOT EXISTS "platform_whatsapp_usage" (
     "updated_at" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "platform_whatsapp_usage_pkey" PRIMARY KEY ("store_id","period_start")
+);
+
+CREATE TABLE IF NOT EXISTS "platform_whatsapp_preferences" (
+    "store_id" INTEGER NOT NULL,
+    "user_id" INTEGER NOT NULL,
+    "notice" VARCHAR(40) NOT NULL,
+    "enabled" BOOLEAN NOT NULL DEFAULT false,
+    "always" BOOLEAN NOT NULL DEFAULT false,
+    "updated_at" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "platform_whatsapp_preferences_pkey" PRIMARY KEY ("store_id","user_id","notice")
 );
 
 CREATE TABLE IF NOT EXISTS "platform_whatsapp_templates" (
@@ -258,6 +267,24 @@ DO $$ BEGIN
     ALTER TABLE "platform_whatsapp_usage" ADD CONSTRAINT "platform_whatsapp_usage_store_id_fkey"
       FOREIGN KEY ("store_id")
       REFERENCES "stores"("id") ON DELETE RESTRICT ON UPDATE NO ACTION;
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS "platform_whatsapp_preferences_user_id_idx" ON "platform_whatsapp_preferences"("user_id");
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_whatsapp_preferences_store_id_fkey') THEN
+    ALTER TABLE "platform_whatsapp_preferences" ADD CONSTRAINT "platform_whatsapp_preferences_store_id_fkey"
+      FOREIGN KEY ("store_id")
+      REFERENCES "stores"("id") ON DELETE RESTRICT ON UPDATE NO ACTION;
+  END IF;
+END $$;
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_whatsapp_preferences_user_id_fkey') THEN
+    ALTER TABLE "platform_whatsapp_preferences" ADD CONSTRAINT "platform_whatsapp_preferences_user_id_fkey"
+      FOREIGN KEY ("user_id")
+      REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE NO ACTION;
   END IF;
 END $$;
 

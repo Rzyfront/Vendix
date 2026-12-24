@@ -143,6 +143,7 @@ model users {
   platform_whatsapp_link_codes platform_whatsapp_link_codes[]
   platform_whatsapp_consents platform_whatsapp_consents[]
   platform_whatsapp_messages platform_whatsapp_messages[]
+  platform_whatsapp_preferences platform_whatsapp_preferences[]
   created_tickets            support_tickets[]            @relation("ticket_creator")
   assigned_tickets           support_tickets[]            @relation("ticket_assigned")
   uploaded_attachments       support_attachments[]        @relation("attachment_uploaded_by")
@@ -1278,6 +1279,7 @@ model stores {
   notification_deliveries     notification_deliveries[]
   platform_whatsapp_link_codes platform_whatsapp_link_codes[]
   platform_whatsapp_messages platform_whatsapp_messages[]
+  platform_whatsapp_preferences platform_whatsapp_preferences[]
   platform_whatsapp_store_settings platform_whatsapp_store_settings?
   platform_whatsapp_usage platform_whatsapp_usage[]
   scheduled_reminders         scheduled_reminders[]
@@ -6256,8 +6258,6 @@ model notification_subscriptions {
   in_app     Boolean                @default(true)
   email      Boolean                @default(false)
   whatsapp   Boolean                @default(false)
-  /// QUI-1380 — «Enviar siempre»: sale también en el horario sin mensajes.
-  whatsapp_always Boolean           @default(false)
   created_at DateTime               @default(now()) @db.Timestamp(6)
   stores     stores                 @relation(fields: [store_id], references: [id], onDelete: Cascade)
   users      users                  @relation(fields: [user_id], references: [id], onDelete: Cascade)
@@ -6454,6 +6454,26 @@ model platform_whatsapp_consents {
   user users? @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([user_id, created_at(sort: Desc)])
+}
+
+/// Avisos que la persona pidió por WhatsApp en cada tienda (sin fila, apagado).
+/// Aparte de `notification_subscriptions`: allí, solo por existir la fila,
+/// cambia el aviso del navegador.
+model platform_whatsapp_preferences {
+  store_id   Int
+  user_id    Int
+  /// Clave de `VENDIX_WHATSAPP_NOTICES`.
+  notice     String   @db.VarChar(40)
+  enabled    Boolean  @default(false)
+  /// «Enviar siempre»: sale también en el horario sin mensajes.
+  always     Boolean  @default(false)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user  users  @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([store_id, user_id, notice])
+  @@index([user_id])
 }
 
 /// Registro de mensajes del canal: estado y costo, nunca el texto ni secretos.
