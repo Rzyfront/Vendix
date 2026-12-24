@@ -99,4 +99,13 @@ describe('QuantityControlComponent', () => {
     expect(clamps).toEqual([]);
     expect(changes).toEqual([9999]);
   });
+
+  it('QUI-1224: deja pasar las teclas de función y sigue bloqueando letras', () => {
+    setInputs(1, 1, null);
+    const input = fixture.nativeElement.querySelector('input') as HTMLInputElement;
+    const blocked = (key: string) =>
+      !input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    for (const key of ['F2', 'F4', 'F8', 'F9', 'F12']) expect(blocked(key)).withContext(key).toBeFalse();
+    for (const key of ['F', 'a', '-']) expect(blocked(key)).withContext(key).toBeTrue();
+  });
 });

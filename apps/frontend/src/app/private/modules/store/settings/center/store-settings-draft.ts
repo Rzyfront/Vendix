@@ -19,7 +19,8 @@ export type DraftSection =
   | 'hospitality'
   | 'membership'
   | 'reservations'
-  | 'dispatch';
+  | 'dispatch'
+  | 'carrier';
 
 type Block = Readonly<Record<string, unknown>>;
 
@@ -47,6 +48,7 @@ const DEFAULTS: { readonly [S in DraftSection]: Partial<NonNullable<StoreSetting
     enable_dispatch_direct_delivery: true,
     enable_dispatch_to_pool: true,
   },
+  carrier: { default_tariff: { mode: 'per_stop', amount: '0.00', currency: 'COP' } },
 };
 
 /** Blocks the server merges key by key; the others are replaced whole. */
@@ -85,6 +87,7 @@ export class StoreSettingsDraft {
   readonly membership = computed(() => this.block('membership'));
   readonly reservations = computed(() => this.block('reservations'));
   readonly dispatch = computed(() => this.block('dispatch'));
+  readonly carrier = computed(() => this.block('carrier'));
 
   constructor() {
     inject(SettingsDraftService).register(this);

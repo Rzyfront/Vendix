@@ -1,6 +1,7 @@
 import { RegisteredTool } from '../interfaces/tool.interface';
 import { CustomersService } from '../../../domains/store/customers/customers.service';
 import { fullName, formatDocument } from '../_adapters/customer.adapter';
+import { withReadMany } from '../read-many';
 
 export interface CustomerToolDeps {
   customersService: CustomersService;
@@ -204,7 +205,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
     return customersService.resolveCurrencyFromOrdersForAgent();
   }
 
-  return [
+  return withReadMany([
     // ─── Tool 1: find_customer ───────────────────────────────────────
     {
       name: 'find_customer',
@@ -946,5 +947,5 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
         });
       },
     },
-  ];
+  ]);
 }

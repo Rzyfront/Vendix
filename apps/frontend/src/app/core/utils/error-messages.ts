@@ -845,7 +845,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   STATION_012: 'Este servicio se reserva con una estación: elige un horario con estación disponible.',
   STATION_013: 'La atención incluye campos que no pertenecen al formulario de recepción del servicio.',
   STATION_009: 'La duración o el horario elegido no es válido para esta estación (o ya pasó). Revisa la hora de inicio y de fin.',
-  STATION_014: 'Para usar el QR público, configura y activa un dominio en Configuración > Dominios.',
+  STATION_014: 'Para usar el QR público, configura y activa un dominio en Configuración → Legal y dominios.',
   STATION_016: 'Ese horario está fuera del horario de atención. Elige un horario dentro de la jornada de la estación.',
   STATION_017: 'La duración del servicio debe ser múltiplo del bloque de reserva de la estación.',
   STATION_018: 'La estación asignada a este profesional no puede atender esta reserva. Elige otra estación.',
@@ -1404,9 +1404,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
    * llegar a donde se elige el suyo.
    */
   INVOICING_AIU_001:
-    'La base gravable del AIU es menor al 10% del valor del contrato, que es el mínimo legal para los servicios del artículo 462-1 (aseo y cafetería, vigilancia y servicios temporales de empleo). Sube el AIU o, si tu contrato es de construcción de bien inmueble, cambia el régimen en Configuración → Facturación → AIU.',
+    'La base gravable del AIU es menor al 10% del valor del contrato, que es el mínimo legal para los servicios del artículo 462-1 (aseo y cafetería, vigilancia y servicios temporales de empleo). Sube el AIU o, si tu contrato es de construcción de bien inmueble, cambia el régimen en Configuración → Facturación e impuestos → Perfiles de factura.',
   INVOICING_AIU_002:
-    'Falta el objeto del contrato AIU, o no tiene la longitud que exige la DIAN (entre 20 y 5.000 caracteres). Descríbelo en Configuración → Facturación → AIU: viaja en la línea de Administración y sin él la DIAN rechaza el documento.',
+    'Falta el objeto del contrato AIU, o no tiene la longitud que exige la DIAN (entre 20 y 5.000 caracteres). Descríbelo en Configuración → Facturación e impuestos → Perfiles de factura: viaja en la línea de Administración y sin él la DIAN rechaza el documento.',
   INVOICING_AIU_003:
     'Una línea está marcada como componente AIU (Administración, Imprevistos o Utilidad) pero el documento no es un contrato AIU. Cambia el tipo de operación a AIU o quita la marca de la línea: como está, el componente se ignora y la línea se factura como una venta normal.',
 

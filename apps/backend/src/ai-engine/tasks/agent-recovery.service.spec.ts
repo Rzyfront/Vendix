@@ -30,6 +30,28 @@ const input = (patch: Partial<RecoveryInput> = {}): RecoveryInput => ({
 
 describe('AgentRecoveryService objective-scoped policy', () => {
   const service = new AgentRecoveryService();
+  it('a page with more rows holds only that same call; a real failure holds every read', () => {
+    const partial = service.decide(
+      input({
+        receipt: receipt({
+          status: 'ok',
+          error_code: null,
+          freshness: 'truncated',
+        }),
+      }),
+    ).state;
+    const holds = (state: typeof partial, id: number, tool = 'get_supplier') =>
+      service.holdsParallelRead(state, tool, { id });
+    expect(holds(partial, 10)).toBe(true);
+    expect(holds(partial, 11)).toBe(false);
+    expect(holds(partial, 10, 'get_order')).toBe(false);
+    expect(service.beforeCall(input(), partial).allowed).toBe(false);
+    const failed = service.decide(input()).state;
+    expect(holds(failed, 11, 'get_order')).toBe(true);
+    expect(service.holdsParallelRead(undefined, 'get_order', {})).toBe(false);
+    expect(holds({ ...partial, unknown_effect: true }, 11)).toBe(true);
+    expect(holds({ ...partial, exhausted: true }, 11)).toBe(true);
+  });
   it('recovers an omitted tool through bounded authorized discovery, never creates a supplier', () => {
     const result = service.decide(input({ failure_kind: 'missing_tool' }));
     expect(result.decision.action).toBe('expand_tools');

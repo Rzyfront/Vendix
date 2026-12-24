@@ -212,7 +212,10 @@ describe('EcommerceService.updateSettings — online icon', () => {
   async function save(
     inicio: Record<string, unknown>,
     stored: Record<string, unknown> = { logo_url: 'old.webp' },
+    savedMeanwhile: Record<string, unknown> = {},
+    panelIcon = PANEL.favicon_url,
   ) {
+    const row = { branding: { ...PANEL, favicon_url: panelIcon }, ecommerce: { inicio: stored } };
     upsert = jest.fn().mockResolvedValue({});
     s3 = {
       downloadImage: jest.fn().mockResolvedValue(Buffer.from('')),
@@ -222,9 +225,10 @@ describe('EcommerceService.updateSettings — online icon', () => {
     };
     const prisma = {
       store_settings: {
-        findFirst: jest.fn().mockResolvedValue({
-          settings: { branding: PANEL, ecommerce: { inicio: stored } },
-        }),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ settings: { ...row, ...savedMeanwhile } })
+          .mockResolvedValueOnce({ settings: row }),
         upsert,
       },
       stores: {
@@ -267,6 +271,20 @@ describe('EcommerceService.updateSettings — online icon', () => {
     const settings = await save({ logo_url: 'new.webp', favicon_url: 'slider/mine.webp' });
     expect(s3.generateAndUploadFaviconFromLogo).not.toHaveBeenCalled();
     expect(settings.ecommerce.inicio.favicon_url).toBe('slider/mine.webp');
+  });
+
+  it('an icon taken from the panel is not an own icon', async () => {
+    const settings = await save({ logo_url: 'new.webp', favicon_url: 'panel/mine.webp' }, undefined, {}, 'panel/mine.webp');
+    expect(settings.ecommerce.inicio.favicon_url).toBe(ONLINE_ICON);
+    expect(settings.branding.favicon_url).toBe('panel/mine.webp');
+  });
+
+  it('keeps what another screen saved while the icon was being made', async () => {
+    const settings = await save({ logo_url: 'new.webp' }, { logo_url: 'old.webp' }, {
+      pos: { allow_anonymous_sales: false },
+    });
+    expect(settings.pos.allow_anonymous_sales).toBe(false);
+    expect(settings.ecommerce.inicio).toMatchObject({ logo_url: 'new.webp', favicon_url: ONLINE_ICON });
   });
 
   it('does nothing when the logo is the same', async () => {

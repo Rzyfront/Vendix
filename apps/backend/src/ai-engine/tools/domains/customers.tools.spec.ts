@@ -107,9 +107,11 @@ describe('customers.tools · contrato T4', () => {
       expect(byName.get('find_customer')!.parameters.required).toEqual([
         'query',
       ]);
-      expect(byName.get('get_customer_history')!.parameters.required).toEqual([
-        'customer_id',
-      ]);
+      // Uno (customer_id) o varios (customer_ids): el handler exige que llegue alguno.
+      expect(byName.get('get_customer_history')!.parameters.required).toEqual([]);
+      expect(
+        Object.keys(byName.get('get_customer_history')!.parameters.properties),
+      ).toEqual(expect.arrayContaining(['customer_id', 'customer_ids']));
       expect(
         byName.get('get_customer_segments')!.parameters.required ?? [],
       ).toEqual([]);

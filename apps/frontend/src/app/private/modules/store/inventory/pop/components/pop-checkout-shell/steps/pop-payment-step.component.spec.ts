@@ -489,4 +489,52 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     expect(component.installmentCount()).toBe(1);
     expect(component.installmentEveryDays()).toBe(1);
   });
+
+  describe('QUI-1224: condiciones de pago de la compra', () => {
+    const withTerms = (paymentTerms?: string, orderDate = new Date(2099, 0, 10)) => {
+      fixture.componentRef.setInput('cartState', { summary: { total: 300000 }, paymentTerms, orderDate } as any);
+      fixture.detectChanges();
+    };
+
+    it('«30 Días» propone pago diferido con su fecha y deja avanzar', () => {
+      withTerms('30 Días');
+      expect(component.plan().payment_plan).toBe('deferred');
+      expect(component.plan().payment_due_date).toBe('2099-02-09');
+      expect(component.isValid()).toBeTrue();
+      const date = fixture.nativeElement.querySelector('input[type=date]') as HTMLInputElement;
+      expect(date.value).toBe('2099-02-09');
+    });
+
+    it('sin plazo (sin definir, inmediato o texto libre) sigue en pago inmediato', () => {
+      for (const terms of [undefined, 'Pago Inmediato', 'Contra entrega']) {
+        withTerms(terms);
+        expect(component.plan().payment_plan).withContext(String(terms)).toBe('immediate');
+      }
+    });
+
+    it('un plazo ya vencido propone hoy, que el paso acepta', () => {
+      withTerms('15 Días', new Date(2020, 0, 1));
+      expect(component.plan().payment_due_date).toBe(component.todayISO());
+      expect(component.isValid()).toBeTrue();
+    });
+
+    it('al pasar a pago inmediato no viaja el vencimiento; en abono sí', () => {
+      withTerms('30 Días');
+      setMode('immediate');
+      expect(component.plan().payment_due_date).toBeUndefined();
+      setMode('partial');
+      expect(component.plan().payment_due_date).toBe('2099-02-09');
+    });
+
+    it('no cambia lo que el operador ya eligió, y en cuotas no viaja la fecha propuesta', () => {
+      withTerms('30 Días');
+      const option = (Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[])
+        .find((button) => button.textContent?.includes('Crédito con cuotas'))!;
+      option.click();
+      fixture.detectChanges();
+      withTerms('60 Días');
+      expect(component.plan().payment_plan).toBe('installments');
+      expect(component.plan().payment_due_date).toBeUndefined();
+    });
+  });
 });

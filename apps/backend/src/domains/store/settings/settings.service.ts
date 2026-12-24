@@ -110,6 +110,9 @@ export const KNOWN_SECTIONS = [
   // sólo una de las dos, el PATCH se pierde en silencio.
   'invoicing',
   'dispatch',
+  // Tarifa por defecto del repartidor: la lee la liquidación de rutas
+  // (`carrier-delivery.service.ts`). Sección + DTO, ver `invoicing`.
+  'carrier',
   'restaurant',
   'membership',
   // Hotelería (H0.5): check-in/check-out y RNT.

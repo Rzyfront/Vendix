@@ -1,3 +1,5 @@
+import { isReadManyResult } from './read-many';
+
 /**
  * Tools that exist only on the Vex surface (/admin/vex).
  *
@@ -91,7 +93,8 @@ export const WHOLE_LIST_MAX_CHARS = 16_000;
 
 export function isWholeListRead(toolName: string, result: string): boolean {
   return (
-    WHOLE_LIST_READ_TOOLS.has(toolName) && result.length <= WHOLE_LIST_MAX_CHARS
+    result.length <= WHOLE_LIST_MAX_CHARS &&
+    (WHOLE_LIST_READ_TOOLS.has(toolName) || isReadManyResult(result))
   );
 }
 

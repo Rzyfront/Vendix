@@ -2101,23 +2101,33 @@ export class AIChatService {
       // `agent_enabled`, so simply opening the SSE connection turned the agent
       // off — the same question answered with data over POST and with a shrug
       // over SSE. It now runs the identical loop, narrating each tool call.
-      const baseGoal = await this.withBlockSelection(
-        continuationBatch
-          ? buildBatchContinuationGoal(continuationBatch)
-          : intent.continuation
-            ? CONTINUATION_GOALS[intent.continuation]
-            : intent.content,
-        agentKey,
-        conversationId,
-      );
+      // Independent reads: together, so the first word does not wait for each.
+      const [baseGoal, preemptedBatch, activePlan, variables] =
+        await Promise.all([
+          this.withBlockSelection(
+            continuationBatch
+              ? buildBatchContinuationGoal(continuationBatch)
+              : intent.continuation
+                ? CONTINUATION_GOALS[intent.continuation]
+                : intent.content,
+            agentKey,
+            conversationId,
+          ),
+          !intent.continuation && agentKey === VEX_AGENT_KEY
+            ? this.findUnnarratedDecidedBatchForTurn(conversation, userId)
+            : null,
+          continuationPlan ?? this.planState.getActive(conversationId),
+          agentKey === VEX_AGENT_KEY
+            ? this.buildVexVariables(conversationId, intent.attachment_ids)
+            : this.vexiContext.buildSnapshot({
+                uiContext: intent.ui_context,
+                attachmentIds: intent.attachment_ids,
+              }),
+        ]);
       // If the user sent a new message while a recently decided batch had no
       // reply yet (e.g. wrote while Vex was resuming), fold that real batch
       // outcome into the turn's system context so Vex sees what was applied
       // and stamps `continuation_batch_id` once answered.
-      const preemptedBatch =
-        !intent.continuation && agentKey === VEX_AGENT_KEY
-          ? await this.findUnnarratedDecidedBatchForTurn(conversation, userId)
-          : null;
       if (preemptedBatch) handledBatchId = preemptedBatch.id;
       const notes: string[] = [];
       if (preemptedBatch) notes.push(buildBatchContextNote(preemptedBatch));
@@ -2126,8 +2136,6 @@ export class AIChatService {
       const goal = intent.design_context?.prompt_context
         ? `${intent.design_context.prompt_context}\n\nSolicitud del dueño:\n${baseGoal}`
         : baseGoal;
-      const activePlan =
-        continuationPlan ?? (await this.planState.getActive(conversationId));
       const storedPlan = activePlan
         ? null
         : await this.planState.get(conversationId);
@@ -2144,21 +2152,8 @@ export class AIChatService {
             agent_allowed_tools: intent.design_context.allowed_tools,
           }
         : rawBase;
-      let variables: Record<string, string> | VexiSnapshot;
-      let storeMemory: string | undefined;
-      if (agentKey === VEX_AGENT_KEY) {
-        const vexVariables = await this.buildVexVariables(
-          conversationId,
-          intent.attachment_ids,
-        );
-        variables = vexVariables;
-        storeMemory = vexVariables.store_memory;
-      } else {
-        variables = await this.vexiContext.buildSnapshot({
-          uiContext: intent.ui_context,
-          attachmentIds: intent.attachment_ids,
-        });
-      }
+      const storeMemory =
+        'store_memory' in variables ? variables.store_memory : undefined;
       const durableArgs = await this.durableTurnArgs(
         conversation,
         agentKey ?? 'vexi',
@@ -2827,7 +2822,7 @@ export class AIChatService {
       if (settings?.vex?.enabled !== true) {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_004,
-          'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Agentes IA, pestaña Vex.',
+          'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Inteligencia artificial.',
         );
       }
     }

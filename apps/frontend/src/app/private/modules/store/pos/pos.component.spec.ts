@@ -170,6 +170,7 @@ describe('POS Guardar al modificar un borrador', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       isEditMode: signal(true),
       loading: signal(false),
+      cartService: { loading: signal(false) },
       showCartModal: signal(true),
       showCheckoutModal: signal(false),
       mode: signal<'create-draft' | 'edit' | 'create-payment'>('edit'),
@@ -207,6 +208,17 @@ describe('POS Guardar al modificar un borrador', () => {
 
     component.onSaveDraft();
 
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('no guarda si un precio todavía viaja, aunque la copia de la pantalla diga que no', () => {
+    const component = editor();
+    (component as any).cartService.loading.set(true);
+    const update = spyOn<any>(component, 'updateExistingOrder').and.stub();
+
+    component.onSaveDraft();
+
+    expect(component.loading()).toBeFalse();
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -267,6 +279,32 @@ describe('POS cotizar: ubicación del cliente', () => {
     const component = quoting(null);
     component.onQuote();
     expect(component.quoteLocationId()).toBe(10);
+  });
+});
+
+describe('POS editar cotización', () => {
+  it('lleva el precio recién escrito, no el de la copia de la pantalla', () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const line = (unitPrice: number) => ({
+      items: [{ product: { id: '1', name: 'Arroz' }, quantity: 1, unitPrice, totalPrice: unitPrice, taxAmount: 0 }],
+    });
+    const updateQuotation = jasmine.createSpy('updateQuotation').and.returnValue(of({}));
+    Object.assign(component, {
+      selectedCustomer: signal({ id: 1 }),
+      cartState: signal(line(11900)),
+      cartService: { getCurrentState: () => line(7000) },
+      quotationsService: { updateQuotation },
+      editingQuotationId: signal('5'),
+      loading: signal(false),
+      isQuotationMode: () => false,
+      onClearCart: () => undefined,
+      destroyRef: { onDestroy: () => () => undefined },
+      toastService: { success: () => undefined },
+    });
+
+    component.onQuote();
+
+    expect(updateQuotation.calls.mostRecent().args[1].items[0].unit_price).toBe(7000);
   });
 });
 
@@ -453,8 +491,8 @@ describe('POS escáner con código repetido (QUI-1118)', () => {
     const component = Object.create(PosComponent.prototype) as any;
     const child = {
       blockedWithoutRegister: () => false,
-      onAddToCart: jasmine.createSpy('onAddToCart'),
-      onVariantSelected: jasmine.createSpy('onVariantSelected'),
+      onAddToCart: jasmine.createSpy('onAddToCart').and.resolveTo(),
+      onVariantSelected: jasmine.createSpy('onVariantSelected').and.resolveTo(),
     };
     const visible = { showScannedProduct: jasmine.createSpy('showScannedProduct') };
     const productService = {
@@ -505,5 +543,32 @@ describe('POS escáner con código repetido (QUI-1118)', () => {
 
     expect(component.toastService.error).not.toHaveBeenCalled();
     expect(child.onAddToCart).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1224: la variante leída no toca la elección pendiente del selector', () => {
+    const variant = { id: 9, barcode: '7700000000003' };
+    const product = { id: 6, name: 'Camisa', product_variants: [variant] };
+    const { component, child } = harness({ status: 'found', product });
+    component.handleBarcodeScan('7700000000003');
+    expect(child.onVariantSelected).toHaveBeenCalledOnceWith(variant, product);
+  });
+
+  it('QUI-1224: con el lector apagado, el código escrito en la tabla entra; si no existe queda la búsqueda', async () => {
+    const product = { id: 5, name: 'Gaseosa', product_variants: [] };
+    for (const result of [{ status: 'found', product }, { status: 'not_found' }]) {
+      const { component, child, visible } = harness(result);
+      const search = { codeSettled: jasmine.createSpy('codeSettled'), holdsCode: () => false };
+      Object.assign(component, { barcodeService: { enabled: () => false }, documentSearch: () => search });
+      component.handleBarcodeScan('7700000000002');
+      expect(child.onAddToCart).not.toHaveBeenCalled();
+      component.onDocumentCodeEntered('7700000000002');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(child.onAddToCart).toHaveBeenCalledTimes(result.status === 'found' ? 1 : 0);
+      expect(component.tryVariableBarcodeFallback).not.toHaveBeenCalled();
+      // Otra lectura ya está entrando en la barra: no se le escribe encima.
+      expect(visible.showScannedProduct).not.toHaveBeenCalled();
+      expect(search.codeSettled).toHaveBeenCalledTimes(1);
+    }
   });
 });

@@ -194,6 +194,11 @@ describe('MyNotificationsService: la tienda decide qué avisos hay y para quién
     expect(await offered({ flows, admins: [99] })).not.toHaveProperty('crm_task_assigned');
   });
 
+  it('sin administradores activos llega a toda la tienda: lo ven todos', async () => {
+    const flows = { crm_task_assigned: { recipients: { role_ids: [7], user_ids: [] } } };
+    expect(await offered({ flows, admins: [] })).toHaveProperty('crm_task_assigned');
+  });
+
   it('la prueba no usa un canal que la tienda cerró', async () => {
     const { service, email_service } = setup({
       emailOn: true,

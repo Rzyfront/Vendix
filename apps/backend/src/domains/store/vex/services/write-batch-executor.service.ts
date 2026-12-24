@@ -9,6 +9,7 @@ import {
   toolPreviewHash,
 } from '../../../../ai-engine/tools/ai-tool-registry';
 import type { ToolExecutionContext } from '../../../../ai-engine/tools/interfaces/tool.interface';
+import { readInOrder } from '../../../../ai-engine/tools/parallel-reads';
 import { USER_NOTICES } from '../../../../ai-engine/agent-execution.contract';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
 import { VexiPlanStateService } from '../../vexi/vexi-plan-state.service';
@@ -293,22 +294,23 @@ export class WriteBatchExecutorService {
     steps: WriteBatchStepRecord[],
     stepIds: string[],
   ): Promise<boolean> {
-    for (const step of steps) {
-      if (step.status !== 'pending' || !stepIds.includes(step.step_id))
-        continue;
+    const selected = steps.filter(
+      (step) => step.status === 'pending' && stepIds.includes(step.step_id),
+    );
+    const checked = readInOrder(selected, async (step) => {
       try {
         const consent = await this.toolRegistry.previewForConsent(
           step.tool,
           step.arguments,
         );
-        if (toolPreviewHash(consent.preview) !== step.preview_hash)
-          return false;
+        return toolPreviewHash(consent.preview) === step.preview_hash;
       } catch (error) {
         if (error instanceof VendixHttpException && error.getStatus() < 500)
           return false;
         throw error;
       }
-    }
+    });
+    for await (const same of checked) if (!same) return false;
     return true;
   }
 

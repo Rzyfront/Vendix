@@ -49,7 +49,7 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
         icon="clock"
         iconTone="teal"
         title="Operaciones"
-        hint="La hora de corte decide a qué día contable pertenece una venta de madrugada.">
+        hint="Tiempo de preparación y cierre del tablero de cocina.">
         <app-operations-settings-form
           [settings]="
             store.settings().operations || {

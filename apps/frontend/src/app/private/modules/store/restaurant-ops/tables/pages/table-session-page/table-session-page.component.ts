@@ -92,6 +92,7 @@ import { announceFireResult, announceRecipeGaps, buildFireOrderItemsPayload } fr
 import { readInsufficientStockItems } from '../../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { resolvePosLayout } from '../../../../../../../core/utils/layout-mode.util';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 // QUI-1303: «Finalizar orden» tras cerrar una mesa cobrada con todo entregado.
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
@@ -702,6 +703,10 @@ export class TableSessionPageComponent implements OnInit {
    */
   readonly searchByCategoriesEnabled = computed(
     () => this.settingsFacade.settings()?.restaurant?.table_search_by_categories === true,
+  );
+  /** QUI-1224 (36A): con el POS en tabla, este modal también lista en filas. */
+  readonly tableLayoutEnabled = computed(
+    () => resolvePosLayout(this.settingsFacade.settings()?.pos) === 'table',
   );
 
   /** Normalized table name avoiding duplicate "Mesa Mesa X" */

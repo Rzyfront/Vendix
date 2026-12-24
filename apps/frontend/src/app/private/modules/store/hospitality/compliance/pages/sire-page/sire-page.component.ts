@@ -187,7 +187,7 @@ function isFilter(value: unknown): value is SireFilter {
               @if (!s.enabled) {
                 <p class="text-text-secondary">
                   La planilla de viajeros (SIRE) está apagada: no se registran nuevos movimientos. Actívala en
-                  <a routerLink="/admin/settings/general/hoteleria" class="font-medium text-primary underline">Configuración → Hotelería</a>.
+                  <a routerLink="/admin/settings/general/hoteleria" class="font-medium text-primary underline">Configuración → Industria → Hotelería</a>.
                 </p>
               } @else {
                 <p class="text-text-secondary">

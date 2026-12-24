@@ -28,6 +28,17 @@
           Cómo arranca cada venta y con qué herramientas cobra el cajero.
         </p>
       </div>
+      <!-- QUI-1224 — vista de la pantalla de venta -->
+      <div class="mb-4 sm:max-w-md">
+        <app-selector
+          [formControl]="layoutModeControl"
+          label="Diseño del punto de venta"
+          [options]="layoutOptions"
+          helpText="El gráfico muestra el catálogo con fotos. El no gráfico muestra la orden completa, con los productos en una tabla. Las ventas se registran igual."
+          size="sm"
+          (valueChange)="onFieldChange()"
+        ></app-selector>
+      </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div class="setting-cell">
           <app-setting-toggle
@@ -840,7 +851,7 @@
             También rige la Agenda y las reservas.
             @if (showAgendaLink()) {
               <a
-                class="font-semibold text-primary underline"
+                class="inline-flex min-h-11 items-center font-semibold text-primary underline"
                 [routerLink]="agendaHoursRoute"
                 [queryParams]="agendaHoursParams"
               >Ver en la Agenda</a>
