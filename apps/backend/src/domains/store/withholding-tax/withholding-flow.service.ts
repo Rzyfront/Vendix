@@ -11,11 +11,13 @@ import { civilDateForYear } from '@common/services/official-fiscal-resolver';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
 import { deriveCounterpartyType } from './withholding-classification.util';
-import type { TenantFiscalProfile } from './withholding-resolver.service';
+import type {
+  OperationFallback,
+  TenantFiscalProfile,
+} from './withholding-resolver.service';
 import {
   WithholdingLine,
   WithholdingRoleValue,
-  WithholdingTypeValue,
 } from 'src/common/interfaces/withholding-breakdown.interface';
 
 /**
@@ -135,8 +137,10 @@ export interface PracticedOperation {
   appliesTo: 'purchase' | 'service';
   base: number;
   ivaAmount: number;
-  anyOperationIfNone: WithholdingTypeValue[];
+  fallback: OperationFallback;
 }
+
+const ANY_OPERATION = [['purchase', 'service', 'rent', 'fees', 'other']];
 
 /**
  * QUI-1208 — separa una compra en bienes y servicios, con la misma regla que la
@@ -147,8 +151,11 @@ export interface PracticedOperation {
  * `ivaAmount`, que ya traen el descuento general.
  *
  * ReteIVA y reteICA suelen ser un solo concepto para todo: si no hay uno de la
- * operación, siguen con el que exista. La retefuente también, pero solo cuando
- * ninguna línea dice qué se compró (documento soporte escrito a mano).
+ * operación, siguen con el que exista. La retefuente depende de la compra:
+ * - Servicio: un honorario o un arriendo también es una línea `service`, así que
+ *   sin concepto de «Servicios» usa el de honorarios o arriendo, y si no «Otros».
+ * - Mercancía: solo «Compras»; nunca la tarifa de un servicio.
+ * - Ninguna línea de bienes dice qué se compró (escrita a mano): el que exista.
  */
 export function splitPracticedOperations(params: {
   base: number;
@@ -167,9 +174,18 @@ export function splitPracticedOperations(params: {
     return total > 0 ? sum(items.filter(isService)) / total : 0;
   };
 
-  const anyOperationIfNone: WithholdingTypeValue[] = ['reteiva', 'reteica'];
+  const common: OperationFallback = {
+    reteiva: ANY_OPERATION,
+    reteica: ANY_OPERATION,
+  };
+  const service_fallback: OperationFallback = {
+    ...common,
+    retefuente: [['fees', 'rent'], ['other']],
+  };
   if (items.length > 0 && items.every(isService)) {
-    return [{ appliesTo: 'service', base, ivaAmount, anyOperationIfNone }];
+    return [
+      { appliesTo: 'service', base, ivaAmount, fallback: service_fallback },
+    ];
   }
 
   const service_base = roundMoney(base * share((i) => Number(i.base)));
@@ -178,9 +194,9 @@ export function splitPracticedOperations(params: {
     appliesTo: 'purchase',
     base: roundMoney(base - service_base),
     ivaAmount: roundMoney(ivaAmount - service_iva),
-    anyOperationIfNone: items.some((item) => item.product_type)
-      ? anyOperationIfNone
-      : [...anyOperationIfNone, 'retefuente'],
+    fallback: items.some((item) => item.product_type && !isService(item))
+      ? common
+      : { ...common, retefuente: ANY_OPERATION },
   };
   if (service_base <= 0) return [{ ...goods, ivaAmount }];
   return [
@@ -189,7 +205,7 @@ export function splitPracticedOperations(params: {
       appliesTo: 'service',
       base: service_base,
       ivaAmount: service_iva,
-      anyOperationIfNone,
+      fallback: service_fallback,
     },
   ];
 }
@@ -497,7 +513,7 @@ export class WithholdingFlowService {
         year,
         on_date,
         appliesTo: operation.appliesTo,
-        anyOperationIfNone: operation.anyOperationIfNone,
+        fallback: operation.fallback,
         tenant,
         supplier: {
           tax_regime: supplier.tax_regime,
@@ -512,7 +528,8 @@ export class WithholdingFlowService {
         const same = lines.find((l) => l.concept_id === line.concept_id);
         if (same && line.concept_id !== undefined) {
           same.base = roundMoney(same.base + line.base);
-          same.amount = roundMoney(same.amount + line.amount);
+          // Sobre la base sumada: sumar dos valores redondeados corre un centavo.
+          same.amount = roundMoney(same.base * same.rate);
         } else {
           lines.push({ ...line });
         }

@@ -306,6 +306,7 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     supplier_type_filter: 'persona_natural',
   });
   const SERVICIOS = concept(4, 'SERVICIOS', 'service', 0.04, { min_uvt_threshold: 2 });
+  const OTROS = concept(6, 'OTROS_INGRESOS', 'other', 0.025);
   const RETEIVA = concept(5, 'RETEIVA', 'service', 0.15, { withholding_type: 'reteiva' });
 
   const practiced = async (
@@ -359,6 +360,66 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     await expect(
       practiced([ARRIENDO], { base: 2_000_000, items: [goods(2_000_000)] }),
     ).resolves.toEqual([]);
+  });
+
+  it.each([
+    ['solo Arriendo', 5_000_000, [ARRIENDO], ['ARRIENDO_INMUEBLES', 175_000]],
+    ['Arriendo y Servicios', 5_000_000, [ARRIENDO, SERVICIOS], ['SERVICIOS', 200_000]],
+    ['solo Honorarios PN', 2_000_000, [HONORARIOS_PN], ['HONORARIOS_PN', 200_000]],
+    ['Honorarios PN y Servicios', 2_000_000, [HONORARIOS_PN, SERVICIOS], ['SERVICIOS', 80_000]],
+    ['Compras y Arriendo', 5_000_000, [COMPRAS, ARRIENDO], ['ARRIENDO_INMUEBLES', 175_000]],
+    ['Honorarios PN y Otros', 2_000_000, [OTROS, HONORARIOS_PN], ['HONORARIOS_PN', 200_000]],
+    ['solo Otros', 2_000_000, [OTROS, COMPRAS], ['OTROS_INGRESOS', 50_000]],
+    [
+      'Honorarios PN y Servicios de otro tipo de proveedor',
+      2_000_000,
+      [HONORARIOS_PN, { ...SERVICIOS, supplier_type_filter: 'gran_contribuyente' }],
+      ['HONORARIOS_PN', 200_000],
+    ],
+  ])('servicio con %s activo', async (_case, base, concepts, [code, amount]) => {
+    await expect(
+      practiced(concepts, { base, items: [service(base)] }),
+    ).resolves.toEqual([[code, base, amount]]);
+  });
+
+  it('servicio bajo la base mínima de Servicios no toma Honorarios; con solo Compras no retiene', async () => {
+    await expect(
+      practiced([SERVICIOS, HONORARIOS_PN], { base: 50_000, items: [service(50_000)] }),
+    ).resolves.toEqual([]);
+    await expect(
+      practiced([COMPRAS], { base: 2_000_000, items: [service(2_000_000)] }),
+    ).resolves.toEqual([]);
+  });
+
+  it('compra mixta sin Compras: el servicio usa Arriendo y la mercancía no retiene', async () => {
+    await expect(
+      practiced([ARRIENDO], {
+        base: 3_000_000,
+        items: [goods(2_000_000), service(1_000_000)],
+      }),
+    ).resolves.toEqual([['ARRIENDO_INMUEBLES', 1_000_000, 35_000]]);
+  });
+
+  it('renglón a mano junto a un servicio usa el concepto que haya', async () => {
+    await expect(
+      practiced([ARRIENDO], {
+        base: 3_000_000,
+        items: [{ product_type: null, base: 2_000_000 }, service(1_000_000)],
+      }),
+    ).resolves.toEqual([['ARRIENDO_INMUEBLES', 3_000_000, 105_000]]);
+  });
+
+  it('un concepto que cubre bienes y servicios se redondea una sola vez', async () => {
+    await expect(
+      practiced([RETEIVA], {
+        base: 2_000_000,
+        ivaAmount: 380_000.2,
+        items: [
+          { ...goods(1_000_000), ivaAmount: 190_000.1 },
+          { ...service(1_000_000), ivaAmount: 190_000.1 },
+        ],
+      }),
+    ).resolves.toEqual([['RETEIVA', 380_000.2, 57_000.03]]);
   });
 
   it('una compra mixta retiene cada parte con lo suyo y suma la base con su descuento', async () => {

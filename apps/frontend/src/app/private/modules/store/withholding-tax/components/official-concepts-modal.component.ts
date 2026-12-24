@@ -46,6 +46,8 @@ interface OfficialRow {
   followers: WithholdingConcept[];
   /** Conceptos propios de la misma operación que aún no lo siguen. */
   candidates: SelectorOption[];
+  /** Con qué otro concepto choca en las compras de servicios; vacío si no choca. */
+  purchaseNotice: string;
 }
 
 /**
@@ -98,6 +100,9 @@ interface OfficialRow {
                 </div>
                 <p class="text-sm font-semibold text-text-primary shrink-0">{{ row.value }}</p>
               </div>
+              @if (row.purchaseNotice) {
+                <p class="text-xs text-text-secondary">{{ row.purchaseNotice }}</p>
+              }
 
               @for (concept of row.followers; track concept.id) {
                 <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-primary/10 px-3 py-2">
@@ -206,6 +211,7 @@ export class OfficialConceptsModalComponent implements OnInit {
               concept.official?.min_uvt_threshold ?? concept.min_uvt_threshold,
             )})`,
           })),
+        purchaseNotice: this.purchaseNotice(official),
       };
     }),
   );
@@ -272,6 +278,42 @@ export class OfficialConceptsModalComponent implements OnInit {
 
   fraction(rate: number): string {
     return formatFraction(Number(rate));
+  }
+
+  /**
+   * En una compra, honorarios y arriendos son productos de tipo servicio y el
+   * motor no puede distinguirlos: manda «Servicios», y sin él, el de honorarios
+   * o arriendo; «Otros» va de último (`splitPracticedOperations`).
+   */
+  private purchaseNotice(official: OfficialWithholdingConcept): string {
+    const operation = official.applies_to;
+    if (official.withholding_type !== 'retefuente' || operation === 'purchase') return '';
+    const own = (...operations: string[]) =>
+      this.concepts().find(
+        (concept) =>
+          concept.is_active &&
+          (concept.withholding_type ?? 'retefuente') === 'retefuente' &&
+          operations.includes(concept.applies_to) &&
+          concept.official_code !== official.code &&
+          (concept.supplier_type_filter === 'any' ||
+            official.supplier_type_filter === 'any' ||
+            concept.supplier_type_filter === official.supplier_type_filter),
+      );
+
+    if (operation === 'service') {
+      const replaced = own('fees', 'rent');
+      return replaced
+        ? `En compras, todo producto de tipo servicio usa el concepto de servicios, no «${replaced.name}». Si pagas honorarios o arriendos, revisa esa retención con tu contador.`
+        : '';
+    }
+    const first = own('service') ?? (operation === 'other' ? own('fees', 'rent') : undefined);
+    if (first) {
+      return `Tus compras de servicios usan «${first.name}», no este valor. Revisa esa retención con tu contador.`;
+    }
+    const mixed = operation === 'other' ? undefined : own(operation === 'fees' ? 'rent' : 'fees');
+    return mixed
+      ? `También tienes «${mixed.name}»: en una compra de servicios no se distingue cuál de los dos corresponde. Revisa esa retención con tu contador.`
+      : 'En compras rige para los productos de tipo servicio, mientras no tengas un concepto de servicios.';
   }
 
   private describe(rate: number, min_uvt: number): string {

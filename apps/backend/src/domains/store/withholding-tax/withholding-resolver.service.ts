@@ -74,6 +74,15 @@ export interface CustomerFiscalProfile {
 }
 
 /**
+ * Por tipo de retención, las operaciones que se prueban en orden cuando la
+ * organización no tiene un concepto propio de la operación. Rige el primer
+ * nivel que tenga alguno.
+ */
+export type OperationFallback = Partial<
+  Record<WithholdingTypeValue, string[][]>
+>;
+
+/**
  * Input to the PURE `evaluate()` core. Everything is already-fetched data; no
  * I/O happens inside `evaluate`.
  */
@@ -94,11 +103,8 @@ export type EvaluateParams =
        * concepts are evaluated and gate (e) / applies_to filters them.
        */
       appliesTo?: string | string[];
-      /**
-       * Tipos que, si la organización no tiene NINGÚN concepto de esa
-       * operación, se evalúan con los que tenga en vez de no retener.
-       */
-      anyOperationIfNone?: WithholdingTypeValue[];
+      /** Qué usar cuando no hay concepto de `appliesTo`. */
+      fallback?: OperationFallback;
       tenant: TenantFiscalProfile;
       supplier: SupplierFiscalProfile;
     }
@@ -194,17 +200,7 @@ export class WithholdingResolverService {
     const { role, base, uvtValue, concepts } = params;
     const ivaAmount = Number(params.ivaAmount ?? 0);
     const appliesToSet = this.normalizeAppliesTo(params.appliesTo);
-    // Se mira si EXISTE un concepto de la operación, no si superó su base
-    // mínima: una compra por debajo de ella no retiene con otro concepto.
-    const anyOperation = new Set(
-      (role === 'practiced' ? (params.anyOperationIfNone ?? []) : []).filter(
-        (type) =>
-          !concepts.some(
-            (c) =>
-              c.withholding_type === type && appliesToSet?.has(c.applies_to),
-          ),
-      ),
-    );
+    const fallbackSets = this.resolveFallback(params, appliesToSet);
     // Collect every concept that passes the gates, then keep AT MOST ONE per
     // withholding_type (deterministic selection below) to avoid double-applying
     // e.g. two retefuente concepts to the same operation.
@@ -217,11 +213,9 @@ export class WithholdingResolverService {
 
     for (const concept of concepts) {
       // Gate (d/c): applies_to must match the operation when a filter is given.
-      if (
-        appliesToSet &&
-        !appliesToSet.has(concept.applies_to) &&
-        !anyOperation.has(concept.withholding_type)
-      ) {
+      const operations =
+        fallbackSets.get(concept.withholding_type) ?? appliesToSet;
+      if (operations && !operations.has(concept.applies_to)) {
         continue;
       }
 
@@ -367,7 +361,7 @@ export class WithholdingResolverService {
           /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
           on_date?: string;
           appliesTo?: string | string[];
-          anyOperationIfNone?: WithholdingTypeValue[];
+          fallback?: OperationFallback;
           tenant: TenantFiscalProfile;
           supplier: SupplierFiscalProfile;
           client?: ResolverDbClient;
@@ -459,7 +453,7 @@ export class WithholdingResolverService {
         uvtValue,
         concepts,
         appliesTo: context.appliesTo,
-        anyOperationIfNone: context.anyOperationIfNone,
+        fallback: context.fallback,
         tenant: context.tenant,
         supplier: context.supplier,
       });
@@ -508,6 +502,42 @@ export class WithholdingResolverService {
     client?: ResolverDbClient;
   }): Promise<WithholdingLine[]> {
     return this.resolve({ role: 'self', ...context });
+  }
+
+  /**
+   * Operaciones que reemplazan a `appliesTo` en los tipos sin concepto propio.
+   *
+   * Se mira si EXISTE un concepto que le sirva a este proveedor, no si superó su
+   * base mínima: una compra por debajo de ella no retiene con otro concepto.
+   */
+  private resolveFallback(
+    params: EvaluateParams,
+    appliesToSet: Set<string> | null,
+  ): Map<WithholdingTypeValue, Set<string>> {
+    const result = new Map<WithholdingTypeValue, Set<string>>();
+    if (params.role !== 'practiced' || !params.fallback || !appliesToSet) {
+      return result;
+    }
+    const supplierType = deriveCounterpartyType(
+      params.supplier.tax_regime,
+      params.supplier.person_type,
+    );
+    for (const type of Object.keys(params.fallback) as WithholdingTypeValue[]) {
+      const exists = (operations: Set<string>) =>
+        params.concepts.some(
+          (c) =>
+            c.withholding_type === type &&
+            operations.has(c.applies_to) &&
+            (c.supplier_type_filter === 'any' ||
+              c.supplier_type_filter === supplierType),
+        );
+      if (exists(appliesToSet)) continue;
+      const level = (params.fallback[type] ?? [])
+        .map((operations) => new Set(operations))
+        .find(exists);
+      if (level) result.set(type, level);
+    }
+    return result;
   }
 
   private normalizeAppliesTo(

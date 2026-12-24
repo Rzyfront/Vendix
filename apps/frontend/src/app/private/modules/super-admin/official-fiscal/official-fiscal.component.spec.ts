@@ -54,7 +54,8 @@ describe('OfficialFiscalComponent (QUI-1208)', () => {
     });
     const fixture = TestBed.createComponent(OfficialFiscalComponent);
     await fixture.whenStable();
-    return { cmp: fixture.componentInstance, api, host: fixture.nativeElement as HTMLElement };
+    const dialog = TestBed.inject(DialogService);
+    return { cmp: fixture.componentInstance, api, dialog, host: fixture.nativeElement as HTMLElement };
   };
 
   it('separa lo que falta validar con el contador de lo confirmado', async () => {
@@ -111,10 +112,12 @@ describe('OfficialFiscalComponent (QUI-1208)', () => {
   });
 
   it('retira la vigente con su motivo, y nada si se cancela', async () => {
-    const { cmp, api } = await setup([version({ state: 'current' })]);
+    const { cmp, api, dialog } = await setup([version({ state: 'current' })]);
+    const prompt = spyOn(dialog, 'prompt').and.callThrough();
     await cmp.withdraw(version({ state: 'current' }));
     expect(api.withdraw).toHaveBeenCalledOnceWith(1, 'Tarifa mal');
     expect(api.getVersions).toHaveBeenCalledTimes(2);
+    expect(prompt.calls.mostRecent().args[0].message).toContain('la seguirá usando hasta que actives la corregida');
 
     TestBed.resetTestingModule();
     const cancelled = await setup([version({ state: 'current' })], false);

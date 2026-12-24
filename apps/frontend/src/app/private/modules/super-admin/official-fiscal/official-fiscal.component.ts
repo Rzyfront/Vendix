@@ -448,7 +448,7 @@ export class OfficialFiscalComponent {
       await this.dialog.prompt({
         title: `Retirar ${item.name}`,
         message:
-          'Deja de regir ya y vuelve a borrador para corregirla. Mientras tanto se usa la versión anterior o, si no hay, el valor de cada organización. Los documentos ya calculados no cambian.',
+          'Deja de regir ya y vuelve a borrador para corregirla. Mientras tanto se usa la versión anterior o, si no hay, el valor de cada organización. Ojo: quien creó su concepto de retención desde la tabla copió esta tarifa y la seguirá usando hasta que actives la corregida. Los documentos ya calculados no cambian.',
         label: 'Motivo',
         maxLength: 300,
         confirmText: 'Retirar',

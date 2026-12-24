@@ -32,9 +32,9 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
     created_at: '2026-01-01',
   };
 
-  const setup = async (concepts: WithholdingConcept[]) => {
+  const setup = async (concepts: WithholdingConcept[], table = [official]) => {
     const api = {
-      list: () => of([official]),
+      list: () => of(table),
       follow: jasmine.createSpy('follow').and.returnValue(of({})),
       unfollow: jasmine.createSpy('unfollow').and.returnValue(of({})),
     };
@@ -67,6 +67,40 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
       TestBed.resetTestingModule();
       const { cmp, host } = await setup([{ ...own, official_code }]);
       expect((host.textContent ?? '').includes(cmp.pendingNotice)).toBe(warns);
+    }
+  });
+
+  it('dice qué concepto rige en las compras de servicios', async () => {
+    const of_type = (applies_to: OfficialWithholdingConcept['applies_to'], name: string) => ({
+      ...own,
+      applies_to,
+      name,
+    });
+    const fees = of_type('fees', 'Mis honorarios');
+    const rent = of_type('rent', 'Mi arriendo');
+    const service = of_type('service', 'Mis servicios');
+    const cases = [
+      ['purchase', [service, fees], ''],
+      ['service', [service], ''],
+      ['service', [fees], 'no «Mis honorarios»'],
+      ['fees', [], 'mientras no tengas un concepto de servicios'],
+      ['fees', [fees], 'mientras no tengas un concepto de servicios'],
+      ['fees', [service], 'usan «Mis servicios», no este valor'],
+      ['rent', [service, fees], 'usan «Mis servicios», no este valor'],
+      ['rent', [fees], 'También tienes «Mis honorarios»'],
+      ['other', [rent], 'usan «Mi arriendo», no este valor'],
+      ['fees', [{ ...service, is_active: false }], 'mientras no tengas un concepto de servicios'],
+    ] as const;
+    for (const [applies_to, concepts, expected] of cases) {
+      TestBed.resetTestingModule();
+      const { cmp, host } = await setup([...concepts], [{ ...official, applies_to }]);
+      const notice = cmp.rows()[0].purchaseNotice;
+      if (expected) {
+        expect(notice).toContain(expected);
+        expect(host.textContent).toContain(notice);
+      } else {
+        expect(notice).toBe('');
+      }
     }
   });
 
