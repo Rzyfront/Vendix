@@ -51,7 +51,46 @@ for(const policy of ['InboundBucketPolicy','ReceiptTopicPolicy']){
  assert(allow.Condition.StringEquals['AWS:SourceAccount']);
  assert(allow.Condition.ArnEquals['AWS:SourceArn']);
 }
-assert(r.QueuePolicy.Properties.PolicyDocument.Statement.some(x=>x.Sid==='DenyUnapprovedSender'&&x.Effect==='Deny'));
+// SQS rejects at creation time (InvalidAttributeValue) any statement without exactly one resource,
+// and validate-template/change sets do not catch it. One policy per queue, naming only that queue.
+const queuePolicies={};
+for(const[id,value]of Object.entries(r).filter(([,x])=>x.Type==='AWS::SQS::QueuePolicy')){
+ const queues=[].concat(value.Properties.Queues);
+ assert.equal(queues.length,1,id+': each SQS policy must target exactly one queue');
+ const queue=queues[0].Ref;
+ assert.equal(r[queue]?.Type,'AWS::SQS::Queue',id+': Queues must reference a queue of this template');
+ assert(!queuePolicies[queue],id+': '+queue+' already has a policy; the second one would overwrite it');
+ const statements=[].concat(value.Properties.PolicyDocument.Statement);
+ assert(statements.length<=20,id+': SQS allows at most 20 statements');
+ for(const statement of statements){
+  const where=id+'.'+statement.Sid;
+  assert.equal(statement.NotResource,undefined,where+': SQS needs Resource, not NotResource');
+  const resources=[].concat(statement.Resource??[]);
+  assert.equal(resources.length,1,where+': SQS requires exactly one resource per statement, found '+resources.length);
+  assert.deepEqual(resources[0],{'Fn::GetAtt':[queue,'Arn']},where+': the resource must be the queue the policy is attached to');
+  assert([].concat(statement.Action).length<=7,where+': SQS allows at most 7 actions per statement');
+ }
+ queuePolicies[queue]=statements;
+}
+assert.deepEqual(Object.keys(queuePolicies).sort(),['DeadLetterQueue','InboundQueue'],'Both queues need their own policy');
+const bySid=(queue,sid)=>queuePolicies[queue].find(x=>x.Sid===sid);
+assert.deepEqual(queuePolicies.InboundQueue.map(x=>x.Sid),['OnlyExpectedSNSDelivery','BackendInternalRetryOnly','SeparateOperatorRedrive','DenyUnapprovedSender','DenyNonTLS']);
+assert.deepEqual(queuePolicies.DeadLetterQueue.map(x=>x.Sid),['DenyNonTLS']);
+assert.deepEqual(bySid('InboundQueue','OnlyExpectedSNSDelivery').Condition,{ArnEquals:{'aws:SourceArn':{Ref:'ReceiptTopic'}},StringEquals:{'aws:SourceAccount':{Ref:'AWS::AccountId'}}});
+assert.deepEqual(bySid('InboundQueue','BackendInternalRetryOnly').Principal,{AWS:{Ref:'BackendPrincipalArn'}});
+assert.deepEqual(bySid('InboundQueue','SeparateOperatorRedrive').Principal,{AWS:{Ref:'OperatorPrincipalArn'}});
+const unapproved=bySid('InboundQueue','DenyUnapprovedSender');
+assert.equal(unapproved.Effect,'Deny');
+assert.equal(unapproved.Principal,'*');
+assert.deepEqual(unapproved.Condition,{ArnNotEquals:{'aws:SourceArn':{Ref:'ReceiptTopic'},'aws:PrincipalArn':[{Ref:'BackendPrincipalArn'},{Ref:'OperatorPrincipalArn'}]}});
+for(const queue of ['InboundQueue','DeadLetterQueue']){
+ const {Effect,Principal,Action,Condition}=bySid(queue,'DenyNonTLS');
+ assert.deepEqual({Effect,Principal,Action,Condition},{Effect:'Deny',Principal:'*',Action:'sqs:*',Condition:{Bool:{'aws:SecureTransport':'false'}}},queue+' must deny non-TLS');
+}
+// S3 bucket names allow 63 characters; the longest accepted prefix must still fit.
+const prefix=new RegExp('^(?:'+t.Parameters.ResourcePrefix.AllowedPattern+')$');
+const longest='-production-'+'0'.repeat(12)+'-raw';
+assert(!prefix.test('a'.repeat(64-longest.length)),'ResourcePrefix allows a bucket name longer than 63 characters');
 assert.equal(Object.values(r).filter(x=>x.Type==='AWS::CloudWatch::Alarm').length,7);
 assert(r.MonthlyBudget&&r.OperationsSubscription);
 // Resolve Ref/GetAtt/Sub resource dependencies; reject missing IDs and cycles offline.
@@ -75,7 +114,7 @@ for(const key of ['ENVIRONMENT','DOMAIN','AWS_REGION','SQS_QUEUE_URL','SNS_TOPIC
 for(const key of ['SQS_QUEUE_URL','SNS_TOPIC_ARN','RAW_BUCKET'])assert(deploy.includes("data.get('EMAIL_RECEPTION_"+key+"', '')"),key+' must default to empty (reception off)');
 assert(deploy.includes('allkeys-lru'),'Existing Redis policy must remain untouched');
 assert(!deploy.includes('crontab'),'No premature retention cron installation');
-console.log('PASS offline IaC/workflow: YAML, existing ruleset only, region/domains, disabled defaults, S3/SNS/SQS/DLQ, scoped IAM/lifecycle, 7 alarms/budget, references/no cycles, API+worker env. NOT AWS service validation or live delivery.');
+console.log('PASS offline IaC/workflow: YAML, existing ruleset only, region/domains, disabled defaults, S3/SNS/SQS/DLQ, one SQS policy per queue with one resource per statement, scoped IAM/lifecycle, 7 alarms/budget, references/no cycles, API+worker env. NOT AWS service validation or live delivery.');
 JS
 bash -n infra/email-reception/prepare-change-set.sh
 bash -n infra/email-reception/validate-template.sh

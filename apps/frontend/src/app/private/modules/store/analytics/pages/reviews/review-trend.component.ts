@@ -13,13 +13,16 @@ import {
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { AnalyticsService, ReviewsTrend, ReviewsTrendTotals } from '../../services/analytics.service';
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
-import { getDefaultStartDate, getDefaultEndDate, formatChartPeriod } from '../../../../../../shared/utils/date.util';
+import { getDefaultStartDate, getDefaultEndDate, formatChartPeriod, rangeDay } from '../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { compactCountAxis, truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
 import { comparisonLabelFor } from '../../utils/comparison-label.util';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 const TAG_LABELS: Record<string, string> = {
   very_easy: 'Súper fácil',
@@ -32,6 +35,7 @@ const TAG_LABELS: Record<string, string> = {
   selector: 'vendix-review-trend',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     StatsComponent,
@@ -109,19 +113,17 @@ const TAG_LABELS: Record<string, string> = {
             <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Tendencia de reseñas</span>
           </div>
           <div class="flex items-end gap-2 flex-wrap shrink-0">
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
             <app-options-dropdown
+              [adaptive]="true"
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               [filters]="filterConfigs"
               [filterValues]="filterValues()"
-              [actions]="dropdownActions()"
-              [showActions]="true"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
+              triggerLabel="Filtros"
+              triggerIcon="filter"
               [debounceMs]="350"
-              [isLoading]="exporting()"
               (filterChange)="onFilterChange($event)"
               (clearAllFilters)="onClearAllFilters()"
-              (actionClick)="onActionsDropdownClick($event)"
             ></app-options-dropdown>
           </div>
         </div>
@@ -205,6 +207,7 @@ const TAG_LABELS: Record<string, string> = {
   `,
 })
 export class ReviewTrendComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private readonly route = inject(ActivatedRoute);
@@ -222,17 +225,14 @@ export class ReviewTrendComponent implements OnInit {
   distributionChartOptions = signal<EChartsOption>({});
   quickTagChartOptions = signal<EChartsOption>({});
 
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   /** Granularidad automática según el rango elegido (sin selector extra). */
   readonly trendGranularity = computed<'day' | 'week' | 'month' | 'year'>(() => {
     const range = this.dateRange();
-    const start = new Date(range.start_date).getTime();
-    const end = new Date(range.end_date).getTime();
+    const start = new Date(rangeDay(range.start_date)).getTime();
+    const end = new Date(rangeDay(range.end_date)).getTime();
     if (!start || !end || Number.isNaN(start) || Number.isNaN(end)) {
       return 'day';
     }
@@ -243,12 +243,8 @@ export class ReviewTrendComponent implements OnInit {
     return 'year';
   });
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    { action: 'export-xlsx', label: 'Exportar XLSX', icon: 'download' },
-  ]);
-
   readonly filterConfigs: FilterConfig[] = [
-    { key: 'date_range', label: 'Período', type: 'date-range' },
+    { key: 'date_range', label: 'Período', type: 'date-range', calendar: true, withTime: true },
   ];
 
   readonly filterValues = computed<FilterValues>(() => {
@@ -352,33 +348,14 @@ export class ReviewTrendComponent implements OnInit {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportReviewsTrend({
+    this.downloads.download(
+      this.analyticsService.exportReport('reviews/trend', {
         date_range: this.dateRange(),
         granularity: this.trendGranularity(),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `resenas_tendencia_${this.dateRange().end_date}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.exporting.set(false);
-        },
-      });
-  }
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
+      }),
+      { base: 'tendencia_resenas', range: this.dateRange() },
+      this.exporting,
+    );
   }
 
   onFilterChange(values: FilterValues): void {

@@ -583,6 +583,15 @@ export class PaymentCenterQueryService {
           })
         : [];
 
+    // «Revertir validación» quita la propina, salvo a crédito (`OrderFlowService.cancelPayment`).
+    const tippedOrder =
+      ref.source_type === 'order_payment' && row.order_id != null
+        ? await this.prisma.orders.findFirst({
+            where: { id: Number(row.order_id), store_id: storeId, tip_amount: { gt: 0 } },
+            select: { payment_form: true },
+          })
+        : null;
+
     // Nombres de quienes actuaron (solo ids que ya salieron de esta tienda).
     const userIds = new Set<number>();
     for (const id of [
@@ -653,6 +662,7 @@ export class PaymentCenterQueryService {
       ...item,
       reference: row.reference ?? null,
       order_state: row.order_state ?? null,
+      revert_removes_tip: !!tippedOrder && tippedOrder.payment_form !== '2',
       description: request?.description ?? null,
       receipt: {
         available: !!row.receipt_s3_key,

@@ -1,5 +1,11 @@
-import {Component, OnInit, OnDestroy, inject, signal, computed,
-  DestroyRef} from '@angular/core';
+import {
+  Component,
+  OnInit,
+  OnDestroy,
+  inject,
+  signal,
+  DestroyRef,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
@@ -15,7 +21,7 @@ import {
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CurrencyPipe,
   CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -33,13 +39,15 @@ import { getDefaultStartDate, getDefaultEndDate, formatChartPeriod } from '../..
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { comparisonLabelFor } from '../../utils/comparison-label.util';
-import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel, compactCountAxis } from '../../../../../../shared/utils/chart-labels.util';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-product-performance',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     RouterLink,
     CardComponent,
@@ -53,6 +61,7 @@ import { truncateLabel, compactCountAxis } from '../../../../../../shared/utils/
   templateUrl: './product-performance.component.html',
   styleUrls: ['./product-performance.component.scss'] })
 export class ProductPerformanceComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
   private currencyService = inject(CurrencyFormatService);
@@ -111,7 +120,7 @@ export class ProductPerformanceComponent implements OnInit, OnDestroy {
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range' },
+      type: 'date-range', calendar: true, withTime: true },
   ];
 
   filterValues: FilterValues = {
@@ -123,7 +132,7 @@ export class ProductPerformanceComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.currencyService.loadCurrency();
 
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
+    const urlRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
       this.dateRange.set(urlRange);
       this.filterValues = {
@@ -134,10 +143,12 @@ export class ProductPerformanceComponent implements OnInit, OnDestroy {
       this.store.dispatch(ProductsActions.setDateRange({ dateRange: urlRange }));
     }
 
-    // Dispatch initial loads
-    this.store.dispatch(ProductsActions.loadProductsSummary());
-    this.store.dispatch(ProductsActions.loadTopSellers({ limit: 10 }));
-    this.store.dispatch(ProductsActions.loadProductsTrends());
+    // Cambiar el rango ya recarga todo; sin rango elegido se carga aquí.
+    if (!urlRange) {
+      this.store.dispatch(ProductsActions.loadProductsSummary());
+      this.store.dispatch(ProductsActions.loadTopSellers({ limit: 10 }));
+      this.store.dispatch(ProductsActions.loadProductsTrends());
+    }
 
     // Hidrata el dropdown desde el store (NgRx puede traer un rango nuevo tras
     // una navegación o un deep-link). Sólo aplicamos cambios si las keys del
@@ -178,20 +189,6 @@ this.store.dispatch(ProductsActions.clearProductsAnalyticsState());
 
   exportReport(): void {
     this.store.dispatch(ProductsActions.exportProductsReport());
-  }
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
   }
 
   onFiltersDropdownChange(values: FilterValues): void {

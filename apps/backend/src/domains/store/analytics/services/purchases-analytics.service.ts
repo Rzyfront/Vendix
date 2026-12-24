@@ -20,6 +20,7 @@ import {
   localPeriodSql,
   resolveLocalDateRange,
   resolveStoreTimezone,
+  rangeCalendarDay,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
@@ -765,12 +766,18 @@ export class PurchasesAnalyticsService {
     // aging bucket.
     if (query.as_of) {
       asOfDate = resolveLocalDateRange(
-        { date_from: query.as_of, date_to: query.as_of },
+        {
+          date_from: rangeCalendarDay(query.as_of),
+          date_to: rangeCalendarDay(query.as_of),
+        },
         tz,
       ).endDate;
     } else if (query.date_to) {
       asOfDate = resolveLocalDateRange(
-        { date_from: query.date_to, date_to: query.date_to },
+        {
+          date_from: rangeCalendarDay(query.date_to),
+          date_to: rangeCalendarDay(query.date_to),
+        },
         tz,
       ).endDate;
     } else {

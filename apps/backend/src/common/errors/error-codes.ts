@@ -208,6 +208,7 @@ export const ErrorCodes = {
   WORKFLOW_EXPORT_NOT_FOUND: { code: 'WORKFLOW_EXPORT_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la exportación.' },
   WORKFLOW_EXPORT_NOT_READY: { code: 'WORKFLOW_EXPORT_NOT_READY', httpStatus: 409, devMessage: 'La exportación todavía no está lista.' },
   WORKFLOW_EXPORT_EXPIRED: { code: 'WORKFLOW_EXPORT_EXPIRED', httpStatus: 410, devMessage: 'La exportación venció. Solicita una nueva.' },
+  REPORT_EXPORT_EMPTY: { code: 'REPORT_EXPORT_EMPTY', httpStatus: 422, devMessage: 'No hay datos para descargar con los filtros seleccionados.' },
   // Documental D1 (flujos-documental S5)
   DOCUMENT_TOO_LARGE: { code: 'DOCUMENT_TOO_LARGE', httpStatus: 413, devMessage: 'El archivo supera el tamaño máximo permitido.' },
   DOCUMENT_TYPE_NOT_ALLOWED: { code: 'DOCUMENT_TYPE_NOT_ALLOWED', httpStatus: 415, devMessage: 'Este tipo de archivo no está permitido.' },
@@ -787,6 +788,27 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Payment receipt not uploaded',
   },
+  // Gastos: comprobante (QUI-1369)
+  EXP_FIND_001: {
+    code: 'EXP_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Expense not found',
+  },
+  EXP_RECEIPT_NOT_FOUND_001: {
+    code: 'EXP_RECEIPT_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'The expense has no receipt or its file no longer exists',
+  },
+  EXP_RECEIPT_UNAVAILABLE_001: {
+    code: 'EXP_RECEIPT_UNAVAILABLE_001',
+    httpStatus: 503,
+    devMessage: 'Receipt storage could not be reached',
+  },
+  EXP_RECEIPT_PREVIEW_001: {
+    code: 'EXP_RECEIPT_PREVIEW_001',
+    httpStatus: 422,
+    devMessage: 'This receipt page cannot be shown; download the file',
+  },
   PAYMENT_NOT_OWNED: {
     code: 'PAYMENT_NOT_OWNED',
     httpStatus: 403,
@@ -981,6 +1003,27 @@ export const ErrorCodes = {
     code: 'AUTH_SESSION_CLOSED_001',
     httpStatus: 401,
     devMessage: 'The session was closed by the store owner',
+  },
+  // QUI-1228: store sessions closed from Configuración → Seguridad.
+  AUTH_SESSION_CLOSED_002: {
+    code: 'AUTH_SESSION_CLOSED_002',
+    httpStatus: 401,
+    devMessage: 'The session was closed from the store security settings',
+  },
+  STORE_SECURITY_SESSION_NOT_FOUND_001: {
+    code: 'STORE_SECURITY_SESSION_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'The session does not exist in this store or is already closed',
+  },
+  STORE_SECURITY_CURRENT_SESSION_001: {
+    code: 'STORE_SECURITY_CURRENT_SESSION_001',
+    httpStatus: 409,
+    devMessage: 'The current session cannot be closed from security settings',
+  },
+  STORE_SECURITY_RANK_001: {
+    code: 'STORE_SECURITY_RANK_001',
+    httpStatus: 403,
+    devMessage: 'The actor cannot close sessions of a higher-ranked person',
   },
   AUTH_TOKEN_001: {
     code: 'AUTH_TOKEN_001',
@@ -2571,6 +2614,26 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Adjustment not found',
   },
+  /** El producto (o la variante) tiene apagado el control de inventario. */
+  INV_ADJ_CONTROL_OFF_001: {
+    code: 'INV_ADJ_CONTROL_OFF_001',
+    httpStatus: 409,
+    devMessage:
+      'El producto no maneja inventario: enciende el control para poder ajustar sus existencias.',
+  },
+  /** Una venta o entrada movió el saldo que la persona aprobó cambiar. */
+  INV_ADJ_STOCK_CHANGED_001: {
+    code: 'INV_ADJ_STOCK_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Las existencias cambiaron después de aprobar: confirma la cantidad antes de ajustar.',
+  },
+  /** Servicio, combo, preparado o archivado: no llevan existencias propias. */
+  INV_ADJ_CONTROL_NOT_ALLOWED_001: {
+    code: 'INV_ADJ_CONTROL_NOT_ALLOWED_001',
+    httpStatus: 400,
+    devMessage: 'Este producto no puede manejar existencias propias.',
+  },
   INV_ADJ_BULK_INITIAL_LOAD_ACK_001: {
     code: 'INV_ADJ_BULK_INITIAL_LOAD_ACK_001',
     httpStatus: 400,
@@ -2966,6 +3029,18 @@ export const ErrorCodes = {
     devMessage:
       'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
   },
+  REFUND_CANCELLED_REJECTED_001: {
+    code: 'REFUND_CANCELLED_REJECTED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela no devolvió el dinero de esta venta cancelada. Puedes pedírselo otra vez, o devolvérselo al cliente por otro medio y usar «Resolver manualmente».',
+  },
+  REFUND_CANCELLED_UNRETURNED_001: {
+    code: 'REFUND_CANCELLED_UNRETURNED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta está cancelada y su dinero sigue sin devolverse, así que no se puede marcar como «Fallido». Devuélveselo al cliente y márcalo como «Completado».',
+  },
   REFUND_GATEWAY_IN_PROGRESS_001: {
     code: 'REFUND_GATEWAY_IN_PROGRESS_001',
     httpStatus: 409,
@@ -3350,6 +3425,16 @@ export const ErrorCodes = {
     code: 'AI_CHAT_007',
     httpStatus: 409,
     devMessage: 'Follow-up suggestion was already dismissed',
+  },
+  AI_CHAT_008: {
+    code: 'AI_CHAT_008',
+    httpStatus: 409,
+    devMessage: 'Another turn is still running in this conversation',
+  },
+  AI_CHAT_009: {
+    code: 'AI_CHAT_009',
+    httpStatus: 409,
+    devMessage: 'The turn was interrupted before finishing (process restart)',
   },
 
   // Vex store memory (F4 T31)

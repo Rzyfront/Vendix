@@ -177,7 +177,7 @@ Cuando recibes los productos, marca la orden como recibida y el inventario se ac
 3. Configura tu dominio personalizado en **Configuración → Dominios**
 
 ### Personalizar apariencia
-En **Configuración → Apariencia** puedes:
+En **Tienda en línea** puedes:
 - Subir tu logo y favicon
 - Elegir colores principales
 - Configurar el banner de inicio

@@ -49,6 +49,7 @@ import {
  */
 
 const FINANZAS_ORDER = [
+  'Cajas',
   'Gastos',
   'Impuestos de venta',
   'Operación fiscal',
@@ -61,6 +62,7 @@ const FINANZAS_ORDER = [
 
 /** Keys an owner sees (subset relevant to the moved entries). */
 const OWNER_KEYS = [
+  'settings_cash_registers',
   'expenses',
   'taxes',
   'fiscal_operations',
@@ -318,6 +320,13 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       }
     });
 
+    it('QUI-1228: Cajas deja Configuración con la misma key y dirección', () => {
+      const cajas = finanzasItem('Cajas');
+      expect(cajas.route).toBe('/admin/cash-registers');
+      expect(cajas.panelUiKey).toBe('settings_cash_registers');
+      expect(configuracion?.children?.some((child) => child.route === cajas.route)).toBe(false);
+    });
+
     it('Canales vive en Configuración con su key de siempre', () => {
       const canales = configuracion?.children?.find((child) => child.label === 'Canales');
       expect(canales?.route).toBe('/admin/integrations/channels');
@@ -353,6 +362,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(labels).toContain('Asistente fiscal');
       expect(labels).not.toContain('Activar facturación electrónica');
       expect(children.map((child) => child.route)).toEqual([
+        '/admin/cash-registers',
         '/admin/expenses',
         '/admin/taxes',
         '/admin/fiscal',
@@ -383,6 +393,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       setFiscal(ALL_ACTIVE());
       const labels = await childLabels();
       expect(labels).toEqual([
+        'Cajas',
         'Gastos',
         'Impuestos de venta',
         'Operación fiscal',
@@ -817,13 +828,13 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
   describe('tienda bajo ORGANIZATION: igual que hoy hasta F3b (F3-R7, DT-32)', () => {
     beforeEach(() => setOrganizationScope('ORGANIZATION', fiscalStatus({})));
 
-    it('el dueño ve solo Gastos mientras la organización no completa sus etapas', async () => {
-      expect(await childLabels()).toEqual(['Gastos']);
+    it('el dueño ve solo Cajas y Gastos mientras la organización no completa sus etapas', async () => {
+      expect(await childLabels()).toEqual(['Cajas', 'Gastos']);
     });
 
     it('Impuestos aparece cuando la organización completa esa etapa', async () => {
       setOrganizationScope('ORGANIZATION', fiscalStatus({ invoicing: { state: 'WIP', completed: ['default_taxes'] } }));
-      expect(await childLabels()).toEqual(['Gastos', 'Impuestos de venta']);
+      expect(await childLabels()).toEqual(['Cajas', 'Gastos', 'Impuestos de venta']);
     });
 
     it('el lector con invoicing:received:read conserva «Documentos recibidos»', async () => {

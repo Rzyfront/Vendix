@@ -1,6 +1,5 @@
 import { Component, inject } from '@angular/core';
 
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ReservationsSettingsForm } from '../components/reservations-settings-form/reservations-settings-form.component';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { GeneralSettingsStore } from '../services/general-settings.store';
@@ -15,20 +14,9 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
 @Component({
   selector: 'app-reservations-settings-page',
   standalone: true,
-  imports: [IconComponent, SettingsSectionComponent, ReservationsSettingsForm],
+  imports: [SettingsSectionComponent, ReservationsSettingsForm],
   template: `
     <div class="settings-page">
-      <div class="page-intro">
-        <div class="page-intro__icon">
-          <app-icon name="calendar-clock" size="16"></app-icon>
-        </div>
-        <p class="page-intro__text">
-          <span class="page-intro__lead">Decide cuánta autonomía tiene el cliente.</span>
-          Estos ajustes cambian lo que un cliente puede hacer con su cita por su
-          cuenta y qué queda esperando tu aprobación en la agenda.
-        </p>
-      </div>
-
       <app-settings-section
         anchorId="section-reservations"
         icon="calendar-clock"

@@ -2385,7 +2385,7 @@ export class ReservationsService {
           : String(booking.date).split('T')[0],
       start_time: booking.start_time,
     });
-    return booking;
+    return closed?.warnings ? { ...booking, warnings: closed.warnings } : booking;
   }
 
   /**
@@ -2608,8 +2608,9 @@ export class ReservationsService {
   async decideDeposit(id: number, dto: DepositDecisionDto) {
     if (!this.reservationDeposits) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
     if (dto.action !== 'reschedule') {
-      await this.reservationDeposits.decide(id, dto);
-      return this.findOneDetail(id);
+      const decided = await this.reservationDeposits.decide(id, dto);
+      const detail = await this.findOneDetail(id);
+      return decided?.warnings ? { ...detail, warnings: decided.warnings } : detail;
     }
     if (!dto.new_date || !dto.new_start_time || !dto.new_end_time) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_009);

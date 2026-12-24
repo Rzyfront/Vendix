@@ -26,6 +26,7 @@ import {
   KitchenTicketsService,
 } from '../../services';
 import { KdsDisplayService } from '../../services/kds-display.service';
+import type { KdsConnectionState } from '../../services/kds-sse.service';
 import { KdsBoardPageComponent } from './kds-board-page.component';
 
 /** QUI-1327 — marcar platos desde el tablero: bloqueo por plato y confirmación. */
@@ -33,6 +34,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   const tickets = signal<KitchenTicket[]>([]);
   const selectedStationId = signal<number | null>(1);
   const canManageTickets = signal(true);
+  const connectionState = signal<KdsConnectionState>('open');
   const voiceStub = {
     available: signal(true),
     enter: () => undefined,
@@ -64,6 +66,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   beforeEach(() => {
     responses = [];
     canManageTickets.set(true);
+    connectionState.set('open');
     setItemReady = jasmine.createSpy('setItemReady').and.callFake(() => {
       const response = new Subject<KitchenTicket>();
       responses.push(response);
@@ -85,7 +88,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
             tickets,
             closed: signal(new Map()),
             snapshotVersion: signal(1),
-            connectionState: signal('open'),
+            connectionState,
             lastReconnect: signal(null),
             lastError: signal(null),
             mode: signal('live'),
@@ -206,6 +209,15 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     const page = board(at(1, 30, true, true));
     tickets.set([at(1, 30, true, true), at(2, 20, false, true), at(3, 10, true, false), at(4, 25, false, true)]);
     expect(page.readyTickets().map((t) => t.id)).toEqual([3, 4, 2, 1]);
+  });
+
+  it('QUI-1368: el tablero dice «En vivo» solo mientras está conectado', () => {
+    const page = board(ticket('ready', [dish(1, 'ready')]));
+    expect(page.modeLabel()).toBe('En vivo');
+    connectionState.set('reconnecting');
+    expect(page.modeLabel()).toBe('Reconectando…');
+    connectionState.set('error');
+    expect(page.modeLabel()).toBe('Sin conexión');
   });
 
   it('sin turno abierto no envía nada y muestra el aviso', () => {

@@ -13,7 +13,6 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import {
   OptionsDropdownComponent } from '../../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues } from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
@@ -30,16 +29,18 @@ import * as SalesSelectors from '../state/sales-summary.selectors';
 
 import { EChartsOption } from 'echarts';
 import { getDefaultStartDate, getDefaultEndDate, formatChartPeriod } from '../../../../../../../shared/utils/date.util';
-import { queryParamsToDateRange } from '../../../../shared/utils/date-range-params.util';
 import { truncateLabel, compactCountAxis } from '../../../../../../../shared/utils/chart-labels.util';
 import { comparisonLabelFor } from '../../../utils/comparison-label.util';
 import { AnalyticsCardComponent } from '../../../components/analytics-card/analytics-card.component';
 import { getViewsByCategory, AnalyticsView } from '../../../config/analytics-registry';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-sales-summary',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     StatsComponent,
@@ -52,6 +53,7 @@ import { getViewsByCategory, AnalyticsView } from '../../../config/analytics-reg
   templateUrl: './sales-summary.component.html',
   styleUrls: ['./sales-summary.component.scss'] })
 export class SalesSummaryComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
   private currencyService = inject(CurrencyFormatService);
@@ -101,7 +103,7 @@ export class SalesSummaryComponent implements OnInit, OnDestroy {
    * Always starts with `date-range` (Período) and grows from there.
    */
   readonly filterConfigs = computed<FilterConfig[]>(() => [
-    { key: 'date_range', type: 'date-range', label: 'Período' },
+    { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
   ]);
 
   /**
@@ -119,7 +121,7 @@ export class SalesSummaryComponent implements OnInit, OnDestroy {
     this.currencyService.loadCurrency();
 
     // Read date range from URL query params (e.g. when navigating from Reports)
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
+    const urlRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
       this.store.dispatch(SalesActions.setDateRange({ dateRange: urlRange }));
       this.dateRange.set(urlRange);
@@ -130,9 +132,11 @@ export class SalesSummaryComponent implements OnInit, OnDestroy {
       });
     }
 
-    // Dispatch initial loads
-    this.store.dispatch(SalesActions.loadSalesSummary());
-    this.store.dispatch(SalesActions.loadSalesTrends());
+    // Cambiar el rango ya recarga todo; sin rango elegido se carga aquí.
+    if (!urlRange) {
+      this.store.dispatch(SalesActions.loadSalesSummary());
+      this.store.dispatch(SalesActions.loadSalesTrends());
+    }
 
     // Subscribe to trends to build chart options
     combineLatest([this.trends$, this.granularity$])
@@ -149,25 +153,6 @@ this.store.dispatch(SalesActions.clearSalesSummaryState());
 
   exportReport(): void {
     this.store.dispatch(SalesActions.exportSalesReport());
-  }
-
-  /**
-   * Actions exposed via the `<app-options-dropdown>` in the card header.
-   * Single action today (Export XLSX); kept as a `DropdownAction[]` computed
-   * so future actions slot in without changing the template.
-   */
-  dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
   }
 
   onFiltersDropdownChange(values: FilterValues): void {
