@@ -51,6 +51,7 @@ import {
   taxUpdatePayload,
 } from './product-tax-plan.util';
 import {
+  NOT_VAT_RESPONSIBLE,
   type ProductTaxChange,
   type ProductTaxReviewItem,
   type StoreTaxCategory,
@@ -301,7 +302,8 @@ export class ProductTaxReviewService {
       lowers: false,
       name_extra: [],
     };
-    const found = this.suggest(product, context, proposal);
+    const current = currentTaxKey(product, context.store_id);
+    const found = this.suggest(product, context, current, proposal);
     if (!found) {
       return {
         ...base,
@@ -318,7 +320,6 @@ export class ProductTaxReviewService {
     }
 
     const { suggestion, confidence, reason } = found;
-    const current = currentTaxKey(product, context.store_id);
     const wanted = officialTaxKey(suggestion.tax.data);
     const status = taxStatus(current, wanted);
     let doubt = this.doubtFor(product, context, found, current, proposal);
@@ -689,6 +690,7 @@ export class ProductTaxReviewService {
   private suggest(
     product: TaxReviewProduct,
     context: TaxReviewContext,
+    current: string,
     proposal?: TaxProposalInput,
   ): {
     suggestion: FiscalCategorySuggestion;
@@ -701,6 +703,12 @@ export class ProductTaxReviewService {
   } | null {
     const byCode = (code: string) =>
       context.official.find((row) => row.category.code === code) ?? null;
+    // El Excel y la edición masiva cambian el impuesto y conservan la categoría:
+    // si se contradicen, la categoría guardada deja de ser prueba suficiente.
+    const savedConfidence = (row: FiscalCategorySuggestion): TaxConfidence =>
+      current === 'ninguno' || current === officialTaxKey(row.tax.data)
+        ? 'alta'
+        : 'media';
     if (proposal) {
       const suggestion = byCode(proposal.fiscal_category_code);
       if (!suggestion) return null;
@@ -719,7 +727,7 @@ export class ProductTaxReviewService {
       // «Alta» solo la da la tabla (o la clasificación guardada), no quien propone.
       const ceiling: TaxConfidence =
         product.fiscal_category_code === suggestion.category.code
-          ? 'alta'
+          ? savedConfidence(suggestion)
           : match && (same || match.confidence === 'baja')
             ? match.confidence
             : 'media';
@@ -753,7 +761,7 @@ export class ProductTaxReviewService {
     if (saved) {
       return {
         suggestion: saved,
-        confidence: 'alta',
+        confidence: savedConfidence(saved),
         reason: `El producto ya está clasificado como «${saved.category.name}».`,
         ambiguous: [],
         extra: [],
@@ -833,9 +841,7 @@ export class ProductTaxReviewService {
     }
     if (tax.data.treatment !== 'excluido') {
       if (tax.data.tax_type === 'iva' && !context.charges_iva) {
-        return accountant(
-          'Tu tienda no figura como responsable de IVA, así que no puede cobrarlo.',
-        );
+        return accountant(NOT_VAT_RESPONSIBLE);
       }
       if (tax.data.tax_type === 'inc' && !context.charges_inc) {
         return accountant(
@@ -862,6 +868,11 @@ export class ProductTaxReviewService {
       );
     }
     if (confidence !== 'alta' && lowersTax(current, wanted)) {
+      if (product.fiscal_category_code === category.code) {
+        return ask(
+          `Está clasificado como «${category.name}», pero hoy tiene otro impuesto y quizá alguien lo corrigió. Confirma que sí es «${category.name}» antes de bajárselo.`,
+        );
+      }
       return ask(
         `El cambio le baja el impuesto. Confirma que es «${category.name}» antes de hacerlo.`,
       );

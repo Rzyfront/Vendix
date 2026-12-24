@@ -90,6 +90,24 @@ describe('product-taxes.tools (QUI-1209)', () => {
     expect(store.update).not.toHaveBeenCalled();
   });
 
+  it('tienda no responsable de IVA: un solo aviso, no una duda por producto', async () => {
+    const { run } = setup(
+      [
+        product(1, 'Camisas'),
+        product(2, 'Leche entera'),
+        product(3, 'Queso campesino', IVA_19),
+      ],
+      { responsibilities: ['O-49'] },
+    );
+    const out = await run('review_product_taxes');
+    expect(out.data.not_vat_responsible).toMatchObject({ products: 2 });
+    expect(out.data.batch_steps).toEqual([]);
+    // El que sí cobra IVA sin deber hacerlo se sigue viendo uno por uno.
+    expect(out.data.doubts.map((row: any) => row.product_id)).toEqual([3]);
+    expect(out.summary).toContain('1 con duda');
+    expect(out.summary).toContain('no figura como responsable de IVA');
+  });
+
   it('una lista de ids ilegible no se vuelve «todo el catálogo»', async () => {
     const { run } = setup(mixed());
     expect((await run('review_product_taxes', { product_ids: ['x'] })).error).toBeTruthy();

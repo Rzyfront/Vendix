@@ -255,6 +255,51 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
     });
   });
 
+  describe('la clasificación guardada no contradice el impuesto que alguien puso', () => {
+    const labial = () =>
+      product(1, 'Lápiz labial', IVA_19, { fiscal_category_code: 'LAPICES' });
+
+    it('proponerla con confianza alta tampoco baja el IVA sin confirmar', async () => {
+      const propose = async (condition_ok: boolean) =>
+        (
+          await fakeStore([labial()]).review.evaluateProposals([
+            {
+              product_id: 1,
+              fiscal_category_code: 'LAPICES',
+              confidence: 'alta',
+              condition_ok,
+            },
+          ])
+        ).items[0];
+      expect(await propose(false)).toMatchObject({
+        change: null,
+        confidence: 'media',
+        doubt_for: 'tienda',
+      });
+      expect((await propose(true)).change).not.toBeNull();
+    });
+
+    it('si el cambio sube el impuesto, se propone sin darlo por seguro', async () => {
+      const [item] = (
+        await fakeStore([
+          product(1, 'Zxqwv', EXENTO, { fiscal_category_code: 'ROPA' }),
+        ]).review.review()
+      ).items;
+      expect(item.confidence).toBe('media');
+      expect(item.change).not.toBeNull();
+    });
+
+    it('clasificado y sin impuesto: la clasificación sigue siendo segura', async () => {
+      const [item] = (
+        await fakeStore([
+          product(1, 'Zxqwv', null, { fiscal_category_code: 'ROPA' }),
+        ]).review.review()
+      ).items;
+      expect(item.confidence).toBe('alta');
+      expect(item.change).not.toBeNull();
+    });
+  });
+
   describe('una propuesta no quita la duda del nombre', () => {
     const propose = async (
       name: string,
@@ -498,6 +543,28 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
       expect(await reverted()).toBe(false);
       await store.review.revertBatch(BATCH);
       expect(await reverted()).toBe(true);
+    });
+
+    it('un cambio a mano de un solo producto también se deshace', async () => {
+      const store = fakeStore([product(1, 'Queso campesino', EXENTO)]);
+      const before = store.products.map(stateOf);
+      await store.update(
+        1,
+        {
+          tax_category_ids: [IVA_19.id],
+          tax_inclusive_map: { [IVA_19.id]: true },
+          iva_excluded: false,
+          fiscal_category_code: null,
+        },
+        { tax_change: { via: 'manual' } },
+      );
+      const [entry] = await store.review.history();
+      expect(entry).toMatchObject({ via: 'manual', products: 1, reverted: false });
+      expect(entry.batch_id).toBeTruthy();
+      expect(await store.review.revertBatch(entry.batch_id!)).toMatchObject({
+        applied: 1,
+      });
+      expect(store.products.map(stateOf)).toEqual(before);
     });
 
     it('un lote inexistente o un id mal escrito no existe', async () => {

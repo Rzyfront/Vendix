@@ -11,6 +11,7 @@ import {
 import { assertPlanDurationKeepsActivities } from '../reservations/service-plans/service-plan-duration.util';
 import { derivePlanDurationDays } from '../reservations/service-plans/service-plan-pricing.util';
 import { shouldDerivePlanDays } from '@common/utils/service-rules.util';
+import { randomUUID } from 'crypto';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 // El ranking de "más vendidos" NO define su propio criterio de venta: reutiliza
@@ -5453,7 +5454,8 @@ export class ProductsService {
                   new_values: productTaxStateJson(taxAfter),
                   metadata: {
                     via: taxChange?.via ?? 'manual',
-                    batch_id: taxChange?.batch_id ?? null,
+                    // Sin lote (un solo producto) lleva uno propio: así se deshace.
+                    batch_id: taxChange?.batch_id ?? randomUUID(),
                     reason: taxChange?.reason?.slice(0, 500) ?? null,
                     ...(taxChange?.reverts_batch_id && {
                       reverts_batch_id: taxChange.reverts_batch_id,

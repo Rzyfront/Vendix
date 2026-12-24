@@ -4,8 +4,8 @@ import type { ProductTaxExcelService } from './product-tax-excel.service';
 import type { ProductTaxReviewService } from './product-tax-review.service';
 
 /**
- * `PermissionsGuard` acepta por prefijo de ruta: quien solo puede crear
- * productos pasaría estos POST. El controller exige el permiso por nombre.
+ * `PermissionsGuard` también acepta por coincidencia de ruta y método. El
+ * controller exige además el permiso por nombre.
  */
 describe('ProductTaxesController: solo aplica quien puede editar (QUI-1209)', () => {
   const excel = {

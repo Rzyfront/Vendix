@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EventEmitter2 } from '@nestjs/event-emitter';
@@ -232,7 +233,7 @@ export function fakeStore(
         new_values: productTaxStateJson(stateOf(row)),
         metadata: {
           via: change.via,
-          batch_id: change.batch_id ?? null,
+          batch_id: change.batch_id ?? randomUUID(),
           reason: change.reason ?? null,
           ...(change.reverts_batch_id && {
             reverts_batch_id: change.reverts_batch_id,

@@ -74,6 +74,32 @@ describe('ProductTaxExcelService (QUI-1209, vía B)', () => {
     });
   });
 
+  it('la revisión no propone como segura la vuelta atrás de un Excel', async () => {
+    const store = fakeStore([
+      product(1, 'Leche condensada', EXENTO, { fiscal_category_code: 'LECHE' }),
+      product(2, 'Lápiz labial', EXENTO, { fiscal_category_code: 'LAPICES' }),
+    ]);
+    const excel = new ProductTaxExcelService(store.review);
+    const plan = await excel.preview(
+      await edited(excel, { 1: 'IVA 19 %', 2: 'IVA 19 %' }),
+    );
+    expect(
+      await excel.apply({ batch_id: plan.batch_id, items: items(plan.changes) }),
+    ).toMatchObject({ applied: 2 });
+    // El Excel cambia el impuesto y conserva la clasificación.
+    expect(stateOf(store.products[0]).fiscal_category_code).toBe('LECHE');
+
+    for (const item of (await store.review.review()).items) {
+      expect(item).toMatchObject({
+        change: null,
+        confidence: 'media',
+        lowers: true,
+        doubt_for: 'tienda',
+      });
+      expect(item.doubt).toContain('hoy tiene otro impuesto');
+    }
+  });
+
   it('un archivo sin editar no cambia nada', async () => {
     const store = fakeStore([product(1, 'A', IVA_19), product(2, 'B')]);
     const excel = new ProductTaxExcelService(store.review);

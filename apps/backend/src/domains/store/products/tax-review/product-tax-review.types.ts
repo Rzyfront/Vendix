@@ -6,6 +6,10 @@ export const TAX_REVIEW_MAX_PRODUCTS = 100;
 /** Ventana de ventas que se cuenta como «ya vendido con el impuesto anterior». */
 export const TAX_REVIEW_SALES_DAYS = 90;
 
+/** La duda de una tienda que no puede cobrar IVA. */
+export const NOT_VAT_RESPONSIBLE =
+  'Tu tienda no figura como responsable de IVA, así que no puede cobrarlo.';
+
 export type TaxReviewStatus =
   /** Ya tiene el impuesto que indica la tabla. */
   | 'correcto'

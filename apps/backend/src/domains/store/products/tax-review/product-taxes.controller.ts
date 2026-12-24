@@ -138,9 +138,9 @@ export class ProductTaxesController {
   }
 
   /**
-   * `PermissionsGuard` también acepta por prefijo de ruta: quien solo puede
-   * crear productos pasaría cualquier POST bajo `/store/products`. Mismo
-   * refuerzo por nombre que `ProductsBulkEditController`.
+   * Exige el permiso por nombre además de `PermissionsGuard`, que también deja
+   * pasar por coincidencia de ruta y método. Mismo refuerzo que
+   * `ProductsBulkEditController`.
    */
   private assertCanEdit(request: PermissionRequest): void {
     if (request.user?.roles?.includes(UserRole.SUPER_ADMIN)) return;

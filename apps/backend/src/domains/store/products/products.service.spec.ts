@@ -1492,6 +1492,8 @@ describe('ProductsService', () => {
         metadata: { via: 'manual', product_name: 'Queso campesino' },
       });
       expect(taxLogs()[0]).toHaveProperty('user_id');
+      // Con lote propio, «Deshacer» también sirve para un solo producto.
+      expect(taxLogs()[0].metadata.batch_id).toMatch(/^[0-9a-f-]{36}$/);
     });
 
     it.each(['excel', 'vex'])('por %s guarda la vía y el lote', async (via) => {

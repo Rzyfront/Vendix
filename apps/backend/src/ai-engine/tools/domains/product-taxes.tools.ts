@@ -11,6 +11,7 @@ import {
   type ProductTaxReviewService,
 } from '../../../domains/store/products/tax-review/product-tax-review.service';
 import {
+  NOT_VAT_RESPONSIBLE,
   type ProductTaxChange,
   type ProductTaxReviewItem,
   TAX_REVIEW_MAX_PRODUCTS,
@@ -645,7 +646,14 @@ function describeReview(
     const key = `${item.suggestion.code}|${item.confidence}|${item.condition_ok}`;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
-  const doubts = items.filter((item) => item.doubt);
+  // Sin IVA en una tienda que no lo cobra: un aviso para todos, no uno por uno.
+  const uncharged = items.filter(
+    (item) =>
+      item.status === 'sin_impuesto' && item.doubt === NOT_VAT_RESPONSIBLE,
+  );
+  const doubts = items.filter(
+    (item) => item.doubt && !uncharged.includes(item),
+  );
   const unknown = items.filter((item) => item.status === 'sin_sugerencia');
   const correct = items.filter((item) => item.status === 'correcto').length;
   const priced = ready.filter((item) => item.change.price.changes).length;
@@ -656,6 +664,9 @@ function describeReview(
         ? priced
           ? `El precio final al cliente cambia en ${plural(priced)}.`
           : 'El precio final al cliente no cambia.'
+        : '',
+      uncharged.length
+        ? `${plural(uncharged.length)} sin IVA no se toca${uncharged.length === 1 ? '' : 'n'}: tu tienda no figura como responsable de IVA.`
         : '',
     ]
       .filter(Boolean)
@@ -695,6 +706,12 @@ function describeReview(
         why: item.doubt,
         for: item.doubt_for,
       })),
+      ...(uncharged.length && {
+        not_vat_responsible: {
+          products: uncharged.length,
+          note: `${NOT_VAT_RESPONSIBLE} Si debería serlo, el contador lo confirma y se actualiza en los datos fiscales de la tienda.`,
+        },
+      }),
       without_suggestion: unknown.map(
         (item) =>
           `${item.product_id} | ${item.name} | ${item.product_type} | ${item.current}`,
