@@ -779,6 +779,15 @@ describe('OrderFlowService — orden sin ítems activos', () => {
         expect(r.debt).toMatchObject({ status: 'cancelled' });
       });
 
+      it('QUI-1360: si Wompi ya devolvió el pago completo, no dice que el cliente conserva el sobrante', async () => {
+        const r = await run(
+          { total_paid: D(59.5), payments: [creditLeg(10, 'succeeded', 100, 59.5)] },
+          [refund(10, 100, { refund_method: 'original_payment' })],
+        );
+        expect(r.legs).toEqual([]);
+        expect(r.warnings ?? []).toEqual([]);
+      });
+
       it('lo aplicado ya se devolvió: no devuelve el sobrante ni cierra el pago como devuelto del todo', async () => {
         const r = await run(
           { total_paid: D(59.5), payments: [creditLeg(10, 'partially_refunded', 100, 59.5)] },

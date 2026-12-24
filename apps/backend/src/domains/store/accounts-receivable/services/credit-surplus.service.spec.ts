@@ -248,6 +248,43 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
     expect(h.db().movements).toEqual([]);
   });
 
+  /** Reembolso ya cerrado de ese pago, que en la orden sigue `succeeded`. */
+  const closed = (extra: Row): Row => ({
+    id: 1, order_id: 1, payment_id: 77, state: 'completed', amount: 30000,
+    withholding_reversed: 0, refund_method: 'original_payment', refund_items: [], ...extra,
+  });
+
+  it.each([
+    ['Wompi ya lo devolvió', closed({})],
+    ['se cerró a mano como devuelto por la pasarela', closed({ refund_method: 'gateway' })],
+    ['se cerró a mano en efectivo por el pago completo', closed({ refund_method: 'cash' })],
+  ])('si %s, el sobrante no sale otra vez ni se ofrece', async (_name, refund) => {
+    const h = build();
+    h.db().refunds.push(refund);
+    const before = structuredClone(h.db());
+    await expect(h.service.getOptions(77)).resolves.toEqual({ payment_id: 77, pending_amount: 0, receivables: [] });
+    for (const attempt of [
+      () => h.service.returnToCustomer(77, { amount: 20000, method: 'cash' }, 33),
+      () => h.service.applyToReceivable(77, { amount: 20000, accounts_receivable_id: 92 }, 33),
+    ]) {
+      expect(codeOf(await attempt().catch((e) => e))).toBe('PAY_SURPLUS_BLOCKED_001');
+    }
+    expect(h.db()).toEqual(before);
+    expect(h.events()).toEqual([]);
+  });
+
+  it.each([
+    ['solo devolvió a mano lo que se aplicó a la venta', closed({ refund_method: 'cash', amount: 10000 })],
+    ['devolvió productos en efectivo', closed({ refund_method: 'cash', amount: 50000, refund_items: [{ id: 5 }] })],
+    ['es de otro pago', closed({ payment_id: 78 })],
+    ['falló', closed({ state: 'failed' })],
+  ])('si el reembolso %s, el sobrante sigue siendo del cliente', async (_name, refund) => {
+    const h = build();
+    h.db().refunds.push(refund);
+    await expect(h.service.getOptions(77)).resolves.toMatchObject({ pending_amount: 20000 });
+    await expect(h.service.returnToCustomer(77, { amount: 20000, method: 'cash' }, 33)).resolves.toMatchObject({ pending_amount: 0 });
+  });
+
   it('con la venta cancelada el sobrante todavía se puede devolver', async () => {
     const h = build({ state: 'cancelled' }, { order: { state: 'cancelled' } });
     await expect(h.service.returnToCustomer(77, { amount: 20000, method: 'cash' }, 33)).resolves.toMatchObject({ pending_amount: 0 });
@@ -275,7 +312,8 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       'refund.completed.bank_transfer': '111005',
     };
     /** Contabiliza los avisos con el listener y el servicio de asientos reales. */
-    const post = async (events: any[]) => {
+    const post = async (events: any[], failing?: string) => {
+      const attempted: string[] = [];
       const entries = new Map<string, any>();
       const auto = new AutoEntryService(
         { store_payment_methods: { findUnique: jest.fn(async () => ({ system_payment_method: { name: 'wompi' } })) } } as any,
@@ -287,6 +325,8 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
         }),
       );
       jest.spyOn(auto, 'createAutoEntry').mockImplementation(async (entry: any) => {
+        attempted.push(entry.source_type);
+        if (entry.source_type === failing) throw new Error('Período cerrado');
         const key = `${entry.source_type}:${entry.source_id}`;
         if (!entries.has(key)) entries.set(key, entry);
         return entries.get(key);
@@ -296,6 +336,7 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       for (const event of events) await listener.handleCreditSurplusResolved(event);
       const lines = [...entries.values()].flatMap((entry) => entry.lines);
       return {
+        attempted,
         types: [...entries.values()].map((entry) => entry.source_type),
         balance: (code: string) => lines
           .filter((line) => line.account_code === code)
@@ -310,6 +351,17 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       expect(books.types).toEqual(['installment_payment.unapplied', 'credit_surplus.returned']);
       expect(books.balance('280505')).toBe(0);
       expect(books.balance('110505')).toBe(-20000);
+    });
+
+    it.each([
+      ['entrada', 'installment_payment.unapplied', 'credit_surplus.returned'],
+      ['salida', 'credit_surplus.returned', 'installment_payment.unapplied'],
+    ])('si falla el asiento de %s, el otro se registra igual', async (_name, failing, kept) => {
+      const h = build();
+      await h.service.returnToCustomer(77, { amount: 20000, method: 'cash' }, 33);
+      const books = await post(h.events(), failing);
+      expect(books.attempted).toEqual(['installment_payment.unapplied', 'credit_surplus.returned']);
+      expect(books.types).toEqual([kept]);
     });
 
     it('aplicar una parte y devolver el resto: el saldo a favor queda en cero', async () => {

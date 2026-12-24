@@ -2217,6 +2217,9 @@ export class OrdersService {
             state: true,
             amount: true,
             payment_id: true,
+            // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
+            refund_method: true,
+            withholding_reversed: true,
             notes: true,
             refund_items: REFUND_ITEMS_NET_SELECT,
           },

@@ -199,13 +199,31 @@ describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', (
       gateway_response: { reconciliation_required: true, ...extra },
     });
     const done = (amount: number) => ({ applied_amount: 10000, surplus_resolutions: [{ kind: 'returned', amount }] });
-    expect(pendingOnlineSurplus(payment({ applied_amount: 10000 }), true)).toBe(20000);
-    expect(pendingOnlineSurplus(payment(done(8000)), true)).toBe(12000);
-    expect(pendingOnlineSurplus(payment(done(20000)), true)).toBe(0);
+    expect(pendingOnlineSurplus(payment({ applied_amount: 10000 }), true, [])).toBe(20000);
+    expect(pendingOnlineSurplus(payment(done(8000)), true, [])).toBe(12000);
+    expect(pendingOnlineSurplus(payment(done(20000)), true, [])).toBe(0);
     // Pago tardío de mesa guardado antes: a crédito todo sigue pendiente.
     const late = payment({ reconciliation_reason: 'approved_after_local_cancellation' });
-    expect(pendingOnlineSurplus(late, true)).toBe(30000);
-    expect(pendingOnlineSurplus(late, false)).toBe(0);
-    expect(pendingOnlineSurplus({ ...late, state: 'refunded' }, true)).toBe(0);
+    expect(pendingOnlineSurplus(late, true, [])).toBe(30000);
+    expect(pendingOnlineSurplus(late, false, [])).toBe(0);
+    expect(pendingOnlineSurplus({ ...late, state: 'refunded' }, true, [])).toBe(0);
+  });
+
+  it('QUI-1360: si el pago volvió completo al cliente, no queda nada por conciliar', () => {
+    const payment = {
+      id: 77, state: 'succeeded', amount: 30000,
+      gateway_response: { reconciliation_required: true, applied_amount: 10000 },
+    };
+    const refund = (extra: object) => [
+      { state: 'completed', payment_id: 77, amount: '30000', refund_method: 'original_payment', refund_items: [], ...extra },
+    ];
+    const pending = (extra: object) => pendingOnlineSurplus(payment, true, refund(extra));
+    expect(pending({})).toBe(0);
+    expect(pending({ refund_method: 'gateway' })).toBe(0);
+    expect(pending({ refund_method: 'cash' })).toBe(0);
+    expect(pending({ refund_method: 'cash', amount: '10000' })).toBe(20000);
+    expect(pending({ refund_method: 'cash', refund_items: [{ refund_amount: 30000 }] })).toBe(20000);
+    expect(pending({ payment_id: 78 })).toBe(20000);
+    expect(pending({ state: 'processing' })).toBe(20000);
   });
 });

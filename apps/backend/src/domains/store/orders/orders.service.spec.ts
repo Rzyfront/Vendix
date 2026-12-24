@@ -1592,6 +1592,8 @@ describe('OrdersService', () => {
         state: true,
         amount: true,
         payment_id: true,
+        refund_method: true,
+        withholding_reversed: true,
         notes: true,
         // QUI-1360: los botones descuentan lo devuelto de productos sin entregar.
         refund_items: {

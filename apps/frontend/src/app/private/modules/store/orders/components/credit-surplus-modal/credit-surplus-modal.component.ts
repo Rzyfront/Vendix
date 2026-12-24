@@ -41,6 +41,8 @@ const RECEIVABLE = 'ar:';
           <p class="text-sm text-text-primary" role="status" data-testid="surplus-confirmation">
             {{ confirmation() }}
           </p>
+        } @else if (choices().length === 0) {
+          <p class="text-sm text-text-secondary">El cliente no tiene ventas a crédito por pagar.</p>
         } @else {
           <div class="space-y-4">
             <div class="flex justify-between text-sm">
@@ -91,6 +93,9 @@ export class CreditSurplusModalComponent {
 
   /** Pago con dinero por conciliar; `null` = cerrado. */
   readonly paymentId = input<number | null>(null);
+  /** Permisos de quien mira: solo se ofrece lo que puede hacer. */
+  readonly canReturn = input.required<boolean>();
+  readonly canApply = input.required<boolean>();
   readonly closed = output<void>();
   /** El dinero se movió, o los datos en pantalla ya no eran los reales. */
   readonly resolved = output<void>();
@@ -106,9 +111,13 @@ export class CreditSurplusModalComponent {
   private loading?: Subscription;
 
   readonly choices = computed<SelectorOption[]>(() => [
-    { value: 'cash', label: 'Devolver en efectivo' },
-    { value: 'bank_transfer', label: 'Devolver por transferencia' },
-    ...(this.options()?.receivables ?? []).map((row) => ({
+    ...(this.canReturn()
+      ? [
+          { value: 'cash', label: 'Devolver en efectivo' },
+          { value: 'bank_transfer', label: 'Devolver por transferencia' },
+        ]
+      : []),
+    ...(this.canApply() ? (this.options()?.receivables ?? []) : []).map((row) => ({
       value: `${RECEIVABLE}${row.accounts_receivable_id}`,
       label: `Abonar a ${row.same_order ? 'esta venta' : `la venta ${row.order_number}`} (debe ${this.currencyService.format(row.balance)})`,
     })),

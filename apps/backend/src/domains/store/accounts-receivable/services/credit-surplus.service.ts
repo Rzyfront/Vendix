@@ -22,7 +22,8 @@ import {
 } from '../../payments/utils/credit-payment-legs.util';
 import {
   OPEN_GATEWAY_REFUND_STATES,
-  readVoidNoticedAt,
+  paymentFullyReturned,
+  RETURNED_PAYMENT_REFUND_SELECT,
 } from '../../payments/utils/gateway-refund-claim.util';
 import { AccountsReceivableService } from '../accounts-receivable.service';
 import { ApplySurplusDto, ReturnSurplusDto } from '../dto/resolve-surplus.dto';
@@ -62,7 +63,9 @@ export class CreditSurplusService {
   /** Cuánto falta por resolver y a qué ventas del cliente se puede abonar. */
   async getOptions(payment_id: number) {
     const payment = await this.findPayment(payment_id);
-    const pending = this.pendingOf(payment);
+    const surplus = this.pendingOf(payment);
+    const pending =
+      surplus > 0 && (await this.wasFullyReturned(this.prisma, payment)) ? 0 : surplus;
     return {
       payment_id,
       pending_amount: pending,
@@ -188,7 +191,7 @@ export class CreditSurplusService {
           },
           select: { id: true },
         });
-        if (open_refund || readVoidNoticedAt(payment.gateway_response) !== null) {
+        if (open_refund || (await this.wasFullyReturned(tx, payment))) {
           throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_BLOCKED_001);
         }
 
@@ -245,6 +248,18 @@ export class CreditSurplusService {
     });
     if (!payment) throw new NotFoundException(`Pago #${payment_id} no encontrado`);
     return payment;
+  }
+
+  /** Ese dinero ya volvió al cliente con el pago completo: no puede salir otra vez. */
+  private async wasFullyReturned(
+    client: Prisma.TransactionClient | StorePrismaService,
+    payment: { id: number; amount: unknown; gateway_response: unknown },
+  ): Promise<boolean> {
+    const refunds = await (client as Prisma.TransactionClient).refunds.findMany({
+      where: { payment_id: payment.id, state: 'completed' },
+      select: RETURNED_PAYMENT_REFUND_SELECT,
+    });
+    return paymentFullyReturned(payment, refunds);
   }
 
   /** De contado el dinero de más tiene su propio camino: cancelar lo devuelve. */

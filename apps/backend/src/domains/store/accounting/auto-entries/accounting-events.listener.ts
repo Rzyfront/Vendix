@@ -2070,37 +2070,53 @@ export class AccountingEventsListener {
       const customer = event.customer_id
         ? { customer: { id: event.customer_id, type: 'customer' as const } }
         : {};
+      // Cada asiento por su cuenta: si uno falla queda en la bandeja con su propio
+      // registro, y el otro no se pierde (el dinero ya se movió).
+      const post = async (entry: string, run: () => Promise<unknown>) => {
+        try {
+          await run();
+        } catch (error) {
+          this.logger.error(
+            `Failed to create ${entry} auto-entry for ${CREDIT_SURPLUS_RESOLVED_EVENT} #${event.payment_id}: ${error.message}`,
+            error.stack,
+          );
+        }
+      };
       // Su entrada primero (una sola vez por pago): los pagos tardíos de mesa
       // guardados antes no la tenían, y sin ella saldría dinero que nunca entró.
-      await this.auto_entry_service.onInstallmentPaymentUnapplied({
-        payment_id: event.payment_id,
-        amount: event.surplus_amount,
-        store_id: event.store_id,
-        organization_id,
-        store_payment_method_id: event.store_payment_method_id,
-        order_id: event.order_id,
-        order_number: event.order_number,
-        ...customer,
-      });
+      await post('incoming', () =>
+        this.auto_entry_service.onInstallmentPaymentUnapplied({
+          payment_id: event.payment_id,
+          amount: event.surplus_amount,
+          store_id: event.store_id,
+          organization_id,
+          store_payment_method_id: event.store_payment_method_id,
+          order_id: event.order_id,
+          order_number: event.order_number,
+          ...customer,
+        }),
+      );
       const { resolution } = event;
-      await this.auto_entry_service.onCreditSurplusResolved({
-        payment_id: event.payment_id,
-        amount: resolution.amount,
-        store_id: event.store_id,
-        organization_id,
-        order_id: event.order_id,
-        order_number: event.order_number,
-        ...(resolution.kind === 'applied' && resolution.ar_payment_id
-          ? {
-              applied_to: {
-                ar_payment_id: resolution.ar_payment_id,
-                order_number: resolution.order_number ?? null,
-              },
-            }
-          : { returned_by: resolution.method }),
-        ...customer,
-        user_id: event.user_id,
-      });
+      await post('outgoing', () =>
+        this.auto_entry_service.onCreditSurplusResolved({
+          payment_id: event.payment_id,
+          amount: resolution.amount,
+          store_id: event.store_id,
+          organization_id,
+          order_id: event.order_id,
+          order_number: event.order_number,
+          ...(resolution.kind === 'applied' && resolution.ar_payment_id
+            ? {
+                applied_to: {
+                  ar_payment_id: resolution.ar_payment_id,
+                  order_number: resolution.order_number ?? null,
+                },
+              }
+            : { returned_by: resolution.method }),
+          ...customer,
+          user_id: event.user_id,
+        }),
+      );
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for ${CREDIT_SURPLUS_RESOLVED_EVENT} #${event.payment_id}: ${error.message}`,

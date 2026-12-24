@@ -51,10 +51,12 @@ function refundedPaymentIds(refund: NonNullable<Order['refunds']>[number]): numb
 }
 
 /** Lo que el cliente pagó de más en línea y conserva a favor al cancelar. */
-export function customerCreditMoney(order: Pick<Order, 'payments'> | null | undefined): number {
+export function customerCreditMoney(
+  order: Pick<Order, 'payments' | 'refunds'> | null | undefined,
+): number {
   return (order?.payments ?? [])
     .filter((p) => sumSettledPayments([p]) > 0)
-    .reduce((sum, p) => sum + pendingOnlineSurplus(p, false), 0);
+    .reduce((sum, p) => sum + pendingOnlineSurplus(p, false, order?.refunds), 0);
 }
 
 /** Dinero en línea que nunca fue de la venta, se haya devuelto o abonado ya o no. */

@@ -4316,6 +4316,12 @@ export class OrderDetailsPageComponent {
   protected readonly surplusResolutions = surplusResolutions;
   /** QUI-1360 — pago cuyo sobrante se está devolviendo o abonando. */
   readonly surplusPaymentId = signal<number | null>(null);
+  /** Los mismos permisos que pide el servidor para cada salida. */
+  readonly canReturnSurplus = computed(() => this.hasNamedPermission('store:orders:order_flow:create'));
+  readonly canApplySurplus = computed(() => this.hasNamedPermission('store:accounts_receivable:payment'));
+  protected readonly surplusActionLabel = computed(() =>
+    !this.canApplySurplus() ? 'Devolver' : this.canReturnSurplus() ? 'Devolver o abonar' : 'Abonar',
+  );
 
   protected surplusResolutionText(done: CreditSurplusResolution): string {
     const amount = this.currencyService.format(done.amount);

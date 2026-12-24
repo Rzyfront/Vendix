@@ -162,7 +162,11 @@ import {
   API_REVERSIBLE_REFUND_PROCESSORS,
   CASH_PAYMENT_TYPES,
 } from './services/refund-channel.util';
-import { OPEN_GATEWAY_REFUND_STATES } from '../../payments/utils/gateway-refund-claim.util';
+import {
+  OPEN_GATEWAY_REFUND_STATES,
+  paymentFullyReturned,
+  RETURNED_PAYMENT_REFUND_SELECT,
+} from '../../payments/utils/gateway-refund-claim.util';
 import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-movement-policy.util';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
@@ -10871,15 +10875,25 @@ export class OrderFlowService {
     if (emptied) warnings.push(...(await this.uncreditedInvoiceWarnings(order)));
     // QUI-1311 — el sobrante de un abono en línea no se devuelve con la venta:
     // ya está en los libros a favor del cliente. Se avisa para que no se pierda.
-    const customerCreditCents = emptied
-      ? order.payments
-          .filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state))
-          .reduce(
-            (sum, payment) =>
-              sum + (customerCreditAmount(payment) > 0 ? toCents(creditPendingSurplus(payment)) : 0),
-            0,
-          )
-      : 0;
+    const withCustomerCredit = emptied
+      ? order.payments.filter(
+          (payment) =>
+            SETTLED_PAYMENT_STATES.has(payment.state) &&
+            customerCreditAmount(payment) > 0 &&
+            creditPendingSurplus(payment) > 0,
+        )
+      : [];
+    // QUI-1360 — si el pago ya volvió completo, el cliente no conserva nada.
+    const closedRefunds =
+      withCustomerCredit.length > 0
+        ? await this.prisma.refunds.findMany({
+            where: { order_id: orderId, state: 'completed' },
+            select: RETURNED_PAYMENT_REFUND_SELECT,
+          })
+        : [];
+    const customerCreditCents = withCustomerCredit
+      .filter((payment) => !paymentFullyReturned(payment, closedRefunds))
+      .reduce((sum, payment) => sum + toCents(creditPendingSurplus(payment)), 0);
     if (customerCreditCents > 0) {
       warnings.push(
         `El cliente conserva $${fromCents(customerCreditCents).toLocaleString('es-CO', { maximumFractionDigits: 2 })} a favor: ` +

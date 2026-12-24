@@ -12,7 +12,8 @@ describe('CreditSurplusModalComponent', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let events: string[];
 
-  const open = (balance = 8000) => {
+  const open = (balance = 8000, can = { canReturn: true, canApply: true }) => {
+    Object.entries(can).forEach(([name, value]) => fixture.componentRef.setInput(name, value));
     orders.getCreditSurplus.and.returnValue(
       of({
         payment_id: 77,
@@ -39,6 +40,8 @@ describe('CreditSurplusModalComponent', () => {
       ],
     });
     fixture = TestBed.createComponent(CreditSurplusModalComponent);
+    fixture.componentRef.setInput('canReturn', true);
+    fixture.componentRef.setInput('canApply', true);
     events = [];
     fixture.componentInstance.resolved.subscribe(() => events.push('resolved'));
     fixture.componentInstance.closed.subscribe(() => events.push('closed'));
@@ -73,6 +76,15 @@ describe('CreditSurplusModalComponent', () => {
     );
     modal.submit();
     expect(orders.applyCreditSurplus).toHaveBeenCalledOnceWith(77, { amount: 8000, accounts_receivable_id: 92 });
+  });
+
+  it('solo ofrece lo que la persona tiene permiso de hacer', () => {
+    const values = () => fixture.componentInstance.choices().map((choice) => choice.value);
+    open(8000, { canReturn: true, canApply: false });
+    expect(values()).toEqual(['cash', 'bank_transfer']);
+    fixture.componentRef.setInput('canReturn', false);
+    fixture.componentRef.setInput('canApply', true);
+    expect(values()).toEqual(['ar:92']);
   });
 
   it('si otra persona ya lo movió, avisa y recarga la orden', () => {
