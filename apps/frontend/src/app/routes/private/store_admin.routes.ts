@@ -908,6 +908,15 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
+      {
+        // QUI-1228: the new Configuración. It exists by address only; the menu
+        // still opens the screens under `settings`.
+        path: 'configuracion',
+        loadChildren: () =>
+          import('../../private/modules/store/settings/center/settings-center.routes').then(
+            (m) => m.SETTINGS_CENTER_ROUTES,
+          ),
+      },
       // Settings Routes
       {
         path: 'settings',

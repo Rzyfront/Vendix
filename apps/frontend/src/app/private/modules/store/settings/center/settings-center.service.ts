@@ -1,0 +1,104 @@
+import { Injectable, computed, inject } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { firstValueFrom } from 'rxjs';
+
+import { STORE_ADMIN_MENU_ITEMS } from '../../../../layouts/store-admin/store-admin-menu-items';
+import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import type { MenuItem } from '../../../../../shared/components/sidebar/sidebar.component';
+import {
+  SETTINGS_ENTRIES,
+  SETTINGS_SECTIONS,
+  type SettingEntry,
+  type SettingsGroupDef,
+  type SettingsSectionDef,
+} from './settings-catalog';
+
+const SETTINGS_PANEL_KEY = 'settings';
+
+/** What the logged-in person can open in Configuración. */
+export interface SettingsAccess {
+  /** Sections with at least one open group, each with only its open groups. */
+  readonly sections: readonly SettingsSectionDef[];
+  /** Settings the search may show. */
+  readonly entries: readonly SettingEntry[];
+}
+
+const NO_ACCESS: SettingsAccess = { sections: [], entries: [] };
+
+function routesOf(items: readonly MenuItem[]): string[] {
+  return items.flatMap((item) => [
+    ...(item.route && !item._locked ? [item.route] : []),
+    ...routesOf(item.children ?? []),
+  ]);
+}
+
+/**
+ * QUI-1228 · Who sees what in Configuración.
+ *
+ * It adds no access rule of its own: a setting shows when the sidebar entry it
+ * lives behind shows (`MenuFilterService.filteredTree$`: panel_ui, industry,
+ * permissions, fiscal scope…) and its link would pass the URL guards. The
+ * Configuración group itself must be open with something of its own; without it
+ * nothing shows, not even links to modules the person does have.
+ */
+@Injectable({ providedIn: 'root' })
+export class SettingsCenterService {
+  private readonly menuFilter = inject(MenuFilterService);
+  private readonly authFacade = inject(AuthFacade);
+
+  private readonly menu$ = this.menuFilter.filteredTree$([...STORE_ADMIN_MENU_ITEMS]);
+  private readonly menu = toSignal(this.menu$, { initialValue: null });
+
+  readonly access = computed<SettingsAccess>(() => {
+    const menu = this.menu();
+    return menu ? this.resolve(menu) : NO_ACCESS;
+  });
+  readonly sections = computed(() => this.access().sections);
+  readonly entries = computed(() => this.access().entries);
+
+  /** For the guards, which run before the signals have a value. */
+  async loadAccess(): Promise<SettingsAccess> {
+    return this.resolve(await firstValueFrom(this.menu$));
+  }
+
+  private resolve(menu: readonly MenuItem[]): SettingsAccess {
+    const own = new Set(
+      routesOf(menu.find((item) => item.panelUiKey === SETTINGS_PANEL_KEY)?.children ?? []),
+    );
+    const visible = new Set(routesOf(menu));
+    const open = new Set(
+      SETTINGS_SECTIONS.flatMap((section) => section.groups).filter(
+        (group) => visible.has(group.menu) && this.groupOpens(group),
+      ),
+    );
+    if (![...open].some((group) => own.has(group.menu) && !group.searchOnly)) return NO_ACCESS;
+
+    return {
+      sections: SETTINGS_SECTIONS.map((section) => ({
+        ...section,
+        groups: section.groups.filter((group) => open.has(group) && !group.searchOnly),
+      })).filter((section) => section.groups.length > 0),
+      entries: SETTINGS_ENTRIES.filter((entry) => open.has(entry.group)),
+    };
+  }
+
+  private groupOpens(group: SettingsGroupDef): boolean {
+    const isOwner = this.authFacade.isOwner();
+    if (group.ownerOnly && !isOwner) return false;
+    if (group.industry === 'restaurant' && !this.authFacade.isRestaurant()) return false;
+    if (group.industry === 'hospitality' && !this.authFacade.isHospitality()) return false;
+    if (group.industry === 'gym' && !this.authFacade.isGym()) return false;
+    if (group.industryModule && !this.menuFilter.industryAllowsModule(group.industryModule)) return false;
+    if (group.openModule && !this.menuFilter.openAnyOfKeys([group.openModule]).length) return false;
+    if (
+      group.permissionAnyOf &&
+      !isOwner &&
+      !group.permissionAnyOf.some((permission) => this.authFacade.hasPermission(permission))
+    ) {
+      return false;
+    }
+    // Same layers as `panelUiGuard`, so no link bounces the person.
+    return this.menuFilter.canOpenFiscalRoute(group.route, 'store');
+  }
+}
