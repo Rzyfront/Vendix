@@ -31,6 +31,7 @@ import {
   OfficialWithholdingConcept,
   WithholdingConcept,
 } from '../interfaces/withholding.interface';
+import { followsLapsedOfficial } from '../utils/withholding-rate.util';
 
 /** Tienda y organización consultan rutas distintas con las mismas respuestas. */
 export interface OfficialConceptsApi {
@@ -79,6 +80,21 @@ interface OfficialRow {
           El valor oficial rige en los documentos desde hoy y se actualiza solo cuando cambia la
           ley. La última palabra la tiene tu contador.
         </app-alert-banner>
+
+        @for (concept of lapsed(); track concept.id) {
+          <app-alert-banner variant="warning" icon="alert-triangle" heading="Revisa esta tarifa con tu contador">
+            «{{ concept.name }}» sigue un valor oficial que ya no está vigente. Mientras tanto se
+            aplica tu propio valor: {{ describe(concept.rate, concept.min_uvt_threshold) }}. Si no es
+            correcto, deja de seguir la tabla y edita el concepto.
+            <app-button
+              variant="outline"
+              size="sm"
+              [disabled]="busy() !== null"
+              [loading]="busy() === '' + concept.id"
+              (clicked)="unfollow(concept)"
+            >Dejar de seguir la tabla</app-button>
+          </app-alert-banner>
+        }
 
         @if (error(); as msg) {
           <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudo cargar la tabla oficial">
@@ -186,6 +202,9 @@ export class OfficialConceptsModalComponent implements OnInit {
   /** Código (o id propio) con una petición en curso. */
   readonly busy = signal<string | null>(null);
   private readonly choices = signal<Record<string, number | null>>({});
+
+  /** Siguen un valor oficial retirado: no aparecen en la tabla y no se podían soltar. */
+  readonly lapsed = computed(() => this.concepts().filter(followsLapsedOfficial));
 
   readonly rows = computed<OfficialRow[]>(() =>
     this.official().map((official) => {
@@ -334,7 +353,7 @@ export class OfficialConceptsModalComponent implements OnInit {
       : '';
   }
 
-  private describe(rate: number, min_uvt: number): string {
+  describe(rate: number, min_uvt: number): string {
     const base = Number(min_uvt) > 0 ? ` desde ${formatUvt(Number(min_uvt))}` : '';
     return `${formatFraction(Number(rate))}${base}`;
   }

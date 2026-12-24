@@ -15,7 +15,7 @@ import {
   OfficialConceptsModalComponent,
 } from './official-concepts-modal.component';
 import { ApiErrorService } from '../../../../../core/services/api-error.service';
-import { formatRatePercent } from '../utils/withholding-rate.util';
+import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-rate.util';
 
 /**
  * "Conceptos" tab — CRUD of withholding concepts. Extracted as-is from the
@@ -81,6 +81,8 @@ import { formatRatePercent } from '../utils/withholding-rate.util';
                   {{ concept.name }}
                   @if (concept.official; as official) {
                     <span class="block text-xs text-text-secondary">Sigue la tabla oficial: {{ official.name }}</span>
+                  } @else if (followsLapsedOfficial(concept)) {
+                    <span class="block text-xs text-warning">El valor oficial ya no está vigente: se aplica tu tarifa. Revísala en «Tabla oficial».</span>
                   }
                 </td>
                 <td class="px-4 py-3 text-sm hidden md:table-cell">{{ withholdingTypeLabel(concept.withholding_type) }}</td>
@@ -243,6 +245,8 @@ export class WithholdingConceptsTabComponent {
         },
       });
   }
+
+  readonly followsLapsedOfficial = followsLapsedOfficial;
 
   formatRate(rate: number): string {
     return formatRatePercent(rate);

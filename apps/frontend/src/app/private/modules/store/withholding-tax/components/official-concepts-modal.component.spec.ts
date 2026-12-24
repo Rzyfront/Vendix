@@ -122,6 +122,25 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
     expect(api.unfollow).toHaveBeenCalledOnceWith(5);
   });
 
+  it('si el valor oficial ya no rige, lo avisa y deja soltarlo', async () => {
+    const lapsed = { ...own, official_code: 'COMPRAS', official: null };
+    const { cmp, api, host } = await setup([lapsed], []);
+    expect(host.textContent).toContain('«Mi concepto» sigue un valor oficial que ya no está vigente');
+    expect(host.textContent).toContain('3,5 %');
+    cmp.unfollow(cmp.lapsed()[0]);
+    expect(api.unfollow).toHaveBeenCalledOnceWith(5);
+
+    for (const concept of [
+      { ...lapsed, is_active: false },
+      { ...lapsed, official_code: null },
+      { ...lapsed, official: { ...official } },
+    ]) {
+      TestBed.resetTestingModule();
+      const { host: other } = await setup([concept], []);
+      expect(other.textContent).not.toContain('ya no está vigente');
+    }
+  });
+
   it('avisa si otro concepto activo compite con el que sigue la tabla', async () => {
     const follower = { ...own, id: 6, name: 'Compras', official_code: 'COMPRAS' };
     const agro = { ...own, id: 7, name: 'Compras agrícolas' };

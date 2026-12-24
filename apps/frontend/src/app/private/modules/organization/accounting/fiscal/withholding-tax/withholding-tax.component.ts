@@ -314,11 +314,11 @@ export class OrgWithholdingTaxComponent {
         String(item?.official?.min_uvt_threshold ?? value ?? 0),
     },
     {
-      key: 'official',
+      key: 'official_code',
       label: 'Origen',
       priority: 3,
       defaultValue: 'Propio',
-      transform: (value) => (value ? 'Tabla oficial' : 'Propio'),
+      transform: (_code, item?: OrgWithholdingConcept) => this.originLabel(item),
     },
     {
       key: 'applies_to',
@@ -370,7 +370,7 @@ export class OrgWithholdingTaxComponent {
       { key: 'rate', label: 'Tasa', icon: 'percent', transform: (value, item?: OrgWithholdingConcept) => formatRatePercent(item?.official?.rate ?? (value as number)) },
       { key: 'withholding_type', label: 'Tipo', icon: 'tag', transform: (value) => this.withholdingTypeLabel(value) },
       { key: 'min_uvt_threshold', label: 'Umbral UVT', icon: 'calculator', transform: (value, item?: OrgWithholdingConcept) => String(item?.official?.min_uvt_threshold ?? value ?? 0) },
-      { key: 'official', label: 'Origen', icon: 'landmark', transform: (value) => (value ? 'Tabla oficial' : 'Propio') },
+      { key: 'official_code', label: 'Origen', icon: 'landmark', defaultValue: 'Propio', transform: (_code, item?: OrgWithholdingConcept) => this.originLabel(item) },
       { key: 'applies_to', label: 'Aplica a', icon: 'tag', transform: (value) => String(value || '—') },
     ],
   };
@@ -508,6 +508,11 @@ export class OrgWithholdingTaxComponent {
 
   formatCurrency(value: number): string {
     return this.currencyService.format(Number(value) || 0, 0);
+  }
+
+  /** Solo corre con `official_code`: sin él la tabla muestra «Propio». */
+  originLabel(item?: OrgWithholdingConcept): string {
+    return item?.official ? 'Tabla oficial' : 'Propio (el oficial ya no está vigente)';
   }
 
   withholdingTypeLabel(value: unknown): string {
