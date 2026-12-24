@@ -1,10 +1,25 @@
-import { provideZonelessChangeDetection } from '@angular/core';
-import { DeferBlockBehavior, DeferBlockState, TestBed } from '@angular/core/testing';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, DeferBlockBehavior, DeferBlockState, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DianMunicipalityLookupService } from '../../../../../../shared/services/dian-municipality-lookup.service';
+import { ImportLauncher } from '../../../../../../shared/services/import-launcher.service';
+import {
+  IMPORTS_USE,
+  answerActive,
+  chooseAction,
+  importEntryProviders,
+  importNotice,
+  menuLabels,
+  openActionsMenu,
+  runningLine,
+  settle,
+} from '../../../../../../shared/testing/import-entry.testing';
 import { CrmSegmentsService } from '../../crm/shared/crm-segments.service';
 import { CrmService } from '../../crm/shared/crm.service';
 import { Customer } from '../../models/customer.model';
@@ -30,7 +45,10 @@ describe('CustomerListComponent · Teléfono', () => {
         { provide: CrmService, useValue: { memberships: () => of([]) } },
         { provide: CrmSegmentsService, useValue: {} },
         { provide: ToastService, useValue: {} },
-        { provide: AuthFacade, useValue: { isOwner: () => true, hasPermission: () => true } },
+        { provide: AuthFacade, useValue: { isOwner: () => true, hasPermission: () => true, userPermissions: signal([]) } },
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         {
           provide: DianMunicipalityLookupService,
           useValue: { listDepartments: () => of([]), listByDepartment: () => of([]) },
@@ -69,4 +87,97 @@ describe('CustomerListComponent · Teléfono', () => {
       }
     });
   }
+});
+
+/**
+ * Como administrador de una tienda, en Clientes > Acciones, quiero traer mis
+ * clientes con el importador o con la plantilla de siempre, para escoger la que
+ * me sirva sin confundirlas.
+ */
+describe('CustomerListComponent · Importar y Carga con plantilla (u5-08)', () => {
+  const FULL = [IMPORTS_USE, 'store:customers:create', 'store:customers:update', 'store:crm_segments:manage'];
+  let fixture: ComponentFixture<CustomerListComponent>;
+
+  async function render(permissions: readonly string[]): Promise<HTMLElement> {
+    TestBed.configureTestingModule({
+      imports: [CustomerListComponent],
+      providers: [
+        ...importEntryProviders(permissions),
+        { provide: CrmService, useValue: { memberships: () => of([]) } },
+        { provide: CrmSegmentsService, useValue: {} },
+        { provide: ToastService, useValue: {} },
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: { listDepartments: () => of([]), listByDepartment: () => of([]) },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(CustomerListComponent);
+    await settle(fixture);
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it('orden: Importar · Carga con plantilla · Cargar con IA · Edición masiva · Agregar a segmento · Nuevo Cliente', async () => {
+    await render(FULL);
+    expect(menuLabels(await openActionsMenu(fixture))).toEqual([
+      'Importar',
+      'Carga con plantilla',
+      'Cargar con IA',
+      'Edición masiva',
+      'Agregar a segmento',
+      'Nuevo Cliente',
+    ]);
+    expect(fixture.componentInstance.dropdownActions().map((a) => a.icon)).toEqual([
+      'upload-cloud',
+      'file-spreadsheet',
+      'sparkles',
+      'list-checks',
+      'user-plus',
+      'plus',
+    ]);
+  });
+
+  it('sin permiso para usar el importador o crear clientes no aparece «Importar» ni el aviso', async () => {
+    for (const permissions of [['store:customers:create'], [IMPORTS_USE]]) {
+      TestBed.resetTestingModule();
+      const root = await render(permissions);
+      expect(menuLabels(await openActionsMenu(fixture))).toEqual([
+        'Carga con plantilla',
+        'Cargar con IA',
+        'Nuevo Cliente',
+      ]);
+      expect(importNotice(root)).toBeNull();
+    }
+  });
+
+  it('cada opción abre lo suyo: el importador, el modal de plantilla y el de IA', async () => {
+    await render(FULL);
+    const open = spyOn(TestBed.inject(ImportLauncher), 'open').and.resolveTo(true);
+    const emitted: string[] = [];
+    fixture.componentInstance.bulkUpload.subscribe(() => emitted.push('plantilla'));
+    fixture.componentInstance.aiImport.subscribe(() => emitted.push('ia'));
+
+    await chooseAction(fixture, 'Importar');
+    expect(open).toHaveBeenCalledOnceWith({ target: 'customers' });
+    expect(emitted).toEqual([]);
+    await chooseAction(fixture, 'Carga con plantilla');
+    await chooseAction(fixture, 'Cargar con IA');
+    expect(emitted).toEqual(['plantilla', 'ia']);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('el aviso abre el importador, y la línea sale con una importación de clientes en curso', async () => {
+    const root = await render(FULL);
+    const open = spyOn(TestBed.inject(ImportLauncher), 'open').and.resolveTo(true);
+    importNotice(root)!.querySelector<HTMLButtonElement>('button.dismissible-banner__text')!.click();
+    expect(open).toHaveBeenCalledOnceWith({ target: 'customers' });
+
+    expect(runningLine(root)).toBeNull();
+    answerActive([{ lock_type: 'customers', status: 'applying', public_id: 'run-9' }]);
+    await settle(fixture);
+    expect(runningLine(root)!.querySelector('a')!.getAttribute('href')).toBe('/admin/settings/imports/run-9');
+  });
 });
