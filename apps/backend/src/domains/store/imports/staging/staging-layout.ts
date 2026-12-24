@@ -2,7 +2,7 @@ import type { FieldSpec } from '../contracts/imports-contract';
 
 /** Rows one `drop_rows` op may name (bounded `IN`, §7.6). */
 export const STAGING_MAX_DROP_ROWS = 2_000;
-import { cellText, parseDateCell } from '../normalize/value-parsers';
+import { cellText, parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import type {
   LayoutInvalidDetail,
   LayoutSeparator,
@@ -435,17 +435,39 @@ export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldS
   });
 }
 
-/** Field-keyed data of a row: what `validateRows` checks and the load writes. */
+const NUMERIC_FIELD_TYPES: readonly string[] = ['number', 'money', 'percent', 'integer'];
+
+/** Fields of a target that hold a figure. */
+export function numericFields(fields: readonly Pick<FieldSpec, 'key' | 'type'>[]): ReadonlySet<string> {
+  return new Set(fields.filter((f) => NUMERIC_FIELD_TYPES.includes(f.type)).map((f) => f.key));
+}
+
+/**
+ * The figure of a cell as every handler reads it: «$ 1.234,50» → «1234.5»,
+ * with the same parser the load uses. Plain numbers and what is not a
+ * figure stay as they are (the handler reports the latter).
+ */
+function figureText(text: string): string {
+  const value = parseNumberCell(text);
+  return value === null || Number(text) === value ? text : canonicalNumberText(value);
+}
+
+/**
+ * Field-keyed data of a row: what `validateRows` checks and the load writes.
+ * `numeric`: fields that hold a figure. The cell keeps the text of the file
+ * («10.500» may be a code) until a numeric field makes it a number.
+ */
 export function rowData(
   values: Record<string, string>,
   columns: readonly Pick<StagingColumn, 'ref' | 'field'>[],
+  numeric: ReadonlySet<string> = new Set(),
 ): Record<string, unknown> {
   const data: Record<string, unknown> = {};
   for (const column of columns) {
     if (!column.field) continue;
     const value = values[column.ref];
     if (value === undefined || value === '') continue;
-    if (data[column.field] === undefined) data[column.field] = value;
+    if (data[column.field] === undefined) data[column.field] = numeric.has(column.field) ? figureText(value) : value;
   }
   return data;
 }

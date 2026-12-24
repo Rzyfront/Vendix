@@ -22,9 +22,13 @@ const NUMERIC_DATE = /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b/;
 function numberText(raw: string, value: number, column: NormalizedColumn): string {
   // Plain digits read the same everywhere; codes keep their leading zeros.
   if (/^\d+$/.test(raw)) return raw;
-  // Nobody knows yet if «5.000» is thousands: the text stays for the
-  // `format` card, as long as it reads as the value the preview shows.
-  if (column.decimal_ambiguous && parseMoneyCell(raw) === value) return raw;
+  // The text stays, as long as it reads as the value the preview shows, when
+  // nobody knows yet if «5.000» is thousands (the `format` card asks) or if
+  // the figures are numbers at all: only the values look like one, the header
+  // says nothing, and «01.02.003» may be the product code. The staging turns
+  // it into a number once the column has a numeric field (`rowData`).
+  const guessed = column.semantic === 'number' || column.semantic === 'integer';
+  if ((column.decimal_ambiguous || guessed) && parseMoneyCell(raw) === value) return raw;
   return canonicalNumberText(value);
 }
 

@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   isImportTargetKey,
+  type FieldSpec,
   type ImportDecisionKind,
   type ImportRowIssue,
   type ImportRowValidation,
@@ -27,6 +28,7 @@ import {
   entryRef,
   layoutRow,
   matchKeyOf,
+  numericFields,
   readColumnMap,
   readLayoutOps,
   readRaw,
@@ -45,6 +47,7 @@ import {
 /** Minimal handler surface the validation needs (registry entries, F0 or v2). */
 interface ValidatingHandler {
   matchKeys: readonly (readonly string[])[];
+  fields?: readonly FieldSpec[];
   validateRows(
     rows: ImportStagingRow[],
     scope: {
@@ -62,6 +65,8 @@ interface TableValidationContext {
   table: StagingTableRecord;
   layout: CompiledLayout;
   columns: { ref: string; field: string }[];
+  /** Fields of the target that hold a figure (`rowData`). */
+  numeric: ReadonlySet<string>;
   handler: ValidatingHandler | null;
   lookup: ImportLookupSpec | null;
   decisions: Partial<Record<ImportDecisionKind, string>>;
@@ -238,6 +243,7 @@ export class ImportStagingValidationService {
       table,
       layout: compileLayout(readLayoutOps(table.layout_ops)),
       columns,
+      numeric: numericFields(handler?.fields ?? []),
       handler,
       lookup: !ignored && target ? (IMPORT_LOOKUPS[target] ?? null) : null,
       decisions: await this.decisions.resolvedOf(run.id, tableId),
@@ -290,7 +296,7 @@ export class ImportStagingValidationService {
     const wasDropped = !!raw.layout_dropped;
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
-    const data = rowData(values, ctx.columns);
+    const data = rowData(values, ctx.columns, ctx.numeric);
     const match_key = ctx.handler ? matchKeyOf(data, ctx.handler.matchKeys) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };

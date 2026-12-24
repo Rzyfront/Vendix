@@ -1,7 +1,7 @@
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { NormalizeInput } from '../normalize/normalize.types';
 import { TableNormalizer } from '../normalize/table-normalizer';
-import { compileLayout, layoutRow } from '../staging/staging-layout';
+import { compileLayout, layoutRow, numericFields, rowData } from '../staging/staging-layout';
 import { stagedCells } from './staged-cells';
 
 /**
@@ -11,11 +11,11 @@ import { stagedCells } from './staged-cells';
  */
 const HEADERS = ['Nombre', 'Precio', 'Fecha compra', 'NIT', 'SKU'];
 
-function stage(rows: unknown[][], extra: Partial<NormalizeInput> = {}) {
+function stage(rows: unknown[][], extra: Partial<NormalizeInput> = {}, headers = HEADERS) {
   const [table] = new TableNormalizer({ today: '2027-03-20' }).normalize({
     table_key: 's1',
     locator: 'Hoja1',
-    rows: [HEADERS, ...rows],
+    rows: [headers, ...rows],
     ...extra,
   });
   return { columns: table.columns, cells: table.rows.map((r) => stagedCells(r, table.columns)) };
@@ -35,6 +35,27 @@ describe('stagedCells', () => {
       { text_rendering: 'sheetjs' },
     );
     expect(cells.map((c) => parseMoneyCell(c[1]))).toEqual([0.125, 1.25, 1234.56]);
+  });
+
+  it('una columna que nadie sabe si es un código conserva el texto del archivo', () => {
+    const { cells } = stage([
+      ['Arroz', '$ 3.000', '', '', 'A1', '01.02.003', '10.500'],
+      ['Frijol', '$ 5.000', '', '', 'A2', '01.02.004', '11.500'],
+    ], {}, [...HEADERS, 'Llave', 'Modelo']);
+    expect(cells.map((c) => c.slice(5))).toEqual([['01.02.003', '10.500'], ['01.02.004', '11.500']]);
+    // The header says it is money: the figure.
+    expect(cells.map((c) => parseMoneyCell(c[1]))).toEqual([3000, 5000]);
+  });
+
+  it('al asignarla a un campo de cifras se lee como la carga; en un código sigue igual', () => {
+    const columns = [{ ref: '0', field: 'sku' }, { ref: '1', field: 'price' }];
+    const numeric = numericFields([{ key: 'sku', type: 'text' }, { key: 'price', type: 'money' }] as never);
+    const read = (value: string) => rowData({ '0': value, '1': value }, columns, numeric);
+    expect(read('10.500')).toEqual({ sku: '10.500', price: '10500' });
+    expect(read('$ 1.234,50')).toEqual({ sku: '$ 1.234,50', price: '1234.5' });
+    expect(read('1.2500').price).toBe('1.2500');
+    expect(read('99.90').price).toBe('99.90');
+    expect(read('por definir').price).toBe('por definir');
   });
 
   it('una fecha corta ambigua queda con su año completo y el orden de la columna la vuelve ISO', () => {
