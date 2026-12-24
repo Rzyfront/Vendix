@@ -24,7 +24,6 @@ import { CurrencyPipe, CurrencyFormatService } from '../../../../../../../shared
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { OptionsDropdownComponent } from '../../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues,
 } from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
@@ -45,6 +44,9 @@ import { getViewsByCategory, AnalyticsView } from '../../../config/analytics-reg
 import { AnalyticsCardComponent } from '../../../components/analytics-card/analytics-card.component';
 import { queryParamsToDateRange } from '../../../../shared/utils/date-range-params.util';
 import { portadorTipoLabel } from '../dispatch-carrier-type.util';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../../components/export-button/export-button.component';
 
 const ROUTE_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'all', label: 'Todas' },
@@ -67,6 +69,7 @@ const ROUTE_TYPE_OPTIONS: { value: string; label: string }[] = [
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     ChartComponent,
@@ -90,17 +93,16 @@ const ROUTE_TYPE_OPTIONS: { value: string; label: string }[] = [
   ],
 })
 export class DispatchCollectionsComponent {
+  private readonly downloads = inject(ReportDownloadService);
+  readonly exporting = signal(false);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly toastService = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
   private readonly currencyService = inject(CurrencyFormatService);
 
-  readonly dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
   readonly routeType = signal<DispatchRouteType>('all');
 
   readonly envelope = signal<DispatchCollections | null>(null);
@@ -261,10 +263,21 @@ export class DispatchCollectionsComponent {
       });
   }
 
+  exportReport(): void {
+    this.downloads.download(
+      this.analyticsService.exportReport('dispatch/collections', {
+        date_range: this.dateRange(),
+        route_type: this.routeType(),
+      }),
+      { base: 'recaudo_despacho', range: this.dateRange() },
+      this.exporting,
+    );
+  }
+
   // ─── Filters ───────────────────────────────────────────────────────────────
 
   readonly filterConfigs: FilterConfig[] = [
-    { key: 'date_range', type: 'date-range', label: 'Período' },
+    { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
     {
       key: 'route_type',
       type: 'select',
@@ -283,8 +296,6 @@ export class DispatchCollectionsComponent {
       route_type: this.routeType(),
     };
   });
-
-  readonly dropdownActions: DropdownAction[] = [];
 
   onFilterChange(values: FilterValues): void {
     const start = values['date_range_start'] as string;

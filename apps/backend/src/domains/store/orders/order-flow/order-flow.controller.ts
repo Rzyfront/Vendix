@@ -634,6 +634,32 @@ export class OrderFlowController {
     );
   }
 
+  /**
+   * Vuelve a pedirle a la pasarela el dinero de una venta ya cancelada cuya
+   * devolución sigue pendiente. Misma política de permisos que `resolve`.
+   */
+  @Post('refunds/:refundId/retry-gateway')
+  @Permissions('store:orders:order_flow:create')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RolesGuard)
+  @Roles('owner', 'admin', 'OWNER', 'ADMIN')
+  async retryGatewayRefund(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Param('refundId', ParseIntPipe) refundId: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const userId = req.user?.id;
+    if (!userId) {
+      throw new BadRequestException('Authenticated user id missing');
+    }
+    const refund = await this.refundFlowService.retryCancellationGatewayRefund(
+      orderId,
+      refundId,
+      userId,
+    );
+    return this.responseService.success(refund, 'Gateway refund requested');
+  }
+
   @Post('refund/preview')
   @Permissions('store:orders:order_flow:read')
   @HttpCode(HttpStatus.OK)

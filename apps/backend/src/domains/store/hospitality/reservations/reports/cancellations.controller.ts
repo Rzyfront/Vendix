@@ -13,6 +13,7 @@ import { LodgingCancellationsQueryDto } from './cancellations.dto';
 import { LODGING_CHANNEL_LABELS } from './reservation-channel';
 import { IndustryModuleGuard } from '../../../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../../../common/decorators/industry-module.decorator';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 
 const TYPE_LABELS = { cancelled: 'Cancelación', no_show: 'No se presentó' } as const;
 
@@ -40,6 +41,10 @@ export class LodgingCancellationsController {
   @Permissions('store:lodging:reports:read')
   async export(@Query() query: LodgingCancellationsQueryDto, @Res() res: Response): Promise<void> {
     const report = await this.cancellations.get(query);
+    // Same rule as every report: without data there is nothing to download.
+    if (!report.rows.length) {
+      throw new VendixHttpException(ErrorCodes.REPORT_EXPORT_EMPTY);
+    }
     const tz = report.timezone;
     const columns: ReportColumn[] = [
       { key: 'reservation_number', header: 'Reserva', type: 'text' },

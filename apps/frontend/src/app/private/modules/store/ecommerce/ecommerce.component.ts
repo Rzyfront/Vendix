@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, signal, inject } from '@angular/core';
+import { Component, DestroyRef, computed, effect, signal, inject } from '@angular/core';
 
 import {
   AbstractControl,
@@ -15,16 +15,9 @@ import {
   DragDropModule,
   moveItemInArray,
 } from '@angular/cdk/drag-drop';
-import {
-  catchError,
-  forkJoin,
-  map,
-  of,
-  startWith,
-  firstValueFrom,
-} from 'rxjs';
+import { startWith, firstValueFrom } from 'rxjs';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import {
   selectStoreSettings,
@@ -46,6 +39,7 @@ import {
   SliderImage,
   SliderPhoto,
 } from './interfaces';
+import { crossSellProductOptions$ } from './utils/cross-sell-product-options.util';
 import { catalogPayload } from './utils/quick-filters-payload.util';
 import type { SliderActionType } from './interfaces';
 import { FooterSettingsFormComponent } from './components/footer-settings-form';
@@ -67,7 +61,7 @@ import {
 import { dataUrlToFile } from '../../../../shared/utils';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
-import { Product, ProductState } from '../products/interfaces';
+import { ProductState } from '../products/interfaces';
 
 type HomeSectionKey =
   | 'slider'
@@ -578,8 +572,23 @@ export class EcommerceComponent {
     this.loadSliderTargetOptions();
     this.currencyService.loadCurrency();
     this.checkShippingStatus();
+    this.landOnLinkedBlock(inject(ActivatedRoute).snapshot.fragment);
 
     this.destroyRef.onDestroy(() => {});
+  }
+
+  /**
+   * A link to a block (`/admin/ecommerce#section-cart`) lands on it, once: saving
+   * reloads the form and must not move the screen. The form renders after the
+   * loading state leaves, hence the timer.
+   */
+  private landOnLinkedBlock(fragment: string | null): void {
+    let pending = !!fragment;
+    effect(() => {
+      if (this.isLoading() || !pending) return;
+      pending = false;
+      setTimeout(() => document.getElementById(fragment!)?.scrollIntoView({ block: 'start' }));
+    });
   }
 
   /**
@@ -1104,44 +1113,9 @@ export class EcommerceComponent {
 
   /** QUI-1138: hasta 500 productos activos + los guardados fuera de ese corte. */
   private loadCrossSellProductOptions(savedIds: number[] = []): void {
-    const list$ = this.productService
-      .getProducts({ page: 1, limit: 500, state: ProductState.ACTIVE })
-      .pipe(
-        map((response) => response.data ?? []),
-        catchError(() => of([] as Product[])),
-      );
-    const ids = Array.from(
-      new Set(savedIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)),
-    );
-    list$
+    crossSellProductOptions$(this.productService, savedIds)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((products) => {
-        const listed = new Set(products.map((p) => Number(p.id)));
-        const missing = ids.filter((id) => !listed.has(id));
-        const toOption = (p: Product): SelectorOption => ({
-          value: p.id,
-          label: p.name,
-          description: p.sku || undefined,
-        });
-        this.crossSellProductOptions.set(products.map(toOption));
-        if (missing.length === 0) return;
-        forkJoin(
-          missing.map((id) =>
-            this.productService
-              .getProductById(id)
-              .pipe(catchError(() => of(null as Product | null))),
-          ),
-        )
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe((extra) => {
-            const found = extra.filter((p): p is Product => p !== null);
-            if (found.length === 0) return;
-            this.crossSellProductOptions.update((options) => [
-              ...options,
-              ...found.map(toOption),
-            ]);
-          });
-      });
+      .subscribe((options) => this.crossSellProductOptions.set(options));
   }
 
   private loadSliderTargetOptions(): void {
@@ -1818,6 +1792,7 @@ export class EcommerceComponent {
           this.settingsForm.markAsPristine();
           this.savedQuickFilters =
             settings.catalog?.enable_quick_filters === true;
+          this.keepGeneratedFavicon(savedSettings);
 
           // If we were in setup mode, transition to edit mode
           if (this.isSetupMode()) {
@@ -1840,6 +1815,18 @@ export class EcommerceComponent {
           this.isSaving.set(false);
         },
       });
+  }
+
+  /**
+   * The server makes the online icon from a new logo. Without its key here, the
+   * next save would send the previous icon back.
+   */
+  private keepGeneratedFavicon(saved: EcommerceSettings): void {
+    const key = saved?.inicio?.favicon_url;
+    if (!key?.includes('/favicons/ecommerce/')) return;
+    this.faviconKey = key;
+    if (this.logoPreview()) this.faviconPreview.set(this.logoPreview());
+    this.settingsForm.get('inicio')?.patchValue({ favicon_url: key }, { emitEvent: false });
   }
 
   /**

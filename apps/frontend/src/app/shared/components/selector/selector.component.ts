@@ -21,6 +21,7 @@ import {
 import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
 import { FormStyleVariant } from '../../types/form.types';
+import { normalizeText } from '../../utils/highlight-parts';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 export interface SelectorOption {
@@ -36,6 +37,9 @@ export interface SelectorOption {
    * renderiza como avatar a la izquierda del label. Aditivo/retrocompatible. */
   imageUrl?: string;
 }
+
+/** Opciones que se pintan de una vez en el panel con búsqueda. */
+export const OPTIONS_BATCH = 100;
 
 export type SelectorSize = 'sm' | 'md' | 'lg';
 export type SelectorVariant = 'default' | 'outline' | 'filled';
@@ -103,6 +107,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
             @if (isOpen()) {
               <div
                 class="absolute z-[10000] w-full bg-[var(--color-surface)] border border-border shadow-lg max-h-60 overflow-auto rounded-xl"
+                (scroll)="onListScroll($event)"
                 [class.mt-1]="!dropUp()"
                 [class.mb-1]="dropUp()"
                 [class.top-full]="!dropUp()"
@@ -121,7 +126,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
                     />
                 </div>
                 <div class="py-1">
-                  @for (option of filteredOptions(); track trackByOption($index, option)) {
+                  @for (option of renderedOptions(); track trackByOption($index, option)) {
                     <button
                       type="button"
                       [disabled]="option.disabled"
@@ -340,15 +345,26 @@ export class SelectorComponent implements ControlValueAccessor {
 
   readonly filteredOptions = computed<SelectorOption[]>(() => {
     if (this.remoteSearch()) return this.options();
-    const term = this.searchTerm().toLowerCase().trim();
+    const term = normalizeText(this.searchTerm());
     if (!term) return this.options();
-    return this.options().filter(
-      (o) =>
-        o.label.toLowerCase().includes(term) ||
-        (o.description?.toLowerCase().includes(term) ?? false) ||
-        (o.detail?.toLowerCase().includes(term) ?? false),
+    return this.options().filter((o) =>
+      [o.label, o.description, o.detail].some((text) => normalizeText(text).includes(term)),
     );
   });
+
+  /** Opciones pintadas: las listas largas crecen al desplazarse. */
+  private readonly renderLimit = signal(OPTIONS_BATCH);
+  readonly renderedOptions = computed(() =>
+    this.filteredOptions().slice(0, this.renderLimit()),
+  );
+
+  onListScroll(event: Event): void {
+    if (this.renderLimit() >= this.filteredOptions().length) return;
+    const list = event.target as HTMLElement;
+    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 200) {
+      this.renderLimit.update((limit) => limit + OPTIONS_BATCH);
+    }
+  }
 
   readonly selectedLabel = computed<string>(() => {
     const value = this.selectedValue();
@@ -424,6 +440,7 @@ export class SelectorComponent implements ControlValueAccessor {
     if (this.isDisabled()) return;
     if (!this.isOpen()) {
       this.searchTerm.set('');
+      this.renderLimit.set(OPTIONS_BATCH);
       if (this.remoteSearch()) this.searchChange.emit('');
       this.dropUp.set(this.shouldOpenUpward());
     }
@@ -462,6 +479,7 @@ export class SelectorComponent implements ControlValueAccessor {
 
   onSearch(term: string): void {
     this.searchTerm.set(term);
+    this.renderLimit.set(OPTIONS_BATCH);
     if (this.remoteSearch()) this.searchChange.emit(term ?? '');
   }
 

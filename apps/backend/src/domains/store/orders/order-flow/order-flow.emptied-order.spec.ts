@@ -525,12 +525,13 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     const { service, refundFlow } = build({
       state: 'delivered', payments: [online(10, 'partially_refunded', 110)],
     });
-    refundFlow.completeCancellationNonCashRefunds.mockResolvedValue({ manual_payout_total: 10 });
+    refundFlow.completeCancellationNonCashRefunds.mockResolvedValue({ manual_payout_total: 10, awaiting_gateway_total: 5 });
     const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
-    expect(refundFlow.completeCancellationNonCashRefunds.mock.calls[0][2]).toEqual({
-      keepGatewayFunds: false, keepUnreturnedPending: true,
-    });
-    expect(result.warnings).toEqual([expect.stringContaining('Devuélvelo a mano')]);
+    expect(refundFlow.completeCancellationNonCashRefunds.mock.calls[0][2]).toEqual({ keepGatewayFunds: false });
+    expect(result.warnings).toEqual([
+      expect.stringContaining('la pasarela no devolvió $10'),
+      expect.stringContaining('todavía no confirma la devolución de $5'),
+    ]);
   });
 
   describe('pago en línea anulado que el cliente paga después', () => {

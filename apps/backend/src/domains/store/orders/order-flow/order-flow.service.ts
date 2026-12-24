@@ -208,6 +208,7 @@ import {
   RefundFlowService,
   type CancellationLegRefundResult,
   type CancellationPendingLeg,
+  type CancellationRefundOutcome,
 } from './services/refund-flow.service';
 import {
   getSettledOrderAmount,
@@ -10378,6 +10379,9 @@ export class OrderFlowService {
           method_label: `pago #${leg.payment_id} (${leg.method_type ?? 'método desconocido'})`,
           method_type: leg.method_type,
           unbooked_amount: settlement?.unbooked.get(leg.payment_id),
+          asks_gateway:
+            options.keepGatewayFunds !== true &&
+            (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(leg.method_type ?? ''),
         })),
         ...arLegs,
       ];
@@ -10761,19 +10765,14 @@ export class OrderFlowService {
     // ADR-13: las piernas no efectivo se reembolsan y cierran en el acto, tras
     // el commit. `completeCancellationNonCashRefunds` nunca lanza (loguea y
     // audita); el try/catch es cinturón extra para no romper la anulación.
-    let manualPayoutTotal = 0;
+    let gatewayLeft: CancellationRefundOutcome | null = null;
     if (nonCashRefunds.length > 0) {
       try {
-        const outcome = await this.refundFlowService!.completeCancellationNonCashRefunds(
+        gatewayLeft = await this.refundFlowService!.completeCancellationNonCashRefunds(
           order,
           nonCashRefunds,
-          {
-            keepGatewayFunds: options.keepGatewayFunds === true,
-            // QUI-1311 — lo que la pasarela no devuelva no se da por devuelto.
-            ...(emptied ? { keepUnreturnedPending: true } : {}),
-          },
+          { keepGatewayFunds: options.keepGatewayFunds === true },
         );
-        manualPayoutTotal = outcome?.manual_payout_total ?? 0;
       } catch (error) {
         this.logger.error(
           `Order #${orderId}: non-cash cancellation refunds completion failed`,
@@ -10801,10 +10800,19 @@ export class OrderFlowService {
         `(kitchenDisposition=${dto.kitchenDisposition ?? 'n/a'} ticketsCancelled=${cancelledTicketIds.length})`,
     );
     const warnings: string[] = [];
-    if (manualPayoutTotal > 0) {
+    const pesos = (value: number) =>
+      `$${value.toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
+    if (gatewayLeft && gatewayLeft.manual_payout_total > 0) {
+      const why = gatewayLeft.gateway_message?.trim().replace(/\.$/, '');
       warnings.push(
-        `La venta se canceló, pero la pasarela no devolvió $${manualPayoutTotal.toLocaleString('es-CO', { maximumFractionDigits: 2 })}. ` +
-          'Devuélvelo a mano al cliente y luego ciérralo en Historial de Reembolsos.',
+        `La venta se canceló, pero la pasarela no devolvió ${pesos(gatewayLeft.manual_payout_total)}${why ? ` (${why})` : ''}. ` +
+          'En Historial de Reembolsos puedes pedírselo otra vez, o devolverlo por otro medio y cerrarlo ahí.',
+      );
+    }
+    if (gatewayLeft && gatewayLeft.awaiting_gateway_total > 0) {
+      warnings.push(
+        `La venta se canceló, pero la pasarela todavía no confirma la devolución de ${pesos(gatewayLeft.awaiting_gateway_total)}. ` +
+          'No lo devuelvas aún por otro medio: revísalo en Historial de Reembolsos.',
       );
     }
     if (unadjusted.length > 0) {

@@ -88,6 +88,6 @@ describe('SalesByDimensionReportComponent (QUI-853 filters panel clipping)', () 
 
     const dropdown = fixture.debugElement.query(By.directive(OptionsDropdownComponent))
       .componentInstance as OptionsDropdownComponent;
-    expect(dropdown.panelFit()).toBeTrue();
+    expect(dropdown.adaptive()).toBeTrue();
   });
 });

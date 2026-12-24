@@ -4,6 +4,8 @@ import {
   resolveStoreTimezone,
   resolveOrganizationTimezone,
   resolveLocalDateRange,
+  resolveLocalDateOnlyRange,
+  isInvertedRange,
   localPeriodKey,
   enumerateLocalPeriodKeys,
   localPeriodSql,
@@ -480,5 +482,69 @@ describe('QUI-712 date-only helpers', () => {
     expect(daysBetweenDateStrings('2026-08-21', '2026-08-20')).toBe(-1);
     expect(daysBetweenDateStrings('2026-01-30', '2026-03-01')).toBe(30);
     expect(daysBetweenDateStrings('2026-12-31', '2027-01-01')).toBe(1);
+  });
+});
+
+describe('QUI-1354 range with hours', () => {
+  const iso = (r: { startDate: Date; endDate: Date }) => [
+    r.startDate.toISOString(),
+    r.endDate.toISOString(),
+  ];
+
+  it('reads HH:mm as the store wall clock, both ends inclusive', () => {
+    expect(
+      iso(
+        resolveLocalDateRange(
+          { date_from: '2026-12-01T08:00', date_to: '2026-12-12T18:30' },
+          BOGOTA,
+        ),
+      ),
+    ).toEqual(['2026-12-01T13:00:00.000Z', '2026-12-12T23:30:59.999Z']);
+  });
+
+  it('allows an hour on one end only', () => {
+    expect(
+      iso(
+        resolveLocalDateRange(
+          { date_from: '2026-12-01T22:15', date_to: '2026-12-02' },
+          BOGOTA,
+        ),
+      ),
+    ).toEqual(['2026-12-02T03:15:00.000Z', '2026-12-03T04:59:59.999Z']);
+  });
+
+  it('keeps reading ISO instants as whole calendar days', () => {
+    expect(
+      iso(
+        resolveLocalDateRange(
+          {
+            date_from: '2026-12-01T08:00:00Z',
+            date_to: '2026-12-02T10:00:00.000-05:00',
+          },
+          BOGOTA,
+        ),
+      ),
+    ).toEqual(['2026-12-01T05:00:00.000Z', '2026-12-03T04:59:59.999Z']);
+  });
+
+  it('ignores the hour for date-only columns', () => {
+    expect(
+      iso(
+        resolveLocalDateOnlyRange(
+          { date_from: '2026-12-01T08:00', date_to: '2026-12-02T09:00' },
+          BOGOTA,
+        ),
+      ),
+    ).toEqual(['2026-12-01T00:00:00.000Z', '2026-12-02T23:59:59.999Z']);
+  });
+
+  it.each([
+    ['2026-12-01T10:00', '2026-12-01T09:59', true],
+    ['2026-12-01T10:00', '2026-12-01T10:00', false],
+    ['2026-12-01T10:00', '2026-12-01', false],
+    ['2026-12-02', '2026-12-01T23:00', true],
+    ['2026-12-01T20:00:00Z', '2026-12-01', false],
+  ])('isInvertedRange(%s, %s) = %s', (from, to, expected) => {
+    expect(isInvertedRange(from, to)).toBe(expected);
   });
 });

@@ -25,6 +25,7 @@ describe('inventory.tools · O-14 manage_stock_transfers / O-15 approve_stock_ad
       adjustmentsService: {
         getAdjustmentById: jest.fn(),
         approveAdjustment: jest.fn(),
+        loadStockControlForAgent: jest.fn().mockResolvedValue([]),
       } as any,
       movementsService: {} as any,
       locationsService: {

@@ -38,7 +38,6 @@ import {
   getDefaultEndDate,
   formatChartPeriod,
   formatStoreDateTime,
-  storeToday,
 } from '../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
@@ -52,8 +51,10 @@ import { OptionsDropdownComponent } from '../../../../../../shared/components/op
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction,
-} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+  } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 /** Spanish labels for `refunds_state_enum`. */
 const REFUND_STATE_LABELS: Record<string, string> = {
@@ -94,6 +95,7 @@ const LIST_LIMIT = 20;
   selector: 'vendix-refunds-summary',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     AlertBannerComponent,
     ButtonComponent,
     CardComponent,
@@ -176,19 +178,17 @@ const LIST_LIMIT = 20;
             <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Resumen de Reembolsos</span>
           </div>
           <div class="flex items-end gap-2 flex-wrap shrink-0">
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
             <app-options-dropdown
+              [adaptive]="true"
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               [filters]="filterConfigs"
               [filterValues]="filterValues()"
-              [actions]="dropdownActions()"
-              [showActions]="true"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
+              triggerLabel="Filtros"
+              triggerIcon="filter"
               [debounceMs]="350"
-              [isLoading]="exporting()"
               (filterChange)="onFilterChange($event)"
               (clearAllFilters)="onClearAllFilters()"
-              (actionClick)="onActionsDropdownClick($event)"
             ></app-options-dropdown>
           </div>
         </div>
@@ -395,6 +395,7 @@ const LIST_LIMIT = 20;
   `,
 })
 export class RefundsSummaryComponent implements OnInit, Refreshable {
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly analyticsRefresh = inject(AnalyticsRefreshService);
@@ -420,11 +421,8 @@ export class RefundsSummaryComponent implements OnInit, Refreshable {
     Math.max(1, Math.ceil(this.listTotal() / this.listLimit)),
   );
 
-  readonly dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   readonly financialViews: AnalyticsView[] = getViewsByCategory('financial');
 
@@ -789,39 +787,18 @@ export class RefundsSummaryComponent implements OnInit, Refreshable {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportFinancialAnalytics({ date_range: this.dateRange() })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `reembolsos_${storeToday(this.settingsFacade.timezone())}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.exporting.set(false);
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('financial/refunds', { date_range: this.dateRange() }),
+      { base: 'reembolsos', range: this.dateRange() },
+      this.exporting,
+    );
   }
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
   readonly filterConfigs: FilterConfig[] = [
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
     },
   ];
 
@@ -833,12 +810,6 @@ export class RefundsSummaryComponent implements OnInit, Refreshable {
       date_range_preset: range.preset || null,
     };
   });
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
   onFilterChange(values: FilterValues): void {
     const start = values['date_range_start'] as string;

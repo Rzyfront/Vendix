@@ -28,6 +28,7 @@ import {
   expenseSavedMessage,
 } from '../../utils/expense-feedback.util';
 import { ExpenseCategoryQuickCreateComponent } from '../expense-category-quick-create.component';
+import { ExpenseReceiptCardComponent } from '../expense-receipt/expense-receipt-card.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import {
@@ -60,6 +61,7 @@ export const EXPENSE_CREATE_FILLABLE_FIELDS = [
     IconComponent,
     StepsLineComponent,
     ExpenseCategoryQuickCreateComponent,
+    ExpenseReceiptCardComponent,
     CurrencyPipe,
   ],
   template: `
@@ -209,14 +211,12 @@ export const EXPENSE_CREATE_FILLABLE_FIELDS = [
 
             <!-- Receipt -->
             <div class="p-4">
-              <p class="text-xs text-text-secondary mb-1">Comprobante</p>
-              <div class="flex items-center gap-2">
-                <app-icon [name]="receiptFile() ? 'file-check' : 'file'" [size]="16"
-                  [class]="receiptFile() ? 'text-success' : 'text-text-secondary'"></app-icon>
-                <p class="text-sm text-text-primary">
-                  {{ receiptFile() ? receiptFile()!.name : 'No adjunto' }}
-                </p>
-              </div>
+              <vendix-expense-receipt-card
+                [tone]="receiptFile() ? 'attached' : 'missing'"
+                [file]="receiptFile()"
+                name="Falta el comprobante"
+                [hint]="receiptFile() ? 'Listo para guardar con el gasto' : 'Vuelve atrás para adjuntarlo, o guarda sin él.'"
+              />
             </div>
           </div>
 

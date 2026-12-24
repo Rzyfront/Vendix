@@ -36,6 +36,13 @@ import { PosSearchPathService } from '../../settings/pos-smart-search/pos-search
 import { Prisma } from '@prisma/client';
 import { CostingService } from '../shared/services/costing.service';
 import { CostingMethodResolverService } from '../shared/services/costing-method-resolver.service';
+import { RESERVED_INVENTORY_CHANGE_MESSAGE } from '../../products/services/reserved-inventory-change.util';
+import {
+  STOCK_CONTROL_PRODUCT_SELECT,
+  canEnableStockControl,
+  managesInventory,
+  stockControlBlock,
+} from './stock-control.policy';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import {
   ApprovalGateInput,
@@ -73,7 +80,64 @@ interface AdjustableSearchRow {
     name: string;
     sku: string | null;
     barcode: string | null;
+    track_inventory?: boolean | null;
   };
+  product_variants?: { track_inventory_override: boolean | null } | null;
+}
+
+/** Tope del catálogo que se carga en memoria para cruzar una lista. */
+const STOCK_MATCH_CATALOG_CAP = 5000;
+
+const STOCK_MATCH_PRODUCT_SELECT = {
+  ...STOCK_CONTROL_PRODUCT_SELECT,
+  sku: true,
+  barcode: true,
+  base_price: true,
+  cost_price: true,
+  stock_uom: { select: { code: true } },
+  product_variants: {
+    orderBy: { id: 'asc' },
+    select: {
+      id: true,
+      name: true,
+      sku: true,
+      barcode: true,
+      price_override: true,
+      cost_price: true,
+      track_inventory_override: true,
+    },
+  },
+} satisfies Prisma.productsSelect;
+
+export type StockMatchProduct = Prisma.productsGetPayload<{
+  select: typeof STOCK_MATCH_PRODUCT_SELECT;
+}>;
+
+interface StockPair {
+  product_id: number;
+  product_variant_id: number | null;
+}
+
+export interface StockAdjustmentContext {
+  products: StockMatchProduct[];
+  levels: Array<
+    StockPair & {
+      location_id: number;
+      quantity_on_hand: number;
+      quantity_reserved: number;
+    }
+  >;
+  locations: Array<{
+    id: number;
+    name: string;
+    is_active: boolean;
+    is_default: boolean;
+  }>;
+  /** Productos o variantes con reservas activas. */
+  reservations: StockPair[];
+  /** Productos o variantes que ya tuvieron algún movimiento. */
+  movements: StockPair[];
+  allowOversell: boolean;
 }
 
 /** Una línea de un ajuste por lote (conteo, carga masiva, reconteo por IA). */
@@ -86,6 +150,24 @@ export interface BatchAdjustmentInput {
   unit_cost?: number;
   reason_code?: string;
   description?: string;
+  /** Ver `CreateAdjustmentDto.enable_inventory_control`. */
+  enable_inventory_control?: boolean;
+}
+
+/** Estado del control de inventario de un producto o variante. */
+export interface StockControlState extends StockPair {
+  name: string;
+  manages_inventory: boolean;
+  /** Se puede encender ahora mismo, con el permiso de quien pregunta. */
+  can_enable: boolean;
+  /** Por qué no se puede encender. */
+  reason: string | null;
+}
+
+/** Producto o variante cuyo control de inventario se consulta o se enciende. */
+interface StockControlTarget {
+  product_id: number;
+  product_variant_id?: number | null;
 }
 
 /**
@@ -109,6 +191,11 @@ interface AdjustmentCreationOptions {
   approvedByUserId?: number;
   /** Solo importadores: una carga inicial obsoleta se convierte en conteo. */
   initialLoadFallback?: boolean;
+  /**
+   * Existencias que vio quien aprobó. Si el saldo ya es otro (leído con la fila
+   * bloqueada), el ajuste se rechaza en vez de borrar esa venta o entrada.
+   */
+  expectedQuantityBefore?: number;
   /**
    * Flujos P1.3: the approval decision the caller already asked for BEFORE
    * opening its transaction. Without it, the adjustment asks for it itself.
@@ -203,6 +290,11 @@ export class InventoryAdjustmentsService {
     options: AdjustmentCreationOptions = {},
   ): Promise<InventoryAdjustment> {
     const { organizationId, userId } = this.resolveAdjustmentActor();
+    // Antes de pedir aprobación: un ajuste que no movería nada no abre solicitud.
+    // Si pide encender el control, lo valida la transacción que lo enciende.
+    if (!data.enable_inventory_control) {
+      await this.assertInventoryControl([data]);
+    }
     const gate = await this.enforceAdjustmentApproval(data);
 
     // `timeout` explícito: ahora la transacción cubre también el movimiento de
@@ -210,17 +302,302 @@ export class InventoryAdjustmentsService {
     // corrían fuera. Los 5 s por defecto de Prisma se quedan cortos en un
     // producto con muchas ubicaciones o variantes.
     const adjustment_result = await this.prisma.$transaction(
-      async (prisma) =>
-        this.createAdjustmentInTransaction(prisma, data, {
+      async (prisma) => {
+        const input = data.enable_inventory_control
+          ? await this.enableControlForAdjustment(prisma, data)
+          : data;
+        return this.createAdjustmentInTransaction(prisma, input, {
           ...options,
           approval: gate,
-        }),
+        });
+      },
       { timeout: 30_000, maxWait: 10_000 },
     );
 
     this.emitInventoryAdjusted(adjustment_result, organizationId, userId);
 
     return adjustment_result.adjustment;
+  }
+
+  /**
+   * Rechaza de una vez, nombrando todos los productos, los ajustes sobre algo
+   * que tiene apagado el control de inventario y no pide encenderlo. Con el
+   * control apagado `StockLevelManager.updateStock` no mueve nada: el ajuste
+   * quedaba registrado y las existencias iguales.
+   *
+   * Va aquí y no en `createAdjustmentInTransaction` porque archivar un
+   * producto sin control también da de baja sus filas por ese camino.
+   *
+   * Lo que sí pide encenderlo también se revisa (tipo de producto, permiso y
+   * unidades apartadas): cada ítem de un lote abre su propia transacción, y un
+   * encendido imposible a mitad de camino dejaba los anteriores aplicados.
+   *
+   * Pública para que un lote de organización valide todo antes de aplicar.
+   */
+  async assertInventoryControl(
+    items: ReadonlyArray<
+      StockControlTarget & { enable_inventory_control?: boolean }
+    >,
+  ): Promise<void> {
+    if (!items.length) return;
+    const productIds = [
+      ...new Set(items.map((item) => Number(item.product_id))),
+    ];
+    const variantIds = [
+      ...new Set(
+        items
+          .filter((item) => item.product_variant_id)
+          .map((item) => Number(item.product_variant_id)),
+      ),
+    ];
+    // La bodega central ajusta sin tienda en contexto, y ahí el cliente con
+    // alcance rechaza `products`: se lee con el filtro de la organización.
+    const db: any = RequestContextService.getStoreId()
+      ? this.prisma
+      : this.prisma.withoutScope();
+    const products: Array<
+      Prisma.productsGetPayload<{ select: typeof STOCK_CONTROL_PRODUCT_SELECT }>
+    > = await db.products.findMany({
+      where: { id: { in: productIds }, ...this.productTenantFilter() },
+      select: STOCK_CONTROL_PRODUCT_SELECT,
+    });
+    const variants: Array<{
+      id: number;
+      name: string | null;
+      track_inventory_override: boolean | null;
+    }> = variantIds.length
+      ? await db.product_variants.findMany({
+          where: { id: { in: variantIds }, product_id: { in: productIds } },
+          select: { id: true, name: true, track_inventory_override: true },
+        })
+      : [];
+    const productById = new Map<number, (typeof products)[number]>(
+      products.map((row) => [row.id, row]),
+    );
+    const variantById = new Map<number, (typeof variants)[number]>(
+      variants.map((row) => [row.id, row]),
+    );
+
+    const off: Array<{
+      product_id: number;
+      product_variant_id: number | null;
+      name: string;
+      can_enable: boolean;
+      reason: string | null;
+      /** Ya pidió encenderlo: solo se reporta si no se puede. */
+      requested: boolean;
+    }> = [];
+    for (const item of items) {
+      const product = productById.get(Number(item.product_id));
+      // Un producto inexistente lo rechaza el ajuste con su propio error.
+      if (!product) continue;
+      const variant = item.product_variant_id
+        ? variantById.get(Number(item.product_variant_id))
+        : null;
+      if (managesInventory(product, variant)) continue;
+      const reason =
+        stockControlBlock(product)?.message ??
+        (canEnableStockControl()
+          ? null
+          : 'no maneja inventario y tu rol no permite encender ese control: pídelo a alguien que pueda editar productos');
+      off.push({
+        product_id: product.id,
+        product_variant_id: variant?.id ?? null,
+        name: variant?.name ? `${product.name} - ${variant.name}` : product.name,
+        can_enable: reason === null,
+        reason,
+        requested: item.enable_inventory_control === true,
+      });
+    }
+    const candidates = off.filter((row) => row.can_enable);
+    if (candidates.length) {
+      const reservations: Array<{
+        product_id: number;
+        product_variant_id: number | null;
+      }> = await db.stock_reservations.findMany({
+        where: {
+          product_id: { in: candidates.map((row) => row.product_id) },
+          status: 'active',
+        },
+        select: { product_id: true, product_variant_id: true },
+        distinct: ['product_id', 'product_variant_id'],
+      });
+      for (const row of candidates) {
+        const reserved = reservations.some(
+          (held) =>
+            held.product_id === row.product_id &&
+            (!row.product_variant_id ||
+              held.product_variant_id === row.product_variant_id),
+        );
+        if (!reserved) continue;
+        row.can_enable = false;
+        row.reason =
+          'no maneja inventario y tiene unidades apartadas en pedidos en curso: hay que entregarlas o liberarlas antes de encender ese control';
+      }
+    }
+    const reported = off
+      .filter((row) => !row.requested || !row.can_enable)
+      .map(({ requested: _requested, ...row }) => row);
+    if (!reported.length) return;
+
+    const blocked = reported.filter((row) => !row.can_enable);
+    const names = reported.slice(0, 10).map((row) => row.name).join(', ');
+    const more = reported.length > 10 ? ` y ${reported.length - 10} más` : '';
+    throw new VendixHttpException(
+      ErrorCodes.INV_ADJ_CONTROL_OFF_001,
+      blocked.length
+        ? `No se cambió ninguna cantidad. ${blocked
+            .slice(0, 10)
+            .map((row) => `${row.name} ${row.reason}`)
+            .join('. ')}${blocked.length > 10 ? `. Y ${blocked.length - 10} más` : ''}.`
+        : reported.length === 1
+        ? `${names} no maneja inventario: enciende el control de inventario para poder ajustar sus existencias. No se cambió ninguna cantidad.`
+        : `Estos productos no manejan inventario: ${names}${more}. Enciende el control de inventario para poder ajustar sus existencias. No se cambió ninguna cantidad.`,
+      { items: reported },
+    );
+  }
+
+  /** Dueño del producto: la tienda en contexto o, sin ella, la organización. */
+  private productTenantFilter(): Prisma.productsWhereInput {
+    const storeId = RequestContextService.getStoreId();
+    return storeId
+      ? { store_id: storeId }
+      : { stores: { organization_id: this.resolveAdjustmentActor().organizationId } };
+  }
+
+  /**
+   * Enciende el control dentro de la transacción del ajuste y devuelve el DTO
+   * que se aplica. Un conteo sobre un producto que nunca tuvo existencias en
+   * esa bodega es su carga inicial: así crea la fila y entra con su costo.
+   */
+  private async enableControlForAdjustment(
+    prisma: any,
+    data: CreateAdjustmentDto,
+  ): Promise<CreateAdjustmentDto> {
+    const enabled = await this.enableInventoryControlInTransaction(
+      prisma,
+      data,
+    );
+    if (
+      !enabled ||
+      data.batch_id ||
+      Number(data.quantity_after) <= 0 ||
+      (data.type !== 'count_variance' && data.type !== 'manual_correction')
+    ) {
+      return data;
+    }
+    const level = await prisma.stock_levels.findFirst({
+      where: {
+        product_id: Number(data.product_id),
+        product_variant_id: data.product_variant_id
+          ? Number(data.product_variant_id)
+          : null,
+        location_id: Number(data.location_id),
+      },
+      select: { id: true },
+    });
+    return level ? data : { ...data, type: 'initial_load' };
+  }
+
+  /**
+   * Enciende el control de inventario sin cambiar cantidades: el conteo ya
+   * coincide con lo que está guardado. Devuelve `false` si ya estaba encendido.
+   */
+  async enableInventoryControl(target: StockControlTarget): Promise<boolean> {
+    this.resolveAdjustmentActor();
+    return this.prisma.$transaction(
+      async (prisma) =>
+        this.enableInventoryControlInTransaction(prisma, target),
+      { timeout: 30_000, maxWait: 10_000 },
+    );
+  }
+
+  /**
+   * Producto simple: enciende el producto. Con variante: solo esa variante,
+   * sin tocar el producto ni sus hermanas. Recalcula el disponible que se
+   * muestra, porque las existencias guardadas vuelven a contar.
+   */
+  private async enableInventoryControlInTransaction(
+    prisma: any,
+    target: StockControlTarget,
+  ): Promise<boolean> {
+    const productId = Number(target.product_id);
+    const variantId = target.product_variant_id
+      ? Number(target.product_variant_id)
+      : null;
+    // `$transaction` entrega el cliente base, sin alcance de tienda: el dueño
+    // se filtra aquí o se encendería un producto de otra tienda.
+    const product = await prisma.products.findFirst({
+      where: { id: productId, ...this.productTenantFilter() },
+      select: STOCK_CONTROL_PRODUCT_SELECT,
+    });
+    if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+
+    let variant: { track_inventory_override: boolean | null } | null = null;
+    if (variantId) {
+      variant = await prisma.product_variants.findFirst({
+        where: { id: variantId, product_id: productId },
+        select: { track_inventory_override: true },
+      });
+      if (!variant) throw new VendixHttpException(ErrorCodes.INV_VALIDATE_001);
+    }
+    if (managesInventory(product, variant)) return false;
+
+    if (!canEnableStockControl()) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'Tu rol no permite encender el control de inventario de un producto. Pídelo a alguien que pueda editar productos.',
+      );
+    }
+    const block = stockControlBlock(product);
+    if (block) {
+      throw new VendixHttpException(
+        ErrorCodes.INV_ADJ_CONTROL_NOT_ALLOWED_001,
+        `${product.name} ${block.message}.`,
+      );
+    }
+    if (
+      !variantId &&
+      (await prisma.product_variants.count({
+        where: { product_id: productId },
+      })) > 0
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.INV_VALIDATE_001,
+        `${product.name} tiene variantes: indica cuál se ajusta.`,
+      );
+    }
+    const reservations = await prisma.stock_reservations.count({
+      where: {
+        product_id: productId,
+        ...(variantId ? { product_variant_id: variantId } : {}),
+        status: 'active',
+      },
+    });
+    if (reservations > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_HAS_RESERVATIONS_001,
+        RESERVED_INVENTORY_CHANGE_MESSAGE,
+      );
+    }
+
+    if (variantId) {
+      await prisma.product_variants.update({
+        where: { id: variantId },
+        data: { track_inventory_override: true, updated_at: new Date() },
+      });
+    } else {
+      await prisma.products.update({
+        where: { id: productId },
+        data: { track_inventory: true, updated_at: new Date() },
+      });
+    }
+    await this.stockLevelManager.syncProductStock(
+      prisma,
+      productId,
+      variantId ?? undefined,
+    );
+    return true;
   }
 
   /**
@@ -479,6 +856,12 @@ export class InventoryAdjustmentsService {
       // `initial_load` sobre un producto sin fila de stock en la bodega: la
       // fila la crea `updateStock` (getOrCreateStockLevel); antes era 0.
       quantityBefore = currentStockLevel?.quantity_on_hand ?? 0;
+      if (
+        options.expectedQuantityBefore !== undefined &&
+        Number(quantityBefore) !== options.expectedQuantityBefore
+      ) {
+        throw new VendixHttpException(ErrorCodes.INV_ADJ_STOCK_CHANGED_001);
+      }
       quantityChange = quantityAfter - quantityBefore;
     }
 
@@ -761,6 +1144,8 @@ export class InventoryAdjustmentsService {
     locationId: number,
     items: BatchAdjustmentInput[],
   ): Promise<InventoryAdjustment[]> {
+    // Todo el lote antes del primer ítem: cada uno abre su propia transacción.
+    await this.assertInventoryControl(items);
     const results: InventoryAdjustment[] = [];
     for (const item of items) {
       const adjustment = await this.createAdjustment({
@@ -773,6 +1158,9 @@ export class InventoryAdjustmentsService {
         unit_cost: item.unit_cost,
         reason_code: item.reason_code,
         description: item.description,
+        ...(item.enable_inventory_control
+          ? { enable_inventory_control: true }
+          : {}),
       });
       results.push(adjustment);
     }
@@ -792,6 +1180,7 @@ export class InventoryAdjustmentsService {
     locationId: number,
     items: BatchAdjustmentInput[],
   ): Promise<InventoryAdjustment[]> {
+    await this.assertInventoryControl(items);
     const settled = await this.batchCreateAndCompleteSettled(locationId, items);
     const firstFailure = settled.find((entry) => !entry.ok);
     if (firstFailure && !firstFailure.ok) {
@@ -842,6 +1231,9 @@ export class InventoryAdjustmentsService {
             unit_cost: item.unit_cost,
             reason_code: item.reason_code,
             description: item.description,
+            ...(item.enable_inventory_control
+              ? { enable_inventory_control: true }
+              : {}),
           },
           {
             approvedByUserId: userId ?? undefined,
@@ -1138,8 +1530,15 @@ export class InventoryAdjustmentsService {
       products: {
         // barcode: aditivo SOLO para scorear (el shape mapeado no lo expone;
         // sin él, un match por barcode rankearía 0 y se hundiría).
-        select: { id: true, name: true, sku: true, barcode: true },
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          barcode: true,
+          track_inventory: true,
+        },
       },
+      product_variants: { select: { track_inventory_override: true } },
     } as const;
     const byId = new Map<number, AdjustableSearchRow>();
     const outcome = await rankedIdsPage(
@@ -1213,8 +1612,9 @@ export class InventoryAdjustmentsService {
       },
       include: {
         products: {
-          select: { id: true, name: true, sku: true },
+          select: { id: true, name: true, sku: true, track_inventory: true },
         },
+        product_variants: { select: { track_inventory_override: true } },
       },
       take: limit,
     });
@@ -1223,7 +1623,13 @@ export class InventoryAdjustmentsService {
   }
 
   private mapAdjustableRow(sl: {
-    products: { id: number; name: string; sku: string | null };
+    products: {
+      id: number;
+      name: string;
+      sku: string | null;
+      track_inventory?: boolean | null;
+    };
+    product_variants?: { track_inventory_override: boolean | null } | null;
     product_variant_id: number | null;
     quantity_on_hand: unknown;
     quantity_reserved: unknown;
@@ -1243,6 +1649,15 @@ export class InventoryAdjustmentsService {
         quantity_reserved: sl.quantity_reserved,
         quantity_available: sl.quantity_available,
       },
+      // Aditivo: la pantalla avisa antes de ajustar algo que no se controla.
+      ...(typeof sl.products.track_inventory === 'boolean'
+        ? {
+            manages_inventory: managesInventory(
+              sl.products,
+              sl.product_variants,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -1414,54 +1829,186 @@ export class InventoryAdjustmentsService {
   }
 
   /**
-   * Contexto de `adjust_stock`: producto + variantes para resolver el objetivo
-   * del ajuste. Vive aquí y no en `ProductsService` porque `ProductsModule`
-   * importa `InventoryModule`: la dirección contraria cerraría un ciclo.
-   * Misma proyección que la tool leía directa (paso 15, cero `prisma.` en
-   * tools). Lectura pura, scopeada por tienda.
+   * Catálogo ligero para cruzar una lista dictada, en una sola consulta. Vive
+   * aquí y no en `ProductsService` porque `ProductsModule` importa
+   * `InventoryModule`: la dirección contraria cerraría un ciclo.
+   *
+   * Con catálogos enormes trae solo lo que comparte alguna palabra o código
+   * con la lista; `truncated` avisa que pudo quedar algo por fuera.
    */
-  async findProductForStockAdjustmentForAgent(
-    productId: number,
-  ): Promise<any> {
-    return this.prisma.products.findFirst({
-      where: { id: productId },
-      select: {
-        id: true,
-        name: true,
-        sku: true,
-        state: true,
-        track_inventory: true,
-        product_variants: {
-          orderBy: { id: 'asc' },
-          take: 100,
-          select: { id: true, name: true, sku: true },
-        },
-      },
-    });
+  async listCatalogForStockMatchForAgent(
+    inputs: readonly string[],
+  ): Promise<{ products: StockMatchProduct[]; truncated: boolean }> {
+    const read = (where: Prisma.productsWhereInput) =>
+      this.prisma.products.findMany({
+        where: { state: { not: 'archived' }, ...where },
+        select: STOCK_MATCH_PRODUCT_SELECT,
+        orderBy: { id: 'asc' },
+        take: STOCK_MATCH_CATALOG_CAP + 1,
+      });
+    let products = await read({});
+    if (products.length > STOCK_MATCH_CATALOG_CAP) {
+      const terms = new Set<string>();
+      for (const input of inputs) {
+        for (const term of tokenizeInternal(input)) terms.add(term);
+      }
+      const codes = inputs.map((input) => input.trim());
+      products = await read({
+        OR: [
+          ...[...terms].map((term) => ({
+            name: { contains: term, mode: 'insensitive' as const },
+          })),
+          { sku: { in: codes } },
+          { barcode: { in: codes } },
+          {
+            product_variants: {
+              some: {
+                OR: [{ sku: { in: codes } }, { barcode: { in: codes } }],
+              },
+            },
+          },
+        ],
+      });
+    }
+    return {
+      products: products.slice(0, STOCK_MATCH_CATALOG_CAP),
+      truncated: products.length > STOCK_MATCH_CATALOG_CAP,
+    };
   }
 
   /**
-   * Fichas de existencias candidatas para `adjust_stock` (producto + variante
-   * opcional + bodega opcional), con nombre y estado de la bodega. Misma
-   * proyección que la tool leía directa. Lectura pura, scopeada por tienda.
+   * Si cada producto o variante maneja inventario y, si no, si se le puede
+   * encender. Mismas reglas que `enableInventoryControl`; las lecturas no
+   * crecen con la cantidad de productos.
    */
-  async findStockLevelsForAdjustmentForAgent(params: {
-    productId: number;
-    variantId: number | null;
-    locationId: number | null;
-  }): Promise<any[]> {
-    return this.prisma.stock_levels.findMany({
-      where: {
-        product_id: params.productId,
-        product_variant_id: params.variantId,
-        ...(params.locationId ? { location_id: params.locationId } : {}),
-      },
+  async loadStockControlForAgent(
+    targets: ReadonlyArray<StockControlTarget>,
+  ): Promise<StockControlState[]> {
+    const productIds = [...new Set(targets.map((row) => row.product_id))];
+    const products = await this.prisma.products.findMany({
+      where: { id: { in: productIds } },
       select: {
-        location_id: true,
-        quantity_on_hand: true,
-        quantity_reserved: true,
-        inventory_locations: { select: { name: true, is_active: true } },
+        ...STOCK_CONTROL_PRODUCT_SELECT,
+        product_variants: {
+          select: { id: true, name: true, sku: true, track_inventory_override: true },
+        },
       },
     });
+    const productById = new Map<number, (typeof products)[number]>(
+      products.map((row) => [row.id, row]),
+    );
+    const states: StockControlState[] = [];
+    const seen = new Set<string>();
+    for (const target of targets) {
+      const product = productById.get(target.product_id);
+      if (!product) continue;
+      const variantId = target.product_variant_id ?? null;
+      const key = `${product.id}:${variantId ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const variant = variantId
+        ? product.product_variants.find((row) => row.id === variantId)
+        : null;
+      const manages = managesInventory(product, variant);
+      const reason = manages
+        ? null
+        : (stockControlBlock(product)?.message ??
+          (!variantId && product.product_variants.length
+            ? 'tiene variantes: hay que indicar cuál'
+            : canEnableStockControl()
+              ? null
+              : 'tu rol no permite encender su control de inventario'));
+      states.push({
+        product_id: product.id,
+        product_variant_id: variantId,
+        name: variant
+          ? `${product.name} - ${variant.name ?? variant.sku}`
+          : product.name,
+        manages_inventory: manages,
+        can_enable: !manages && reason === null,
+        reason,
+      });
+    }
+
+    const candidates = states.filter((state) => state.can_enable);
+    if (!candidates.length) return states;
+    const reservations = await this.prisma.stock_reservations.findMany({
+      where: {
+        product_id: { in: candidates.map((state) => state.product_id) },
+        status: 'active',
+      },
+      select: { product_id: true, product_variant_id: true },
+      distinct: ['product_id', 'product_variant_id'],
+    });
+    for (const state of candidates) {
+      const reserved = reservations.some(
+        (row) =>
+          row.product_id === state.product_id &&
+          (!state.product_variant_id ||
+            row.product_variant_id === state.product_variant_id),
+      );
+      if (!reserved) continue;
+      state.can_enable = false;
+      state.reason =
+        'tiene unidades apartadas en pedidos en curso: despáchalos o cancélalos antes de encender su control';
+    }
+    return states;
+  }
+
+  /**
+   * Todo lo que el agente necesita para ajustar una lista: un número fijo de
+   * consultas, sin importar cuántos productos sean. Lectura pura, scopeada
+   * por tienda.
+   */
+  async loadStockAdjustmentContextForAgent(
+    productIds: readonly number[],
+  ): Promise<StockAdjustmentContext> {
+    const ids = [...new Set(productIds)];
+    const [products, levels, locations, reservations, movements, settings] =
+      await Promise.all([
+        this.prisma.products.findMany({
+          where: { id: { in: ids } },
+          select: STOCK_MATCH_PRODUCT_SELECT,
+        }),
+        this.prisma.stock_levels.findMany({
+          where: { product_id: { in: ids } },
+          select: {
+            product_id: true,
+            product_variant_id: true,
+            location_id: true,
+            quantity_on_hand: true,
+            quantity_reserved: true,
+          },
+        }),
+        this.prisma.inventory_locations.findMany({
+          select: { id: true, name: true, is_active: true, is_default: true },
+          orderBy: { id: 'asc' },
+        }),
+        this.prisma.stock_reservations.findMany({
+          where: { product_id: { in: ids }, status: 'active' },
+          select: { product_id: true, product_variant_id: true },
+          distinct: ['product_id', 'product_variant_id'],
+        }),
+        this.prisma.inventory_movements.findMany({
+          where: { product_id: { in: ids } },
+          select: { product_id: true, product_variant_id: true },
+          distinct: ['product_id', 'product_variant_id'],
+        }),
+        this.prisma.store_settings.findFirst({ select: { settings: true } }),
+      ]);
+    const inventory = (
+      settings?.settings as {
+        inventory?: { allow_negative_stock?: unknown };
+      } | null
+    )?.inventory;
+    return {
+      products,
+      levels,
+      locations,
+      reservations,
+      movements,
+      // Misma lectura que `StockValidatorService.resolveInventoryPolicy`.
+      allowOversell: inventory?.allow_negative_stock === true,
+    };
   }
 }

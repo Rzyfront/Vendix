@@ -742,7 +742,8 @@ export function mergeStoreSettingsWithDefaults(raw: unknown): StoreSettings {
   ) as unknown as StoreSettings;
 }
 
-function deepMergeSettings(
+/** Key by key: what `overrides` does not name (or names `undefined`) stays. */
+export function deepMergeSettings(
   defaults: SettingsRecord,
   overrides: SettingsRecord,
 ): SettingsRecord {
@@ -773,7 +774,7 @@ function isPlainObject(value: unknown): value is SettingsRecord {
   );
 }
 
-type SettingsRecord = Record<string, unknown>;
+export type SettingsRecord = Record<string, unknown>;
 
 function getDefaultBusinessHours(): Record<
   string,

@@ -2208,7 +2208,11 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     settings_security: false,
   };
 
+  let userPermissions$: BehaviorSubject<string[]>;
+
   beforeEach(() => {
+    // Permissions of a store admin (seed).
+    userPermissions$ = new BehaviorSubject(['store:analytics:read', 'store:security:read']);
     visibleModules$ = new BehaviorSubject<string[]>([]);
     panelUi$ = new BehaviorSubject<Record<string, boolean>>({});
     settings$ = new BehaviorSubject<Record<string, any>>({ general: { store_type: 'hybrid' } });
@@ -2221,7 +2225,7 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
       // A store admin holds store:analytics:read (seed), so the Analíticas
       // children's `permissionAnyOf` (C5 r2 H5) never decides here.
-      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of(['store:analytics:read']),
+      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: userPermissions$.asObservable(),
       fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]), fiscalStatus: signal(null),
       storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
       currentAppPanelUi: panelUiState,
@@ -2255,6 +2259,14 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
   it('Configuración bloqueada al usuario: no aparece en el menú', async () => {
     setUserPanel(settingsBlocked);
     expect(await labels()).toEqual(['Analíticas']);
+  });
+
+  it('Seguridad (QUI-1228): sin su permiso no se ofrece; lo demás sigue igual', async () => {
+    setUserPanel(allowed);
+    const before = await childLabels('Configuración');
+    userPermissions$.next(['store:analytics:read']);
+    expect(before).toContain('Seguridad');
+    expect(await childLabels('Configuración')).toEqual(before.filter((label) => label !== 'Seguridad'));
   });
 
   it('Configuración permitida: sigue visible con sus hijos activos', async () => {
