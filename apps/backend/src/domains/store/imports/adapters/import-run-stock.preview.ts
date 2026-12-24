@@ -1,4 +1,5 @@
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { loadKitchenContext, resolveKitchenFields } from '../../products/services/product-kitchen-fields.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
@@ -55,6 +56,17 @@ interface ProductsTree {
 
 type TreeRow = ImportMatchRow & { table_id: string };
 
+/**
+ * Whether a product the file creates keeps inventory, with the rule of its
+ * writer: a service never does, and a prepared dish only when the file asks.
+ */
+export function newProductTracks(typeCell: unknown, track: boolean | null | undefined): boolean {
+  const type = parseProductTypeCell(typeCell);
+  if (type === 'service') return false;
+  const rule = resolveKitchenFields({ type, trackInventory: track ?? undefined }, null, { isRestaurant: true, stations: [] });
+  return rule.trackInventory ?? track ?? true;
+}
+
 /** The row will be written: nothing left it out nor rejected it. */
 const loads = (row: TreeRow | undefined): boolean =>
   !!row && (row.action === 'create' || row.action === 'update') && row.status !== 'error' && row.status !== 'excluded';
@@ -81,8 +93,18 @@ export class ImportRunStockPreview {
       const byId = new Map(rows.map((row) => [row.id, row]));
       const groups = await products.previewTree(rows);
       const parents = await this.storeProducts(storeId, groups);
+      const { isRestaurant } = await loadKitchenContext(
+        this.prisma,
+        groups.map(({ node }) => ({ type: parseProductTypeCell(node.product_type) })),
+        storeId,
+      );
       const initial = stockColumnMovement(table.column_map) === 'initial_stock';
-      for (const group of groups) this.addGroup(out, String(table.id), group, byId, parents, initial);
+      for (const group of groups) {
+        // The writer rejects a new dish outside a restaurant.
+        const rejected =
+          !isRestaurant && !group.node.store_parent_id && parseProductTypeCell(group.node.product_type) === 'prepared';
+        if (!rejected) this.addGroup(out, String(table.id), group, byId, parents, initial);
+      }
     }
     return out;
   }
@@ -100,9 +122,7 @@ export class ImportRunStockPreview {
     const parent = node.store_parent_id ? parents.get(node.store_parent_id) : undefined;
     // A product with an error loads with none of its variants.
     if (!parent && (!head || head.status === 'error' || head.action === 'error')) return;
-    const tracks = parent
-      ? parent.tracks
-      : parseProductTypeCell(node.product_type) !== 'service' && (node.track_inventory ?? true);
+    const tracks = parent ? parent.tracks : newProductTracks(node.product_type, node.track_inventory);
     const productCost = parent ? parent.cost : (node.cost_price ?? 0);
     const add = (owner: RunStockOwner) => {
       const key = textKey(owner.sku);
