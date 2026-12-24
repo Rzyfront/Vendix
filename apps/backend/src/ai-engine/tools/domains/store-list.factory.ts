@@ -74,7 +74,12 @@ export interface ListField {
   merge?: (value: any, current: ListRow | null, refs: any) => unknown;
   problem?: (value: any, refs: any, current: ListRow | null) => string | null;
   /** Cómo se escribe en la tarjeta; `other` es el valor con que se compara. */
-  text?: (value: any, other: any, refs: any) => string;
+  text?: (value: any, other: any, refs: any, row: ListRow | null) => string;
+  /**
+   * Lista que se manda completa: el nombre con que se reconoce cada elemento.
+   * Con esto la tarjeta dice cuáles se quitan. Un `lookup` ya trae los nombres.
+   */
+  itemName?: (item: any) => string;
   /** Por qué deshacer no devuelve este campo (p. ej. cuál es el predeterminado). */
   noUndo?: string;
 }
@@ -422,7 +427,13 @@ function saveTool(
     return sameValue(part(a), part(b));
   };
 
-  function textOf(plan: Plan, key: string, value: unknown, other?: unknown): string {
+  function textOf(
+    plan: Plan,
+    key: string,
+    value: unknown,
+    other: unknown,
+    row: ListRow | null,
+  ): string {
     const field = byKey.get(key)!;
     if (isEmpty(value)) return 'vacío';
     if (field.lookup) {
@@ -432,7 +443,7 @@ function saveTool(
         .join(', ');
     }
     return field.text
-      ? field.text(value, other, plan.refs.get(key))
+      ? field.text(value, other, plan.refs.get(key), row)
       : defaultText(value);
   }
 
@@ -448,7 +459,7 @@ function saveTool(
           to: keys
             .map(
               (key) =>
-                `${byKey.get(key)!.label}: ${textOf(plan, key, line.values[key])}`,
+                `${byKey.get(key)!.label}: ${textOf(plan, key, line.values[key], undefined, null)}`,
             )
             .join(' · '),
         },
@@ -457,8 +468,8 @@ function saveTool(
     return keys.map((key) => ({
       field: `item_${line.key}.${key}`,
       label: `${line.name} · ${byKey.get(key)!.label}`,
-      from: textOf(plan, key, line.before[key], line.values[key]),
-      to: textOf(plan, key, line.values[key], line.before[key]),
+      from: textOf(plan, key, line.before[key], line.values[key], line.current),
+      to: textOf(plan, key, line.values[key], line.before[key], line.current),
     }));
   }
 
@@ -656,8 +667,29 @@ function saveTool(
     return { plan };
   }
 
+  /** «Opciones»: se quitan Rosada y Ajo. Solo en las listas que se mandan completas. */
+  const removedFrom = (plan: Plan, line: PlannedLine): string[] =>
+    Object.keys(line.before).flatMap((key) => {
+      const field = byKey.get(key)!;
+      const was = line.before[key];
+      const now = line.values[key];
+      if (!Array.isArray(was) || !Array.isArray(now)) return [];
+      if (!field.itemName && !field.lookup) return [];
+      const named = (item: unknown) =>
+        field.itemName?.(item) ?? textOf(plan, key, item, undefined, line.current);
+      const idOf = (item: unknown) =>
+        field.itemName ? named(item).trim().toLowerCase() : String(item);
+      const stays = new Set(now.map(idOf));
+      const out = was.filter((item) => !stays.has(idOf(item))).map(named);
+      return out.length
+        ? [`en «${field.label}» se ${out.length === 1 ? 'quita' : 'quitan'} ${listLabels(out)}`]
+        : [];
+    });
+
   const warningOf = (plan: Plan, line: PlannedLine) =>
-    save.warn?.(line, plan.rows) ?? null;
+    [save.warn?.(line, plan.rows), ...removedFrom(plan, line)]
+      .filter(Boolean)
+      .join('; ') || null;
 
   const sign = (plan: Plan, line: PlannedLine) =>
     fingerprint([
@@ -849,6 +881,7 @@ function saveTool(
               key,
               valueOf(byKey.get(key)!, row),
               line.before[key],
+              row,
             ),
           ]),
         ),

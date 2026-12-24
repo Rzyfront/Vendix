@@ -10,6 +10,7 @@ import { SettlementsService } from '../../../domains/store/payroll/settlements/s
 import { ReturnOrdersService } from '../../../domains/store/orders/return-orders/return-orders.service';
 import { VehiclesService } from '../../../domains/store/dispatch-routes/vehicles.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { localDateString } from '../../../common/utils/store-timezone.util';
 import { buildStoreListTools } from './store-list.factory';
 import {
   allPages,
@@ -271,11 +272,22 @@ const RETURN_KINDS = ['sales_return', 'purchase_return'];
 
 export function createReturnOrderListTools(deps: {
   returnOrdersService: ReturnOrdersService;
-}): RegisteredTool[] {
-  const read = (filters: Record<string, unknown> = {}) =>
-    deps.returnOrdersService.findAll(
-      filters as Parameters<ReturnOrdersService['findAll']>[0],
-    );
+} & Pick<StoreListDeps, 'lookups'>): RegisteredTool[] {
+  const read = async (filters: Record<string, unknown> = {}) => {
+    const [rows, timezone] = await Promise.all([
+      deps.returnOrdersService.findAll(
+        filters as Parameters<ReturnOrdersService['findAll']>[0],
+      ),
+      deps.lookups.timezone(),
+    ]);
+    // Se guarda en UTC: de noche ya es el día siguiente, y aquí va el de la tienda.
+    return rows.map((row) => ({
+      ...row,
+      local_day: row.created_at
+        ? localDateString(new Date(row.created_at), timezone)
+        : null,
+    }));
+  };
   return buildStoreListTools({
     domain: 'returns',
     one: 'devolución',
@@ -307,7 +319,7 @@ export function createReturnOrderListTools(deps: {
         type: row.type,
         status: row.status,
         order_id: row.related_order_id ?? null,
-        created_at: day(row.created_at),
+        created_at: row.local_day,
         items: (row.return_order_items ?? []).map((item: any) => ({
           product: item.products?.name ?? null,
           variant: item.product_variants?.name ?? null,

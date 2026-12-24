@@ -540,7 +540,7 @@ export function createRoomTypeTools(
     },
     save: {
       tool: 'save_room_types',
-      description: `Crea tipos de habitación o cambia su nombre, capacidad, camas, comodidades, precio base por noche y si se venden. Úsala para «crea el tipo Cabaña para 4 personas en 280.000». No la uses para numerar habitaciones (save_rooms), ni para fotos, impuestos o sobreventa, que se cambian en Hospedaje › Habitaciones. Requiere nombre, máximo de adultos y precio base al crear. ${SAVE_RULES}`,
+      description: `Crea tipos de habitación o cambia su nombre, capacidad, camas, comodidades, precio base por noche y si se venden. Úsala para «crea el tipo Cabaña para 4 personas en 280.000». No la uses para numerar habitaciones (save_rooms), ni para el precio de un plan tarifario (save_lodging_rate_plans), ni para fotos, impuestos o sobreventa, que se cambian en Hospedaje › Habitaciones. Requiere nombre, máximo de adultos y precio base al crear. ${SAVE_RULES}`,
       createPermission: INVENTORY_WRITE,
       updatePermission: INVENTORY_WRITE,
       synonyms: ['crear tipo de habitación', 'cambiar capacidad de la suite', 'nuevo tipo de cuarto'],
@@ -572,10 +572,13 @@ export function createRoomTypeTools(
       dto: { create: CreateUnitTypeDto, update: UpdateUnitTypeDto },
       unique: [{ key: 'name', label: 'el nombre' }],
       checkWith: 'list_room_types',
-      warn: ({ id }) =>
-        id === null
-          ? 'se crea sin impuesto; si cobras IVA, ponlo en Hospedaje › Habitaciones antes de vender'
-          : null,
+      warn: ({ id, values }) => {
+        if (id === null)
+          return 'se crea sin impuesto; si cobras IVA, ponlo en Hospedaje › Habitaciones antes de vender';
+        return 'base_price' in values
+          ? 'las reservas con plan tarifario cobran el precio del plan, que no cambia aquí; si también debe cambiar, pídelo aparte'
+          : null;
+      },
       check: ({ values, current }) => {
         if (current && 'base_price' in values && current.product?.base_price == null)
           return 'tu rol no ve el precio de las habitaciones';

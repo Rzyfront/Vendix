@@ -141,6 +141,14 @@ const STATION_KINDS = {
 /** Lo que una estación toma de su tipo cuando hereda las reglas. */
 const INHERITED = ['rental_block_minutes', 'rental_block_price'];
 
+/** Lo que el impuesto del alquiler le hace al precio, como lo aplica el cobro. */
+const rentalTax = (row: ListRow | null) => {
+  if (!row?.rental_tax_category_id) return null;
+  return row.rental_tax_is_inclusive === false
+    ? 'más impuesto (se suma al cobrar)'
+    : '(impuesto incluido)';
+};
+
 export function createServiceStationTools(
   deps: { serviceStationsService: ServiceStationsService } & StoreListDeps,
 ): RegisteredTool[] {
@@ -185,6 +193,8 @@ export function createServiceStationTools(
         target_minutes: row.target_minutes ?? null,
         rental_block_minutes: row.rental_block_minutes ?? null,
         rental_block_price: amount(row.rental_block_price),
+        rental_tax:
+          row.rental_block_price == null ? null : (rentalTax(row) ?? 'sin impuesto'),
         intake_template_id: row.intake_template_id ?? null,
         inherits_type_rules: row.inherits_type_rules,
         in_use_since: row.active_session?.opened_at ?? null,
@@ -221,7 +231,11 @@ export function createServiceStationTools(
         integer('rental_block_minutes', 'Minutos por bloque', 1, 1440, {
           nullable: true,
         }),
-        money('rental_block_price', 'Precio por bloque', { nullable: true }),
+        money('rental_block_price', 'Precio por bloque', {
+          nullable: true,
+          text: (value, _other, _refs, row) =>
+            [pesos(Number(value)), rentalTax(row)].filter(Boolean).join(' '),
+        }),
       ],
       dto: { create: CreateServiceStationDto, update: UpdateServiceStationDto },
       unique: [{ key: 'name', label: 'el nombre' }],
@@ -565,6 +579,7 @@ export function createProductOptionGroupTools(
           },
           from: (row) => row.options.map(optionOf),
           compare: (value: any[]) => value.map(({ id: _id, ...option }) => option),
+          itemName: (option) => option.name,
           refs: optionRefs,
           // La opción se reconoce por su nombre: así conserva su historia y no
           // se apaga y se vuelve a crear en cada cambio.

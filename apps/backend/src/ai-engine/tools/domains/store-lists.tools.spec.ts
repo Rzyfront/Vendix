@@ -48,6 +48,7 @@ const lookups = {
   categories: names,
   roomTypes: names,
   intakeTemplates: names,
+  timezone: async () => 'America/Bogota',
   currentUser: async () => ({ id: 1 }),
 } as never;
 
@@ -285,6 +286,74 @@ describe('estaciones', () => {
     });
     expect(priced.message).toContain('Cancha 3: el alquiler queda sin impuesto');
   });
+
+  it.each([
+    [{ rental_tax_category_id: 4, rental_tax_is_inclusive: false }, ' más impuesto (se suma al cobrar)', 'más impuesto (se suma al cobrar)'],
+    [{ rental_tax_category_id: 4, rental_tax_is_inclusive: true }, ' (impuesto incluido)', '(impuesto incluido)'],
+    [{ rental_tax_category_id: null, rental_tax_is_inclusive: true }, '', 'sin impuesto'],
+  ])('dice si el impuesto del alquiler va aparte: %j', async (tax, suffix, listed) => {
+    const row = {
+      id: 1,
+      name: 'Cancha 1',
+      status: 'active',
+      rental_block_minutes: 60,
+      rental_block_price: '50000.00',
+      ...tax,
+    };
+    const tools = createServiceStationTools({
+      serviceStationsService: {
+        findAll: async () => ({ data: [{ ...row }], total: 1 }),
+        update: async (_id: number, dto: any) => Object.assign(row, dto),
+      } as never,
+      lookups,
+      moduleGate,
+    });
+    const { card, out } = await apply(pick(tools, 'save_service_stations'), {
+      id: 1,
+      rental_block_price: 60000,
+    });
+    expect(card.changes[0]).toMatchObject({
+      from: `$50.000${suffix}`,
+      to: `$60.000${suffix}`,
+    });
+    expect(out.quedo[0]['Precio por bloque']).toBe(`$60.000${suffix}`);
+    // Lo que se guarda es el precio aprobado; la regla del impuesto no cambia.
+    expect(row).toMatchObject({ rental_block_price: 60000, ...tax });
+    const { rows } = await read(pick(tools, 'list_service_stations'));
+    expect(rows[0].rental_tax).toBe(listed);
+  });
+
+  it('si la regla del impuesto cambió después de la tarjeta, no se guarda', async () => {
+    const row = {
+      id: 1,
+      name: 'Cancha 1',
+      status: 'active',
+      rental_block_minutes: 60,
+      rental_block_price: '50000.00',
+      rental_tax_category_id: 4,
+      rental_tax_is_inclusive: true,
+    };
+    const update = jest.fn();
+    const save = pick(
+      createServiceStationTools({
+        serviceStationsService: {
+          findAll: async () => ({ data: [{ ...row }], total: 1 }),
+          update,
+        } as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_service_stations',
+    );
+    const items = [{ id: 1, rental_block_price: 60000 }];
+    const { approvedState } = await preview(save, ...items);
+    row.rental_tax_is_inclusive = false;
+    const out = JSON.parse(
+      await save.handler!({ items, [APPROVED_STATE_ARG]: approvedState }, CONTEXT),
+    );
+    expect(out.error).toContain('cambió después de que se mostró la tarjeta');
+    expect(update).not.toHaveBeenCalled();
+  });
 });
 
 describe('pantallas de cocina', () => {
@@ -403,6 +472,27 @@ describe('tipos de habitación', () => {
     expect(card.status).toBe('warning');
     expect(card.message).toContain('Cabaña: se crea sin impuesto');
   });
+
+  it('al cambiar el precio base avisa que los planes tarifarios cobran el suyo', async () => {
+    const save = pick(
+      createRoomTypeTools({
+        unitTypesService: {
+          findAll: async () => [
+            { id: 1, name: 'Doble', is_active: true, product: { base_price: '200000.00' } },
+          ],
+        } as never,
+        moduleGate,
+      }),
+      'save_room_types',
+    );
+    const priced = await preview(save, { id: 1, base_price: 250000 });
+    expect(priced.changes[0]).toMatchObject({ from: '$200.000', to: '$250.000' });
+    expect(priced.status).toBe('warning');
+    expect(priced.message).toContain(
+      'Doble: las reservas con plan tarifario cobran el precio del plan',
+    );
+    expect((await preview(save, { id: 1, name: 'Doble plus' })).status).toBe('ok');
+  });
 });
 
 describe('tipos de habitación · deshacer la capacidad', () => {
@@ -490,6 +580,41 @@ describe('grupos de adiciones', () => {
     ]);
     expect(body).toMatchObject({ sort_order: 3, max_select: 2, is_active: true });
     expect(body.assignments).toHaveLength(2);
+  });
+
+  it('la tarjeta dice qué opciones, productos y categorías se quitan', async () => {
+    const option = (id: number, name: string) => ({ ...group.options[0], id, name });
+    const save = pick(
+      createProductOptionGroupTools({
+        productOptionsService: {
+          list: async () => [
+            { ...group, options: [option(1, 'Rosada'), option(2, 'Ajo'), option(3, 'BBQ')] },
+          ],
+        } as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_product_option_groups',
+    );
+    const card = await preview(save, {
+      id: 9,
+      options: [{ name: 'bbq', component_product_id: 1 }],
+      product_ids: [2],
+      category_ids: [],
+    });
+    expect(card.status).toBe('warning');
+    expect(card.message).toContain('Salsas: en «Opciones» se quitan Rosada, Ajo');
+    expect(card.message).toContain('en «Sale en los productos» se quita Uno');
+    expect(card.message).toContain('en «Sale en las categorías» se quita Dos');
+
+    const adds = await preview(save, {
+      id: 9,
+      options: ['Rosada', 'Ajo', 'BBQ', 'Tártara'].map((name) => ({
+        name,
+        component_product_id: 1,
+      })),
+    });
+    expect(adds.status).toBe('ok');
   });
 
   it('la tarjeta nombra la variante y aparta la de otro producto', async () => {
@@ -800,8 +925,24 @@ describe('listas de solo consulta', () => {
     const findAll = jest.fn().mockResolvedValue([]);
     const [tool] = createReturnOrderListTools({
       returnOrdersService: { findAll } as never,
+      lookups,
     });
     await read(tool, { status: 'draft' });
     expect(findAll).toHaveBeenCalledWith(expect.objectContaining({ status: 'draft' }));
+  });
+
+  it('la devolución de la noche sale con el día de la tienda', async () => {
+    const [tool] = createReturnOrderListTools({
+      returnOrdersService: {
+        findAll: async () => [
+          // 23 de diciembre, 8:30 p. m. en Bogotá.
+          { id: 1, type: 'sales_return', created_at: new Date('2026-12-24T01:30:00Z') },
+          { id: 2, type: 'sales_return', created_at: new Date('2026-12-24T15:00:00Z') },
+        ],
+      } as never,
+      lookups,
+    });
+    const { rows } = await read(tool);
+    expect(rows.map((row: any) => row.created_at)).toEqual(['2026-12-23', '2026-12-24']);
   });
 });

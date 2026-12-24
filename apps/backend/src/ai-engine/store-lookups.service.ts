@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { RequestContextService } from '../common/context/request-context.service';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../prisma/services/store-prisma.service';
+import { resolveStoreTimezoneOrDefault } from '../common/utils/store-timezone.util';
 
 type Names = Map<number, string>;
 
@@ -76,6 +77,14 @@ export class StoreLookupsService {
       select: { id: true, name: true },
     });
     return this.names(rows);
+  }
+
+  /** Zona horaria de la tienda, para decir el día en que pasó algo. */
+  timezone(): Promise<string> {
+    return resolveStoreTimezoneOrDefault(
+      this.prisma,
+      RequestContextService.getStoreId(),
+    );
   }
 
   /** Formularios de ingreso que puede usar una estación. */
