@@ -26,14 +26,14 @@ const DEFAULT_ANALYZE_LIMIT = 50;
 const logger = new Logger('vexi-reporting');
 
 /**
- * Catálogo de reportes para A-1/A-2, espejo del registry del frontend
- * (`report-registry.ts`): 53 reportes con dataEndpoint, 36 con exportEndpoint
- * (FV2 · TV2: las tres de nómina). `reporting.tools.spec.ts` amarra los
- * contables, fiscales y de nómina al registro del frontend.
+ * Catálogo de reportes para A-1/A-2: 53 con lectura (`data`) y 41 con descarga
+ * (`export`). 51 son espejo del registro del frontend (`report-registry.ts`);
+ * los dos de «Devoluciones y cancelaciones» viven solo en Analíticas.
+ * `reporting.tools.spec.ts` amarra los contables, fiscales y de nómina al
+ * registro.
  *
- * Los 17 sin export devuelven `{error, next_step}` guiado en A-1 por diseño
- * (el botón de descarga está oculto en la UI para esos reportes): no se
- * inventa ningún archivo. A-2 sí cubre los 53 porque todos tienen lectura.
+ * Los que no tienen `export` devuelven `{error, next_step}` guiado en A-1: no
+ * se inventa ningún archivo.
  */
 export interface ReportCatalogEntry {
   label: string;
@@ -198,18 +198,22 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'trial-balance': {
     label: 'Balance de prueba',
     data: 'store/accounting/reports/trial-balance',
+    export: 'store/accounting/reports/trial-balance/export',
   },
   'balance-sheet': {
     label: 'Balance general',
     data: 'store/accounting/reports/balance-sheet',
+    export: 'store/accounting/reports/balance-sheet/export',
   },
   'income-statement': {
     label: 'Estado de resultados',
     data: 'store/accounting/reports/income-statement',
+    export: 'store/accounting/reports/income-statement/export',
   },
   'general-ledger': {
     label: 'Libro mayor',
     data: 'store/accounting/reports/general-ledger',
+    export: 'store/accounting/reports/general-ledger/export',
   },
   'tax-summary': {
     label: 'Resumen de impuestos',
@@ -219,6 +223,7 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'financial-refunds': {
     label: 'Reembolsos',
     data: 'store/analytics/financial/refunds',
+    export: 'store/analytics/financial/refunds/export',
   },
   'returns-cancellations': {
     label: 'Devoluciones y cancelaciones (totales, motivos, personas y casos para revisar)',
@@ -243,7 +248,7 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'profit-loss': {
     label: 'Pérdidas y ganancias',
     data: 'store/analytics/financial/profit-loss',
-    export: 'store/analytics/financial/export',
+    export: 'store/analytics/financial/profit-loss/export',
   },
   'payroll-summary': {
     label: 'Resumen de nómina',
@@ -459,17 +464,22 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
 
           if (Array.isArray(data)) {
             const rows = data.slice(offset, offset + limit);
-            const truncated = data.length > offset + rows.length;
+            // A paginated endpoint answers one page: its total says how many
+            // rows there really are.
+            const total = Math.max(Number(payload?.meta?.total) || 0, data.length);
+            const truncated = total > offset + rows.length;
             return JSON.stringify({
               report: entry.label,
               report_id: String(args.report_id),
               range,
-              row_count: data.length,
+              row_count: total,
               offset,
               limit,
               truncated,
               rows,
-              next_step: truncated
+              next_step: truncated && !rows.length
+                ? 'Hay más filas, pero este reporte no deja avanzar más por aquí: no digas que las viste todas. Acorta el rango de fechas u ofrece descargarlo.'
+                : truncated
                 ? `Hay más filas: repite con offset ${offset + rows.length} para ver la siguiente página. Presenta las cifras tal cual, sin recalcularlas.`
                 : 'Presenta estas cifras tal cual vienen, sin recalcularlas a mano.',
             });
@@ -502,7 +512,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
       domain: 'reporting',
       readOnly: true,
       description:
-        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones); el balance de prueba, los estados financieros y el libro mayor no tienen descarga. Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
+        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los contables (balance de prueba, balance general y estado de resultados), los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones). El libro mayor es de una sola cuenta, que se elige en el módulo de Reportes: envía a la persona allá. Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
       parameters: {
         type: 'object',
         properties: {

@@ -129,7 +129,7 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       const expo = getTool(tools, 'export_report');
       expect(analyze.parameters.required).toEqual(['report_id']);
       expect(expo.parameters.required).toEqual(['report_id']);
-      // 53 reportes del registry del frontend.
+      // 51 del registry del frontend y los 2 de devoluciones y cancelaciones.
       expect(analyze.parameters.properties.report_id.enum).toHaveLength(53);
       expect(analyze.parameters.properties.report_id.enum).toContain(
         'sales-summary',
@@ -225,6 +225,32 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       expect(answer.rows).toHaveLength(50);
       expect(answer.rows[0]).toEqual({ producto: 'P-51', total: 51000 });
       expect(answer.next_step).toContain('offset 100');
+    });
+
+    it('un reporte paginado dice cuántas filas hay en total y que faltan', async () => {
+      const page = (count: number, total: number) =>
+        jsonResponse({
+          success: true,
+          data: Array.from({ length: count }, (_, i) => ({ orden: i })),
+          meta: { total, page: 1, limit: count },
+        });
+      const { tools } = buildTools();
+      const ask = (args: object) =>
+        run(tools, 'analyze_report', { report_id: 'returns-cancellations-by-sale', ...args });
+
+      fetchMock.mockResolvedValueOnce(page(50, 120));
+      expect(await ask({})).toMatchObject({
+        row_count: 120,
+        truncated: true,
+        next_step: expect.stringContaining('offset 50'),
+      });
+      fetchMock.mockResolvedValueOnce(page(120, 120));
+      expect(await ask({ offset: 100 })).toMatchObject({ row_count: 120, truncated: false });
+      // Tope del endpoint: ya no llegan más filas, pero sí las hay.
+      fetchMock.mockResolvedValueOnce(page(500, 900));
+      const beyond = await ask({ offset: 500 });
+      expect(beyond).toMatchObject({ row_count: 900, truncated: true, rows: [] });
+      expect(beyond.next_step).toContain('Acorta el rango');
     });
 
     it('(fix router) nunca envía offset al endpoint: la tool pagina localmente', async () => {
@@ -377,12 +403,14 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       );
     });
 
-    it('FV2 · TV2: los contables sin exportación siguen guiando, sin archivo inventado', async () => {
-      const { deps, tools } = buildTools();
+    it('descarga los contables con la exportación del módulo de Reportes', async () => {
+      fetchMock.mockResolvedValueOnce(binaryResponse(Buffer.alloc(1024, 7)));
+      const { tools } = buildTools();
       const answer = await run(tools, 'export_report', { report_id: 'trial-balance' });
-      expect(answer.error).toContain('no tiene descarga XLSX');
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(deps.s3.uploadFile).not.toHaveBeenCalled();
+      expect(answer.report).toBe('Balance de prueba');
+      expect(String(fetchMock.mock.calls[0][0])).toContain(
+        'store/accounting/reports/trial-balance/export',
+      );
     });
 
     it('(a) sad: report_id desconocido → error y cero fetch', async () => {
