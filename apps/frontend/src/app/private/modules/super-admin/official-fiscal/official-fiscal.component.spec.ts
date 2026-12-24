@@ -34,10 +34,12 @@ describe('OfficialFiscalComponent (QUI-1208)', () => {
       'getVersions',
       'activate',
       'activateConfirmed',
+      'withdraw',
     ]);
     api.getVersions.and.returnValue(of(versions));
     api.activate.and.returnValue(of({}));
     api.activateConfirmed.and.returnValue(of({ activated: 1, skipped: [] }));
+    api.withdraw.and.returnValue(of({}));
     const params = convertToParamMap(tab ? { tab } : {});
     TestBed.configureTestingModule({
       providers: [
@@ -46,7 +48,7 @@ describe('OfficialFiscalComponent (QUI-1208)', () => {
         { provide: ActivatedRoute, useValue: { queryParamMap: of(params), snapshot: { queryParamMap: params } } },
         { provide: OfficialFiscalAdminService, useValue: api },
         { provide: ApiErrorService, useValue: { humanize: (_e: unknown, f: string) => f } },
-        { provide: DialogService, useValue: { confirm: () => Promise.resolve(confirmed) } },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(confirmed), prompt: () => Promise.resolve(confirmed ? ' Tarifa mal ' : undefined) } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
       ],
     });
@@ -100,11 +102,23 @@ describe('OfficialFiscalComponent (QUI-1208)', () => {
     expect(api.getVersions).toHaveBeenCalledTimes(2);
   });
 
-  it('lo vigente no se edita ni se activa otra vez: solo admite versión nueva', async () => {
+  it('lo vigente no se edita ni se activa otra vez: solo admite versión nueva o retirarla', async () => {
     const { cmp } = await setup([version({ state: 'current' })]);
     const visible = cmp.actions
       .filter((action) => !action.show || (action.show as (i: unknown) => boolean)(cmp.rows()[0]))
       .map((action) => action.label);
-    expect(visible).toEqual(['Nueva versión', 'Ver la norma']);
+    expect(visible).toEqual(['Nueva versión', 'Ver la norma', 'Retirar por error']);
+  });
+
+  it('retira la vigente con su motivo, y nada si se cancela', async () => {
+    const { cmp, api } = await setup([version({ state: 'current' })]);
+    await cmp.withdraw(version({ state: 'current' }));
+    expect(api.withdraw).toHaveBeenCalledOnceWith(1, 'Tarifa mal');
+    expect(api.getVersions).toHaveBeenCalledTimes(2);
+
+    TestBed.resetTestingModule();
+    const cancelled = await setup([version({ state: 'current' })], false);
+    await cancelled.cmp.withdraw(version({ state: 'current' }));
+    expect(cancelled.api.withdraw).not.toHaveBeenCalled();
   });
 });

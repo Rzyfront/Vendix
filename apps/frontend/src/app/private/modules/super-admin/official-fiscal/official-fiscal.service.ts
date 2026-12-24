@@ -87,6 +87,10 @@ export class OfficialFiscalAdminService {
     });
   }
 
+  withdraw(id: number, reason: string): Observable<unknown> {
+    return this.http.post(`${this.url}/versions/${id}/withdraw`, { reason });
+  }
+
   activateConfirmed(kind: OfficialFiscalKind): Observable<ActivationResult> {
     return this.http
       .post<{ data: ActivationResult }>(`${this.url}/versions/activate-confirmed`, {

@@ -1,6 +1,7 @@
 import {
   IsBoolean,
   IsIn,
+  IsNotEmpty,
   IsObject,
   IsOptional,
   IsString,
@@ -9,6 +10,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { OmitType, PartialType } from '@nestjs/mapped-types';
 import {
   OFFICIAL_FISCAL_KINDS,
@@ -71,6 +73,14 @@ export class ActivateOfficialFiscalVersionDto {
   /** «Ya lo validé con el contador». */
   @IsBoolean()
   reviewed: boolean;
+}
+
+export class WithdrawOfficialFiscalVersionDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty({ message: 'Escribe por qué la retiras.' })
+  @MaxLength(300)
+  reason: string;
 }
 
 export class ActivateConfirmedDto extends ActivateOfficialFiscalVersionDto {

@@ -305,6 +305,13 @@ export class OfficialFiscalComponent {
       },
     },
     {
+      label: 'Retirar por error',
+      icon: 'undo-2',
+      variant: 'danger',
+      show: (item: VersionRow) => item.state === 'current',
+      action: (item: VersionRow) => this.withdraw(item),
+    },
+    {
       label: 'Eliminar borrador',
       icon: 'trash-2',
       variant: 'danger',
@@ -433,6 +440,32 @@ export class OfficialFiscalComponent {
           // Pudo activar una parte antes de fallar.
           this.load();
         },
+      });
+  }
+
+  async withdraw(item: OfficialVersion): Promise<void> {
+    const reason = (
+      await this.dialog.prompt({
+        title: `Retirar ${item.name}`,
+        message:
+          'Deja de regir ya y vuelve a borrador para corregirla. Mientras tanto se usa la versión anterior o, si no hay, el valor de cada organización. Los documentos ya calculados no cambian.',
+        label: 'Motivo',
+        maxLength: 300,
+        confirmText: 'Retirar',
+        confirmVariant: 'danger',
+      })
+    )?.trim();
+    if (!reason) return;
+    this.api
+      .withdraw(item.id, reason)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toast.success(`${item.name} volvió a borrador`);
+          this.load();
+        },
+        error: (err) =>
+          this.toast.error(this.errors.humanize(err, 'No se pudo retirar.')),
       });
   }
 

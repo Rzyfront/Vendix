@@ -19,6 +19,7 @@ import {
   ActivateOfficialFiscalVersionDto,
   CreateOfficialFiscalVersionDto,
   UpdateOfficialFiscalVersionDto,
+  WithdrawOfficialFiscalVersionDto,
 } from './dto';
 import { OfficialFiscalService } from './official-fiscal.service';
 
@@ -72,6 +73,16 @@ export class OfficialFiscalController {
   ) {
     return this.responseService.success(
       await this.officialFiscal.activate(id, dto.reviewed, this.userId()),
+    );
+  }
+
+  @Post(':id/withdraw')
+  async withdraw(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: WithdrawOfficialFiscalVersionDto,
+  ) {
+    return this.responseService.success(
+      await this.officialFiscal.withdraw(id, dto.reason, this.userId()),
     );
   }
 

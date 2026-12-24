@@ -31,7 +31,11 @@ describe('OfficialFiscalService (QUI-1208)', () => {
     updateMany: jest.fn(),
     deleteMany: jest.fn(),
   };
-  const service = new OfficialFiscalService({ official_fiscal_versions: model } as any);
+  const audit = { log: jest.fn() };
+  const service = new OfficialFiscalService(
+    { official_fiscal_versions: model } as any,
+    audit as any,
+  );
 
   beforeEach(() => {
     jest.resetAllMocks();
@@ -129,6 +133,48 @@ describe('OfficialFiscalService (QUI-1208)', () => {
       errorCode: 'OFFICIAL_FISCAL_LOCKED',
     });
     expect(model.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('retirar la vigente la vuelve borrador por validar, con motivo y valores registrados', async () => {
+    model.findUnique.mockResolvedValue(
+      row({ status: 'active', effective_from: day('2026-12-31'), notes: 'Nota' }),
+    );
+    model.findFirst.mockResolvedValue(null);
+    await service.withdraw(1, 'Tarifa mal escrita', 9);
+    expect(model.updateMany.mock.calls[0][0]).toMatchObject({
+      where: { id: 1, status: 'active' },
+      data: {
+        status: 'draft',
+        needs_review: true,
+        notes: 'Nota\nRetirada el 2026-12-31: Tarifa mal escrita',
+        updated_by: 9,
+      },
+    });
+    expect(audit.log.mock.calls[0][0]).toMatchObject({
+      userId: 9,
+      resourceId: 1,
+      oldValues: { data, effective_from: '2026-12-31', status: 'active' },
+      metadata: { reason: 'Tarifa mal escrita' },
+    });
+  });
+
+  it('no retira un borrador, una programada ni una anterior', async () => {
+    model.findFirst.mockResolvedValue(null);
+    for (const over of [{}, { status: 'active' }]) {
+      model.findUnique.mockResolvedValue(row(over));
+      await expect(service.withdraw(1, 'x', null)).rejects.toMatchObject({
+        errorCode: 'OFFICIAL_FISCAL_INVALID',
+      });
+    }
+    model.findUnique.mockResolvedValue(
+      row({ status: 'active', effective_from: day('2026-01-01') }),
+    );
+    model.findFirst.mockResolvedValue(row({ id: 2, status: 'active' }));
+    await expect(service.withdraw(1, 'x', null)).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_INVALID',
+    });
+    expect(model.updateMany).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
   });
 
   it('editar una versión programada la devuelve a borrador', async () => {

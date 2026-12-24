@@ -10,6 +10,7 @@ import {
   parseOfficialFiscalData,
   SALARY_TABLE_CODE,
 } from '@common/services/official-fiscal-resolver';
+import { AuditResource, AuditService } from '@common/audit/audit.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
   CreateOfficialFiscalVersionDto,
@@ -30,11 +31,15 @@ const invalid = (message: string): VendixHttpException =>
  *
  * Un borrador no lo lee nadie. Una versión activa que ya empezó a regir no se
  * edita ni se borra: hay documentos calculados con ella, así que un cambio de
- * ley es una versión nueva con su fecha de inicio.
+ * ley es una versión nueva con su fecha de inicio. Si salió con un error, se
+ * retira (`withdraw`) y vuelve a ser un borrador corregible.
  */
 @Injectable()
 export class OfficialFiscalService {
-  constructor(private readonly globalPrisma: GlobalPrismaService) {}
+  constructor(
+    private readonly globalPrisma: GlobalPrismaService,
+    private readonly audit: AuditService,
+  ) {}
 
   async findAll() {
     const rows = await this.globalPrisma.official_fiscal_versions.findMany({
@@ -168,6 +173,62 @@ export class OfficialFiscalService {
     if (count === 0) {
       throw invalid('Alguien cambió este borrador. Vuelve a revisarlo.');
     }
+    return this.findOne(id);
+  }
+
+  /**
+   * Retira la versión vigente que salió con un error: deja de regir ya y vuelve
+   * a borrador, con su misma fecha, para corregirla. Los documentos calculados
+   * guardan su propia tarifa y no cambian. Queda «por validar», así que no se
+   * reactiva en lote, y el motivo y los valores anteriores quedan registrados.
+   */
+  async withdraw(id: number, reason: string, user_id: number | null) {
+    const version = await this.findOne(id);
+    const today = colombiaToday();
+    const effective_from = dateOnly(version.effective_from);
+    if (version.status !== 'active' || effective_from > today) {
+      throw invalid('Solo se retira una versión vigente.');
+    }
+    const newer = await this.globalPrisma.official_fiscal_versions.findFirst({
+      where: {
+        kind: version.kind,
+        code: version.code,
+        status: 'active',
+        effective_from: { gt: version.effective_from, lte: toDate(today) },
+      },
+    });
+    if (newer) throw invalid('Solo se retira una versión vigente.');
+
+    const trace = `Retirada el ${today}: ${reason}`;
+    const { count } = await this.globalPrisma.official_fiscal_versions.updateMany(
+      {
+        where: { id, status: 'active' },
+        data: {
+          status: 'draft',
+          needs_review: true,
+          notes: version.notes ? `${version.notes}\n${trace}` : trace,
+          updated_by: user_id,
+          updated_at: new Date(),
+        },
+      },
+    );
+    if (count === 0) throw invalid('Alguien ya la retiró.');
+    await this.audit.log({
+      userId: user_id ?? undefined,
+      action: 'OFFICIAL_FISCAL_WITHDRAWN',
+      resource: AuditResource.TAXES,
+      resourceId: id,
+      oldValues: {
+        kind: version.kind,
+        code: version.code,
+        name: version.name,
+        data: version.data,
+        effective_from,
+        status: version.status,
+      },
+      newValues: { status: 'draft' },
+      metadata: { reason },
+    });
     return this.findOne(id);
   }
 
