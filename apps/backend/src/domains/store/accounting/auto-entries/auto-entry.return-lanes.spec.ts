@@ -355,7 +355,15 @@ const build = () => {
   const note = async (
     id: number,
     base: number,
-    opts: { of?: number; refund_id?: number; product?: number; units?: number; parts?: Record<number, number> } = {},
+    opts: {
+      of?: number;
+      refund_id?: number;
+      product?: number;
+      units?: number;
+      parts?: Record<number, number>;
+      /** What the person said about each refund (QUI-1370). */
+      answers?: Record<number, boolean>;
+    } = {},
   ) => {
     const total = money(base * 1.19);
     const related = t.invoices.find((i) => i.id === (opts.of ?? 10))!;
@@ -375,6 +383,15 @@ const build = () => {
         related_invoice: related,
         created_at: tick(),
         invoice_items: items(opts.parts ?? { [opts.product ?? A]: total }, opts.units),
+        ...(opts.answers
+          ? {
+              refund_answers: Object.entries(opts.answers).map(([refund_id, is_included]) => ({
+                id: id * 100 + Number(refund_id),
+                refund_id: Number(refund_id),
+                is_included,
+              })),
+            }
+          : {}),
       });
     }
     return service.onCreditNoteAccepted({
@@ -1335,6 +1352,96 @@ describe('Re-emisión nominativa de una factura autorretenedora (QUI-1230)', () 
       expect(ctx.balance('240802')).toBe(0);
       expect(ctx.balance('110505')).toBe(0);
     }
+  });
+});
+
+/**
+ * QUI-1370 — Como responsable de la contabilidad, quiero decir si la nota
+ * crédito incluye un reembolso ya hecho, para que los libros descuenten cada
+ * unidad una sola vez. Venta de 10 unidades a $100 más IVA.
+ */
+describe('La nota crédito dice qué reembolsos incluye (QUI-1370)', () => {
+  const round = (n: number) => Math.round(n * 100) / 100 || 0;
+  const SALES = {
+    'venta a crédito': async (ctx: Ctx) => {
+      ctx.creditSale();
+      await ctx.invoice(10, { units: 5 });
+    },
+    'venta pagada en el POS': async (ctx: Ctx) => {
+      ctx.posSale();
+      await ctx.invoice(10, { units: 5, status: 'not_applicable' });
+    },
+    'factura con su propio ingreso': async (ctx: Ctx) => {
+      await ctx.invoice(10, { units: 5 });
+      ctx.collect(1190);
+    },
+  };
+  const sold = async (sale: keyof typeof SALES) => {
+    const ctx = build();
+    await SALES[sale](ctx);
+    return ctx;
+  };
+  /** Income and tax went back for `base`, and the whole ledger balances. */
+  const expectDeducted = (ctx: Ctx, base: number, refunded: number, sale: string) => {
+    expect(round(1000 + ctx.balance('413505') + ctx.balance('417505'))).toBe(base);
+    expect(round(190 + ctx.balance('240802'))).toBe(round(base * 0.19));
+    if (sale !== 'venta a crédito') {
+      // The till only gives back what was refunded.
+      const cash = ctx.balance('110505') + ctx.balance('130505') + ctx.balance('280505');
+      expect(round(cash)).toBe(round(1190 - base * 1.19));
+    }
+    expect(refunded).toBeLessThanOrEqual(base);
+  };
+
+  const CASES = [
+    { name: 'reembolso de 2 y nota de 3 que incluye esas 2', refund: 2, note: 3, included: true, base: 300 },
+    { name: 'reembolso de 3 y nota de 2 de otras unidades', refund: 3, note: 2, included: false, base: 500 },
+    { name: 'reembolso de 2 y nota de 2 de otras unidades', refund: 2, note: 2, included: false, base: 400 },
+  ];
+  for (const sale of Object.keys(SALES) as (keyof typeof SALES)[]) {
+    describe(sale, () => {
+      for (const c of CASES) {
+        for (const note_first of [false, true]) {
+          it(`${c.name} → descuenta $${c.base}${note_first ? ' (la nota se contabiliza primero)' : ''}`, async () => {
+            const ctx = await sold(sale);
+            const refund = () => ctx.refund(31, c.refund * 100, { units: c.refund });
+            const note = () =>
+              ctx.note(20, c.note * 100, { units: c.note, answers: { 31: c.included } });
+            for (const event of note_first ? [note, refund] : [refund, note]) await event();
+            expectDeducted(ctx, c.base, c.refund * 100, sale);
+            // Repeated events do not move the books.
+            const entries = ctx.t.accounting_entries.length;
+            await note();
+            await refund();
+            expect(ctx.t.accounting_entries).toHaveLength(entries);
+          });
+        }
+      }
+
+      it('la nota incluye dos reembolsos y deja por fuera un tercero', async () => {
+        const ctx = await sold(sale);
+        await ctx.refund(31, 100, { units: 1 });
+        await ctx.refund(32, 100, { units: 1 });
+        await ctx.refund(33, 100, { units: 1 });
+        await ctx.note(20, 200, { units: 2, answers: { 31: true, 32: true, 33: false } });
+        expectDeducted(ctx, 300, 300, sale);
+      });
+
+      it('sin reembolsos previos la nota descuenta lo suyo, como siempre', async () => {
+        const ctx = await sold(sale);
+        await ctx.note(20, 300, { units: 3 });
+        expect(round(1000 + ctx.balance('413505') + ctx.balance('417505'))).toBe(300);
+        expect(round(190 + ctx.balance('240802'))).toBe(57);
+      });
+    });
+  }
+
+  it('un reembolso posterior a la nota, por el que no se preguntó, sigue la regla de siempre', async () => {
+    const ctx = await sold('venta a crédito');
+    await ctx.refund(31, 100, { units: 1 });
+    await ctx.note(20, 200, { units: 2, answers: { 31: false } });
+    await ctx.refund(32, 200, { units: 2 });
+    expectDeducted(ctx, 300, 300, 'venta a crédito');
   });
 });
 

@@ -27,6 +27,12 @@ export interface ReturnDocument {
   cents: bigint;
   /** Credit notes only: the refund this note documents (`invoices.refund_id`). */
   refund_id?: number | null;
+  /**
+   * Hand-made credit notes only (QUI-1370): what the person said about each
+   * refund the sale already had. `true` = the note includes it, `false` = it is
+   * another return. A refund that is not here was never asked about.
+   */
+  refund_answers?: ReadonlyMap<number, boolean>;
   /** Empty = the document does not say which products came back. */
   lines: readonly ReturnDocumentLine[];
   /** Only read when the document has no lines. */
@@ -115,10 +121,13 @@ function shareProducts(a: OpenDocument, b: OpenDocument, shared: Pool): void {
  * Value that the credit notes and the refunds of a sale both take back:
  *
  *  1. A note linked to a refund shares value with that refund only.
- *  2. Without a link, they share what both take back of the same product (the
+ *  2. A hand-made note shares the products it has in common with the refunds
+ *     the person said it includes, and nothing with those said to be another
+ *     return (QUI-1370).
+ *  3. Without a link nor an answer, they share what both take back of the same product (the
  *     criterion `RefundCoverageService` uses for notes issued by hand); see
  *     `lineIdentityResolver` for the lines that have no product.
- *  3. A document without lines (cancellation refund, return order) does not
+ *  4. A document without lines (cancellation refund, return order) does not
  *     say what came back: it is taken as the same return, up to its value, so
  *     that a sale is never reversed twice.
  */
@@ -154,19 +163,26 @@ export function sharedReturnValue(
 
   const keyOf = productKeyResolver([...free_notes, ...free_refunds]);
   const openAll = (docs: readonly ReturnDocument[]) =>
-    [...docs].sort((a, b) => a.id - b.id).map((doc) => open(doc, keyOf));
+    [...docs]
+      .sort((a, b) => a.id - b.id)
+      .map((doc) => ({ id: doc.id, answers: doc.refund_answers, open: open(doc, keyOf) }));
   const open_notes = openAll(free_notes);
   const open_refunds = openAll(free_refunds);
-  for (const refund of open_refunds) {
-    for (const note of open_notes) shareProducts(refund, note, shared);
-  }
-  const rest_notes = open_notes.map((note) => ({ doc: note, rest: remainder(note) }));
-  for (const refund of open_refunds) {
-    const rest = remainder(refund);
-    for (const note of rest_notes) {
-      if (refund.lines.size && note.doc.lines.size) continue;
-      share(rest, note.rest, shared);
-    }
+  // What the person said goes first; then what nobody was asked about.
+  const pairs = [true, undefined].flatMap((answer) =>
+    open_refunds.flatMap((refund) =>
+      open_notes
+        .filter((note) => note.answers?.get(refund.id) === answer)
+        .map((note) => ({ refund, note })),
+    ),
+  );
+  for (const { refund, note } of pairs) shareProducts(refund.open, note.open, shared);
+  const rests = new Map(
+    [...open_notes, ...open_refunds].map((doc) => [doc, remainder(doc.open)]),
+  );
+  for (const { refund, note } of pairs) {
+    if (refund.open.lines.size && note.open.lines.size) continue;
+    share(rests.get(refund)!, rests.get(note)!, shared);
   }
   return shared;
 }
@@ -294,7 +310,8 @@ function addsUp(target: number, values: readonly number[], tolerance: number): b
  * another return: both are subtracted. One with the same units or value, or
  * with fewer (it may document a part), is still taken as the same return, so
  * that a sale is never reversed twice. `sold`: units billed per product; if the
- * two would go over them, they cannot be different returns either.
+ * two would go over them, they cannot be different returns either. A note whose
+ * refunds the person was asked about does not need the guess (QUI-1370).
  */
 export function separateReturns<Note extends ReturnDocument>(
   notes: readonly Note[],
@@ -324,7 +341,7 @@ export function separateReturns<Note extends ReturnDocument>(
   const separated = new Map<string, number>();
 
   return notes.map((note) => {
-    if (note.refund_id != null) return note;
+    if (note.refund_id != null || note.refund_answers?.size) return note;
     const distinct = new Set<string>();
     for (const key of new Set(note.lines.filter((line) => line.cents > 0n).map(keyOf))) {
       const own = amounts(note.lines, key);

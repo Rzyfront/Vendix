@@ -45,6 +45,19 @@ describe('returnedUnionCents · valor devuelto de una venta', () => {
     expect(returnedUnionCents([note], [doc(31, 600), doc(32, 400)])).toBe(1000n);
   });
 
+  it('QUI-1370: lo que dijo la persona manda sobre el parecido de los productos', () => {
+    const refunds = [doc(31, 200, [[1, 200]]), doc(32, 200, [[1, 200]])];
+    const note = (answers: [number, boolean][]) => ({
+      ...doc(20, 200, [[1, 200]]),
+      refund_answers: new Map(answers),
+    });
+    expect(returnedUnionCents([note([[31, true], [32, false]])], refunds)).toBe(400n);
+    expect(returnedUnionCents([note([[31, false], [32, false]])], refunds)).toBe(600n);
+    // Nobody asked about #32: products are compared, as before.
+    expect(returnedUnionCents([note([[31, false]])], refunds)).toBe(400n);
+    expect(returnedUnionCents([note([])], refunds)).toBe(400n);
+  });
+
   it('líneas guardadas sin impuesto: se reparten al valor del documento', () => {
     const note = doc(20, 1190, [[1, 1190]]);
     expect(returnedUnionCents([note], [doc(31, 1190, [[1, 1000]])])).toBe(1190n);

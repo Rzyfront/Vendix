@@ -212,6 +212,132 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     }));
   });
 
+  describe('QUI-1370 — reembolsos que la venta ya tenía', () => {
+    const PARENT_ID = 7370;
+    /** Venta de 10 unidades a $100 más IVA, con un reembolso de `units`. */
+    const sale = (units = 2) => {
+      const h = setup({
+        ...baseParent({
+          id: PARENT_ID,
+          order_id: 70,
+          subtotal_amount: money(1000),
+          tax_amount: money(190),
+          total_amount: money(1190),
+          invoice_items: [{
+            id: 1, product_id: 5, product_variant_id: null, description: 'Camisa',
+            quantity: money(10), unit_price: money(100), discount_amount: money(0),
+            tax_amount: money(190), total_amount: money(1190), is_inclusive: false,
+          }],
+          invoice_taxes: [{
+            invoice_item_id: 1, tax_rate_id: 1, tax_name: 'IVA', tax_rate: money(19),
+            taxable_amount: money(1000), tax_amount: money(190), tax_type: 'iva', is_inclusive: false,
+          }],
+        }),
+        order_id: 70,
+        financial_account_id: null,
+        created_at: null,
+      });
+      const refunds = [{
+        id: 31, state: 'completed', refund_method: 'cash', gateway_response: null,
+        amount: money(units * 119), subtotal_refund: money(units * 100), tax_refund: money(units * 19),
+        shipping_refund: money(0), created_at: new Date('2026-12-20T15:00:00Z'),
+        refund_items: [{
+          order_item_id: 11, quantity: units, refund_amount: money(units * 119),
+          order_items: { product_id: 5, product_variant_id: null, product_name: 'Camisa' },
+        }],
+      }];
+      const answers = { createMany: jest.fn(async () => ({ count: 1 })) };
+      Object.assign(h.prisma, {
+        refunds: { findMany: jest.fn(async () => refunds) },
+        credit_note_refund_answers: answers,
+      });
+      const create = (quantity: number, refund_answers?: unknown) =>
+        h.service.createCreditNote({
+          related_invoice_id: PARENT_ID,
+          reason: 'Devolución',
+          items: [noteLine(1, quantity, 100, { unit_code: 'NIU' })],
+          ...(refund_answers === undefined ? {} : { refund_answers }),
+        } as unknown as CreateCreditNoteDto);
+      return { ...h, refunds, answers, create };
+    };
+
+    it('muestra el reembolso con su fecha, valor y productos', async () => {
+      expect(await sale().service.getRefundOptions(PARENT_ID)).toEqual([{
+        id: 31, created_at: new Date('2026-12-20T15:00:00Z'), amount: '238.00',
+        items: [{ product_name: 'Camisa', quantity: 2 }], included_in: null,
+      }]);
+    });
+
+    it('sin reembolsos no hay nada que preguntar', async () => {
+      const h = sale();
+      h.refunds.length = 0;
+      expect(await h.service.getRefundOptions(PARENT_ID)).toEqual([]);
+    });
+
+    it('no pregunta por el que ya tiene su nota ni por el que espera a la pasarela', async () => {
+      const linked = sale();
+      linked.prisma.invoices.findMany.mockResolvedValue([
+        { id: 20, invoice_number: 'NC-20', refund_id: 31, refund_answers: [] },
+      ]);
+      expect(await linked.service.getRefundOptions(PARENT_ID)).toEqual([]);
+
+      const waiting = sale();
+      Object.assign(waiting.refunds[0], { state: 'processing', gateway_response: { awaiting_gateway: true } });
+      expect(await waiting.service.getRefundOptions(PARENT_ID)).toEqual([]);
+    });
+
+    it('avisa cuando otra nota manual ya lo incluye', async () => {
+      const h = sale();
+      h.prisma.invoices.findMany.mockResolvedValue([
+        { id: 20, invoice_number: 'NC-20', refund_id: null, refund_answers: [{ refund_id: 31 }] },
+      ]);
+      expect(await h.service.getRefundOptions(PARENT_ID)).toEqual([
+        expect.objectContaining({ id: 31, included_in: 'NC-20' }),
+      ]);
+    });
+
+    it.each([true, false])('guarda la respuesta con la nota (incluye: %s)', async (is_included) => {
+      const h = sale();
+      const note = await h.create(3, [{ refund_id: 31, is_included }]);
+      expect(note.total_amount.toString()).toBe('357');
+      expect(h.answers.createMany).toHaveBeenCalledWith({
+        data: [{ credit_note_id: NOTE_ID, refund_id: 31, is_included }],
+      });
+    });
+
+    it('sin respuesta la nota se crea igual que siempre', async () => {
+      const h = sale();
+      await h.create(3);
+      expect(h.answers.createMany).not.toHaveBeenCalled();
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('«otra devolución» que junto al reembolso pasa de lo vendido no se crea', async () => {
+      const h = sale(3);
+      await expect(h.create(8, [{ refund_id: 31, is_included: false }])).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_002',
+      });
+      expect(h.invoice_number_generator.generateNextNumber).not.toHaveBeenCalled();
+      await h.create(7, [{ refund_id: 31, is_included: false }]);
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('si el reembolso elegido ya no está, pide elegir de nuevo', async () => {
+      const h = sale();
+      await expect(h.create(3, [{ refund_id: 99, is_included: true }])).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_001',
+      });
+      expect(h.created).toHaveLength(0);
+    });
+
+    it('la nota guiada por un reembolso no admite además la respuesta', async () => {
+      await expect(sale().service.createCreditNote({
+        related_invoice_id: PARENT_ID, refund_id: 31,
+        refund_answers: [{ refund_id: 31, is_included: true }],
+      } as unknown as CreateCreditNoteDto)).rejects.toMatchObject({ errorCode: 'INVOICING_NOTE_SOURCE_001' });
+    });
+  });
+
   it('P0 — 3×1300 INC: aplica el truncamiento fiscal canónico de las cuotas', async () => {
     // 1203.70 × 8% = 96.296; el motor fiscal trunca cada cuota a 96.29.
     // La fuente conserva su snapshot histórico firmado (96.30 por línea);
