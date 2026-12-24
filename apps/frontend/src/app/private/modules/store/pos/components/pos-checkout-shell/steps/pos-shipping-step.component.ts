@@ -184,6 +184,12 @@ export class PosShippingStepComponent {
    * precio a mano (el backend también lo rechaza).
    */
   readonly canOverridePrice = input(false);
+  /**
+   * QUI-1312 — la orden se crea sin pasar por el cobro, que es quien actualiza
+   * la libreta: una guardada corregida aquí viaja completa y sin su id, para
+   * que la orden quede con la dirección en vista y no con la anterior.
+   */
+  readonly addressForOrderOnly = input(false);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDeliveryDetails');
   // ── Address capture (owned by shipping step according to method type) ───
   readonly address = signal<AddressPayload | null>(null);
@@ -1316,7 +1322,8 @@ export class PosShippingStepComponent {
   onAddressChange(payload: AddressPayload, formDirty = this.addressForm()?.form.dirty ?? true): void {
     // QUI-1312 — mover solo el punto de una dirección precargada no marca el
     // formulario como editado: sin esto el punto corregido se perdía.
-    formDirty ||= !!payload.pin_confirmed && this.isNewTypedAddress() &&
+    formDirty ||= !!payload.pin_confirmed &&
+      (this.isNewTypedAddress() || (this.addressForOrderOnly() && !this.originalShipping())) &&
       this.hasCoords(payload) && !this.sameCoords(payload, this.address());
     // Country/municipality lookup and initial form hydration also emit. Only
     // a dirty form opened deliberately can author an existing order's address.
@@ -2150,12 +2157,12 @@ export class PosShippingStepComponent {
       : {};
     return {
       address_line1: a?.address_line1 || '',
-      ...(this.customerAlias().trim() && a?.address_line2
+      ...((this.customerAlias().trim() || this.addressForOrderOnly()) && a?.address_line2
         ? { address_line2: a.address_line2 }
         : {}),
       city: a?.city || '',
       state_province: a?.state_province || '',
-      ...(this.customerAlias().trim() && a?.postal_code
+      ...((this.customerAlias().trim() || this.addressForOrderOnly()) && a?.postal_code
         ? { postal_code: a.postal_code }
         : {}),
       country_code: a?.country_code || 'CO',
@@ -2188,7 +2195,8 @@ export class PosShippingStepComponent {
       shippingAddress: this.buildShippingAddress(),
       customerAlias: this.customerAlias().trim() || undefined,
       deliveryNotes: this.notesControl.value || undefined,
-      shippingAddressId: this.isPickupMethod() || this.customerAlias().trim()
+      shippingAddressId: this.isPickupMethod() || this.customerAlias().trim() ||
+        (this.addressForOrderOnly() && this.freeAddressEdited())
         ? undefined : (this.addressId() ?? undefined),
       // El borrador aplica `posShippingRateIdForPayload`; el editor lee
       // `shippingRateId` crudo (su backend ya rechaza costo manual vs tarifa).

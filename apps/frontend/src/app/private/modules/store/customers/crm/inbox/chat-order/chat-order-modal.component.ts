@@ -336,9 +336,20 @@ export class ChatOrderModalComponent implements OnInit {
       label: method.displayName || method.name,
     })),
   );
-  protected readonly unknownPayments = computed(() =>
-    (this.draft()?.payments ?? []).filter((payment) => payment.store_payment_method_id === null),
+  /** Payments of the messages the person already saw when they chose theirs. */
+  private readonly settledPayments = signal<string | null>(null);
+  /** The messages say another payment and the one of the person stays. */
+  protected readonly paymentChanged = computed(
+    () => this.settledPayments() !== null && this.settledPayments() !== saidPayments(this.draft()),
   );
+  protected readonly unknownPayments = computed(() => {
+    const answered =
+      this.settledPayments() === saidPayments(this.draft()) &&
+      this.paymentRows().every((row) => row.method_id !== null);
+    return answered
+      ? []
+      : (this.draft()?.payments ?? []).filter((payment) => payment.store_payment_method_id === null);
+  });
   protected readonly paymentPhrases = computed(() => [
     ...new Set((this.draft()?.payments ?? []).map((payment) => payment.phrase).filter(Boolean)),
   ]);
@@ -910,6 +921,7 @@ export class ChatOrderModalComponent implements OnInit {
   // ── Payment ───────────────────────────────────────────────────────────────
   protected setPayments(rows: ChatOrderPaymentRow[]): void {
     this.paymentsTouched = true;
+    this.settledPayments.set(saidPayments(this.draft()));
     this.paymentRows.set(rows);
   }
 
@@ -1221,6 +1233,10 @@ function sameShipment(a: CartState, b: CartState): boolean {
   );
 }
 
+function saidPayments(draft: ChatOrderDraft | null): string {
+  return JSON.stringify((draft?.payments ?? []).map(({ method, amount }) => [clean(method), amount]));
+}
+
 function emptyDraft(conversationId: number): ChatOrderDraft {
   return {
     conversation_id: conversationId,
@@ -1229,6 +1245,7 @@ function emptyDraft(conversationId: number): ChatOrderDraft {
     existing_orders: [],
     lines: [],
     omitted_lines: [],
+    unconfirmed: [],
     customer: { name: null, document: null, phone: null, email: null, phrase: null },
     delivery: { type: null, address: null, city: null, phrase: null },
     payments: [],

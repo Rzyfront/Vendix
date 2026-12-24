@@ -72,6 +72,8 @@ export interface ChatOrderDraft {
   lines: ChatOrderDraftLine[];
   /** Phrases of the products that did not fit in one order. */
   omitted_lines: string[];
+  /** What the AI understood and is not written that way in the messages. */
+  unconfirmed: string[];
   customer: ChatOrderDraftCustomer;
   delivery: ChatOrderDraftDelivery;
   payments: ChatOrderDraftPayment[];

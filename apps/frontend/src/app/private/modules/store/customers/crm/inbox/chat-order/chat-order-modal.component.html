@@ -94,6 +94,11 @@
         No cupieron todos los productos. Agrega a mano: {{ draft()!.omitted_lines.join(', ') }}.
       </div>
     }
+    @if (draft()?.unconfirmed?.length && !loading()) {
+      <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="unconfirmed">
+        Revisa los mensajes: la IA entendió algo que no está escrito así y no se agregó. Si va, agrégalo a mano: {{ draft()!.unconfirmed.join('; ') }}.
+      </div>
+    }
     @if (notice(); as text) {
       <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="ai-notice">
         {{ text }}
@@ -285,6 +290,7 @@
                 [embedded]="true"
                 [initialMethodId]="methodId()"
                 [canOverridePrice]="canOverridePrice()"
+                [addressForOrderOnly]="true"
               ></app-pos-shipping-step>
             } @else if (methodsLoaded()) {
               <p class="text-sm font-semibold text-warning" role="alert" data-testid="no-home-methods">
@@ -321,6 +327,11 @@
         @for (payment of unknownPayments(); track $index) {
           <p class="mt-1 text-xs text-warning" data-testid="unknown-payment">
             La tienda no tiene «{{ payment.method }}» entre sus métodos activos: elige otro.
+          </p>
+        }
+        @if (paymentChanged()) {
+          <p class="mt-1 text-xs text-warning" role="status" data-testid="payment-changed">
+            Se conserva el pago que elegiste, pero los mensajes ahora dicen otro: revísalo.
           </p>
         }
         @for (phrase of paymentPhrases(); track phrase) {

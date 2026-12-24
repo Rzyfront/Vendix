@@ -191,6 +191,7 @@ export class ChatOrdersService {
       ),
       lines,
       omitted_lines: extraction.omitted_lines,
+      unconfirmed: extraction.unconfirmed,
       customer: extraction.customer,
       delivery: { ...extraction.delivery, area },
       payments: extraction.payments.map((payment) => ({

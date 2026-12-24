@@ -35,7 +35,7 @@ Rules:
 - variant: size, color, flavor, presentation or measure ("grande", "talla M", "1.5"), or null.
 - additions: extras to add ("con queso extra" -> "queso extra"). Removals and preparation ("sin cebolla", "bien asada") go in note.
 - delivery.type: "delivery" if they ask to send it or give an address; "pickup" if they will collect it; null if they do not say. address: street, number and details as written; city only if written.
-- payments: only the way of paying they state ("pago con Nequi" -> method "Nequi"). amount: a number only when they split the payment, else null. Saying how they will pay does not mean they already paid.
+- payments: only the way of paying they state ("pago con Nequi" -> method "Nequi"). amount: a number when they say how much they pay that way, splitting the payment ("20 mil en efectivo y el resto por Nequi") or paying only a part ("te abono 50 mil" -> 50000); else null. Saying how they will pay does not mean they already paid.
 - customer: only data they give about themselves for the order; null otherwise.
 - order_note: a remark about the whole order that fits nowhere else, or null.
 - Greetings, questions and messages without an order produce nothing: return empty lines.$prompt$,

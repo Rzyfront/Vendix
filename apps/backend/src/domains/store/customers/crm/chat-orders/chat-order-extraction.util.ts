@@ -1,5 +1,6 @@
 import { parseMoneyCell } from '../../../../../common/money-kernel/parse-money-cell';
 import { normalizeSearchText } from '../../../../../common/utils/search-text.util';
+import { amountsIn } from './chat-order-amount.util';
 import { matchTokens, wordSimilarity } from './chat-order-match.util';
 
 /** AI Engine application that reads the messages (`ai_engine_applications.key`). */
@@ -50,6 +51,8 @@ export interface ChatOrderExtraction {
   lines: ExtractedLine[];
   /** Phrases of the products over `MAX_ORDER_LINES`: said, never hidden. */
   omitted_lines: string[];
+  /** What the AI answered and is not written that way: not used, but said. */
+  unconfirmed: string[];
   delivery: ExtractedDelivery;
   payments: ExtractedPayment[];
   customer: ExtractedCustomer;
@@ -60,6 +63,7 @@ export function emptyExtraction(): ChatOrderExtraction {
   return {
     lines: [],
     omitted_lines: [],
+    unconfirmed: [],
     delivery: { type: null, address: null, city: null, phrase: null },
     payments: [],
     customer: { name: null, document: null, phone: null, email: null, phrase: null },
@@ -84,15 +88,19 @@ const digits = (value: string) => value.replace(/\D/g, '');
 /**
  * What the messages really say. The AI only organizes the text: a product,
  * address, payment method or customer datum that is not written in the
- * selected messages is an invention and is dropped.
+ * selected messages is an invention and is dropped. Parts of a line and amounts
+ * dropped this way are named in `unconfirmed`: they may be a corrected spelling.
  */
 class Evidence {
   private readonly normalized: string;
   private readonly words: string[];
   private readonly raw: string;
+  private readonly amounts: Set<number>;
+  readonly unconfirmed = new Set<string>();
 
   constructor(private readonly sources: readonly ChatOrderSource[]) {
     this.raw = sources.map((source) => source.text).join('\n');
+    this.amounts = new Set(sources.flatMap((source) => amountsIn(source.text)));
     // `normalizeSearchText` reads up to 500 characters per call.
     this.normalized = sources.map((source) => normalizeLong(source.text)).join(' ');
     this.words = [...new Set(this.normalized.split(' ').filter(Boolean))];
@@ -111,6 +119,10 @@ class Evidence {
   hasDigits(value: string, min: number): boolean {
     const wanted = digits(value);
     return wanted.length >= min && digits(this.raw).includes(wanted);
+  }
+
+  hasAmount(value: number): boolean {
+    return this.amounts.has(value);
   }
 
   hasRaw(value: string): boolean {
@@ -168,28 +180,51 @@ function readAmount(value: unknown): number | null {
   return amount !== null && amount > 0 ? Math.round(amount * 100) / 100 : null;
 }
 
+/** Only an amount the customer wrote; another one is said, never agreed. */
+function readSaidAmount(value: unknown, method: string, evidence: Evidence): number | null {
+  const amount = readAmount(value);
+  if (amount !== null && evidence.hasAmount(amount)) return amount;
+  const answered = amount !== null ? amount.toLocaleString('es-CO') : asText(value, 40);
+  if (answered && answered !== '0') evidence.unconfirmed.add(`${method} por ${answered}`);
+  return null;
+}
+
 /** Measures said with words («litro y medio» → «1.5»). */
 const MEASURE_WORDS = 'medio media litro kilo libra cuarto docena';
 
-function readVariant(value: unknown, evidence: Evidence): string | null {
+function readVariant(value: unknown, product: string, evidence: Evidence): string | null {
   const variant = asText(value, 80);
   if (!variant || evidence.share(variant) > 0) return variant;
-  return /\d/.test(variant) && evidence.share(MEASURE_WORDS) > 0 ? variant : null;
+  if (/\d/.test(variant) && evidence.share(MEASURE_WORDS) > 0) return variant;
+  evidence.unconfirmed.add(`${product}: ${variant}`);
+  return null;
 }
 
 /** Only the parts of the note the customer wrote: it reaches the kitchen. */
-function readNote(value: unknown, evidence: Evidence): string | null {
+function readNote(value: unknown, product: string, evidence: Evidence): string | null {
   const parts = (asText(value) ?? '').split(/;\s*|,\s+/);
-  return parts.filter((part) => evidence.share(part) >= 0.5).join(', ') || null;
+  return (
+    parts
+      .filter((part) => {
+        if (!part || evidence.share(part) >= 0.5) return !!part;
+        evidence.unconfirmed.add(`${product}: ${part}`);
+        return false;
+      })
+      .join(', ') || null
+  );
 }
 
 function readLine(value: unknown, evidence: Evidence): ExtractedLine | null {
   const raw = asObject(value);
   const phrase = evidence.phrase(raw.phrase);
   const product = asText(raw.product, 120) ?? phrase;
-  if (!product || (!phrase && evidence.share(product) === 0)) return null;
+  if (!product) return null;
+  if (!phrase && evidence.share(product) === 0) {
+    evidence.unconfirmed.add(product);
+    return null;
+  }
   const quantity = Number(raw.quantity);
-  const note = readNote(raw.note, evidence);
+  const note = readNote(raw.note, product, evidence);
   // «media libra»: the unit count stays whole and the exact amount in sight.
   const fraction =
     Number.isFinite(quantity) && quantity > 0 && !Number.isInteger(quantity)
@@ -200,10 +235,14 @@ function readLine(value: unknown, evidence: Evidence): ExtractedLine | null {
     message_id: evidence.messageOf(phrase ?? product, raw.message_id),
     product,
     quantity: readQuantity(raw.quantity),
-    variant: readVariant(raw.variant, evidence),
+    variant: readVariant(raw.variant, product, evidence),
     additions: asArray(raw.additions)
       .map((item) => asText(item, 80))
-      .filter((item): item is string => !!item && evidence.share(item) > 0)
+      .filter((item): item is string => {
+        if (!item || evidence.share(item) > 0) return !!item;
+        evidence.unconfirmed.add(`${product}: ${item}`);
+        return false;
+      })
       .slice(0, 15),
     note: [note, fraction].filter(Boolean).join(' · ') || null,
   };
@@ -257,24 +296,26 @@ export function readExtraction(
   const lines = asArray(raw.lines)
     .map((line) => readLine(line, evidence))
     .filter((line): line is ExtractedLine => line !== null);
+  const payments = asArray(raw.payments)
+    .slice(0, 5)
+    .flatMap((item) => {
+      const payment = asObject(item);
+      const method = asText(payment.method, 60);
+      if (!method || evidence.share(method) === 0) return [];
+      return [
+        {
+          method,
+          amount: readSaidAmount(payment.amount, method, evidence),
+          phrase: evidence.phrase(payment.phrase) ?? method,
+        },
+      ];
+    });
   return {
     lines: lines.slice(0, MAX_ORDER_LINES),
     omitted_lines: lines.slice(MAX_ORDER_LINES).map(({ phrase }) => phrase),
+    unconfirmed: [...evidence.unconfirmed].slice(0, MAX_ORDER_LINES),
     delivery: readDelivery(raw.delivery, evidence),
-    payments: asArray(raw.payments)
-      .slice(0, 5)
-      .flatMap((item) => {
-        const payment = asObject(item);
-        const method = asText(payment.method, 60);
-        if (!method || evidence.share(method) === 0) return [];
-        return [
-          {
-            method,
-            amount: readAmount(payment.amount),
-            phrase: evidence.phrase(payment.phrase) ?? method,
-          },
-        ];
-      }),
+    payments,
     customer: readCustomer(raw.customer, evidence),
     order_note: note && evidence.share(note) > 0 ? note : null,
   };

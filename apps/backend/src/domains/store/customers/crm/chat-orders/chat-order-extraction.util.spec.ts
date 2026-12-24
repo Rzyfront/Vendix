@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   buildExtractionInput,
   ChatOrderSource,
@@ -48,6 +50,7 @@ describe('QUI-1312 · lectura de los mensajes', () => {
       texts,
     );
     expect(result.lines).toEqual([]);
+    expect(result.unconfirmed).toEqual(['pizza']);
     expect(result.delivery.address).toBeNull();
     expect(result.delivery.type).toBeNull();
     expect(result.payments).toEqual([]);
@@ -90,8 +93,67 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     ['', null],
     [null, null],
   ])('el monto acordado %j se lee como %j', (amount, expected) => {
-    const { payments } = readExtraction({ payments: [{ method: 'Nequi', amount }] }, texts);
+    const { payments } = readExtraction(
+      { payments: [{ method: 'Nequi', amount }] },
+      sources(`pago ${amount} con Nequi`),
+    );
     expect(payments[0].amount).toBe(expected);
+  });
+
+  it.each([
+    ['te abono 50 mil por nequi', 50000],
+    ['te abono 50mil por nequi', 50000],
+    ['nequi 50k', 50000],
+    ['abono $50.000 a nequi', 50000],
+    ['cincuenta mil por nequi', 50000],
+    ['ciento veinticinco mil por nequi', 125000],
+    ['treinta y cinco mil por nequi', 35000],
+    ['nequi 1 millón 200 mil', 1200000],
+    ['30 mil en efectivo y 20 mil nequi', 20000],
+    ['nequi 50 mil, 30 mil efectivo', 50000],
+  ])('«%s» confirma el monto %d', (said, amount) => {
+    const result = readExtraction({ payments: [{ method: 'nequi', amount }] }, sources(said));
+    expect(result.payments[0].amount).toBe(amount);
+    expect(result.unconfirmed).toEqual([]);
+  });
+
+  it('un monto que el cliente no escribió no se acuerda y se dice', () => {
+    const read = (amount: unknown) =>
+      readExtraction({ payments: [{ method: 'nequi', amount }] }, sources('pago con nequi'));
+    expect(read(80000).payments[0].amount).toBeNull();
+    expect(read(80000).unconfirmed).toEqual(['nequi por 80.000']);
+    expect(read('20 mil').unconfirmed).toEqual(['nequi por 20 mil']);
+    expect(read(0).unconfirmed).toEqual([]);
+    expect(read(null).unconfirmed).toEqual([]);
+  });
+
+  it('lo que la IA escribe distinto al cliente se dice, no desaparece', () => {
+    const drinks = readExtraction(
+      { lines: [{ phrase: '2 perros', product: 'perro', quantity: 2 }, { phrase: 'una coca', product: 'coca' }] },
+      sources('2 perros y una koka'),
+    );
+    expect(drinks.lines.map(({ product }) => product)).toEqual(['perro']);
+    expect(drinks.unconfirmed).toEqual(['coca']);
+    const burger = readExtraction(
+      { lines: [{ phrase: 'dos amburguezas con kezo', product: 'hamburguesa', additions: ['queso'], variant: 'doble', note: 'bien asada' }] },
+      sources('dos amburguezas con kezo'),
+    );
+    expect(burger.lines[0]).toMatchObject({ additions: [], variant: null, note: null });
+    expect(burger.unconfirmed.sort()).toEqual(['hamburguesa: bien asada', 'hamburguesa: doble', 'hamburguesa: queso']);
+  });
+
+  it('la instrucción de la IA nombra el abono y es la misma en el seed y la migración', () => {
+    const migration = readFileSync(
+      join(__dirname, '../../../../../../prisma/migrations/20270428093000_crm_chat_order_ai_app/migration.sql'),
+      'utf8',
+    );
+    const seed = readFileSync(
+      join(__dirname, '../../../../../../prisma/seeds/crm-chat-order-ai.application.ts'),
+      'utf8',
+    );
+    const prompt = /\$prompt\$([\s\S]+)\$prompt\$/.exec(migration)![1];
+    expect(prompt).toContain('te abono 50 mil');
+    expect(seed).toContain(prompt);
   });
 
   it('nunca falla con una respuesta rara y corrige cantidades imposibles', () => {

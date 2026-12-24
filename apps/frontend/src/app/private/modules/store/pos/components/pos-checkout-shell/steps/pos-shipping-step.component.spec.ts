@@ -262,6 +262,48 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(component.addressByHand()).toBeFalse();
   });
 
+  describe('QUI-1312: a saved address corrected in a chat order', () => {
+    const open = (orderOnly: boolean) => {
+      fixture.componentRef.setInput('addressForOrderOnly', orderOnly);
+      mount({ ...cart(), linkedOrderId: null, shippingContext: null } as unknown as CartState);
+      component.editSavedAddress(33);
+      fixture.detectChanges();
+    };
+    const edited = { ...originalAddress, address_line1: 'Calle 10 #5-28' };
+
+    it('travels whole and without the id of the old one', () => {
+      open(true);
+      expect(component.buildShippingContext()?.shippingAddressId).toBe(33);
+      component.onAddressChange(edited, true);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBeUndefined();
+      expect(context.shippingAddress).toEqual(jasmine.objectContaining({
+        address_line1: 'Calle 10 #5-28', address_line2: 'Piso 2', city: 'Cali', postal_code: '760001',
+        latitude: 3.45, longitude: -76.5, recipient_phone: '3001234567',
+      }));
+      expect(customers.updateCustomerAddress).not.toHaveBeenCalled();
+      // Written back as it was: it is the saved one again.
+      component.onAddressChange({ ...originalAddress }, true);
+      expect(component.buildShippingContext()?.shippingAddressId).toBe(33);
+    });
+
+    it('only its pin moved also counts', () => {
+      open(true);
+      component.onAddressChange({ ...originalAddress, latitude: 3.4, longitude: -76.4, pin_confirmed: true }, false);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBeUndefined();
+      expect(context.shippingAddress).toEqual(jasmine.objectContaining({ latitude: 3.4, longitude: -76.4 }));
+    });
+
+    it('at the register nothing changes', () => {
+      open(false);
+      component.onAddressChange(edited, true);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBe(33);
+      expect(context.shippingAddress.address_line2).toBeUndefined();
+    });
+  });
+
   it('navigation and the real form initial country/municipality callbacks are not edits', () => {
     mount();
     component.goToShipSubStep(1);

@@ -44,6 +44,7 @@ import { ContactMatchModalComponent } from '../components/contact-match-modal.co
 import type { CrmConversation, CrmMessage } from '../crm-inbox.interface';
 import { CrmInboxService } from '../crm-inbox.service';
 import { ChatOrderModalComponent } from './chat-order-modal.component';
+import { ChatOrderPaymentsComponent } from './chat-order-payments.component';
 import type { ChatOrderDraft, CreateChatOrderRequest } from './chat-order.interface';
 
 /** Delivery form of the POS reduced to what the window reads from it. */
@@ -59,6 +60,7 @@ class ShippingStepStub {
   readonly embedded = input(false);
   readonly initialMethodId = input<number | null>(null);
   readonly canOverridePrice = input(false);
+  readonly addressForOrderOnly = input(false);
   readonly methodsLoaded = signal(true);
   /** The only municipality the store delivers to, when there is one. */
   static only: Record<string, unknown> | null = null;
@@ -174,6 +176,7 @@ const draftOf = (extra: Partial<ChatOrderDraft> = {}): ChatOrderDraft => ({
     },
   ],
   omitted_lines: [],
+  unconfirmed: [],
   customer: { name: null, document: null, phone: null, email: null, phrase: null },
   delivery: { type: 'delivery', address: 'calle 10 #5-20', city: null, phrase: 'a la calle 10 #5-20' },
   payments: [{ method: 'Nequi', amount: null, phrase: 'pago con Nequi', store_payment_method_id: 7 }],
@@ -527,6 +530,24 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(text('unknown-payment')).toContain('Daviplata');
       await press('create-order');
       expect(sent().agreed_payments).toEqual([]);
+    });
+
+    it('stops being said once another is chosen, and a later change of the messages is said', async () => {
+      inbox.orderDraft.and.returnValue(of(draftOf({ payments: [daviplata] })));
+      await open();
+      const pay = fixture.debugElement.query(By.directive(ChatOrderPaymentsComponent)).componentInstance as ChatOrderPaymentsComponent;
+      pay.rowsChange.emit([{ method_id: 1, amount: null }]);
+      await settle();
+      expect(all('unknown-payment').length).toBe(0);
+      expect(all('payment-changed').length).toBe(0);
+      inbox.orderDraft.and.returnValue(of(draftOf()));
+      await press('edit-messages');
+      document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+      await settle();
+      await press('read-again');
+      expect(all('payment-changed').length).toBe(1);
+      await press('create-order');
+      expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 1 }]);
     });
 
     it('in a split payment keeps its part until another is chosen', async () => {
@@ -1173,6 +1194,18 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     inbox.orderDraft.and.returnValue(of(draftOf({ omitted_lines: ['tres jabones', 'dos escobas'] })));
     await open();
     expect(text('omitted-lines')).toContain('tres jabones, dos escobas');
+  });
+
+  it('what the AI understood and is not written that way is said', async () => {
+    inbox.orderDraft.and.returnValue(of(draftOf({ unconfirmed: ['coca', 'hamburguesa: queso'] })));
+    await open();
+    expect(text('unconfirmed')).toContain('coca; hamburguesa: queso');
+  });
+
+  it('the delivery form keeps a corrected address as the one of this order', async () => {
+    await open();
+    const step = fixture.debugElement.query(By.directive(ShippingStepStub)).componentInstance as ShippingStepStub;
+    expect(step.addressForOrderOnly()).toBeTrue();
   });
 
   it('voice notes and images are named as not read', async () => {
