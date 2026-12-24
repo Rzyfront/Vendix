@@ -1942,6 +1942,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La tienda u organización de la factura no existe o no pertenece a la plataforma.',
   INVOICING_TRANSITION_001:
     'La transmisión no se puede cancelar en el estado en que está.',
+  PO_TAX_UNCONFIRMED_001:
+    'Falta decir si esta compra lleva IVA. Confírmalo en Compras para aprobarla.',
   PO_DELETE_SUPPORT_DOCUMENT_001:
     'La orden de compra tiene un documento soporte asociado y no se puede eliminar; cancélala si ya no la necesitas.',
   API_V1_XML_NOT_AVAILABLE:

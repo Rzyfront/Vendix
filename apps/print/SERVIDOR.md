@@ -54,7 +54,7 @@ desconectado). `GET /routes/scopes` da las áreas de cocina y las cajas activas 
 
 ## Pantalla en Vendix
 
-Herramientas → Vendix Print (`/admin/tools/vendix-print`), con permiso `store:vendix_print:read`; los cambios piden
+Configuración → Plantillas → Impresoras (`/admin/configuracion/plantillas/impresoras`), con permiso `store:vendix_print:read`; los cambios piden
 `manage`. Quien solo tiene `print` no la ve, pero recibe el aviso de falla en cualquier pantalla del panel. El enlace de
 descarga es `VENDIX_PRINT_DOWNLOAD_URL` (`apps/frontend/src/app/shared/services/vendix-print/vendix-print.models.ts`):
 mientras sea `null`, la pantalla dice «Descarga disponible pronto».
