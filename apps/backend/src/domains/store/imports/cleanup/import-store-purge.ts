@@ -13,6 +13,7 @@ type ImportTablesClient = Pick<
   PrismaClient,
   | 'import_run_effects'
   | 'import_run_items'
+  | 'import_row_outcomes'
   | 'import_reverts'
   | 'import_staging_rows'
   | 'import_decisions'
@@ -40,6 +41,7 @@ export function storeImportsCleanup(client: ImportTablesClient, store_id: number
     client.import_run_effects.deleteMany({ where }),
     client.import_run_items.deleteMany({ where }),
     client.import_reverts.deleteMany({ where }),
+    client.import_row_outcomes.deleteMany({ where }),
     client.import_staging_rows.deleteMany({ where }),
     client.import_decisions.deleteMany({ where }),
     client.import_tables.deleteMany({ where }),
