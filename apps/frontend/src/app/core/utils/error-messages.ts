@@ -412,6 +412,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Usa «Hacer venta nueva para este cliente» en el detalle de la orden.',
   ORD_REPLACE_NOT_AVAILABLE_001:
     'La venta a crédito anterior cambió y ya no se puede reemplazar. Ábrela para revisarla.',
+  ORD_REPLACE_INVOICE_001:
+    'Esta orden tiene un documento POS o una factura rechazada por la DIAN, que no se corrigen con nota crédito. Usa «Cancelar Orden» para anular la deuda y registra la venta nueva aparte.',
+  ORD_REACTIVATE_REPLACED_001:
+    'Otra venta reemplazó esta orden y su deuda quedó anulada, así que no se puede reactivar. Abre el enlace del detalle para ver la orden nueva.',
   ORD_REPLACE_CUSTOMER_001:
     'La venta nueva debe ser para el mismo cliente de la venta a crédito que reemplaza.',
   ORD_REPLACE_SALE_001:

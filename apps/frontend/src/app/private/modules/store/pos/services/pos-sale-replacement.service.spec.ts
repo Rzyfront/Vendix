@@ -1,7 +1,7 @@
 import { DestroyRef, EnvironmentInjector, createEnvironmentInjector, runInInjectionContext, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { convertToParamMap } from '@angular/router';
-import { firstValueFrom, NEVER, of, throwError } from 'rxjs';
+import { firstValueFrom, NEVER, of, Subject, throwError } from 'rxjs';
 
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -9,7 +9,8 @@ import { PosCheckoutShellComponent } from '../components/pos-checkout-shell/pos-
 import { PosComponent } from '../pos.component';
 import { PosCartService } from './pos-cart.service';
 import { PosPaymentService } from './pos-payment.service';
-import { PosSaleReplacementService } from './pos-sale-replacement.service';
+import { PosSaleReplacementNoticeComponent } from '../components/pos-sale-replacement-notice.component';
+import { PosSaleReplacementService, REPLACED_SALE_UNREAD_MESSAGE } from './pos-sale-replacement.service';
 
 /**
  * QUI-1341 — como cajero, quiero que la venta nueva diga a cuál reemplaza solo si
@@ -175,8 +176,10 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
       });
       runInInjectionContext(injector, () => host.setupSaleReplacement());
       TestBed.tick();
+      currentPos = host;
       return () => injector.destroy();
     };
+    let currentPos: any;
 
     beforeEach(() => {
       service.clear();
@@ -242,6 +245,127 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
       getOrderById.and.returnValue(of(replaceable));
       openPos();
       expect(service.active()?.id).toBe(10);
+    });
+
+    /** Como cajera con mala conexión, no quiero cobrar y que el cliente quede con las dos deudas. */
+    describe('mientras la anterior no se ha podido leer', () => {
+      /** Pulsa «Cobrar» en el POS; `true` = abrió el cobro. */
+      const charge = (mode: 'quotation' | 'edit' | null = null): boolean => {
+        const opened = jasmine.createSpy('opened');
+        Object.assign(currentPos, {
+          hasFinancialSplit: () => false,
+          cartState: state,
+          isEditMode: () => mode === 'edit',
+          replacedSaleUnread: () => mode === null && service.isUnread(state()),
+          mode: { set: () => undefined },
+          initialEntrega: { set: () => undefined },
+          resolveDefaultEntrega: () => null,
+          entregaChoiceForEditingOrder: () => null,
+          showCheckoutModal: { set: opened },
+        });
+        Object.defineProperty(currentPos, 'isEmpty', { value: false, configurable: true });
+        currentPos.onCheckout();
+        return opened.calls.any();
+      };
+      const post = jasmine.createSpy('post').and.returnValue(of({ data: { success: true, order: { id: 20 } } }));
+      const sell = () =>
+        firstValueFrom(
+          new PosPaymentService(
+            { post } as any,
+            { getUserId: () => 1, getStoreIdOrThrow: () => 1 } as any,
+            { isEnabled: false, getRegisterId: () => null } as any,
+            {} as any, {} as any, {} as any, undefined, undefined, service,
+          ).processCreditSaleWithTerms(
+            { ...state(), items: [] },
+            { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any,
+            'current_user',
+          ),
+        );
+
+      beforeEach(() => {
+        post.calls.reset();
+        leaveReplacing();
+        toast.warning.calls.reset();
+      });
+
+      it('no cobra ni guarda mientras responde; al cargar, cobra y la reemplaza', async () => {
+        const reply = new Subject<any>();
+        getOrderById.and.returnValue(reply);
+        openPos();
+        expect(service.reading()).toBeTrue();
+        expect(charge()).toBeFalse();
+        expect(toast.warning).toHaveBeenCalledOnceWith(REPLACED_SALE_UNREAD_MESSAGE);
+        expect(service.blocksUnconfirmed(state())).toBeTrue();
+        await expectAsync(sell()).toBeRejectedWithError(REPLACED_SALE_UNREAD_MESSAGE);
+        expect(post).not.toHaveBeenCalled();
+
+        reply.next(replaceable);
+        TestBed.tick();
+        expect(charge()).toBeTrue();
+        await sell();
+        expect(post.calls.mostRecent().args[1].replaces_order_id).toBe(10);
+      });
+
+      it('si falló, «Reintentar» la carga y deja cobrar', () => {
+        getOrderById.and.returnValue(throwError(() => new Error('sin red')));
+        openPos();
+        expect(service.reading()).toBeFalse();
+        expect(charge()).toBeFalse();
+        getOrderById.and.returnValue(of(replaceable));
+        currentPos.retrySaleReplacement();
+        TestBed.tick();
+        expect(service.active()?.id).toBe(10);
+        expect(charge()).toBeTrue();
+      });
+
+      it('«Quitar» deja cobrar sin reemplazar, y una respuesta tardía no la revive', async () => {
+        for (const query of [{}, { replaceOrder: '10' }] as Record<string, string>[]) {
+          state.update((current) => ({ ...current, replacesOrderId: 10 }));
+          const reply = new Subject<any>();
+          getOrderById.and.returnValue(reply);
+          const leave = openPos(query);
+          expect(charge()).toBeFalse();
+          currentPos.dropSaleReplacement();
+          reply.next(replaceable);
+          TestBed.tick();
+          expect(service.active()).toBeNull();
+          expect(state().replacesOrderId).toBeUndefined();
+          expect(charge()).toBeTrue();
+          await sell();
+          expect(post.calls.mostRecent().args[1].replaces_order_id).toBeUndefined();
+          leave();
+        }
+      });
+
+      it('editar una orden guardada no se frena', () => {
+        getOrderById.and.returnValue(NEVER);
+        openPos({ editOrder: '5' });
+        expect(charge('edit')).toBeTrue();
+      });
+
+      it('el aviso ofrece «Reintentar» y «Quitar» solo mientras falta leerla', () => {
+        const fixture = TestBed.createComponent(PosSaleReplacementNoticeComponent);
+        const text = () => fixture.nativeElement.textContent as string;
+        fixture.detectChanges();
+        expect(text().trim()).toBe('');
+        fixture.componentRef.setInput('unread', true);
+        service.reading.set(true);
+        fixture.detectChanges();
+        expect(text()).toContain('Cargando');
+        expect(text()).not.toContain('Reintentar');
+        expect(text()).toContain('Quitar');
+        service.reading.set(false);
+        fixture.detectChanges();
+        const retried = jasmine.createSpy('retried');
+        const dismissed = jasmine.createSpy('dismissed');
+        fixture.componentInstance.retried.subscribe(retried);
+        fixture.componentInstance.dismissed.subscribe(dismissed);
+        const [retry, drop] = Array.from<HTMLButtonElement>(fixture.nativeElement.querySelectorAll('button'));
+        retry.click();
+        drop.click();
+        expect(retried).toHaveBeenCalledTimes(1);
+        expect(dismissed).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('una venta normal o una cotización no piden nada', () => {

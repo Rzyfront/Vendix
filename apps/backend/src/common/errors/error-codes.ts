@@ -2043,6 +2043,19 @@ export const ErrorCodes = {
     devMessage:
       'La venta a crédito anterior cambió y ya no se puede reemplazar. Ábrela para revisarla.',
   },
+  // Documento equivalente POS o factura rechazada: no hay nota crédito que emitir.
+  ORD_REPLACE_INVOICE_001: {
+    code: 'ORD_REPLACE_INVOICE_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene un documento POS o una factura rechazada por la DIAN, que no se corrigen con nota crédito. Cancélala y registra la venta nueva aparte.',
+  },
+  ORD_REACTIVATE_REPLACED_001: {
+    code: 'ORD_REACTIVATE_REPLACED_001',
+    httpStatus: 409,
+    devMessage:
+      'Otra venta reemplazó esta orden y su deuda quedó anulada: no se puede reactivar.',
+  },
   ORD_REPLACE_CUSTOMER_001: {
     code: 'ORD_REPLACE_CUSTOMER_001',
     httpStatus: 409,

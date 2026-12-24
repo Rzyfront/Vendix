@@ -1331,7 +1331,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       expect(emitted('credit_sale.voided')).toHaveLength(1);
       expect(emitted('refund.completed')).toHaveLength(1);
       await expect(asStaff(() => orderFlow.reactivateOrder(id, { reason: 'Se retoma' }))).rejects.toMatchObject({
-        errorCode: 'ORD_EMPTIED_CONTINUED_001',
+        errorCode: 'ORD_REACTIVATE_REPLACED_001',
       });
     });
 

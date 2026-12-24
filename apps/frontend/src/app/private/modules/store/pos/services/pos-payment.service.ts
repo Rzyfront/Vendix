@@ -42,7 +42,7 @@ import {
 import { PosApiService } from './pos-api.service';
 import { PosScheduledOrderService } from './pos-scheduled-order.service';
 import { PosSellerCodeService } from './pos-seller-code.service';
-import { PosSaleReplacementService } from './pos-sale-replacement.service';
+import { PosSaleReplacementService, REPLACED_SALE_UNREAD_MESSAGE } from './pos-sale-replacement.service';
 import type { TableStatus } from '../../restaurant-ops/tables/interfaces';
 // B15(2) — cobro multimétodo sobre una orden adoptada: reusa el mismo
 // `flow/pay` que ya usa `pos-payment-step.component.ts` para el borrador
@@ -280,9 +280,13 @@ export class PosPaymentService {
 
   /**
    * Registra una venta en firme. QUI-1341 — si reemplaza una venta a crédito sin
-   * productos lleva cuál, y al guardarse informa qué pasó con ella.
+   * productos lleva cuál, y al guardarse informa qué pasó con ella. Si aún no se
+   * pudo leer cuál es, no se registra.
    */
   private postSale(body: object, cartState: CartState): Observable<any> {
+    if (this.saleReplacement?.isUnread(cartState)) {
+      return throwError(() => new Error(REPLACED_SALE_UNREAD_MESSAGE));
+    }
     return this.http
       .post<any>(this.apiUrl, { ...body, ...this.saleReplacement?.payload(cartState) })
       .pipe(

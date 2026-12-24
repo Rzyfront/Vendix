@@ -73,16 +73,18 @@ export async function findReopenInvoiceBlock(
   return invoices.some((invoice) => invoice.status !== 'draft') ? 'issued' : 'draft';
 }
 
+export type ReplacementInvoiceBlock = 'issued' | 'not_creditable' | 'draft';
+
 /**
  * QUI-1341 — factura que impide reemplazar una venta a crédito sin ítems
  * activos. Una factura que su nota crédito ya cubrió completa no está vigente y
- * no bloquea. La rechazada por la DIAN y el documento equivalente POS sí: no
- * tienen nota crédito que los cierre.
+ * no bloquea. La rechazada por la DIAN y el documento equivalente POS sí, con su
+ * propio motivo (`not_creditable`): no tienen nota crédito que los cierre.
  */
 export async function findReplacementInvoiceBlock(
   prisma: Pick<StorePrismaService, 'invoices'>,
   order: { id: number; store_id: number },
-): Promise<'issued' | 'draft' | null> {
+): Promise<ReplacementInvoiceBlock | null> {
   const invoices = await prisma.invoices.findMany({
     where: {
       order_id: order.id,
@@ -97,7 +99,7 @@ export async function findReplacementInvoiceBlock(
   const creditable = (invoice: (typeof invoices)[number]) =>
     invoice.invoice_type !== 'pos_equivalent_document' &&
     ['accepted', 'validated', 'sent'].includes(invoice.status);
-  if (issued.some((invoice) => !creditable(invoice))) return 'issued';
+  if (issued.some((invoice) => !creditable(invoice))) return 'not_creditable';
   if (issued.length > 0 && (await findUncreditedInvoices(prisma, order)).length > 0) return 'issued';
   return invoices.length > issued.length ? 'draft' : null;
 }

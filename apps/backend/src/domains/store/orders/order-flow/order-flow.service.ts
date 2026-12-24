@@ -11633,23 +11633,6 @@ export class OrderFlowService {
     return { cashReversal, nonCashLegs, nonCashIds };
   }
 
-  /**
-   * Clasifica cuánto efectivo hay que sacar del cajón por cancelar esta orden.
-   *
-   * SÓLO los pagos `succeeded`: un pago `pending` nunca movió dinero, y
-   * registrarle un egreso inventaría un faltante de caja al cierre. (El lote
-   * que `cancelOrder` anula incluye `pending` Y `succeeded` — la diferencia
-   * importa aquí y en ningún otro lado del método.)
-   *
-   * El canal de pago NO vive en `payments`: la tabla no tiene columna de
-   * método, se llega por `store_payment_methods → system_payment_methods.type`.
-   * El filtro va en SQL para no traer los pagos con tarjeta/transferencia sólo
-   * para descartarlos en memoria.
-   *
-   * Devuelve `null` cuando no hay nada que devolver en efectivo — el caso
-   * mayoritario (venta con tarjeta, orden sin cobrar, cancelación desde un
-   * webhook de pago rechazado).
-   */
   /** Caja que exige cancelar: solo si su efectivo entró a un cajón. */
   private async assertCashSessionForCancellation(
     orderId: number,
@@ -11670,6 +11653,23 @@ export class OrderFlowService {
     });
   }
 
+  /**
+   * Clasifica cuánto efectivo hay que sacar del cajón por cancelar esta orden.
+   *
+   * SÓLO los pagos `succeeded`: un pago `pending` nunca movió dinero, y
+   * registrarle un egreso inventaría un faltante de caja al cierre. (El lote
+   * que `cancelOrder` anula incluye `pending` Y `succeeded` — la diferencia
+   * importa aquí y en ningún otro lado del método.)
+   *
+   * El canal de pago NO vive en `payments`: la tabla no tiene columna de
+   * método, se llega por `store_payment_methods → system_payment_methods.type`.
+   * El filtro va en SQL para no traer los pagos con tarjeta/transferencia sólo
+   * para descartarlos en memoria.
+   *
+   * Devuelve `null` cuando no hay nada que devolver en efectivo — el caso
+   * mayoritario (venta con tarjeta, orden sin cobrar, cancelación desde un
+   * webhook de pago rechazado).
+   */
   /**
    * QUI-893 — gate de caja para salidas de dinero ejecutadas por personal
    * (anular pago, cancelar orden). Sin usuario en contexto (webhook/job) no
@@ -12544,7 +12544,7 @@ export class OrderFlowService {
 
       // QUI-1341 — otra venta la reemplazó: reactivarla reviviría la deuda anulada.
       if (order.payment_form === '2' && (await findOrderLinks(tx, orderId)).continues_in) {
-        throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_CONTINUED_001);
+        throw new VendixHttpException(ErrorCodes.ORD_REACTIVATE_REPLACED_001);
       }
 
       // 3. Resolve target state from previous_state metadata.

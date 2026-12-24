@@ -15,6 +15,11 @@ export interface ReplacedOrderResult {
   reason_code?: string;
 }
 
+type ReplacingCart = Pick<CartState, 'customer' | 'linkedOrderId' | 'replacesOrderId'>;
+
+export const REPLACED_SALE_UNREAD_MESSAGE =
+  'Esta venta reemplaza una venta a crédito que aún no se ha podido cargar. En el aviso del Punto de Venta usa «Reintentar», o «Quitar» para vender sin reemplazarla.';
+
 /**
  * QUI-1341 · Venta a crédito sin productos que la venta en curso reemplaza. Un
  * solo estado para el POS: lo muestran el aviso y el paso Cobro, y lo lee el
@@ -27,6 +32,24 @@ export class PosSaleReplacementService {
   private readonly current = signal<CreditSaleReplacement | null>(null);
   readonly active = this.current.asReadonly();
   readonly creditTerms = computed(() => this.current()?.terms ?? null);
+
+  /** Se está leyendo la venta que el carrito recuerda. */
+  readonly reading = signal(false);
+
+  /**
+   * El carrito recuerda una venta por reemplazar que aún no se ha leído: cobrar
+   * así la soltaría en silencio y el cliente quedaría con las dos deudas.
+   */
+  isUnread(cart: ReplacingCart | null | undefined): boolean {
+    return this.current() === null && cart?.replacesOrderId != null && cart.linkedOrderId == null;
+  }
+
+  /** Igual que {@link isUnread}, y le dice a la persona cómo seguir. */
+  blocksUnread(cart: ReplacingCart | null | undefined): boolean {
+    if (!this.isUnread(cart)) return false;
+    this.toast.warning(REPLACED_SALE_UNREAD_MESSAGE);
+    return true;
+  }
 
   start(replacement: CreditSaleReplacement): void {
     this.current.set(replacement);
@@ -63,7 +86,8 @@ export class PosSaleReplacementService {
    * Un borrador, una comanda o un cargo a la habitación no confirman la venta que
    * cancela la anterior: avisa y devuelve `true` para no soltar el reemplazo en silencio.
    */
-  blocksUnconfirmed(cart: Pick<CartState, 'customer' | 'linkedOrderId'> | null | undefined): boolean {
+  blocksUnconfirmed(cart: ReplacingCart | null | undefined): boolean {
+    if (this.blocksUnread(cart)) return true;
     if (!this.matches(cart)) return false;
     this.toast.warning(ERROR_MESSAGES['ORD_REPLACE_SALE_001']);
     return true;

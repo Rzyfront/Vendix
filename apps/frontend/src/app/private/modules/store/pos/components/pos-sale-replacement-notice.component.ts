@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, input, output } from '@angular/core';
 
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { PosSaleReplacementService } from '../services/pos-sale-replacement.service';
@@ -34,10 +34,47 @@ import { PosSaleReplacementService } from '../services/pos-sale-replacement.serv
           Quitar
         </button>
       </div>
+    } @else if (unread()) {
+      <div
+        class="flex items-center justify-between gap-3 px-3 py-1.5 bg-surface border-b border-border text-sm text-text-secondary"
+        role="status"
+        data-testid="sale-replacement-unread"
+      >
+        <span>
+          @if (replacement.reading()) {
+            Cargando la venta a crédito que esta reemplaza…
+          } @else {
+            No se pudo cargar la venta a crédito que esta reemplaza
+          }
+        </span>
+        <span class="flex shrink-0 items-center gap-3">
+          @if (!replacement.reading()) {
+            <button
+              type="button"
+              class="font-semibold text-primary hover:underline"
+              aria-label="Reintentar cargar la orden anterior"
+              (click)="retried.emit()"
+            >
+              Reintentar
+            </button>
+          }
+          <button
+            type="button"
+            class="font-semibold text-primary hover:underline"
+            aria-label="No reemplazar la orden anterior"
+            (click)="dismissed.emit()"
+          >
+            Quitar
+          </button>
+        </span>
+      </div>
     }
   `,
 })
 export class PosSaleReplacementNoticeComponent {
   protected readonly replacement = inject(PosSaleReplacementService);
+  /** El carrito recuerda una venta por reemplazar que aún no se ha leído. */
+  readonly unread = input(false);
   readonly dismissed = output<void>();
+  readonly retried = output<void>();
 }

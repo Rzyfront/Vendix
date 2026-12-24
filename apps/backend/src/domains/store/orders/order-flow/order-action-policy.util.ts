@@ -28,6 +28,7 @@ import {
   getCompletedRefundAmount,
   refundedBeforeDelivery,
 } from '../../payments/services/payment-validator.service';
+import type { ReplacementInvoiceBlock } from '../utils/invoice-lock.util';
 import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
@@ -112,7 +113,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   reopenInvoiceBlock?: 'issued' | 'draft' | null;
   /** QUI-1341 — resuelto por el llamador (`findReplacementInvoiceBlock`) solo en
    * una venta a crédito sin ítems activos. */
-  replacementInvoiceBlock?: 'issued' | 'draft' | null;
+  replacementInvoiceBlock?: ReplacementInvoiceBlock | null;
   /** QUI-1311 — orden en la que ya siguió (`findOrderLinks`). */
   continues_in?: { id: number } | null;
   /** QUI-1311 — resuelto por el llamador (`hasOpenServiceSession`). */
@@ -761,6 +762,9 @@ export function canReplaceCreditSale(order: OrderActionSnapshot): OrderActionRes
   if (order.replacementInvoiceBlock === 'issued') {
     return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
   }
+  if (order.replacementInvoiceBlock === 'not_creditable') {
+    return { enabled: false, reason: ErrorCodes.ORD_REPLACE_INVOICE_001.code };
+  }
   if (order.replacementInvoiceBlock === 'draft') {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DRAFT_INVOICE_001.code };
   }
@@ -785,7 +789,7 @@ export function canReactivate(order: ReactivationSnapshot): OrderActionResult {
   if (order.state !== 'cancelled') return { enabled: false };
   // QUI-1341 — reemplazada por otra venta: reactivarla reviviría la deuda anulada.
   if (order.payment_form === '2' && order.continues_in) {
-    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CONTINUED_001.code };
+    return { enabled: false, reason: ErrorCodes.ORD_REACTIVATE_REPLACED_001.code };
   }
   if (order.lodging_folio) {
     return { enabled: false, reason: ErrorCodes.ORD_RESERVATION_LOCKED_001.code };

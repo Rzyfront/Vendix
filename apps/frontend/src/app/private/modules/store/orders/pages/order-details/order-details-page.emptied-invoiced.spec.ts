@@ -85,6 +85,14 @@ describe('OrderDetailsPageComponent — orden vaciada con factura emitida (QUI-1
       expect(self.actionDisabledReason(button)).toContain('factura');
     });
 
+    it('con documento POS o factura rechazada no manda a emitir una nota crédito', () => {
+      const self = credit({ ...REPLACE, enabled: false, reason: 'ORD_REPLACE_INVOICE_001' });
+      const text = self.actionDisabledReason(self.orderButtons(self.order())[0]);
+      expect(text).toContain('documento POS');
+      expect(text).toContain('Cancelar Orden');
+      expect(text).not.toContain('emite');
+    });
+
     it('sin permiso para cancelar órdenes no se ofrece', () => {
       const self = credit(REPLACE, []);
       expect(buttonIds(self)).toEqual(['cancel']);

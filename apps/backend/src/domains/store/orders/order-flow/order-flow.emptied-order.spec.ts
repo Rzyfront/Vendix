@@ -404,6 +404,7 @@ describe('QUI-1341 — venta nueva en lugar de una venta a crédito sin producto
 
   it.each([
     [{ replacementInvoiceBlock: 'issued' }, 'ORD_INVOICED_LOCKED_001'],
+    [{ replacementInvoiceBlock: 'not_creditable' }, 'ORD_REPLACE_INVOICE_001'],
     [{ replacementInvoiceBlock: 'draft' }, 'ORD_EMPTIED_DRAFT_INVOICE_001'],
     [{ continues_in: { id: 9 } }, 'ORD_EMPTIED_CONTINUED_001'],
     [{ openServiceSession: true }, 'ORD_EMPTIED_SERVICE_SESSION_001'],
@@ -420,7 +421,7 @@ describe('QUI-1341 — venta nueva en lugar de una venta a crédito sin producto
   it('una venta a crédito reemplazada no se reactiva: reviviría la deuda; las demás sí', () => {
     const cancelled = { state: 'cancelled', payment_form: '2' };
     expect(canReactivate({ ...cancelled, continues_in: { id: 9 } })).toEqual(
-      off('ORD_EMPTIED_CONTINUED_001'),
+      off('ORD_REACTIVATE_REPLACED_001'),
     );
     expect(canReactivate({ ...cancelled, continues_in: null })).toEqual({ enabled: true });
     expect(canReactivate({ state: 'cancelled', payment_form: '1', continues_in: { id: 9 } })).toEqual({
@@ -434,8 +435,8 @@ describe('QUI-1341 — venta nueva en lugar de una venta a crédito sin producto
     ['aceptada', [{ id: 5, status: 'accepted', invoice_type: 'sales_invoice', total_amount: D(100) }], 'issued'],
     ['acreditada en parte', [{ id: 5, status: 'accepted', invoice_type: 'sales_invoice', total_amount: D(100) }], 'issued', 60],
     ['acreditada completa', [{ id: 5, status: 'accepted', invoice_type: 'sales_invoice', total_amount: D(100) }], null, 100],
-    ['rechazada', [{ status: 'rejected', invoice_type: 'sales_invoice' }], 'issued'],
-    ['documento equivalente POS', [{ status: 'accepted', invoice_type: 'pos_equivalent_document' }], 'issued'],
+    ['rechazada', [{ status: 'rejected', invoice_type: 'sales_invoice' }], 'not_creditable'],
+    ['documento equivalente POS', [{ status: 'accepted', invoice_type: 'pos_equivalent_document' }], 'not_creditable'],
   ])('factura %s', async (_name, rows: any[], expected, credited = 0) => {
     const notes = credited ? [{ related_invoice_id: 5, total_amount: D(credited) }] : [];
     const findMany = async ({ where }: any) => (where.invoice_type === 'credit_note' ? notes : rows);
