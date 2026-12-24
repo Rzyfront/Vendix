@@ -195,10 +195,11 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
   });
 
   it('QUI-1354 sin datos avisa y no descarga un archivo vacío', async () => {
-    subscriptions.add(effects.exportReport$.subscribe());
+    const results: Action[] = [];
+    subscriptions.add(effects.exportReport$.subscribe(action => results.push(action)));
     send(ReportsActions.exportReport());
     exports[0].error({ status: 422, error: new Blob([JSON.stringify({ error_code: 'REPORT_EXPORT_EMPTY' })], { type: 'application/json' }) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    while (!results.length) await new Promise((resolve) => setTimeout(resolve, 5));
     expect(toast.warning).toHaveBeenCalledOnceWith('No hay datos para descargar con los filtros seleccionados.');
     expect(toast.error).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
   });

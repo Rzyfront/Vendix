@@ -45,7 +45,8 @@ describe('ReportDownloadService (QUI-1354)', () => {
     });
     service.download(throwError(() => ({ status: 422, error: body })), { base: 'x' }, busy);
     expect(busy()).toBeTrue();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Leer el cuerpo del error es asíncrono: se espera el resultado, no un tiempo fijo.
+    while (busy()) await new Promise((resolve) => setTimeout(resolve, 5));
     expect(toast.warning).toHaveBeenCalledOnceWith(
       'No hay datos para descargar con los filtros seleccionados.',
     );
