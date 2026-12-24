@@ -20,7 +20,10 @@ import { ROLE_DEFAULT_PANEL_UI_KEYS } from '../../common/utils/role-panel-defaul
  * cambian y que seed y migración dan los mismos pares, solo con INSERT.
  */
 /** Concedido después de crear el rol, con su propia migración y su spec. */
-const ADDED_LATER = ['store:accounting:bank_reconciliation:reopen'];
+const ADDED_LATER = [
+  'store:accounting:bank_reconciliation:reopen',
+  'store:attendance:self',
+];
 const EXPECTED: string[] = [
   // Lectura
   'store:accounting:chart_of_accounts:read',
@@ -392,7 +395,10 @@ describe('C5 · rol accountant', () => {
     ['supervisor', SUPERVISOR_SNAPSHOT],
     ['employee', EMPLOYEE_SNAPSHOT],
   ])('%s queda exactamente como en origin/develop', (role, snapshot) => {
-    expect([...held[role]].sort()).toEqual([...snapshot].sort());
+    expect([...held[role]].sort()).toEqual(
+      // QUI-1375: cada persona ve sus asistencias.
+      [...snapshot, 'store:attendance:self'].sort(),
+    );
   });
 
   it('fiscal_supervisor, supervisor y employee siguen sin lo decidido el 12-dic', () => {

@@ -3,6 +3,7 @@ import { MembershipPlansController } from './membership-plans.controller';
 import { MembershipPlansService } from './membership-plans.service';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { ShippingModule } from '../shipping/shipping.module';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createMembershipPlanListTools } from '../../../ai-engine/tools/domains/store-lists.tools';
 import { StoreLookupsService } from '../../../ai-engine/store-lookups.service';
@@ -15,7 +16,8 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
  * can reuse plan lookups without duplicating the provider.
  */
 @Module({
-  imports: [ResponseModule, PrismaModule],
+  // ShippingModule: `ShippingTaxService`, el impuesto por configuración.
+  imports: [ResponseModule, PrismaModule, ShippingModule],
   controllers: [MembershipPlansController],
   providers: [MembershipPlansService],
   exports: [MembershipPlansService],

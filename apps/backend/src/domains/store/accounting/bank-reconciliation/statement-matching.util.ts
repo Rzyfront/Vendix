@@ -316,6 +316,10 @@ function matchSameValue(
         pairReason(line, support, { reference: true }),
       ),
   );
+  // Lo que se cruza por descripción puede ser solo probable: quien queda por
+  // descarte no es más seguro que eso.
+  const rival_lines = left_lines;
+  const rival_supports = left_supports;
   takeUnique(
     (line, support) => line.date === support.date && similarText(line, support),
     (line, support) =>
@@ -365,8 +369,8 @@ function matchSameValue(
     );
     if (other_support || other_line) continue;
     const contested =
-      left_supports.filter((item) => near(item, line)).length > 1 ||
-      left_lines.filter((item) => near(item, support)).length > 1;
+      rival_supports.filter((item) => near(item, line)).length > 1 ||
+      rival_lines.filter((item) => near(item, support)).length > 1;
     propose(
       line,
       support,

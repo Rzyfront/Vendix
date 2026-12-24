@@ -97,6 +97,8 @@ export interface PlannedLine {
 }
 
 export interface CheckContext {
+  /** El pedido tal cual: `values` ya no trae lo que es igual a lo guardado. */
+  input: ListValues;
   rows: ListRow[];
   /** Los elementos del mismo pedido que ya pasaron. */
   planned: PlannedLine[];
@@ -572,7 +574,7 @@ function saveTool(
       before,
       current: current ?? null,
     };
-    const refused = await save.check?.(line, { rows, planned: plan.lines });
+    const refused = await save.check?.(line, { input, rows, planned: plan.lines });
     if (refused) return refused;
 
     const body = current

@@ -36,6 +36,7 @@ import {
   TrialBalanceReport,
 } from '../../services/org-consolidation.service';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 type ReportTab =
   | 'overview'
@@ -409,6 +410,7 @@ type ReportTab =
 export class OrgConsolidationDetailComponent {
   private readonly panelHistory = inject(PanelHistoryService);
   private readonly service = inject(OrgConsolidationService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly errors = inject(ApiErrorService);
   private readonly toast = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
@@ -888,7 +890,9 @@ export class OrgConsolidationDetailComponent {
   }
 
   goBack(): void {
-    this.panelHistory.back('/admin/accounting/consolidation');
+    this.panelHistory.back('/admin/accounting/consolidation', {
+      queryParams: this.listUrl.returnParams('/admin/accounting/consolidation'),
+    });
   }
 
   // ── Formatting helpers ───────────────────────────────────────────────

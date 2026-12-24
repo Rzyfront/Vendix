@@ -40,9 +40,9 @@ export interface ReceivedCertificatesQuery {
   limit?: number;
   customer_id?: number;
   search?: string;
-  /** `YYYY-MM-DD`, store timezone. */
+  /** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, store timezone. */
   date_from?: string;
-  /** `YYYY-MM-DD`, store timezone (inclusive). */
+  /** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, store timezone (inclusive). */
   date_to?: string;
   status?: 'with' | 'without';
 }

@@ -45,7 +45,8 @@ function routesOf(items: readonly MenuItem[]): string[] {
  * lives behind shows (`MenuFilterService.filteredTree$`: panel_ui, industry,
  * permissions, fiscal scope…) and its link would pass the URL guards. The
  * Configuración group itself must be open with something of its own; without it
- * nothing shows, not even links to modules the person does have.
+ * nothing shows, not even links to modules the person does have. A `standalone`
+ * group (Impresoras) opens on its own, but does not open the rest.
  */
 @Injectable({ providedIn: 'root' })
 export class SettingsCenterService {
@@ -72,12 +73,12 @@ export class SettingsCenterService {
       routesOf(menu.find((item) => item.panelUiKey === SETTINGS_PANEL_KEY)?.children ?? []),
     );
     const visible = new Set(routesOf(menu));
-    const open = new Set(
-      SETTINGS_SECTIONS.flatMap((section) => section.groups).filter(
-        (group) => visible.has(group.menu) && this.groupOpens(group),
-      ),
+    const all = SETTINGS_SECTIONS.flatMap((section) => section.groups).filter(
+      (group) => visible.has(group.menu) && this.groupOpens(group),
     );
-    if (![...open].some((group) => own.has(group.menu) && !group.searchOnly)) return NO_ACCESS;
+    const ownPages = all.filter((group) => own.has(group.menu) && !group.searchOnly);
+    if (!ownPages.length) return NO_ACCESS;
+    const open = new Set(ownPages.every((group) => group.standalone) ? ownPages : all);
     const placed = new Map([...open].map((group) => [group, this.gather(group, visible)]));
 
     return {

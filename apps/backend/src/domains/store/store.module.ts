@@ -14,6 +14,7 @@ import { InventoryModule } from './inventory/inventory.module';
 import { PurchaseOrdersModule } from './orders/purchase-orders/purchase-orders.module';
 import { StoreUsersModule } from './store-users/store-users.module';
 import { StoreSecurityModule } from './security/store-security.module';
+import { AttendanceModule } from './attendance/attendance.module';
 import { SettingsModule } from './settings/settings.module';
 import { StoreAIAgentsModule } from './ai-agents/ai-agents.module';
 import { CustomersModule } from './customers/customers.module';
@@ -134,6 +135,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     InventoryModule,
     StoreUsersModule,
     StoreSecurityModule,
+    AttendanceModule,
     SettingsModule,
     CustomersModule,
     CrmInboxModule,

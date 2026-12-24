@@ -299,6 +299,9 @@ export class EnvironmentSwitchService {
       active_store_settings = mergeStoreSettingsWithDefaults(
         store.store_settings?.settings,
       );
+      active_store_settings.attendance = {
+        enabled: !!store.attendance_enabled,
+      };
     }
 
     if (targetEnvironment === API_PARTNER_APP_TYPE) {

@@ -29,6 +29,12 @@ import {
 
 import { Menu, MenuStats } from '../../interfaces';
 import { MenusService } from '../../services';
+import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/restaurant-ops/menus',
+  rules: { is_active: urlOneOf(['true', 'false']) },
+};
 
 @Component({
   selector: 'app-menus-list-page',
@@ -51,6 +57,7 @@ export class MenusListPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly listUrl = inject(ListUrlStateService);
 
   readonly menus = signal<Menu[]>([]);
   readonly stats = signal<MenuStats>({
@@ -171,6 +178,10 @@ export class MenusListPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadMenus();
   }
 
@@ -191,9 +202,8 @@ export class MenusListPageComponent implements OnInit {
         next: (response) => {
           const data = response.data ?? [];
           this.menus.set(data);
-          this.totalItems.set(
-            response.meta?.pagination?.total ?? data.length,
-          );
+          // `meta` es plano (`ResponseService.paginated`): `meta.total`.
+          this.totalItems.set(response.meta?.total ?? data.length);
           this.refreshStats();
           this.isLoading.set(false);
         },
@@ -221,16 +231,29 @@ export class MenusListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadMenus();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const v = values['is_active'] as string | undefined;
     if (v === 'true') this.statusFilter.set('active');
     else if (v === 'false') this.statusFilter.set('inactive');
     else this.statusFilter.set('all');
-    this.filters.update((f) => ({ ...f, page: 1 }));
+  }
+
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadMenus();
   }
 
@@ -239,12 +262,12 @@ export class MenusListPageComponent implements OnInit {
     this.statusFilter.set('all');
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadMenus();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadMenus();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

@@ -198,4 +198,29 @@ describe('memberships.tools · membresías', () => {
     expect(out.granted).toBe(false);
     expect(out.resumen).toContain('denied_expired');
   });
+
+  describe('planes con impuesto', () => {
+    const tax = { name: 'IVA 19%', rate_percent: 19, is_inclusive: false, base: 90000, tax: 17100, total: 107100 };
+    const taxed = { ...PLAN, tax_category_id: 7, tax_breakdown: tax };
+    const plans = (plan: unknown) => ({
+      membershipPlansService: {
+        findAll: jest.fn().mockResolvedValue({ data: [plan], meta: { total: 1, page: 1, limit: 10 } }),
+        findOne: jest.fn().mockResolvedValue(plan),
+      },
+    });
+    const charge = (card: any) => card.changes.find((change: any) => change.field === 'charge');
+
+    it('los lista con su impuesto y el total', async () => {
+      const { byName } = buildTools(plans(taxed));
+      const out = await run(byName.list_membership_plans);
+      expect(JSON.stringify(out)).toContain(JSON.stringify({ category_id: 7, ...tax }));
+    });
+
+    it('al vender dice precio + impuesto = total; sin impuesto, la tarjeta es la de siempre', async () => {
+      const args = { customer_id: 4, plan_id: 2 };
+      const withTax = await preview(buildTools(plans(taxed)).byName.sell_membership, args);
+      expect(charge(withTax).to).toBe('$90.000 + IVA 19% $17.100 = $107.100');
+      expect(charge(await preview(buildTools().byName.sell_membership, args))).toBeUndefined();
+    });
+  });
 });
