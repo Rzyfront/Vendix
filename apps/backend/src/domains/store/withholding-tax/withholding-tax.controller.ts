@@ -101,8 +101,8 @@ export class WithholdingTaxController {
 
   @Get('concepts')
   @Permissions('withholding:read')
-  async findAllConcepts() {
-    const result = await this.withholding_tax_service.findAllConcepts();
+  async findAllConcepts(@Query('on_date') on_date?: string) {
+    const result = await this.withholding_tax_service.findAllConcepts(on_date);
     return this.response_service.success(result);
   }
 

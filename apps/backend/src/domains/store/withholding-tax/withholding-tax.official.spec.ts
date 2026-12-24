@@ -56,6 +56,31 @@ describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
     expect(versions.findMany).not.toHaveBeenCalled();
   });
 
+  it('con fecha de documento trae la versión de esa fecha; antes de aceptarla, ninguna', async () => {
+    concepts.findMany.mockResolvedValue([
+      { ...own, official_code: 'RF_COMPRAS', official_since: new Date('2026-12-23T00:00:00Z') },
+    ]);
+    versions.findMany.mockImplementation(async ({ where }: any) =>
+      [
+        { ...official, effective_from: new Date('2027-01-01T00:00:00Z'), data: { ...official.data, rate: 0.03 } },
+        official,
+      ].filter((version) => version.effective_from <= where.effective_from.lte),
+    );
+    const rate_on = async (on_date?: string) =>
+      (await service.findAllConcepts(on_date))[0].official?.rate;
+
+    expect(await rate_on()).toBe(0.025);
+    expect(await rate_on('2026-12-31')).toBe(0.025);
+    expect(await rate_on('2027-01-01')).toBe(0.03);
+    expect(await rate_on('2026-12-22')).toBeUndefined();
+  });
+
+  it.each(['2027-02-30', 'ayer', '2027-1-1'])('rechaza la fecha «%s»', async (on_date) => {
+    await expect(service.findAllConcepts(on_date)).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_INVALID',
+    });
+  });
+
   it('aceptar rige desde hoy (Colombia) y no reescribe la tarifa propia', async () => {
     concepts.findFirst.mockResolvedValue(own);
     await service.followOfficialConcept('RF_COMPRAS', 5);

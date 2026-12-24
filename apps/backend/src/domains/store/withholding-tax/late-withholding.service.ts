@@ -681,25 +681,61 @@ export class LateWithholdingService {
   }
 
   /**
-   * Fecha civil del documento soporte: decide qué versión de la tabla oficial
-   * le tocaba (QUI-1208). `null` sin documento: rige la del cierre de su año.
+   * Fecha civil que decide qué versión de la tabla oficial le tocaba
+   * (QUI-1208): la del documento soporte o, sin él, la de la compra. `null` si
+   * no hay ninguna de su año gravable: rige la del cierre de ese año.
+   *
+   * Se lee en la tienda de la retención: con un solo NIT, el pago de una tienda
+   * descuenta aplazadas de otra, y desde la que paga no se ve ese documento.
    */
   private async documentDate(
     late: LateRow,
     client?: Prisma.TransactionClient,
   ): Promise<string | null> {
-    if (late.invoice_id == null) return null;
     const db = client ?? this.prisma;
-    const invoice = await db.invoices.findFirst({
-      where: { id: late.invoice_id, organization_id: late.organization_id },
-      select: { issue_date: true },
+    return LateWithholdingService.inStoreOf(late, async () => {
+      const timezone = await resolveStoreTimezoneOrDefault(
+        db as StorePrismaService,
+        late.store_id,
+      );
+      if (late.invoice_id != null) {
+        const invoice = await db.invoices.findFirst({
+          where: { id: late.invoice_id, organization_id: late.organization_id },
+          select: { issue_date: true },
+        });
+        if (invoice?.issue_date) {
+          return fiscalIssueDate(invoice.issue_date, timezone);
+        }
+      }
+      const purchase = await db.purchase_orders.findFirst({
+        where: {
+          id: late.purchase_order_id,
+          organization_id: late.organization_id,
+        },
+        select: { supplier_invoice_date: true, order_date: true },
+      });
+      const bought_at = purchase?.supplier_invoice_date ?? purchase?.order_date;
+      if (!bought_at) return null;
+      const on_date = fiscalIssueDate(bought_at, timezone);
+      return on_date.startsWith(`${late.year}-`) ? on_date : null;
     });
-    if (!invoice?.issue_date) return null;
-    const timezone = await resolveStoreTimezoneOrDefault(
-      db as StorePrismaService,
-      late.store_id,
+  }
+
+  /** Corre `fn` en un contexto hijo de la petición, en la tienda de la fila. */
+  private static inStoreOf<T>(late: LateRow, fn: () => Promise<T>): Promise<T> {
+    const ctx = RequestContextService.asyncLocalStorage.getStore();
+    if (!ctx || late.store_id == null || ctx.store_id === late.store_id) {
+      return fn();
+    }
+    return RequestContextService.runIsolated(
+      {
+        ...ctx,
+        roles: ctx.roles ? [...ctx.roles] : ctx.roles,
+        permissions: ctx.permissions ? [...ctx.permissions] : ctx.permissions,
+        store_id: late.store_id,
+      },
+      async () => await fn(),
     );
-    return fiscalIssueDate(invoice.issue_date, timezone);
   }
 
   /**

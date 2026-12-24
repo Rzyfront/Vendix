@@ -76,6 +76,15 @@ const NO_OWN_ACCOUNT_TEXT =
 const NO_STORE_FOR_ACCOUNT_TEXT =
   'con contabilidad por tienda no se eligió una tienda, así que no se asignó una cuenta del sistema: el concepto queda sin cuenta propia; hasta que le elijas una, sus retenciones irán a Partidas por Clasificar (con aviso), o a la cuenta de retención en la fuente que elijas en Mapeos de cada tienda.';
 
+/** Fecha civil real: '2027-02-30' no pasa. */
+const isCivilDate = (value: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return (
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+  );
+};
+
 @Injectable()
 export class WithholdingTaxService {
   constructor(
@@ -92,10 +101,16 @@ export class WithholdingTaxService {
 
   /**
    * Conceptos de la organización. `rate` y `min_uvt_threshold` son siempre los
-   * propios; `official` trae los que rigen hoy si el concepto sigue la tabla
-   * oficial (QUI-1208), o `null`.
+   * propios; `official` trae los que rigen en `on_date` ('YYYY-MM-DD', hoy si
+   * falta) si el concepto sigue la tabla oficial (QUI-1208), o `null`.
    */
-  async findAllConcepts() {
+  async findAllConcepts(on_date?: string) {
+    if (on_date && !isCivilDate(on_date)) {
+      throw new VendixHttpException(
+        ErrorCodes.OFFICIAL_FISCAL_INVALID,
+        'La fecha debe tener el formato AAAA-MM-DD.',
+      );
+    }
     const concepts = await this.prisma.withholding_concepts.findMany({
       orderBy: { code: 'asc' },
     });
@@ -105,7 +120,7 @@ export class WithholdingTaxService {
     const effective = await applyOfficialWithholding(
       this.prisma,
       concepts,
-      await this.today(),
+      on_date || (await this.today()),
     );
     return effective.map(({ concept, rate, min_uvt_threshold, official }) => ({
       ...concept,
