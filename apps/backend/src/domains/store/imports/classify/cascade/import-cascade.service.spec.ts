@@ -1348,6 +1348,8 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
       [['Nombre', 'Descripción', 'Precio', 'Categoría']],
       [['Nombre', 'Descripción', 'Precio', 'Costo']],
       [['Nombre', 'Descripción', 'Precio', 'Estado']],
+      // «Mínimo», «Máximo» and «Días» are also words of a service plan.
+      [['Código', 'Nombre', 'Descripción', 'Precio', 'Stock mínimo', 'Stock máximo']],
     ])('%j carga en Productos, con el nombre en su campo', async (headers) => {
       for (const specs of [real, profiles]) {
         for (const [hint, name] of [[null, undefined], ['products', undefined], ['products', 'Productos']] as const) {
@@ -1359,6 +1361,20 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
           if (specs !== real) continue;
           const field = (h: string) => t.column_map.find((c) => c.column === h)?.field;
           expect([field('Nombre'), field('Descripción'), field('Precio')]).toEqual(['name', 'description', 'base_price']);
+        }
+      }
+    });
+
+    it.each([
+      [['Código', 'Nombre', 'Precio', 'Stock mínimo', 'Stock máximo']],
+      [['Código', 'Nombre', 'Stock mínimo', 'Stock máximo', 'Stock actual', 'Precio']],
+      [['Referencia', 'Nombre', 'Precio', 'Punto de reorden', 'Stock mínimo', 'Stock máximo']],
+      [['Nombre', 'Precio', 'Mínimo', 'Máximo']],
+      [['Código', 'Nombre', 'Precio', 'Días de garantía']],
+    ])('%j no es un servicio por «mínimo», «máximo» o «días»', async (headers) => {
+      for (const specs of [real, profiles]) {
+        for (const [hint, name] of [[null, undefined], ['products', undefined], [null, 'Productos']] as const) {
+          expect(await run(specs, headers, hint, name)).toMatchObject({ status: 'classified', target: { key: 'products' } });
         }
       }
     });

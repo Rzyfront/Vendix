@@ -23,6 +23,7 @@ import {
   decisiveHeaderSignature,
   headerSignature,
   isInvoiceList,
+  isPastStock,
   isSupplierDataHeader,
   mentionsSupplier,
   offModuleSignature,
@@ -223,9 +224,17 @@ const PRODUCT_SHEET_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
 /** Fields any list may have («Estado», «Orden»): they do not tell a service or a dish from a product. */
 const GENERIC_FIELDS: ReadonlySet<string> = new Set(['status', 'is_active', 'sort_order', 'record_kind']);
 
+/** Names of a service or a dish field that a list of products uses for its own things («Stock mínimo», «Días de garantía»). */
+const LOOSE_HEADERS: ReadonlySet<string> = new Set([
+  ...['minimo', 'maximo', 'dias', 'tipo', 'clase', 'capacidad', 'entidad', 'grupo', 'detalle', 'orden', 'posicion', 'incluye', 'salida'],
+]);
+/** Words that name a service or a dish inside a longer header («Duración (min)», «Mínimo de personas»). */
+const OWN_WORDS = /\b(servicios?|plan|estacion|duracion|noches|personas|pax|cupos?|anticipo|menu|carta|platos?|seccion)\b/;
+
 /**
  * All a specialized target explains apart from its `base` are headers `base`
- * also knows («Nombre» and «Descripción» both name a product) or generic ones.
+ * also knows («Nombre» and «Descripción» both name a product), generic ones,
+ * or loose words («mínimo») found inside a header about something else.
  */
 function lacksOwnSignal(
   candidate: RuleCandidate,
@@ -235,8 +244,11 @@ function lacksOwnSignal(
 ): boolean {
   const known = new Set(Object.values(synonymsOf(options.catalog.find((s) => s.key === base.key)!)).flat().map(headerKey));
   return [...candidate.columns].every(
-    ([index, field]) =>
-      base.columns.has(index) || GENERIC_FIELDS.has(field) || known.has(headerKey(columns.find((c) => c.index === index)!.header)),
+    ([index, field]) => {
+      const header = headerKey(columns.find((c) => c.index === index)!.header);
+      if (base.columns.has(index) || GENERIC_FIELDS.has(field) || known.has(header) || LOOSE_HEADERS.has(header)) return true;
+      return !OWN_WORDS.test(header) && !candidate.exact.has(index);
+    },
   );
 }
 
@@ -268,6 +280,8 @@ function bestDeferred(
       PRODUCT_SHEET_NAMES[c.key]?.test(sheet),
   );
   if (named) return named.key;
+  // A sheet called «Productos» that Products explains is what it says.
+  if (/\bproductos?\b/.test(sheet) && scored.some((c) => c.key === 'products' && isStrongCandidate(c) && !isOff(c))) return null;
   const strong = scored.filter((c) => {
     const base = baseOf(c);
     return isStrongCandidate(c) && !(base && lacksOwnSignal(c, base, options, columns));
@@ -292,7 +306,7 @@ function contentSignature(input: CascadeTableInput) {
 }
 
 /**
- * §18.3 · the table is a kardex, whatever module the person moved it to: its
+ * §18.3 · the table is a kardex (or a sales export), whatever module the person moved it to: its
  * quantities already happened, so they never load as stock. A recognised
  * export of another system is what its profile says.
  */
@@ -300,7 +314,7 @@ export function isStockHistory(input: CascadeTableInput, profiles?: ImportSource
   if (!input.table) return false;
   const match = profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
   const kind = match ? match.sheet.unsupported : contentSignature(input)?.kind;
-  return kind === 'inventory_movements';
+  return isPastStock(kind);
 }
 
 /** Default movement R picks when the table did not say (low impact first). */

@@ -2078,6 +2078,16 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     const move = (w: World, run: any, id: bigint, target_key: string) =>
       asUser(AUTHOR, () => w.staging.moveTable(run.public_id, id, { revision: fresh(w, run).revision, target_key }));
 
+    it('unas ventas ya hechas tampoco pasan a Ajustes a mano, con su tipo o sin él', async () => {
+      const w = world();
+      const headers = ['Fecha', 'SKU', 'Producto', 'Cliente', 'Cantidad'];
+      const rows = [['2025-11-01', 'A1', 'Café', 'Ana', '10'], ['2025-11-02', 'B2', 'Té', 'Luis', '3']];
+      const { run, tableId } = await analyzed(w, AUTHOR, rows, { target_key: null, movement: null, column_map: map(headers) });
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      Object.assign(tableOf(w, tableId), { status: 'unsupported', unsupported_kind: 'historical_sales' });
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+    });
+
     it('pasar por Productos no abre la puerta de Ajustes ni trae su Cantidad', async () => {
       const w = world();
       const { run, tableId } = await analyzed(w, AUTHOR, KARDEX_ROWS, { target_key: null, movement: null, column_map: map(KARDEX) });

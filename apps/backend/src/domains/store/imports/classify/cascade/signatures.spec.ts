@@ -215,6 +215,75 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     expect(decisiveHeaderSignature(headers)).toBeNull();
   });
 
+  /** Fourth review: a kardex without date, type or balance, and dated lines whose product never comes back. */
+  const days = (n: number, row: (i: number) => string[]) => Array.from({ length: n }, (_, i) => row(i));
+  const day = (i: number) => `2025-11-${String((i % 25) + 1).padStart(2, '0')}`;
+  it.each([
+    [['SKU', 'Cantidad', 'Saldo'], [['A1', '10', '10'], ['A1', '-3', '7'], ['A1', '5', '12']]],
+    [['SKU', 'Bodega', 'Cantidad', 'Saldo'], [['A1', 'P', '10', '10'], ['A1', 'P', '-3', '7']]],
+    [['Mes', 'SKU', 'Cantidad'], two(['Noviembre', 'A1', '10'], ['Diciembre', 'A1', '3'])],
+    [['Mes', 'SKU', 'Cantidad'], two(['Noviembre', 'A1', '10'], ['Diciembre', 'B2', '3'])],
+    [['Período', 'SKU', 'Bodega', 'Cantidad'], two(['2025-11', 'A1', 'P', '10'], ['2025-12', 'A1', 'P', '3'])],
+    [['SKU', 'Factura', 'Cantidad', 'Bodega'], two(['A1', 'FC-120', '10', 'P'], ['A1', 'FV-88', '3', 'P'])],
+    [['SKU', 'Detalle', 'Cantidad', 'Bodega'], two(['A1', 'FC-120', '10', 'P'], ['B2', 'FV-88', '3', 'P'])],
+    [['SKU', 'Referencia', 'Cantidad'], two(['A1', 'FC-120', '10'], ['B2', 'FV-88', '3'])],
+    [['Código', 'Entradas', 'Saldo', 'Bodega'], two(['A1', '10', '10', 'P'], ['A1', '3', '13', 'P'])],
+    [['SKU', 'Type', 'Quantity'], two(['A1', 'Purchase', '10'], ['A1', 'Sale', '3'])],
+    [['SKU', 'Item', 'Type', 'Quantity'], two(['A1', 'Coffee', 'Purchase', '10'], ['B2', 'Tea', 'Sale', '3'])],
+    [['SKU', 'Producto', 'Cantidad'], two(['A1', 'Café', '10'], ['A1', 'Café', '-3'])],
+    [['SKU', 'Cantidad', 'Precio'], two(['A1', '10', '900'], ['A1', '3-', '900'])],
+    [['Código', 'Cantidad', 'Bodega'], two(['A1', '10', 'P'], ['A1', '3', 'P'])],
+    [['Fecha', 'SKU', 'Cantidad', 'Bodega', 'Observación'], days(100, (i) => [day(i), `P${i}`, '4', 'P', `${i % 2 ? 'FV' : 'FC'} ${100 + i}`])],
+    [['Fecha', 'Código', 'Producto', 'Cantidad', 'Bodega', 'Usuario'], days(100, (i) => [day(i), `P${i}`, `Café ${i}`, '4', 'P', 'ana'])],
+    [['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], days(100, (i) => [day(i), `P${i}`, `Café ${i}`, '4', 'P'])],
+    [['SKU', 'Producto', 'Cantidad', 'Bodega'], days(20, (i) => [`P${i % 5}`, `Café ${i % 5}`, `${i % 2 ? -3 : 10 + i}`, 'P'])],
+  ])('kardex de la cuarta revisión: %j', (headers, rows) => {
+    expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'inventory_movements' });
+  });
+
+  it.each([
+    ['un producto contado dos veces por error', ['SKU', 'Cantidad'], days(30, (i) => [`P${Math.min(i, 28)}`, `${i + 1}`])],
+    ['conteo de una mañana', ['Fecha y hora', 'SKU', 'Cantidad'], two(['2025-11-01 08:10', 'A1', '10'], ['2025-11-01 09:30', 'B2', '3'])],
+    ['tallas del mismo código', ['SKU', 'Talla', 'Color', 'Cantidad'], two(['A1', 'S', 'Rojo', '10'], ['A1', 'M', 'Rojo', '3'])],
+    ['misma prenda con otra referencia', ['Producto', 'Referencia', 'Cantidad'], two(['Camisa', 'R1', '10'], ['Camisa', 'R2', '3'])],
+    ['existencias con su fecha de ingreso', ['SKU', 'Producto', 'Cantidad', 'Fecha de ingreso'], two(['A1', 'Café', '10', '2025-11-01'], ['B2', 'Té', '3', '2025-11-02'])],
+    ['productos con proveedor y fecha', ['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', 'Proveedor', 'Fecha'], two(['A1', 'Café', '900', '500', '10', 'X', '2025-11-01'], ['B2', 'Té', '800', '400', '3', 'X', '2025-11-02'])],
+    ['productos con precio y fecha', ['Nombre', 'SKU', 'Precio', 'Cantidad', 'Fecha'], two(['Café', 'A1', '900', '10', '2025-11-01'], ['Té', 'B2', '800', '3', '2025-11-02'])],
+    ['mínimos y máximos', ['Código', 'Nombre', 'Precio', 'Stock mínimo', 'Stock máximo', 'Stock actual'], two(['A1', 'Café', '900', '1', '9', '5'], ['B2', 'Té', '800', '1', '9', '3'])],
+    ['proveedores', ['Proveedor', 'NIT', 'Teléfono', 'Correo'], two(['X', '900', '300', 'x@x.co'], ['Y', '901', '301', 'y@y.co'])],
+    ['productos con su valor y proveedor', ['Código', 'Nombre', 'Proveedor', 'Valor'], two(['A1', 'Café', 'X', '900'], ['B2', 'Té', 'X', '800'])],
+    ['clientes con total de compras', ['Cliente', 'Documento', 'Teléfono', 'Total compras', 'Última compra'], two(['Ana', '52', '300', '10', '2025-11-01'], ['Luis', '79', '301', '3', '2025-11-02'])],
+  ])('no es historial (cuarta revisión): %s', (_name, headers, rows) => {
+    expect(decisiveHeaderSignature(headers, undefined, rows)).toBeNull();
+  });
+
+  it.each([
+    ['purchases_history', ['Fecha', 'Proveedor', 'NIT', 'Total'], undefined],
+    ['purchases_history', ['No. compra', 'Proveedor', 'NIT', 'Total'], undefined],
+    ['purchases_history', ['Proveedor', 'NIT', 'Teléfono', 'Total'], 'Compras'],
+    ['purchases_history', ['NIT', 'Proveedor', 'Teléfono', 'Valor'], 'Compras 2025'],
+    ['purchases_history', ['Orden', 'Proveedor', 'NIT', 'Total'], undefined],
+    ['historical_sales', ['Cliente', 'NIT', 'Total'], undefined],
+    ['purchases_history', ['No. factura', 'Proveedor', 'Producto', 'Cantidad', 'Costo'], undefined],
+    ['payments_history', ['Fecha', 'Proveedor', 'NIT', 'Valor'], 'Pagos a proveedores'],
+    ['payments_history', ['Fecha', 'Cliente', 'Documento', 'Valor'], undefined],
+    ['payments_history', ['Cliente', 'Documento', 'Recibo', 'Valor'], undefined],
+    ['historical_sales', ['Factura', 'Cliente', 'Producto', 'Cantidad', 'Precio'], undefined],
+    ['historical_sales', ['Fecha', 'Cliente', 'Documento', 'Total'], undefined],
+    ['historical_sales', ['Fecha', 'Cliente', 'Producto', 'Cantidad', 'Precio'], 'Ventas'],
+    ['historical_sales', ['Fecha', 'Producto', 'Cantidad', 'Precio', 'Cliente'], undefined],
+    ['historical_sales', ['Fecha', 'Producto', 'Cantidad', 'Precio'], 'Ventas 2025'],
+    ['historical_sales', ['Fecha', 'Producto', 'Cantidad'], 'Detalle de ventas'],
+    ['historical_sales', ['Producto', 'Cantidad vendida', 'Total vendido'], 'Ventas'],
+  ])('%s, nunca un tercero ni un producto: %j (hoja %s)', (kind, headers, sheet) => {
+    expect(decisiveHeaderSignature(headers, sheet)).toMatchObject({ kind });
+  });
+
+  it('una hoja «Movimientos» o «Ventas» con una lista de precios es una lista', () => {
+    expect(decisiveHeaderSignature(['Código', 'Nombre', 'Precio', 'Cantidad'], 'Movimientos')).toBeNull();
+    expect(decisiveHeaderSignature(['Nombre', 'Documento', 'Fecha'], 'Clientes ventas')).toBeNull();
+  });
+
   it('esas mismas columnas sí son compras si el producto vuelve con otra fecha', () => {
     const headers = ['SKU', 'Producto', 'Cantidad', 'Costo', 'Precio', 'Fecha de compra'];
     const rows = [['A1', 'Café', '10', '500', '900', '2025-11-01'], ['A1', 'Café', '5', '550', '900', '2025-12-01']];

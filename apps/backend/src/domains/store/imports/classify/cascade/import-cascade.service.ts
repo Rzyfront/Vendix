@@ -51,7 +51,7 @@ import {
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { isSupplierDataHeader } from './signatures';
+import { isPastStock, isSupplierDataHeader } from './signatures';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
@@ -709,9 +709,9 @@ export class ImportCascadeService {
       impact: 'low',
       status: 'resolved',
       options: [
-        // §18.3: the quantities of a kardex are never an adjustment.
+        // §18.3: the quantities of a kardex or of past sales are never an adjustment.
         ...this.targetOptions(specs).filter(
-          (o) => value !== `${UNSUPPORTED_CHOICE_PREFIX}inventory_movements` || o.value !== 'inventory_adjustments',
+          (o) => o.value !== 'inventory_adjustments' || !value.startsWith(UNSUPPORTED_CHOICE_PREFIX) || !isPastStock(value.slice(UNSUPPORTED_CHOICE_PREFIX.length)),
         ),
         { value, label: label ?? value },
       ],

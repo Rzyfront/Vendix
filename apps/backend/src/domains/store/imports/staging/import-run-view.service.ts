@@ -10,7 +10,7 @@ import {
   importRunCanExtend,
 } from '../contracts/import-decisions';
 import { VENDIX_TEMPLATE_SYSTEM } from '../classify/cascade/rule-level';
-import { decisiveHeaderSignature } from '../classify/cascade/signatures';
+import { decisiveHeaderSignature, isPastStock } from '../classify/cascade/signatures';
 import { IMPORT_STOCK_FIELDS, IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
@@ -492,7 +492,7 @@ export class ImportRunViewService {
    * quantities are entries and exits that already happened, never stock.
    */
   async isStockHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
-    if (table.unsupported_kind === 'inventory_movements' || record(table.decided_by)[STOCK_HISTORY_KEY] === true) return true;
+    if (isPastStock(table.unsupported_kind) || record(table.decided_by)[STOCK_HISTORY_KEY] === true) return true;
     // A recognised export of another system is what its profile said.
     if (table.source_system && table.source_system !== VENDIX_TEMPLATE_SYSTEM) return false;
     const columns = await this.columnsOf(run, table);
@@ -506,7 +506,7 @@ export class ImportRunViewService {
       const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
       return values ? [columns.map((c) => values[c.ref] ?? '')] : [];
     });
-    return decisiveHeaderSignature(columns.map((c) => c.header ?? ''), undefined, cells)?.kind === 'inventory_movements';
+    return isPastStock(decisiveHeaderSignature(columns.map((c) => c.header ?? ''), undefined, cells)?.kind);
   }
 
   /** A kardex about to load as stock: as adjustments or by a quantity column of another module. */
