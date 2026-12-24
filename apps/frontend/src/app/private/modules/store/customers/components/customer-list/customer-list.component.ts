@@ -44,6 +44,8 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { getDocumentTypeLabel } from '../../../../../../shared/constants/document-types';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { CrmService } from '../../crm/shared/crm.service';
 import { CustomerCrmMemberships } from '../../crm/shared/crm.interface';
 import { CrmMembershipChipsComponent } from '../../crm/shared/crm-membership-chips.component';
@@ -70,6 +72,7 @@ const SEGMENT_BULK_MAX = 500;
     PaginationComponent,
     CrmMembershipChipsComponent,
     SelectorComponent,
+    ImportModuleNoticeComponent,
   ],
   template: `
     <ng-template #membershipCell let-row>
@@ -94,6 +97,13 @@ const SEGMENT_BULK_MAX = 500;
         (clearAllFilters)="clearFilters()"
         (actionClick)="onActionClick($event)"
       ></app-list-search-bar>
+
+      <app-import-module-notice
+        target="customers"
+        templateType="customers"
+        [canImport]="importEntry.visible()"
+        (launch)="importEntry.open()"
+      />
 
       <!-- Estado de carga -->
       @if (loading()) {
@@ -209,6 +219,8 @@ export class CustomerListComponent {
   private currencyService = inject(CurrencyFormatService);
   private readonly crm = inject(CrmService);
   private readonly auth = inject(AuthFacade);
+  /** «Importar» (importador); la carga de siempre sigue como «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('customers');
   private readonly canReadCustomers = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:customers:read'),
   );
@@ -375,7 +387,8 @@ export class CustomerListComponent {
   readonly dropdownActions = computed<DropdownAction[]>(() => {
     const canBulkEdit = this.auth.isOwner() || this.auth.hasPermission('store:customers:update');
     const actions: DropdownAction[] = [
-      { label: 'Carga Masiva', icon: 'upload', action: 'bulk-upload' },
+      IMPORT_MENU_ACTION,
+      { label: 'Carga con plantilla', icon: 'file-spreadsheet', action: 'bulk-upload' },
       { label: 'Cargar con IA', icon: 'sparkles', action: 'ai-import' },
       { label: 'Edición masiva', icon: 'list-checks', action: 'bulk-edit' },
       { label: 'Agregar a segmento', icon: 'user-plus', action: 'segment-members' },
@@ -387,13 +400,13 @@ export class CustomerListComponent {
       },
     ];
     const canSegment = this.canManageSegments();
-    return actions.filter((action) =>
-      action.action === 'bulk-edit'
-        ? canBulkEdit
-        : action.action === 'segment-members'
-          ? canSegment
-          : true,
-    );
+    const canImport = this.importEntry.visible();
+    return actions.filter((action) => {
+      if (action.action === IMPORT_MENU_ACTION.action) return canImport;
+      if (action.action === 'bulk-edit') return canBulkEdit;
+      if (action.action === 'segment-members') return canSegment;
+      return true;
+    });
   });
 
   private readonly membershipCell = viewChild<TemplateRef<unknown>>('membershipCell');
@@ -580,6 +593,9 @@ export class CustomerListComponent {
     switch (action) {
       case 'create':
         this.create.emit();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
       case 'bulk-upload':
         this.bulkUpload.emit();

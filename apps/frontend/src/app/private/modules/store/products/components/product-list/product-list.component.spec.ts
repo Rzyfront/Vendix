@@ -8,6 +8,18 @@ import {
 } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ImportLauncher } from '../../../../../../shared/services/import-launcher.service';
+import {
+  IMPORTS_USE,
+  answerActive,
+  chooseAction,
+  importEntryProviders,
+  importNotice,
+  menuLabels,
+  openActionsMenu,
+  runningLine,
+  settle,
+} from '../../../../../../shared/testing/import-entry.testing';
 import { ProductQueryDto } from '../../interfaces';
 
 // QUI-1315 · Como administrador de la tienda, quiero filtrar la lista de
@@ -30,7 +42,7 @@ describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
     await TestBed.configureTestingModule({
       imports: [ProductListComponent],
       providers: [
-        { provide: AuthFacade, useValue: { isHospitality: signal(false) } },
+        { provide: AuthFacade, useValue: { isHospitality: signal(false), userPermissions: signal([]) } },
         {
           provide: CurrencyFormatService,
           useValue: { format: (value: number) => String(value) },
@@ -250,5 +262,88 @@ describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
       usage_nature: 'supply',
       is_lodging: false,
     });
+  });
+});
+
+// Como administrador de una tienda, en Productos > Acciones, quiero traer mis
+// productos con el importador o con la plantilla de siempre, para escoger la
+// que me sirva sin confundirlas.
+describe('ProductListComponent · Importar y Carga con plantilla (u5-08)', () => {
+  let fixture: ComponentFixture<ProductListComponent>;
+
+  async function render(
+    permissions: readonly string[] = [IMPORTS_USE, 'store:products:create'],
+  ): Promise<HTMLElement> {
+    TestBed.configureTestingModule({
+      imports: [ProductListComponent],
+      providers: importEntryProviders(permissions),
+    });
+    fixture = TestBed.createComponent(ProductListComponent);
+    fixture.componentRef.setInput('canCreate', permissions.includes('store:products:create'));
+    fixture.componentRef.setInput('canBulkEdit', true);
+    await settle(fixture);
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it('orden final del menú, con «Nuevo Producto» primero y ningún icono repetido', async () => {
+    await render();
+    expect(menuLabels(await openActionsMenu(fixture))).toEqual([
+      'Nuevo Producto',
+      'Importar',
+      'Carga con plantilla',
+      'Carga de Imágenes',
+      'Edición masiva',
+      'Descargar Plantilla con Productos Actuales',
+    ]);
+    const icons = fixture.componentInstance.dropdownActions().map((a) => a.icon);
+    expect(icons).toEqual(['plus', 'upload-cloud', 'file-spreadsheet', 'image', 'list-checks', 'download']);
+    expect(new Set(icons).size).toBe(icons.length);
+  });
+
+  it('sin permiso para usar el importador queda solo «Carga con plantilla», sin aviso', async () => {
+    const root = await render(['store:products:create']);
+    const labels = menuLabels(await openActionsMenu(fixture));
+    expect(labels).not.toContain('Importar');
+    expect(labels).toContain('Carga con plantilla');
+    expect(importNotice(root)).toBeNull();
+  });
+
+  it('sin permiso para crear productos no hay ninguna de las dos', async () => {
+    await render([IMPORTS_USE]);
+    expect(menuLabels(await openActionsMenu(fixture))).toEqual([
+      'Carga de Imágenes',
+      'Edición masiva',
+      'Descargar Plantilla con Productos Actuales',
+    ]);
+  });
+
+  it('«Importar» abre el importador; las cargas de siempre abren sus modales', async () => {
+    await render();
+    const open = spyOn(TestBed.inject(ImportLauncher), 'open').and.resolveTo(true);
+    const emitted: string[] = [];
+    fixture.componentInstance.bulkUpload.subscribe(() => emitted.push('plantilla'));
+    fixture.componentInstance.bulkImageUpload.subscribe(() => emitted.push('imágenes'));
+
+    await chooseAction(fixture, 'Importar');
+    expect(open).toHaveBeenCalledOnceWith({ target: 'products' });
+    expect(emitted).toEqual([]);
+    await chooseAction(fixture, 'Carga con plantilla');
+    await chooseAction(fixture, 'Carga de Imágenes');
+    expect(emitted).toEqual(['plantilla', 'imágenes']);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('el aviso abre el importador, y la línea sale con una importación de productos en curso', async () => {
+    const root = await render();
+    const open = spyOn(TestBed.inject(ImportLauncher), 'open').and.resolveTo(true);
+    importNotice(root)!.querySelector<HTMLButtonElement>('button.dismissible-banner__text')!.click();
+    expect(open).toHaveBeenCalledOnceWith({ target: 'products' });
+
+    answerActive([{ lock_type: 'products', status: 'applying', public_id: 'run-9' }]);
+    await settle(fixture);
+    expect(runningLine(root)!.querySelector('a')!.getAttribute('href')).toBe('/admin/settings/imports/run-9');
   });
 });
