@@ -24,6 +24,7 @@ import {
   isCostCenterKind,
   normalizeCostCenterCode,
 } from '../../../domains/store/payroll/cost-centers/cost-center.shared';
+import { readBack } from './read-back';
 import {
   PAYROLL_COST_CENTER_REPORT,
   costCenterTotals,
@@ -324,6 +325,16 @@ async function planUpdate(
 }
 
 export function createCostCenterVexTools(deps: CostCenterVexToolDeps): RegisteredTool[] {
+  const readSavedCenter = (id: number) =>
+    readBack(
+      async () =>
+        (await deps.costCenters.findAll({ include_inactive: true, read_only: true })).find(
+          (c) => c.id === id,
+        ),
+      readableCenter,
+      'list_cost_centers',
+    );
+
   return [
     // ─── list_cost_centers (N0) ──────────────────────────────────────────
     {
@@ -397,6 +408,7 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
           applied: true,
           action: 'Centro de costo creado',
           cost_center: readableCenter(saved),
+          ...(await readSavedCenter(saved.id)),
         };
       }),
     },
@@ -447,6 +459,7 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
           applied: true,
           action: 'Centro de costo actualizado',
           cost_center: readableCenter(saved),
+          ...(await readSavedCenter(saved.id)),
         };
       }),
     },

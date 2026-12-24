@@ -27,6 +27,7 @@ import {
 import { CreateProviderExceptionDto } from '../../../domains/store/reservations/providers/dto/create-provider-exception.dto';
 import { UpsertBusinessHoursDto } from '../../../domains/store/reservations/business-hours/dto/upsert-business-hours.dto';
 import { booking_status_enum, order_channel_enum } from '@prisma/client';
+import { readBack } from './read-back';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   dayLongServiceMinutes,
@@ -363,6 +364,10 @@ export function createReservationsTools(
     businessHoursService,
     productsService,
   } = deps;
+
+  /** La reserva como quedó guardada, para responder con hechos. */
+  const readSavedBooking = (id: number) =>
+    readBack(() => reservationsService.findOne(id), compactBooking, 'get_booking');
 
   /** true si el servicio es de reserva libre; ante cualquier duda, false (comportamiento previo). */
   async function isFreeBookingService(productId: number): Promise<boolean> {
@@ -1167,6 +1172,7 @@ export function createReservationsTools(
               fin: created.end_time ?? end,
               responsable_id: created.provider_id ?? dto.provider_id ?? null,
             },
+            ...(await readSavedBooking(created.id)),
             next_step:
               'La reserva quedó creada. Usa transition_booking (confirm) para confirmarla.',
           });
@@ -1402,6 +1408,7 @@ export function createReservationsTools(
                   }
                 : {}),
             },
+            ...(await readSavedBooking(bookingId)),
           });
         } catch (error: any) {
           return JSON.stringify({
@@ -1798,6 +1805,7 @@ export function createReservationsTools(
                 horario: `${date} ${dto.start_time}–${dto.end_time}`,
                 estado: after?.status ?? null,
               },
+              ...(await readSavedBooking(bookingId)),
             });
           } catch (error: any) {
             return JSON.stringify({

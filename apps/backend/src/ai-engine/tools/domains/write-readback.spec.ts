@@ -1,10 +1,13 @@
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { createCashRegisterTools } from './cash-register.tools';
+import { createCostCenterVexTools } from './cost-center-vex.tools';
 import { createDispatchTools } from './dispatch.tools';
 import { createExpenseTools } from './expenses.tools';
 import { createKitchenTools } from './kitchen.tools';
 import { createMarketingTools } from './marketing.tools';
 import { createPaymentTools } from './payments.tools';
 import { createPurchasingTools } from './purchasing.tools';
+import { createReservationsTools } from './reservations.tools';
 
 /**
  * «Listo» de verdad: estas escrituras responden con lo que quedó guardado,
@@ -116,6 +119,60 @@ const CASES: Case[] = [
     before: [{ id: 9, state: 'pending', amount: 1 }],
     saved: { id: 9, state: 'approved', amount: 777 },
     truth: '777',
+  },
+  {
+    name: 'create_expense',
+    args: { amount: 1, expense_date: '2026-12-23' },
+    build: (read) =>
+      createExpenseTools({
+        expensesService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 9 }) },
+      } as any),
+    before: [],
+    saved: { id: 9, state: 'pending', amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'record_cash_movement',
+    args: { session_id: 5, type: 'cash_in', amount: 1 },
+    build: (read) =>
+      createCashRegisterTools({
+        sessionsService: {
+          findOne: jest.fn().mockResolvedValue({ id: 5, status: 'open' }),
+          isBlindClose: jest.fn().mockResolvedValue(false),
+        },
+        movementsService: {
+          findBySession: read,
+          createManualMovement: jest.fn().mockResolvedValue({ id: 44 }),
+        },
+      } as any),
+    before: [],
+    saved: [{ id: 43, amount: 1 }, { id: 44, type: 'cash_in', amount: 777 }],
+    truth: '777',
+  },
+  {
+    name: 'transition_booking',
+    args: { booking_id: 3, action: 'confirm' },
+    build: (read) =>
+      createReservationsTools({
+        reservationsService: {
+          findOne: read,
+          confirm: jest.fn().mockResolvedValue({ id: 3, status: 'confirmed' }),
+        },
+      } as any),
+    before: [{ id: 3, status: 'pending' }],
+    saved: { id: 3, status: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'update_cost_center',
+    args: { cost_center: 'BOD', new_name: 'Bodega 2' },
+    build: (read) =>
+      createCostCenterVexTools({
+        costCenters: { findAll: read, update: jest.fn().mockResolvedValue({ id: 6, code: 'BOD' }) },
+      } as any),
+    before: [[{ id: 6, code: 'BOD', name: 'Bodega', kind: 'operational', is_active: true }]],
+    saved: [{ id: 6, code: 'BOD', name: 'nombre-leido', is_active: true }],
+    truth: 'nombre-leido',
   },
 ];
 

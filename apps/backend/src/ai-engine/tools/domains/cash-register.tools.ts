@@ -3,6 +3,7 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
+import { readBack } from './read-back';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { MovementsService } from '../../../domains/store/cash-registers/movements/movements.service';
 import { CloseSessionDto } from '../../../domains/store/cash-registers/dto/close-session.dto';
@@ -1118,6 +1119,19 @@ export function createCashRegisterTools(
           resumen: `${kind} $${amount} registrado en ${sessionLabel(session)}.`,
           movement_id: row.id,
           session_id: id,
+          ...(await readBack(
+            async () =>
+              ((await deps.movementsService.findBySession(id)) as any[]).find(
+                (m) => m.id === row.id,
+              ),
+            (fresh: any) => ({
+              tipo: fresh.type,
+              monto: Number(fresh.amount),
+              motivo: fresh.notes ?? null,
+              referencia: fresh.reference ?? null,
+            }),
+            'list_cash_session_movements',
+          )),
         };
       }),
     },

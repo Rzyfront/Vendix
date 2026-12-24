@@ -359,6 +359,17 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           resumen: `${expenseLabel(row)} registrado por $${amount}.`,
           expense_id: row.id,
           resultado: row,
+          ...(await readBack(
+            () => deps.expensesService.findOne(row.id),
+            (fresh: any) => ({
+              estado: fresh.state,
+              monto: Number(fresh.amount),
+              fecha: fresh.expense_date ?? null,
+              descripcion: fresh.description ?? null,
+              categoria: fresh.expense_categories?.name ?? null,
+            }),
+            'get_expense',
+          )),
         };
       }),
     },
