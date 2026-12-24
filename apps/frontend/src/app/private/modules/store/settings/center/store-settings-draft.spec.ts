@@ -73,6 +73,31 @@ describe('StoreSettingsDraft', () => {
     });
   });
 
+  it('antes de guardar no acepta una copia vieja: si la lectura falla, no guarda', async () => {
+    const draft = await open();
+    draft.update('membership', { max_capacity: 50 });
+    api.getSettings.and.callFake((options) =>
+      options?.allowCachedOnError === false ? throwError(() => new Error('sin conexión')) : of(answer()),
+    );
+    expect(await draft.save()).toBeFalse();
+    expect(api.saveSettingsNow).not.toHaveBeenCalled();
+    expect(draft.dirty()).toBeTrue();
+  });
+
+  it('lo que se cambia mientras guarda sigue pendiente', async () => {
+    const draft = await open();
+    draft.update('membership', { max_capacity: 50 });
+    api.saveSettingsNow.and.callFake((patch) => {
+      draft.update('membership', { re_entry_mode: 'block' });
+      stored = { ...stored, ...patch };
+      return of(answer());
+    });
+    await draft.save();
+    expect(draft.membership().max_capacity).toBe(50);
+    expect(draft.membership().re_entry_mode).toBe('block');
+    expect(draft.dirty()).toBeTrue();
+  });
+
   it('volver al valor guardado retira el cambio; Descartar restaura todo', async () => {
     const draft = await open();
     draft.update('membership', { max_capacity: 50 });

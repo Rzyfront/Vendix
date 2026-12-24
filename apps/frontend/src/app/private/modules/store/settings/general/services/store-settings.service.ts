@@ -38,6 +38,8 @@ export interface StoreFiscalDataRequestOptions {
 
 export interface StoreSettingsRequestOptions {
   forceRefresh?: boolean;
+  /** `false`: a failed read is an error, never the cached copy. Default `true`. */
+  allowCachedOnError?: boolean;
 }
 
 @Injectable({
@@ -77,7 +79,11 @@ export class StoreSettingsService {
           this.cacheSettingsResponse(response);
           this.publishStoreSettings(response);
         }),
-        catchError((error) => this.handleSettingsReadError(error)),
+        catchError((error) =>
+          options.allowCachedOnError === false
+            ? this.handleError(error)
+            : this.handleSettingsReadError(error),
+        ),
         finalize(() => {
           if (this.settings_request$ === request$) {
             this.settings_request$ = undefined;
@@ -86,7 +92,8 @@ export class StoreSettingsService {
         shareReplay({ bufferSize: 1, refCount: false }),
       );
 
-    this.settings_request$ = request$;
+    // Others may join a shared request, and they do expect the cached copy.
+    if (options.allowCachedOnError !== false) this.settings_request$ = request$;
     return request$;
   }
 

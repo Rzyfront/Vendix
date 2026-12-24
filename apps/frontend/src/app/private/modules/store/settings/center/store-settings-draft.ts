@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
 import type {
@@ -72,7 +72,7 @@ export class StoreSettingsDraft {
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
   readonly saving = signal(false);
-  readonly dirty = computed(() => Object.keys(this.changes()).length > 0 || this.invalid().size > 0);
+  readonly dirty = computed(() => this.changesCount() > 0 || this.invalid().size > 0);
   readonly valid = computed(() => this.invalid().size === 0);
   /** Changes when the forms must show the saved values again. */
   readonly revision = signal(0);
@@ -115,7 +115,8 @@ export class StoreSettingsDraft {
 
   /** A form with a value that cannot be saved keeps the bar on and blocked. */
   setValid(form: string, valid: boolean): void {
-    if (this.invalid().has(form) !== valid) return;
+    // The forms may call it from an effect: reading here must not run it again.
+    if (untracked(this.invalid).has(form) !== valid) return;
     this.invalid.update((forms) => {
       const next = new Set(forms);
       if (valid) next.delete(form);
@@ -129,7 +130,7 @@ export class StoreSettingsDraft {
     this.saving.set(true);
     const changes = this.changes();
     try {
-      const current = await this.read();
+      const current = await this.read({ latest: true });
       const payload = Object.fromEntries(
         (Object.entries(changes) as [DraftSection, Block][]).map(([section, block]) => [
           section,
@@ -138,9 +139,14 @@ export class StoreSettingsDraft {
       ) as Partial<StoreSettings>;
       const { data } = await firstValueFrom(this.api.saveSettingsNow(payload));
       this.stored.set(data ?? { ...current, ...payload });
+      // What was changed while it was saving is still unsaved. The notice comes
+      // from `updateStoreSettingsSuccess$`, as in every save of store settings.
+      const latest = this.changes();
       this.changes.set({});
-      this.toast.success('Cambios guardados');
-      return true;
+      if (latest !== changes) {
+        for (const [section, block] of Object.entries(latest)) this.update(section as DraftSection, block);
+      }
+      return this.changesCount() === 0;
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
       return false;
@@ -155,8 +161,15 @@ export class StoreSettingsDraft {
     this.revision.update((revision) => revision + 1);
   }
 
-  private async read(): Promise<StoreSettings> {
-    const { data } = await firstValueFrom(this.api.getSettings({ forceRefresh: true }));
+  private changesCount(): number {
+    return Object.keys(this.changes()).length;
+  }
+
+  /** `latest`: before saving, an old copy would undo what the module saved meanwhile. */
+  private async read({ latest = false } = {}): Promise<StoreSettings> {
+    const { data } = await firstValueFrom(
+      this.api.getSettings({ forceRefresh: true, allowCachedOnError: !latest }),
+    );
     if (!data) throw new Error('Store settings came back empty');
     return data;
   }
