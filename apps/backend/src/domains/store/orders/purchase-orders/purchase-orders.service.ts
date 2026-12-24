@@ -38,6 +38,7 @@ import {
   matchDraftLines,
   repriceLine,
   retaxLine,
+  savedLineEntry,
   savedLineNetTotal,
   savedLinePricing,
   savedLineSnapshot,
@@ -4324,14 +4325,24 @@ export class PurchaseOrdersService {
         // valor impreso de la línea escalan con la cantidad.
         const taxRows: any[] = retaxed.taxes;
         // Al cambiar costo o IVA la línea queda expresada sin impuesto incluido.
-        const restated = price.changed || retaxed.changed;
+        // Si no, se recalcula desde el precio digitado, con su impuesto adentro:
+        // partir del neto ya redondeado correría el total por centavos.
+        const restated =
+          (price.changed && price.unit_price !== pricing.list) ||
+          (retaxed.changed && savedTaxes.some((t) => t.is_inclusive === true));
+        const entry = restated ? null : savedLineEntry(line);
+        const entryDiscount = entry?.discountFor(quantity);
         const derived = this.resolveLineTaxes(
           {
-            unit_price: price.changed ? price.unit_price : unitNet,
+            unit_price: entry?.unit_price ?? (price.changed ? price.unit_price : unitNet),
             quantity,
             prices_include_tax: false,
-            discount_percentage: price.changed ? price.discount_percentage : undefined,
-            discount_amount: price.changed ? price.discount_amount : undefined,
+            discount_percentage: price.changed
+              ? price.discount_percentage
+              : entryDiscount?.discount_percentage,
+            discount_amount: price.changed
+              ? price.discount_amount
+              : entryDiscount?.discount_amount,
             tax_rate: 0,
             tax_type: line.tax_type,
             taxes: taxRows.map((t) => ({
@@ -4344,7 +4355,7 @@ export class PurchaseOrdersService {
                 t.fixed_amount_per_unit == null ? null : Number(t.fixed_amount_per_unit),
               base_mode: t.base_mode,
               sequence: t.sequence,
-              is_inclusive: false,
+              is_inclusive: !restated && t.is_inclusive === true,
               add_to_cost: t.add_to_cost,
               amount_override:
                 t.calc_mode === 'fixed_per_unit' && t.amount_override != null && oldQty > 0
@@ -4354,7 +4365,6 @@ export class PurchaseOrdersService {
           },
           { prices_include_tax: false },
         );
-        const wasInclusive = new Map(taxRows.map((t) => [t.tax_type, t.is_inclusive === true]));
         writes.push({
           kind: 'update',
           line_id: line.id,
@@ -4371,19 +4381,14 @@ export class PurchaseOrdersService {
                   discount_percentage: price.discount_percentage,
                 }
               : {
-                  discount_amount: retaxed.changed
+                  discount_amount: restated
                     ? round2(pricing.discount_per_unit * quantity)
-                    : oldQty > 0
-                      ? round2((Number(line.discount_amount ?? 0) * quantity) / oldQty)
-                      : 0,
+                    : derived.discount_total,
                 }),
             ...(restated ? { prices_include_tax: false } : {}),
             ...(changesNotes ? { notes: m.input.notes } : {}),
           },
-          taxes: (this.buildItemTaxRows(derived)?.create ?? []).map((t) => ({
-            ...t,
-            is_inclusive: !restated && (wasInclusive.get(t.tax_type) ?? false),
-          })),
+          taxes: this.buildItemTaxRows(derived)?.create ?? [],
         });
         const discountAfter = price.changed
           ? derived.discount_total > 0
@@ -7760,7 +7765,16 @@ export class PurchaseOrdersService {
         await lockPurchaseOrderRow(tx, purchaseOrderId);
         // Overpay guard — runs INSIDE the tx and after the row lock, so a
         // concurrent registerPayment can't slip past the check.
-        const totalAmount = Number(po.total_amount);
+        // El total también se lee con el bloqueo tomado: una edición simultánea
+        // pudo bajarlo después de la primera lectura.
+        const locked = await tx.purchase_orders.findUnique({
+          where: { id: purchaseOrderId },
+          select: { total_amount: true },
+        });
+        if (!locked) {
+          throw new NotFoundException('Purchase order not found');
+        }
+        const totalAmount = Number(locked.total_amount);
         const currentAgg = await tx.purchase_order_payments.aggregate({
           where: { purchase_order_id: purchaseOrderId },
           _sum: { amount: true },

@@ -315,6 +315,51 @@ export function savedLinePricing(line: any): SavedLinePricing {
   };
 }
 
+/**
+ * Precio y descuento como se digitaron: con los impuestos incluidos dentro y
+ * antes del descuento. El neto guardado ya viene redondeado a centavos para la
+ * cantidad vieja; multiplicarlo por otra cantidad corre el total.
+ */
+export function savedLineEntry(line: any): {
+  unit_price: number;
+  /** Descuento de toda la línea para otra cantidad. */
+  discountFor: (quantity: number) => { discount_percentage?: number; discount_amount?: number };
+} {
+  const quantity = Number(line.quantity_ordered ?? 0);
+  if (!(quantity > 0)) {
+    return {
+      unit_price: Number(line.unit_price_net ?? line.unit_cost ?? 0),
+      discountFor: () => ({}),
+    };
+  }
+  const discount = Number(line.discount_amount ?? 0);
+  const total = savedLineTaxes(line)
+    .filter((t) => t.is_inclusive === true)
+    .reduce((s, t) => s + Number(t.tax_amount ?? 0), savedLineNetTotal(line) + discount);
+  // Lo normal es un precio en centavos: se usa si explica la línea guardada.
+  const cents = round2(total / quantity);
+  const exact = ((line.purchase_order_item_taxes ?? []) as DraftTaxRow[]).some(
+    (t) => t.taxable_amount != null,
+  );
+  const slack = 0.005 + (exact ? 0 : quantity * 0.00005);
+  const unit_price =
+    Math.abs(cents * quantity - total) <= slack + 1e-6 ? cents : total / quantity;
+  const percentage = Number(line.discount_percentage ?? 0);
+  const byPercentage =
+    percentage > 0 &&
+    // Misma operación que el kernel: otra redondea distinto los medios centavos.
+    Math.abs(round2(unit_price * quantity * (percentage / 100)) - discount) < 0.005;
+  return {
+    unit_price,
+    discountFor: (next) =>
+      byPercentage
+        ? { discount_percentage: percentage }
+        : discount > 0
+          ? { discount_amount: round2((discount * next) / quantity) }
+          : {},
+  };
+}
+
 /** Línea guardada, con todo lo que define su costo. */
 export function savedLineSnapshot(line: any): DraftLineSnapshot {
   const quantity = Number(line.quantity_ordered ?? 0);

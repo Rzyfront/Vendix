@@ -981,6 +981,126 @@ describe('PurchaseOrdersService.receive()', () => {
         });
       });
 
+      describe('centavos: cambiar la cantidad da lo mismo que crear la línea con ella', () => {
+        /** La línea tal como la guarda crear(): con el cálculo real. */
+        const created = (
+          price: number,
+          qty: number,
+          inclusive: boolean,
+          discount: Record<string, number> = {},
+        ) => {
+          const derived = (service as any).resolveLineTaxes(
+            {
+              unit_price: price,
+              quantity: qty,
+              prices_include_tax: inclusive,
+              tax_rate: 19,
+              ...discount,
+            },
+            {},
+          );
+          const total =
+            Math.round((derived.net_total + derived.tax_amount) * 100) / 100;
+          return {
+            total,
+            row: {
+              ...line(1, 9, 'Arroz', qty, derived.unit_price_net),
+              tax_amount: derived.tax_amount,
+              tax_rate: 19,
+              tax_type: 'iva',
+              prices_include_tax: inclusive,
+              discount_amount: derived.discount_total,
+              discount_percentage: discount.discount_percentage ?? 0,
+              purchase_order_item_taxes: derived.taxes.map((t: any) => ({
+                ...t,
+                tax_rate: t.rate,
+              })),
+            },
+          };
+        };
+        const edit = async (from: { total: number; row: any }, input: any) => {
+          const { tx } = setup({
+            total_amount: from.total,
+            purchase_order_items: [from.row],
+          });
+          const plan = await service.applyDraftEdit(PO_ID, {
+            items: [{ product_id: 9, ...input }],
+          });
+          const { purchase_order_item_taxes, ...data } = writtenLine(tx);
+          return {
+            total: plan.total_after,
+            row: {
+              ...from.row,
+              ...data,
+              purchase_order_item_taxes: purchase_order_item_taxes.create,
+            },
+          };
+        };
+
+        it.each([
+          [1000, 1, 12, 12000],
+          [6928, 1, 12, 83136],
+          [5000, 1, 24, 120000],
+        ])('$%s con IVA incluido, de %s a %s', async (price, from, to, expected) => {
+          const { total, row } = await edit(created(price, from, true), { quantity: to });
+          expect(total).toBe(expected);
+          expect(row.purchase_order_item_taxes[0].is_inclusive).toBe(true);
+          expect(row.prices_include_tax).toBe(true);
+        });
+
+        it('ir y volver deja la línea como estaba', async () => {
+          const start = created(34200, 1887, true);
+          const one = await edit(start, { quantity: 1 });
+          expect(one.total).toBe(34200);
+          const back = await edit(one, { quantity: 1887 });
+          expect(back.total).toBe(64535400);
+          expect(back.row.tax_amount).toBe(start.row.tax_amount);
+          expect(back.row.unit_price_net).toBe(start.row.unit_price_net);
+        });
+
+        it.each([
+          ['IVA incluido', true, {}],
+          ['IVA incluido y 10 %', true, { discount_percentage: 10 }],
+          ['IVA incluido y 7,5 %', true, { discount_percentage: 7.5 }],
+          ['IVA aparte y 10 %', false, { discount_percentage: 10 }],
+        ])('barrido de precios y cantidades: %s', async (_name, inclusive, discount) => {
+          const off: string[] = [];
+          for (const price of [33.33, 87.35, 999.99, 1000, 1887, 6928, 34205]) {
+            for (const [from, to] of [[1, 12], [3, 7], [7, 200], [24, 1]]) {
+              const wanted = created(price, to, inclusive, discount);
+              const got = await edit(created(price, from, inclusive, discount), {
+                quantity: to,
+              });
+              if (
+                got.total !== wanted.total ||
+                got.row.tax_amount !== wanted.row.tax_amount ||
+                got.row.discount_amount !== wanted.row.discount_amount
+              ) {
+                off.push(`${price}: ${from}→${to} dio ${got.total}, era ${wanted.total}`);
+              }
+            }
+          }
+          expect(off).toEqual([]);
+        });
+
+        it('un descuento en plata crece con la cantidad', async () => {
+          const { total, row } = await edit(
+            created(1000, 2, true, { discount_amount: 150 }),
+            { quantity: 20 },
+          );
+          expect(total).toBe(18500);
+          expect(row.discount_amount).toBe(1500);
+        });
+
+        it('cantidad y descuento juntos tampoco corren el total', async () => {
+          const { total } = await edit(created(1000, 1, true), {
+            quantity: 12,
+            discount_percentage: 10,
+          });
+          expect(total).toBe(10800);
+        });
+      });
+
       describe('centavos de una línea quitada o recalculada se van con ella', () => {
         const SALT = line(2, 10, 'Sal', 1, 50);
         // $50 × 1.000 con $100,01 de descuento: neto exacto $49.899,99.
@@ -5327,7 +5447,10 @@ describe('QUI-713: próximo pago y pago de cuota con cuotas materializadas', () 
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
       accounts_payable: { findFirst: jest.fn().mockResolvedValue(null) },
-      purchase_orders: { update: jest.fn().mockResolvedValue({}) },
+      purchase_orders: {
+        update: jest.fn().mockResolvedValue({}),
+        findUnique: jest.fn().mockResolvedValue({ total_amount: 1000 }),
+      },
     };
     prismaService = {
       purchase_orders: { findUnique: jest.fn(), findMany: jest.fn() },
@@ -5519,7 +5642,10 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
         findUnique: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
       },
-      purchase_orders: { update: jest.fn().mockResolvedValue({}) },
+      purchase_orders: {
+        update: jest.fn().mockResolvedValue({}),
+        findUnique: jest.fn().mockResolvedValue({ total_amount: 750000 }),
+      },
     };
     prismaService = {
       purchase_orders: {
@@ -6049,7 +6175,10 @@ describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta
         findUnique: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
       },
-      purchase_orders: { update: jest.fn().mockResolvedValue({}) },
+      purchase_orders: {
+        update: jest.fn().mockResolvedValue({}),
+        findUnique: jest.fn().mockResolvedValue({ total_amount: 1_190_000 }),
+      },
     };
     const prismaService = {
       purchase_orders: {
@@ -6137,6 +6266,22 @@ describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta
         amount: 1_190_000,
         withholding_breakdown: [LINE],
       }),
+    );
+  });
+
+  it('valida contra el total leído con la orden bloqueada, no contra el de antes', async () => {
+    // Una edición simultánea bajó la orden de 1.190.000 a 1.000.000.
+    tx.purchase_orders.findUnique.mockResolvedValue({ total_amount: 1_000_000 });
+    await expect(
+      service.registerPayment(100, {
+        amount: 1_190_000,
+        payment_date: '2027-02-04',
+        payment_method: 'cash',
+      } as any),
+    ).rejects.toThrow(/excedería el monto total/);
+    expect(tx.purchase_order_payments.create).not.toHaveBeenCalled();
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.purchase_orders.findUnique.mock.invocationCallOrder[0],
     );
   });
 
