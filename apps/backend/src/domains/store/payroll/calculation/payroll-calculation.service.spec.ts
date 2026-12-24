@@ -362,6 +362,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
     };
     const rules_service = {
       getUvtValueForYear: jest.fn().mockResolvedValue(UVT_2026),
+      getSalaryTable: jest.fn().mockResolvedValue(null),
     };
     const novelties_service = {
       findPendingForPeriod: jest.fn(),
@@ -590,7 +591,10 @@ describe('PayrollCalculationService — commercial month days and advances on re
     const service = new PayrollCalculationService(
       prisma,
       advances,
-      { getUvtValueForYear: jest.fn().mockResolvedValue(52374) } as any,
+      {
+        getUvtValueForYear: jest.fn().mockResolvedValue(52374),
+        getSalaryTable: jest.fn().mockResolvedValue(null),
+      } as any,
       {
         findPendingForPeriod: jest.fn().mockResolvedValue([]),
         attachToRun: jest.fn().mockResolvedValue(undefined),

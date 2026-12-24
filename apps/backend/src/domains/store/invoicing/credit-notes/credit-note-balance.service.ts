@@ -64,6 +64,7 @@ const BALANCE_ITEM_SELECT = {
   price_unit_quantity: true,
   unit_code: true,
   account_code: true,
+  iva_excluded: true,
   aiu_component: true,
   financial_source_line_id: true,
   stock_units_consumed: true,

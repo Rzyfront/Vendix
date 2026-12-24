@@ -278,6 +278,30 @@ function cancelledVatSteps(
   return { steps, out };
 }
 
+interface MixedInvoiceForExcludedBase {
+  invoice_items?: Array<{
+    iva_excluded: boolean;
+    tax_amount: unknown;
+    total_amount: unknown;
+  }>;
+}
+
+/**
+ * QUI-1208 — base EXCLUIDA dentro de una factura que además lleva impuestos: los
+ * productos que estaban marcados «Excluido de IVA» al facturar. Una línea sin
+ * impuesto que nadie marcó no se adivina.
+ */
+export function mixedInvoiceExcludedBase(
+  invoice: MixedInvoiceForExcludedBase,
+): Prisma.Decimal {
+  return (invoice.invoice_items ?? [])
+    .filter((item) => item.iva_excluded && Number(item.tax_amount) === 0)
+    .reduce(
+      (sum, item) => sum.plus(new Prisma.Decimal(String(item.total_amount))),
+      new Prisma.Decimal(0),
+    );
+}
+
 @Injectable()
 export class TaxDeclarationDraftService {
   constructor(
@@ -1199,7 +1223,18 @@ export class TaxDeclarationDraftService {
           { invoice_type: 'pos_equivalent_document' },
         ],
       },
-      include: { invoice_taxes: true, supplier: true },
+      include: {
+        invoice_taxes: true,
+        supplier: true,
+        // QUI-1208: líneas excluidas dentro de una factura con otros impuestos.
+        invoice_items: {
+          select: {
+            iva_excluded: true,
+            tax_amount: true,
+            total_amount: true,
+          },
+        },
+      },
       orderBy: { issue_date: 'asc' },
     });
 
@@ -1409,6 +1444,10 @@ export class TaxDeclarationDraftService {
       ) {
         const subtotal = this.parseFiniteMoney(invoice.subtotal_amount);
         if (subtotal) excludedBase = excludedBase.plus(subtotal.mul(direction.sign));
+      } else if (direction.line_type === 'vat_generated') {
+        excludedBase = excludedBase.plus(
+          mixedInvoiceExcludedBase(invoice).mul(direction.sign),
+        );
       }
       if (!hasUsableVatRow) continue;
       const signedTax = invoiceTax.mul(direction.sign);

@@ -89,7 +89,7 @@
           </app-multi-selector>
           <button
             type="button"
-            (click)="isTaxCategoryCreateOpen.set(true)"
+            (click)="openTaxCreate(null)"
             class="p-2 text-gray-500 hover:bg-gray-100 border border-gray-300 bg-surface mb-0.5"
             style="border-radius: var(--radius-sm)"
           >
@@ -127,6 +127,15 @@
         }
         <small class="text-xs text-gray-400 mt-0.5 block">Opcional</small>
       </div>
+
+      @if (isOpen()) {
+        <app-fiscal-category-picker
+          [form]="productForm"
+          [taxCategories]="taxCatalog()"
+          [vatBlocked]="isVatBlocked()"
+          (createTax)="openTaxCreate($event)"
+        ></app-fiscal-category-picker>
+      }
 
 
       <!-- Contabilidad (opcional, plegada) -->
@@ -251,6 +260,7 @@
 <app-tax-quick-create
   [isOpen]="isTaxCategoryCreateOpen()"
   (isOpenChange)="isTaxCategoryCreateOpen.set($event)"
+  [prefill]="taxPrefill()"
   (created)="onTaxCategoryCreated($event)"
   (cancel)="isTaxCategoryCreateOpen.set(false)"
 >

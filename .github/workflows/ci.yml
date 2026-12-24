@@ -381,6 +381,7 @@ jobs:
           src/domains/superadmin/accounting/journal-entries/journal-entries.service.spec.ts
           src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
           src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
+          src/domains/superadmin/subscriptions/fiscal/platform-invoicing.service.spec.ts
 
   # Carril «Importador» (u0-07, ODD importador-universal S22): cada fase
   # O0…O5 llega a develop como PR de feat/importador-universal, que cambia
@@ -1447,6 +1448,18 @@ jobs:
           --include='**/fiscal-operations/utils/fiscal-checklist-route.util.spec.ts'
           --include='**/fiscal-operations/components/fiscal-dashboard.component.spec.ts'
           --include='**/super-admin/official-uvt/official-uvt.component.spec.ts'
+          --include='**/super-admin/official-fiscal/official-fiscal.component.spec.ts'
+          --include='**/super-admin/fiscal/invoicing/pages/invoices/platform-invoice-create.component.spec.ts'
+          --include='**/super-admin/official-fiscal/components/official-version-form-modal.component.spec.ts'
+          --include='**/super-admin/official-fiscal/components/reference-documents.component.spec.ts'
+          --include='**/shared/official-fiscal/official-fiscal.model.spec.ts'
+          --include='**/store/withholding-tax/components/official-concepts-modal.component.spec.ts'
+          --include='**/store/invoicing/components/invoice-create/invoice-withholding-catalog.service.spec.ts'
+          --include='**/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts'
+          --include='**/store/taxes/components/reference-documents-card/reference-documents-card.component.spec.ts'
+          --include='**/store/products/components/fiscal-category-picker.component.spec.ts'
+          --include='**/store/inventory/pop/services/pop-cart.service.spec.ts'
+          --include='**/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts'
           --include='**/core/models/fiscal-status.model.spec.ts'
           --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
           --include='**/api-partner/documents/documents-page.component.spec.ts'
