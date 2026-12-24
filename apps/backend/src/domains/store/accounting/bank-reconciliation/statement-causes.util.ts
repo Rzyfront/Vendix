@@ -6,10 +6,14 @@
 import {
   MATCH_DAYS,
   NEIGHBOR_DAYS,
+  ProposedMatch,
   ReconciliationSupport,
   StatementLine,
+  suggestMatches,
+  suggestRecorded,
   supportKey,
   toCents,
+  wholeGroups,
 } from './statement-matching.util';
 
 /** Origen de los asientos que registra la conciliación al aprobar un ajuste. */
@@ -215,6 +219,8 @@ export interface AdjustmentDraft {
   /** Igual mientras no cambie el concepto, el sentido ni su origen. */
   key: string;
   concept: AdjustmentConcept;
+  /** Mes en el que se contabiliza, `YYYY-MM`, si junta varios movimientos. */
+  month?: string;
   line_ids: number[];
   /** Registros que se cruzan junto con el ajuste. */
   supports: ReconciliationSupport[];
@@ -244,11 +250,17 @@ export interface LineCause {
   source: 'rules' | 'ai';
 }
 
+/** Movimiento pendiente, con lo que la IA dijo de él si se le preguntó. */
+export type PendingLine = StatementLine & {
+  ai_cause?: string | null;
+  ai_confidence?: number | null;
+};
+
 export interface CauseInput {
+  /** Primer día del periodo: lo de antes se contabiliza en ese mes. */
+  period_start: string;
   /** Movimientos pendientes que no tienen con qué cruzarse. */
-  lines: Array<
-    StatementLine & { ai_cause?: string | null; ai_confidence?: number | null }
-  >;
+  lines: PendingLine[];
   /** Movimientos ya cruzados aquí, para reconocer un cobro repetido. */
   matched: StatementLine[];
   /** Registros libres. */
@@ -260,9 +272,90 @@ export interface CauseInput {
   discarded: ReadonlySet<string>;
 }
 
+/** La causa que dio la IA, si cabe en el sentido del movimiento. */
+const aiConceptOf = (line: PendingLine): BankConcept | null => {
+  const concept = BANK_CONCEPTS.find((item) => item === line.ai_cause);
+  return concept && fitsDirection(concept, line.type) ? concept : null;
+};
+
+/** Registros con los que se puede contar para armar un ajuste. */
+const usable = (item: ReconciliationSupport): boolean =>
+  item.selectable && !item.opening && !item.later && !item.closed_period;
+
+/**
+ * Con qué se podría cruzar cada pendiente. Lo que aparece aquí no se ajusta:
+ * un ajuste de algo que ya está en los libros lo contaría dos veces.
+ */
+export function suggestPending(
+  lines: PendingLine[],
+  supports: ReconciliationSupport[],
+  /** Sin contabilidad no hay ajustes que duplicar: basta lo cercano. */
+  adjustable: boolean,
+): {
+  suggestions: Map<number, ProposedMatch[]>;
+  /** Registros con un candidato cercano: no arman otro ajuste. */
+  reserved: Set<string>;
+} {
+  const suggestions = suggestMatches(lines, supports);
+  const reserved = new Set(
+    [...suggestions.values()]
+      .flat()
+      .flatMap((match) =>
+        match.supports.map(({ kind, id }) => supportKey(kind, id)),
+      ),
+  );
+  if (!adjustable) return { suggestions, reserved };
+  const add = (match: ProposedMatch) => {
+    for (const id of match.line_ids) {
+      suggestions.set(id, [...(suggestions.get(id) ?? []), match]);
+    }
+  };
+
+  // Un abono de tarjetas no se ajusta completo, solo su comisión.
+  const by_id = new Map(lines.map((line) => [line.id, line]));
+  suggestRecorded(
+    lines.filter((line) => conceptOf(line) || !isAcquirer(line)),
+    supports,
+    suggestions,
+    (item) => {
+      const line = by_id.get(item.id);
+      return conceptOf(item) ?? (line ? aiConceptOf(line) : null);
+    },
+  ).forEach(add);
+
+  const { card } = claimsOf(
+    lines.filter((line) => !suggestions.has(line.id)),
+    supports.filter(
+      (item) => usable(item) && !reserved.has(supportKey(item.kind, item.id)),
+    ),
+  );
+  for (const [id, sales] of card) {
+    const fee = feeOf(by_id.get(id)!, sales);
+    supports
+      .filter(
+        (item) => item.selectable && !item.opening && -signed(item) === fee,
+      )
+      .slice(0, 3)
+      .forEach((item) =>
+        add({
+          line_ids: [id],
+          supports: [...sales, item],
+          rule: 'group',
+          confidence: 0.3,
+          reason: 'Las ventas menos un registro igual a lo descontado',
+        }),
+      );
+  }
+  return { suggestions, reserved };
+}
+
+/** Lo que el banco descontó de esas ventas, en centavos. */
+const feeOf = (line: StatementLine, sales: ReconciliationSupport[]): number =>
+  sales.reduce((sum, item) => sum + signed(item), 0) - signed(line);
+
 /**
  * Causa de cada movimiento sin explicar y ajustes que se proponen. Un ajuste
- * por concepto (P6): todas las comisiones del periodo van en un asiento.
+ * por concepto y mes (P6): cada mes queda con su gasto.
  */
 export function explainLines(input: CauseInput): {
   causes: Map<number, LineCause>;
@@ -270,11 +363,13 @@ export function explainLines(input: CauseInput): {
 } {
   const causes = new Map<number, LineCause>();
   const drafts = new Map<string, AdjustmentDraft>();
-  const available = input.supports.filter(
-    (item) =>
-      item.selectable && !item.opening && !item.later && !item.closed_period,
-  );
-  const claims = claimsOf(input.lines, available);
+  const claims = claimsOf(input.lines, input.supports.filter(usable));
+  const recorded_fees = recordedFees(input.lines, claims.card, input.supports);
+  const monthOf = (line: StatementLine): string =>
+    (line.date < input.period_start ? input.period_start : line.date).slice(
+      0,
+      7,
+    );
 
   const explain = (
     line: StatementLine,
@@ -307,7 +402,8 @@ export function explainLines(input: CauseInput): {
     if (concept) {
       propose(line, {
         ...alone,
-        key: `${concept}:${line.type}`,
+        key: `${concept}:${line.type}:${monthOf(line)}`,
+        month: monthOf(line),
         concept,
         source: 'rules',
         confidence: 0.95,
@@ -366,7 +462,15 @@ export function explainLines(input: CauseInput): {
 
     if (isAcquirer(line)) {
       const sales = claims.card.get(line.id);
-      if (sales) {
+      const recorded = recorded_fees.get(line.id);
+      if (recorded) {
+        explain(
+          line,
+          'missing_support',
+          'Comisión posiblemente registrada',
+          `${recorded.label} suma lo descontado en varios abonos. Revísalo antes de registrar otro ajuste`,
+        );
+      } else if (sales) {
         const total = sales.reduce((sum, item) => sum + signed(item), 0);
         propose(line, {
           key: `card_fee:${line.id}`,
@@ -399,12 +503,13 @@ export function explainLines(input: CauseInput): {
       continue;
     }
 
-    const ai_cause = BANK_CONCEPTS.find((item) => item === line.ai_cause);
-    if (ai_cause && fitsDirection(ai_cause, line.type)) {
+    const ai_cause = aiConceptOf(line);
+    if (ai_cause) {
       propose(line, {
         ...alone,
         // Aparte de lo que se reconoce por regla: se aprueba por separado.
-        key: `${ai_cause}:${line.type}:ai`,
+        key: `${ai_cause}:${line.type}:${monthOf(line)}:ai`,
+        month: monthOf(line),
         concept: ai_cause,
         source: 'ai',
         confidence: Number(line.ai_confidence ?? 0),
@@ -485,6 +590,39 @@ function claimsOf(lines: StatementLine[], supports: ReconciliationSupport[]) {
   for (const [id, item] of rounding) if (!sole(item)) rounding.delete(id);
   for (const [id, items] of card) if (!items.every(sole)) card.delete(id);
   return { rounding, card };
+}
+
+/**
+ * Abonos cuya comisión ya parece estar en los libros en un solo total. No se
+ * pueden cruzar juntos (varios abonos con varias ventas), pero tampoco se
+ * propone registrarla otra vez.
+ */
+function recordedFees(
+  lines: StatementLine[],
+  card: Map<number, ReconciliationSupport[]>,
+  supports: ReconciliationSupport[],
+): Map<number, ReconciliationSupport> {
+  const fees = lines.flatMap((line) => {
+    const sales = card.get(line.id);
+    return sales
+      ? {
+          id: line.id,
+          date: line.date,
+          cents: feeOf(line, sales),
+          channel: null,
+        }
+      : [];
+  });
+  const found = new Map<number, ReconciliationSupport>();
+  for (const support of supports) {
+    if (support.type !== 'debit' || !support.selectable || support.opening) {
+      continue;
+    }
+    for (const group of wholeGroups(toCents(support.amount), fees)) {
+      group.forEach(({ id }) => found.set(id, support));
+    }
+  }
+  return found;
 }
 
 /**

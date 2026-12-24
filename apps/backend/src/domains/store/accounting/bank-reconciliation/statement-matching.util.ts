@@ -380,7 +380,7 @@ function matchSameValue(
 
 // ─── Grupos ──────────────────────────────────────────────────────────
 
-interface GroupItem {
+export interface GroupItem {
   date: string;
   cents: number;
   channel: string | null;
@@ -391,7 +391,10 @@ interface GroupItem {
  * lo de un mismo medio en esos días, con suma exacta. Una suma casual de
  * cualquier subconjunto no basta para cruzar.
  */
-function wholeGroups<T extends GroupItem>(target: number, pool: T[]): T[][] {
+export function wholeGroups<T extends GroupItem>(
+  target: number,
+  pool: T[],
+): T[][] {
   const found = new Map<string, T[]>();
   const sizes = new Map<string, number>();
   for (const { channel } of pool) {
@@ -724,6 +727,99 @@ export function suggestMatches(
     );
   }
   return result;
+}
+
+/**
+ * Lo que puede estar ya en los libros con otra fecha: quien registra las
+ * comisiones a fin de mes, una por una o en un total, no las tiene cerca del
+ * día del banco. Mira todos los registros a la vista y solo sugiere: decide una
+ * persona. `costOf` dice qué costo del banco es un movimiento o un registro.
+ */
+export function suggestRecorded(
+  lines: StatementLine[],
+  supports: ReconciliationSupport[],
+  known: ReadonlyMap<number, ProposedMatch[]>,
+  costOf: (
+    item: Pick<StatementLine, 'id' | 'description' | 'type'>,
+  ) => string | null,
+): ProposedMatch[] {
+  const available = supports.filter(
+    (support) => support.selectable && !support.opening,
+  );
+  const found = new Map<string, ProposedMatch>();
+  const add = (match: ProposedMatch) =>
+    found.set(matchSignature(match.line_ids, match.supports.map(keyOf)), match);
+
+  const by_value = groupBy(available, valueKey);
+  const loose = lines.filter((line) => !known.has(line.id));
+  for (const line of loose) {
+    [...(by_value.get(valueKey(line)) ?? [])]
+      .sort(
+        (a, b) => daysApart(line.date, a.date) - daysApart(line.date, b.date),
+      )
+      .slice(0, MAX_SUGGESTIONS)
+      .forEach((support) =>
+        add({
+          line_ids: [line.id],
+          supports: [support],
+          rule: 'approximate',
+          confidence: 0.3,
+          reason: pairReason(line, support),
+        }),
+      );
+  }
+
+  // Un total por concepto, o de todos los costos del banco juntos. Con y sin
+  // lo que ya tiene un candidato: ese parecido puede ser casual.
+  const costs = lines.flatMap((line) => {
+    const cost = costOf(line);
+    return cost ? { ...asGroupLine(line), channel: null, cost } : [];
+  });
+  const alone = costs.filter(
+    ({ line }) => !known.has(line.id) && !by_value.has(valueKey(line)),
+  );
+  for (const set of alone.length === costs.length ? [costs] : [costs, alone]) {
+    const pools = [
+      ...groupBy(set, ({ line, cost }) => `${line.type}|${cost}`).values(),
+      ...groupBy(set, ({ line }) => line.type).values(),
+    ];
+    for (const pool of pools) {
+      for (const support of available) {
+        if (support.type !== pool[0].line.type) continue;
+        wholeGroups(toCents(support.amount), pool)
+          .slice(0, MAX_GROUP_SUGGESTIONS)
+          .forEach((group) =>
+            add(
+              severalLines(
+                group.map((item) => item.line),
+                support,
+              ),
+            ),
+          );
+      }
+    }
+  }
+
+  // Un solo cobro del banco, registrado por partes.
+  const recorded = available
+    .filter((support) => costOf({ ...support, id: 0 }) !== null)
+    .map((support) => ({ ...asGroupSupport(support), channel: null }));
+  for (const { line } of alone) {
+    wholeGroups(
+      toCents(line.amount),
+      recorded.filter(({ support }) => support.type === line.type),
+    )
+      .slice(0, MAX_GROUP_SUGGESTIONS)
+      .forEach((group) =>
+        add(
+          severalSupports(
+            line,
+            group.map((item) => item.support),
+          ),
+        ),
+      );
+  }
+  return [...found.values()];
 }
 
 export interface RepeatableRow {

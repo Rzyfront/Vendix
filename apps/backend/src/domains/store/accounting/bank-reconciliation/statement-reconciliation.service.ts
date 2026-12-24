@@ -35,8 +35,10 @@ import {
   AdjustmentConcept,
   CONCEPT_LABELS,
   CardFeePart,
+  PendingLine,
   ROUNDING_SOURCE,
   cardFeePartLabel,
+  suggestPending,
 } from './statement-causes.util';
 import {
   MatchRule,
@@ -48,7 +50,6 @@ import {
   SupportKind,
   matchSignature,
   proposeMatches,
-  suggestMatches,
   supportKey,
   toCents,
   toDayString,
@@ -386,7 +387,7 @@ export class StatementReconciliationService {
     const suggestions =
       completed || (state.books && state.books.status !== 'ok')
         ? new Map<number, ProposedMatch[]>()
-        : suggestMatches(this.pendingLines(state), state.supports);
+        : this.suggestions(state).suggestions;
     const matched_by_line = new Map(
       state.matches.map((match) => [match.bank_transaction_id, match.id]),
     );
@@ -2546,6 +2547,20 @@ export class StatementReconciliationService {
         ...this.toStatementLine(line),
         ...(state.carried_line_ids.has(line.id) && { carried: true }),
       }));
+  }
+
+  /** Pendientes y con qué se podrían cruzar: la pantalla y los ajustes leen lo mismo. */
+  suggestions(state: ReconciliationState) {
+    const read = new Map(state.lines.map((line) => [line.id, line]));
+    const lines: PendingLine[] = this.pendingLines(state).map((line) => ({
+      ...line,
+      ai_cause: read.get(line.id)?.ai_cause ?? null,
+      ai_confidence: Number(read.get(line.id)?.ai_confidence ?? 0),
+    }));
+    return {
+      lines,
+      ...suggestPending(lines, state.supports, state.basis === 'ledger'),
+    };
   }
 
   private undoneMatches(reconciliation: ReconciliationRow): Set<string> {

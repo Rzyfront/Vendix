@@ -41,6 +41,7 @@ import {
   ReconciliationSupport,
   StatementLine,
   suggestMatches,
+  supportKey,
   toCents,
   toDayString,
 } from './statement-matching.util';
@@ -89,6 +90,14 @@ interface EntryPart {
 const signed = (line: Pick<StatementLine, 'type' | 'amount'>): number =>
   (line.type === 'credit' ? 1 : -1) * toCents(line.amount);
 
+/** `2026-11` → `noviembre de 2026`. */
+const monthLabel = (month: string): string =>
+  new Intl.DateTimeFormat('es-CO', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${month}-01`));
+
 /**
  * QUI-1330 (E3) — causas de lo que no cruza y ajustes contables. Las
  * propuestas se calculan al leer; un asiento existe solo cuando una persona
@@ -127,6 +136,9 @@ export class ReconciliationAdjustmentsService {
       this.suggestedAccounts(analysis?.drafts ?? []),
       analysis ? this.ai.status() : ('off' as const),
     ]);
+    const several_months =
+      toDayString(reconciliation.period_start).slice(0, 7) !==
+      toDayString(reconciliation.period_end).slice(0, 7);
     const lines = new Map((state?.lines ?? []).map((line) => [line.id, line]));
     return {
       can_adjust: ready && state.basis === 'ledger',
@@ -149,7 +161,12 @@ export class ReconciliationAdjustmentsService {
       proposals: (analysis?.drafts ?? []).map((draft) => ({
         key: draft.key,
         concept: draft.concept,
-        label: CONCEPT_LABELS[draft.concept],
+        label: [
+          CONCEPT_LABELS[draft.concept],
+          several_months && draft.month && monthLabel(draft.month),
+        ]
+          .filter(Boolean)
+          .join(' · '),
         reason: draft.reason,
         source: draft.source,
         confidence: draft.confidence,
@@ -375,24 +392,13 @@ export class ReconciliationAdjustmentsService {
     state: ReconciliationState,
     db: Db,
   ): Promise<Analysis> {
-    const pending = this.statement.pendingLines(state);
     // Lo que tiene con qué cruzarse no se ajusta: se cruza.
-    const suggestions = suggestMatches(pending, state.supports);
-    const read = new Map(state.lines.map((line) => [line.id, line]));
-    const lines = pending
-      .filter((line) => !suggestions.has(line.id))
-      .map((line) => ({
-        ...line,
-        ai_cause: read.get(line.id)?.ai_cause ?? null,
-        ai_confidence: Number(read.get(line.id)?.ai_confidence ?? 0),
-      }));
-    const suggested = new Set(
-      [...suggestions.values()]
-        .flat()
-        .flatMap((match) =>
-          match.supports.map(({ kind, id }) => `${kind}:${id}`),
-        ),
-    );
+    const {
+      lines: pending,
+      suggestions,
+      reserved,
+    } = this.statement.suggestions(state);
+    const lines = pending.filter((line) => !suggestions.has(line.id));
     const [others, candidates, discarded] = await Promise.all([
       state.basis === 'ledger'
         ? this.otherAccountLines(reconciliation, policy, lines, db)
@@ -404,12 +410,13 @@ export class ReconciliationAdjustmentsService {
       }),
     ]);
     const { causes, drafts } = explainLines({
+      period_start: toDayString(reconciliation.period_start),
       lines,
       matched: state.matches.map((match) =>
         this.statement.toStatementLine(match.bank_transaction),
       ),
       supports: state.supports.filter(
-        ({ kind, id }) => !suggested.has(`${kind}:${id}`),
+        ({ kind, id }) => !reserved.has(supportKey(kind, id)),
       ),
       other_accounts: others,
       unrecorded: new Set(candidates.keys()),
@@ -520,7 +527,11 @@ export class ReconciliationAdjustmentsService {
     organization_id: number,
   ): Promise<OtherAccountLine[]> {
     if (lines.length === 0) return lines;
-    const days = lines.map((line) => Date.parse(line.date));
+    // El mes completo: también se registra días después o a fin de mes.
+    const dates = lines.map((line) => line.date).sort();
+    const from = new Date(`${dates[0].slice(0, 7)}-01`);
+    const to = new Date(`${dates[dates.length - 1].slice(0, 7)}-01`);
+    to.setUTCMonth(to.getUTCMonth() + 1);
     const account_ids = [...new Set(lines.map((line) => line.account_id))];
     const all = this.prisma.withoutScope();
     const entries = await all.accounting_entries.findMany({
@@ -528,8 +539,8 @@ export class ReconciliationAdjustmentsService {
         organization_id,
         status: 'posted',
         entry_date: {
-          gte: new Date(Math.min(...days) - NEIGHBOR_DAYS * DAY_MS),
-          lt: new Date(Math.max(...days) + (NEIGHBOR_DAYS + 1) * DAY_MS),
+          gte: new Date(from.getTime() - NEIGHBOR_DAYS * DAY_MS),
+          lt: new Date(to.getTime() + NEIGHBOR_DAYS * DAY_MS),
         },
         accounting_entry_lines: { some: { account_id: { in: account_ids } } },
       },
@@ -581,7 +592,9 @@ export class ReconciliationAdjustmentsService {
             .filter((line) => line.account_id === account_id)
             .reduce(
               (total, line) =>
-                total + toCents(line.debit_amount) - toCents(line.credit_amount),
+                total +
+                toCents(line.debit_amount) -
+                toCents(line.credit_amount),
               0,
             );
           if (
@@ -607,10 +620,16 @@ export class ReconciliationAdjustmentsService {
         }),
       ]),
     );
-    return lines.filter(
-      (line) =>
-        !suggestMatches([line], free.get(line.account_id) ?? []).has(line.id),
-    );
+    return lines.filter((line) => {
+      const supports = free.get(line.account_id) ?? [];
+      return (
+        !supports.some(
+          (item) =>
+            item.type === line.type &&
+            toCents(item.amount) === toCents(line.amount),
+        ) && !suggestMatches([line], supports).has(line.id)
+      );
+    });
   }
 
   /** P8: ventas y cartera pendientes por el valor de un abono sin registrar. */

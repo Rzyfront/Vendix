@@ -33,6 +33,7 @@ const support = (
 });
 const explain = (input: Partial<CauseInput>) =>
   explainLines({
+    period_start: '2026-11-01',
     lines: [],
     matched: [],
     supports: [],
@@ -112,8 +113,8 @@ describe('explainLines', () => {
     expect(
       drafts.map(({ key, cents, line_ids }) => [key, cents, line_ids]),
     ).toEqual([
-      ['bank_fee:debit', -1_200_000, [1, 2]],
-      ['gmf:debit', -40_000, [3]],
+      ['bank_fee:debit:2026-11', -1_200_000, [1, 2]],
+      ['gmf:debit:2026-11', -40_000, [3]],
     ]);
     expect(causes.get(3)).toMatchObject({ label: '4×1000', source: 'rules' });
   });
@@ -221,6 +222,21 @@ describe('explainLines', () => {
     });
   });
 
+  it('lo que viene de un periodo anterior se contabiliza con el primer mes', () => {
+    const fee = { type: 'debit', description: 'CUOTA DE MANEJO' } as const;
+    const { drafts } = explain({
+      lines: [
+        line({ ...fee, date: '2026-10-28', carried: true }),
+        line({ ...fee, id: 2, date: '2026-11-28' }),
+        line({ ...fee, id: 3, date: '2026-12-28' }),
+      ],
+    });
+    expect(drafts).toMatchObject([
+      { month: '2026-11', line_ids: [1, 2] },
+      { month: '2026-12', line_ids: [3] },
+    ]);
+  });
+
   describe('traslado entre cuentas propias', () => {
     const out = line({ type: 'debit', description: 'TRANSFERENCIA' });
     const other = {
@@ -265,7 +281,7 @@ describe('explainLines', () => {
 
     it('va aparte de lo reconocido por regla y marcada', () => {
       expect(one(asked('gmf').drafts)).toMatchObject({
-        key: 'gmf:debit:ai',
+        key: 'gmf:debit:2026-11:ai',
         source: 'ai',
         confidence: 0.8,
       });

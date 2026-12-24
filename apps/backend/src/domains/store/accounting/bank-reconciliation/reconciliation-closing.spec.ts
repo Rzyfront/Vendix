@@ -97,7 +97,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(can_adjust).toBe(true);
       expect(proposals).toMatchObject([
         {
-          key: 'gmf:debit',
+          key: 'gmf:debit:2026-11',
           label: '4×1000',
           amount: -400,
           bank_transaction_ids: [2, 3],
@@ -112,7 +112,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
 
     it('al aprobar queda un solo asiento cuadrado, cruzado con sus movimientos y con su rastro', async () => {
       await world.matching.autoMatch(1);
-      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
 
       expect(entries()).toHaveLength(2);
       const entry = entries()[1];
@@ -160,7 +160,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     });
 
     it('doble clic: dos aprobaciones a la vez dejan un solo asiento', async () => {
-      const item = await choose('gmf:debit');
+      const item = await choose('gmf:debit:2026-11');
       // La base atiende de a una por cuenta (bloqueo de la cuenta).
       const run = world.prisma.$transaction;
       let queue: Promise<unknown> = Promise.resolve();
@@ -185,8 +185,8 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       world.line(4, '2026-11-21', 900, 'debit', {
         description: 'COMISION TRANSFERENCIA',
       });
-      const gmf = await choose('gmf:debit');
-      const fee = await choose('bank_fee:debit');
+      const gmf = await choose('gmf:debit:2026-11');
+      const fee = await choose('bank_fee:debit:2026-11');
       await expect(
         world.adjustments.approve(1, [gmf, { ...fee, amount: -901 }]),
       ).rejects.toMatchObject(
@@ -202,7 +202,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     });
 
     it('la persona puede dejar un movimiento por fuera', async () => {
-      const item = await choose('gmf:debit');
+      const item = await choose('gmf:debit:2026-11');
       await world.adjustments.approve(1, [
         { ...item, bank_transaction_ids: [2], amount: -300 },
       ]);
@@ -214,7 +214,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     it('rechaza la cuenta del banco, una de agrupación o una inactiva', async () => {
       world.chartAccount(53, '53', 'Gastos', { accepts_entries: false });
       world.chartAccount(54, '54', 'Vieja', { is_active: false });
-      const item = await choose('gmf:debit');
+      const item = await choose('gmf:debit:2026-11');
       for (const account_id of [BANK_LEDGER_ACCOUNT, 53, 54, 9999]) {
         await expect(
           world.adjustments.approve(1, [{ ...item, account_id }]),
@@ -235,13 +235,13 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         status: 'closed',
       });
       await expect(
-        world.adjustments.approve(1, [await choose('gmf:debit')]),
+        world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]),
       ).rejects.toMatchObject(code(ErrorCodes.FISCAL_PERIOD_NOT_OPEN));
       expect(entries()).toHaveLength(1);
     });
 
     it('descartar lo guarda y no lo vuelve a proponer; sin asiento', async () => {
-      const { key, bank_transaction_ids } = await choose('gmf:debit');
+      const { key, bank_transaction_ids } = await choose('gmf:debit:2026-11');
       await world.adjustments.discard(1, { key, bank_transaction_ids });
       expect((await overview()).proposals).toEqual([]);
       expect(world.tables.bank_reconciliation_adjustments).toMatchObject([
@@ -276,7 +276,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     });
 
     it('no se deshace el cruce mientras su asiento siga contabilizado', async () => {
-      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
       const match = (await findOne()).matches[0];
       await expect(world.matching.unmatch(1, match.id)).rejects.toMatchObject(
         code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_POSTED),
@@ -287,7 +287,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     });
 
     it('con un ajuste aprobado no se puede eliminar la conciliación', async () => {
-      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
       await expect(world.reconciliations.remove(1)).rejects.toMatchObject(
         code(ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY),
       );
@@ -296,7 +296,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     it.each([true, false])(
       'con sus ajustes anulados sí se elimina y queda en la auditoría (interruptor: %s)',
       async (enabled) => {
-        await world.adjustments.approve(1, [await choose('gmf:debit')]);
+        await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
         await voidEntry(entries()[1].id);
         world.enabled = enabled;
         await world.reconciliations.remove(1);
@@ -327,7 +327,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
 
     it('si ya se cerró una vez no se elimina, aunque el ajuste esté anulado', async () => {
       await world.matching.autoMatch(1);
-      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
       await world.reconciliations.complete(1);
       await world.statement.reopen(1, 'Corregir');
       await voidEntry(entries()[1].id);
@@ -339,7 +339,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
 
     it('corregir una cuenta mal elegida deja el mes con el gasto una sola vez', async () => {
       await world.matching.autoMatch(1);
-      const item = await choose('gmf:debit');
+      const item = await choose('gmf:debit:2026-11');
       await world.adjustments.approve(1, [{ ...item, account_id: FEES }]);
       await voidEntry(entries()[1].id);
       expect(entries()[2]).toMatchObject({
@@ -359,7 +359,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     });
 
     it('tampoco con el interruptor apagado: lo dice claro', async () => {
-      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
       world.enabled = false;
       await expect(world.reconciliations.remove(1)).rejects.toMatchObject(
         code(ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY),
@@ -394,7 +394,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         () =>
           world.adjustments.approve(7, [
             {
-              key: 'gmf:debit',
+              key: 'gmf:debit:2026-11',
               bank_transaction_ids: [],
               account_id: 1,
               amount: 1,
@@ -405,6 +405,165 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
           code(ErrorCodes.BANK_RECONCILIATION_NOT_FOUND),
         );
       }
+    });
+  });
+
+  describe('lo que ya está en los libros no se vuelve a proponer', () => {
+    const fee = (id: number, date: string, amount: number) =>
+      world.line(id, date, amount, 'debit', { description: 'CUOTA DE MANEJO' });
+    const suggestions = async () =>
+      (await findOne()).bank_transactions.map((line: any) =>
+        line.suggestions.map((item: any) => ({
+          line_ids: item.line_ids,
+          supports: item.supports.map((support: any) => support.id),
+        })),
+      );
+
+    it('una cuota del 5 registrada el 30: se cruza, no se ajusta', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      const item = await choose('bank_fee:debit:2026-11');
+      world.entry(1, '2026-11-30', -15_000);
+
+      expect((await findOne()).books.difference).toBe(0);
+      expect((await overview()).proposals).toEqual([]);
+      expect(await suggestions()).toEqual([[{ line_ids: [1], supports: [1] }]]);
+      // Lo que quedó en una pantalla vieja tampoco se contabiliza.
+      await expect(world.adjustments.approve(1, [item])).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED),
+      );
+      expect(entries()).toHaveLength(1);
+
+      await world.statement.matchGroup(1, {
+        bank_transaction_ids: [1],
+        supports: [{ kind: 'entry', id: 1 }],
+      });
+      expect((await findOne()).can_complete).toBe(true);
+    });
+
+    it('tres comisiones registradas el 30 en un solo asiento', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 4_000);
+      fee(2, '2026-11-12', 5_000);
+      fee(3, '2026-11-19', 6_000);
+      world.entry(1, '2026-11-30', -15_000);
+      expect((await overview()).proposals).toEqual([]);
+      const together = [{ line_ids: [1, 2, 3], supports: [1] }];
+      expect(await suggestions()).toEqual([together, together, together]);
+    });
+
+    it('la comisión, su IVA y el 4×1000 en un solo asiento; lo nuevo sí se propone', async () => {
+      world.reconciliation({ statement_balance: -20_000 });
+      fee(1, '2026-11-05', 10_000);
+      world.line(2, '2026-11-05', 1_900, 'debit', {
+        description: 'IVA COMISION',
+      });
+      world.line(3, '2026-11-12', 300, 'debit', { description: 'GMF' });
+      world.entry(1, '2026-11-28', -12_200);
+      expect((await overview()).proposals).toEqual([]);
+      fee(4, '2026-11-29', 7_800);
+      expect((await overview()).proposals).toMatchObject([
+        { bank_transaction_ids: [4], amount: -7_800 },
+      ]);
+    });
+
+    it('un cobro del banco registrado por partes', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-30', 15_000);
+      world.entry(1, '2026-11-05', -7_000, { description: 'Comisión banco' });
+      world.entry(2, '2026-11-12', -8_000, { description: 'Comisión banco' });
+      expect((await overview()).proposals).toEqual([]);
+    });
+
+    it('registrada a 3 días se cruza sola', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      world.entry(1, '2026-11-08', -15_000);
+      await world.matching.autoMatch(1);
+      expect((await findOne()).can_complete).toBe(true);
+      expect((await overview()).proposals).toEqual([]);
+    });
+
+    it('un registro de otro valor o en el otro sentido no la frena', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      world.entry(1, '2026-11-30', -15_001);
+      world.entry(2, '2026-11-30', 15_000);
+      expect((await overview()).proposals).toHaveLength(1);
+    });
+
+    it.each([
+      ['el pago propio', BANK_LEDGER_ACCOUNT, 'credit_amount'],
+      ['el abono del otro banco', 1120, 'debit_amount'],
+    ])(
+      'no es traslado si %s se registró 10 días después',
+      async (_, account_id, side) => {
+        world.account({ id: 101, chart_account_id: 1120, name: 'Davivienda' });
+        world.chartAccount(1120, '111010', 'Davivienda');
+        world.reconciliation({ statement_balance: -50_000 });
+        world.line(1, '2026-11-10', 50_000, 'debit', {
+          description: 'TRANSFERENCIA',
+        });
+        world.line(2, '2026-11-10', 50_000, 'credit', { bank_account_id: 101 });
+        expect((await overview()).proposals).toHaveLength(1);
+        const entry = world.entry(1, '2026-11-20', 50_000);
+        entry.accounting_entry_lines = [
+          { account_id, debit_amount: 0, credit_amount: 0, [side]: 50_000 },
+        ];
+        expect((await overview()).proposals).toEqual([]);
+      },
+    );
+
+    it('la comisión del datáfono, de un abono o de varios', async () => {
+      world.reconciliation({ statement_balance: 97_000 });
+      world.line(1, '2026-11-06', 97_000, 'credit', {
+        description: 'ABONO REDEBAN',
+      });
+      world.entry(1, '2026-11-05', 100_000);
+      expect((await overview()).proposals).toHaveLength(1);
+      world.entry(2, '2026-11-30', -3_000);
+      expect((await overview()).proposals).toEqual([]);
+      expect(await suggestions()).toEqual([
+        [{ line_ids: [1], supports: [1, 2] }],
+      ]);
+
+      world.line(2, '2026-11-20', 196_000, 'credit', {
+        description: 'ABONO REDEBAN',
+      });
+      world.entry(3, '2026-11-19', 200_000);
+      entries()[1].accounting_entry_lines.forEach((line: any) => {
+        if (Number(line.credit_amount) > 0) line.credit_amount = 7_000;
+      });
+      const result = await overview();
+      expect(result.proposals).toEqual([]);
+      expect(result.causes.map((cause) => cause.label)).toEqual([
+        'Comisión posiblemente registrada',
+        'Comisión posiblemente registrada',
+      ]);
+    });
+  });
+
+  describe('un ajuste por concepto y mes (P6)', () => {
+    it('en un periodo de dos meses cada mes queda con su gasto', async () => {
+      world.reconciliation({
+        period_end: day('2026-12-31'),
+        statement_balance: -15_000,
+      });
+      const description = 'CUOTA DE MANEJO';
+      world.line(1, '2026-11-05', 7_000, 'debit', { description });
+      world.line(2, '2026-12-05', 8_000, 'debit', { description });
+      expect((await overview()).proposals).toMatchObject([
+        { label: 'Comisión del banco · noviembre de 2026', amount: -7_000 },
+        { label: 'Comisión del banco · diciembre de 2026', amount: -8_000 },
+      ]);
+      await world.adjustments.approve(1, [
+        await choose('bank_fee:debit:2026-11'),
+        await choose('bank_fee:debit:2026-12'),
+      ]);
+      expect(entries()).toMatchObject([
+        { entry_date: day('2026-11-05'), total_debit: 7_000 },
+        { entry_date: day('2026-12-05'), total_debit: 8_000 },
+      ]);
     });
   });
 
@@ -472,22 +631,24 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     it('en un plan 2650 cada retención va a la suya y lo dudoso queda sin cuenta', async () => {
       plan2650();
       bankLines();
-      expect(await accountOf('withholding_source:debit')).toMatchObject({
-        code: '135515',
-      });
-      expect(await accountOf('withholding_vat:debit')).toMatchObject({
+      expect(await accountOf('withholding_source:debit:2026-11')).toMatchObject(
+        {
+          code: '135515',
+        },
+      );
+      expect(await accountOf('withholding_vat:debit:2026-11')).toMatchObject({
         code: '135517',
       });
-      expect(await accountOf('withholding_ica:debit')).toMatchObject({
+      expect(await accountOf('withholding_ica:debit:2026-11')).toMatchObject({
         code: '135518',
       });
-      expect(await accountOf('bank_fee:debit')).toMatchObject({
+      expect(await accountOf('bank_fee:debit:2026-11')).toMatchObject({
         code: '530515',
       });
       // 530530 es otra cosa en ese plan: elige la persona.
-      expect(await accountOf('gmf:debit')).toBeNull();
+      expect(await accountOf('gmf:debit:2026-11')).toBeNull();
       // Descontable o gasto: lo decide la persona.
-      expect(await accountOf('bank_fee_vat:debit')).toBeNull();
+      expect(await accountOf('bank_fee_vat:debit:2026-11')).toBeNull();
     });
 
     it('en el plan de Vendix sale la cuenta de siempre', async () => {
@@ -507,7 +668,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         ['gmf', '530530'],
         ['bank_fee', '530515'],
       ]) {
-        expect(await accountOf(`${concept}:debit`)).toMatchObject({
+        expect(await accountOf(`${concept}:debit:2026-11`)).toMatchObject({
           code: code_expected,
         });
       }
@@ -686,7 +847,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       await expect(
         world.adjustments.approve(1, [
           {
-            ...(await choose('gmf:debit')),
+            ...(await choose('gmf:debit:2026-11')),
             parts: [{ concept: 'card_fee', account_id: FEES, amount: 400 }],
           },
         ]),
@@ -949,7 +1110,11 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(world.ai_calls).toHaveLength(1);
       const { proposals, causes } = await overview();
       expect(proposals).toMatchObject([
-        { key: 'bank_fee:debit:ai', source: 'ai', bank_transaction_ids: [1] },
+        {
+          key: 'bank_fee:debit:2026-11:ai',
+          source: 'ai',
+          bank_transaction_ids: [1],
+        },
       ]);
       expect(
         causes.find((cause) => cause.bank_transaction_id === 2)?.kind,
@@ -1239,7 +1404,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       world.line(3, '2026-11-07', 7_000, 'credit', { description: 'ABC' });
       world.entry(1, '2026-11-05', 100_000);
       await world.matching.autoMatch(1);
-      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
       await world.reconciliations.complete(1, { note: 'Falta soporte' });
       const detail = await findOne();
       // El informe es la foto del cierre: un cambio posterior no lo toca.
