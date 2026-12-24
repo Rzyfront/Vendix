@@ -199,12 +199,13 @@ describe('expenses.tools · gastos', () => {
     expect(out.quedo.estado).toBe('pending');
   });
 
-  it('approve_expense: una solicitud rechazada sí es un error', async () => {
+  it.each([
+    ['rechazada', ErrorCodes.WORKFLOW_APPROVAL_REJECTED, /rechazada/],
+    ['ya usada', ErrorCodes.WORKFLOW_APPROVAL_USED, /ya se usó/],
+  ])('approve_expense: una aprobación %s sí es un error', async (_name, code, message) => {
     const { deps, byName } = buildTools();
-    deps.expenseFlowService.approve.mockRejectedValue(
-      new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_REJECTED),
-    );
-    expect((await run(byName.approve_expense, { expense_id: 9 })).error).toMatch(/rechazada/);
+    deps.expenseFlowService.approve.mockRejectedValue(new VendixHttpException(code));
+    expect((await run(byName.approve_expense, { expense_id: 9 })).error).toMatch(message);
   });
 
   it('create_expense rechaza una categoría inexistente antes de aprobar', async () => {

@@ -156,6 +156,7 @@ export const ErrorCodes = {
   WORKFLOW_PUBLIC_PAYLOAD_TOO_LARGE: { code: 'WORKFLOW_PUBLIC_PAYLOAD_TOO_LARGE', httpStatus: 413, devMessage: 'El formulario enviado es demasiado grande.' },
   // Candado de aprobación (flujos-adm P1.3)
   WORKFLOW_APPROVAL_PENDING: { code: 'WORKFLOW_APPROVAL_PENDING', httpStatus: 409, devMessage: 'Esta operación quedó pendiente de aprobación; se ejecuta cuando la solicitud se apruebe.' },
+  WORKFLOW_APPROVAL_USED: { code: 'WORKFLOW_APPROVAL_USED', httpStatus: 409, devMessage: 'Esta aprobación ya se usó; vuelve a intentar la operación para pedir otra.' },
   WORKFLOW_APPROVAL_REJECTED: { code: 'WORKFLOW_APPROVAL_REJECTED', httpStatus: 409, devMessage: 'La solicitud de aprobación de esta operación fue rechazada.' },
   WORKFLOW_APPROVAL_REQUIRED: { code: 'WORKFLOW_APPROVAL_REQUIRED', httpStatus: 409, devMessage: 'Esta operación necesita aprobación y no puede hacerse por esta ruta; usa la ruta que abre la solicitud.' },
   // Flujos P3 · T1

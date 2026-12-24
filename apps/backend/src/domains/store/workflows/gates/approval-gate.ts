@@ -430,9 +430,7 @@ export async function consumeApproval(
     data: { consumed_at: new Date() },
   });
   if (used.count === 0) {
-    throw new VendixHttpException(
-      ErrorCodes.WORKFLOW_APPROVAL_PENDING,
-      'Esta aprobación ya se usó; vuelve a intentar la operación para pedir otra.',
-    );
+    // Código propio: aquí no se envió ninguna solicitud.
+    throw new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_USED);
   }
 }

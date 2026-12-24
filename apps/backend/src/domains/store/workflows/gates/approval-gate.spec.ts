@@ -246,7 +246,7 @@ describe('approval gate (P1.3)', () => {
     await kit.prisma.$transaction((tx: any) => consumeApproval(tx, decision));
     await expect(
       kit.prisma.$transaction((tx: any) => consumeApproval(tx, decision)),
-    ).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'WORKFLOW_APPROVAL_PENDING' }) });
+    ).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'WORKFLOW_APPROVAL_USED' }) });
   });
 
   it('expense saved without its request (QUI-1270): approve opens it, answers 409 and does not write', async () => {

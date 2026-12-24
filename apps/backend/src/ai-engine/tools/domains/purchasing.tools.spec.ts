@@ -940,6 +940,24 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       },
     );
 
+    it.each(CASES)(
+      '%s: una aprobación ya usada no se anuncia como solicitud enviada',
+      async (_name, name, args, _peek, method) => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            getPayments: jest.fn().mockResolvedValue([]),
+            [method]: jest
+              .fn()
+              .mockRejectedValue(new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_USED)),
+          },
+        });
+        const answer = JSON.parse(await getTool(tools, name).handler!(args, CONTEXT));
+        expect(answer.error).toMatch(/ya se usó/);
+        expect(answer.resumen).toBeUndefined();
+      },
+    );
+
     it('una solicitud rechazada sí es un error', async () => {
       const { tools } = buildTools({
         purchaseOrdersService: {
