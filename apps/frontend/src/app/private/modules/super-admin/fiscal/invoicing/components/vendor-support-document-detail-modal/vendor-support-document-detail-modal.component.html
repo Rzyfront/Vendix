@@ -1,0 +1,158 @@
+<app-modal
+  [isOpen]="isOpen()"
+  (isOpenChange)="isOpen.set($event)"
+  (cancel)="isOpen.set(false)"
+  [title]="
+    document()?.fiscal_transmission?.document_number ?? 'Documento soporte'
+  "
+  [subtitle]="document() ? statusLabels[document()!.status] : ''"
+  size="lg"
+  [fullScreenOnMobile]="true"
+>
+  @if (document(); as doc) {
+    <div class="space-y-5 text-sm">
+      @if (showsDianReason() && doc.fiscal_transmission; as sent) {
+        <app-alert-banner
+          [variant]="doc.fiscal_outcome === 'uncertain' ? 'warning' : 'danger'"
+          [heading]="'DIAN: ' + outcomeLabels[doc.fiscal_outcome]"
+        >
+          <span class="break-words">{{ sent.error_message }}</span>
+        </app-alert-banner>
+      }
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <p class="text-text-secondary">Proveedor</p>
+          <p class="font-medium text-text-primary">{{ doc.vendor_name }}</p>
+          <p>{{ identification() }}</p>
+          @if (location()) {
+            <p>{{ location() }}</p>
+          }
+          @if (doc.vendor_email) {
+            <p class="break-all">{{ doc.vendor_email }}</p>
+          }
+        </div>
+        <dl class="space-y-1">
+          <div class="flex justify-between gap-3">
+            <dt class="text-text-secondary">Referencia</dt>
+            <dd class="text-right">{{ doc.invoice_number }}</dd>
+          </div>
+          <div class="flex justify-between gap-3">
+            <dt class="text-text-secondary">Fecha</dt>
+            <dd>{{ date(doc.issue_date) }}</dd>
+          </div>
+          @if (doc.due_date) {
+            <div class="flex justify-between gap-3">
+              <dt class="text-text-secondary">Vence</dt>
+              <dd>{{ date(doc.due_date) }}</dd>
+            </div>
+          }
+          <div class="flex justify-between gap-3">
+            <dt class="text-text-secondary">Cuenta contable</dt>
+            <dd>{{ doc.account_code }}</dd>
+          </div>
+          @if (doc.status !== 'pending') {
+            <div class="flex justify-between gap-3">
+              <dt class="text-text-secondary">DIAN</dt>
+              <dd>{{ outcomeLabels[doc.fiscal_outcome] }}</dd>
+            </div>
+          }
+        </dl>
+      </div>
+
+      @if (doc.items?.length) {
+        <ul class="divide-y divide-border rounded-xl border border-border">
+          @for (item of doc.items; track $index) {
+            <li class="flex justify-between gap-3 px-3 py-2">
+              <span class="min-w-0">{{ item.quantity }} × {{ item.description }}</span>
+              <span class="whitespace-nowrap">
+                {{ item.quantity * item.unit_price | currency }}
+              </span>
+            </li>
+          }
+        </ul>
+      }
+
+      <dl class="ml-auto w-full space-y-1 sm:max-w-xs">
+        <div class="flex justify-between">
+          <dt class="text-text-secondary">IVA</dt>
+          <dd>{{ doc.tax_amount ?? 0 | currency }}</dd>
+        </div>
+        <div class="flex justify-between font-semibold">
+          <dt>Total</dt>
+          <dd>{{ doc.total | currency }}</dd>
+        </div>
+        @for (line of doc.withholdings ?? []; track line.concept_id) {
+          <div class="flex justify-between">
+            <dt class="text-text-secondary">{{ line.name ?? 'Retención' }}</dt>
+            <dd>−{{ line.amount | currency }}</dd>
+          </div>
+        }
+      </dl>
+
+      @if (doc.fiscal_outcome === 'accepted' && doc.fiscal_transmission?.cuds) {
+        <p class="break-all text-xs text-text-secondary">
+          CUDS {{ doc.fiscal_transmission?.cuds }}
+        </p>
+      }
+      @if (canVoid() && doc.actions.void_blocked_reason; as reason) {
+        <p id="void-reason" class="text-xs text-text-secondary">
+          No se puede anular. {{ reason }}
+        </p>
+      }
+    </div>
+  }
+
+  <div slot="footer" class="flex flex-wrap justify-end gap-2">
+    @if (document(); as doc) {
+      @if (doc.has_pdf) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'attachment'" (clicked)="action.emit('attachment')">
+          <app-icon slot="icon" name="paperclip" [size]="14"></app-icon>
+          Adjunto
+        </app-button>
+      }
+      @if (doc.fiscal_outcome === 'accepted') {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'pdf'" (clicked)="action.emit('pdf')">
+          <app-icon slot="icon" name="download" [size]="14"></app-icon>
+          Descargar PDF
+        </app-button>
+      }
+      @if (canVoid()) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy() || !!doc.actions.void_blocked_reason" [loading]="busy() === 'void'" (clicked)="action.emit('void')">
+          <app-icon slot="icon" name="ban" [size]="14"></app-icon>
+          Anular
+        </app-button>
+      }
+      @if (doc.actions.can_edit) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'delete'" (clicked)="action.emit('delete')">
+          <app-icon slot="icon" name="trash-2" [size]="14"></app-icon>
+          Eliminar
+        </app-button>
+      }
+      @if (doc.actions.can_edit || doc.actions.can_correct) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" (clicked)="action.emit('edit')">
+          <app-icon slot="icon" name="pencil" [size]="14"></app-icon>
+          {{ doc.actions.can_edit ? 'Editar' : 'Corregir' }}
+        </app-button>
+      }
+      @if (doc.status === 'approved') {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'mark-paid'" (clicked)="action.emit('mark-paid')">
+          <app-icon slot="icon" name="dollar-sign" [size]="14"></app-icon>
+          Marcar pagado
+        </app-button>
+      }
+      @if (doc.status === 'pending') {
+        <app-button variant="primary" size="sm" [disabled]="!!busy()" [loading]="busy() === 'approve'" (clicked)="action.emit('approve')">
+          <app-icon slot="icon" name="check" [size]="14"></app-icon>
+          Aprobar
+        </app-button>
+      }
+      @if (doc.actions.can_transmit) {
+        <app-button variant="primary" size="sm" [disabled]="!!busy()" [loading]="busy() === 'transmit'" (clicked)="action.emit('transmit')">
+          <app-icon slot="icon" name="send" [size]="14"></app-icon>
+          {{ doc.fiscal_outcome === 'none' ? 'Enviar a la DIAN' : 'Reenviar a la DIAN' }}
+        </app-button>
+      }
+    }
+  </div>
+</app-modal>

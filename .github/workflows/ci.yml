@@ -1246,6 +1246,7 @@ jobs:
           --include='**/core/app-update/*.spec.ts'
           --include='**/shared/components/update-notice/update-notice.component.spec.ts'
           --include='**/shared/components/list-search-bar/list-search-bar.component.spec.ts' --include='**/shared/components/table/table.component.spec.ts'
+          --include='**/support-document/platform-support-document.component.spec.ts'
           --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
           --include='**/invoice-sections/invoice-section-aiu.logic.spec.ts'
           --include='**/interceptors/auth.interceptor.spec.ts'

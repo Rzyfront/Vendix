@@ -1,0 +1,356 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Subject, of, throwError } from 'rxjs';
+
+import {
+  DialogService,
+  ToastService,
+} from '../../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
+import type {
+  VendorSupportDocument,
+  VendorSupportFiscalTransmission,
+} from '../../../../subscriptions/interfaces/fiscal-billing.interface';
+import { FiscalBillingAdminService } from '../../../../subscriptions/services/fiscal-billing-admin.service';
+import { SuperadminFiscalService } from '../../../services/superadmin-fiscal.service';
+import { PlatformInvoicingStore } from '../../platform-invoicing.store';
+import { VendorSupportDocumentFormModalComponent } from '../../components/vendor-support-document-form-modal/vendor-support-document-form-modal.component';
+import { PlatformSupportDocumentComponent } from './platform-support-document.component';
+
+const doc = (
+  over: Partial<VendorSupportDocument> = {},
+): VendorSupportDocument => ({
+  id: 7,
+  status: 'approved',
+  vendor_document_type: '13',
+  vendor_nit: '1032456789',
+  vendor_nit_dv: null,
+  vendor_name: 'Ana Prueba',
+  vendor_person_type: '2',
+  vendor_country_code: 'CO',
+  vendor_department_name: 'Antioquia',
+  vendor_city_code: '05001',
+  vendor_city_name: 'Medellín',
+  vendor_address: 'Calle 1 # 2-3',
+  vendor_postal_code: null,
+  vendor_email: null,
+  invoice_number: 'CC-1',
+  issue_date: '2026-12-01T00:00:00.000Z',
+  items: [{ description: 'Diseño', quantity: 2, unit_price: 50000 }],
+  subtotal: '100000',
+  tax_rate: '0',
+  tax_amount: '0',
+  total: '100000',
+  withholdings: [],
+  withholding_amount: '0',
+  payment_form: '1',
+  payment_means_code: '47',
+  due_date: null,
+  account_code: '511095',
+  description: null,
+  has_pdf: false,
+  fiscal_outcome: 'none',
+  fiscal_transmission: null,
+  actions: {
+    can_edit: false,
+    can_correct: true,
+    can_transmit: true,
+    void_blocked_reason: null,
+  },
+  ...over,
+});
+
+const transmission = (outcome: string) =>
+  ({
+    id: 3,
+    source_id: 7,
+    document_number: 'VEDS1',
+    fiscal_outcome: outcome,
+    error_message: 'Dirección inválida',
+    vendor_support_document: { vendor_name: 'Ana Prueba', total: '100000' },
+  }) as unknown as VendorSupportFiscalTransmission;
+
+describe('Documento soporte de la plataforma', () => {
+  let api: jasmine.SpyObj<FiscalBillingAdminService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let ready: boolean;
+
+  const page = (list: unknown[]) =>
+    of({
+      data: list,
+      meta: { total: list.length, page: 1, limit: 10, totalPages: 1 },
+    }) as never;
+
+  beforeEach(() => {
+    ready = true;
+    api = jasmine.createSpyObj<FiscalBillingAdminService>('api', [
+      'getVendorSupportFiscalConfig',
+      'listVendorSupportTransmissions',
+      'listVendorSupportDocuments',
+      'getVendorSupportDocument',
+      'saveVendorSupportDocument',
+      'runVendorSupportDocumentAction',
+      'retryVendorSupportTransmission',
+      'deleteVendorSupportDocument',
+      'listWithholdingConcepts',
+    ]);
+    api.getVendorSupportFiscalConfig.and.callFake(
+      () =>
+        of({
+          credentials_ready: ready,
+          settings: {
+            is_enabled: true,
+            auto_transmit: false,
+            environment: 'test',
+            invoice_resolution_id: null,
+          },
+          stats: { accepted: 0, pending: 0, errors: 0 },
+        }) as never,
+    );
+    api.listVendorSupportDocuments.and.returnValue(page([doc()]));
+    api.listVendorSupportTransmissions.and.returnValue(
+      page([transmission('rejected')]),
+    );
+    api.getVendorSupportDocument.and.returnValue(of(doc()));
+    api.listWithholdingConcepts.and.returnValue(of([]));
+    toast = jasmine.createSpyObj<ToastService>('toast', [
+      'success',
+      'error',
+      'warning',
+      'info',
+    ]);
+    dialog = jasmine.createSpyObj<DialogService>('dialog', ['confirm']);
+
+    TestBed.configureTestingModule({
+      imports: [
+        PlatformSupportDocumentComponent,
+        VendorSupportDocumentFormModalComponent,
+      ],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: FiscalBillingAdminService, useValue: api },
+        {
+          provide: SuperadminFiscalService,
+          useValue: {
+            getSupportDocumentAccounts: () =>
+              of([{ code: '511095', name: 'Honorarios' }]),
+          },
+        },
+        { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: dialog },
+        {
+          provide: PlatformInvoicingStore,
+          useValue: {
+            loadResolutions: () => undefined,
+            resolutionOptions: () => [],
+            configured: signal(false),
+          },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'),
+            currencyFormatStyle: signal('comma_dot'),
+            currencyDecimals: signal(0),
+            resolution: signal('resolved'),
+            loadCurrency: () => Promise.resolve(),
+            format: (value: number) => `$${value}`,
+          },
+        },
+      ],
+    });
+  });
+
+  const text = (fixture: ComponentFixture<unknown>): string =>
+    (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  async function render() {
+    const fixture = TestBed.createComponent(PlatformSupportDocumentComponent);
+    await fixture.whenStable();
+    return fixture;
+  }
+
+  it('avisa de credenciales solo cuando le faltan al documento soporte', async () => {
+    expect(text(await render())).not.toContain('Sin credenciales DIAN');
+    ready = false;
+    expect(text(await render())).toContain('Sin credenciales DIAN');
+  });
+
+  it('muestra proveedor, total y motivo del rechazo en las transmisiones', async () => {
+    api.listVendorSupportDocuments.and.returnValue(page([]));
+    const shown = text(await render());
+    expect(shown).toContain('Ana Prueba');
+    expect(shown).toContain('$100000');
+    expect(shown).toContain('Dirección inválida');
+  });
+
+  it('un doble clic en «Enviar a la DIAN» envía una sola vez', async () => {
+    const pending = new Subject<unknown>();
+    api.runVendorSupportDocumentAction.and.returnValue(pending);
+    const { componentInstance: view } = await render();
+    const first = view.run('transmit', doc());
+    const second = view.run('transmit', doc());
+    api.getVendorSupportDocument.and.returnValue(
+      of(doc({ fiscal_outcome: 'accepted' })),
+    );
+    // Deja que la petición salga antes de responderla.
+    await new Promise((resolve) => setTimeout(resolve));
+    pending.next({});
+    pending.complete();
+    await Promise.all([first, second]);
+
+    expect(api.runVendorSupportDocumentAction).toHaveBeenCalledOnceWith(
+      7,
+      'transmit',
+    );
+    expect(toast.success).toHaveBeenCalledOnceWith(
+      'La DIAN aceptó el documento soporte',
+    );
+    expect(view.busy()).toBeNull();
+  });
+
+  it('si la emisión está apagada lo explica en vez de decir que se envió', async () => {
+    api.runVendorSupportDocumentAction.and.returnValue(
+      of({ skipped: true, reason: 'vendor_support_fiscal_disabled' }),
+    );
+    const { componentInstance: view } = await render();
+    await view.run('transmit', doc());
+    expect(toast.warning).toHaveBeenCalledWith(
+      jasmine.stringContaining('La emisión está apagada'),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('no anula ni elimina sin confirmar', async () => {
+    dialog.confirm.and.resolveTo(false);
+    const { componentInstance: view } = await render();
+    await view.run('void', doc());
+    await view.run('delete', doc({ status: 'pending' }));
+    expect(api.runVendorSupportDocumentAction).not.toHaveBeenCalled();
+    expect(api.deleteVendorSupportDocument).not.toHaveBeenCalled();
+    expect(view.busy()).toBeNull();
+  });
+
+  it('muestra el motivo del servidor cuando algo falla', async () => {
+    api.runVendorSupportDocumentAction.and.returnValue(
+      throwError(() => ({
+        error: {
+          error_code: 'SYS_CONFLICT_001',
+          message: 'Este documento soporte ya no se puede modificar.',
+        },
+      })),
+    );
+    const { componentInstance: view } = await render();
+    await view.run('approve', doc());
+    expect(toast.error).toHaveBeenCalledWith(
+      'Este documento soporte ya no se puede modificar.',
+      'Error',
+    );
+  });
+
+  it('solo ofrece reintentar lo que la DIAN no tiene aceptado ni en curso', async () => {
+    const { componentInstance: view } = await render();
+    const retryable = (outcome: string) => view.canRetry(transmission(outcome));
+    expect(['rejected', 'failed', 'uncertain'].every(retryable)).toBeTrue();
+    expect(['accepted', 'in_progress', 'cancelled'].some(retryable)).toBeFalse();
+  });
+
+  it('en el detalle bloquea «Anular» y explica por qué', async () => {
+    const fixture = await render();
+    const reason =
+      'La DIAN ya lo aceptó: solo se puede anular con una nota de ajuste.';
+    fixture.componentInstance.openDetail(
+      doc({
+        fiscal_outcome: 'accepted',
+        actions: {
+          can_edit: false,
+          can_correct: false,
+          can_transmit: false,
+          void_blocked_reason: reason,
+        },
+      }),
+    );
+    await fixture.whenStable();
+    const buttons = Array.from(document.querySelectorAll('button'));
+    const button = buttons.find((b) => b.textContent?.trim() === 'Anular');
+    expect(button?.disabled).toBeTrue();
+    expect(document.body.textContent).toContain(reason);
+    expect(
+      buttons.some((b) => b.textContent?.trim() === 'Descargar PDF'),
+    ).toBeTrue();
+  });
+
+  describe('formulario', () => {
+    async function openForm(document: VendorSupportDocument | null) {
+      const fixture = TestBed.createComponent(
+        VendorSupportDocumentFormModalComponent,
+      );
+      fixture.componentRef.setInput('document', document);
+      fixture.componentRef.setInput('isOpen', true);
+      await fixture.whenStable();
+      return fixture.componentInstance;
+    }
+
+    it('no guarda si faltan datos obligatorios del proveedor', async () => {
+      const form = await openForm(null);
+      await form.submit();
+      expect(api.saveVendorSupportDocument).not.toHaveBeenCalled();
+      expect(form.errorMessage()).toBe('Completa los campos obligatorios.');
+    });
+
+    it('fuera de Colombia pide la ciudad escrita y no el municipio', async () => {
+      const form = await openForm(null);
+      const { controls } = form.form;
+      expect(controls.vendor_city_code.invalid).toBeTrue();
+      controls.vendor_country_code.setValue('US');
+      expect(controls.vendor_city_code.valid).toBeTrue();
+      expect(controls.vendor_city_name.invalid).toBeTrue();
+      expect(controls.vendor_document_type.value).toBe('50');
+    });
+
+    it('calcula retenciones y lo que se paga al proveedor', async () => {
+      api.listWithholdingConcepts.and.returnValue(
+        of([
+          {
+            id: 9,
+            code: 'HON',
+            name: 'Honorarios',
+            rate: 0.1,
+            withholding_type: 'retefuente',
+          },
+        ]),
+      );
+      const form = await openForm(doc({ status: 'pending' }));
+      form.form.controls.tax_rate.setValue(19);
+      form.withholdingPick.setValue(9);
+      expect(form.totals()).toEqual({
+        subtotal: 100000,
+        tax: 19000,
+        total: 119000,
+        payable: 109000,
+      });
+      expect(form.withholdingPick.value).toBeNull();
+    });
+
+    it('al corregir un rechazado bloquea los valores y guarda los datos nuevos', async () => {
+      api.saveVendorSupportDocument.and.returnValue(of(doc()));
+      const form = await openForm(doc({ fiscal_outcome: 'rejected' }));
+      expect(form.items.at(0).controls.unit_price.disabled).toBeTrue();
+      expect(form.form.controls.account_code.disabled).toBeTrue();
+      form.form.controls.vendor_address.setValue('Carrera 9 # 10-11');
+      await form.submit();
+      const [payload, id] =
+        api.saveVendorSupportDocument.calls.mostRecent().args;
+      expect(id).toBe(7);
+      expect(payload.vendor_address).toBe('Carrera 9 # 10-11');
+      expect(payload.items).toEqual([
+        { description: 'Diseño', quantity: 2, unit_price: 50000 },
+      ]);
+      expect(payload.account_code).toBe('511095');
+    });
+  });
+});
