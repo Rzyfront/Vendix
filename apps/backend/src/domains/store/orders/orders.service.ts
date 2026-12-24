@@ -1774,9 +1774,18 @@ export class OrdersService {
         // the list contract. Project only the aggregate read model.
         const { payments: _policyPayments, refunds: _completedRefunds, ...listOrder } = order;
         const facts = emptiedFacts.get(order.id);
+        const wompiMoney = (order.payments ?? [])
+          .filter(
+            (p) =>
+              (p.state === 'succeeded' || p.state === 'captured') &&
+              p.store_payment_method?.system_payment_method?.type === 'wompi',
+          )
+          .reduce((sum, p) => sum.plus(p.amount ?? 0), new Prisma.Decimal(0));
         return {
           ...listOrder,
           cancellation_policy,
+          // Lo que «Cancelar» le pedirá devolver a Wompi.
+          ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
           // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
           ...(facts
             ? { retained_money: retainedMoney({ ...order, ...facts }).toNumber() }

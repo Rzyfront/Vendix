@@ -2987,6 +2987,18 @@ export const ErrorCodes = {
     devMessage:
       'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
   },
+  REFUND_CANCELLED_REJECTED_001: {
+    code: 'REFUND_CANCELLED_REJECTED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela no devolvió el dinero de esta venta cancelada. Puedes pedírselo otra vez, o devolvérselo al cliente por otro medio y usar «Resolver manualmente».',
+  },
+  REFUND_CANCELLED_UNRETURNED_001: {
+    code: 'REFUND_CANCELLED_UNRETURNED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta está cancelada y su dinero sigue sin devolverse, así que no se puede marcar como «Fallido». Devuélveselo al cliente y márcalo como «Completado».',
+  },
   REFUND_GATEWAY_IN_PROGRESS_001: {
     code: 'REFUND_GATEWAY_IN_PROGRESS_001',
     httpStatus: 409,

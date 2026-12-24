@@ -897,6 +897,7 @@ jobs:
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
           src/domains/store/payments/guards/payment-confirm.guard.spec.ts
+          src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
           src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
           src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
           src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
@@ -1228,6 +1229,7 @@ jobs:
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.voice.spec.ts'
           --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
+          --include='**/payment-center/services/payment-actions.service.spec.ts'
           --include='**/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts'
           --include='**/payment-center/components/assistant-guide/assistant-guide.component.spec.ts'
           --include='**/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts'

@@ -300,4 +300,10 @@ export class OrdersService {
       }),
     );
   }
+
+  /** Vuelve a pedirle a la pasarela el dinero de una venta ya cancelada. */
+  retryGatewayRefund(orderId: string, refundId: string): Observable<RefundRecord> {
+    const url = `${this.api_url}/store/orders/${orderId}/flow/refunds/${refundId}/retry-gateway`;
+    return this.http.post<RefundRecord>(url, {}).pipe(map((res) => unwrap<RefundRecord>(res)));
+  }
 }
