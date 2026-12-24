@@ -870,5 +870,12 @@ describe('PopCartService — retención estimada por tipo de línea (QUI-1208)',
     await settle();
     expect(service.currentState.summary.withholding_lines?.[0].concept_code).toBe('HON');
     expect(service.currentState.summary.withholding_review).toEqual([]);
+    // Solo cambia el aviso de mercancía: también llega al resumen.
+    preview.and.returnValue(
+      of({ lines: honorarios, total_withholding: 25, review_concepts: [], missing_purchase_concept: true }),
+    );
+    service.setSupplier(7);
+    await settle();
+    expect(service.currentState.summary.withholding_missing_purchase).toBeTrue();
   });
 });

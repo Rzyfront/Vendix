@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { WithholdingTaxService } from './withholding-tax.service';
 
 const official = {
@@ -116,6 +117,34 @@ describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
     await expect(service.followOfficialConcept('RF_COMPRAS')).rejects.toMatchObject({
       errorCode: 'OFFICIAL_FISCAL_INVALID',
     });
+  });
+
+  it('si ya existe inactivo con ese código, dice cuál es y cómo recuperarlo', async () => {
+    const with_scope = new WithholdingTaxService(
+      { withholding_concepts: concepts, official_fiscal_versions: versions } as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+    );
+    (with_scope as any).fiscalScope = {
+      resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 3 }),
+    };
+    const context = jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ organization_id: 1 } as any);
+    // Sin rival activo; el del mismo código está inactivo.
+    concepts.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...own, code: 'RF_COMPRAS', is_active: false });
+
+    await expect(with_scope.followOfficialConcept('RF_COMPRAS')).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_INVALID',
+      message: expect.stringContaining('«Mi concepto» ya existe con ese código, pero está inactivo'),
+    });
+    context.mockRestore();
   });
 
   it('un código sin versión vigente responde no encontrado', async () => {

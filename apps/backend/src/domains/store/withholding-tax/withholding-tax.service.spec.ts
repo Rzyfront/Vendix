@@ -205,6 +205,7 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
       uvt_value_used: 0,
       counterparty_type: null,
       review_concepts: ['Honorarios'],
+      missing_purchase_concept: true,
     });
     const products = {
       findMany: jest.fn().mockResolvedValue([{ id: 9, product_type: 'service' }]),
@@ -235,6 +236,7 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
 
     expect(result.lines[0]).toMatchObject({ amount: 40, concept_name: 'Servicios generales' });
     expect(result.review_concepts).toEqual(['Honorarios']);
+    expect(result.missing_purchase_concept).toBe(true);
     expect(withholding_concepts.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: { in: [7] }, organization_id: 1 } }),
     );

@@ -439,6 +439,35 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     });
   });
 
+  describe('aviso de mercancía sin concepto de «Compras»', () => {
+    const missing = async (concepts: object[], items = [goods(2_000_000)], ...rest: [object?, boolean?]) => {
+      const result = await resolve(
+        concepts,
+        { base: items.reduce((sum, i) => sum + i.base, 0), items, with_review: true },
+        ...rest,
+      );
+      expect(result.lines.filter((l) => l.base === 2_000_000 && l.concept_code === 'OTROS_INGRESOS')).toEqual([]);
+      return result.missing_purchase_concept;
+    };
+
+    it('avisa si hay otros conceptos y ninguno de Compras para el proveedor', async () => {
+      await expect(missing([OTROS])).resolves.toBe(true);
+      await expect(missing([SERVICIOS], [goods(1_000_000), service(1_000_000)])).resolves.toBe(true);
+      await expect(
+        missing([OTROS, { ...COMPRAS, supplier_type_filter: 'gran_contribuyente' }]),
+      ).resolves.toBe(true);
+    });
+
+    it('no avisa con Compras, sin conceptos, sin mercancía o si la retefuente no aplica', async () => {
+      await expect(missing([OTROS, COMPRAS])).resolves.toBe(false);
+      await expect(missing([])).resolves.toBe(false);
+      await expect(missing([SERVICIOS], [service(1_000_000)])).resolves.toBe(false);
+      await expect(missing([OTROS], undefined, {}, false)).resolves.toBe(false);
+      await expect(missing([OTROS], undefined, { is_self_withholder: true })).resolves.toBe(false);
+      await expect(missing([OTROS], undefined, { tax_regime: 'SIMPLE' })).resolves.toBe(false);
+    });
+  });
+
   it('servicio bajo la base mínima de Servicios no toma Honorarios; con solo Compras no retiene', async () => {
     await expect(
       practiced([SERVICIOS, HONORARIOS_PN], { base: 50_000, items: [service(50_000)] }),

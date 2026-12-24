@@ -313,13 +313,15 @@ export class PopCartService {
     const amount = Number(result?.total_withholding ?? 0) || 0;
     const lines = result?.lines ?? [];
     const review = result?.review_concepts ?? [];
+    const missingPurchase = result?.missing_purchase_concept === true;
     // Se comparan completas: dos conceptos pueden retener el mismo valor.
     if (
       (current.summary.withholding_amount ?? 0) === amount &&
       JSON.stringify(current.summary.withholding_lines ?? []) ===
         JSON.stringify(lines) &&
       JSON.stringify(current.summary.withholding_review ?? []) ===
-        JSON.stringify(review)
+        JSON.stringify(review) &&
+      (current.summary.withholding_missing_purchase ?? false) === missingPurchase
     ) {
       return; // No-op: avoids a redundant signal write / re-render loop.
     }
@@ -330,6 +332,7 @@ export class PopCartService {
         withholding_amount: amount,
         withholding_lines: lines,
         withholding_review: review,
+        withholding_missing_purchase: missingPurchase,
       },
     });
   }
@@ -1359,6 +1362,7 @@ export class PopCartService {
       withholding_amount: previousSummary?.withholding_amount ?? 0,
       withholding_lines: previousSummary?.withholding_lines,
       withholding_review: previousSummary?.withholding_review,
+      withholding_missing_purchase: previousSummary?.withholding_missing_purchase,
       tax_groups: this.buildTaxGroups(
         taxInputs,
         state.prices_include_tax,

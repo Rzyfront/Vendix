@@ -68,6 +68,11 @@ export interface WithholdingResolution {
    * para los servicios de esta compra y no se aplicaron.
    */
   review_concepts?: string[];
+  /**
+   * Solo con `with_review`: la mercancía va sin retefuente porque la organización
+   * tiene otros conceptos, pero ninguno de «Compras» para este proveedor.
+   */
+  missing_purchase_concept?: boolean;
 }
 
 /**
@@ -135,6 +140,13 @@ export interface SufferedOperationItem {
   base: number;
   /** IVA atribuible a esta línea (reteIVA del grupo se calcula sobre esto). */
   ivaAmount?: number;
+}
+
+/** Concepto que la vista previa de la compra revisa para avisar. */
+interface ReviewableConcept {
+  id: number;
+  name: string;
+  applies_to: string;
 }
 
 /** Parte de una compra que se retiene como una sola operación. */
@@ -559,33 +571,41 @@ export class WithholdingFlowService {
       tenant.is_withholding_agent === true &&
       supplier.is_self_withholder !== true &&
       counterparty_type !== 'regimen_simple';
-    const review_concepts =
-      may_withhold && params.items.some((i) => i.product_type === 'service')
-        ? await this.unusedServiceConcepts(
-            params.organization_id,
-            counterparty_type,
-            lines,
-          )
-        : [];
-    return { lines, uvt_value_used, counterparty_type, review_concepts };
+    const usable = may_withhold
+      ? await this.usableRetefuenteConcepts(
+          params.organization_id,
+          counterparty_type,
+        )
+      : [];
+    return {
+      lines,
+      uvt_value_used,
+      counterparty_type,
+      review_concepts: params.items.some((i) => i.product_type === 'service')
+        ? this.unusedServiceConcepts(usable, lines)
+        : [],
+      missing_purchase_concept:
+        usable.length > 0 &&
+        usable.every((c) => c.applies_to !== 'purchase') &&
+        params.items.some(
+          (i) =>
+            i.product_type &&
+            i.product_type !== 'service' &&
+            Number(i.base) > 0,
+        ),
+    };
   }
 
-  /**
-   * QUI-1208 — la compra no dice si un servicio es honorario o arriendo. Rige
-   * «Servicios» y, sin él, uno de los otros dos ({@link splitPracticedOperations}).
-   * Devuelve los nombres de los que quedaron por fuera, para avisar.
-   */
-  private async unusedServiceConcepts(
+  /** Conceptos activos de retefuente que sirven para el tipo de proveedor. */
+  private async usableRetefuenteConcepts(
     organization_id: number,
     counterparty_type: string,
-    lines: WithholdingLine[],
-  ): Promise<string[]> {
+  ): Promise<ReviewableConcept[]> {
     const concepts = await this.prisma.withholding_concepts.findMany({
       where: {
         organization_id,
         is_active: true,
         withholding_type: 'retefuente',
-        applies_to: { in: ['service', 'fees', 'rent'] },
       },
       select: {
         id: true,
@@ -595,10 +615,24 @@ export class WithholdingFlowService {
       },
       orderBy: { name: 'asc' },
     });
-    const usable = concepts.filter(
+    return concepts.filter(
       (c) =>
         c.supplier_type_filter === 'any' ||
         c.supplier_type_filter === counterparty_type,
+    );
+  }
+
+  /**
+   * QUI-1208 — la compra no dice si un servicio es honorario o arriendo. Rige
+   * «Servicios» y, sin él, uno de los otros dos ({@link splitPracticedOperations}).
+   * Devuelve los nombres de los que quedaron por fuera, para avisar.
+   */
+  private unusedServiceConcepts(
+    concepts: ReviewableConcept[],
+    lines: WithholdingLine[],
+  ): string[] {
+    const usable = concepts.filter((c) =>
+      ['service', 'fees', 'rent'].includes(c.applies_to),
     );
     const operations = new Set<string>(usable.map((c) => c.applies_to));
     if (operations.size < 2) return [];

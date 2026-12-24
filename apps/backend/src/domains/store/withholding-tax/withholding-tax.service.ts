@@ -288,6 +288,12 @@ export class WithholdingTaxService {
     });
 
     if (existing) {
+      if (official_link && !existing.is_active) {
+        throw new VendixHttpException(
+          ErrorCodes.OFFICIAL_FISCAL_INVALID,
+          `«${existing.name}» ya existe con ese código, pero está inactivo. Actívalo al editarlo y luego elige «Usar el valor oficial».`,
+        );
+      }
       throw new VendixHttpException(ErrorCodes.WHT_CONCEPT_DUPLICATE);
     }
 
@@ -722,6 +728,8 @@ export class WithholdingTaxService {
     total_withholding: number;
     /** Compra: conceptos que conviene revisar con el contador (QUI-1208). */
     review_concepts?: string[];
+    /** Compra: mercancía sin retefuente por no haber concepto de «Compras». */
+    missing_purchase_concept?: boolean;
   }> {
     const context = RequestContextService.getContext()!;
 
@@ -792,6 +800,7 @@ export class WithholdingTaxService {
       ),
       total_withholding,
       review_concepts: resolution.review_concepts ?? [],
+      missing_purchase_concept: resolution.missing_purchase_concept ?? false,
     };
   }
 

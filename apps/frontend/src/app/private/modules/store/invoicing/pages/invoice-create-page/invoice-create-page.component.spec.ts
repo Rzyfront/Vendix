@@ -1931,6 +1931,7 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
   const ana = { id: 7, first_name: 'Ana', document_number: '10203040' } as Customer;
   let page: InvoiceCreatePageComponent;
   let customers: jasmine.SpyObj<CustomersService>;
+  const toast = { warning: jasmine.createSpy('warning') };
   let withholdingCatalog: jasmine.SpyObj<InvoiceWithholdingCatalogService>;
 
   const search = (value: string) => {
@@ -1965,7 +1966,7 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
         { provide: ActivatedRoute, useValue: {} },
         { provide: InvoicingService, useValue: {} },
         { provide: DialogService, useValue: {} },
-        { provide: ToastService, useValue: {} },
+        { provide: ToastService, useValue: toast },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
         { provide: InvoiceTaxCatalogService, useValue: { catalogState: signal(null) } },
         { provide: InvoiceAiuSettingsService, useValue: {} },
@@ -2061,6 +2062,23 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
 
       expect(withholdingCatalog.load.calls.allArgs()).toEqual([['2026-12-23'], ['2027-01-01']]);
       expect(rate(index)).toBe(3);
+    });
+
+    it('si falla la recarga conserva los conceptos y avisa; al volver a cargar actualiza', () => {
+      toast.warning.calls.reset();
+      const index = pickConcept();
+      withholdingCatalog.load.and.returnValue(of([]));
+
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-01');
+
+      expect(page.withholdingConcepts().length).toBe(1);
+      expect(rate(index)).toBe(2.5);
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+
+      withholdingCatalog.load.and.callFake(conceptsOn);
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-02');
+      expect(rate(index)).toBe(3);
+      expect(toast.warning).toHaveBeenCalledTimes(1);
     });
 
     it('la tarifa escrita a mano y la de un perfil no se tocan al cambiar la fecha', () => {

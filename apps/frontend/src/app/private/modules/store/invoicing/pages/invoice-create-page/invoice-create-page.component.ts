@@ -9550,6 +9550,14 @@ export class InvoiceCreatePageComponent implements OnInit {
    * La que la persona escribió, o la que trajo un perfil, no se toca.
    */
   private applyWithholdingConcepts(concepts: WithholdingConceptOption[]): void {
+    // El catálogo entrega una lista vacía cuando falla. La fecha solo cambia las
+    // tarifas, no qué conceptos hay: si ya había, vacía es una recarga fallida.
+    if (concepts.length === 0 && this.withholdingConcepts().length > 0) {
+      this.toastService.warning(
+        'No se pudieron actualizar las retenciones para la nueva fecha. Revisa la tarifa antes de emitir.',
+      );
+      return;
+    }
     this.withholdingConcepts.set(concepts);
     for (const group of this.withholdingsArray.controls) {
       const proposed = this.proposedWithholdingRates.get(group);

@@ -48,6 +48,16 @@ describe('PopConfirmStepComponent — retención de la compra (QUI-1208)', () =>
     expect(text).toContain('Total$2000000');
   });
 
+  it('avisa que la mercancía va sin retención si falta el concepto de Compras', async () => {
+    const text = await render({
+      withholding_amount: 0,
+      withholding_lines: [],
+      withholding_missing_purchase: true,
+    });
+    expect(text).toContain('La mercancía va sin retención en la fuente');
+    expect(text).toContain('«Compras»');
+  });
+
   it('sin retención no agrega nada', async () => {
     const text = await render({ withholding_amount: 0, withholding_lines: [], withholding_review: [] });
     expect(text).not.toContain('Retención');

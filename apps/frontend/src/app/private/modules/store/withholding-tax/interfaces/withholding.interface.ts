@@ -147,6 +147,8 @@ export interface WithholdingPreviewResult {
   total_withholding: number;
   /** Compra: honorarios o arriendos activos que no se aplicaron (QUI-1208). */
   review_concepts?: string[];
+  /** Compra: mercancía sin retefuente por no haber concepto de «Compras». */
+  missing_purchase_concept?: boolean;
 }
 
 // ── Calculations audit (`GET /store/withholding-tax/calculations`) ──
