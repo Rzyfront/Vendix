@@ -1949,6 +1949,55 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
     });
   });
 
+  /** Como cajera, si acordé un precio y leo otra unidad, quiero que siga el que escribí. */
+  it('QUI-1224 T37.2: repetir un producto con precio escrito a mano conserva ese precio', (done) => {
+    const product = inclusiveProduct();
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItemPrice({ itemId: first.items[0].id, finalPrice: 10800, reason: 'Acuerdo' })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 2 }).subscribe((merged) => {
+            expect(merged.items.length).toBe(1);
+            const [line] = merged.items;
+            expect(line.quantity).toBe(3);
+            expect(line.finalPrice).toBe(10800);
+            expect(line.unitPrice).toBe(10000);
+            expect(line.totalPrice).toBe(32400);
+            expect(line.taxAmount).toBe(2400);
+            expect(line.isPriceOverridden).toBeTrue();
+            expect(line.priceOverrideReason).toBe('Acuerdo');
+            expect(line.originalFinalPrice).toBe(18500);
+            expect(merged.summary.total).toBe(32400);
+            done();
+          });
+        });
+    });
+  });
+
+  it('QUI-1224 T37.2: con una adición por línea el precio escrito tampoco cambia al repetir', (done) => {
+    const request = {
+      product: inclusiveProduct(),
+      quantity: 1,
+      option_ids: [12],
+      option_delta: 3000,
+      option_delta_parts: { per_unit: 0, per_line: 3000 },
+    } as any;
+    service.addToCart(request).subscribe((first) => {
+      service
+        .updateCartItemPrice({ itemId: first.items[0].id, finalPrice: 1000 })
+        .subscribe(() => {
+          service.addToCart(request).subscribe(({ items: [line] }) => {
+            expect(line.quantity).toBe(2);
+            expect(line.finalPrice).toBe(1000);
+            expect(line.totalPrice).toBe(2000);
+            expect(line.option_delta).toBe(1500);
+            expect(line.originalFinalPrice).toBe(20000);
+            done();
+          });
+        });
+    });
+  });
+
   it('QUI-1162: un servicio no agendable se repite como ítem normal: suma cantidad en la misma línea', (done) => {
     const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
 
@@ -2501,6 +2550,133 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
         expect(item.totalPrice).toBe(63000);
         done();
       });
+  });
+
+  it('QUI-1224 T37.2: leer otra vez la presentación con precio escrito suma sin cambiarlo', async () => {
+    const pack = { product, quantity: 1, scannedPriceTierId: 5 } as any;
+    const { items } = await firstValueFrom(service.addToCart(pack));
+    await firstValueFrom(service.updateCartItemPrice({ itemId: items[0].id, finalPrice: 28000 }));
+    const state = await firstValueFrom(service.addToCart(pack));
+    expect(state.items.length).toBe(1);
+    expect(state.items[0].quantity).toBe(2);
+    expect(state.items[0].finalPrice).toBe(28000);
+    expect(state.items[0].applied_price_tier_id).toBe(5);
+    expect(state.summary.total).toBe(56000);
+  });
+
+  it('QUI-1224 T37.2: la presentación no se mezcla con la unidad suelta de precio escrito', async () => {
+    const { items } = await firstValueFrom(service.addToCart({ product, quantity: 1 }));
+    await firstValueFrom(service.updateCartItemPrice({ itemId: items[0].id, finalPrice: 5000 }));
+    const state = await firstValueFrom(
+      service.addToCart({ product, quantity: 1, scannedPriceTierId: 5 } as any),
+    );
+    expect(state.items.map((item) => [item.quantity, item.finalPrice])).toEqual([[1, 30000], [1, 5000]]);
+  });
+
+  it('QUI-1224 T37.2: si la presentación responde tarde no pisa el precio recién escrito', async () => {
+    const late = new Subject<any>();
+    TestBed.inject(PriceTierCacheService).getProductOverrides = () => late;
+    service.addToCart({ product, quantity: 1, scannedPriceTierId: 5 } as any).subscribe();
+    const itemId = service.getCurrentState().items[0].id;
+    await firstValueFrom(service.updateCartItemPrice({ itemId, finalPrice: 5000 }));
+    late.next([]);
+    late.complete();
+    const [line] = service.getCurrentState().items;
+    expect(line.finalPrice).toBe(5000);
+    expect(line.isPriceOverridden).toBeTrue();
+  });
+
+  describe('cajas y unidades sueltas del mismo producto', () => {
+    const pack = { product, quantity: 1, scannedPriceTierId: 5 } as any;
+    const loose = { product, quantity: 1 } as any;
+    const add = (request: any) => firstValueFrom(service.addToCart(request));
+    const lines = (state: any) => state.items.map((item: any) => [item.quantity, item.finalPrice]);
+
+    it('caja con precio escrito + unidad suelta: dos líneas, $34.000', async () => {
+      const { items } = await add(pack);
+      await firstValueFrom(service.updateCartItemPrice({ itemId: items[0].id, finalPrice: 28000 }));
+      const state = await add(loose);
+      expect(lines(state)).toEqual([[1, 6000], [1, 28000]]);
+      expect(state.summary.total).toBe(34000);
+      // La siguiente suelta suma a la suelta y la siguiente caja a la caja.
+      await add(loose);
+      const last = await add(pack);
+      expect(lines(last)).toEqual([[2, 6000], [2, 28000]]);
+      expect(last.summary.total).toBe(68000);
+    });
+
+    it('caja + caja sin precio escrito: 2 cajas, $60.000', async () => {
+      await add(pack);
+      const state = await add(pack);
+      expect(lines(state)).toEqual([[2, 30000]]);
+      expect(state.items[0].applied_price_tier_id).toBe(5);
+      expect(state.items[0].isPriceOverridden).toBeFalse();
+      expect(state.summary.total).toBe(60000);
+    });
+
+    it('caja + suelta y suelta + caja dan lo mismo: $36.000', async () => {
+      await add(pack);
+      expect((await add(loose)).summary.total).toBe(36000);
+      await firstValueFrom(service.clearCart());
+      await add(loose);
+      const state = await add(pack);
+      expect(lines(state)).toEqual([[1, 30000], [1, 6000]]);
+      expect(state.summary.total).toBe(36000);
+    });
+
+    it('repetir la caja con una adición por línea la reparte otra vez', async () => {
+      const withOption = {
+        ...pack,
+        option_ids: [12],
+        option_delta: 3000,
+        option_delta_parts: { per_unit: 0, per_line: 3000 },
+      };
+      await add(withOption);
+      const state = await add(withOption);
+      expect(lines(state)).toEqual([[2, 31500]]);
+      expect(state.items[0].option_delta).toBe(1500);
+      expect(state.summary.total).toBe(63000);
+    });
+
+    it('una lista de cliente no es una caja: el mismo producto suma ahí, con o sin precio escrito', async () => {
+      const wholesale = { id: 6, name: 'Mayorista', discount_percentage: 10, is_package_unit: false } as any;
+      const listed = { ...product, enabled_price_tier_ids: [5, 6] };
+      const { items } = await add({ ...loose, product: listed });
+      await firstValueFrom(service.applyTierToCartItem(items[0].id, wholesale));
+      expect(lines(await add({ ...loose, product: listed }))).toEqual([[2, 5400]]);
+      await firstValueFrom(service.updateCartItemPrice({ itemId: items[0].id, finalPrice: 5000 }));
+      const state = await add({ ...loose, product: listed });
+      expect(lines(state)).toEqual([[3, 5000]]);
+      expect(state.summary.total).toBe(15000);
+    });
+
+    it('mientras carga el precio de la caja, «Cobrar» espera y la suelta no se le suma', async () => {
+      const late = new Subject<any>();
+      const cache = TestBed.inject(PriceTierCacheService);
+      const overrides = await firstValueFrom(cache.getProductOverrides(8001));
+      cache.getProductOverrides = () => late;
+      service.addToCart(pack).subscribe();
+      expect(service.applyingTier()).toBeTrue();
+      service.addToCart(pack).subscribe();
+      service.addToCart(loose).subscribe();
+      // La lista del encabezado tampoco le gana a la presentación leída.
+      const boxId = service.getCurrentState().items[1].id;
+      service.applyTierToCartItems([boxId], null).subscribe();
+      late.next(overrides);
+      late.complete();
+      expect(service.applyingTier()).toBeFalse();
+      const state = service.getCurrentState();
+      expect(lines(state)).toEqual([[1, 6000], [2, 30000]]);
+      expect(state.summary.total).toBe(66000);
+    });
+
+    it('el inventario suma la caja y las sueltas: con 7 unidades cabe una de cada una', async () => {
+      const tracked = { ...product, track_inventory: true, stock: 7 };
+      await add({ ...pack, product: tracked });
+      const state = await add({ ...loose, product: tracked });
+      expect(state.summary.total).toBe(36000);
+      await expectAsync(add({ ...loose, product: tracked })).toBeRejectedWithError(/solo hay 7 unidades/);
+    });
   });
 
   it('sin adiciones la presentación cobra solo su precio (regresión)', (done) => {
@@ -3686,7 +3862,7 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
       });
   });
 
-  it('QUI-1158 P1-1: en orden adoptada (mesa), agregar otra unidad de una línea con precio editado limpia isPriceOverridden al volver al precio de catálogo', (done) => {
+  it('QUI-1224 T37.2: en orden adoptada (mesa), agregar otra unidad de una línea con precio editado conserva ese precio', (done) => {
     const dishProduct = {
       id: '88',
       name: 'Bandeja Paisa',
@@ -3770,12 +3946,261 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
             expect(orderId).toBe(902);
             expect(payload.length).toBe(1);
             expect(payload[0].quantity).toBe(2);
-            expect(payload[0].final_unit_price).toBe(25000);
-            expect(payload[0].is_price_overridden).toBeUndefined();
-            expect(payload[0].price_override_reason).toBeUndefined();
+            expect(payload[0].final_unit_price).toBe(15000);
+            expect(payload[0].is_price_overridden).toBeTrue();
+            expect(payload[0].price_override_reason).toBe('Cortesía supervisor');
+            expect(payload[0].catalog_final_price).toBe(25000);
             done();
           });
       });
+  });
+});
+
+/**
+ * QUI-1224 — recorrido completo de una orden guardada con una caja: guardar,
+ * abrir, «Modificar», agregar y total. El servidor simulado responde como el
+ * real: identificadores de la fila en número, decimales como texto, y la caja
+ * solo se conserva si la línea que recibe trae su presentación.
+ */
+describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-1224)', () => {
+  let service: PosCartService;
+  let rows: any[];
+  let sent: any[];
+  let permissions: string[];
+  let activeTiers: any[];
+  let stock: number;
+
+  const TIER_PERMISSION = 'store:products:apply_pricing_tier';
+  const boxTier = {
+    id: 5,
+    name: 'Six-pack',
+    discount_percentage: 0,
+    is_package_unit: true,
+    units_per_package: 6,
+  } as any;
+  /** El catálogo del POS entrega el id del producto como texto. */
+  const catalogProduct = () =>
+    ({
+      id: '8001',
+      name: 'Cerveza',
+      sku: 'CER-01',
+      price: 6000,
+      final_price: 6000,
+      stock,
+      track_inventory: true,
+      isActive: true,
+      has_variants: false,
+      has_multiple_price_tiers: true,
+      enabled_price_tier_ids: [5],
+      product_variants: [],
+      tax_assignments: [],
+    }) as any;
+
+  const persist = (lines: any[]): void => {
+    rows = lines.map((line, index) => {
+      const tierId = line.applied_price_tier_id ?? null;
+      return {
+        id: 500 + index,
+        product_id: Number(line.product_id),
+        product_variant_id: null,
+        product_name: 'Cerveza',
+        item_type: 'physical',
+        quantity: line.quantity,
+        unit_price: String(line.unit_price),
+        final_unit_price: String(line.final_unit_price),
+        total_price: String(line.unit_price * line.quantity),
+        tax_amount_item: '0',
+        catalog_final_price:
+          line.catalog_final_price != null ? String(line.catalog_final_price) : null,
+        is_price_overridden: line.is_price_overridden === true,
+        applied_price_tier_id: tierId,
+        applied_price_tier_name_snapshot: tierId ? 'Six-pack' : null,
+        stock_units_consumed: tierId ? String(line.quantity * 6) : null,
+        products: {
+          id: Number(line.product_id),
+          name: 'Cerveza',
+          sku: 'CER-01',
+          base_price: '6000',
+          stock_quantity: stock,
+          track_inventory: true,
+          has_multiple_price_tiers: true,
+          product_price_tier_assignments: [{ price_tier_id: 5 }],
+          product_variants: [],
+        },
+      };
+    });
+  };
+  const order = () => ({
+    id: 950,
+    order_number: 'ORD-950',
+    state: 'draft',
+    discount_amount: '0',
+    order_items: rows,
+  });
+
+  const add = (extra: Record<string, unknown> = {}) =>
+    firstValueFrom(
+      service.addToCart({ product: catalogProduct(), quantity: 1, ...extra } as any),
+    );
+  const box = { scannedPriceTierId: 5 };
+  const lines = (state: any) => state.items.map((item: any) => [item.quantity, item.finalPrice]);
+
+  /** Vende una caja, la guarda y abre la orden para modificarla. */
+  const saveAndOpen = async (typedPrice?: number) => {
+    let state = await add(box);
+    if (typedPrice != null) {
+      state = await firstValueFrom(
+        service.updateCartItemPrice({ itemId: state.items[0].id, finalPrice: typedPrice }),
+      );
+    }
+    persist(
+      state.items.map((item) => ({
+        product_id: item.product.id,
+        quantity: item.quantity,
+        unit_price: item.unitPrice,
+        final_unit_price: item.finalPrice,
+        catalog_final_price: item.originalFinalPrice,
+        is_price_overridden: item.isPriceOverridden,
+        applied_price_tier_id: item.applied_price_tier_id,
+      })),
+    );
+    await firstValueFrom(service.clearCart());
+    return firstValueFrom(service.loadFromOrder(order()));
+  };
+
+  beforeEach(() => {
+    rows = [];
+    sent = [];
+    permissions = [TIER_PERMISSION];
+    activeTiers = [boxTier];
+    stock = 100;
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PriceResolverService,
+        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        {
+          provide: PosApiService,
+          useValue: {
+            updateOrderItems: (_id: number, items: any[]) => {
+              sent = items;
+              persist(items);
+              return of({ data: { id: 950 } });
+            },
+            getOrderById: () => of({ data: order() }),
+          },
+        },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        {
+          provide: PriceTierCacheService,
+          useValue: {
+            getActiveTiers: () => of(activeTiers),
+            getProductOverrides: () =>
+              of([{ variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null }]),
+          },
+        },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: {} },
+        {
+          provide: AuthFacade,
+          useValue: {
+            userStore: () => ({ id: 1 }),
+            hasPermission: (name: string) => permissions.includes(name),
+            isOwner: () => false,
+            hasAnyRole: () => false,
+          },
+        },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  it('caja con precio escrito + unidad suelta: $34.000, y la segunda suelta suma a la suelta', async () => {
+    const opened = await saveAndOpen(28000);
+    expect(lines(opened)).toEqual([[1, 28000]]);
+
+    const state = await add();
+    expect(lines(state)).toEqual([[1, 6000], [1, 28000]]);
+    expect(state.summary.total).toBe(34000);
+    expect(state.items[1].isPriceOverridden).toBeTrue();
+
+    const again = await add();
+    expect(lines(again)).toEqual([[2, 6000], [1, 28000]]);
+    expect(again.summary.total).toBe(40000);
+  });
+
+  it('caja sin precio escrito + unidad suelta: $36.000, y la segunda suelta suma a la suelta', async () => {
+    await saveAndOpen();
+    const state = await add();
+    expect(lines(state)).toEqual([[1, 6000], [1, 30000]]);
+    expect(state.summary.total).toBe(36000);
+
+    const again = await add();
+    expect(lines(again)).toEqual([[2, 6000], [1, 30000]]);
+    expect(again.summary.total).toBe(42000);
+  });
+
+  it('la orden abierta recuerda la caja y la devuelve al servidor', async () => {
+    const opened = await saveAndOpen(28000);
+    expect(opened.items[0]).toEqual(
+      jasmine.objectContaining({
+        applied_price_tier_id: 5,
+        applied_price_tier_name: 'Six-pack',
+        is_package_unit: true,
+        units_per_package: 6,
+      }),
+    );
+    await add();
+    expect(sent.map((line) => line.applied_price_tier_id ?? null)).toEqual([null, 5]);
+    expect(rows.map((row) => row.stock_units_consumed)).toEqual([null, '6']);
+  });
+
+  it('leer otra caja en la orden guardada suma a la caja: $60.000', async () => {
+    await saveAndOpen();
+    const state = await add(box);
+    expect(lines(state)).toEqual([[2, 30000]]);
+    expect(state.summary.total).toBe(60000);
+  });
+
+  it('sin permiso para aplicar listas no la envía, y el total sigue bien', async () => {
+    await saveAndOpen(28000);
+    permissions = [];
+    await firstValueFrom(service.loadFromOrder(order()));
+    expect((await add()).summary.total).toBe(34000);
+    // El servidor ya no guarda la caja en esta orden: aun así no se mezclan.
+    const again = await add();
+    expect(sent.every((line) => line.applied_price_tier_id == null)).toBeTrue();
+    expect(lines(again)).toEqual([[2, 6000], [1, 28000]]);
+    expect(again.summary.total).toBe(40000);
+  });
+
+  it('una presentación desactivada después de guardar no se envía: el servidor la rechazaría', async () => {
+    await saveAndOpen();
+    activeTiers = [];
+    await firstValueFrom(service.loadFromOrder(order()));
+    const state = await add();
+    expect(sent.every((line) => line.applied_price_tier_id == null)).toBeTrue();
+    expect(state.summary.total).toBe(36000);
+  });
+
+  it('las unidades de la caja ya guardada no bloquean agregar ni cambiar la cantidad', async () => {
+    await saveAndOpen();
+    // Quedan 3 después de apartar las 6 de la caja.
+    stock = 3;
+    persist([{ ...rows[0], unit_price: 30000, final_unit_price: 30000 }]);
+    const opened = await firstValueFrom(service.loadFromOrder(order()));
+    await firstValueFrom(service.updateCartItem({ itemId: opened.items[0].id, quantity: 1 }));
+    expect((await add()).summary.total).toBe(36000);
   });
 });
 
@@ -3914,5 +4339,54 @@ describe('PosCartService — carrito aparte (QUI-1312)', () => {
     cart.clearCart().subscribe();
     TestBed.tick();
     expect(localStorage.getItem(KEY)).toBe(saved);
+  });
+
+  /** Como cajera, si salgo del POS antes de que cargue la venta anterior, quiero que siga por reemplazar. */
+  it('QUI-1341: recuperar el carrito guardado conserva la venta por reemplazar', () => {
+    const store = signal<{ id: number } | null>(null);
+    const saved = (extra: object) =>
+      localStorage.setItem(
+        KEY,
+        JSON.stringify({
+          savedAt: Date.now(),
+          storeId: 1,
+          state: {
+            items: [{ id: 'a', product: { id: '1' }, quantity: 1 }],
+            customer: null,
+            summary: { subtotal: 1000, taxAmount: 0, total: 1000 },
+            ...extra,
+          },
+        }),
+      );
+    const restore = (extra: object) => {
+      saved(extra);
+      store.set(null);
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          PosCartService,
+          { provide: PosProductService, useValue: {} },
+          { provide: PosApiService, useValue: {} },
+          { provide: PosSaleUnitService, useValue: {} },
+          { provide: PriceResolverService, useValue: {} },
+          { provide: PriceTierCacheService, useValue: {} },
+          { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
+          { provide: CurrencyFormatService, useValue: {} },
+          { provide: AuthFacade, useValue: { userStore: store } },
+          { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+          { provide: PosStationBookingService, useValue: stationBookingsStub() },
+        ],
+      });
+      const cart = TestBed.inject(PosCartService);
+      cart.setReplacedOrder(77);
+      store.set({ id: 1 });
+      TestBed.tick();
+      expect(cart.cartState().items.length).toBe(1);
+      return cart.cartState().replacesOrderId;
+    };
+
+    expect(restore({})).toBe(77);
+    // Una orden guardada no reemplaza a otra.
+    expect(restore({ linkedOrderId: 9 })).toBeUndefined();
   });
 });
