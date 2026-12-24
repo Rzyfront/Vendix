@@ -17,7 +17,10 @@ import {
   monthsBefore,
   salaryPeriodFromPayrollItem,
 } from './settlement-salary-base';
-import { countVacationDaysTaken } from './settlement-vacation-days';
+import {
+  countLeaveDays,
+  countVacationDaysTaken,
+} from './settlement-vacation-days';
 import { SettlementsService } from './settlements.service';
 import { CreateSettlementDto } from './dto/create-settlement.dto';
 import { ApproveSettlementDto } from './dto/approve-settlement.dto';
@@ -166,6 +169,7 @@ export class SettlementFlowService {
 
     const [
       vacations,
+      unpaid_leaves,
       payroll_items,
       published_legal_values,
       works_in_another_store,
@@ -184,6 +188,15 @@ export class SettlementFlowService {
           status: true,
           payroll_run: { select: { status: true } },
         },
+      }),
+      this.prisma.payroll_novelties.findMany({
+        where: {
+          employee_id: employee.id,
+          novelty_type: 'leave_unpaid',
+          status: { in: ['applied', 'pending'] },
+          date_start: { gte: employee.hire_date, lte: termination_date },
+        },
+        select: { date_start: true, date_end: true, days: true },
       }),
       this.prisma.payroll_items.findMany({
         where: {
@@ -238,9 +251,21 @@ export class SettlementFlowService {
       );
     }
 
-    if (input.vacation_days_taken === null && works_in_another_store) {
+    // Typed days settle the vacation, never the pay earned in the other store.
+    if (works_in_another_store) {
       calculation.detail.warnings.push(
-        'El empleado está o estuvo asignado a otra tienda: las vacaciones registradas allá no se ven aquí ni se restaron. Confirma los días disfrutados en todas sus tiendas.',
+        'El empleado está o estuvo asignado a otra tienda: el salario, las comisiones y las horas extra pagados allá pueden no estar en este cálculo. Compáralo con las nóminas de todas sus tiendas.' +
+          (input.vacation_days_taken === null
+            ? ' Las vacaciones registradas allá no se ven aquí ni se restaron: confirma los días disfrutados.'
+            : ''),
+      );
+    }
+
+    // Art. 53 CST allows the employer to discount them; it is not automatic.
+    const unpaid_leave_days = countLeaveDays(unpaid_leaves, termination_date);
+    if (unpaid_leave_days > 0) {
+      calculation.detail.warnings.push(
+        `Hay ${unpaid_leave_days.toLocaleString('es-CO')} días de licencia no remunerada registrados y no se descontaron del tiempo trabajado. El empleador puede descontarlos en vacaciones y cesantías (CST art. 53): revísalo con tu contador.`,
       );
     }
 
@@ -552,6 +577,9 @@ export class SettlementFlowService {
       data: {
         status: 'calculated',
         days_worked: calculation.days_worked,
+        // The amounts follow the current record, so the data shown must too.
+        hire_date: employee.hire_date,
+        contract_type: employee.contract_type,
         base_salary: new Prisma.Decimal(Number(employee.base_salary)),
         severance: new Prisma.Decimal(calculation.severance),
         severance_interest: new Prisma.Decimal(calculation.severance_interest),

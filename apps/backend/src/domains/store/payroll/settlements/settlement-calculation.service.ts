@@ -16,6 +16,7 @@ import {
 import {
   averageSalary,
   monthsBefore,
+  payrollCoverage,
   SalaryAverage,
   salaryChangedWithin,
   SalaryPeriod,
@@ -190,6 +191,18 @@ export class SettlementCalculationService {
       warnings.push(
         `El promedio salarial usa solo ${num(partial_average.days_used)} de los ${num(partial_average.window_days)} días del período: los demás no tienen nómina aprobada en Vendix. Puede salir más alto o más bajo que el real: compáralo con lo pagado en esos días.`,
       );
+    } else {
+      // Fixed pay in the visible payrolls says nothing about the missing ones.
+      const coverage = payrollCoverage(
+        salary_history,
+        last_year_start,
+        termination_date,
+      );
+      if (coverage.covered_days < coverage.window_days) {
+        warnings.push(
+          `Solo ${num(coverage.covered_days)} de los ${num(coverage.window_days)} días del último año anteriores al mes de retiro tienen nómina aprobada en Vendix. En los demás se supuso que no hubo comisiones, horas extra ni otros pagos variables: si los hubo, el valor real puede ser mayor.`,
+        );
+      }
     }
 
     const subsidy_limit =
@@ -252,6 +265,13 @@ export class SettlementCalculationService {
           legal_basis: 'CST art. 306; Ley 1 de 1963 art. 7',
         },
       );
+      // Ley 50 de 1990 art. 99: last year's cesantías are due by February 14.
+      const consignment_deadline = new Date(Date.UTC(year, 1, 15));
+      if (hire_date < year_start && termination_date < consignment_deadline) {
+        warnings.push(
+          `Las cesantías de ${year - 1} y sus intereses no están incluidos: se suponen ya pagados, pero el plazo para consignarlas en el fondo vence el 14 de febrero de ${year}. Si aún se deben, hay que pagárselos al empleado además de este valor.`,
+        );
+      }
     }
 
     // ── Vacation compensated in money ──

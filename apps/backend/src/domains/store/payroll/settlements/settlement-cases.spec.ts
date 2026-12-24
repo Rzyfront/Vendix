@@ -425,19 +425,56 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     expect(last_month.detail.warnings).toEqual([]);
   });
 
-  it('22d. pocas nóminas con salario fijo y sin cambios: no hay nada que avisar', () => {
+  it('22d. pocas nóminas con salario fijo: avisa que lo que falta pudo ser variable', () => {
+    // Revisión r3: las otras once traían 1.000.000 de comisión.
     const calc = fired_after_two_years([month(2026, 5, 2_000_000)]);
-    expect(calc.detail.severance_base).toBe(2_249_095);
-    expect(calc.detail.warnings).toEqual([]);
+    expect(calc.gross_settlement).toBe(6_649_901.18); // el valor no cambia
+    expect(calc.detail.warnings).toHaveLength(1);
+    expect(calc.detail.warnings[0]).toContain('Solo 0 de los 330 días');
+
+    const none = fired_after_two_years([]);
+    expect(none.detail.warnings).toHaveLength(1);
+    expect(none.detail.warnings[0]).toContain('Solo 0 de los 330 días');
+
+    const half = fired_after_two_years(months(1, 6, 2_000_000));
+    expect(half.detail.warnings[0]).toContain('Solo 150 de los 330 días');
   });
+
+  it('22e. sin aviso si solo falta la nómina del mes de retiro o no hay meses anteriores', () => {
+    const only_last_missing = fired_after_two_years([
+      ...Array.from({ length: 6 }, (_, i) => month(2025, i + 6, 2_000_000)),
+      ...months(1, 5, 2_000_000),
+    ]);
+    expect(only_last_missing.detail.warnings).toEqual([]);
+    expect(
+      settle('2026-06-10', '2026-06-25', 2_000_000).detail.warnings,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['2026-01-15', '2024-01-01', 'ordinary', true],
+    ['2026-02-14', '2024-01-01', 'ordinary', true],
+    ['2026-02-15', '2024-01-01', 'ordinary', false],
+    ['2026-01-15', '2026-01-02', 'ordinary', false], // sin año anterior
+    ['2026-01-15', '2024-01-01', 'integral', false], // no causa cesantías
+  ])(
+    '23. retiro el %s (ingreso %s, %s): aviso de cesantías del año anterior = %s',
+    (end, hire, salary_type, expected) => {
+      const calc = settle(hire, end, 25_000_000, { salary_type });
+      expect(
+        calc.detail.warnings.join(' ').includes('Las cesantías de 2025'),
+      ).toBe(expected);
+    },
+  );
 
   it('año sin decreto cargado: usa la última cifra oficial y lo advierte', () => {
     const calc = settle('2027-01-01', '2027-03-31', SMMLV);
     expect(calc.detail.minimum_wage).toBe(SMMLV);
     expect(calc.detail.warnings.join(' ')).toContain('2027');
-    expect(settle('2026-01-01', '2026-06-30', SMMLV).detail.warnings).toEqual(
-      [],
-    );
+    const known_year = settle('2026-01-01', '2026-06-30', SMMLV, {
+      salary_history: months(1, 6, SMMLV),
+    });
+    expect(known_year.detail.warnings).toEqual([]);
   });
 
   it('un decreto publicado en súper admin quita el aviso y es el piso', () => {
@@ -448,6 +485,9 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     };
     const calc = settle('2027-01-01', '2027-06-30', 1_900_000, {
       published_legal_values,
+      salary_history: Array.from({ length: 6 }, (_, i) =>
+        month(2027, i, 1_900_000),
+      ),
     });
     expect(calc.detail.warnings).toEqual([]);
     expect(calc.detail.legal_values_source).toBe('Decreto de prueba');

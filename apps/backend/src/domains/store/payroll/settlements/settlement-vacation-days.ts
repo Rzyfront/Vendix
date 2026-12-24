@@ -29,6 +29,24 @@ export function countVacationDaysTaken(novelties: VacationNovelty[]): number {
   }, 0);
 }
 
+/** Days of the recorded novelties that fall on or before the termination. */
+export function countLeaveDays(
+  novelties: VacationNovelty[],
+  termination_date: Date,
+): number {
+  return novelties.reduce((total, novelty) => {
+    const recorded = Math.max(Number(novelty.days ?? 0), 0);
+    if (!novelty.date_end || novelty.date_end <= termination_date) {
+      return total + recorded;
+    }
+    const until_termination =
+      Math.floor(
+        (termination_date.getTime() - novelty.date_start.getTime()) / DAY_MS,
+      ) + 1;
+    return total + Math.min(recorded, Math.max(until_termination, 0));
+  }, 0);
+}
+
 function businessDays(start: Date, end: Date): number {
   let count = 0;
   const last = Date.UTC(

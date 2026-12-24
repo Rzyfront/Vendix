@@ -61,21 +61,7 @@ export function averageSalary(
 
   if (clipped.length === 0) return null;
 
-  // Two payrolls over the same dates (e.g. two stores) count those days once.
-  let covered_days = 0;
-  let merged_start = clipped[0].start;
-  let merged_end = clipped[0].end;
-  for (const period of clipped.slice(1)) {
-    if (period.start.getTime() <= merged_end.getTime()) {
-      if (period.end > merged_end) merged_end = period.end;
-      continue;
-    }
-    covered_days += commercialDaysInclusive(merged_start, merged_end);
-    merged_start = period.start;
-    merged_end = period.end;
-  }
-  covered_days += commercialDaysInclusive(merged_start, merged_end);
-
+  const { covered_days, merged_start, merged_end } = mergeCoverage(clipped);
   const tail_days = Math.max(
     commercialDaysInclusive(merged_start, window_end) -
       commercialDaysInclusive(merged_start, merged_end),
@@ -103,6 +89,62 @@ export function averageSalary(
       overtime + commissions > 0 ? covered_days : covered_days + tail_days,
       window_days,
     ),
+    window_days,
+  };
+}
+
+/**
+ * Days covered by payrolls sorted by start, plus the last continuous stretch.
+ * Two payrolls over the same dates (e.g. two stores) count those days once.
+ */
+function mergeCoverage(sorted: Array<Pick<SalaryPeriod, 'start' | 'end'>>): {
+  covered_days: number;
+  merged_start: Date;
+  merged_end: Date;
+} {
+  let covered_days = 0;
+  let merged_start = sorted[0].start;
+  let merged_end = sorted[0].end;
+  for (const period of sorted.slice(1)) {
+    if (period.start.getTime() <= merged_end.getTime()) {
+      if (period.end > merged_end) merged_end = period.end;
+      continue;
+    }
+    covered_days += commercialDaysInclusive(merged_start, merged_end);
+    merged_start = period.start;
+    merged_end = period.end;
+  }
+  covered_days += commercialDaysInclusive(merged_start, merged_end);
+  return { covered_days, merged_start, merged_end };
+}
+
+/**
+ * How many days before the month of the termination have a payroll. That month
+ * is left out because its payroll is usually not approved yet at settlement.
+ */
+export function payrollCoverage(
+  history: SalaryPeriod[],
+  window_start: Date,
+  termination_date: Date,
+): { covered_days: number; window_days: number } {
+  const window_end = new Date(
+    Date.UTC(
+      termination_date.getUTCFullYear(),
+      termination_date.getUTCMonth(),
+      0,
+    ),
+  );
+  if (window_start > window_end) return { covered_days: 0, window_days: 0 };
+
+  const window_days = commercialDaysInclusive(window_start, window_end);
+  const clipped = withinContract(history, window_start, window_end).sort(
+    (a, b) => a.start.getTime() - b.start.getTime(),
+  );
+  return {
+    covered_days:
+      clipped.length > 0
+        ? Math.min(mergeCoverage(clipped).covered_days, window_days)
+        : 0,
     window_days,
   };
 }

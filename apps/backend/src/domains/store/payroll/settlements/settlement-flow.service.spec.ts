@@ -43,7 +43,12 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         update: jest.fn(),
       },
       payroll_novelties: {
-        findMany: jest.fn().mockResolvedValue(options.novelties ?? []),
+        findMany: jest.fn(async ({ where }: any) =>
+          (options.novelties ?? []).filter(
+            (novelty) =>
+              (novelty.novelty_type ?? 'vacation') === where.novelty_type,
+          ),
+        ),
       },
       payroll_items: {
         findMany: jest.fn().mockResolvedValue(options.items ?? []),
@@ -194,17 +199,20 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       const { calculation_detail } = saved(write);
       expect(calculation_detail.vacation_days_taken).toBe(expected);
       expect(
-        calculation_detail.warnings.join(' ').includes('nómina aprobada'),
+        calculation_detail.warnings
+          .join(' ')
+          .includes('todavía no están en una nómina aprobada'),
       ).toBe(expected === 0);
     },
   );
 
-  it('avisa si el empleado está en otra tienda, salvo que se escriban los días', async () => {
+  it('avisa si el empleado está en otra tienda, también con los días escritos', async () => {
     const auto = build({ other_store: { id: 3 } });
     await auto.service.createAndCalculate(dto);
-    expect(saved(auto.write).calculation_detail.warnings.join(' ')).toContain(
-      'asignado a otra tienda',
-    );
+    const auto_warnings = saved(auto.write).calculation_detail.warnings;
+    expect(auto_warnings.join(' ')).toContain('asignado a otra tienda');
+    expect(auto_warnings.join(' ')).toContain('comisiones');
+    expect(auto_warnings.join(' ')).toContain('Las vacaciones registradas');
     expect(auto.other_store.mock.calls[0][0].where).toEqual({
       employee_id: 7,
       store_id: { not: 70 },
@@ -212,9 +220,11 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
 
     const typed = build({ other_store: { id: 3 } });
     await typed.service.createAndCalculate({ ...dto, vacation_days_taken: 7 });
-    expect(
-      saved(typed.write).calculation_detail.warnings.join(' '),
-    ).not.toContain('otra tienda');
+    const typed_warnings = saved(typed.write).calculation_detail.warnings;
+    expect(typed_warnings.join(' ')).toContain('asignado a otra tienda');
+    expect(typed_warnings.join(' ')).not.toContain(
+      'Las vacaciones registradas',
+    );
 
     const single = build();
     await single.service.createAndCalculate(dto);
@@ -241,12 +251,54 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
           status: 'pending',
           payroll_run: null,
         },
+        {
+          novelty_type: 'leave_unpaid',
+          date_start: day('2026-03-02'),
+          date_end: day('2026-03-06'),
+          days: '5',
+        },
       ],
     });
     await service.createAndCalculate(dto);
     const { warnings } = saved(write).calculation_detail;
-    expect(warnings).toHaveLength(3);
+    // Vacaciones sin aprobar, otra tienda, licencia, cruce y nóminas faltantes.
+    expect(warnings).toHaveLength(5);
     expect(warnings.join(' ')).not.toMatch(/cancela|recalcul/i);
+  });
+
+  it('avisa los días de licencia no remunerada sin cambiar los valores', async () => {
+    const without = build();
+    await without.service.createAndCalculate(dto);
+    expect(
+      saved(without.write).calculation_detail.warnings.join(' '),
+    ).not.toContain('licencia no remunerada');
+
+    const leave = build({
+      novelties: [
+        {
+          novelty_type: 'leave_unpaid',
+          date_start: day('2025-03-03'),
+          date_end: day('2025-03-22'),
+          days: '20',
+        },
+        // Termina después del retiro: solo cuentan 26 a 30 de junio.
+        {
+          novelty_type: 'leave_unpaid',
+          date_start: day('2026-06-26'),
+          date_end: day('2026-07-05'),
+          days: '10',
+        },
+      ],
+    });
+    await leave.service.createAndCalculate({ ...dto, vacation_days_taken: 0 });
+    const data = saved(leave.write);
+    expect(data.calculation_detail.warnings.join(' ')).toContain(
+      'Hay 25 días de licencia no remunerada',
+    );
+    expect(data.gross_settlement).toEqual(
+      saved(without.write).gross_settlement,
+    );
+    expect(data.calculation_detail.vacation_days_taken).toBe(0);
   });
 
   it('los días de vacaciones escritos a mano mandan, también cuando son cero', async () => {
@@ -345,6 +397,33 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     expect(Number(data.vacation)).toBe(1_875_000);
     expect(data.calculation_detail.pending_salary_days).toBe(10);
     expect(data.calculation_detail.vacation_days_taken_input).toBe(45);
+  });
+
+  it('recalcular guarda el ingreso y el contrato de la ficha corregida', async () => {
+    const { service, write } = build({
+      employee: {
+        hire_date: day('2026-01-01'),
+        contract_type: 'fixed_term',
+        contract_end_date: day('2026-07-30'),
+      },
+      settlement: {
+        id: 80,
+        status: 'calculated',
+        employee_id: 7,
+        store_id: 70,
+        hire_date: day('2022-04-01'),
+        contract_type: 'indefinite',
+        termination_date: day('2026-06-30'),
+        termination_reason: 'without_just_cause',
+        calculation_detail: {},
+      },
+    });
+    await service.recalculate(80);
+    const data = saved(write);
+    expect(data.hire_date).toEqual(day('2026-01-01'));
+    expect(data.contract_type).toBe('fixed_term');
+    expect(data.days_worked).toBe(180);
+    expect(Number(data.indemnification)).toBe(3_000_000);
   });
 
   // Liquidación calculada con las reglas anteriores (sin auxilio en la base).
