@@ -14,7 +14,8 @@
  *   { type: 'done', payload, peak_heap_bytes }
  *
  * Modes:
- *   xlsx_extract  workbook → chunks (SheetJS dense, `sheetRows` cap)
+ *   xlsx_extract  workbook → chunks (SheetJS dense, `sheetRows` cap); the
+ *                 hidden sheets come marked and out of the row cap
  *   xlsx_count    cheap count per sheet + C4 fingerprint when rows ≤ cap
  *   fingerprint   only the C4 fingerprint (CSV ≤ 10.000 rows)
  *   docx          tables → chunks, paragraphs → text (count-only with emit=false)
@@ -218,7 +219,26 @@ function countSheet(XLSX, ws, range) {
   return { n, last: n > 0 ? range.e.r : -1 };
 }
 
-function visibleSheets(XLSX, wb) {
+/**
+ * Rows of a sheet that reach the parent with some value, from its cells and
+ * not from the rows built for the chunks. An error (#N/A) has no value: it is
+ * handed over empty.
+ */
+function countValueRows(XLSX, ws, range) {
+  const data = ws['!data'];
+  let n = 0;
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    if (data && !data[r]) continue;
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = data ? data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
+      if (cellHasValue(cell) && cell.t !== 'e') { n++; break; }
+    }
+  }
+  return n;
+}
+
+/** Every sheet with its key; the hidden ones say so. */
+function sheetsOf(XLSX, wb) {
   // ods and xls carry no per-sheet ZIP entries to pre-check: the cap applies here.
   if (opts.maxSheets && wb.SheetNames.length > opts.maxSheets) {
     throw readableError('too_many_sheets', 'El libro tiene ' + wb.SheetNames.length + ' hojas y el máximo son ' + opts.maxSheets + '. Divide el libro en varios archivos');
@@ -227,23 +247,18 @@ function visibleSheets(XLSX, wb) {
   wb.SheetNames.forEach((name, i) => {
     const meta = wb.Workbook && wb.Workbook.Sheets && wb.Workbook.Sheets[i];
     const ws = wb.Sheets[name];
-    if (meta && meta.Hidden) {
-      if (ws && ws['!ref']) {
-        warn({ code: 'hidden_sheet_skipped', locator: name, message: 'Se ignoró la hoja oculta «' + name + '».' });
-      }
-      return;
-    }
-    out.push({ name, ws, table_key: 's' + (i + 1) });
+    out.push({ name, ws, table_key: 's' + (i + 1), hidden: !!(meta && meta.Hidden) });
   });
   return out;
 }
 
-/** Per sheet: data rows = non-blank rows − 1 (header), truncated flag. */
+/** Per visible sheet: data rows = non-blank rows − 1 (header), truncated flag. */
 function countWorkbook(XLSX, wb) {
   const tables = [];
   let total = 0;
   let truncated = false;
-  for (const s of visibleSheets(XLSX, wb)) {
+  for (const s of sheetsOf(XLSX, wb)) {
+    if (s.hidden) continue;
     const range = rangeOf(XLSX, s.ws, s.name);
     if (!range) continue;
     const counted = countSheet(XLSX, s.ws, range);
@@ -261,7 +276,7 @@ function countWorkbook(XLSX, wb) {
   return { tables, total, truncated };
 }
 
-/** Non-blank rows of the hidden sheets (only to bound the C4 re-read). */
+/** Non-blank rows of the hidden sheets: they never count for the row cap. */
 function countHiddenSheets(XLSX, wb) {
   let rows = 0;
   let truncated = false;
@@ -354,10 +369,15 @@ async function xlsxExtract() {
   sampleHeap();
   const counted = countWorkbook(XLSX, wb);
   if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total, counted.truncated);
-  for (const s of visibleSheets(XLSX, wb)) {
+  // A hidden sheet has no cap of its own, but one cut by sheetRows was not
+  // read whole: its count would be false.
+  const hidden = countHiddenSheets(XLSX, wb);
+  if (hidden.truncated) return rowLimit(hidden.rows, true);
+  for (const s of sheetsOf(XLSX, wb)) {
     const range = rangeOf(XLSX, s.ws, s.name);
     if (!range) continue;
     if (countSheet(XLSX, s.ws, range).n === 0) continue;
+    const valueRows = countValueRows(XLSX, s.ws, range);
     const merges = mergesOf(s.ws, range);
     const native = nativeDecimalsOf(XLSX, s.ws, range);
     for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
@@ -372,6 +392,8 @@ async function xlsxExtract() {
       const chunk = { table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: end >= range.e.r };
       if (r === range.s.r && merges.length) chunk.merges = merges;
       if (r === range.s.r && native.length) chunk.native_decimals = native;
+      if (s.hidden) chunk.hidden = true;
+      if (chunk.done) chunk.value_rows = valueRows;
       await emit(chunk);
     }
   }
@@ -430,11 +452,13 @@ const localOf = (el) => el.localName || String(el.nodeName).split(':').pop();
 function textOf(el) { return String(el.textContent == null ? '' : el.textContent).replace(/\s+/g, ' ').trim(); }
 
 async function emitTable(table_key, locator, headers, rows) {
+  const valueRows = rows.filter((row) => !isBlankRow(row)).length;
   let at = 0;
   do {
     const part = rows.slice(at, at + CHUNK);
     const chunk = { table_key, locator, rows: part, first_row_number: at + 1, done: at + CHUNK >= rows.length };
     if (headers) chunk.headers = headers;
+    if (chunk.done) chunk.value_rows = valueRows;
     await emit(chunk);
     at += CHUNK;
   } while (at < rows.length);

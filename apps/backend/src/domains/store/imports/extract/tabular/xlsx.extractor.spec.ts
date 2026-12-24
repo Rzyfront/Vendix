@@ -357,7 +357,7 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     expect((error as Error).message).toContain('demasiado grande para leerlo');
   });
 
-  it('skips hidden sheets, cuts columns past 200 and keeps blank rows as []', async () => {
+  it('marks hidden sheets, cuts columns past 200 and keeps blank rows as []', async () => {
     const wide = [Array.from({ length: 205 }, (_, c) => `c${c}`), Array(205).fill('x')];
     const XLSX = jest.requireActual<typeof import('xlsx')>('xlsx');
     const wb = XLSX.utils.book_new();
@@ -378,13 +378,62 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
         onWarning: (w) => warnings.push(w),
       }),
     );
-    expect(chunks.map((c) => c.table_key)).toEqual(['s1', 's3']);
+    expect(chunks.map((c) => [c.table_key, c.hidden])).toEqual([['s1', undefined], ['s2', true], ['s3', undefined]]);
     expect(rowsOf(chunks, 's1')).toEqual([['sku', 'precio'], ['A', '1'], [], ['B', '2']]);
     expect(rowsOf(chunks, 's3')[0]).toHaveLength(200);
-    expect(warnings.map((w) => w.code).sort()).toEqual([
-      'columns_truncated',
-      'hidden_sheet_skipped',
+    expect(warnings.map((w) => w.code)).toEqual(['columns_truncated']);
+  });
+
+  /** A workbook whose sheets named «Oculta…» are hidden. */
+  const withHidden = (sheets: Record<string, unknown[][]>, tune?: (sheet: XLSX.WorkSheet, name: string) => void) => {
+    const wb = XLSX.utils.book_new();
+    for (const [name, rows] of Object.entries(sheets)) {
+      const sheet = XLSX.utils.aoa_to_sheet(rows);
+      tune?.(sheet, name);
+      XLSX.utils.book_append_sheet(wb, sheet, name);
+    }
+    wb.Workbook = { Sheets: Object.keys(sheets).map((name) => ({ Hidden: name.startsWith('Oculta') ? 1 : 0 })) };
+    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  };
+
+  it('counts apart the rows with a value of each sheet, only in its last chunk; an #N/A alone has none (u6-21a)', async () => {
+    const buffer = withHidden(
+      {
+        // Header, 1.200 rows, a blank one inside and a formula that failed.
+        Datos: [['sku', 'precio'], ...Array.from({ length: 1_200 }, (_, i) => (i === 5 ? [] : [`A${i}`, i])), ['x', 'y']],
+        Oculta: [['a'], ['b'], [], ['c']],
+      },
+      (sheet, name) => {
+        if (name !== 'Datos') return;
+        delete sheet.B1202;
+        sheet.A1202 = { t: 'e', v: 42, w: '#N/A' };
+      },
+    );
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    expect(chunks.map((c) => [c.table_key, c.done, c.value_rows])).toEqual([
+      ['s1', false, undefined],
+      ['s1', true, 1_200],
+      ['s2', true, 3],
     ]);
+    expect(rowsOf(chunks, 's1').at(-1)).toEqual([]);
+  });
+
+  it('a hidden sheet does not count for the row cap, but one past the read window is never half counted (u6-21a)', async () => {
+    const hidden = Array.from({ length: 30 }, (_, i) => [`x${i}`]);
+    const small = withHidden({ Datos: [['sku'], ['A'], ['B']], Oculta: hidden });
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(small), { ...ctx, maxRows: 2 }));
+    expect(rowsOf(chunks, 's2')).toHaveLength(30);
+
+    const cut = await collect(
+      runTabularWorker({
+        mode: 'xlsx_extract',
+        bytes: small,
+        semaphore: new ImportParseSemaphore(1),
+        options: { sheetRows: 10, maxRows: 100 },
+      }),
+    ).catch((e: unknown) => e);
+    expect(cut).toBeInstanceOf(ImportRowLimitError);
+    expect((cut as ImportRowLimitError).atLeast).toBe(true);
   });
 
   it.each(['xlsx', 'xls'] as const)('%s: long numbers keep every digit, and the formats of a cell stay as they are seen', async (type) => {
