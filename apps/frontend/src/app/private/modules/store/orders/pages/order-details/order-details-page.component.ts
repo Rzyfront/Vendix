@@ -80,6 +80,7 @@ import {
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
+import { agreedPaymentLabel, orderChatOrigin } from './order-chat-origin.util';
 import {
   canCorrectOrderSeller,
   orderCollectorNames,
@@ -1337,6 +1338,9 @@ export function orderEventLabel(
     const suffix = [amount, method].filter(Boolean).join(' — ');
     return suffix ? `Pago registrado — ${suffix}` : 'Pago registrado';
   }
+  if (evt.event_type === 'order_created_from_chat') {
+    return 'Creada desde una conversación de WhatsApp';
+  }
   if (evt.event_type === 'order_continued') {
     const to = evt.payload?.['to_order_number'];
     return to
@@ -1899,6 +1903,21 @@ export class OrderDetailsPageComponent {
    */
   private timelineLegacy = signal<boolean>(true);
   readonly isLegacyTimeline = computed<boolean>(() => this.timelineLegacy());
+  /** QUI-1312 — orden armada desde un chat: origen y forma de pago acordada. */
+  readonly chatOrigin = computed(() =>
+    this.timelineLegacy() ? null : orderChatOrigin(this.rawTimeline()),
+  );
+  readonly chatAgreedPayment = computed(() => {
+    const origin = this.chatOrigin();
+    return origin
+      ? agreedPaymentLabel(origin, (amount) => this.currencyService.format(amount))
+      : '';
+  });
+  /** Un solo método acordado se propone al cobrar; dividido, lo elige la persona. */
+  readonly chatAgreedMethodId = computed(() => {
+    const agreed = this.chatOrigin()?.agreed ?? [];
+    return agreed.length === 1 ? agreed[0].methodId : null;
+  });
   isLoading = signal(false);
   error = signal<string | null>(null);
 

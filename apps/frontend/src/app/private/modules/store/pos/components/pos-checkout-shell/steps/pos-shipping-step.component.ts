@@ -184,6 +184,12 @@ export class PosShippingStepComponent {
    * precio a mano (el backend también lo rechaza).
    */
   readonly canOverridePrice = input(false);
+  /**
+   * QUI-1312 — la orden se crea sin pasar por el cobro, que es quien actualiza
+   * la libreta: una guardada corregida aquí viaja completa y sin su id, para
+   * que la orden quede con la dirección en vista y no con la anterior.
+   */
+  readonly addressForOrderOnly = input(false);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDeliveryDetails');
   // ── Address capture (owned by shipping step according to method type) ───
   readonly address = signal<AddressPayload | null>(null);
@@ -241,6 +247,8 @@ export class PosShippingStepComponent {
   readonly addressScope = signal<AddressScope | null>(null);
   private readonly shippingEdited = signal(false);
   private readonly freeAddressEdited = signal(false);
+  /** QUI-1312 — la dirección en vista la escribió, ubicó o eligió la persona. */
+  readonly addressByHand = signal(false);
   private quoteGeneration = 0;
   /** Manual tax quotes depend on amount/rate, not on address requotes. */
   private manualQuoteGeneration = 0;
@@ -1109,12 +1117,24 @@ export class PosShippingStepComponent {
     this.shippingEdited.set(true);
   }
 
+  /**
+   * QUI-1312 — dirección que el cliente escribió en un chat: entra al
+   * formulario como si se hubiera digitado, se ubica si el método cobra por
+   * distancia y la persona la completa o la corrige.
+   */
+  prefillTypedAddress(address: AddressPayload): void {
+    this.beginNewAddress();
+    this.adoptTypedAddress(address);
+    this.locateTypedAddress();
+  }
+
   private setAddress(address: AddressPayload | null, id: number | null): void {
     // Whatever address was in view, its pending location no longer applies.
     this.cancelSavedAddressGeocode();
     this.typedAddressLocatePending = false;
     this.coordsLocationKey = this.hasCoords(address) ? this.locationKey(address) : null;
     this.savedAddressBackfillAllowed = false;
+    this.addressByHand.set(false);
     this.address.set(address);
     this.initialAddress.set(address);
     this.addressId.set(id);
@@ -1281,6 +1301,7 @@ export class PosShippingStepComponent {
   /** Tap on a saved address of the customer (programmatic selections do not emit). */
   onSavedAddressTap(id: number): void {
     this.selectSavedAddress(id);
+    this.addressByHand.set(true);
     this.selectionMade.emit();
   }
 
@@ -1292,12 +1313,18 @@ export class PosShippingStepComponent {
     // Preserve in-progress edits when the current saved address is already open.
     if (this.addressId() !== id || this.addressCustomerId() !== (customer.id ?? null)) {
       this.selectSavedAddress(id, { backfillCoordinates: false });
+      this.addressByHand.set(true);
     }
     this.addressEditing.set(true);
     if (!this.detailsInCliente()) this.goToShipSubStep(1);
   }
 
   onAddressChange(payload: AddressPayload, formDirty = this.addressForm()?.form.dirty ?? true): void {
+    // QUI-1312 — mover solo el punto de una dirección precargada no marca el
+    // formulario como editado: sin esto el punto corregido se perdía.
+    formDirty ||= !!payload.pin_confirmed &&
+      (this.isNewTypedAddress() || (this.addressForOrderOnly() && !this.originalShipping())) &&
+      this.hasCoords(payload) && !this.sameCoords(payload, this.address());
     // Country/municipality lookup and initial form hydration also emit. Only
     // a dirty form opened deliberately can author an existing order's address.
     if (this.originalShipping() &&
@@ -1319,6 +1346,7 @@ export class PosShippingStepComponent {
     if (!this.hasCoords(payload)) this.coordsLocationKey = null;
     else if (!this.sameCoords(payload, this.address())) this.coordsLocationKey = this.locationKey(payload);
     this.address.set(payload);
+    this.addressByHand.set(true);
     this.addressGeocodePrecision.set(payload.geocode_precision ?? null);
     this.addressPinConfirmed.set(!!payload.pin_confirmed);
     if (!this.manualCostOverride() && !this.isPickupMethod()) {
@@ -2129,12 +2157,12 @@ export class PosShippingStepComponent {
       : {};
     return {
       address_line1: a?.address_line1 || '',
-      ...(this.customerAlias().trim() && a?.address_line2
+      ...((this.customerAlias().trim() || this.addressForOrderOnly()) && a?.address_line2
         ? { address_line2: a.address_line2 }
         : {}),
       city: a?.city || '',
       state_province: a?.state_province || '',
-      ...(this.customerAlias().trim() && a?.postal_code
+      ...((this.customerAlias().trim() || this.addressForOrderOnly()) && a?.postal_code
         ? { postal_code: a.postal_code }
         : {}),
       country_code: a?.country_code || 'CO',
@@ -2167,7 +2195,8 @@ export class PosShippingStepComponent {
       shippingAddress: this.buildShippingAddress(),
       customerAlias: this.customerAlias().trim() || undefined,
       deliveryNotes: this.notesControl.value || undefined,
-      shippingAddressId: this.isPickupMethod() || this.customerAlias().trim()
+      shippingAddressId: this.isPickupMethod() || this.customerAlias().trim() ||
+        (this.addressForOrderOnly() && this.freeAddressEdited())
         ? undefined : (this.addressId() ?? undefined),
       // El borrador aplica `posShippingRateIdForPayload`; el editor lee
       // `shippingRateId` crudo (su backend ya rechaza costo manual vs tarifa).

@@ -240,13 +240,24 @@ export class PosOptionSelectorComponent {
   /** Cantidad con la que abre el control (solo con `showQuantity`). */
   readonly initialQuantity = input(1);
 
+  /**
+   * Adiciones y notas con las que abre, para editar una línea ya armada (orden
+   * del chat). Vacías por defecto: el POS y las mesas siempre abren en blanco.
+   */
+  readonly initialOptionIds = input<readonly number[]>([]);
+  readonly initialNotes = input<readonly PosOptionNote[]>([]);
+
   readonly quantity = linkedSignal(() => Math.max(1, this.initialQuantity()));
 
   readonly confirmed = output<PosOptionSelection>();
   readonly closed = output<void>();
 
-  private readonly selectedIds = signal<ReadonlySet<number>>(new Set());
-  private readonly notes = signal<Readonly<Record<number, string>>>({});
+  private readonly selectedIds = linkedSignal<ReadonlySet<number>>(
+    () => new Set(this.initialOptionIds()),
+  );
+  private readonly notes = linkedSignal<Readonly<Record<number, string>>>(() =>
+    Object.fromEntries(this.initialNotes().map(({ option_id, note }) => [option_id, note])),
+  );
 
   readonly searchQuery = signal('');
 

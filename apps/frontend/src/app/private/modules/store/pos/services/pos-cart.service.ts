@@ -1,7 +1,7 @@
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
 import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
-import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
+import { Injectable, InjectionToken, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, ReplaySubject, defer, of, throwError, forkJoin } from 'rxjs';
 import { linesMissingStationCharge, stationLineAmount } from '../utils/pos-station-deposit.util';
 import {
@@ -118,6 +118,13 @@ export interface PromotionTierProgress {
   next_benefit_label: string;
 }
 
+/**
+ * QUI-1312 — carrito aparte de la venta de la caja (orden armada desde un
+ * chat). Con `true`, junto a un `PosCartService` propio del componente, calcula
+ * igual pero no lee, escribe ni borra la venta en curso guardada en el equipo.
+ */
+export const POS_CART_ISOLATED = new InjectionToken<boolean>('POS_CART_ISOLATED');
+
 @Injectable({
   providedIn: 'root',
 })
@@ -147,6 +154,7 @@ export class PosCartService {
   private readonly planPaxRequest = new Map<string, number>();
   private planPaxSeq = 0;
 
+  private readonly isolated = inject(POS_CART_ISOLATED, { optional: true }) === true;
   private destroyRef = inject(DestroyRef);
   private withholdingService = inject(WithholdingTaxService);
   private currencyFormat = inject(CurrencyFormatService);
@@ -168,6 +176,7 @@ export class PosCartService {
     private posApi: PosApiService,
   ) {
     this.initWithholdingPreview();
+    if (this.isolated) return;
     this.initPersistence();
     this.destroyRef.onDestroy(
       inject(UnsavedWorkService).register({
@@ -282,6 +291,7 @@ export class PosCartService {
   }
 
   private getStorageKey(): string | null {
+    if (this.isolated) return null;
     const storeId = this.authFacade.userStore()?.id;
     if (!storeId) return null;
     return `${PosCartService.STORAGE_PREFIX}${storeId}`;
