@@ -507,14 +507,19 @@ export class ChatOrdersService {
     user: ChatOrderUser,
   ): Promise<StorePaymentOption[]> {
     const methods = await this.payments.getStorePaymentMethods(storeId, user);
-    return methods.map((method) => ({
-      id: method.id,
-      name:
-        method.display_name ||
-        method.system_payment_method.display_name ||
-        method.system_payment_method.name,
-      type: method.system_payment_method.type,
-    }));
+    return methods.map((method) => {
+      // Required relation: the POS service only declares its `type`.
+      const system = method.system_payment_method as {
+        type: string;
+        name: string;
+        display_name: string | null;
+      };
+      return {
+        id: Number(method.id),
+        name: String(method.display_name || system.display_name || system.name),
+        type: system.type,
+      };
+    });
   }
 
   private async agreedPayments(
