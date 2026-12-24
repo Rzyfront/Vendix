@@ -11,12 +11,18 @@ import type {
   RevertCtx,
 } from '../../contracts/import-target-handler.types';
 import type {
+  ImportRunEffect,
   ImportRunItem,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
-import { CustomersImportTargetAdapter } from './customers-import-target.adapter';
 import {
+  CUSTOMER_PROBE_DEPENDENTS,
+  CUSTOMER_PROBE_EXCLUSIONS,
+  CustomersImportTargetAdapter,
+} from './customers-import-target.adapter';
+import {
+  MEMBER_PROFILE_TABLE,
   MembershipsImportTargetAdapter,
   membershipCollateralItems,
 } from './memberships-import-target.adapter';
@@ -305,12 +311,12 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
             await w.memberships.laterActivity([membershipItem], w.revertCtx()),
           ).toEqual([]);
 
-          const [m] = await w.memberships.revert([membershipItem], [], {
+          const [m] = await w.memberships.revertItems([membershipItem], [], {
             ...w.revertCtx(),
             now: REVERT_NOW,
           });
           expect(m).toMatchObject({ item_id: membershipItem.id, status: 'reverted' });
-          const [c] = await w.customers.revert([customerItem], [], w.revertCtx());
+          const [c] = await w.customers.revertItems([customerItem], [], w.revertCtx());
           expect(c).toMatchObject({ item_id: customerItem.id, status: 'reverted' });
         });
 
@@ -347,9 +353,9 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
         });
 
         await w.as(REVERT_ALL, async () => {
-          const [m] = await w.memberships.revert([membershipItem], [], w.revertCtx());
+          const [m] = await w.memberships.revertItems([membershipItem], [], w.revertCtx());
           expect(m.status).toBe('reverted');
-          const [c] = await w.customers.revert([customerItem], [], w.revertCtx());
+          const [c] = await w.customers.revertItems([customerItem], [], w.revertCtx());
           expect(c).toEqual({
             item_id: customerItem.id,
             status: 'blocked',
@@ -431,8 +437,54 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
         }),
       ).toEqual([]);
       expect(
-        membershipCollateralItems({ row: 3, status: 'failed', customer_id: 5, customer_created: true }),
-      ).toEqual([]);
+        membershipCollateralItems({ row: 3, status: 'failed', customer_id: 5, customer_linked: true }),
+      ).toEqual([{ entity: 'customers', entity_id: 5, action: 'linked' }]);
+    });
+
+    it('the profile the run created goes with its membership; one edited later stays', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const appliedAt = new Date('2026-12-01T10:00:00.000Z');
+        const load = async (updatedAt: Date) => {
+          const customerId = await w.customer();
+          const membershipId = await membership(w, customerId);
+          const profileId = (await h.insert('membership_profiles', {
+            store_id: h.a.store_id,
+            customer_id: customerId,
+            medical_notes: 'Asma',
+            updated_at: updatedAt,
+          })) as number;
+          const membershipItem = await w.item({
+            entity: 'memberships',
+            entity_id: membershipId,
+            applied_at: appliedAt,
+            ...captured({ status: 'active' }),
+          });
+          const effect = {
+            id: profileId,
+            item_id: membershipItem.id,
+            kind: 'relation_link',
+            ref_table: MEMBER_PROFILE_TABLE,
+            ref_id: profileId,
+          } as unknown as ImportRunEffect;
+          return { profileId, membershipItem, effect };
+        };
+        const untouched = await load(new Date('2026-12-01T09:59:59.000Z'));
+        const edited = await load(new Date('2026-12-05T09:00:00.000Z'));
+
+        const outcomes = await w.as(REVERT_ALL, () =>
+          w.memberships.revertItems(
+            [untouched.membershipItem, edited.membershipItem],
+            [untouched.effect, edited.effect],
+            w.revertCtx(),
+          ),
+        );
+        expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted']);
+        const left = await h.tx.$queryRaw<{ id: number }[]>(
+          Prisma.sql`SELECT id FROM membership_profiles WHERE id IN (${untouched.profileId}, ${edited.profileId})`,
+        );
+        expect(left).toEqual([{ id: edited.profileId }]);
+      });
     });
   });
 
@@ -558,6 +610,111 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
     });
   });
 
+  describe('customers: links the run created (§5.3.1 «retirar el vínculo … si no tiene actividad»)', () => {
+    it('undoing a linked customer removes only its link with the store; activity here blocks it, activity in its own store does not', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        // Customers of the sister store C that the members load linked to A.
+        const linkToA = async (values: Record<string, HarnessValue> = {}) => {
+          const id = await w.customer({}, h.c);
+          const linkId = (await h.insert('store_users', {
+            store_id: h.a.store_id,
+            user_id: id,
+            ...values,
+          })) as number;
+          return { id, linkId };
+        };
+        const order = async (storeId: number, customerId: number) =>
+          (await h.insert('orders', {
+            store_id: storeId,
+            customer_id: customerId,
+            order_number: `O-${uid()}`.slice(0, 50),
+          })) as number;
+        const free = await linkToA();
+        await order(h.c.store_id, free.id);
+        const sold = await linkToA();
+        const orderId = await order(h.a.store_id, sold.id);
+        const edited = await linkToA({ crm_last_contact_at: new Date() });
+        const gone = await w.customer({}, h.c);
+        const items: ImportRunItem[] = [];
+        for (const id of [free.id, sold.id, edited.id, gone]) {
+          items.push(await w.item({ entity: 'customers', entity_id: id, action: 'linked' }));
+        }
+
+        const outcomes = await w.as(REVERT_ALL, () =>
+          w.customers.revertItems(items, [], w.revertCtx()),
+        );
+        expect(outcomes).toEqual([
+          expect.objectContaining({ item_id: items[0].id, status: 'reverted' }),
+          expect.objectContaining({
+            item_id: items[1].id,
+            status: 'blocked',
+            reason: 'used_downstream',
+            ref: { ref_table: 'orders', ref_id: orderId },
+          }),
+          expect.objectContaining({
+            item_id: items[2].id,
+            status: 'blocked',
+            reason: 'changed_after_import',
+            ref: { ref_table: 'store_users', ref_id: edited.linkId },
+          }),
+          expect.objectContaining({
+            item_id: items[3].id,
+            status: 'reverted',
+            reason: 'already_reverted',
+          }),
+        ]);
+        const links = await h.tx.$queryRaw<{ user_id: number; store_id: number }[]>(
+          Prisma.sql`SELECT user_id, store_id FROM store_users WHERE user_id IN (${free.id}, ${sold.id}) ORDER BY user_id, store_id`,
+        );
+        expect(links.filter((l) => l.user_id === free.id)).toEqual([
+          { user_id: free.id, store_id: h.c.store_id },
+        ]);
+        expect(links.filter((l) => l.user_id === sold.id)).toHaveLength(2);
+        // The customer itself is not the run's: never archived.
+        expect(await w.state('users', free.id)).toBe('active');
+      });
+    });
+
+    it('an existing customer that only received an address has nothing to restore', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const updated = await w.item({
+          entity: 'customers',
+          entity_id: await w.customer(),
+          action: 'updated',
+        });
+        const [outcome] = await w.as(REVERT_ALL, () =>
+          w.customers.revertItems([updated], [], w.revertCtx()),
+        );
+        expect(outcome).toEqual({
+          item_id: updated.id,
+          status: 'not_applicable',
+          message_key: 'import_revert.nothing_to_restore',
+        });
+      });
+    });
+
+    it('every customer foreign key of the schema is a dependent of the probe or an exclusion with its reason', async () => {
+      await withTwoStores(async (h) => {
+        const keys = await h.tx.$queryRaw<{ table: string; column: string }[]>(
+          Prisma.sql`
+            SELECT DISTINCT c.conrelid::regclass::text AS "table", a.attname::text AS "column"
+            FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+            WHERE c.contype = 'f' AND c.confrelid = 'users'::regclass
+              AND a.attname LIKE '%customer%'`,
+        );
+        const probed = new Set(CUSTOMER_PROBE_DEPENDENTS.dependents.map((d) => d.table));
+        const unclassified = keys
+          .map((key) => key.table.replace(/"/g, ''))
+          .filter((table) => !probed.has(table) && !(table in CUSTOMER_PROBE_EXCLUSIONS));
+        expect(keys.length).toBeGreaterThan(30);
+        expect(unclassified).toEqual([]);
+      });
+    });
+  });
+
   describe('memberships: plans the run created (§5.3.1 «archiva … plan … del run»)', () => {
     it('undoing a plan the run created deactivates it after its memberships; a membership outside the run keeps it', async () => {
       await withTwoStores(async (h) => {
@@ -630,7 +787,7 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
               ref: { ref_table: 'memberships', ref_id: foreignMembership },
             },
           ]);
-          const outcomes = await w.memberships.revert(
+          const outcomes = await w.memberships.revertItems(
             [membershipItem, planItem, usedPlanItem],
             [],
             w.revertCtx(),
@@ -679,9 +836,115 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           Prisma.sql`UPDATE membership_plans SET name = 'Premium 2027' WHERE id = ${planId}`,
         );
         const [outcome] = await w.as(REVERT_ALL, () =>
-          w.memberships.revert([planItem], [], w.revertCtx()),
+          w.memberships.revertItems([planItem], [], w.revertCtx()),
         );
         expect(outcome).toMatchObject({ status: 'blocked', reason: 'changed_after_import' });
+      });
+    });
+
+    it('without after_hash (what the runner stores today) an untouched plan is deactivated and one edited after the load stays', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const plan = async (updatedAt: string) =>
+          w.item({
+            entity: 'membership_plans',
+            entity_id: (await h.insert('membership_plans', {
+              store_id: h.a.store_id,
+              code: `P-${uid()}`.slice(0, 60),
+              name: 'Mensual',
+              updated_at: new Date(updatedAt),
+            })) as number,
+            applied_at: new Date('2026-12-01T10:00:00.000Z'),
+          });
+        const untouched = await plan('2026-12-01T09:59:59.000Z');
+        const edited = await plan('2026-12-05T09:00:00.000Z');
+        const outcomes = await w.as(REVERT_ALL, () =>
+          w.memberships.revertItems([untouched, edited], [], w.revertCtx()),
+        );
+        expect(outcomes).toEqual([
+          expect.objectContaining({ status: 'reverted' }),
+          expect.objectContaining({ status: 'blocked', reason: 'changed_after_import' }),
+        ]);
+      });
+    });
+  });
+
+  describe('empty pages (m4)', () => {
+    it('captureCollateralAfter and applyReactivations answer {} to no ids, in the three targets', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const applyCtx = {
+          tx: h.tx,
+          snapshot: { store_id: h.a.store_id },
+          run_public_id: w.run.public_id,
+        } as ApplyCtx;
+        await w.as([], async () => {
+          for (const target of [w.customers, w.suppliers, w.memberships]) {
+            await expect(
+              target.captureCollateralAfter('membership_plans', [], applyCtx),
+            ).resolves.toEqual({});
+            await expect(target.applyReactivations([], applyCtx)).resolves.toEqual({});
+          }
+        });
+      });
+    });
+  });
+
+  describe('suppliers: documents and restore', () => {
+    it('a purchase order in a sister store blocks a created supplier; an updated one gets its data back; one of another organization is not touched', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const supplier = async (store: HarnessStore, name: string): Promise<number> =>
+          (await h.insert('suppliers', {
+            organization_id: store.organization_id,
+            store_id: store.store_id,
+            name,
+            code: `S-${uid()}`.slice(0, 50),
+            state: 'active',
+          })) as number;
+        const bought = await supplier(h.a, 'Comprado');
+        const updated = await supplier(h.a, 'Acme Nuevo');
+        const foreign = await supplier(h.b, 'Ajeno');
+        const locationId = (await h.insert('inventory_locations', {
+          organization_id: h.a.organization_id,
+          store_id: h.c.store_id,
+          name: 'Bodega C',
+          code: `B-${uid()}`.slice(0, 50),
+        })) as number;
+        const purchaseId = (await h.insert('purchase_orders', {
+          organization_id: h.a.organization_id,
+          supplier_id: bought,
+          location_id: locationId,
+          order_number: `OC-${uid()}`.slice(0, 50),
+        })) as number;
+        const items = [
+          await w.item({ entity: 'suppliers', entity_id: bought, ...captured({ state: 'active' }) }),
+          await w.item({
+            entity: 'suppliers',
+            entity_id: updated,
+            action: 'updated',
+            before: { name: 'Acme' },
+            ...captured({ name: 'Acme Nuevo' }),
+          }),
+          await w.item({ entity: 'suppliers', entity_id: foreign, ...captured({ state: 'active' }) }),
+        ];
+        const outcomes = await w.as(REVERT_ALL, () =>
+          w.suppliers.revertItems(items, [], w.revertCtx()),
+        );
+        expect(outcomes).toEqual([
+          expect.objectContaining({
+            status: 'blocked',
+            reason: 'used_downstream',
+            ref: { ref_table: 'purchase_orders', ref_id: purchaseId },
+          }),
+          expect.objectContaining({ status: 'reverted' }),
+          expect.objectContaining({ status: 'not_applicable', reason: 'not_found' }),
+        ]);
+        const [row] = await h.tx.$queryRaw<{ name: string }[]>(
+          Prisma.sql`SELECT name FROM suppliers WHERE id = ${updated}`,
+        );
+        expect(row.name).toBe('Acme');
+        expect(await w.state('suppliers', foreign)).toBe('active');
       });
     });
   });
@@ -730,7 +993,7 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           },
         ]);
         const outcomes = await w.as(REVERT_ALL, () =>
-          w.suppliers.revert([linkedItem, ownItem], [], w.revertCtx()),
+          w.suppliers.revertItems([linkedItem, ownItem], [], w.revertCtx()),
         );
         expect(outcomes.map((o) => o.status)).toEqual(['blocked', 'reverted']);
         expect(await w.state('suppliers', linked)).toBe('active');
@@ -850,7 +1113,7 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           after_hash: written[customerId].after_hash,
         });
         const [outcome] = await w.as(REVERT_ALL, () =>
-          w.customers.revert([reactivated], [], w.revertCtx()),
+          w.customers.revertItems([reactivated], [], w.revertCtx()),
         );
         expect(outcome).toMatchObject({ status: 'reverted' });
         expect(await w.state('users', customerId)).toBe('archived');
@@ -899,7 +1162,7 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           },
         ]);
         const outcomes = await w.as(REVERT_ALL, () =>
-          w.customers.revert([fromUndo, fromPerson], [], w.revertCtx()),
+          w.customers.revertItems([fromUndo, fromPerson], [], w.revertCtx()),
         );
         expect(outcomes).toEqual([
           {
@@ -1055,13 +1318,13 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
 
         await expect(
           w.as(['store:imports:revert', 'store:customers:create'], () =>
-            w.customers.revert([customerItem], [], w.revertCtx()),
+            w.customers.revertItems([customerItem], [], w.revertCtx()),
           ),
         ).rejects.toBeInstanceOf(ForbiddenException);
         await expect(
           w.as(
             ['store:imports:revert', 'store:customers:update', 'store:memberships:create'],
-            () => w.memberships.revert([membershipItem], [], w.revertCtx()),
+            () => w.memberships.revertItems([membershipItem], [], w.revertCtx()),
           ),
         ).rejects.toBeInstanceOf(ForbiddenException);
         expect(await w.state('users', customerId)).toBe('active');

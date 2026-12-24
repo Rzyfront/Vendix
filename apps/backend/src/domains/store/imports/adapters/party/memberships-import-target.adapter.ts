@@ -22,6 +22,7 @@ import type {
   FieldSpec,
   ImportRowIssue,
   ImportRowValidation,
+  ImportRunEffect,
   ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
   LaterActivity,
@@ -31,13 +32,8 @@ import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
 } from '../../revert/posterior-activity.probe';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../../contracts/imports-f0-legacy.types';
 import { isEmptyValue } from './import-party-document';
 import {
-  type OrgWideDependent,
   PartyImportTargetAdapter,
   profileSynonyms,
   recomputeValidation,
@@ -59,11 +55,6 @@ export const MEMBERSHIP_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'start_date', label: 'Fecha de inicio', type: 'date', required: false, synonyms: syn('start_date') },
   { key: 'end_date', label: 'Fecha de vencimiento', type: 'date', required: false, synonyms: syn('end_date') },
   { key: 'notes', label: 'Notas médicas', type: 'text', required: false, synonyms: syn('notes') },
-];
-
-/** A membership with access records was already used (§9.2). */
-export const MEMBERSHIP_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
-  { table: 'membership_access_logs', column: 'membership_id', label: 'registros de acceso' },
 ];
 
 /**
@@ -108,33 +99,35 @@ export const MEMBERSHIP_PLAN_AFTER_COLUMNS = [
 /**
  * Items of the run besides the membership (§5.3.1: «+ cliente,
  * `membership_plans` … creados por el run, cada uno ítem propio»):
- * - the customer the writer created for a new member (`customer_created`),
- *   undone by the customers target; its `after`/`after_hash` come from
- *   `customers.captureAfter`;
  * - the plan the page created (`plan_created`), undone by this adapter
- *   (deactivated, `is_active = false`); its `after`/`after_hash` come from
- *   `captureCollateralAfter('membership_plans', …)`.
- * The runner records them with the membership's `group_key`, the plan before
- * the memberships of its page. Without `after` the probe fails closed and the
- * record is never archived. A reused member or an existing plan gives
- * nothing: the run did not create them.
+ *   (deactivated, `is_active = false`). Also when its row failed: the writer
+ *   creates the plans before the members, so a page with no successful row
+ *   still leaves the plan;
+ * - the customer the writer created for a new member (`customer_created`),
+ *   undone by the customers target;
+ * - the link of an existing customer to the store (`customer_linked`), a
+ *   `linked` item of the customers target, whose undo removes it when the
+ *   customer has no activity in the store. Also when its row failed.
+ * They carry the row's `group_key` and go before its membership, so the undo
+ * (reverse order) withdraws the membership first. A member already of the
+ * store or an existing plan gives nothing: the run did not create them.
  */
-export interface MembershipCollateralItem {
-  entity: 'customers' | 'membership_plans';
-  entity_id: number;
-  action: 'created';
-}
+export type MembershipCollateralItem =
+  | { entity: 'membership_plans'; entity_id: number; action: 'created' }
+  | { entity: 'customers'; entity_id: number; action: 'created' | 'linked' };
 
 export function membershipCollateralItems(
   result: MembershipsApplyRowResult,
 ): MembershipCollateralItem[] {
-  if (result.status !== 'created' && result.status !== 'updated') return [];
   const items: MembershipCollateralItem[] = [];
   if (result.plan_created === true && typeof result.plan_id === 'number') {
     items.push({ entity: 'membership_plans', entity_id: result.plan_id, action: 'created' });
   }
-  if (result.customer_created === true && typeof result.customer_id === 'number') {
+  if (typeof result.customer_id !== 'number') return items;
+  if (result.customer_created === true) {
     items.push({ entity: 'customers', entity_id: result.customer_id, action: 'created' });
+  } else if (result.customer_linked === true) {
+    items.push({ entity: 'customers', entity_id: result.customer_id, action: 'linked' });
   }
   return items;
 }
@@ -149,7 +142,7 @@ export function membershipPageCollateralItems(
   const seen = new Set<string>();
   const items: MembershipCollateralItem[] = [];
   for (const item of results.flatMap(membershipCollateralItems)) {
-    const key = `${item.entity}:${item.entity_id}`;
+    const key = `${item.entity}:${item.entity_id}:${item.action}`;
     if (seen.has(key)) continue;
     seen.add(key);
     items.push(item);
@@ -158,12 +151,16 @@ export function membershipPageCollateralItems(
 }
 
 /**
- * Warning of a row of an existing member with medical notes: the notes are
- * not applied (`applyPage` drops them). The writer would upsert them over the
- * member's profile and the undo could not restore the previous ones: the
- * contract has no item for `membership_profiles` (D2; u3-04 report).
+ * Warning of a row with medical notes whose member already HAS a profile in
+ * the store: the notes are not applied (`applyPage` drops them). The writer
+ * would upsert them over that profile and the undo could not restore the
+ * previous ones (D2). Without a profile the notes load: the run creates the
+ * profile and its undo removes it.
  */
 export const MEMBER_NOTES_NOT_APPLIED_CODE = 'member_notes_not_applied';
+
+/** `ref_table` of the effect of a member profile the run created. */
+export const MEMBER_PROFILE_TABLE = 'membership_profiles';
 
 /** Memberships of the request's store (the undo client is unscoped). */
 function storeWhere(): Record<string, unknown> {
@@ -208,11 +205,11 @@ export const MEMBERSHIP_IMPORT_REVERT_REASON = 'Reversión de importación';
  *   `membership_plans` item, probed and deactivated here (`collaterals`)
  *   when no membership outside the run uses it.
  * - Profile: the writer upserts the medical notes of the member's profile.
- *   For an existing member that would create or replace a profile the undo
- *   cannot restore (no contract item for `membership_profiles`, D2), so
- *   `applyPage` never hands those notes to the writer and the row warns
- *   `member_notes_not_applied`. A new member's profile hangs from the
- *   customer the undo archives.
+ *   Over a profile that already exists the undo could not restore the previous
+ *   notes (D2), so `applyPage` never hands them to the writer and the row
+ *   warns `member_notes_not_applied`. A profile the run creates travels as a
+ *   `relation_link` effect of its membership item (the contract has no
+ *   `membership_profiles` entity) and is removed with it (`revertEffects`).
  */
 export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
@@ -240,7 +237,7 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
         deleted_by_user_id: RequestContextService.getUserId() ?? null,
         deletion_reason: MEMBERSHIP_IMPORT_REVERT_REASON,
       }),
-      // Checked by `orgWideDependents`.
+      // Checked by `probe`.
       dependents: [],
       document: {
         type: 'document_type',
@@ -248,7 +245,6 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
         dv: 'verification_digit',
       },
       untypedDocument: 'none',
-      orgWideDependents: MEMBERSHIP_IMPORT_DEPENDENTS,
       tenantWhere: storeWhere,
       probe: MEMBERSHIP_PROBE_DEPENDENTS,
       updatedIsCreation: true,
@@ -260,6 +256,7 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
           probe: MEMBERSHIP_PLAN_PROBE_DEPENDENTS,
           archive: () => ({ is_active: false }),
           afterColumns: MEMBERSHIP_PLAN_AFTER_COLUMNS,
+          updatedAtColumn: 'updated_at',
         },
       ],
     });
@@ -296,27 +293,72 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
   }
 
   /**
-   * Same writer, without the medical notes of rows of an existing member
-   * (`existing_customer_id`): the undo could not restore the profile they
-   * would overwrite (D2). The caller's rows are left untouched.
+   * Same writer, without the medical notes of members that already have a
+   * profile in the store: the undo could not restore what they would
+   * overwrite (D2). The caller's rows are left untouched.
    */
-  override applyPage(
+  override async applyPage(
     session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
     options: BulkImportApplyOptions,
   ): Promise<BulkImportApplyRowResult[]> {
+    const withProfile = await this.membersWithProfile(
+      rows
+        .filter((row) => !isEmptyValue(row.data.medical_notes))
+        .map((row) => Number(row.data.existing_customer_id)),
+    );
     return super.applyPage(
       session,
       rows.map((row) => {
-        const data = row.data;
-        if (data.existing_customer_id == null || !('medical_notes' in data)) {
-          return row;
-        }
-        const { medical_notes: _dropped, ...kept } = data;
+        if (!withProfile.has(Number(row.data.existing_customer_id))) return row;
+        const { medical_notes: _dropped, ...kept } = row.data;
         return { ...row, data: kept };
       }),
       options,
     );
+  }
+
+  /** Customers among `ids` with a member profile in the request's store. */
+  private async membersWithProfile(ids: number[]): Promise<Set<number>> {
+    const unique = [...new Set(ids)].filter(
+      (id) => Number.isSafeInteger(id) && id > 0,
+    );
+    if (unique.length === 0) return new Set();
+    const profiles = await this.prisma.withoutScope().membership_profiles.findMany({
+      where: {
+        ...storeWhere(),
+        customer_id: { in: unique },
+      } as Prisma.membership_profilesWhereInput,
+      select: { customer_id: true },
+    });
+    return new Set(profiles.map((profile) => profile.customer_id));
+  }
+
+  /**
+   * Removes the profile the run created with an undone membership, unless
+   * someone edited it after the load (then it is that person's data).
+   */
+  protected override async revertEffects(
+    item: ImportRunItemV2,
+    effects: ImportRunEffect[],
+    ctx: RevertCtx,
+  ): Promise<void> {
+    const ids = effects
+      .filter(
+        (effect) =>
+          effect.kind === 'relation_link' &&
+          effect.ref_table === MEMBER_PROFILE_TABLE &&
+          effect.ref_id !== null,
+      )
+      .map((effect) => effect.ref_id as number);
+    if (ids.length === 0) return;
+    await ctx.tx.membership_profiles.deleteMany({
+      where: {
+        id: { in: ids },
+        store_id: item.store_id,
+        updated_at: { lte: new Date(item.applied_at) },
+      },
+    });
   }
 
   override async validateRows(
@@ -327,20 +369,25 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
     const notesByRow = new Map(
       rows.map((row) => [row.id, !isEmptyValue(row.data.notes)]),
     );
+    const withNotes = (validation: ImportRowValidation): boolean =>
+      validation.action !== 'skip' &&
+      validation.existing_id != null &&
+      notesByRow.get(validation.row_id) === true;
+    const withProfile = await this.membersWithProfile(
+      validations
+        .filter(withNotes)
+        .map((validation) => validation.existing_id as number),
+    );
     return validations.map((validation) => {
       const issues = validation.issues.filter(
         (issue) => issue.code !== 'exists_in_store',
       );
-      if (
-        validation.action !== 'skip' &&
-        validation.existing_id != null &&
-        notesByRow.get(validation.row_id) === true
-      ) {
+      if (withNotes(validation) && withProfile.has(validation.existing_id as number)) {
         issues.push({
           field: 'notes',
           code: MEMBER_NOTES_NOT_APPLIED_CODE,
           message:
-            'Las notas médicas no se aplican a un socio que ya existe: deshacer la importación no podría restaurar las anteriores. Edítalas desde su ficha.',
+            'Las notas médicas no se aplican a un socio que ya tiene perfil: deshacer la importación no podría restaurar las anteriores. Edítalas desde su ficha.',
           severity: 'warning',
         });
       }
@@ -376,13 +423,5 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
     _fields: string[],
   ): Promise<Record<number, Record<string, unknown>>> {
     return {};
-  }
-
-  /** An `updated` item is a membership created for an existing member. */
-  protected override revertUpdated(
-    item: ImportRunItem,
-    tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
-    return this.revertCreated(item, tx);
   }
 }

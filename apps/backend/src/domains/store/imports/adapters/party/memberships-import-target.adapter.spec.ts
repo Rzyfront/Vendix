@@ -16,15 +16,11 @@ import type {
 import type {
   ImportStagingRow,
 } from '../../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-} from '../../contracts/imports-f0-legacy.types';
 import { MembershipsBulkImportHandler } from '../../../bulk-import/handlers/memberships-bulk-import.handler';
 import type { MemberBulkScannerService } from '../../../memberships/member-bulk-scanner.service';
 import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
 import {
   MEMBER_NOTES_NOT_APPLIED_CODE,
-  MEMBERSHIP_IMPORT_REVERT_REASON,
   MembershipsImportTargetAdapter,
   membershipCollateralItems,
   membershipPageCollateralItems,
@@ -43,6 +39,8 @@ import {
  * plan muestra «El campo «Plan» es obligatorio». Historial → Deshacer: una
  * membresía con ingresos queda «Ya se usó en registros de acceso; no se
  * archiva»; las demás desaparecen del listado de membresías.
+ *
+ * El deshacer se prueba con filas en `party-import-targets.postgres.spec.ts`.
  */
 
 type Mock = jest.Mock;
@@ -62,14 +60,17 @@ function setup() {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     count: jest.fn().mockResolvedValue(0),
   };
-  const queryRaw: Mock = jest.fn().mockResolvedValue([{ found: false }]);
-  // `$transaction` hands out the unscoped base client, not the scoped one.
-  const txMemberships = {
-    findMany: jest.fn().mockResolvedValue([]),
-    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-    count: jest.fn().mockResolvedValue(0),
+  // Customer 300 already has a profile in store 22; nobody else does.
+  const profiles = {
+    findMany: jest.fn(
+      (args: { where: { store_id: number; customer_id: { in: number[] } } }) =>
+        Promise.resolve(
+          args.where.store_id === 22 && args.where.customer_id.in.includes(300)
+            ? [{ customer_id: 300 }]
+            : [],
+        ),
+    ),
   };
-  const tx = { memberships: txMemberships, $queryRaw: queryRaw };
   const prisma: Record<string, unknown> = {
     memberships,
     import_staging_rows: {
@@ -77,18 +78,16 @@ function setup() {
       updateMany: jest.fn(),
       count: jest.fn(),
     },
-    $queryRaw: queryRaw,
-    withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
-    $transaction: jest.fn(),
+    withoutScope: () => ({
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      membership_profiles: profiles,
+    }),
   };
-  (prisma.$transaction as Mock).mockImplementation(
-    (fn: (client: unknown) => Promise<unknown>) => fn(tx),
-  );
   const adapter = new MembershipsImportTargetAdapter(
     inner,
     prisma as unknown as StorePrismaService,
   );
-  return { adapter, inner, memberships, txMemberships, queryRaw };
+  return { adapter, inner, memberships };
 }
 
 const ctx = {
@@ -116,19 +115,6 @@ const row = (
   status: 'valid',
   existing_id,
   issues: [],
-});
-
-const item = (extra: Partial<ImportRunItem> = {}): ImportRunItem => ({
-  run_id: 1,
-  store_id: 22,
-  entity: 'memberships',
-  entity_id: 90,
-  action: 'created',
-  before: null,
-  after_hash: null,
-  receipt: null,
-  reverted_at: null,
-  ...extra,
 });
 
 describe('MembershipsImportTargetAdapter — contract', () => {
@@ -173,7 +159,7 @@ describe('MembershipsImportTargetAdapter — permissions (§5.5)', () => {
             'store:memberships:create',
           ],
         },
-        () => adapter.revert(item()),
+        () => adapter.revertItems([], [], { tx: {} as never, revert_public_id: 'r', now: new Date() }),
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
@@ -219,13 +205,14 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
     expect(v).toMatchObject({ status: 'valid', action: 'create', existing_id: 300, issues: [] });
   });
 
-  it('warns that the medical notes of an existing member are not applied (the undo could not restore them)', async () => {
+  it('warns that the medical notes of a member with a profile are not applied (the undo could not restore them)', async () => {
     const { adapter } = setup();
     const out = await inStore(() =>
       adapter.validateRows(
         [
           row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1020', notes: 'Asma' }, 300),
           row(2, { full_name: 'Luis Gómez', plan_name: 'Mensual', document_number: '1030', notes: 'Rodilla' }),
+          row(3, { full_name: 'Eva Ruiz', plan_name: 'Mensual', document_number: '1040', notes: 'Espalda' }, 301),
         ],
         { table_id: '1', movement: 'create' },
       ),
@@ -238,17 +225,19 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
           field: 'notes',
           code: MEMBER_NOTES_NOT_APPLIED_CODE,
           message:
-            'Las notas médicas no se aplican a un socio que ya existe: deshacer la importación no podría restaurar las anteriores. Edítalas desde su ficha.',
+            'Las notas médicas no se aplican a un socio que ya tiene perfil: deshacer la importación no podría restaurar las anteriores. Edítalas desde su ficha.',
           severity: 'warning',
         },
       ],
     });
     expect(out[1]).toMatchObject({ status: 'valid', issues: [] });
+    // Existing customer without a profile: the run creates it, its undo removes it.
+    expect(out[2]).toMatchObject({ status: 'valid', existing_id: 301, issues: [] });
   });
 });
 
 describe('MembershipsImportTargetAdapter — applyPage (D2: nothing the undo cannot restore)', () => {
-  it('never hands the medical notes of an existing member to the writer; a new member keeps them', async () => {
+  it('never hands the medical notes of a member with a profile to the writer; the others keep them', async () => {
     const { adapter, inner } = setup();
     (inner.applyPage as Mock).mockResolvedValue([]);
     const existing = {
@@ -264,19 +253,28 @@ describe('MembershipsImportTargetAdapter — applyPage (D2: nothing the undo can
       issues: [],
       data: { first_name: 'Luis', medical_notes: 'Rodilla' },
     };
+    const withoutProfile = {
+      ...existing,
+      row_number: 3,
+      existing_id: 301,
+      data: { existing_customer_id: 301, first_name: 'Eva', medical_notes: 'Espalda' },
+    };
     const session = { id: 1 } as unknown as BulkImportSessionRecord;
     const options = {} as BulkImportApplyOptions;
 
-    await adapter.applyPage(
-      session,
-      [existing, fresh] as unknown as BulkPreparedRow[],
-      options,
+    await inStore(() =>
+      adapter.applyPage(
+        session,
+        [existing, fresh, withoutProfile] as unknown as BulkPreparedRow[],
+        options,
+      ),
     );
 
     const [, sent, sentOptions] = (inner.applyPage as Mock).mock.calls[0];
     expect(sent).toEqual([
       { ...existing, data: { existing_customer_id: 300, first_name: 'Ana' } },
       fresh,
+      withoutProfile,
     ]);
     expect(sentOptions).toBe(options);
     // The caller's rows are not mutated.
@@ -284,87 +282,7 @@ describe('MembershipsImportTargetAdapter — applyPage (D2: nothing the undo can
   });
 });
 
-describe('MembershipsImportTargetAdapter — revert', () => {
-  it('withdraws a created membership with the soft delete', async () => {
-    const { adapter, memberships: scoped, txMemberships: memberships, queryRaw } = setup();
-    // Ownership first proven through the scoped client (base adapter, F0).
-    scoped.findMany.mockResolvedValue([{ id: 90 }]);
-    memberships.findMany.mockResolvedValue([{ id: 90 }]);
-
-    const outcome = await inStore(() => adapter.revert(item()));
-
-    expect(outcome).toEqual({ status: 'reverted' });
-    expect((queryRaw.mock.calls[0][0] as { strings: string[] }).strings.join('?')).toContain(
-      'FROM "membership_access_logs" WHERE "membership_id"',
-    );
-    expect(memberships.findMany.mock.calls[0][0].where).toEqual({
-      AND: [{ id: { in: [90] } }, { store_id: 22 }],
-    });
-    expect(memberships.updateMany).toHaveBeenCalledWith({
-      where: { AND: [{ id: 90 }, { store_id: 22 }] },
-      data: {
-        status: 'cancelled',
-        deleted_at: expect.any(Date),
-        deleted_by_user_id: 5,
-        deletion_reason: MEMBERSHIP_IMPORT_REVERT_REASON,
-      },
-    });
-  });
-
-  it('blocks a membership the member already used to enter', async () => {
-    const { adapter, memberships: scoped, txMemberships: memberships, queryRaw } = setup();
-    // Ownership first proven through the scoped client (base adapter, F0).
-    scoped.findMany.mockResolvedValue([{ id: 90 }]);
-    memberships.findMany.mockResolvedValue([{ id: 90 }]);
-    queryRaw.mockResolvedValueOnce([{ found: true }]);
-
-    const outcome = await inStore(() => adapter.revert(item()));
-
-    expect(outcome).toMatchObject({
-      status: 'blocked',
-      reason: 'used_downstream',
-      message: 'Ya se usó en registros de acceso; no se archiva.',
-    });
-    expect(memberships.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('undoes an "updated" item (new membership of an existing member) as a creation', async () => {
-    const { adapter, memberships: scoped, txMemberships: memberships } = setup();
-    scoped.findMany.mockResolvedValue([{ id: 90 }]);
-    memberships.findMany.mockResolvedValue([{ id: 90 }]);
-
-    const outcome = await inStore(() =>
-      adapter.revert(item({ action: 'updated', before: null })),
-    );
-
-    expect(outcome).toEqual({ status: 'reverted' });
-    expect(memberships.updateMany).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not touch a membership of another store', async () => {
-    const { adapter, memberships, txMemberships, queryRaw } = setup();
-    // The scoped read lets it through, so the store filter of the adapter
-    // inside the transaction is what hides it.
-    memberships.findMany.mockResolvedValue([{ id: 90 }]);
-    txMemberships.findMany.mockImplementation(
-      (args: { where: { AND?: unknown[] } }) =>
-        Promise.resolve(
-          JSON.stringify(args.where.AND?.[1]) === '{"store_id":22}'
-            ? []
-            : [{ id: 90 }],
-        ),
-    );
-
-    const outcome = await inStore(() => adapter.revert(item()));
-
-    expect(outcome).toMatchObject({ status: 'skipped', reason: 'not_found' });
-    expect(txMemberships.findMany.mock.calls[0][0].where).toEqual({
-      AND: [{ id: { in: [90] } }, { store_id: 22 }],
-    });
-    expect(queryRaw).not.toHaveBeenCalled();
-    expect(txMemberships.updateMany).not.toHaveBeenCalled();
-  });
-
+describe('MembershipsImportTargetAdapter — before the load', () => {
   it('reads nothing before the load: the writer never edits existing records', async () => {
     const { adapter, memberships } = setup();
     await expect(adapter.snapshotBefore([300], ['status'])).resolves.toEqual({});
@@ -467,5 +385,95 @@ describe('MembershipsBulkImportHandler — plan the import created (u3-04, addit
       { entity: 'customers', entity_id: 303, action: 'created' },
       { entity: 'customers', entity_id: 304, action: 'created' },
     ]);
+  });
+});
+
+describe('MembershipsBulkImportHandler — link and plan of rows that fail (u3-04 M1, m1, additive)', () => {
+  const session = {
+    session_id: 's-1',
+    file_name: 'socios.xlsx',
+    file_hash: 'h',
+    handler_meta: {
+      commit_plans: [{ ref_index: 0, status: 'new', code: 'PREMIUM', name: 'Mensual Premium' }],
+    },
+  };
+  const prepared = (row_number: number, existing_customer_id?: number) => ({
+    row_number,
+    data: { row_number, first_name: 'A', plan_ref_index: 0, existing_customer_id },
+    action: existing_customer_id ? 'update' : 'create',
+    issues: [],
+  });
+  const load = (
+    results: Record<string, unknown>[],
+    rows: ReturnType<typeof prepared>[],
+    links: jest.Mock,
+  ) =>
+    inStore(() =>
+      new MembershipsBulkImportHandler(
+        {
+          commitRoster: jest.fn().mockResolvedValue({
+            results,
+            plan_errors: [],
+            plans_resolved: [{ ref_index: 0, plan_id: 40 }],
+          }),
+        } as unknown as MemberBulkScannerService,
+        new BulkColumnMapperService(),
+        {
+          withoutScope: () => ({ store_users: { findMany: links } }),
+        } as unknown as StorePrismaService,
+      ).applyPage(session as never, rows as never, {} as never),
+    );
+
+  it('an existing customer the page linked to the store is customer_linked; one already of the store is not', async () => {
+    const links = jest
+      .fn()
+      .mockResolvedValueOnce([{ user_id: 78 }])
+      .mockResolvedValueOnce([{ user_id: 77 }, { user_id: 78 }]);
+    const out = await load(
+      [
+        { row_number: 1, status: 'success', membership_id: 910, customer_id: 77 },
+        { row_number: 2, status: 'success', membership_id: 911, customer_id: 78 },
+      ],
+      [prepared(1, 77), prepared(2, 78)],
+      links,
+    );
+    expect(out[0]).toMatchObject({ customer_id: 77, customer_linked: true });
+    expect(out[1]).not.toHaveProperty('customer_linked');
+    // Only the links of the request's store are read.
+    expect(links.mock.calls[0][0].where).toEqual({ store_id: 22, user_id: { in: [77, 78] } });
+    expect(membershipPageCollateralItems(out)).toEqual([
+      { entity: 'membership_plans', entity_id: 40, action: 'created' },
+      { entity: 'customers', entity_id: 77, action: 'linked' },
+    ]);
+  });
+
+  it('a page with no successful row still gives the plan and the link it left', async () => {
+    const links = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ user_id: 77 }]);
+    const out = await load(
+      [
+        { row_number: 1, status: 'error', message: 'Fecha inválida' },
+        { row_number: 2, status: 'error', message: 'Fecha inválida' },
+      ],
+      [prepared(1, 77), prepared(2)],
+      links,
+    );
+    expect(out.map((r) => r.status)).toEqual(['failed', 'failed']);
+    expect(membershipPageCollateralItems(out)).toEqual([
+      { entity: 'membership_plans', entity_id: 40, action: 'created' },
+      { entity: 'customers', entity_id: 77, action: 'linked' },
+    ]);
+  });
+
+  it('links that cannot be read are never claimed, and the load goes on', async () => {
+    const out = await load(
+      [{ row_number: 1, status: 'success', membership_id: 910, customer_id: 77 }],
+      [prepared(1, 77)],
+      jest.fn().mockRejectedValue(new Error('timeout')),
+    );
+    expect(out[0]).toMatchObject({ status: 'updated', id: 910 });
+    expect(out[0]).not.toHaveProperty('customer_linked');
   });
 });

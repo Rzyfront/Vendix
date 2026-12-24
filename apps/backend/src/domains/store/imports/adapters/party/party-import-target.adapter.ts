@@ -32,10 +32,6 @@ import {
   type MovementKind,
   type RevertOutcome as RevertOutcomeV2,
 } from '../../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../../contracts/imports-f0-legacy.types';
 import {
   PosteriorActivityProbe,
   mergeLaterActivity,
@@ -53,36 +49,12 @@ import {
   withCanonicalDocument,
 } from './import-party-document';
 
-/**
- * A table whose rows "use" a party record (sales, purchase orders, active
- * memberships…). Checked organization-wide by foreign key: a customer or an
- * organization supplier created by the import in this store may already be
- * used by a sister store, and the store-scoped client would hide that use
- * (same reason as `SuppliersService.countOpenDocuments`).
- *
- * `table` and `column` are static identifiers written in this repository,
- * never user input, and are still checked before use; `where` is a
- * parameterized fragment (a function when it needs the request context).
- */
-export interface OrgWideDependent {
-  table: string;
-  column: string;
-  /** Spanish noun for the history screen («ventas», «órdenes de compra»). */
-  label: string;
-  /** Extra condition (e.g. only active memberships). */
-  where?: Prisma.Sql | (() => Prisma.Sql);
-}
-
-const SQL_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
-
 export interface PartyImportTargetAdapterConfig
   extends BulkImportTargetAdapterConfig {
   /** Document fields of the staging row (canonicalized before matching). */
   document: PartyDocumentFields;
   /** Type of a document number that comes without type (see the rule). */
   untypedDocument: UntypedDocumentRule;
-  /** Uses that block undoing a created record (§9.2). */
-  orgWideDependents: readonly OrgWideDependent[];
   /**
    * Tenant filter of the target records, read from the request context. The
    * undo transaction client is the unscoped base client
@@ -131,6 +103,13 @@ export interface PartyCollateralConfig {
   archive: () => Record<string, unknown>;
   /** Columns of `after` / `after_hash` (`captureCollateralAfter`). */
   afterColumns: readonly string[];
+  /**
+   * `@updatedAt` column of the records. The load runner reads `after` only
+   * through a registered target, and a collateral entity has none: an item
+   * without `after_hash` counts as untouched while this column is not later
+   * than its `applied_at`.
+   */
+  updatedAtColumn: string;
 }
 
 /** `after` and `after_hash` of a collateral record, as its item stores them. */
@@ -182,49 +161,6 @@ export interface PartyReactivation {
   before: Record<string, unknown>;
   after: Record<string, unknown>;
   after_hash: string;
-}
-
-/**
- * Agreement of the party targets with the v2 runner (u2-03 · u2-04 · u2-05),
- * outside `ImportTargetHandler` until the contract takes these steps (u3-04
- * report, BLOQUEO for u0-03). Per page, inside the same `ctx.tx`:
- * 1. Rows `validateRows` resolved to «Se reactivará» (`will_reactivate`, or
- *    `reactivate_inactive = reactivate`) never reach the legacy writer, which
- *    would create a duplicate: their `existing_id`s go to
- *    `applyReactivations`, and each returned entry becomes an `updated` item
- *    with that `before`, `after` and `after_hash`.
- * 2. The other rows go to `applyPage` (legacy writer, unchanged).
- * 3. Items the writer created besides the target record
- *    (`membershipPageCollateralItems` for members: plan, then customer) are
- *    recorded with the row's `group_key`, the plan before the memberships of
- *    its page. Their `after`/`after_hash` come from `captureCollateralAfter`
- *    (plans) or the customers target's `captureAfter` (customers); without
- *    them the probe fails closed and the undo never archives them.
- */
-export interface PartyImportRunnerHooks {
-  applyReactivations(
-    ids: number[],
-    ctx: ApplyCtx,
-  ): Promise<Record<number, PartyReactivation>>;
-  captureCollateralAfter(
-    entity: ImportLookupEntity,
-    ids: number[],
-    ctx: ApplyCtx,
-  ): Promise<Record<number, PartyCollateralCapture>>;
-}
-
-/** Whether a registered target follows `PartyImportRunnerHooks`. */
-export function isPartyImportRunnerHooks(
-  handler: unknown,
-): handler is PartyImportRunnerHooks {
-  return (
-    typeof handler === 'object' &&
-    handler !== null &&
-    typeof (handler as Partial<PartyImportRunnerHooks>).applyReactivations ===
-      'function' &&
-    typeof (handler as Partial<PartyImportRunnerHooks>).captureCollateralAfter ===
-      'function'
-  );
 }
 
 type RawClient = {
@@ -281,11 +217,12 @@ export function withTenantFilter<T extends object>(
  * S4 · S7): documents and NIT (with DV) are compared in canonical form, the
  * NIT DV is checked against the DIAN modulo 11 before the load, and a created
  * record is only archived when nothing in the organization uses it.
+ *
+ * It is not registered: `PartyImportTarget` (party-import-target.handler.ts)
+ * is the v2 handler that wraps it, and its undo goes through `revertItems`
+ * (never the per-item `revert` the shared base still carries).
  */
-export class PartyImportTargetAdapter
-  extends BulkImportTargetAdapter
-  implements PartyImportRunnerHooks
-{
+export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
   protected readonly party: PartyImportTargetAdapterConfig;
 
   constructor(
@@ -294,16 +231,6 @@ export class PartyImportTargetAdapter
     config: PartyImportTargetAdapterConfig,
   ) {
     super(inner, prisma, config);
-    for (const dependent of config.orgWideDependents) {
-      if (
-        !SQL_IDENTIFIER.test(dependent.table) ||
-        !SQL_IDENTIFIER.test(dependent.column)
-      ) {
-        throw new Error(
-          `Import adapter "${config.key}": invalid dependent ${dependent.table}.${dependent.column}`,
-        );
-      }
-    }
     this.party = config;
     const permissions = IMPORT_TARGET_PERMISSIONS[config.key];
     const load: Partial<Record<MovementKind, readonly string[]>> = {};
@@ -329,11 +256,7 @@ export class PartyImportTargetAdapter
     }
   }
 
-  /**
-   * «Cargar» column of §5.5 per movement (the v2 `requiredPermission`; the
-   * F0 `requiredPermission` string stays the legacy writer's until the
-   * registry drops `registerF0`).
-   */
+  /** «Cargar» column of §5.5 per movement (the v2 `requiredPermission`). */
   readonly movementPermissions: Readonly<
     Partial<Record<MovementKind, readonly string[]>>
   >;
@@ -420,7 +343,15 @@ export class PartyImportTargetAdapter
       signals.push(
         await probe.notFound(group, table),
         await probe.createdDependents(group, collateral.probe),
-        await probe.changedAfterImport(group, table),
+        await probe.changedAfterImport(
+          group.filter((item) => item.after_hash !== null),
+          table,
+        ),
+        await this.editedAfterApply(
+          collateral,
+          probe.probed(group).filter((item) => item.after_hash === null),
+          ctx,
+        ),
       );
     }
     return mergeLaterActivity(...signals);
@@ -458,6 +389,42 @@ export class PartyImportTargetAdapter
       .map((item) => ({ ...item, action: 'created' }));
   }
 
+  /** Collateral items without `after_hash` whose record was edited later. */
+  private async editedAfterApply(
+    collateral: PartyCollateralConfig,
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    const ids = items
+      .map((item) => item.entity_id)
+      .filter((id): id is number => id !== null);
+    if (ids.length === 0) return [];
+    const column = collateral.updatedAtColumn;
+    const model = withTenantFilter(
+      ctx.tx as unknown as Record<string, unknown>,
+      collateral.model,
+      collateral.tenantWhere,
+    )[collateral.model] as {
+      findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    };
+    const rows = await model.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, [column]: true },
+    });
+    const updatedAt = new Map(
+      rows.map((row) => [Number(row.id), row[column] as Date | null]),
+    );
+    return items
+      .filter((item) => {
+        const at = updatedAt.get(item.entity_id as number);
+        return at instanceof Date && at.getTime() > Date.parse(item.applied_at);
+      })
+      .map((item) => ({
+        item_id: item.id,
+        reason: 'changed_after_import' as const,
+      }));
+  }
+
   /** Collateral config of `entity`, or `null` when it is not one. */
   protected collateralFor(entity: string): PartyCollateralConfig | null {
     return (
@@ -477,15 +444,15 @@ export class PartyImportTargetAdapter
     ids: number[],
     ctx: ApplyCtx,
   ): Promise<Record<number, PartyCollateralCapture>> {
+    const unique = [...new Set(ids)];
+    const result: Record<number, PartyCollateralCapture> = {};
+    if (unique.length === 0) return result;
     const collateral = this.collateralFor(entity);
     if (!collateral) {
       throw new Error(
         `Import adapter "${this.key}" has no collateral items of "${entity}"`,
       );
     }
-    const unique = [...new Set(ids)];
-    const result: Record<number, PartyCollateralCapture> = {};
-    if (unique.length === 0) return result;
     const columns = [...collateral.afterColumns];
     const model = withTenantFilter(
       ctx.tx as unknown as Record<string, unknown>,
@@ -538,41 +505,57 @@ export class PartyImportTargetAdapter
   }
 
   /**
-   * F0: one item in its own serializable transaction (legacy shape).
-   * v2: `items` inside the undo engine's `ctx.tx`, after the probe runs
-   * again in that transaction; only free items are archived or restored.
-   * Both shapes first check the «Deshacer» permission (§5.5).
+   * Undoes `items` inside the undo engine's `ctx.tx`, after the probe runs
+   * again in that transaction; only free items are archived, restored or
+   * withdrawn. First checks the «Deshacer» permission (§5.5).
    */
-  override revert(item: ImportRunItem): Promise<RevertOutcome>;
-  override revert(
+  async revertItems(
     items: ImportRunItemV2[],
     effects: ImportRunEffect[],
     ctx: RevertCtx,
-  ): Promise<RevertOutcomeV2[]>;
-  override async revert(
-    itemOrItems: ImportRunItem | ImportRunItemV2[],
-    effects?: ImportRunEffect[],
-    ctx?: RevertCtx,
-  ): Promise<RevertOutcome | RevertOutcomeV2[]> {
+  ): Promise<RevertOutcomeV2[]> {
     this.assertRevertPermission();
-    if (!Array.isArray(itemOrItems)) return super.revert(itemOrItems);
     if (!ctx?.tx) {
       throw new Error(
         `revert(${this.key}): the v2 undo runs inside the engine's transaction (ctx.tx)`,
       );
     }
-    void effects;
     const signals = new Map(
-      (await this.laterActivity(itemOrItems, ctx)).map((signal) => [
+      (await this.laterActivity(items, ctx)).map((signal) => [
         signal.item_id,
         signal,
       ]),
     );
     const outcomes: RevertOutcomeV2[] = [];
-    for (const item of itemOrItems) {
-      outcomes.push(await this.revertOneV2(item, signals.get(item.id), ctx));
+    for (const item of items) {
+      const outcome = await this.revertOneV2(item, signals.get(item.id), ctx);
+      if (outcome.status === 'reverted' && !outcome.reason) {
+        await this.revertEffects(
+          item,
+          effects.filter((effect) => effect.item_id === item.id),
+          ctx,
+        );
+      }
+      outcomes.push(outcome);
     }
     return outcomes;
+  }
+
+  /** Withdraws what an undone item created besides its record; none here. */
+  protected revertEffects(
+    _item: ImportRunItemV2,
+    _effects: ImportRunEffect[],
+    _ctx: RevertCtx,
+  ): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /** Undo of a `linked` item; only customers record them. */
+  protected revertLinked(
+    item: ImportRunItemV2,
+    _ctx: RevertCtx,
+  ): Promise<RevertOutcomeV2> {
+    return Promise.resolve(v2Outcome(item.id, 'failed'));
   }
 
   private async revertOneV2(
@@ -613,6 +596,7 @@ export class PartyImportTargetAdapter
         ? v2Outcome(item.id, 'reverted')
         : v2Outcome(item.id, 'not_applicable', 'not_found');
     }
+    if (item.action === 'linked') return this.revertLinked(item, ctx);
     const creation =
       item.action === 'created' ||
       (this.party.updatedIsCreation === true && item.action === 'updated');
@@ -650,9 +634,9 @@ export class PartyImportTargetAdapter
           receipt: null,
           reverted_at: item.reverted_at,
         },
-        tx,
+        this.tenantScoped(tx),
       );
-      return fromF0Outcome(item.id, outcome);
+      return hookOutcome(item.id, outcome);
     }
     return v2Outcome(item.id, 'failed');
   }
@@ -783,6 +767,9 @@ export class PartyImportTargetAdapter
     ids: number[],
     ctx: ApplyCtx,
   ): Promise<Record<number, PartyReactivation>> {
+    const unique = [...new Set(ids)];
+    const result: Record<number, PartyReactivation> = {};
+    if (unique.length === 0) return result;
     const config = this.party.reactivation;
     if (!config) {
       throw new Error(`Import adapter "${this.key}" does not reactivate records`);
@@ -794,9 +781,6 @@ export class PartyImportTargetAdapter
         `Reactivation of "${this.key}" outside the run's store context`,
       );
     }
-    const unique = [...new Set(ids)];
-    const result: Record<number, PartyReactivation> = {};
-    if (unique.length === 0) return result;
     const model = this.tenantScoped(
       ctx.tx as unknown as Record<string, unknown>,
     )[this.party.model] as {
@@ -823,11 +807,57 @@ export class PartyImportTargetAdapter
     return result;
   }
 
+  /**
+   * At load time: which of `ids` (records the rows point to) are inactive and
+   * may be reactivated, with the same rule as the preview
+   * (`withReactivation`), and which are not (a person deactivated them after
+   * the preview). Active records are in neither set.
+   */
+  async resolveInactive(
+    ids: number[],
+    scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
+    ctx: ApplyCtx,
+  ): Promise<{ reactivate: Set<number>; rejected: Set<number> }> {
+    const result = { reactivate: new Set<number>(), rejected: new Set<number>() };
+    const config = this.party.reactivation;
+    const states = await this.inactiveStates(ids, ctx);
+    if (!config || states.size === 0) return result;
+    const byUndo = await this.archivedByImportUndo(
+      [...states.keys()],
+      ctx.tx as unknown as RawClient,
+      ctx.snapshot.organization_id,
+    );
+    const chosen =
+      scope.movement !== 'create' &&
+      scope.decisions?.reactivate_inactive ===
+        PARTY_REACTIVATE_DECISION.reactivate;
+    for (const [id, state] of states) {
+      const allowed =
+        chosen || (byUndo.has(id) && state === config.archivedState);
+      (allowed ? result.reactivate : result.rejected).add(id);
+    }
+    return result;
+  }
+
+  /** `state` of the inactive records among `ids`, read in `ctx.tx`. */
+  async inactiveStates(
+    ids: number[],
+    ctx: ApplyCtx,
+  ): Promise<Map<number, string>> {
+    const config = this.party.reactivation;
+    if (!config || ids.length === 0) return new Map();
+    const states = await this.recordStates([...new Set(ids)], ctx.tx);
+    return new Map(
+      [...states].filter(([, state]) => config.inactiveStates.includes(state)),
+    );
+  }
+
   /** `state` of `ids` through the tenant filter of the target. */
-  private async recordStates(ids: number[]): Promise<Map<number, string>> {
-    const model = this.tenantScoped(
-      this.prisma as unknown as Record<string, unknown>,
-    )[this.party.model] as {
+  private async recordStates(
+    ids: number[],
+    client: unknown = this.prisma,
+  ): Promise<Map<number, string>> {
+    const model = this.tenantScoped(client as Record<string, unknown>)[this.party.model] as {
       findMany(args: unknown): Promise<{ id: number; state: unknown }[]>;
     };
     const rows = await model.findMany({
@@ -900,48 +930,6 @@ export class PartyImportTargetAdapter
     );
   }
 
-  /**
-   * Archives a created record only when no row of the organization uses it.
-   * Runs inside the serializable undo transaction; `tx` is the unscoped base
-   * client, so ownership and the archive go through the tenant filter.
-   */
-  protected override async revertCreated(
-    item: ImportRunItem,
-    tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
-    const scoped = this.tenantScoped(tx);
-    const model = scoped[this.party.model] as {
-      findMany(args: unknown): Promise<unknown[]>;
-    };
-    const owned = await model.findMany({
-      where: { id: { in: [item.entity_id] } },
-      select: { id: true },
-    });
-    if (owned.length > 0) {
-      const used = await this.findOrgWideUse(
-        scoped as unknown as RawClient,
-        item.entity_id,
-      );
-      if (used) {
-        return {
-          status: 'blocked',
-          reason: 'used_downstream',
-          message: `Ya se usó en ${used.label}; no se archiva.`,
-        };
-      }
-    }
-    // Not owned: the base reads through the same filter and answers not found.
-    return super.revertCreated(item, scoped);
-  }
-
-  /** Restores `before` through the tenant filter (see `revertCreated`). */
-  protected override revertUpdated(
-    item: ImportRunItem,
-    tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
-    return super.revertUpdated(item, this.tenantScoped(tx));
-  }
-
   /** Data of the validated rows: the subset in memory, siblings from staging. */
   protected async rowData(
     subset: ImportStagingRow[],
@@ -973,25 +961,6 @@ export class PartyImportTargetAdapter
     return withTenantFilter(tx, this.party.model, this.party.tenantWhere);
   }
 
-  private async findOrgWideUse(
-    client: RawClient,
-    id: number,
-  ): Promise<OrgWideDependent | null> {
-    for (const dependent of this.party.orgWideDependents) {
-      const condition =
-        typeof dependent.where === 'function'
-          ? dependent.where()
-          : dependent.where;
-      const extra = condition
-        ? Prisma.sql` AND (${condition})`
-        : Prisma.empty;
-      const [row] = await client.$queryRaw<{ found: boolean }[]>(
-        Prisma.sql`SELECT EXISTS (SELECT 1 FROM ${Prisma.raw(`"${dependent.table}"`)} WHERE ${Prisma.raw(`"${dependent.column}"`)} = ${id}${extra}) AS found`,
-      );
-      if (row?.found) return dependent;
-    }
-    return null;
-  }
 }
 
 /** Status and action of a validation after its issues changed. */
@@ -1040,7 +1009,7 @@ const LIVE_REVERT_STATUSES: ReadonlySet<string> = new Set([
   'failed',
 ]);
 
-function v2Outcome(
+export function v2Outcome(
   itemId: number,
   status: RevertOutcomeV2['status'],
   reason?: RevertOutcomeV2['reason'],
@@ -1053,8 +1022,17 @@ function v2Outcome(
   };
 }
 
-/** F0 hook outcome in the v2 vocabulary (there is no `skipped`, §4.6). */
-function fromF0Outcome(itemId: number, outcome: RevertOutcome): RevertOutcomeV2 {
+/**
+ * Outcome of the restore hook of the shared base in the v2 vocabulary (there
+ * is no `skipped`, §4.6).
+ */
+function hookOutcome(
+  itemId: number,
+  outcome: {
+    status: RevertOutcomeV2['status'] | 'skipped';
+    reason?: RevertOutcomeV2['reason'];
+  },
+): RevertOutcomeV2 {
   if (outcome.status !== 'skipped') {
     return v2Outcome(itemId, outcome.status, outcome.reason);
   }
