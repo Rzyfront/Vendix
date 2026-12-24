@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, map, of } from 'rxjs';
-import { catchError, shareReplay } from 'rxjs/operators';
+import { catchError } from 'rxjs/operators';
 
 import { environment } from '../../../../../../../environments/environment';
 
@@ -38,6 +38,8 @@ interface WithholdingConceptRow {
   name: string;
   /** Decimal serializado: llega como string ("0.0250") o como number. */
   rate?: string | number | null;
+  /** Valor oficial que rige en la fecha pedida, si el concepto sigue la tabla. */
+  official?: { rate?: string | number | null } | null;
   withholding_type?: string | null;
   applies_to?: string | null;
   is_active?: boolean | null;
@@ -65,37 +67,30 @@ export class InvoiceWithholdingCatalogService {
   private readonly url = environment.apiUrl + '/store/withholding-tax/concepts';
 
   /**
-   * Una sola petición por sesión: el catálogo cambia cuando el contador crea un
-   * concepto, no mientras teclea una factura. `shareReplay` sin `refCount` para
-   * que reabrir el modal no vuelva a pegarle al servidor.
+   * Conceptos con la tarifa que rige en `onDate` ('YYYY-MM-DD'; sin ella, hoy).
+   *
+   * No se guarda entre pantallas a propósito (QUI-1208): la tarifa depende de la
+   * fecha del documento y cambia al seguir la tabla oficial, al dejarla o al
+   * empezar a regir una norma. Una copia de la sesión propondría la anterior.
    */
-  private catalog$: Observable<WithholdingConceptOption[]> | null = null;
-
-  load(): Observable<WithholdingConceptOption[]> {
-    if (!this.catalog$) {
-      this.catalog$ = this.http
-        .get<WithholdingConceptListResponse>(this.url)
-        .pipe(
-          map((response) =>
-            (response?.data ?? [])
-              // Un concepto inactivo sigue siendo válido para documentos
-              // históricos, pero no debe ofrecerse para uno nuevo.
-              .filter((row) => row.is_active !== false)
-              .map((row) => this.toOption(row)),
-          ),
-          // Un catálogo que no carga NO tumba el modal: la retención se puede
-          // escribir a mano con el toggle de importe manual, y la sección
-          // muestra por qué la lista está vacía.
-          catchError(() => of([] as WithholdingConceptOption[])),
-          shareReplay({ bufferSize: 1, refCount: false }),
-        );
-    }
-    return this.catalog$;
-  }
-
-  /** Fuerza una recarga (p. ej. tras crear un concepto en otra pantalla). */
-  invalidate(): void {
-    this.catalog$ = null;
+  load(onDate?: string): Observable<WithholdingConceptOption[]> {
+    return this.http
+      .get<WithholdingConceptListResponse>(this.url, {
+        params: onDate ? { on_date: onDate } : {},
+      })
+      .pipe(
+        map((response) =>
+          (response?.data ?? [])
+            // Un concepto inactivo sigue siendo válido para documentos
+            // históricos, pero no debe ofrecerse para uno nuevo.
+            .filter((row) => row.is_active !== false)
+            .map((row) => this.toOption(row)),
+        ),
+        // Un catálogo que no carga NO tumba el modal: la retención se puede
+        // escribir a mano con el toggle de importe manual, y la sección
+        // muestra por qué la lista está vacía.
+        catchError(() => of([] as WithholdingConceptOption[])),
+      );
   }
 
   private toOption(row: WithholdingConceptRow): WithholdingConceptOption {
@@ -103,7 +98,7 @@ export class InvoiceWithholdingCatalogService {
       id: row.id,
       code: row.code,
       name: row.name,
-      ratePercent: toPercent(row.rate),
+      ratePercent: toPercent(row.official?.rate ?? row.rate),
       withholdingType: row.withholding_type ?? null,
     };
   }

@@ -1931,6 +1931,7 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
   const ana = { id: 7, first_name: 'Ana', document_number: '10203040' } as Customer;
   let page: InvoiceCreatePageComponent;
   let customers: jasmine.SpyObj<CustomersService>;
+  let withholdingCatalog: jasmine.SpyObj<InvoiceWithholdingCatalogService>;
 
   const search = (value: string) => {
     page.onCustomerQuery({ target: { value } } as unknown as Event);
@@ -1938,6 +1939,10 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
   };
 
   beforeEach(() => {
+    withholdingCatalog = jasmine.createSpyObj<InvoiceWithholdingCatalogService>(
+      'InvoiceWithholdingCatalogService',
+      ['load'],
+    );
     customers = jasmine.createSpyObj<CustomersService>('CustomersService', [
       'getCustomers',
       'getCustomer',
@@ -1964,7 +1969,7 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
         { provide: InvoiceTaxCatalogService, useValue: { catalogState: signal(null) } },
         { provide: InvoiceAiuSettingsService, useValue: {} },
-        { provide: InvoiceWithholdingCatalogService, useValue: {} },
+        { provide: InvoiceWithholdingCatalogService, useValue: withholdingCatalog },
         { provide: ExchangeRateService, useValue: {} },
         { provide: InvoiceEmitReadinessService, useValue: {} },
         { provide: InvoiceProfileService, useValue: {} },
@@ -2019,5 +2024,73 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
     page.selectCustomer(ana);
     expect(lookup.observed).toBeFalse();
     expect(page.externalLoading()).toBeFalse();
+  });
+
+  /** QUI-1208 — 2,5 % hasta el 31-dic-2026 y 3 % desde el 1-ene-2027. */
+  describe('retención que sigue la tabla oficial', () => {
+    const conceptsOn = (date?: string) =>
+      of([
+        {
+          id: 5,
+          code: 'RTE',
+          name: 'Compras',
+          ratePercent: (date ?? '') >= '2027-01-01' ? 3 : 2.5,
+          withholdingType: 'retefuente',
+        },
+      ]);
+    const rate = (index: number) => page.withholdingsArray.at(index).get('rate')?.value;
+    const pickConcept = () => {
+      page.addWithholding();
+      const index = page.withholdingsArray.length - 1;
+      page.withholdingsArray.at(index).get('concept_id')?.setValue(5);
+      page.onWithholdingConceptChange(index);
+      return index;
+    };
+
+    beforeEach(() => {
+      withholdingCatalog.load.and.callFake(conceptsOn);
+      page.invoiceForm.get('issue_date')?.setValue('2026-12-23');
+      (page as unknown as { loadWithholdingConcepts(): void }).loadWithholdingConcepts();
+    });
+
+    it('cambiar la fecha de la factura trae la tarifa de esa fecha a la fila ya puesta', () => {
+      const index = pickConcept();
+      expect(rate(index)).toBe(2.5);
+
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-01');
+
+      expect(withholdingCatalog.load.calls.allArgs()).toEqual([['2026-12-23'], ['2027-01-01']]);
+      expect(rate(index)).toBe(3);
+    });
+
+    it('la tarifa escrita a mano y la de un perfil no se tocan al cambiar la fecha', () => {
+      const typed = pickConcept();
+      page.withholdingsArray.at(typed).get('rate')?.setValue(1);
+      page.addWithholding();
+      const from_profile = page.withholdingsArray.length - 1;
+      page.withholdingsArray.at(from_profile).patchValue({ concept_id: 5, rate: 2.5 });
+
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-01');
+
+      expect(rate(typed)).toBe(1);
+      expect(rate(from_profile)).toBe(2.5);
+    });
+
+    it('el documento leído se cruza con los conceptos de su fecha', () => {
+      const apply = spyOn(
+        page as unknown as { applyScannedDraft: (...args: unknown[]) => void },
+        'applyScannedDraft',
+      );
+      const scanned = {
+        invoice: { issue_date: { value: '2027-01-02' } },
+        withholdings: [{}],
+      } as unknown as Parameters<typeof page.onDraftScanned>[0];
+
+      page.onDraftScanned(scanned);
+
+      expect(withholdingCatalog.load).toHaveBeenCalledWith('2027-01-02');
+      expect(page.withholdingConcepts()[0].ratePercent).toBe(3);
+      expect(apply).toHaveBeenCalledTimes(1);
+    });
   });
 });

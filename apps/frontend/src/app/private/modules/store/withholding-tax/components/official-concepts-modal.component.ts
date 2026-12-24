@@ -73,8 +73,10 @@ interface OfficialRow {
       <div class="flex flex-col gap-4">
         <app-alert-banner variant="info" icon="info" heading="Tú decides">
           El concepto que siga la tabla usará el valor oficial en los documentos desde hoy, y se
-          actualizará solo cuando cambie la ley. Los documentos anteriores no cambian. La última
-          palabra la tiene tu contador.
+          actualizará solo cuando cambie la ley. Los documentos anteriores no cambian. Si después
+          vuelves a tu valor o eliges otro concepto oficial, las retenciones de compras anteriores
+          que sigan pendientes se calcularán con tu propio valor. La última palabra la tiene tu
+          contador.
         </app-alert-banner>
 
         @if (error(); as msg) {
