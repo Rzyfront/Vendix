@@ -772,9 +772,7 @@ export class PosCheckoutShellComponent {
         : null) ??
       // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza; una
       // cuenta de mesa abierta conserva el suyo.
-      (this.saleReplacement.matches(this.cartState())
-        ? (this.saleReplacement.active()?.id ?? null)
-        : null),
+      this.saleReplacement.replacedIdFor(this.cartState()),
   );
   /** Una cuenta de mesa abierta por el comensal no tiene vendedor: se pide el código. */
   readonly askSellerWithoutOwner = computed<boolean>(

@@ -1109,12 +1109,14 @@ export class PosComponent {
     () =>
       this.documentSavedOrderId() ??
       this.restaurantIntegration.currentTableSession()?.order_id ??
-      null,
+      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza.
+      this.saleReplacement.replacedIdFor(this.cartState()),
   );
   readonly documentAsksSellerWithoutOwner = computed<boolean>(
     () =>
       this.documentSavedOrderId() == null &&
-      this.restaurantIntegration.currentTableSession() != null,
+      (this.restaurantIntegration.currentTableSession() != null ||
+        this.saleReplacement.matches(this.cartState())),
   );
   private readonly documentView = viewChild(PosDocumentComponent);
   private readonly documentSearch = viewChild(PosDocumentSearchComponent);
@@ -1161,6 +1163,7 @@ export class PosComponent {
       this.showChargeStationModal.set(true);
       return;
     }
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     this.chargeStationStartMode.set('charge');
     if (this.cartState()?.linkedOrderId != null) {
       this.toastService.warning(
@@ -4741,26 +4744,49 @@ export class PosComponent {
    * venta a crédito sin productos) abre la venta con ese cliente, su vendedor y
    * sus condiciones de crédito. La anterior no cambia hasta confirmar esta. El
    * parámetro se queda mientras el reemplazo siga vigente, así recargar no lo pierde.
+   * El carrito también la recuerda: al volver al POS por el menú se retoma.
    */
   private setupSaleReplacement(): void {
     this.destroyRef.onDestroy(() => this.saleReplacement.clear());
     this.saleReplacement.clear();
+    const params = this.route.snapshot.queryParamMap;
+    const orderId = Number(params.get(REPLACE_ORDER_PARAM));
+    const fromParam =
+      Number.isInteger(orderId) && orderId > 0 && !params.has('editOrder') && !params.has('mode');
+    /** La anterior se está pidiendo (o no se pudo leer): no se vuelve a pedir. */
+    const requested = signal(fromParam || params.has('editOrder'));
+
     let replacing = false;
     effect(() => {
-      const active = this.saleReplacement.active() !== null;
+      const active = this.saleReplacement.active();
+      const cart = this.cartService.cartState();
       // Otro cliente, carrito vacío de nuevo o venta terminada: ya no reemplaza.
-      if (active && !this.saleReplacement.matches(this.cartService.cartState())) {
+      if (active && !this.saleReplacement.matches(cart)) {
         untracked(() => this.saleReplacement.clear());
         return;
       }
-      if (replacing && !active) untracked(() => this.clearReplaceOrderParam());
-      replacing = active;
+      if (active) {
+        replacing = true;
+        untracked(() => this.cartService.setReplacedOrder(active.id));
+        return;
+      }
+      if (replacing) {
+        replacing = false;
+        untracked(() => {
+          this.cartService.setReplacedOrder(null);
+          this.clearReplaceOrderParam();
+        });
+        return;
+      }
+      const remembered = cart.replacesOrderId;
+      if (remembered == null || requested() || this.isQuotationMode() || this.isLayawayMode()) return;
+      untracked(() => {
+        requested.set(true);
+        this.resumeSaleReplacement(remembered);
+      });
     });
 
-    const params = this.route.snapshot.queryParamMap;
-    const orderId = Number(params.get(REPLACE_ORDER_PARAM));
-    if (!Number.isInteger(orderId) || orderId <= 0) return;
-    if (params.has('editOrder') || params.has('mode')) return;
+    if (!fromParam) return;
     this.ordersService
       .getOrderById(String(orderId))
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -4770,6 +4796,7 @@ export class PosComponent {
           if (!replacement) {
             this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
             this.clearReplaceOrderParam();
+            requested.set(false);
             return;
           }
           const settle = () => {
@@ -4779,6 +4806,7 @@ export class PosComponent {
             } else {
               this.clearReplaceOrderParam();
             }
+            requested.set(false);
           };
           applyCustomerParam<PosCustomer>(replacement.customer_id, {
             getCartState: () => this.cartService.getCurrentState(),
@@ -4793,6 +4821,37 @@ export class PosComponent {
           this.toastService.error('No se pudo cargar la venta anterior. Intenta de nuevo.');
           this.clearReplaceOrderParam();
         },
+      });
+  }
+
+  /** De vuelta en el POS con el carrito que reemplazaba una venta: la relee y sigue. */
+  private resumeSaleReplacement(orderId: number): void {
+    this.ordersService
+      .getOrderById(String(orderId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => {
+          const cart = this.cartService.getCurrentState();
+          // Mientras respondía, el carrito pasó a otra venta.
+          if (cart.replacesOrderId !== orderId) return;
+          const replacement = toCreditSaleReplacement(order);
+          if (
+            replacement &&
+            resolveCustomerParamAction(cart, replacement.customer_id) === 'skip-same'
+          ) {
+            this.saleReplacement.start(replacement);
+            return;
+          }
+          this.cartService.setReplacedOrder(null);
+          if (!replacement) {
+            this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
+          }
+        },
+        // El carrito la sigue recordando: al recargar se intenta de nuevo.
+        error: () =>
+          this.toastService.error(
+            'No se pudo cargar la venta anterior que esta reemplaza. Recarga la página antes de cobrar.',
+          ),
       });
   }
 

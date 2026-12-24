@@ -46,11 +46,17 @@ export class PosSaleReplacementService {
     );
   }
 
+  /** Orden que este carrito reemplaza: de ella sale el vendedor que se muestra y se conserva. */
+  replacedIdFor(cart: Pick<CartState, 'customer' | 'linkedOrderId'> | null | undefined): number | null {
+    return this.matches(cart) ? this.current()!.id : null;
+  }
+
   /** Lo que viaja con la venta; vacío si no reemplaza a ninguna. */
   payload(
     cart: Pick<CartState, 'customer' | 'linkedOrderId'>,
   ): { replaces_order_id?: number } {
-    return this.matches(cart) ? { replaces_order_id: this.current()!.id } : {};
+    const id = this.replacedIdFor(cart);
+    return id == null ? {} : { replaces_order_id: id };
   }
 
   /**
