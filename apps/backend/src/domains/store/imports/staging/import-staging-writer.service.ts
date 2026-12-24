@@ -245,8 +245,8 @@ export class ImportStagingWriterService {
     checkpoint?: () => Promise<void>,
   ): Promise<number> {
     const [oldTable, newTable] = (await Promise.all([
-      this.prisma.import_tables.findFirst({ where: { id: oldTableId, run_id: run.id } }),
-      this.prisma.import_tables.findFirst({ where: { id: newTableId, run_id: run.id } }),
+      this.prisma.import_tables.findFirst({ where: { id: oldTableId, run_id: run.id }, omit: { row_ledger: true } }),
+      this.prisma.import_tables.findFirst({ where: { id: newTableId, run_id: run.id }, omit: { row_ledger: true } }),
     ])) as (StagingTableRecord | null)[];
     if (!oldTable || !newTable) return 0;
     // Same mapping as the table it replaces, unless the analysis decided one.

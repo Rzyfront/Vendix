@@ -340,6 +340,8 @@ export class ImportRunControlService {
         });
         const parentTables = await tx.import_tables.findMany({
           where: tenantWhere(store, { run_id: parent.id, id: { in: tables.map((t) => t.table_id) } }),
+          // The child gets its own (`saveRetryLedger`).
+          omit: { row_ledger: true },
           orderBy: { id: 'asc' },
         });
         const sourceMap = new Map<number, number>();

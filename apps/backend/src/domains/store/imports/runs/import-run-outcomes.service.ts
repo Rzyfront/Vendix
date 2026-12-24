@@ -341,6 +341,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         undo_until: true,
         apply_job_id: true,
         counters: true,
+        context: true,
         status: true,
       },
     })) as (RunFacts & { status: ImportRunStatus }) | null;
