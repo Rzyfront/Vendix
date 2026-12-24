@@ -7,6 +7,7 @@ import {
 } from '../interfaces/tool.interface';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
+import { readBack } from './read-back';
 import { SubscriptionAccessService } from '../../../domains/store/subscriptions/services/subscription-access.service';
 import { SubscriptionBillingService } from '../../../domains/store/subscriptions/services/subscription-billing.service';
 import { SubscriptionPaymentService } from '../../../domains/store/subscriptions/services/subscription-payment.service';
@@ -328,6 +329,39 @@ export function createSubscriptionTools(
       which === 'latest' ? overdue[overdue.length - 1] : overdue[0];
     return { ok: true, invoice: picked, dunning };
   };
+
+  const subscriptionNow = (storeId: number) =>
+    readBack(
+      async () =>
+        (
+          await subscriptionAccessService.getCurrentSubscriptionSnapshot(
+            storeId,
+          )
+        ).subscription,
+      (sub: any) => ({
+        estado: sub.state,
+        plan: sub.plan?.code ?? null,
+        precio:
+          sub.effective_price == null ? null : Number(sub.effective_price),
+        fin_periodo: sub.current_period_end ?? null,
+        cancelacion_programada: sub.scheduled_cancel_at ?? null,
+        renovacion_automatica: sub.auto_renew ?? null,
+      }),
+      'get_subscription_status',
+    );
+
+  const invoiceNow = (storeId: number, invoiceId: number) =>
+    readBack(
+      () => subscriptionBillingService.getStoreInvoice(storeId, invoiceId),
+      (fresh) => ({
+        invoice_id: fresh.id,
+        numero: fresh.invoice_number ?? null,
+        estado: fresh.state,
+        total: fresh.total == null ? null : Number(fresh.total),
+        pagado: fresh.amount_paid == null ? null : Number(fresh.amount_paid),
+      }),
+      'get_subscription_invoice',
+    );
 
   return [
     // ─── F-71: get_subscription_status ───────────────────────────────────
@@ -671,6 +705,7 @@ export function createSubscriptionTools(
             payment_id: (payment as any).id,
             invoice_id: gate.invoice.id,
             state: (payment as any).state,
+            ...(await invoiceNow(store.storeId, gate.invoice.id)),
           });
         } catch (error) {
           return writeToolError(
@@ -829,6 +864,7 @@ export function createSubscriptionTools(
             },
             next_step:
               'Completa el pago en el navegador con el widget devuelto.',
+            ...(await invoiceNow(store.storeId, gate.invoice.id)),
           });
         } catch (error) {
           return writeToolError(
@@ -993,6 +1029,7 @@ export function createSubscriptionTools(
               (created as any).current_period_start ?? null,
             current_period_end: (created as any).current_period_end ?? null,
             ...(cacheWarning && { cache_warning: cacheWarning }),
+            ...(await subscriptionNow(store.storeId)),
           });
         } catch (error) {
           return writeToolError(
@@ -1173,6 +1210,7 @@ export function createSubscriptionTools(
               scheduled_cancel_at:
                 (updated as any).scheduled_cancel_at ?? null,
               auto_renew: (updated as any).auto_renew ?? null,
+              ...(await subscriptionNow(store.storeId)),
             });
           }
           const updated = await subscriptionStateService.transition(
@@ -1185,6 +1223,7 @@ export function createSubscriptionTools(
           );
           return JSON.stringify({
             state: (updated as any).state,
+            ...(await subscriptionNow(store.storeId)),
           });
         } catch (error) {
           return writeToolError(

@@ -30,6 +30,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import { readBack } from './read-back';
 
 /**
  * CRM segments for Vex and Vexi (QUI-1042, S3 + S8). A CRM segment is a saved
@@ -438,6 +439,53 @@ export function createCrmSegmentTools(
     };
   }
 
+  function readSavedSegment(id: number) {
+    return readBack(
+      () => crmSegmentsService.get(id),
+      (row) => {
+        const saved = row as SegmentRow;
+        return {
+          segment_id: saved.id,
+          nombre: saved.name,
+          descripcion: saved.description ?? null,
+          tipo: typeLabel(saved.is_dynamic),
+          miembros: saved.last_count ?? null,
+          ...(saved.is_dynamic && { filtro: saved.filter }),
+        };
+      },
+      'list_crm_segments',
+    );
+  }
+
+  function readSavedMembers(segmentId: number, ids: number[]) {
+    return readBack(
+      async () => {
+        const rows = [];
+        for (let i = 0; i < ids.length; i += MEMBERSHIP_CHUNK) {
+          rows.push(
+            ...(await segmentMembersService.membershipsOf(
+              ids.slice(i, i + MEMBERSHIP_CHUNK),
+            )),
+          );
+        }
+        return rows;
+      },
+      (rows) => {
+        const inside = rows
+          .filter((row) => row.segments.some((s) => s.id === segmentId))
+          .map((row) => row.customer_id);
+        return {
+          comprobados: rows.length,
+          dentro: inside,
+          fuera: rows
+            .map((row) => row.customer_id)
+            .filter((id) => !inside.includes(id)),
+        };
+      },
+      'get_crm_segment_members',
+    );
+  }
+
   return [
     // ─── 1. list_crm_segments ──────────────────────────────────────────────
     {
@@ -768,7 +816,7 @@ export function createCrmSegmentTools(
               name: created.name,
               type: typeLabel(created.is_dynamic),
               members_count: created.last_count ?? 0,
-            });
+            }, undefined, await readSavedSegment(created.id));
           }
           const updated = (await crmSegmentsService.update(
             resolved.id,
@@ -780,7 +828,7 @@ export function createCrmSegmentTools(
             type: typeLabel(updated.is_dynamic),
             members_count: updated.last_count ?? 0,
             updated_fields: resolved.changes.map((change) => change.field),
-          });
+          }, undefined, await readSavedSegment(resolved.id));
         } catch (error) {
           return crmToolFailure('guardar el segmento', error);
         }
@@ -869,9 +917,19 @@ export function createCrmSegmentTools(
         try {
           // CrmSegmentsService.remove already writes the audit row.
           await crmSegmentsService.remove(segmentId);
-          return crmToolSuccess(`Segmento #${segmentId} eliminado.`, {
-            segment_id: segmentId,
-          });
+          return crmToolSuccess(
+            `Segmento #${segmentId} eliminado.`,
+            { segment_id: segmentId },
+            undefined,
+            await readBack(
+              () => crmSegmentsService.list(),
+              (all) => ({
+                segment_id: segmentId,
+                existe: all.some((row) => row.id === segmentId),
+              }),
+              'list_crm_segments',
+            ),
+          );
         } catch (error) {
           return crmToolFailure(
             'eliminar el segmento',
@@ -1046,6 +1104,8 @@ export function createCrmSegmentTools(
               skipped: plan.skipped,
               failed,
             },
+            undefined,
+            await readSavedMembers(plan.segment.id, [...added, ...removed]),
           );
         } catch (error) {
           return crmToolFailure('actualizar los miembros del segmento', error);

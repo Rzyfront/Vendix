@@ -242,7 +242,7 @@ describe('quotations.tools · cotizaciones', () => {
     expect(prev.status).toBe('ok');
     expect(prev.target).toContain('COT-2026-021');
     const out = await run(byName.send_quotation, { quotation_id: 21 });
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       resumen: 'Cotización COT-2026-021 enviada.',
       quotation_id: 21,
       estado: 'sent',

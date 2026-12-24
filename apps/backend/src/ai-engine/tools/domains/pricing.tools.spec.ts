@@ -983,7 +983,8 @@ describe('pricing.tools · contrato canónico T4', () => {
         price_tier_id: 21,
         product_ids: ALL_IDS,
       });
-      expect(deps.productsBulkEditService.preview).toHaveBeenCalledTimes(1);
+      // Una para proponer y otra para releer lo guardado.
+      expect(deps.productsBulkEditService.preview).toHaveBeenCalledTimes(2);
       expect(deps.productsBulkEditService.apply).toHaveBeenCalledWith(
         expect.objectContaining({
           ids: ALL_IDS.slice(12),

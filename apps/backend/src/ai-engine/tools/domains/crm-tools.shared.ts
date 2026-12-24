@@ -93,10 +93,12 @@ export function crmToolSuccess(
   summary: string,
   data: Record<string, unknown>,
   nextStep?: string,
+  saved?: object,
 ): string {
   return JSON.stringify({
     summary,
     data,
+    ...saved,
     ...(nextStep && { next_step: nextStep }),
   });
 }

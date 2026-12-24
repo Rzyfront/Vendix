@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import {
   RegisteredTool,
   ToolExecutionContext,
@@ -364,6 +365,39 @@ export function createFinanceOpsTools(
               }
             : {}),
           period: { year, month },
+          ...(Array.isArray(details) && details.length > 0
+            ? await readBack(
+                () =>
+                  Promise.all(
+                    details
+                      .slice(0, 25)
+                      .map((d: any) =>
+                        deps.fixedAssetsService.getDepreciationHistory(
+                          d.asset_id,
+                        ),
+                      ),
+                  ),
+                (histories: any[][]) => {
+                  const period = `${year}-${String(month).padStart(2, '0')}`;
+                  const entries = histories
+                    .flat()
+                    .filter(
+                      (e) =>
+                        new Date(e.period_date).toISOString().slice(0, 7) ===
+                        period,
+                    );
+                  return {
+                    comprobados: entries.length,
+                    de: details.length,
+                    total_comprobado: entries.reduce(
+                      (sum, e) => sum + Number(e.depreciation_amount),
+                      0,
+                    ),
+                  };
+                },
+                'list_fixed_assets',
+              )
+            : {}),
         };
       }),
     },
@@ -582,6 +616,16 @@ export function createFinanceOpsTools(
         return {
           matched: true,
           reconciliation_id,
+          ...(await readBack(
+            () => deps.reconciliationService.findOne(reconciliation_id),
+            (fresh: any) => ({
+              estado: fresh.status,
+              cruces: fresh.matches?.length ?? null,
+              diferencia:
+                fresh.difference == null ? null : Number(fresh.difference),
+            }),
+            'list_reconciliations',
+          )),
           ...match,
           ...(Array.isArray(details) && details.length > 30
             ? {

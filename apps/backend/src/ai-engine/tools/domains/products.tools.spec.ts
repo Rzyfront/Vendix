@@ -2696,6 +2696,13 @@ describe('products.tools · contrato canónico T4', () => {
           online_purchase_generated_at: '2026-09-29T00:00:00.000Z',
           qr_available: true,
         },
+        verificado: true,
+        quedo: {
+          product_id: 101,
+          nombre: 'Coca Cola 1L',
+          enlace_de_compra: null,
+          generado: null,
+        },
         next_step:
           'El QR quedó guardado en la ficha del producto, listo para mostrar o imprimir.',
       });

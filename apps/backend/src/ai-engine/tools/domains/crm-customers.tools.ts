@@ -14,6 +14,7 @@ import {
   capPreviewRows,
   CRM_BULK_CUSTOMER_CAP,
   CRM_PERMISSIONS,
+  CRM_PREVIEW_ROW_CAP,
   CRM_TOOL_DOMAIN,
   crmPreviewError,
   crmToolError,
@@ -27,6 +28,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import { readBack } from './read-back';
 
 /**
  * CRM customer tools (QUI-1042 · U-A): full customer card, archive, owner
@@ -121,6 +123,24 @@ export function createCrmCustomerTools(
       owners: owners as Map<number, OwnerRef | null>,
       missing: ids.filter((id) => !owners.has(id)),
     };
+  }
+
+  function readSavedOwners(ids: number[]) {
+    return readBack(
+      () => customerCrmService.ownersOf(ids),
+      ({ owners }) => {
+        const found = ids.filter((id) => owners.has(id));
+        return {
+          comprobados: found.length,
+          clientes: found.slice(0, CRM_PREVIEW_ROW_CAP).map((id) => ({
+            id,
+            responsable_id: owners.get(id)?.id ?? null,
+            responsable: ownerLabel(owners.get(id)),
+          })),
+        };
+      },
+      'get_customer_crm_profile',
+    );
   }
 
   /** `owner_user_id` arg: positive int, explicit null (unassign) or invalid. */
@@ -340,11 +360,20 @@ export function createCrmCustomerTools(
           newValues: { state: ARCHIVED_STATE },
           metadata: { reason: reason ?? null },
         });
-        return crmToolSuccess(`Cliente ${label} archivado.`, {
-          customer_id: customerId,
-          name: label,
-          state: ARCHIVED_STATE,
-        });
+        return crmToolSuccess(
+          `Cliente ${label} archivado.`,
+          { customer_id: customerId, name: label, state: ARCHIVED_STATE },
+          undefined,
+          await readBack(
+            () => customersService.findOne(store.storeId, customerId),
+            (saved) => ({
+              id: saved.id,
+              nombre: customerLabel(saved, customerId),
+              estado: saved.state ?? null,
+            }),
+            'get_customer_crm_profile',
+          ),
+        );
       } catch (error) {
         return crmToolFailure(
           'archivar al cliente',
@@ -601,6 +630,9 @@ export function createCrmCustomerTools(
           failed.length
             ? 'Informa cuáles fallaron y por qué; el resto quedó aplicado.'
             : undefined,
+          applied.length
+            ? await readSavedOwners(applied.map((a) => a.customer_id))
+            : undefined,
         );
       } catch (error) {
         return crmToolFailure(
@@ -804,6 +836,19 @@ export function createCrmCustomerTools(
             customer_id: customerId,
             is_pinned: !!note?.is_pinned,
           },
+          undefined,
+          await readBack(
+            async () =>
+              (
+                await customerCrmService.listNotes(customerId, { limit: 100 })
+              ).data.find((row) => row.id === note.id),
+            (saved) => ({
+              nota_id: saved.id,
+              texto: excerpt(saved.body),
+              fijada: saved.is_pinned,
+            }),
+            'list_customer_notes',
+          ),
         );
       } catch (error) {
         return crmToolFailure(

@@ -15,6 +15,7 @@ import {
   cleanString,
   CRM_BULK_CUSTOMER_CAP,
   CRM_PERMISSIONS,
+  CRM_PREVIEW_ROW_CAP,
   CRM_TOOL_DOMAIN,
   crmPreviewError,
   crmToolError,
@@ -27,6 +28,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import { readBack } from './read-back';
 import { pageParameters, pageRows } from '../tool-page';
 
 /**
@@ -234,6 +236,42 @@ async function planTagCustomers(
       removeNames: remove.ids.map(nameOf),
     },
   };
+}
+
+function readSavedTag(deps: CrmTagToolDeps, id: number) {
+  return readBack(
+    async () => (await loadCatalog(deps)).find((row) => row.id === id),
+    (saved) => ({
+      tag_id: saved.id,
+      nombre: saved.name,
+      color: saved.color ?? null,
+    }),
+    'list_crm_tags',
+  );
+}
+
+function readSavedCustomerTags(deps: CrmTagToolDeps, ids: number[]) {
+  return readBack(
+    async () => {
+      const rows = [];
+      for (let i = 0; i < ids.length; i += MEMBERSHIPS_CHUNK) {
+        rows.push(
+          ...(await deps.segmentMembersService.membershipsOf(
+            ids.slice(i, i + MEMBERSHIPS_CHUNK),
+          )),
+        );
+      }
+      return rows;
+    },
+    (rows) => ({
+      comprobados: rows.length,
+      clientes: rows.slice(0, CRM_PREVIEW_ROW_CAP).map((row) => ({
+        id: row.customer_id,
+        etiquetas: row.tags.map((tag) => tag.name),
+      })),
+    }),
+    'get_customer_crm_profile',
+  );
 }
 
 export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
@@ -447,6 +485,7 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
                 },
               },
               'Para ponerla a clientes usa tag_customers.',
+              await readSavedTag(deps, created.id),
             );
           }
           const catalog = await loadCatalog(deps);
@@ -470,13 +509,18 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
             tagId,
             validated.dto,
           );
-          return crmToolSuccess(`Etiqueta "${updated.name}" actualizada.`, {
-            tag: {
-              id: updated.id,
-              name: updated.name,
-              color: updated.color ?? null,
+          return crmToolSuccess(
+            `Etiqueta "${updated.name}" actualizada.`,
+            {
+              tag: {
+                id: updated.id,
+                name: updated.name,
+                color: updated.color ?? null,
+              },
             },
-          });
+            undefined,
+            await readSavedTag(deps, tagId),
+          );
         } catch (error) {
           return crmToolFailure('guardar la etiqueta', error);
         }
@@ -580,11 +624,23 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
             oldValues: { name: tag.name, color: tag.color ?? null },
             metadata: { customers_count: tag.customers_count ?? 0 },
           });
-          return crmToolSuccess(`Etiqueta "${tag.name}" eliminada.`, {
-            tag_id: tagId,
-            name: tag.name,
-            customers_affected: tag.customers_count ?? 0,
-          });
+          return crmToolSuccess(
+            `Etiqueta "${tag.name}" eliminada.`,
+            {
+              tag_id: tagId,
+              name: tag.name,
+              customers_affected: tag.customers_count ?? 0,
+            },
+            undefined,
+            await readBack(
+              () => loadCatalog(deps),
+              (all) => ({
+                tag_id: tagId,
+                existe: all.some((row) => row.id === tagId),
+              }),
+              'list_crm_tags',
+            ),
+          );
         } catch (error) {
           return crmToolFailure('eliminar la etiqueta', error);
         }
@@ -746,6 +802,11 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
               failed,
               unchanged: plan.unchangedCount,
             },
+            undefined,
+            await readSavedCustomerTags(
+              deps,
+              applied.map((a) => a.customer_id),
+            ),
           );
         } catch (error) {
           return crmToolFailure('etiquetar a los clientes', error);

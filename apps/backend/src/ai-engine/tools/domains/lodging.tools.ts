@@ -13,10 +13,11 @@ import {
 import { formatShortDate } from '../../../domains/store/hospitality/reservations/stay-dates';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 export interface LodgingToolDeps {
   bookingEngine: Pick<LodgingBookingEngineService, 'search'>;
-  reservations: Pick<LodgingReservationsService, 'create'>;
+  reservations: Pick<LodgingReservationsService, 'create' | 'findOne'>;
   /** Full name of a customer of the current store, or null when it is not one. */
   findCustomerName: (customer_id: number) => Promise<string | null>;
   deposits: Pick<LodgingDepositsService, 'summary' | 'createLink'>;
@@ -31,6 +32,9 @@ type SearchResult = Awaited<ReturnType<LodgingBookingEngineService['search']>>;
 type SearchRoomType = SearchResult['room_types'][number];
 
 const NEW_STAY = 'Nueva reserva de hotel';
+
+const isoDay = (value: Date | string | null | undefined): string | null =>
+  value ? new Date(value).toISOString().slice(0, 10) : null;
 
 function searchDto(args: Record<string, unknown>): BookingSearchDto | null {
   const dto = plainToInstance(
@@ -486,6 +490,18 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             amount_due_now: type.amount_due_now,
             cancellation_policy: type.cancellation_policy,
             status: 'Confirmada',
+            ...(await readBack(
+              () => reservations.findOne(reservation.id),
+              (saved) => ({
+                numero: saved.reservation_number,
+                estado: saved.status,
+                llegada: isoDay(saved.arrival_date),
+                salida: isoDay(saved.departure_date),
+                total: saved.total_amount == null ? null : Number(saved.total_amount),
+                habitaciones: saved.rooms?.map((room) => room.unit_type?.name ?? null),
+              }),
+              'la pantalla de Reservas',
+            )),
           });
         } catch (error) {
           return guidedError(toolErrorMessage(error));
@@ -601,6 +617,19 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             amount: created.amount,
             payment_link: created.checkout_url,
             note: 'El depósito aparece en la reserva cuando el huésped pague.',
+            ...(await readBack(
+              async () => {
+                const saved = await deps.deposits.summary(plan.reservation_id);
+                return saved.movements.find((row) => row.id === created.id);
+              },
+              (saved) => ({
+                deposito_id: saved.id,
+                estado: saved.status,
+                monto: saved.amount == null ? null : Number(saved.amount),
+                metodo: saved.method_label ?? saved.method,
+              }),
+              'la pantalla de Reservas',
+            )),
           });
         } catch (error) {
           return guidedError(toolErrorMessage(error));
@@ -690,6 +719,22 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             ...(sent.length === 0 ? { applied: false } : {}),
             summary: `Salieron ${sent.length} de ${plan.to_send.length} correo(s) de pre check-in para las llegadas del ${day}.`,
             ...(failed.length ? { next_step: 'A los que no salieron se les puede enviar el enlace desde la reserva.' } : {}),
+            // El servicio guarda cada envío: se relee ese registro.
+            ...(sent.length
+              ? await readBack(
+                  () => deps.guestMessages.precheckinArrivals(plan.arrival_date),
+                  ({ arrivals }) => {
+                    const recorded = arrivals
+                      .filter((a) => a.reminder_sent && sent.includes(a.reservation_number))
+                      .map((a) => a.reservation_number);
+                    return {
+                      envios_registrados: recorded.length,
+                      sin_registro: sent.filter((n) => !recorded.includes(n)),
+                    };
+                  },
+                  'la pantalla de Reservas',
+                )
+              : {}),
           });
         } catch (error) {
           return guidedError(toolErrorMessage(error));

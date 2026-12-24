@@ -225,7 +225,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
         guest_count: 2,
       });
 
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen: 'Sesión #55 abierta en la mesa Mesa 3',
         session_id: 55,
         table_id: 3,
@@ -277,7 +277,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
         ],
       });
 
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen:
           'Agregados 2 plato(s) a Mesa 3 (sesión #55) (borrador, sin disparar a cocina)',
         session_id: 55,
@@ -417,7 +417,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
         item_groups: ITEM_GROUPS,
       });
 
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen:
           'Cuenta #501 dividida en 2 parte(s) (solo financiero, sin movimientos de inventario)',
         order_id: 501,
@@ -663,7 +663,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
       expect(create).toHaveBeenCalledWith(
         expect.objectContaining({ name: 'Mesa 9', capacity: 4 }),
       );
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen: 'Mesa "Mesa 9" creada (#9)',
         table_id: 9,
       });

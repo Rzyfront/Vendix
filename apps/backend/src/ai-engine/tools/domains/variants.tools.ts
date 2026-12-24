@@ -18,6 +18,7 @@ import {
   UpdateProductVariantDto,
 } from '../../../domains/store/products/dto';
 import { describeToolError } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 export interface VariantToolDeps {
   productsService: ProductsService;
@@ -269,6 +270,13 @@ function hasServiceFields(args: Record<string, any>): boolean {
     args.preparation_time_minutes !== undefined
   );
 }
+
+const VARIANT_NUMERIC_FIELDS = [
+  'price_override',
+  'cost_price',
+  'profit_margin',
+  'sale_price',
+];
 
 /**
  * O-9..O-11 — Escrituras de variantes.
@@ -791,6 +799,37 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
     };
   }
 
+  /** Los campos enviados, leídos de la variante ya guardada. */
+  function readVariant(variantId: number, fields: string[]) {
+    return readBack(
+      // Sin id, el `where` quedaría vacío y leería cualquier otra variante.
+      async () =>
+        variantId
+          ? productsService.findVariantWriteTargetForAgent(variantId)
+          : null,
+      ({ variant, onHandUnits }: any) => {
+        const view: Record<string, unknown> = {
+          product_variant_id: variant.id,
+          sku: variant.sku,
+          nombre: variant.name ?? null,
+        };
+        for (const field of fields) {
+          if (field === 'sku' || field === 'name') continue;
+          if (field === 'stock_quantity') {
+            view.existencias = onHandUnits;
+            continue;
+          }
+          const raw = variant[field];
+          view[field] = VARIANT_NUMERIC_FIELDS.includes(field)
+            ? toNumberOrNull(raw)
+            : (raw ?? null);
+        }
+        return view;
+      },
+      'get_product',
+    );
+  }
+
   return [
     // ─── O-9: create_variant ──────────────────────────────────────────
     {
@@ -974,6 +1013,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               name: created?.name ?? null,
               manages_inventory: resolved.value.managesInventory,
             },
+            ...(await readVariant(created?.id, Object.keys(resolved.value.dto))),
             next_step:
               'Si la variante lleva stock en varias bodegas, muévelo con create_stock_transfer.',
           });
@@ -1120,6 +1160,10 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               ),
               manages_inventory: resolved.value.managesInventory,
             },
+            ...(await readVariant(
+              resolved.value.variantId,
+              Object.keys(resolved.value.dto),
+            )),
           });
         } catch (error) {
           const { code, message } = describeToolError(error);
@@ -1196,6 +1240,22 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               product_variant_id: resolved.value.variantId,
               sku: resolved.value.sku,
             },
+            // Borrado físico: se confirma contra la lista de su producto.
+            ...(await readBack(
+              async () => {
+                const context =
+                  await productsService.findProductVariantWriteContextForAgent(
+                    resolved.value.productId,
+                  );
+                return context?.product ? context.variants : null;
+              },
+              (rows: any[]) => ({
+                product_variant_id: resolved.value.variantId,
+                existe: rows.some((row) => row.id === resolved.value.variantId),
+                variantes_del_producto: rows.length,
+              }),
+              'get_product',
+            )),
           });
         } catch (error) {
           const { code, message } = describeToolError(error);

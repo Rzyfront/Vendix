@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import {
   RegisteredTool,
   ToolExecutionContext,
@@ -139,6 +140,18 @@ function isEmail(value: unknown): value is string {
 export function createStoreUserTools(
   deps: StoreUserToolDeps,
 ): RegisteredTool[] {
+  const userNow = (userId: number) =>
+    readBack(
+      () => deps.storeUserManagementService.findOne(userId),
+      (fresh: any) => ({
+        user_id: fresh.id,
+        nombre: [fresh.first_name, fresh.last_name].filter(Boolean).join(' '),
+        estado: fresh.state ?? null,
+        roles: (fresh.roles ?? []).map((r: any) => r.name),
+      }),
+      'get_store_user',
+    );
+
   return [
     // ─── list_store_users (READ) ─────────────────────────────────
     {
@@ -382,6 +395,7 @@ export function createStoreUserTools(
           resumen: `Usuario ${userLabel({ ...dto, ...row })} creado.`,
           user_id: row.id,
           resultado: compactUser(row),
+          ...(await userNow(Number(row.id))),
         };
       }),
     },
@@ -485,6 +499,7 @@ export function createStoreUserTools(
           resumen: `Roles actualizados para el usuario #${row.id ?? id}.`,
           user_id: row.id ?? id,
           resultado: compactUser(row),
+          ...(await userNow(id)),
         };
       }),
     },

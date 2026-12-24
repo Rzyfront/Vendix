@@ -222,7 +222,7 @@ describe('notifications.tools · D-12 list / D-13 manage', () => {
 
       const answer = JSON.parse(await tool.handler!(args, CONTEXT as any));
       expect(markRead).toHaveBeenCalledWith(901);
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen: 'Notificación #901 marcada como leída.',
         notification_id: 901,
       });
@@ -249,7 +249,7 @@ describe('notifications.tools · D-12 list / D-13 manage', () => {
         await tool.handler!({ action: 'mark-all-read' }, CONTEXT as any),
       );
       expect(markAllRead).toHaveBeenCalled();
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen: 'Campana al día: 2 marcada(s) como leídas.',
       });
     });

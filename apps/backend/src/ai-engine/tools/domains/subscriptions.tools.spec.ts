@@ -761,7 +761,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       const out = await run(tools, 'retry_subscription_payment', {});
 
       expect(deps.subscriptionPaymentService.charge).toHaveBeenCalledWith(31);
-      expect(out).toEqual({
+      expect(out).toMatchObject({
         payment_id: 55,
         invoice_id: 31,
         state: 'succeeded',
@@ -988,7 +988,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(
         deps.subscriptionAccessService.invalidateCache,
       ).toHaveBeenCalledWith(STORE_ID);
-      expect(out).toEqual({
+      expect(out).toMatchObject({
         id: 9,
         state: 'active',
         plan_code: 'core',
@@ -1086,7 +1086,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         'cancelled',
         { reason: 'cierre temporal', triggeredByUserId: 11 },
       );
-      expect(out).toEqual({ state: 'cancelled' });
+      expect(out).toMatchObject({ state: 'cancelled' });
     });
 
     it('(b) happy fin de ciclo: scheduleCancel con el período', async () => {

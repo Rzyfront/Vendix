@@ -502,7 +502,7 @@ describe('finance-ops.tools · F-95..F-100', () => {
       expect(deps.reconciliationMatchingService.autoMatch).toHaveBeenCalledWith(
         9,
       );
-      expect(out).toEqual({
+      expect(out).toMatchObject({
         matched: true,
         reconciliation_id: 9,
         total_matched: 4,

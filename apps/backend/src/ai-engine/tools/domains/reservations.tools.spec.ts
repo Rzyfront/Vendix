@@ -1367,7 +1367,7 @@ describe('reservations.tools · contrato T4', () => {
         request_id: 5,
       });
 
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         decision: {
           request_id: 5,
           resultado: 'approved',

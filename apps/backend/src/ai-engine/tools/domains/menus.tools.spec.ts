@@ -283,7 +283,7 @@ describe('menus.tools · K-12 recipe / K-13 menu / K-14 BCG / K-15 production', 
           }),
         ]),
       );
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen:
           'Bandeja paisa [receta #21]: 2 insumo(s) en la receta (reemplazo total).',
         recipe_id: 21,
@@ -386,7 +386,7 @@ describe('menus.tools · K-12 recipe / K-13 menu / K-14 BCG / K-15 production', 
           end_time: '22:00',
         }),
       );
-      expect(answer).toEqual({
+      expect(answer).toMatchObject({
         resumen:
           'Carta "Carta principal": ventana viernes 12:00–22:00 creada (#12, hora America/Bogota).',
         menu_id: 5,

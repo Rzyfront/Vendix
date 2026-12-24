@@ -458,7 +458,7 @@ describe('create_lodging_deposit_link (H9.3)', () => {
     const result = JSON.parse((await link.handler!(ARGS, CTX)) as string);
 
     expect(deposits.createLink).toHaveBeenCalledWith(31, { amount: 100000, request_id: expect.any(String) });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       reservation_number: 'RES-0031',
       guest: 'Juan Pérez',
       amount: 100000,

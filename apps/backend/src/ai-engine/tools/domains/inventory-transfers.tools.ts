@@ -816,6 +816,21 @@ export function createInventoryTransferTools(
             // Identidad del efecto para la verificación del objetivo durable.
             resource_ids: transfer?.id ? { transfer_id: transfer.id } : {},
             transfer_number: number,
+            ...(await readBack(
+              () => services.transfersService.findOne(transfer?.id),
+              (saved: any) => ({
+                numero: saved.transfer_number ?? null,
+                estado: saved.status,
+                total_lineas: saved.stock_transfer_items?.length ?? 0,
+                lineas: (saved.stock_transfer_items ?? [])
+                  .slice(0, 25)
+                  .map((line: any) => ({
+                    producto: line.products?.name ?? line.product_id,
+                    cantidad: Number(line.quantity),
+                  })),
+              }),
+              'la pantalla de Transferencias',
+            )),
             // No inventar estado: si el servicio no lo devuelve, se omite.
             ...(transfer?.status ? { status: transfer.status } : {}),
             modo: parsed.mode === 'quick' ? 'inmediato' : 'orden pendiente',

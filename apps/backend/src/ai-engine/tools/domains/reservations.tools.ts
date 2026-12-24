@@ -352,6 +352,39 @@ export function createReservationsTools(
   const readSavedBooking = (id: number) =>
     readBack(() => reservationsService.findOne(id), compactBooking, 'get_booking');
 
+  const readSavedRequest = (storeId: number, requestId: number) =>
+    readBack(
+      () => reservationsService.getRescheduleRequestForAgent(storeId, requestId),
+      (saved) => ({
+        request_id: saved.id,
+        estado: saved.status,
+        motivo: saved.decision_reason ?? null,
+        booking_id: saved.booking_id,
+        fecha: saved.booking?.date ?? null,
+        inicio: saved.booking?.start_time ?? null,
+        fin: saved.booking?.end_time ?? null,
+        estado_reserva: saved.booking?.status ?? null,
+      }),
+      'get_booking',
+    );
+
+  /** El prestador como quedó guardado; `project` elige lo que cambió la acción. */
+  const readSavedProvider = <R>(id: number, project: (saved: any) => R) =>
+    readBack(
+      () => providersService.findOne(id),
+      project,
+      'Reservas en el panel',
+    );
+
+  const savedServices = (saved: any, productId: number) => ({
+    provider_id: saved.id,
+    product_id: productId,
+    ofrece_el_servicio: (saved.services ?? []).some(
+      (row: any) => row.product_id === productId,
+    ),
+    total_servicios: (saved.services ?? []).length,
+  });
+
   /** A code tells Vex "nothing was applied": only when the service refused (4xx). */
   const refusedCode = (error: unknown): { error_code?: string } => {
     const { error_code } = toolFailure(error, 'reservations');
@@ -1816,6 +1849,7 @@ export function createReservationsTools(
               after?.start_time === dto.start_time &&
               after?.end_time === dto.end_time;
             if (!moved) {
+              const saved = await readSavedBooking(bookingId);
               return JSON.stringify({
                 solicitud_creada: {
                   booking_id: bookingId,
@@ -1823,7 +1857,12 @@ export function createReservationsTools(
                   horario_actual: `${String(after?.date ?? '').slice(0, 10)} ${after?.start_time ?? ''}–${after?.end_time ?? ''}`.trim(),
                   horario_solicitado: `${date} ${dto.start_time}–${dto.end_time}`,
                 },
-                nota: 'La tienda exige aprobación: la cita NO se movió y quedó una solicitud pendiente. Decídela con action=approve o reject.',
+                ...saved,
+                // Lo que hay que decidir se dice siempre, aunque la relectura falle.
+                nota: [
+                  'La tienda exige aprobación: la cita NO se movió y quedó una solicitud pendiente. Decídela con action=approve o reject.',
+                  ...(saved.verificado ? [] : [saved.nota]),
+                ].join(' '),
               });
             }
             return JSON.stringify({
@@ -1908,6 +1947,7 @@ export function createReservationsTools(
                 horario_aplicado: `${String(current.requested_date).slice(0, 10)} ${current.requested_start_time}–${current.requested_end_time}`,
               },
               nota: 'La solicitud quedó aprobada y la reserva se movió al slot solicitado.',
+              ...(await readSavedRequest(context.store_id as number, requestId)),
             });
           }
           const validated = toValidatedDto(RejectRescheduleRequestDto, {
@@ -1934,6 +1974,7 @@ export function createReservationsTools(
               motivo: validated.dto.decision_reason,
             },
             nota: 'La solicitud quedó rechazada y la reserva sigue en su horario original.',
+            ...(await readSavedRequest(context.store_id as number, requestId)),
           });
         } catch (error: any) {
           return JSON.stringify({
@@ -2473,6 +2514,14 @@ export function createReservationsTools(
                 provider_id: created?.id ?? null,
                 nombre: providerName(created),
               },
+              // Sin id, `findOne` devolvería cualquier prestador de la tienda.
+              ...(created?.id
+                ? await readSavedProvider(created.id, (saved) => ({
+                    provider_id: saved.id,
+                    nombre: providerName(saved),
+                    activo: saved.is_active ?? null,
+                  }))
+                : {}),
               next_step:
                 'Asígnale servicios (assign_service) y horario (set_schedule) para que aparezca disponible.',
             });
@@ -2510,6 +2559,17 @@ export function createReservationsTools(
                 dias_definidos: validated.dto.items.length,
               },
               nota: 'El horario de la tienda quedó actualizado en los días enviados; los omitidos conservan su horario.',
+              ...(await readBack(
+                () => businessHoursService.getAllForStore(context.store_id as number),
+                (days) => ({
+                  dias: days.map((day) => ({
+                    dia: DAY_NAMES[day.day_of_week],
+                    abierto: day.is_active,
+                    bloques: day.blocks.map((b) => `${b.start_time}-${b.end_time}`),
+                  })),
+                }),
+                'Reservas en el panel',
+              )),
             });
           }
           // Resto de acciones: re-verifican que el proveedor siga existiendo.
@@ -2571,6 +2631,14 @@ export function createReservationsTools(
                 provider_id: providerId,
                 nombre: providerName(updated ?? provider),
               },
+              ...(await readSavedProvider(providerId, (saved) => ({
+                provider_id: saved.id,
+                nombre: providerName(saved),
+                activo: saved.is_active ?? null,
+                bio: saved.bio ?? null,
+                orden: saved.sort_order ?? null,
+                usa_horario_tienda: saved.uses_store_hours ?? null,
+              }))),
             });
           }
           if (action === 'assign_service') {
@@ -2590,6 +2658,9 @@ export function createReservationsTools(
                 product_id: productId,
               },
               nota: 'El proveedor ya ofrece ese servicio en la disponibilidad.',
+              ...(await readSavedProvider(providerId, (saved) =>
+                savedServices(saved, productId),
+              )),
             });
           }
           if (action === 'remove_service') {
@@ -2609,6 +2680,9 @@ export function createReservationsTools(
                 product_id: productId,
               },
               nota: 'El proveedor dejó de ofrecerse para ese servicio.',
+              ...(await readSavedProvider(providerId, (saved) =>
+                savedServices(saved, productId),
+              )),
             });
           }
           if (action === 'set_schedule') {
@@ -2650,6 +2724,14 @@ export function createReservationsTools(
                 bloques: validated.dto.items.length,
               },
               nota: 'El horario semanal quedó reemplazado.',
+              ...(await readSavedProvider(providerId, (saved) => ({
+                provider_id: saved.id,
+                bloques: (saved.schedules ?? []).map((row: any) => ({
+                  dia: DAY_NAMES[row.day_of_week],
+                  horario: `${row.start_time}-${row.end_time}`,
+                  activo: row.is_active,
+                })),
+              }))),
             });
           }
           if (action === 'add_exception') {
@@ -2684,6 +2766,20 @@ export function createReservationsTools(
                 provider_id: providerId,
                 fecha: validated.dto.date,
               },
+              ...(await readBack(
+                async () =>
+                  (await providersService.findOne(providerId)).exceptions.find(
+                    (row) => row.id === created?.id,
+                  ),
+                (saved) => ({
+                  exception_id: saved.id,
+                  fecha: saved.date,
+                  no_disponible: saved.is_unavailable,
+                  desde: saved.custom_start_time ?? null,
+                  hasta: saved.custom_end_time ?? null,
+                }),
+                'Reservas en el panel',
+              )),
             });
           }
           // remove_exception
@@ -2702,6 +2798,12 @@ export function createReservationsTools(
           return JSON.stringify({
             excepcion_eliminada: { exception_id: exceptionId },
             nota: 'El día vuelve a regirse por el horario semanal normal.',
+            ...(await readSavedProvider(providerId, (saved) => ({
+              exception_id: exceptionId,
+              existe: (saved.exceptions ?? []).some(
+                (row: any) => row.id === exceptionId,
+              ),
+            }))),
           });
         } catch (error: any) {
           return JSON.stringify({

@@ -22,6 +22,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import { readBack } from './read-back';
 
 /**
  * CRM pipeline tools (QUI-1042 · S5): consult the funnel, list, create, move
@@ -136,6 +137,25 @@ export function createCrmPipelineTools(
   deps: CrmPipelineToolDeps,
 ): RegisteredTool[] {
   const { crmPipelineService, customersService } = deps;
+
+  function readSavedOpportunity(id: number) {
+    return readBack(
+      () => crmPipelineService.findOne(id),
+      (row) => {
+        const saved = row as OpportunityLike;
+        return {
+          id: saved.id,
+          titulo: saved.title,
+          cliente: personName(saved.customer),
+          etapa: saved.stage?.name ?? saved.stage_id,
+          estado: STATUS_LABEL[saved.status] ?? saved.status,
+          monto: saved.amount == null ? null : Number(saved.amount),
+          motivo_perdida: saved.lost_reason ?? null,
+        };
+      },
+      'list_crm_opportunities',
+    );
+  }
 
   /** Opportunity id arg, or a readable refusal. */
   function readOpportunityId(
@@ -498,6 +518,8 @@ export function createCrmPipelineTools(
         return crmToolSuccess(
           `Oportunidad "${created.title}" creada en la etapa ${created.stage?.name ?? created.stage_id}.`,
           { opportunity: compactOpportunity(created) },
+          undefined,
+          await readSavedOpportunity(created.id),
         );
       } catch (error) {
         return crmToolFailure(
@@ -651,6 +673,8 @@ export function createCrmPipelineTools(
         return crmToolSuccess(
           `Oportunidad "${moved.title}" movida a la etapa ${moved.stage?.name ?? moved.stage_id}.`,
           { opportunity: compactOpportunity(moved) },
+          undefined,
+          await readSavedOpportunity(id.id),
         );
       } catch (error) {
         return crmToolFailure(
@@ -816,6 +840,8 @@ export function createCrmPipelineTools(
         return crmToolSuccess(
           `Oportunidad "${closed.title}" marcada como ${STATUS_LABEL[closed.status] ?? closed.status}.`,
           { opportunity: compactOpportunity(closed) },
+          undefined,
+          await readSavedOpportunity(id.id),
         );
       } catch (error) {
         return crmToolFailure(
