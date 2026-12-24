@@ -232,6 +232,16 @@ describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»'
       expect(answer.summary).toBe('Te faltan 1 paso(s) para poder facturar: Certificado digital.');
     }));
 
+  it('corta la lista de pendientes y dice el total real', () =>
+    scope(async () => {
+      const { registry } = build();
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items', { limit: 1 });
+      expect(answer.areas.flatMap((a: any) => a.items)).toHaveLength(1);
+      expect(answer.total).toBe(WIZARD_LIST.invoicing.length + WIZARD_LIST.accounting.length);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toMatch(/offset=1/);
+    }));
+
   it('no escribe, no pide confirmación y no muestra ids ni claves internas', () =>
     scope(async () => {
       const { deps, registry, confirmations, audit } = build();
@@ -252,6 +262,8 @@ describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»'
         can_invoice: true,
         summary: 'Nada bloquea la facturación electrónica según el asistente.',
         areas: [],
+        total: 0,
+        has_more: false,
       });
     }));
 
@@ -268,7 +280,14 @@ describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»'
         { organization_id: 2, store_id: 7 },
         expect.objectContaining({ document: 'invoice' }),
       );
-      expect(answer).toEqual({ can_invoice: false, plan_notice: notice, summary: notice, areas: [] });
+      expect(answer).toEqual({
+        can_invoice: false,
+        plan_notice: notice,
+        summary: notice,
+        areas: [],
+        total: 0,
+        has_more: false,
+      });
       expect(answer.summary).not.toMatch(/Nada bloquea/);
       expect(writeCalls(deps)).toBe(0);
       expect(confirmations.issue).not.toHaveBeenCalled();
@@ -567,7 +586,7 @@ describe('record_fiscal_payment_or_evidence · período y obligación reales', (
         ...PAYMENT,
         paid_at: '2999-01-01',
       });
-      expect(future.preview.message).toBe('La fecha del pago no puede ser futura.');
+      expect(future.preview.message).toMatch(/^La fecha del pago no puede ser futura\./);
       const before = await proposal(registry, 'record_fiscal_payment_or_evidence', {
         ...PAYMENT,
         paid_at: '2026-08-31',

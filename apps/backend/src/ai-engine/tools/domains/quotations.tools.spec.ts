@@ -21,7 +21,7 @@ describe('quotations.tools · cotizaciones', () => {
     quotation_number: 'COT-2026-021',
     status: 'draft',
     customer_id: 4,
-    total: 150000,
+    grand_total: 150000,
   };
   const SENT = { ...DRAFT, status: 'sent' };
   const ACCEPTED = { ...DRAFT, status: 'accepted' };
@@ -104,6 +104,8 @@ describe('quotations.tools · cotizaciones', () => {
       limit: 5,
     });
     expect(out.data).toEqual([DRAFT]);
+    expect(out.total).toBe(1);
+    expect(out.has_more).toBe(false);
     expect(deps.quotationsService.findAll).toHaveBeenCalledWith({
       page: 2,
       limit: 5,
@@ -123,8 +125,48 @@ describe('quotations.tools · cotizaciones', () => {
 
   it('get_quotation devuelve el detalle', async () => {
     const { byName } = buildTools();
-    await expect(run(byName.get_quotation, { quotation_id: 21 })).resolves
-      .toEqual(DRAFT);
+    const out = await run(byName.get_quotation, { quotation_id: 21 });
+    expect(out).toEqual(expect.objectContaining({ ...DRAFT, items: [] }));
+  });
+
+  it('list_quotations dice el total real cuando hay más', async () => {
+    const { byName } = buildTools({
+      quotationsService: {
+        findAll: jest.fn().mockResolvedValue({
+          data: [DRAFT],
+          pagination: { total: 30, page: 1, limit: 10, totalPages: 3 },
+        }),
+      },
+    });
+    const out = await run(byName.list_quotations);
+    expect(out.total).toBe(30);
+    expect(out.has_more).toBe(true);
+    expect(out.aviso).toContain('page=2');
+  });
+
+  it('get_quotation no muestra correo ni teléfono sin detail', async () => {
+    const { byName } = buildTools({
+      quotationsService: {
+        findOne: jest.fn().mockResolvedValue({
+          ...DRAFT,
+          customer: {
+            first_name: 'Ana',
+            last_name: 'Ríos',
+            email: 'ana@example.com',
+            phone: '3000000000',
+          },
+        }),
+      },
+    });
+    const out = await run(byName.get_quotation, { quotation_id: 21 });
+    expect(out.customer_name).toBe('Ana Ríos');
+    expect(out.customer_email).toBeUndefined();
+    expect(out.customer_phone).toBeUndefined();
+    const full = await run(byName.get_quotation, {
+      quotation_id: 21,
+      detail: true,
+    });
+    expect(full.customer_email).toBe('ana@example.com');
   });
 
   it('create_quotation previsualiza con sujeto humano y crea en draft', async () => {

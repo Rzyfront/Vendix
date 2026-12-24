@@ -372,7 +372,6 @@ describe('reservations.tools · contrato T4', () => {
         cliente: {
           customer_id: 501,
           nombre: 'Marcela Ríos',
-          email: 'marcela@example.com',
           telefono: '3001234567',
         },
         servicio: {
@@ -1832,7 +1831,7 @@ describe('reservations.tools · contrato T4', () => {
       });
 
       expect(answer.error).toContain('Proveedor no encontrado');
-      expect(answer.next_step).toContain('proveedor');
+      expect(answer.next_step).toContain('prestador');
       expect(deps.providersService.update).not.toHaveBeenCalled();
     });
   });

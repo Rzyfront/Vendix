@@ -402,7 +402,8 @@ export function createReservationsTools(
 
   const noStore = (what: string) =>
     JSON.stringify({
-      error: `Sin tienda en contexto: ${what} está acotado por tienda.`,
+      error: `No hay una tienda activa, así que no puedo ver ${what}.`,
+      next_step: 'Entra a la tienda en el panel para continuar.',
     });
 
   const invalidBookingId = (raw: any) =>
@@ -419,7 +420,7 @@ export function createReservationsTools(
       domain: 'reservations',
       readOnly: true,
       description:
-        'Lista las reservas/citas de la tienda filtradas por estado, cliente, servicio o rango de fechas, con paginación. Úsala para "¿qué citas hay mañana?", "muéstrame las reservas pendientes" o "las citas de este cliente". Devuelve filas compactas: para el detalle de una llama después a get_booking con su booking_id.',
+        'Lista las reservas o citas de la tienda, por páginas. Úsala para «¿qué citas hay mañana?» o «muéstrame las reservas pendientes». No la uses para el detalle de una sola (get_booking) ni para ver horarios libres (check_booking_availability). No tiene requisitos. Devuelve por reserva número, cliente, servicio, fecha, horas, estado y quién atiende, con el total y si hay más páginas; filtra por estado, cliente, servicio, canal, fechas o texto. Para el detalle de una llama después a get_booking con su booking_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -480,6 +481,7 @@ export function createReservationsTools(
         if ((from && !ISO_DATE.test(from)) || (to && !ISO_DATE.test(to))) {
           return JSON.stringify({
             error: `Las fechas deben venir en formato YYYY-MM-DD. Recibido: date_from="${from ?? ''}", date_to="${to ?? ''}".`,
+            next_step: 'Vuelve a llamar list_bookings con las fechas como 2026-05-30.',
           });
         }
         if (from && to && from > to) {
@@ -526,6 +528,7 @@ export function createReservationsTools(
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudieron listar las reservas: ${toolErrorMessage(error)}`,
+            next_step: 'Prueba list_bookings con menos filtros o revisa el módulo de Reservas en el panel.',
           });
         }
       },
@@ -538,7 +541,7 @@ export function createReservationsTools(
       domain: 'reservations',
       readOnly: true,
       description:
-        'Detalle completo de UNA reserva: cliente, servicio y variante, proveedor asignado, fecha y hora, estado, notas y orden vinculada. Úsala para "¿de qué es esa cita?", "¿a qué hora es?" o antes de proponer cualquier cambio sobre la reserva. Requiere el booking_id: si solo tienes fecha o cliente, lista antes con list_bookings.',
+        'Muestra el detalle de una sola reserva. Úsala para «¿a qué hora es esa cita?» o «¿de quién es la reserva?», y antes de proponer cualquier cambio sobre ella. No la uses para buscar por fecha o cliente (list_bookings) ni para el correo del cliente (find_customer). Requiere el booking_id: si solo tienes fecha o cliente, lista antes con list_bookings. Devuelve estado, canal, fecha y horas, notas, cliente con teléfono, servicio y variante, quién atiende y la orden vinculada.',
       parameters: {
         type: 'object',
         properties: {
@@ -576,7 +579,6 @@ export function createReservationsTools(
             cliente: {
               customer_id: booking.customer_id ?? null,
               nombre: bookingCustomerName(booking),
-              email: booking.customer?.email ?? null,
               telefono: booking.customer?.phone ?? null,
             },
             servicio: {
@@ -616,7 +618,7 @@ export function createReservationsTools(
       domain: 'reservations',
       readOnly: true,
       description:
-        'Disponibilidad de un servicio: o verifica UN horario concreto (pasa start_time y end_time) o lista los slots libres en un rango de fechas. Es el paso OBLIGATORIO antes de manage_bookings: nunca propongas una reserva sin haber confirmado que el slot está libre. Respeta duración/buffer de la variante cuando pasas product_variant_id.',
+        'Consulta los horarios libres de un servicio. Úsala para «¿hay cupo el viernes a las 3?» o «¿qué horarios libres hay esta semana?». No la uses para ver las citas ya agendadas (list_bookings) ni para productos en bodega (check_stock_availability). Requiere product_id y date_from; para revisar un horario concreto pasa start_time y end_time juntos. Es el paso obligatorio antes de manage_bookings: nunca propongas una reserva sin confirmar que el horario está libre. Devuelve si ese horario está libre (con alternativas si no) o la lista de horarios libres con su total; usa la duración de la variante si pasas product_variant_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -664,7 +666,7 @@ export function createReservationsTools(
         if (!Number.isFinite(productId) || productId < 1) {
           return JSON.stringify({
             error: `product_id inválido: "${args.product_id}".`,
-            next_step: 'Pasa el id del servicio a consultar.',
+            next_step: 'Busca el servicio con find_products y pasa su product_id.',
           });
         }
         const from = String(args.date_from ?? '');
@@ -691,6 +693,7 @@ export function createReservationsTools(
         if ((start && !HH_MM.test(start)) || (end && !HH_MM.test(end))) {
           return JSON.stringify({
             error: `Las horas deben venir en formato HH:mm de 24h. Recibido: start_time="${start ?? ''}", end_time="${end ?? ''}".`,
+            next_step: 'Vuelve a llamar check_booking_availability con horas como 14:30.',
           });
         }
         const providerId =
@@ -790,6 +793,7 @@ export function createReservationsTools(
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudo consultar la disponibilidad: ${toolErrorMessage(error)}`,
+            next_step: 'Confirma que el producto sea un servicio con reserva usando find_products.',
           });
         }
       },
@@ -801,7 +805,7 @@ export function createReservationsTools(
       version: '1',
       domain: 'reservations',
       description:
-        'Crea una reserva (action=create): verifica disponibilidad con check_booking_availability PRIMERO y nunca la salta. En servicios de reserva libre (free_booking) no hay cupo que validar y provider_id es opcional: la reserva puede quedar sin responsable. Un servicio que dura uno o más días se reserva por fecha, sin start_time/end_time: empieza a la hora de llegada del servicio (o a las 00:00 si no tiene) y el fin sale de la duración; un servicio de horas exige la hora. Si el slot se ocupó entre el preview y la aprobación, el handler lo rechaza con alternativas en vez de sobre-reservar. (Reprogramar llega como P1 en reschedule_booking: aquí solo se crea.)',
+        'Crea una reserva o cita. Úsala para «agéndale un corte a Ana el viernes» o «aparta ese horario». No la uses para mover una cita (reschedule_booking) ni para confirmarla o cancelarla (transition_booking). Requiere una fecha de hoy en adelante y que verifiques el horario con check_booking_availability primero, sin saltarlo; los planes en grupo no admiten orden vinculada. En servicios de reserva libre no hay cupo que validar y la reserva puede quedar sin responsable. Un servicio de uno o más días se reserva por fecha, sin horas: empieza a la hora de llegada del servicio (o a las 00:00) y el fin sale de la duración; un servicio de horas exige la hora. Devuelve la reserva creada con número, estado, fecha y horas; si el horario se ocupó antes de aplicar, la rechaza y ofrece alternativas en vez de sobre-reservar.',
       parameters: {
         type: 'object',
         properties: {
@@ -816,7 +820,7 @@ export function createReservationsTools(
           },
           date: {
             type: 'string',
-            description: 'Fecha YYYY-MM-DD de la reserva.',
+            description: 'Fecha YYYY-MM-DD de la reserva. No puede ser anterior a hoy.',
           },
           start_time: {
             type: 'string',
@@ -877,7 +881,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Nueva reserva',
             changes: [],
-            message: 'Sin tienda en contexto: las reservas están acotadas por tienda.',
+            message: 'No hay una tienda activa. Entra a la tienda en el panel para continuar.',
           };
         }
         if (String(args.action ?? '') !== 'create') {
@@ -1054,7 +1058,7 @@ export function createReservationsTools(
         if (String(args.action ?? '') !== 'create') {
           return JSON.stringify({
             error: 'manage_bookings hoy solo crea (action=create).',
-            next_step: 'Usa action=create, o espera reschedule_booking (P1) para reprogramar.',
+            next_step: 'Usa action=create; para mover una cita existente usa reschedule_booking.',
           });
         }
         const validated = toValidatedDto(CreateBookingDto, {
@@ -1163,7 +1167,7 @@ export function createReservationsTools(
           return JSON.stringify({
             error: `No se pudo crear la reserva: ${toolErrorMessage(error)}`,
             next_step:
-              'Verifica disponibilidad con check_booking_availability y reintenta.',
+              'Revisa con list_bookings que la reserva no haya quedado creada y confirma el horario con check_booking_availability.',
           });
         }
       },
@@ -1175,7 +1179,7 @@ export function createReservationsTools(
       version: '1',
       domain: 'reservations',
       description:
-        'Mueve una reserva en su ciclo de vida: confirm (pending→confirmed), start (→in_progress), cancel, complete, no_show o check_in (registra la llegada desde el staff). Lee primero get_booking para conocer el estado actual: cada transición parte de un estado válido y el service rechaza las que no aplican. Al iniciar (start) una reserva libre sin estación puedes asignar o cambiar el responsable con provider_id.',
+        'Cambia el estado de una reserva: confirmar, iniciar, cancelar, completar, marcar que no asistió o registrar su llegada. Úsala para «confirma la cita de Ana» o «ya llegó el cliente». No la uses para cambiar fecha u hora (reschedule_booking) ni para crear una reserva (manage_bookings). Requiere que leas antes get_booking, porque cada cambio parte de un estado válido; confirmar exige el abono pedido si la reserva lo tiene, y registrar llegada solo aplica a reservas confirmadas en tiendas de servicios u hotel. Al iniciar una reserva libre sin estación puedes asignar o cambiar quién atiende con provider_id. Devuelve el estado anterior y el nuevo.',
       parameters: {
         type: 'object',
         properties: {
@@ -1206,7 +1210,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Mover reserva',
             changes: [],
-            message: 'Sin tienda en contexto: las reservas están acotadas por tienda.',
+            message: 'No hay una tienda activa. Entra a la tienda en el panel para continuar.',
           };
         }
         const bookingId = Number(args.booking_id);
@@ -1244,7 +1248,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Mover reserva',
             changes: [],
-            message: `No se encontró la reserva ${bookingId} en esta tienda: ${toolErrorMessage(error)}`,
+            message: `No se encontró la reserva ${bookingId} en esta tienda: ${toolErrorMessage(error)}. Búscala con list_bookings.`,
           };
         }
         const currentResponsible =
@@ -1331,7 +1335,7 @@ export function createReservationsTools(
         if (!(BOOKING_TRANSITIONS as readonly string[]).includes(action)) {
           return JSON.stringify({
             error: `action "${args.action}" no existe. Valores válidos: ${BOOKING_TRANSITIONS.join(', ')}.`,
-            next_step: 'Elige una transición válida y reintenta.',
+            next_step: 'Usa confirm, start, cancel, complete, no_show o check_in.',
           });
         }
         const startProvider = parseStartProvider(args, action);
@@ -1372,7 +1376,7 @@ export function createReservationsTools(
             default:
               return JSON.stringify({
                 error: `action "${args.action}" no existe.`,
-                next_step: 'Elige una transición válida y reintenta.',
+                next_step: 'Usa confirm, start, cancel, complete, no_show o check_in.',
               });
           }
           return JSON.stringify({
@@ -1397,7 +1401,7 @@ export function createReservationsTools(
           return JSON.stringify({
             error: `No se pudo mover la reserva: ${toolErrorMessage(error)}`,
             next_step:
-              'Lee la reserva con get_booking: cada transición parte de un estado válido.',
+              'Mira el estado actual con get_booking: se confirma desde pendiente y la llegada solo desde confirmada en tiendas de servicios u hotel. Si falta el abono, regístralo en la reserva desde el panel de Reservas.',
           });
         }
       },
@@ -1409,7 +1413,7 @@ export function createReservationsTools(
       version: '1',
       domain: 'reservations',
       description:
-        'Reprograma una reserva (action=reschedule) o decide una solicitud pendiente (approve/reject). Cadena OBLIGATORIA: lee primero get_booking para conocer estado y horario actual. Solo pending/confirmed se mueven; el slot nuevo se verifica libre (excluyendo la propia reserva) en el preview y se re-verifica al aplicar. Si la tienda exige aprobación, reschedule crea una solicitud pendiente en vez de mover la cita.',
+        'Reprograma una reserva o decide una solicitud de cambio pendiente. Úsala para «pásame la cita del martes al jueves» o «aprueba el cambio que pidió el cliente». No la uses para cancelar o confirmar (transition_booking) ni para crear una cita (manage_bookings). Requiere leer antes get_booking, que la reserva esté pendiente o confirmada y una fecha de hoy en adelante; approve y reject exigen request_id, y reject además el motivo. El horario nuevo se verifica libre (sin contar la propia reserva) al proponer y otra vez al aplicar. Devuelve el horario final, o la solicitud pendiente si la tienda exige aprobación.',
       parameters: {
         type: 'object',
         properties: {
@@ -1426,7 +1430,7 @@ export function createReservationsTools(
           },
           date: {
             type: 'string',
-            description: 'Nueva fecha YYYY-MM-DD.',
+            description: 'Nueva fecha YYYY-MM-DD, de hoy en adelante.',
           },
           start_time: {
             type: 'string',
@@ -1462,7 +1466,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Reprogramar reserva',
             changes: [],
-            message: 'Sin tienda en contexto: las reservas están acotadas por tienda.',
+            message: 'No hay una tienda activa. Entra a la tienda en el panel para continuar.',
           };
         }
         const action = String(args.action ?? '');
@@ -1507,7 +1511,7 @@ export function createReservationsTools(
               status: 'error',
               target: 'Reprogramar reserva',
               changes: [],
-              message: `No se encontró la reserva ${bookingId} en esta tienda: ${toolErrorMessage(error)}`,
+              message: `No se encontró la reserva ${bookingId} en esta tienda: ${toolErrorMessage(error)}. Búscala con list_bookings.`,
             };
           }
           if (
@@ -1690,7 +1694,7 @@ export function createReservationsTools(
         if (!(RESCHEDULE_ACTIONS as readonly string[]).includes(action)) {
           return JSON.stringify({
             error: `action "${action}" no existe. Valores válidos: ${RESCHEDULE_ACTIONS.join(', ')}.`,
-            next_step: 'Elige reschedule, approve o reject y reintenta.',
+            next_step: 'Usa reschedule, approve o reject.',
           });
         }
         if (action === 'reschedule') {
@@ -1801,15 +1805,15 @@ export function createReservationsTools(
         const userId = Number(context.user_id);
         if (!Number.isFinite(userId) || userId < 1) {
           return JSON.stringify({
-            error: 'Sin usuario en contexto: decidir una solicitud exige saber quién la decide (auditoría).',
-            next_step: 'Reintenta desde una sesión autenticada.',
+            error: 'No sé qué usuario está decidiendo, y cada decisión queda a su nombre.',
+            next_step: 'Inicia sesión en el panel o decide la solicitud desde Reservas.',
           });
         }
         const requestId = Number(args.request_id);
         if (!Number.isFinite(requestId) || requestId < 1) {
           return JSON.stringify({
             error: `request_id inválido: "${args.request_id}".`,
-            next_step: 'Pasa el id de la solicitud pendiente a decidir.',
+            next_step: 'Toma el request_id de la solicitud pendiente en Reservas en el panel.',
           });
         }
         try {
@@ -1821,13 +1825,13 @@ export function createReservationsTools(
           if (!current) {
             return JSON.stringify({
               error: `La solicitud ${requestId} no existe en esta tienda.`,
-              next_step: 'Verifica el request_id y reintenta.',
+              next_step: 'Revisa la solicitud pendiente en el panel de Reservas y usa su request_id.',
             });
           }
           if (current.status !== 'pending') {
             return JSON.stringify({
               error: `La solicitud ya está en estado '${current.status}': solo las pendientes se deciden.`,
-              next_step: 'Pide una solicitud pendiente y reintenta.',
+              next_step: 'Mira con get_booking el horario actual de la reserva: esa solicitud ya no se puede decidir.',
             });
           }
           if (action === 'approve') {
@@ -1839,7 +1843,7 @@ export function createReservationsTools(
             if (!validated.ok) {
               return JSON.stringify({
                 error: validated.message,
-                next_step: 'Corrige el motivo y reintenta.',
+                next_step: 'Corrige el motivo (decision_reason) y propón la decisión con reschedule_booking.',
               });
             }
             await reservationsService.approveRescheduleRequest(requestId, {
@@ -1866,7 +1870,7 @@ export function createReservationsTools(
           if (!validated.ok) {
             return JSON.stringify({
               error: validated.message,
-              next_step: 'Indica un motivo de al menos 3 caracteres y reintenta.',
+              next_step: 'Pide al usuario un motivo de al menos 3 caracteres.',
             });
           }
           await reservationsService.rejectRescheduleRequest(requestId, {
@@ -1885,7 +1889,7 @@ export function createReservationsTools(
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudo decidir la solicitud: ${toolErrorMessage(error)}`,
-            next_step: 'Verifica que la solicitud siga pendiente y reintenta.',
+            next_step: 'Revisa en el panel de Reservas si la solicitud sigue pendiente antes de decidir de nuevo.',
           });
         }
       },
@@ -1897,7 +1901,7 @@ export function createReservationsTools(
       version: '1',
       domain: 'reservations',
       description:
-        'Configuración de reservas: crea/edita proveedores (quién atiende), les asigna o quita servicios, define su horario semanal y sus excepciones (vacaciones, días no disponibles), y edita el calendario maestro de la tienda (business_hours) contra el que se intersecta toda disponibilidad. Es configuración, no operación diaria: usala cuando el usuario pida cambiar el equipo o los horarios.',
+        'Configura quién atiende las reservas y sus horarios: crea o edita prestadores, les asigna o quita servicios, define horario semanal y días no disponibles, y cambia el horario de la tienda que limita toda la disponibilidad. Úsala para «Carlos no trabaja el lunes» o «cambia el horario de la tienda». No la uses para agendar citas (manage_bookings) ni para crear servicios (manage_service). Requiere, para asignar un servicio, un prestador activo que aún no lo tenga. Es configuración, no operación diaria. Devuelve el cambio aplicado.',
       parameters: {
         type: 'object',
         properties: {
@@ -1983,7 +1987,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Configurar proveedores',
             changes: [],
-            message: 'Sin tienda en contexto: los proveedores están acotados por tienda.',
+            message: 'No hay una tienda activa. Entra a la tienda en el panel para continuar.',
           };
         }
         const action = String(args.action ?? '');
@@ -2005,7 +2009,7 @@ export function createReservationsTools(
               status: 'error',
               target: 'Configurar proveedores',
               changes: [],
-              message: `provider_id inválido: "${args.provider_id}".`,
+              message: `provider_id inválido: "${args.provider_id}". Toma el id del prestador de get_booking o de Reservas en el panel.`,
             };
           }
           try {
@@ -2015,7 +2019,7 @@ export function createReservationsTools(
               status: 'error',
               target: 'Configurar proveedores',
               changes: [],
-              message: `No se encontró el proveedor ${providerId} en esta tienda: ${toolErrorMessage(error)}`,
+              message: `No se encontró el prestador ${providerId} en esta tienda: ${toolErrorMessage(error)}. Revisa su id en Reservas en el panel.`,
             };
           }
         };
@@ -2144,7 +2148,7 @@ export function createReservationsTools(
               status: 'error',
               target: `${action === 'assign_service' ? 'Asignar' : 'Quitar'} servicio`,
               changes: [],
-              message: `product_id inválido: "${args.product_id}".`,
+              message: `product_id inválido: "${args.product_id}". Busca el servicio con find_products.`,
             };
           }
           if (action === 'assign_service') {
@@ -2297,7 +2301,7 @@ export function createReservationsTools(
               status: 'error',
               target: 'Eliminar excepción',
               changes: [],
-              message: `exception_id inválido: "${args.exception_id}".`,
+              message: `exception_id inválido: "${args.exception_id}". Revisa las excepciones del prestador en Reservas en el panel.`,
             };
           }
           return {
@@ -2375,7 +2379,7 @@ export function createReservationsTools(
         if (!(PROVIDER_ACTIONS as readonly string[]).includes(action)) {
           return JSON.stringify({
             error: `action "${action}" no existe. Valores válidos: ${PROVIDER_ACTIONS.join(', ')}.`,
-            next_step: 'Elige una acción válida y reintenta.',
+            next_step: 'Usa una de las acciones que admite manage_booking_providers.',
           });
         }
         const providerName = (provider: any): string =>
@@ -2434,7 +2438,7 @@ export function createReservationsTools(
               if (businessDayBlocks(item).some((b) => isZeroLengthBlock(b.start_time, b.end_time))) {
                 return JSON.stringify({
                   error: `Día ${item.day_of_week} (${DAY_NAMES[item.day_of_week]}): ${ZERO_LENGTH_HINT}.`,
-                  next_step: 'Corrige el día indicado y reintenta.',
+                  next_step: 'Corrige el día indicado y vuelve a proponer.',
                 });
               }
             }
@@ -2454,7 +2458,7 @@ export function createReservationsTools(
           if (!Number.isFinite(providerId) || providerId < 1) {
             return JSON.stringify({
               error: `provider_id inválido: "${args.provider_id}".`,
-              next_step: 'Pasa el id del proveedor a configurar.',
+              next_step: 'Toma el provider_id de get_booking o de Reservas en el panel.',
             });
           }
           const provider: any =
@@ -2512,7 +2516,7 @@ export function createReservationsTools(
             if (!Number.isFinite(productId) || productId < 1) {
               return JSON.stringify({
                 error: `product_id inválido: "${args.product_id}".`,
-                next_step: 'Pasa el id del servicio a asignar.',
+                next_step: 'Busca el servicio con find_products y pasa su product_id.',
               });
             }
             await providersService.assignService(providerId, productId);
@@ -2530,7 +2534,7 @@ export function createReservationsTools(
             if (!Number.isFinite(productId) || productId < 1) {
               return JSON.stringify({
                 error: `product_id inválido: "${args.product_id}".`,
-                next_step: 'Pasa el id del servicio a quitar.',
+                next_step: 'Busca el servicio con find_products y pasa su product_id.',
               });
             }
             await providersService.removeService(providerId, productId);
@@ -2620,7 +2624,7 @@ export function createReservationsTools(
           if (!Number.isFinite(exceptionId) || exceptionId < 1) {
             return JSON.stringify({
               error: `exception_id inválido: "${args.exception_id}".`,
-              next_step: 'Pasa el id de la excepción a eliminar.',
+              next_step: 'Revisa las excepciones del prestador en Reservas en el panel y pasa exception_id.',
             });
           }
           await providerScheduleService.deleteException(
@@ -2634,7 +2638,7 @@ export function createReservationsTools(
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudo aplicar el cambio: ${toolErrorMessage(error)}`,
-            next_step: 'Verifica los ids (proveedor, servicio, excepción) y reintenta.',
+            next_step: 'Revisa en el panel de Reservas qué quedó guardado y confirma los ids del prestador, el servicio o la excepción.',
           });
         }
       },

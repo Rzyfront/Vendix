@@ -93,7 +93,7 @@ export function createTaskTools({
       domain: 'tasks',
       readOnly: true,
       description:
-        'Deja un trabajo largo corriendo en segundo plano y avisa por la campana al terminar. Úsala SOLO cuando lo que te piden no cabe en una conversación: revisar meses de órdenes, cuadrar cientos de registros, auditar un inventario completo. Antes de llamarla, declara el plan con propose_plan y confírmalo con la persona: un trabajo de fondo no se lanza sin que sepa qué va a hacer. Importante: el trabajo de fondo NO puede aplicar cambios (no hay quién apruebe mientras corre); sirve para revisar, validar y preparar, y lo que encuentre te lo trae para que la persona lo apruebe después. Solo un trabajo a la vez por persona.',
+        'Deja un trabajo largo corriendo en segundo plano y avisa por la campana al terminar. Úsala SOLO para «revisa los pedidos de los últimos meses» o «audita todo el inventario», cuando no cabe en una conversación. No la uses para validar un archivo de carga masiva (bulk_prepare). Requiere declarar antes el plan con propose_plan y que la persona lo confirme; solo corre un trabajo a la vez por persona. El trabajo de fondo NO puede aplicar cambios porque no hay quién apruebe mientras corre: revisa, valida y prepara, y lo que encuentre lo trae para que la persona lo apruebe después. No prometas un tiempo exacto. Devuelve el número del trabajo y su estado.',
       parameters: {
         type: 'object',
         properties: {
@@ -105,7 +105,7 @@ export function createTaskTools({
           conversation_id: {
             type: 'number',
             description:
-              'Conversación desde la que se pide, para poder retomarla al terminar.',
+              'Número de la conversación desde la que se pide, para retomarla al terminar.',
           },
         },
         required: ['goal'],
@@ -135,6 +135,8 @@ export function createTaskTools({
               error?.response?.message ??
               error?.message ??
               'No pude dejar el trabajo en cola.',
+            next_step:
+              'Si ya hay un trabajo corriendo, espera su aviso en la campana; si no, revisa que estés dentro de una tienda.',
           });
         }
       },
@@ -148,7 +150,7 @@ export function createTaskTools({
       domain: 'tasks',
       readOnly: true,
       description:
-        'Valida una carga masiva SIN subir nada, fila por fila, contra los datos reales de la tienda, y devuelve qué filas pasan y cuáles fallan con su causa. Es el paso obligatorio antes de cualquier carga masiva: primero se valida y se le muestra el informe a la persona, y solo si acepta se aplica. Dominios: "productos" y "empleados" (archivo Excel/CSV de la plantilla, pásale attachment_id) y "socios" (padrón escaneado, pásale primero el documento por ai_extract_document y luego el JSON extraído en `extraction`). Si el archivo no corresponde a la plantilla, dilo y ofrécele la plantilla en vez de adivinar las columnas.',
+        'Valida una carga masiva SIN subir nada, fila por fila, contra los datos reales de la tienda. Úsala para «sube este Excel de productos» o «carga estos empleados», siempre antes de aplicar. No la uses para trabajos largos de revisión (queue_task) ni para crear un solo producto (create_product). Requiere para productos y empleados el archivo Excel o CSV de la plantilla en attachment_id; para socios, leer antes el padrón con ai_extract_document y pasar el resultado en extraction. Si el archivo no es la plantilla, dilo y ofrécela en vez de adivinar columnas. Muestra el informe a la persona y solo si acepta aplica con write_endpoint sobre apply_with, que pide aprobación otra vez. Devuelve qué filas pasan y cuáles fallan con su causa.',
       parameters: {
         type: 'object',
         properties: {
@@ -176,18 +178,21 @@ export function createTaskTools({
         if (!target) {
           return JSON.stringify({
             error: `No sé validar cargas masivas de "${args.domain}". Puedo con: ${Object.keys(BULK_ANALYZERS).join(', ')}.`,
+            next_step: 'Usa uno de esos tres valores en domain.',
           });
         }
 
         if (target.fileField && !args.attachment_id) {
           return JSON.stringify({
             error: `Para validar ${target.subject} necesito el archivo de la plantilla. Pídeselo a la persona.`,
+            next_step: 'Vuelve a llamar con attachment_id del archivo adjunto.',
           });
         }
 
         if (target.jsonField && !args.extraction) {
           return JSON.stringify({
             error: `Para validar ${target.subject} necesito primero la extracción del documento: llama a ai_extract_document y pásame su resultado en "extraction".`,
+            next_step: 'Extrae el documento con ai_extract_document.',
           });
         }
 
@@ -246,6 +251,11 @@ export function createTaskTools({
               body.length > MAX_REPORT_CHARS
                 ? body.slice(0, MAX_REPORT_CHARS)
                 : body,
+            ...(body.length > MAX_REPORT_CHARS && {
+              has_more: true,
+              aviso:
+                'El informe quedó cortado: hay más filas de las que se ven. Dile a la persona que es parcial.',
+            }),
             note: `Nada se subió todavía. Resúmele cuántas filas pasan y cuáles fallan con su causa —fila por fila si son pocas— y pregúntale si aplica solo las válidas. Si dice que sí, aplica con write_endpoint sobre "${target.apply}" con los datos que devolvió este informe (el identificador de sesión o el padrón validado, según lo que traiga), y le volverá a pedir aprobación. Nunca digas cuántas filas se cargaron antes de aplicar.`,
           });
         } catch (error: any) {
@@ -256,6 +266,8 @@ export function createTaskTools({
               error?.response?.message ??
               error?.message ??
               'No pude validar el archivo.',
+            next_step:
+              'Revisa que el archivo sea la plantilla oficial y que siga adjunto.',
           });
         }
       },

@@ -27,6 +27,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import { pageParameters, pageRows } from '../tool-page';
 
 /**
  * CRM tags for Vex and Vexi (QUI-1042 S2, S8): catalog CRUD plus bulk
@@ -244,8 +245,8 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
       domain: CRM_TOOL_DOMAIN,
       readOnly: true,
       description:
-        'Lista las etiquetas del CRM de la tienda con su color y cuántos clientes la tienen. Úsala para "qué etiquetas hay" y SIEMPRE antes de save_crm_tag, delete_crm_tag o tag_customers para obtener los ids de etiqueta. Para los ids de cliente usa find_customer o find_customers_by_criteria.',
-      parameters: { type: 'object', properties: {} },
+        'Lista las etiquetas de clientes con su color y cuántos clientes tiene cada una. Úsala para «qué etiquetas hay» o «cuántos clientes VIP tengo marcados». No la uses para ver los segmentos (list_crm_segments) ni para buscar los clientes (find_customers_by_criteria). No tiene requisitos. Devuelve id, nombre, color y número de clientes (50 por defecto), con el total y si hay más. Llámala antes de save_crm_tag, delete_crm_tag o tag_customers para sacar los ids de etiqueta; los de cliente salen de find_customer o find_customers_by_criteria.',
+      parameters: { type: 'object', properties: { ...pageParameters(50) } },
       requiredPermissions: [CRM_PERMISSIONS.CUSTOMERS_READ],
       discovery: {
         synonyms: [
@@ -255,7 +256,7 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
           'categorías de cliente',
         ],
       },
-      handler: async (_args, context) => {
+      handler: async (args, context) => {
         const store = requireStoreId(context);
         if (!store.ok) return crmToolError(store.message);
         try {
@@ -265,9 +266,11 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
             color: tag.color ?? null,
             customers_count: tag.customers_count ?? 0,
           }));
-          return crmToolSuccess(`${tags.length} etiquetas en la tienda.`, {
-            tags,
-            total: tags.length,
+          const { rows, page } = pageRows(tags, args, 50);
+          return JSON.stringify({
+            summary: `${tags.length} etiquetas en la tienda.`,
+            data: { tags: rows, total: tags.length },
+            ...page,
           });
         } catch (error) {
           return crmToolFailure('listar las etiquetas', error);
@@ -282,7 +285,7 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
       domain: CRM_TOOL_DOMAIN,
       requiresConfirmation: true,
       description:
-        'Crea una etiqueta del CRM (sin tag_id) o edita el nombre/color de una existente (con tag_id, obtenido con list_crm_tags). El nombre no puede repetirse en la tienda. Solo define la etiqueta: para ponerla a clientes usa tag_customers (ids de cliente con find_customer o find_customers_by_criteria).',
+        'Crea una etiqueta de clientes, o cambia el nombre o color de una. Úsala para «crea la etiqueta Mayorista» o «cámbiale el nombre a VIP». No la uses para ponérsela a clientes (tag_customers) ni para borrarla (delete_crm_tag). Requiere un nombre que no exista ya en la tienda; para editar, el tag_id (de list_crm_tags). Sin tag_id crea una nueva. Devuelve la etiqueta guardada.',
       parameters: {
         type: 'object',
         properties: {
@@ -294,11 +297,11 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
           name: {
             type: 'string',
             description:
-              'Nombre de la etiqueta (máx 60). Obligatorio al crear.',
+              'Nombre de la etiqueta (máximo 60 caracteres). Obligatorio al crear.',
           },
           color: {
             type: 'string',
-            description: 'Color de la etiqueta, p. ej. "#16a34a" (máx 20).',
+            description: 'Color de la etiqueta, p. ej. "#16a34a" (máximo 20 caracteres).',
           },
         },
       },
@@ -488,7 +491,7 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
       requiresConfirmation: true,
       irreversible: true,
       description:
-        'Elimina una etiqueta del CRM y la quita de todos los clientes que la tienen (los clientes no se borran). No se puede deshacer. Obtén tag_id con list_crm_tags. Para quitarla solo a algunos clientes usa tag_customers con remove_tag_ids.',
+        'Elimina una etiqueta y la quita de todos los clientes que la tienen; los clientes no se borran y no se puede deshacer. Úsala para «borra la etiqueta Antiguos». No la uses para quitarla solo a algunos clientes (tag_customers con remove_tag_ids) ni para renombrarla (save_crm_tag). Requiere el tag_id (de list_crm_tags). Devuelve el nombre y cuántos clientes la tenían.',
       parameters: {
         type: 'object',
         properties: {
@@ -594,7 +597,8 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
       version: '1',
       domain: CRM_TOOL_DOMAIN,
       requiresConfirmation: true,
-      description: `Agrega y/o quita etiquetas del CRM a uno o varios clientes (hasta ${CRM_BULK_CUSTOMER_CAP} por vez), conservando las demás etiquetas de cada uno. Ids de cliente: find_customer o find_customers_by_criteria (para "los que compraron más de 3 veces"). Ids de etiqueta: list_crm_tags (si no existe, créala antes con save_crm_tag). Muestra cada cliente con sus etiquetas antes y después para que el usuario confirme.`,
+      description:
+        `Pone o quita etiquetas a uno o varios clientes (hasta ${CRM_BULK_CUSTOMER_CAP} por vez), conservando las demás de cada uno. Úsala para «marca a estos como VIP» o «quítale la etiqueta Mora a Juan». No la uses para crear la etiqueta (save_crm_tag) ni para borrarla (delete_crm_tag). Requiere los ids de cliente (find_customer o find_customers_by_criteria, por ejemplo «los que compraron más de 3 veces») y de etiqueta (list_crm_tags). Muestra cada cliente con sus etiquetas antes y después para que la persona confirme. Devuelve a quiénes se aplicó y los que fallaron.`,
       parameters: {
         type: 'object',
         properties: {

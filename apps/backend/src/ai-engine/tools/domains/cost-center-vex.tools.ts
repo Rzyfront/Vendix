@@ -30,6 +30,7 @@ import {
   costCenterTotals,
 } from '../../../common/reports/payroll-report.shared';
 import { toolFailure } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
 
 /**
  * FV6 · TV6 (R1, R12 · RV1.1) + fix1 (P-FV6.1 = A) — Vex y el centro de
@@ -339,11 +340,12 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
       domain: 'payroll',
       readOnly: true,
       description:
-        'Lista los centros de costo de la tienda: código, nombre, grupo de la nómina (Administrativo 51, Ventas 52 u Operativo 72), si está activo y cuántos empleados activos tiene cada centro de costo. Con include_inactive también los desactivados.',
+        'Lista cada centro de costo de la tienda con código, nombre, grupo de la nómina y empleados activos. Úsala para «¿qué centros de costo tengo?» o «¿a qué cuenta va la nómina de ventas?». No la uses para ver cuánto costó la nómina en cada uno (get_cost_center_report) ni para crearlos o editarlos (create_cost_center). No tiene requisitos, y en una tienda sin centros muestra los tres de siempre sin guardarlos. Grupos: Administrativo 51, Ventas 52 y Operativo 72. Devuelve por centro código, nombre, grupo, estado y empleados activos, con el total que hay.',
       parameters: {
         type: 'object',
         properties: {
-          include_inactive: { type: 'boolean', description: 'Incluir los centros de costo desactivados.' },
+          include_inactive: { type: 'boolean', description: 'Incluir los centros de costo desactivados (por defecto no).' },
+          ...pageParameters(50),
         },
       },
       requiredPermissions: [PERM_EMPLOYEES_READ],
@@ -354,8 +356,10 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
           include_inactive: args.include_inactive === true,
           read_only: true,
         });
+        const { rows, page } = pageRows(centers, args, 50);
         return {
-          cost_centers: centers.map(readableCenter),
+          cost_centers: rows.map(readableCenter),
+          ...page,
           note: LIST_NOTE,
         };
       }),
@@ -367,13 +371,17 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
       version: '1',
       domain: 'payroll',
       description:
-        'Crea un centro de costo en esta tienda, igual que «Nuevo centro de costo» en Nómina > Configuración: código corto (letras y números, p. ej. BOD), nombre y grupo de la nómina (administrative = 51 administración, sales = 52 ventas, operational = 72 costo; por defecto administrative). Muestra la vista previa y pide confirmación; va solo, nunca en un lote. No se borra: se edita o se desactiva con update_cost_center.',
+        'Crea un centro de costo en esta tienda, igual que «Nuevo centro de costo» en Nómina > Configuración. Úsala para «crea un centro de costo de Bodega». No la uses para cambiar uno que ya existe (update_cost_center) ni para asignarlo a un empleado (Nómina > Empleados). Requiere un código corto y un nombre que no se repitan en la tienda. El grupo es administrative (51), sales (52) u operational (72), y por defecto administrative. Pide confirmación, va solo, nunca en un lote, y no se borra: se edita o se desactiva. Devuelve el centro como quedó.',
       parameters: {
         type: 'object',
         properties: {
           code: { type: 'string', description: 'Código corto, único en la tienda (se guarda en mayúsculas).' },
           name: { type: 'string', description: 'Nombre del centro de costo, único en la tienda.' },
-          kind: { type: 'string', enum: [...COST_CENTER_KINDS] },
+          kind: {
+            type: 'string',
+            enum: [...COST_CENTER_KINDS],
+            description: 'administrative 51, sales 52, operational 72 (por defecto administrative).',
+          },
         },
         required: ['code', 'name'],
       },
@@ -415,14 +423,18 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
       version: '1',
       domain: 'payroll',
       description:
-        'Edita un centro de costo de esta tienda (Nómina > Configuración): nuevo código, nuevo nombre, grupo de la nómina (administrative 51, sales 52, operational 72) o activarlo/desactivarlo. El centro se identifica por su código o su nombre actual, nunca por un id. Solo cambia lo indicado. No se puede desactivar si tiene empleados activos. Muestra la vista previa con el antes y el después y pide confirmación; va solo, nunca en un lote.',
+        'Edita, desactiva o reactiva un centro de costo de la tienda (Nómina > Configuración). Úsala para «renombra Ventas a Comercial». No la uses para crear uno nuevo (create_cost_center) ni para mover empleados entre centros (Nómina > Empleados). Requiere el código o nombre actual, y para desactivarlo que no tenga empleados activos. Cambia código, nombre, grupo (administrative 51, sales 52, operational 72) o estado, y solo lo que indiques. Muestra el antes y el después, pide confirmación y va solo, nunca en un lote. Devuelve el centro como quedó.',
       parameters: {
         type: 'object',
         properties: {
           cost_center: { type: 'string', description: 'Código o nombre actual del centro de costo.' },
-          new_code: { type: 'string' },
-          new_name: { type: 'string' },
-          kind: { type: 'string', enum: [...COST_CENTER_KINDS] },
+          new_code: { type: 'string', description: 'Código nuevo.' },
+          new_name: { type: 'string', description: 'Nombre nuevo.' },
+          kind: {
+            type: 'string',
+            enum: [...COST_CENTER_KINDS],
+            description: 'Grupo nuevo: administrative 51, sales 52, operational 72.',
+          },
           is_active: { type: 'boolean', description: 'false para desactivarlo, true para reactivarlo.' },
         },
         required: ['cost_center'],
@@ -467,14 +479,14 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
       domain: 'payroll',
       readOnly: true,
       description:
-        'Reporte de nómina por centro de costo: por cada centro de costo (Administrativo, Ventas, Operativo), empleados, devengado, deducciones, neto, costos patronales y costo total, con rango de fechas opcional por el fin del período. Usa las mismas nóminas de Reportes > Nómina, así devengado, deducciones y neto suman lo mismo que «Nómina por empleado».',
+        'Calcula cuánto costó la nómina en cada centro de costo. Úsala para «¿cuánto me cuesta Ventas en nómina?». No la uses para descargar el Excel (export_cost_center_report) ni para ver solo los centros que existen (list_cost_centers). No tiene requisitos, y solo entran nóminas aprobadas, enviadas, aceptadas o pagadas, filtradas por la fecha de fin del período. Devuelve por centro empleados, devengado, deducciones, neto, costos patronales y costo total, con los totales, que coinciden con «Nómina por empleado».',
       parameters: RANGE_PARAMETERS,
       requiredPermissions: [PERM_REPORTS_READ],
       handler: guard(async (args, context) => {
         const noStore = storeContextError(context);
         if (noStore) return { error: noStore };
         const range = readRange(args);
-        if (!range.ok) return { error: range.error };
+        if (!range.ok) return { error: range.error, next_step: 'Corrige las fechas y vuelve a consultar.' };
         const rows = await deps.payrollReports.getPayrollByCostCenter(range.date_from, range.date_to);
         const totals = costCenterTotals(rows);
         if (!Number(totals.employees)) {
@@ -502,14 +514,14 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
       domain: 'payroll',
       readOnly: true,
       description:
-        'Descarga en Excel el reporte de nómina por centro de costo (las mismas cifras de get_cost_center_report), con hoja «Filtros» y fila de totales. Rango de fechas opcional por el fin del período. Sin confirmación; úsala solo cuando la persona pide descargar o exportar.',
+        'Descarga en Excel el reporte de nómina por centro de costo, sin confirmación. Úsala solo cuando la persona pida descargar o exportar ese reporte. No la uses para responder cifras en el chat (get_cost_center_report) ni para otros reportes de nómina (export_payroll_report). No tiene requisitos, y filtra por la fecha de fin del período. El archivo trae las mismas cifras, una hoja «Filtros» y fila de totales. Devuelve el archivo para mostrar, las filas y los totales.',
       parameters: RANGE_PARAMETERS,
       requiredPermissions: [PERM_REPORTS_READ],
       handler: guard(async (args, context) => {
         const noStore = storeContextError(context);
         if (noStore) return { error: noStore };
         const range = readRange(args);
-        if (!range.ok) return { error: range.error };
+        if (!range.ok) return { error: range.error, next_step: 'Corrige las fechas y vuelve a consultar.' };
         const file = await deps.payrollReportsExport.exportByCostCenter({
           date_from: range.date_from,
           date_to: range.date_to,

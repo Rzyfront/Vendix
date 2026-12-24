@@ -45,6 +45,7 @@ function previewError(target: string, message: string): ToolPreview {
 function noContext(what: string): string | null {
   return guidedError(
     `Sin usuario y tienda en contexto: ${what} siempre vive dentro de una tienda y un usuario.`,
+    'Entra a la tienda con tu usuario en el panel para continuar.',
   );
 }
 
@@ -114,7 +115,7 @@ export function createNotificationTools(
       domain: 'notifications',
       readOnly: true,
       description:
-        'Lee las notificaciones de la tienda para el usuario actual: lista paginada con filtros por tipo o solo-no-leídas, más el conteo de no leídas para la campana. Es la lectura habilitante antes de manage_notifications. El stream en vivo (SSE) no es una tool: esta lectura es la foto.',
+        'Lee tus notificaciones de la tienda, por páginas. Úsala para «¿qué avisos tengo?» o «¿hay algo sin leer?». No la uses para tus recordatorios (list_reminders) ni para marcar o configurar avisos (manage_notifications). No tiene requisitos. Filtra por tipo o solo las no leídas. Devuelve las notificaciones con su id, tipo, gravedad, título, texto y si está leída, el total, las páginas y cuántas hay sin leer. Léela antes de usar manage_notifications.',
       parameters: {
         type: 'object',
         properties: {
@@ -150,6 +151,7 @@ export function createNotificationTools(
         ) {
           return guidedError(
             `type "${args.type}" inválido. Valores válidos: ${NOTIFICATION_TYPES.join(', ')}.`,
+            'Vuelve a llamar list_notifications con uno de esos tipos o sin type.',
           );
         }
 
@@ -189,7 +191,7 @@ export function createNotificationTools(
           const info = describeToolError(error);
           return guidedError(
             `No pude leer las notificaciones: ${info.message}`,
-            'Verifica el filtro de tipo contra notification_type_enum.',
+            'Prueba list_notifications sin filtros o mira la campana en el panel.',
           );
         }
       },
@@ -201,7 +203,7 @@ export function createNotificationTools(
       version: '1',
       domain: 'notifications',
       description:
-        'Opera la campana: mark-read (marca UNA como leída), mark-all-read (marca todas), update-subscription (enciende/apaga campana y correo por tipo) y push-subscribe/push-unsubscribe (alta/baja del navegador para push web). Lee PRIMERO con list_notifications. El tipo se valida contra notification_type_enum en el borde: fuera del enum no procede.',
+        'Marca avisos como leídos y cambia cómo te llegan. Úsala para «marca todo como leído» o «no me mandes correos de ese tipo». No la uses para ver los avisos (list_notifications) ni para crear recordatorios (create_reminder). Requiere leer antes con list_notifications; mark-read exige notification_id, update-subscription exige type y al menos in_app o email, y push-subscribe los datos que entrega el navegador. Acciones: mark-read (una), mark-all-read (todas), update-subscription (campana y correo por tipo), push-subscribe y push-unsubscribe (avisos del navegador). Devuelve qué quedó cambiado.',
       parameters: {
         type: 'object',
         properties: {
@@ -220,7 +222,7 @@ export function createNotificationTools(
             type: 'string',
             enum: NOTIFICATION_TYPES,
             description:
-              'Tipo de notification_type_enum (requerido en update-subscription).',
+              'Tipo de notificación (requerido en update-subscription).',
           },
           in_app: {
             type: 'boolean',
@@ -237,11 +239,11 @@ export function createNotificationTools(
           },
           p256dh: {
             type: 'string',
-            description: 'Clave p256dh (requerida en push-subscribe).',
+            description: 'Dato p256dh que entrega el navegador (requerido en push-subscribe).',
           },
           auth: {
             type: 'string',
-            description: 'Clave auth (requerida en push-subscribe).',
+            description: 'Dato auth que entrega el navegador (requerido en push-subscribe).',
           },
           user_agent: {
             type: 'string',
@@ -328,7 +330,7 @@ export function createNotificationTools(
             if (!NOTIFICATION_TYPES.includes(type as any)) {
               return previewError(
                 'Notificaciones',
-                `type "${type || '(vacío)'}" inválido: debe ser un valor de notification_type_enum (${NOTIFICATION_TYPES.join(', ')}).`,
+                `type "${type || '(vacío)'}" inválido: usa un tipo de notificación (${NOTIFICATION_TYPES.join(', ')}).`,
               );
             }
             if (
@@ -456,7 +458,7 @@ export function createNotificationTools(
             const type = String(args.type ?? '');
             if (!NOTIFICATION_TYPES.includes(type as any)) {
               return guidedError(
-                `type "${type || '(vacío)'}" inválido: debe ser un valor de notification_type_enum.`,
+                `type "${type || '(vacío)'}" inválido: no es un tipo de notificación.`,
                 `Valores válidos: ${NOTIFICATION_TYPES.join(', ')}.`,
               );
             }
@@ -469,7 +471,7 @@ export function createNotificationTools(
                 ? { email: Boolean(args.email) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, 'Corrige esos datos y propón el cambio con manage_notifications.');
             await notificationsService.updateSubscription(userId, checked.dto);
             return JSON.stringify({
               resumen: `Preferencias de "${type}" actualizadas${args.in_app !== undefined ? ` (campana ${args.in_app ? 'encendida' : 'apagada'})` : ''}${args.email !== undefined ? ` (correo ${args.email ? 'encendido' : 'apagado'})` : ''}.`,
@@ -490,7 +492,7 @@ export function createNotificationTools(
                 ? { user_agent: String(args.user_agent) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, 'Corrige esos datos y propón el cambio con manage_notifications.');
             await pushService.saveSubscription(
               storeId,
               userId,
@@ -507,7 +509,7 @@ export function createNotificationTools(
                 ? { endpoint: String(args.endpoint) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, 'Corrige esos datos y propón el cambio con manage_notifications.');
             await pushService.removeSubscription(
               storeId,
               userId,
@@ -520,12 +522,13 @@ export function createNotificationTools(
 
           return guidedError(
             `action "${action}" inválida. Usa ${MANAGE_ACTIONS.join(', ')}.`,
+            'Elige una de esas acciones de manage_notifications.',
           );
         } catch (error) {
           const info = describeToolError(error);
           return guidedError(
             `No pude gestionar notificaciones: ${info.message}`,
-            'Lee con list_notifications para ver el estado actual y reintenta.',
+            'Lee con list_notifications para ver cómo quedó antes de proponer otro cambio.',
           );
         }
       },

@@ -53,7 +53,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
-import { describeToolError } from '../tool-error-guide';
+import { describeToolError, toolNextStep } from '../tool-error-guide';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
 export const BLIND_CLOSE_STATUS_MESSAGE =
@@ -444,7 +444,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Localiza una orden a partir de lo que el usuario dice en voz alta: un número de orden ("la ORD2608030012"), un fragmento de ese número ("la que termina en 12"), o el nombre / correo del cliente ("el pedido de Marcela Ríos"). Es el PRIMER paso de cualquier flujo sobre una orden concreta: devuelve el order_id que get_order y get_dispatch_status necesitan. Si vuelve más de una candidata, muéstrale las opciones al usuario en vez de adivinar. Para listar órdenes por filtros (estado, fecha, canal) y no por nombre, usa list_orders.',
+        'Localiza una orden por lo que dice la persona: el número («la ORD2608030012»), un trozo de él o el nombre o correo del cliente. Úsala para «busca el pedido de Marcela Ríos» o «la orden que termina en 12». No la uses para listar por estado, fecha o canal (list_orders) ni para ver el detalle (get_order). No tiene requisitos; las órdenes de invitado no aparecen por nombre. Devuelve las candidatas con su order_id, estado, total y saldo, y si hay más; es el primer paso de cualquier flujo sobre una orden. Si hay varias, muéstralas en vez de adivinar. Ejemplo: query "Marcela".',
       parameters: {
         type: 'object',
         properties: {
@@ -473,8 +473,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         const search = String(args.query ?? '').trim();
         if (!search) {
           return JSON.stringify({
-            error:
-              'query vacío. Pásale el número de orden o el nombre del cliente.',
+            error: 'Falta qué buscar.',
+            next_step:
+              'Pregunta el número de orden o el nombre del cliente; para listar por filtros usa list_orders.',
           });
         }
 
@@ -527,7 +528,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo buscar la orden: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudo buscar la orden: ${describeToolError(error).message}`,
+            next_step: 'Intenta con el número de orden o usa list_orders.',
           });
         }
       },
@@ -540,7 +542,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Lista órdenes de la tienda filtradas por estado, canal, cliente o rango de fechas, con paginación. Úsala para "¿qué órdenes tengo pendientes?", "muéstrame las ventas de ayer", "¿qué falta por despachar?" o "las compras de este cliente". Devuelve filas compactas: para el detalle completo de una de ellas llama después a get_order con su order_id. Si el usuario nombra a un cliente o un número de orden, find_order es más directa.',
+        'Lista las órdenes de la tienda por estado, canal, cliente o fechas. Úsala para «qué órdenes tengo pendientes» o «las ventas de ayer». No la uses para una orden concreta por número o nombre (find_order) ni para su detalle (get_order). No tiene requisitos; para filtrar por fecha van juntas date_from y date_to, porque una sola se ignora. Devuelve filas compactas por páginas (10 por defecto, máximo 50) con el total y si hay más. Resume en vez de enumerar todo. Ejemplo: state "processing", date_from "2026-10-01", date_to "2026-10-07".',
       parameters: {
         type: 'object',
         properties: {
@@ -680,7 +682,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudieron listar las órdenes: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudieron listar las órdenes: ${describeToolError(error).message}`,
+            next_step: 'Quita algún filtro o busca la orden con find_order.',
           });
         }
       },
@@ -693,7 +696,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Detalle completo de UNA orden: renglones con cantidades y precios, totales desglosados (subtotal, descuento, impuesto, envío, propina), pagos aplicados y saldo pendiente, cliente, dirección de envío, método de envío y factura electrónica si ya se emitió. Úsala cuando el usuario pregunte "¿qué traía ese pedido?", "¿ya está pagado?", "¿cuánto debe?" o para responder cualquier duda sobre una orden concreta. Requiere el order_id: si solo tienes el número o el nombre del cliente, llama antes a find_order.',
+        'Detalle completo de una orden. Úsala para «qué traía ese pedido» o «cuánto debe». No la uses para buscar la orden (find_order) ni para ver sus cambios en el tiempo (get_order_timeline). Requiere el order_id: si solo tienes el número o el cliente, usa antes find_order. Devuelve renglones con cantidades y precios (máximo 30, avisa si hay más), totales (subtotal, descuento, impuesto, envío, propina), pagos y saldo, cliente, dirección, método de envío y factura electrónica si ya se emitió. Ejemplo: order_id 412.',
       parameters: {
         type: 'object',
         properties: {
@@ -805,7 +808,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se encontró la orden ${orderId} en esta tienda, o no se pudo leer: ${error?.message ?? 'error desconocido'}`,
+            error: `No se encontró la orden ${orderId} en esta tienda, o no se pudo leer: ${describeToolError(error).message}`,
+            next_step: 'Busca la orden con find_order y usa el order_id que devuelve.',
           });
         }
       },
@@ -818,7 +822,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Estado de la caja registradora: si hay una sesión abierta, quién la abrió, con cuánto base, y el arqueo esperado en el momento (ventas del turno por método de pago, entradas y salidas de efectivo, devoluciones y el efectivo que debería haber en el cajón). Úsala para "¿está abierta la caja?", "¿cuánto llevamos hoy en caja?", "¿cuánto efectivo debería tener?" o antes de que el usuario intente cobrar y se tope con que no hay turno abierto. El efectivo esperado que devuelve es la cifra autoritativa del cierre: no la recalcules. Para analizar un cierre ya hecho (contado vs esperado, diferencia, salidas de efectivo) usa get_cash_session_close_report.',
+        'Estado de la caja: si hay turno abierto, quién lo abrió, con qué base y cuánto efectivo debería haber. Úsala para «está abierta la caja» o «cuánto llevamos hoy». No la uses para analizar un cierre ya hecho (get_cash_session_close_report) ni para abrir o cerrar caja (open_cash_session, close_cash_session). No tiene requisitos; con cierre de caja ciego no se entrega el arqueo de una caja sin cerrar. Devuelve el turno y, si se puede, el arqueo: ventas por método, entradas, salidas, devoluciones y efectivo esperado, que es la cifra oficial: no la recalcules.',
       parameters: {
         type: 'object',
         properties: {
@@ -996,7 +1000,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo leer el estado de caja: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudo leer el estado de caja: ${describeToolError(error).message}`,
+            next_step: 'Mira las cajas y sus turnos con list_cash_sessions.',
           });
         }
       },
@@ -1009,7 +1014,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'En qué va el despacho de una orden: qué remisiones se le generaron, en qué estado está cada una (borrador, confirmada, entregada, facturada) y, renglón por renglón, cuántas unidades ya salieron y cuántas siguen pendientes. Úsala para "¿ya se despachó ese pedido?", "¿qué falta por enviar?" o "¿cuándo se entregó?". Las remisiones anuladas no cuentan. Requiere el order_id — obténlo con find_order.',
+        'En qué va el despacho de una orden. Úsala para «ya se despachó ese pedido» o «qué falta por enviar». No la uses para despachar (ship_order) ni para listar remisiones de toda la tienda (list_dispatch_notes). Requiere el order_id (de find_order). Devuelve cada remisión con su estado (las anuladas no cuentan) y, renglón por renglón, cuántas unidades ya salieron y cuántas faltan.',
       parameters: {
         type: 'object',
         properties: {
@@ -1107,7 +1112,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo leer el estado de despacho: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudo leer el estado de despacho: ${describeToolError(error).message}`,
+            next_step: 'Confirma la orden con find_order o mira get_order.',
           });
         }
       },
@@ -1119,7 +1125,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Crea una orden de venta con sus renglones. Antes de proponerla consulta check_stock_availability (o get_product) para confirmar existencias: por defecto la tienda NO permite sobreventa y la creación se rechaza si falta stock. Los renglones reemplazan nada: es una orden nueva. Si el usuario nombra un cliente, resuelve su customer_id con find_customer; sin cliente la orden queda como venta de mostrador.',
+        'Crea una orden de venta nueva con sus renglones, sin cobrarla. Úsala para «anota un pedido de 2 cafés para Marta». No la uses para cobrar en el acto (create_pos_payment) ni para cambiar una orden ya creada (manage_order_items). Requiere al menos un renglón y stock: la tienda por defecto no vende sin existencias, confírmalas antes con check_stock_availability o get_product; los platos preparados con variantes exigen la variante. Si nombra un cliente, sácale el customer_id con find_customer; sin cliente queda como venta de mostrador. Devuelve la orden creada con su número y total. Ejemplo: items con product_name "Café", quantity 2, unit_price 4000.',
       parameters: {
         type: 'object',
         properties: {
@@ -1400,7 +1406,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           return JSON.stringify({
             error: `No se pudo crear la orden: ${info.message}`,
             next_step:
-              'Revisa los datos con get_product/find_customer y vuelve a intentarlo.',
+              'Mira primero con find_order si la orden quedó creada; revisa los datos con get_product y find_customer antes de proponer otra.',
           });
         }
       },
@@ -1412,7 +1418,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Reemplaza la lista COMPLETA de renglones de una orden en estado created o draft: lo que pases en items es lo que queda, lo demás se quita. Lee primero el detalle con get_order para partir de la lista actual. Valida stock sin sobreventa y exige product_variant_id en productos con variantes.',
+        'Reemplaza la lista completa de renglones de una orden: lo que pases en items es lo que queda. Úsala para «agrégale una gaseosa al pedido 412» o «quítale el postre». No la uses para crear una orden (create_order) ni para devolver algo ya entregado (refund_order). Requiere orden en created o draft, sin factura que la bloquee, sin abonos de crédito, sin cuenta dividida y, si es de mesa, que se pueda editar; en productos con variantes exige product_variant_id y valida stock. Parte de la lista actual leyéndola con get_order. Devuelve la orden con sus renglones nuevos.',
       parameters: {
         type: 'object',
         properties: {
@@ -1641,7 +1647,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           return JSON.stringify({
             error: `No se pudieron editar los renglones: ${info.message}`,
             next_step:
-              'Lee la orden con get_order para ver su estado actual y vuelve a intentarlo.',
+              'Lee la orden con get_order para ver su estado y renglones actuales antes de proponer otro cambio.',
           });
         }
       },
@@ -1653,7 +1659,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Cobra una orden (registra el pago y la mueve a processing). Lee primero get_order para conocer el saldo pendiente y get_cash_session_status para confirmar que hay caja abierta. El cobro también valida stock: sin existencias se bloquea salvo que la tienda permita sobreventa.',
+        'Cobra una orden que ya existe y la pasa a processing. Úsala para «cóbrale a Marta su orden en efectivo». No la uses para vender y cobrar en un solo paso (create_pos_payment) ni para saber si ya se pagó (get_payment_status). Requiere que la orden no esté cerrada ni cancelada, turno de caja abierto si la tienda lo exige (get_cash_session_status), método de envío si el pedido se despacha, y stock salvo sobreventa permitida. Lee antes get_order para conocer el saldo. Devuelve total, pagado y saldo; con saldo es un pago parcial. Ejemplo: order_id 412, store_payment_method_id 3.',
       parameters: {
         type: 'object',
         properties: {
@@ -1749,7 +1755,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: `Orden ${order.order_number} de ${customerName(order)}`,
             changes: [],
-            message: `La orden está en estado '${order.state}': ya no acepta cobros.`,
+            message: `La orden está en estado '${order.state}': ya no acepta cobros. Revisa sus pagos con get_order.`,
           };
         }
         let cashWarning: string | null = null;
@@ -1857,7 +1863,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           return JSON.stringify({
             error: `No se pudo cobrar la orden: ${info.message}`,
             next_step:
-              'Verifica el estado con get_order y la caja con get_cash_session_status, y reintenta.',
+              toolNextStep(info.code) ??
+              'Comprueba primero con get_order si quedó algún pago y la caja con get_cash_session_status antes de proponer otro cobro. Si falta el método de envío, la persona lo asigna en la orden.',
           });
         }
       },
@@ -1869,7 +1876,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Despacha una orden en processing (la mueve a shipped y consume las reservas de stock). Lee primero get_order y get_dispatch_status: la orden debe estar pagada/en processing y, si es a domicilio, necesita método de envío asignado.',
+        'Despacha una orden y la pasa a shipped, consumiendo el stock apartado. Úsala para «despacha el pedido 412». No la uses para marcarla entregada (deliver_order_items) ni para cambiar el estado a mano (update_order_status). Requiere la orden en processing (ya cobrada), método de envío si va a domicilio y, en restaurantes, la cocina lista. Lee antes get_order y get_dispatch_status. Devuelve el número y el estado con que quedó. Ejemplo: order_id 412, tracking_number "GU-998".',
       parameters: {
         type: 'object',
         properties: {
@@ -1989,7 +1996,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ...(needsMethod
             ? {
                 message:
-                  'La orden necesita despacho y no tiene método de envío asignado: el despacho será rechazado salvo que pases shipping_method_id.',
+                  'La orden necesita despacho y no tiene método de envío asignado: el despacho será rechazado salvo que pases shipping_method_id (los métodos se ven con list_shipping_config).',
               }
             : {}),
           domain: 'orders',
@@ -2048,7 +2055,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           return JSON.stringify({
             error: `No se pudo despachar la orden: ${info.message}`,
             next_step:
-              'Verifica con get_order/get_dispatch_status (estado, método de envío, cocina lista) y reintenta.',
+              'Verifica con get_order y get_dispatch_status (estado, método de envío, cocina lista) antes de proponer otro despacho.',
           });
         }
       },
@@ -2060,7 +2067,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Cancela una orden viva: libera sus reservas de stock (restaura el disponible sin tocar el físico) y revierte el dinero según lo pagado. Lee primero get_order para ver estado, pagos y renglones. El motivo es obligatorio.',
+        'Cancela una orden viva: libera el stock apartado (sin tocar el físico) y devuelve el dinero según lo pagado. Úsala para «cancela el pedido 412, el cliente se arrepintió». No la uses para devolver productos ya entregados (refund_order) ni para otros cambios de estado (update_order_status). Requiere un motivo, que la orden no sea la cuenta de una mesa abierta ni esté dividida, y caja abierta si hay que devolver efectivo. Lee antes get_order para ver estado, pagos y renglones. Devuelve el estado y los avisos de lo que no salió. Ejemplo: order_id 412, reason "Cliente desistió".',
       parameters: {
         type: 'object',
         properties: {
@@ -2226,7 +2233,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Calcula cuánto se puede devolver de una orden (cobertura por renglón, techo máximo, ya reembolsado) y qué métodos de reembolso están disponibles. Es el paso OBLIGATORIO antes de refund_order: ese write exige el techo_preview que esta lectura devuelve. Solo las órdenes delivered/finished aceptan reembolso.',
+        'Calcula cuánto se puede devolver de una orden y por qué métodos, sin mover dinero. Úsala para «¿cuánto puedo devolver de ese pedido ya entregado?» o «¿qué métodos de devolución tengo disponibles?». No la uses para hacer la devolución (refund_order) ni para un pago de pasarela por su transacción (refund_payment). Requiere la orden en delivered o finished y los ids de renglón (de get_order). Es paso obligatorio antes de refund_order, que exige su techo_preview. Devuelve cobertura por renglón, techo, lo ya reembolsado y los métodos disponibles. Ejemplo: order_id 412, items con order_item_id 900 y quantity 1.',
       parameters: {
         type: 'object',
         properties: {
@@ -2420,7 +2427,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Reembolsa renglones de una orden delivered/finished. EXIGE haber llamado preview_refund primero: pasa su techo_preview tal cual y el handler lo re-verifica contra el techo vigente (si se movió, te pide repetir el preview). Elige el método entre los disponibles del preview.',
+        'Devuelve dinero de renglones de una orden entregada. Úsala para «devuélvele la plata a Juan de la orden 88», incluso si pagó en efectivo. No la uses para un pago de pasarela por su transacción (refund_payment) ni para anular una orden no entregada (cancel_order). Requiere orden delivered o finished y haber llamado antes preview_refund: pasa su techo_preview tal cual (si cambió, hay que repetirlo), un motivo y un método de los disponibles. Devuelve el reembolso aplicado y sus avisos. Ejemplo: order_id 88, items con order_item_id 900, quantity 1 e inventory_action "restock", refund_method "cash", reason "Talla equivocada", techo_preview 45000.',
       parameters: {
         type: 'object',
         properties: {
@@ -2873,7 +2880,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step:
               info.code === ErrorCodes.REFUND_PAYMENT_VOIDED_001.code
                 ? VOIDED_PAYMENT_NEXT_STEP
-                : 'Repite preview_refund para cotizar con el estado actual y reintenta.',
+                : 'Mira con get_order si la devolución quedó registrada; si no, cotízala otra vez con preview_refund.',
           });
         }
       },
@@ -2885,7 +2892,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Entrega una orden o sus renglones: deliver mueve shipped→delivered (la orden completa), deliver_item entrega UN renglón (plato, cerveza) en órdenes sin mesa, y confirm_delivery cierra delivered/processing como recibida. Lee primero get_order para ver estado y renglones. Nunca escribe orders.state directo: delega en OrderFlowService.',
+        'Marca como entregada una orden o uno de sus renglones. Úsala para «ya le entregué el pedido 412» o «sirve la cerveza de la orden». No la uses para despacharla (ship_order) ni para cambiar el estado a mano (update_order_status). Requiere el order_id y, según action: deliver exige shipped; deliver_item exige order_item_id y orden sin mesa; confirm_delivery cierra delivered o processing como recibida; en restaurantes la cocina debe estar lista. Lee antes get_order. Devuelve el estado con que quedó. Ejemplo: order_id 412, action "deliver".',
       parameters: {
         type: 'object',
         properties: {
@@ -3210,7 +3217,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Historial de eventos de UNA orden: cambios de estado, pagos, reembolsos y quién los hizo, en orden. Úsala para "¿qué le pasó a esta orden?", "¿quién la canceló?" o antes de proponer un cambio masivo (es la cadena de validación de bulk_transition_orders). Requiere el order_id: si solo tienes el número o el cliente, resuelve antes con find_order.',
+        'Historial de una orden, en orden: cambios de estado, pagos, reembolsos y quién los hizo. Úsala para «qué le pasó a esta orden» o «quién la canceló». No la uses para ver sus renglones y saldo (get_order) ni para buscarla (find_order). Requiere el order_id (si solo tienes número o cliente, usa antes find_order). Devuelve los eventos con fecha y autor. Úsala también antes de un cambio masivo con bulk_transition_orders.',
       parameters: {
         type: 'object',
         properties: {
@@ -3298,7 +3305,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Mueve N órdenes al mismo estado (finished, shipped, delivered o cancelled) con previsualización por orden: la preview clasifica cada id en ok / ya-está / forzada / inválida ANTES de que el usuario apruebe. Lee primero get_order_timeline en las órdenes objetivo para auditar qué les pasó. Sin transacción global: cada orden se aplica por separado y el resultado reporta una por una.',
+        `Mueve varias órdenes al mismo estado: finished, shipped, delivered o cancelled. Úsala para «marca como entregados los pedidos 410, 411 y 412». No la uses para una sola orden (ship_order, deliver_order_items, cancel_order) ni para cambiar sus renglones (manage_order_items). Requiere ids internos (máximo ${MAX_BULK_ORDERS_IDS}, de find_order o list_orders); lee antes get_order_timeline de las órdenes para ver qué les pasó. La vista previa marca cada una como ok, ya está, forzada o inválida antes de aprobar. No es una sola transacción: cada orden se aplica por separado. Devuelve el resultado una por una. Ejemplo: order_ids [410, 411], target_state "delivered".`,
       parameters: {
         type: 'object',
         properties: {

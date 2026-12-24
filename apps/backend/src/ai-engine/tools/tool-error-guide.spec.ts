@@ -1,0 +1,92 @@
+import { NotFoundException } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '../../common/errors';
+import {
+  isReadableSpanish,
+  toolErrorMessage,
+  toolFailure,
+  withToolNextStep,
+} from './tool-error-guide';
+import { TOOL_ERROR_MESSAGES_ES } from './tool-error-messages.es';
+
+describe('tool-error-guide', () => {
+  it('a missing cash session offers to open it', () => {
+    const failure = toolFailure(
+      new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),
+      'payments',
+    );
+    expect(failure.error_code).toBe('CASH_SESSION_REQUIRED_001');
+    expect(failure.next_step).toContain('¿La abro con qué base?');
+    expect(failure.next_step).toContain('open_cash_session');
+  });
+
+  it('keeps the Spanish detail the service wrote', () => {
+    expect(
+      toolErrorMessage(
+        new VendixHttpException(
+          ErrorCodes.INV_STOCK_001,
+          'Solo hay 3 de Arroz en Bodega Norte.',
+        ),
+      ),
+    ).toBe('Solo hay 3 de Arroz en Bodega Norte.');
+  });
+
+  it('every known code is explained in Spanish', () => {
+    const unreadable = Object.values(ErrorCodes)
+      .filter(
+        (entry) =>
+          !isReadableSpanish(
+            toolErrorMessage(new VendixHttpException(entry as any)),
+          ),
+      )
+      .map((entry) => entry.code);
+    expect(unreadable).toEqual([]);
+  });
+
+  it('the translated texts are sentences, without the code', () => {
+    const bad = Object.entries(TOOL_ERROR_MESSAGES_ES).filter(
+      ([code, text]) => text.includes(code) || !isReadableSpanish(text),
+    );
+    expect(bad).toEqual([]);
+  });
+
+  it('an internal failure leaks nothing and carries no code', () => {
+    const failure = toolFailure(
+      new Error('Invalid `prisma.orders.update()` invocation'),
+      'orders',
+    );
+    expect(failure).toEqual({
+      error: 'No se pudo completar por un fallo interno.',
+    });
+  });
+
+  it('a 404 without a Vendix code keeps its way out', () => {
+    const failure = toolFailure(new NotFoundException('Not found'), 'orders');
+    expect(failure.error).toBe('No se encontró ese registro.');
+    expect(failure.error_code).toBe('NOT_FOUND');
+    expect(failure.next_step).toContain('find_order');
+  });
+
+  describe('withToolNextStep', () => {
+    const read = { domain: 'orders' };
+    const write = { domain: 'orders', requiresConfirmation: true };
+
+    it('adds the way out to a read that failed without one', () => {
+      const body = JSON.parse(
+        withToolNextStep(JSON.stringify({ error: 'No existe.' }), read),
+      );
+      expect(body.next_step).toContain('find_order');
+    });
+
+    it('never suggests anything on a write whose effect is unknown', () => {
+      const raw = JSON.stringify({ error: 'Se cortó la conexión.' });
+      expect(withToolNextStep(raw, write)).toBe(raw);
+    });
+
+    it('respects the way out of the tool and successful rows', () => {
+      const own = JSON.stringify({ error: 'x', next_step: 'Haz esto.' });
+      expect(withToolNextStep(own, read)).toBe(own);
+      const row = JSON.stringify({ id: 1, status: 'sent', error: 'rebotó' });
+      expect(withToolNextStep(row, read)).toBe(row);
+    });
+  });
+});

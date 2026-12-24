@@ -30,7 +30,7 @@ export function createComputeTools(): RegisteredTool[] {
       domain: 'compute',
       readOnly: true,
       description:
-        'Calcula con aritmética decimal exacta. SIEMPRE usa esta herramienta para porcentajes, variaciones entre periodos, márgenes, promedios, totales y proyecciones simples en vez de calcular de cabeza. Cada expresión usa números, variables, + - * /, paréntesis y las funciones round(x,n), abs, min, max, sum, avg, pct(parte,total), pct_change(actual,anterior) y margin(ingreso,costo). Las expresiones posteriores pueden usar el name de las anteriores. Si no hay base válida (división por cero, periodo anterior en 0) el valor es null con un motivo: dilo así, nunca lo presentes como 0 %.',
+        'Hace cuentas con decimales exactos sobre números que ya tienes: porcentajes, variaciones entre periodos, márgenes, promedios, totales y proyecciones simples. Úsala para «¿cuánto subieron las ventas frente al mes pasado?» o «¿qué margen deja este precio?», y SIEMPRE en vez de calcular de cabeza. No la uses para traer datos del negocio (get_sales_report) ni para procesar archivos o listas grandes (run_code). No tiene requisitos. Cada expresión usa números, variables, + - * /, paréntesis y round(x,n), abs, min, max, sum, avg, pct(parte,total), pct_change(actual,anterior) y margin(ingreso,costo), y puede usar el name de las anteriores. Devuelve el valor de cada una; si no hay base válida (división por cero, periodo anterior en 0) el valor es null con un motivo: dilo así, nunca lo presentes como 0 %.',
       parameters: {
         type: 'object',
         properties: {
@@ -43,7 +43,7 @@ export function createComputeTools(): RegisteredTool[] {
                 name: {
                   type: 'string',
                   description:
-                    'Identificador (letras, números y _) para reusar el resultado.',
+                    'Nombre del resultado (letras, números y _, sin empezar por número) para reusarlo.',
                 },
                 expression: {
                   type: 'string',

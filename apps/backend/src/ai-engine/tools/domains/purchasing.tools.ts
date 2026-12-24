@@ -26,6 +26,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
+import { pageInfo } from '../tool-page';
 import { describeToolError } from '../tool-error-guide';
 
 export interface PurchasingToolDeps {
@@ -104,6 +105,33 @@ function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) return null;
   return parsed;
+}
+
+const DETAIL_CAP = 100;
+
+/** `<key>_omitidas` solo cuando el tope dejó filas fuera. */
+function omitted(key: string, total: number): Record<string, number> {
+  return total > DETAIL_CAP ? { [`${key}_omitidas`]: total - DETAIL_CAP } : {};
+}
+
+/** Recepción sin los datos de usuario de quien recibió: solo su nombre. */
+function compactReception(reception: any) {
+  const { received_by, items, ...rest } = reception;
+  const name = [received_by?.first_name, received_by?.last_name]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    ...rest,
+    ...(name && { recibido_por: name }),
+    ...(items && {
+      items: items.slice(0, DETAIL_CAP).map((item: any) => ({
+        purchase_order_item_id: item.purchase_order_item_id,
+        producto: item.purchase_order_item?.products?.name ?? null,
+        variante: item.purchase_order_item?.product_variants?.name ?? null,
+        quantity_received: item.quantity_received,
+      })),
+    }),
+  };
 }
 
 function compactPurchaseOrder(o: any) {
@@ -341,7 +369,7 @@ export function createPurchasingTools(
       domain: 'purchasing',
       readOnly: true,
       description:
-        'Lista órdenes de compra de la tienda filtradas por proveedor, bodega, estado, texto o rango de montos, con paginación. Úsala para "¿qué OCs tengo pendientes?", "las compras a este proveedor" o "¿qué falta por recibir?". Devuelve filas compactas: para el detalle llama después a get_purchase_order.',
+        'Lista las órdenes de compra con filtros por proveedor, bodega, estado, texto o monto. Úsala para «¿qué compras tengo pendientes?» o «¿qué falta por recibir de este proveedor?». No la uses para el detalle de una orden (get_purchase_order) ni para lo que le debes a un proveedor (get_supplier_summary). No tiene requisitos. Devuelve por páginas número, proveedor, bodega, estado, estado de pago, totales y fechas. Ejemplo: {"status":"approved","limit":10}',
       parameters: {
         type: 'object',
         properties: {
@@ -385,13 +413,15 @@ export function createPurchasingTools(
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: las órdenes de compra están acotadas por tenant.',
+              'Sin tienda ni organización en contexto: las órdenes de compra son de una tienda u organización.',
+            next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }
 
         if (args.status !== undefined && !PO_STATUSES.includes(args.status)) {
           return JSON.stringify({
             error: `status "${args.status}" inválido. Valores válidos: ${PO_STATUSES.join(', ')}.`,
+            next_step: 'Usa uno de esos estados u omite el filtro.',
           });
         }
 
@@ -417,7 +447,15 @@ export function createPurchasingTools(
           const result = await purchaseOrdersService.findAll(query);
           const rows = (result.data ?? []).map(compactPurchaseOrder);
 
+          const page = pageInfo({
+            shown: rows.length,
+            total: result.meta?.total ?? rows.length,
+            offset: (query.page! - 1) * query.limit!,
+            next: `page=${query.page! + 1}`,
+          });
+
           return JSON.stringify({
+            ...(page.has_more && page),
             resumen: `${rows.length} orden(es) de ${result.meta?.total ?? rows.length} en total`,
             pagina: result.meta?.page ?? 1,
             paginas: result.meta?.total_pages ?? 1,
@@ -427,6 +465,7 @@ export function createPurchasingTools(
           const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo listar las órdenes de compra: ${info.message}`,
+            next_step: 'Revisa los filtros o mira la lista en Compras.',
           });
         }
       },
@@ -439,13 +478,13 @@ export function createPurchasingTools(
       domain: 'purchasing',
       readOnly: true,
       description:
-        'Detalle completo de una orden de compra: proveedor, bodega, líneas con cantidades pedidas/recibidas/pendientes, calendario de pagos, recepciones registradas y resumen de costos. Cadena obligatoria antes de manage_purchase_orders y approve_receive_purchase_order.',
+        'Detalle de una orden de compra: proveedor, bodega, líneas pedidas, recibidas y pendientes, pagos programados, recepciones y costos. Úsala para «muéstrame la compra 123» y siempre antes de editarla, recibirla o pagarla. No la uses para listar compras (list_purchase_orders) ni para cambiarla (manage_purchase_orders). Requiere el número interno de la orden, que sale de list_purchase_orders. Devuelve la orden con sus líneas, pagos programados, recepciones y capas de costo; lo que no cabe se cuenta como omitido.',
       parameters: {
         type: 'object',
         properties: {
           purchase_order_id: {
             type: 'number',
-            description: 'ID de la orden de compra.',
+            description: 'Número interno de la orden de compra.',
           },
           include_receptions: {
             type: 'boolean',
@@ -465,13 +504,17 @@ export function createPurchasingTools(
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: las órdenes de compra están acotadas por tenant.',
+              'Sin tienda ni organización en contexto: las órdenes de compra son de una tienda u organización.',
+            next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }
 
         const purchaseOrderId = toPositiveInt(args.purchase_order_id);
         if (!purchaseOrderId) {
-          return JSON.stringify({ error: 'purchase_order_id inválido.' });
+          return JSON.stringify({
+            error: 'purchase_order_id inválido.',
+            next_step: 'Búscala con list_purchase_orders.',
+          });
         }
 
         try {
@@ -488,18 +531,35 @@ export function createPurchasingTools(
               : Promise.resolve(null),
           ]);
 
+          const lines = order.purchase_order_items ?? [];
+          const schedules = order.payment_schedules ?? [];
+
           return JSON.stringify({
             orden: {
               ...compactPurchaseOrder(order),
               payment_terms: order.payment_terms ?? null,
               notes: order.notes ?? null,
-              lineas: (order.purchase_order_items ?? []).map(
-                compactPurchaseOrderLine,
-              ),
-              calendario_pagos: order.payment_schedules ?? [],
+              lineas: lines.slice(0, DETAIL_CAP).map(compactPurchaseOrderLine),
+              ...omitted('lineas', lines.length),
+              calendario_pagos: schedules.slice(0, DETAIL_CAP),
+              ...omitted('calendario_pagos', schedules.length),
             },
-            ...(receptions ? { recepciones: receptions } : {}),
-            ...(withCosts ? { resumen_costos: costSummary } : {}),
+            ...(receptions
+              ? {
+                  recepciones: receptions
+                    .slice(0, DETAIL_CAP)
+                    .map(compactReception),
+                  ...omitted('recepciones', receptions.length),
+                }
+              : {}),
+            ...(withCosts
+              ? Array.isArray(costSummary)
+                ? {
+                    resumen_costos: costSummary.slice(0, DETAIL_CAP),
+                    ...omitted('resumen_costos', costSummary.length),
+                  }
+                : { resumen_costos: costSummary }
+              : {}),
           });
         } catch (error) {
           const info = describeToolError(error);
@@ -518,7 +578,7 @@ export function createPurchasingTools(
       version: '1',
       domain: 'purchasing',
       description:
-        'Crea, edita o cancela órdenes de compra. Toda orden nace en borrador (draft): la aprobación y la recepción van por approve_receive_purchase_order. Lee primero la orden con get_purchase_order. Acciones: create (supplier_id + location_id + items), update (solo borrador), cancel. En update, items lleva SOLO las líneas que cambian o se agregan (hasta 100): las que no nombras quedan intactas, y quantity 0 quita una línea. Lo dudoso se aparta con su razón y lo demás se aplica.',
+        'Crea, edita o cancela órdenes de compra; toda orden nace en borrador. Úsala para «pídele 20 cajas al proveedor» o «quita esa línea de la orden». No la uses para aprobar ni recibir mercancía (approve_receive_purchase_order) ni para pagarla (record_po_payment). Requiere para crear proveedor activo, bodega y líneas; para editar, que siga en borrador; para cancelar, que no esté recibida, parcial ni cancelada; lee antes con get_purchase_order. Acciones: create, update y cancel. En update, items lleva SOLO las líneas que cambian o se agregan (hasta 100): las demás quedan intactas y quantity 0 quita una línea; lo dudoso se aparta con su razón y lo demás se aplica. Devuelve el número de la orden, su estado y lo cambiado. Ejemplo: {"action":"create","supplier_id":8,"location_id":2,"items":[{"product_id":90,"quantity":20,"unit_price":3500}]}',
       parameters: {
         type: 'object',
         properties: {
@@ -529,7 +589,7 @@ export function createPurchasingTools(
           },
           purchase_order_id: {
             type: 'number',
-            description: 'ID de la orden (requerido para update y cancel).',
+            description: 'Número interno de la orden (requerido para update y cancel).',
           },
           supplier_id: {
             type: 'number',
@@ -921,7 +981,7 @@ export function createPurchasingTools(
           const info = describeToolError(error);
           return toolError(
             info.message,
-            'Lee la orden con get_purchase_order para ver su estado actual antes de reintentar.',
+            'Lee la orden con get_purchase_order para ver su estado actual antes de proponer otro cambio.',
             info.code,
           );
         }
@@ -935,13 +995,13 @@ export function createPurchasingTools(
       domain: 'purchasing',
       irreversible: true,
       description:
-        'Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto no maneja inventario, sus unidades no entran: ANTES de recibir, carga con adjust_stock lo que ya hay en la bodega sin contar lo que llega (0 si no hay nada); esa aprobación enciende el control y la recepción suma. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.',
+        'Entrada por compra: aprueba una orden en borrador y/o recibe la mercancía que llegó, con factura y proveedor. Úsala para «llegó el pedido del proveedor» o «aprueba la compra 123». No la uses para crear la orden (manage_purchase_orders) ni para cargar existencias sin factura (adjust_stock). Requiere aprobar desde borrador y recibir solo si está aprobada o parcial, con líneas y cantidad recibida; lee antes con get_purchase_order. approve_and_receive no es una sola operación: aprueba y luego recibe, y si falla la recepción queda aprobada. Si un producto no maneja inventario sus unidades no entran: ANTES de recibir, carga con adjust_stock lo que ya hay en la bodega sin contar lo que llega (0 si no hay nada); esa aprobación enciende el control y la recepción suma. La recepción mueve existencias reales y recalcula costos. Una línea sin variante sobre un producto con variantes se rechaza: cancela la orden y vuelve a crearla con la variante. Devuelve el estado de la orden y lo recibido. Ejemplo: {"action":"receive","purchase_order_id":123,"items":[{"id":55,"quantity_received":20}]}',
       parameters: {
         type: 'object',
         properties: {
           purchase_order_id: {
             type: 'number',
-            description: 'ID de la orden de compra.',
+            description: 'Número interno de la orden de compra.',
           },
           action: {
             type: 'string',
@@ -1112,7 +1172,7 @@ export function createPurchasingTools(
                 offNextStep(off)
                   ? 'Hazlo antes de recibir y sin contar lo que llega: después, la recepción lo suma.'
                   : '',
-                'La recepción mueve stock real a la bodega y recalcula costos. Guarda PO_VARIANT_001: una línea sin variante sobre un producto con variantes rechaza la recepción.',
+                'La recepción mueve stock real a la bodega y recalcula costos. Una línea sin variante sobre un producto con variantes rechaza la recepción: cancela la orden y créala con la variante.',
               ]
                 .filter(Boolean)
                 .join(' '),
@@ -1298,13 +1358,13 @@ export function createPurchasingTools(
       domain: 'purchasing',
       irreversible: true,
       description:
-        'Registra un pago contra una orden de compra (monto ≥0.01, método, fecha). Muestra lo ya pagado y el saldo pendiente antes de confirmar, y rechaza el sobrepago. Lee primero la orden con get_purchase_order.',
+        'Registra un pago hecho a un proveedor contra una orden de compra. Úsala para «ya le pagué 500 mil de la compra 123». No la uses para cobros de ventas (create_pos_payment) ni para otros gastos sin orden de compra (create_expense). Requiere la orden, monto mínimo 0.01 que no supere el saldo pendiente, fecha y medio; lee antes con get_purchase_order. Si la tienda exige aprobación, queda como solicitud y aún no se registra. Devuelve el nuevo saldo y el estado de pago.',
       parameters: {
         type: 'object',
         properties: {
           purchase_order_id: {
             type: 'number',
-            description: 'ID de la orden de compra.',
+            description: 'Número interno de la orden de compra.',
           },
           amount: {
             type: 'number',
@@ -1330,7 +1390,7 @@ export function createPurchasingTools(
           payment_schedule_id: {
             type: 'number',
             description:
-              'ID de la cuota del plan que se salda (opcional).',
+              'Número de la cuota del plan que se salda (opcional).',
           },
         },
         required: [

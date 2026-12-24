@@ -360,6 +360,32 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
     });
 
+    it('sin caja abierta: lo dice en español y propone abrirla', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest
+            .fn()
+            .mockRejectedValue(
+              new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),
+            ),
+        },
+        storePaymentMethodsService: {
+          findOne: jest.fn().mockResolvedValue(CASH_METHOD),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'create_pos_payment').handler!(
+          EXISTING_ARGS,
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.error).toMatch(/caja/i);
+      expect(answer.next_step).toMatch(/¿La abro con qué base\?/);
+      expect(answer.next_step).toMatch(/open_cash_session/);
+      expect(answer.code).toBe('CASH_SESSION_REQUIRED_001');
+    });
+
     it('handler re-verifica el medio: si se deshabilitó, no cobra', async () => {
       const { tools, deps } = buildTools({
         storePaymentMethodsService: {
@@ -397,6 +423,28 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
   });
 
   describe('refund_payment (O-32)', () => {
+    it('no devuelve la respuesta cruda de la pasarela', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          getPaymentStatus: jest.fn().mockResolvedValue({
+            data: { status: 'succeeded' },
+          }),
+          refundPayment: jest.fn().mockResolvedValue({
+            data: { status: 'pending', gatewayResponse: { token: 'secreto' } },
+          }),
+          getRefundChannel: jest
+            .fn()
+            .mockResolvedValue({ channel: 'gateway', payment_row_id: 1 }),
+        },
+      });
+      const raw = await getTool(tools, 'refund_payment').handler!(
+        { payment_id: 'TX-100' },
+        CONTEXT,
+      );
+
+      expect(raw).not.toContain('secreto');
+    });
+
     const STATUS = {
       success: true,
       data: { status: 'succeeded', transactionId: 'TX-100', amount: 85000 },

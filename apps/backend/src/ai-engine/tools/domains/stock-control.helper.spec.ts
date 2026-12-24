@@ -308,7 +308,7 @@ describe('get_stock_levels', () => {
     ]);
     expect(answer.data[3].variant).toBe('Verde');
     expect(answer.summary).toContain('solo de la bodega Principal');
-    expect(answer.aviso).toContain('no manejan inventario');
+    expect(answer.sin_control).toContain('no manejan inventario');
   });
 
   it('«¿qué productos tienen cantidad pero no se controlan?»', async () => {

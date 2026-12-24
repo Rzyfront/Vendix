@@ -11,6 +11,7 @@ import {
 } from '../../../domains/store/categories/dto';
 import { AssignProductsDto as AssignBrandProductsDto } from '../../../domains/store/brands/dto';
 import { describeToolError } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
 
 /**
  * Tools de taxonomía del catálogo (categorías y marcas): dos lecturas y dos
@@ -291,7 +292,7 @@ async function resolveAssignment(
     return failure(
       `Asignar productos a ${kind.noun}`,
       'No hay productos válidos para asignar.',
-      'Busca los productos con la búsqueda de productos y vuelve a proponer con sus identificadores.',
+      'Busca los productos con find_products y vuelve a proponer con sus identificadores.',
     );
   }
   if (productIds.length > MAX_PRODUCT_IDS) {
@@ -330,7 +331,7 @@ function assignSchema(kind: 'category' | 'brand') {
       product_ids: {
         type: 'array',
         items: { type: 'number' },
-        description: `Identificadores de los productos (de 1 a ${MAX_PRODUCT_IDS}), obtenidos con la búsqueda de productos.`,
+        description: `Identificadores de los productos (de 1 a ${MAX_PRODUCT_IDS}), obtenidos con find_products.`,
       },
     },
     required: ['mode', 'product_ids'],
@@ -353,6 +354,10 @@ function listSchema(noun: string) {
         type: 'number',
         description: `Cuántas devolver. Por defecto ${LIST_DEFAULT_LIMIT}, máximo ${LIST_MAX_LIMIT}.`,
       },
+      page: {
+        type: 'number',
+        description: 'Página (por defecto 1).',
+      },
     },
   };
 }
@@ -369,7 +374,8 @@ async function runList(
     );
   }
   const limit = clampLimit(args.limit, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT);
-  const query: Record<string, unknown> = { page: 1, limit };
+  const page = toPositiveInt(args.page) ?? 1;
+  const query: Record<string, unknown> = { page, limit };
   const search = cleanString(args.search);
   if (search) query.search = search;
   if (args.include_inactive !== true) query.state = 'active';
@@ -385,9 +391,13 @@ async function runList(
         state: row.state,
         product_count: Number(row.product_count ?? 0),
       })),
-      total,
       shown: rows.length,
-      has_more: total > rows.length,
+      ...pageInfo({
+        shown: rows.length,
+        total,
+        offset: (page - 1) * limit,
+        next: `page=${page + 1}`,
+      }),
     });
   } catch (error) {
     const { message } = describeError(error);
@@ -416,7 +426,7 @@ export function createCategoryTools(deps: CategoryToolDeps): RegisteredTool[] {
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Lista las categorías de productos de la tienda con cuántos productos tiene cada una. Úsala para responder "qué categorías tengo" o "cuántos productos hay en la categoría X", y para obtener el identificador de una categoría antes de asignarle productos. No incluye las archivadas.',
+        'Lista las categorías de productos con cuántos productos tiene cada una. Úsala para «qué categorías tengo» o «cuántos productos hay en bebidas», y para sacar el ID antes de asignar productos. No la uses para ver los productos en sí (find_products) ni las marcas (list_brands). No tiene requisitos. No incluye las archivadas, y las inactivas solo si las pides. Devuelve ID, nombre, estado y número de productos, con el total que hay y la página siguiente si faltan.',
       parameters: listSchema('categoría'),
       requiredPermissions: ['store:categories:read'],
       handler: async (args, context) =>
@@ -429,7 +439,7 @@ export function createCategoryTools(deps: CategoryToolDeps): RegisteredTool[] {
       domain: DOMAIN,
       requiresConfirmation: true,
       description:
-        `Pone varios productos en una categoría, o los saca de ella, en una sola operación (hasta ${MAX_PRODUCT_IDS}). Un producto puede estar en varias categorías: agregar no lo quita de las demás. Antes de escribir, obtén el identificador de la categoría con list_categories y los de los productos con la búsqueda de productos; no inventes identificadores. Solo cambia la pertenencia a la categoría, no edita los productos.`,
+        `Pone varios productos en una categoría, o los saca de ella, de una vez (hasta ${MAX_PRODUCT_IDS}). Úsala para «mete estas gaseosas en Bebidas». No la uses para ponerles marca (assign_products_to_brand) ni para editar otros datos del producto (update_product). Requiere el ID de la categoría (list_categories) y los de los productos (find_products), sin inventar ninguno. Un producto puede estar en varias categorías, así que agregar no lo quita de las demás. Pide confirmación. Devuelve cuántos se agregaron, quitaron o quedaron igual.`,
       parameters: assignSchema('category'),
       requiredPermissions: ['store:categories:update'],
       preview: async (args) => {
@@ -536,7 +546,7 @@ export function createCategoryTools(deps: CategoryToolDeps): RegisteredTool[] {
           return toolError(
             `No se pudo actualizar la categoría: ${message}`,
             code === 'PROD_FIND_001'
-              ? 'Busca de nuevo los productos con la búsqueda de productos y vuelve a proponer solo con los que existen.'
+              ? 'Busca de nuevo los productos con find_products y vuelve a proponer solo con los que existen.'
               : undefined,
           );
         }
@@ -619,7 +629,7 @@ export function createBrandTools(deps: BrandToolDeps): RegisteredTool[] {
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Lista las marcas de la tienda con cuántos productos tiene cada una. Úsala para responder "qué marcas manejo" o "cuántos productos tiene la marca X", y para obtener el identificador de una marca antes de asignarle productos. No incluye las archivadas.',
+        'Lista las marcas de la tienda con cuántos productos tiene cada una. Úsala para «qué marcas manejo» o «cuántos productos tiene esa marca», y para sacar el ID antes de asignar productos. No la uses para ver los productos en sí (find_products) ni las categorías (list_categories). No tiene requisitos. No incluye las archivadas, y las inactivas solo si las pides. Devuelve ID, nombre, estado y número de productos, con el total que hay y la página siguiente si faltan.',
       parameters: listSchema('marca'),
       requiredPermissions: ['store:brands:read'],
       handler: async (args, context) => runList(kind, 'brands', args, context),
@@ -631,7 +641,7 @@ export function createBrandTools(deps: BrandToolDeps): RegisteredTool[] {
       domain: DOMAIN,
       requiresConfirmation: true,
       description:
-        `Asigna una marca a varios productos, o se la quita, en una sola operación (hasta ${MAX_PRODUCT_IDS}). Un producto tiene una sola marca: si ya tenía otra, pasa a la nueva y la propuesta avisa cuántos productos cambian de marca. Para quitar la marca usa mode remove con la marca que tienen actualmente. Antes de escribir, obtén el identificador de la marca con list_brands y los de los productos con la búsqueda de productos; no inventes identificadores. Solo cambia la marca, no edita los productos.`,
+        `Asigna una marca a varios productos, o se la quita, de una vez (hasta ${MAX_PRODUCT_IDS}). Úsala para «ponle la marca Postobón a estas gaseosas». No la uses para categorías (assign_products_to_category) ni para editar otros datos del producto (update_product). Requiere el ID de la marca (list_brands) y los de los productos (find_products), sin inventar ninguno. Un producto tiene una sola marca, así que si ya tenía otra pasa a la nueva y la propuesta avisa cuántos cambian. Para quitarla usa mode remove con la marca que tienen hoy. Devuelve cuántos cambiaron.`,
       parameters: assignSchema('brand'),
       requiredPermissions: ['store:brands:update'],
       preview: async (args) => {
@@ -771,7 +781,7 @@ export function createBrandTools(deps: BrandToolDeps): RegisteredTool[] {
           return toolError(
             `No se pudo actualizar la marca: ${message}`,
             code === 'PROD_FIND_001'
-              ? 'Busca de nuevo los productos con la búsqueda de productos y vuelve a proponer solo con los que existen.'
+              ? 'Busca de nuevo los productos con find_products y vuelve a proponer solo con los que existen.'
               : undefined,
           );
         }

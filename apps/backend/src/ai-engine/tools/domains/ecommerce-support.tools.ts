@@ -65,14 +65,14 @@ export function createEcommerceSupportTools(
       domain: 'ecommerce-support',
       readOnly: true,
       description:
-        'Diagnóstico merchant del carrito de UN COMPRADOR: cotiza subtotal, descuentos promocionales automáticos y progreso de tiers sobre un snapshot de líneas. Nunca toca carritos persistidos ni crea órdenes. items es obligatorio: sin él cotizarías tu propio carrito.',
+        'Calcula cuánto pagaría un comprador de la tienda en línea por las líneas de su carrito: subtotal, descuentos automáticos de promociones y cuánto le falta para el siguiente tramo. Úsala para «¿por qué no le aplicó el descuento a este cliente?». No la uses para ver métodos de entrega y pago o probar un cupón (get_checkout_options). Requiere items con las líneas del carrito del comprador; sin ellas cotizarías tu propio carrito. No toca ningún carrito guardado ni crea órdenes. Devuelve subtotal, descuento, total a pagar y promociones aplicadas; los productos que no existen se omiten del cálculo sin aviso.',
       parameters: {
         type: 'object',
         properties: {
           items: {
             type: 'array',
             description:
-              'Snapshot del carrito del comprador: product_id, quantity y product_variant_id/price_tier_id opcionales.',
+              'Líneas del carrito del comprador: product_id, quantity y product_variant_id o price_tier_id opcionales.',
             items: {
               type: 'object',
               properties: {
@@ -92,7 +92,8 @@ export function createEcommerceSupportTools(
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: el diagnóstico de carrito está acotado por tenant.',
+              'Sin tienda ni organización en contexto: el carrito solo se puede revisar dentro de una tienda.',
+            next_step: 'La persona debe entrar a la tienda y pedirlo desde ahí.',
           });
         }
 
@@ -100,7 +101,7 @@ export function createEcommerceSupportTools(
         if (!rawItems.length) {
           return JSON.stringify({
             error:
-              'items vacío: pasa el snapshot del carrito del comprador (product_id + quantity por línea).',
+              'items vacío: pasa las líneas del carrito del comprador (product_id y quantity por línea).',
             next_step:
               'Pídele al comprador qué lleva en el carrito o cópialo del reclamo.',
           });
@@ -158,7 +159,7 @@ export function createEcommerceSupportTools(
       domain: 'ecommerce-support',
       readOnly: true,
       description:
-        'Diagnóstico merchant de las opciones de checkout: métodos de entrega activos, métodos de pago habilitados (filtrados por tipo de envío) y validación opcional de un cupón sobre un snapshot de líneas. Nunca crea órdenes ni pagos.',
+        'Muestra lo que un comprador vería al pagar en la tienda en línea: métodos de entrega activos, métodos de pago habilitados y, si das un cupón, si aplica a esas líneas. Úsala para «¿por qué no le sale pago contra entrega?» o «¿le sirve este cupón?». No la uses para calcular el total del carrito (get_cart_summary) ni para crear un cupón (create_coupon). Requiere, para probar un cupón, las líneas del comprador con productos activos y vendibles en línea. No crea órdenes ni pagos. Devuelve las opciones de entrega y pago y el resultado del cupón.',
       parameters: {
         type: 'object',
         properties: {
@@ -166,7 +167,7 @@ export function createEcommerceSupportTools(
             type: 'string',
             enum: SHIPPING_TYPES,
             description:
-              'Filtra los métodos de pago como los vería el comprador con ese envío (pickup excluye contra-entrega). Sin él, lista todos los habilitados.',
+              'Filtra los métodos de pago como los vería el comprador con ese envío (pickup, recoger en tienda, excluye contra-entrega). Sin él, lista todos los habilitados.',
           },
           coupon_code: {
             type: 'string',
@@ -176,7 +177,7 @@ export function createEcommerceSupportTools(
           coupon_items: {
             type: 'array',
             description:
-              'Snapshot de líneas para validar el cupón: product_id, quantity y product_variant_id opcional.',
+              'Líneas del comprador para validar el cupón: product_id, quantity y product_variant_id opcional.',
             items: {
               type: 'object',
               properties: {
@@ -194,7 +195,8 @@ export function createEcommerceSupportTools(
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: las opciones de checkout están acotadas por tenant.',
+              'Sin tienda ni organización en contexto: las opciones de pago solo se pueden ver dentro de una tienda.',
+            next_step: 'La persona debe entrar a la tienda y pedirlo desde ahí.',
           });
         }
 
@@ -208,7 +210,7 @@ export function createEcommerceSupportTools(
         if (couponCode && !couponItems.length) {
           return JSON.stringify({
             error:
-              'coupon_code sin coupon_items: para validar un cupón pasa el snapshot de líneas del comprador.',
+              'coupon_code sin coupon_items: para validar un cupón pasa las líneas del carrito del comprador.',
             next_step:
               'Repite con coupon_items (product_id + quantity por línea) o sin coupon_code.',
           });
@@ -261,7 +263,7 @@ export function createEcommerceSupportTools(
           return JSON.stringify({
             error: `No se pudieron leer las opciones de checkout: ${info.message}`,
             next_step:
-              'Verifica que la tienda tenga métodos de entrega y pago activos.',
+              'Verifica con list_products que los productos del cupón estén activos y a la venta en línea, y que la tienda tenga métodos de entrega y pago activos.',
           });
         }
       },

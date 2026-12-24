@@ -96,6 +96,8 @@ function pickSupplierScalars(
   return picked;
 }
 
+const PRODUCTS_CAP = 50;
+
 function compactSupplier(s: any) {
   return {
     supplier_id: s.id,
@@ -103,7 +105,6 @@ function compactSupplier(s: any) {
     code: s.code,
     state: s.state,
     contact_person: s.contact_person ?? null,
-    email: s.email ?? null,
     phone: s.phone ?? null,
     tax_id: s.tax_id ?? null,
     products_count: Array.isArray(s.supplier_products)
@@ -132,7 +133,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
       domain: 'suppliers',
       readOnly: true,
       description:
-        'Lista o localiza proveedores. Sin `query` devuelve el listado de proveedores de la tienda (paginado con `page`); con `query` busca por nombre, código, contacto, correo, teléfono o NIT. Es el PRIMER paso de cualquier flujo sobre un proveedor concreto: devuelve el supplier_id que get_supplier_summary necesita. Si vuelve más de un candidato para una búsqueda, muéstrale las opciones al usuario en vez de adivinar.',
+        'Busca proveedores o lista los de la tienda. Úsala para «¿cómo se llama el proveedor del café?» o «muéstrame mis proveedores»; es el primer paso antes de trabajar con uno concreto. No la uses para la deuda y las compras (get_supplier_summary) ni para la ficha completa (get_supplier). No tiene requisitos. Con query busca por nombre, código, contacto, correo, teléfono o NIT; si salen varios, muéstrale las opciones a la persona en vez de adivinar. Sin query lista por páginas. No muestra archivados salvo que pidas state archived. Devuelve el número del proveedor, nombre, código, estado, contacto, teléfono y NIT.',
       parameters: {
         type: 'object',
         properties: {
@@ -164,7 +165,8 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: la búsqueda de proveedores está acotada por tenant.',
+              'Sin tienda ni organización en contexto: la búsqueda de proveedores está de una tienda u organización.',
+            next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }
 
@@ -173,6 +175,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (args.state !== undefined && !SUPPLIER_STATES.includes(args.state)) {
           return JSON.stringify({
             error: `state "${args.state}" inválido. Valores válidos: ${SUPPLIER_STATES.join(', ')}.`,
+            next_step: 'Usa uno de esos estados u omite el filtro.',
           });
         }
 
@@ -230,6 +233,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudo buscar el proveedor: ${error?.message ?? 'error desconocido'}`,
+            next_step: 'Revisa los filtros o mira la lista en Proveedores.',
           });
         }
       },
@@ -242,24 +246,24 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
       domain: 'suppliers',
       readOnly: true,
       description:
-        'Resumen 360° de un proveedor: identidad, compras reconocidas (sin IVA, igual que el Resumen de Compras), deuda formalizada y vencida, compromiso sin CxP, YTD, última orden, más su historial de órdenes de compra y su cartera abierta. Úsalo antes de crear una OC o de negociar con el proveedor.',
+        'Cuánto le has comprado y cuánto le debes a un proveedor. Úsala para «¿cuánto le debo a Andina?» o antes de pedirle o negociar. No la uses para sus datos y productos (get_supplier) ni para pagarle una compra (record_po_payment). Requiere el número del proveedor, que sale de find_supplier. Devuelve compras sin IVA, deuda formalizada y vencida, lo comprometido sin cuenta por pagar, lo comprado en el año, la última orden, hasta 10 órdenes de compra y hasta 20 cuentas por pagar abiertas.',
       parameters: {
         type: 'object',
         properties: {
           supplier_id: {
             type: 'number',
             description:
-              'ID del proveedor. Resuélvelo con find_supplier si solo tienes el nombre.',
+              'Número del proveedor. Sale de find_supplier.',
           },
           include_orders: {
             type: 'boolean',
             description:
-              'Incluye el historial paginado de OCs del proveedor (por defecto true).',
+              'Incluye hasta 10 órdenes de compra del proveedor (por defecto true).',
           },
           include_payables: {
             type: 'boolean',
             description:
-              'Incluye la cartera abierta del proveedor (por defecto true).',
+              'Incluye hasta 20 cuentas por pagar abiertas (por defecto true).',
           },
         },
         required: ['supplier_id'],
@@ -269,13 +273,17 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: el resumen de proveedor está acotado por tenant.',
+              'Sin tienda ni organización en contexto: el resumen de proveedor está de una tienda u organización.',
+            next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }
 
         const supplierId = Number(args.supplier_id);
         if (!Number.isInteger(supplierId) || supplierId <= 0) {
-          return JSON.stringify({ error: 'supplier_id inválido.' });
+          return JSON.stringify({
+            error: 'supplier_id inválido.',
+            next_step: 'Búscalo con find_supplier.',
+          });
         }
 
         try {
@@ -336,19 +344,23 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
       domain: 'suppliers',
       readOnly: true,
       description:
-        'Detalle completo de un proveedor: identidad, contacto, datos fiscales, direcciones y productos que surte. Cadena obligatoria antes de manage_suppliers. Resuelve el ID con find_supplier si solo tienes el nombre.',
+        'Ficha de un proveedor: contacto, datos fiscales, condiciones de pago, direcciones y productos que surte. Úsala para «¿qué me vende este proveedor?» y siempre antes de cambiarlo con manage_suppliers. No la uses para buscarlo por nombre (find_supplier) ni para saber cuánto le debes (get_supplier_summary). Requiere el número del proveedor, que sale de find_supplier. El correo solo sale con detail true. Devuelve esos datos y hasta 50 productos, con el total real.',
       parameters: {
         type: 'object',
         properties: {
           supplier_id: {
             type: 'number',
             description:
-              'ID del proveedor. Resuélvelo con find_supplier si solo tienes el nombre.',
+              'Número del proveedor. Sale de find_supplier.',
           },
           include_products: {
             type: 'boolean',
             description:
               'Incluye el catálogo de productos que surte (por defecto true).',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye el correo del proveedor (por defecto false).',
           },
         },
         required: ['supplier_id'],
@@ -358,13 +370,17 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: el detalle de proveedor está acotado por tenant.',
+              'Sin tienda ni organización en contexto: el detalle de proveedor está de una tienda u organización.',
+            next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }
 
         const supplierId = toPositiveInt(args.supplier_id);
         if (!supplierId) {
-          return JSON.stringify({ error: 'supplier_id inválido.' });
+          return JSON.stringify({
+            error: 'supplier_id inválido.',
+            next_step: 'Búscalo con find_supplier.',
+          });
         }
 
         try {
@@ -381,6 +397,9 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
           return JSON.stringify({
             proveedor: {
               ...compactSupplier(supplier),
+              ...(args.detail === true && {
+                email: (supplier as any).email ?? null,
+              }),
               mobile: (supplier as any).mobile ?? null,
               website: (supplier as any).website ?? null,
               tax_regime: (supplier as any).tax_regime ?? null,
@@ -391,7 +410,15 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
               notes: (supplier as any).notes ?? null,
               supplier_category: (supplier as any).supplier_category ?? null,
               direcciones: (supplier as any).addresses ?? [],
-              ...(products ? { productos: products } : {}),
+              ...(products
+                ? {
+                    productos: products.slice(0, PRODUCTS_CAP),
+                    ...(products.length > PRODUCTS_CAP && {
+                      has_more: true,
+                      aviso: `Se muestran ${PRODUCTS_CAP} de ${products.length} productos: busca los demás con find_products.`,
+                    }),
+                  }
+                : {}),
             },
           });
         } catch (error) {
@@ -415,7 +442,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'suppliers',
       description:
-        'Crea, edita, cambia de estado (active/inactive) o archiva proveedores. Archivar conserva la historia contable pero exige cero documentos abiertos (OCs, CxP, remisiones). Lee primero con get_supplier. Acciones: create (name + code), update, set_state, delete (archiva).',
+        'Crea, edita, activa, desactiva o archiva proveedores. Úsala para «agrega a Lácteos del Sur como proveedor» o «ya no le compro a este». No la uses para consultar sus datos (get_supplier) ni para hacerle un pedido (manage_purchase_orders). Requiere leer antes con get_supplier; para crear, nombre y código; para archivar, que no tenga órdenes de compra, cuentas por pagar ni remisiones abiertas. Acciones: create, update, set_state (active o inactive) y delete, que archiva y conserva la historia contable. Devuelve un resumen y el número del proveedor.',
       parameters: {
         type: 'object',
         properties: {
@@ -427,7 +454,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
           supplier_id: {
             type: 'number',
             description:
-              'ID del proveedor (requerido para update, set_state y delete; resuélvelo con find_supplier).',
+              'Número del proveedor (requerido para update, set_state y delete; sale de find_supplier).',
           },
           state: {
             type: 'string',
@@ -474,7 +501,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return previewError(
             'Proveedor',
-            'Sin tienda ni organización en contexto.',
+            'Sin tienda ni organización en contexto. Entra a tu tienda u organización.',
           );
         }
 
@@ -485,7 +512,10 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
               pickSupplierScalars(args),
             );
             if (!checked.ok) {
-              return previewError('Nuevo proveedor', checked.message);
+              return previewError(
+                'Nuevo proveedor',
+                `${checked.message} Corrige ese dato antes de proponer el cambio.`,
+              );
             }
             return {
               status: 'ok',
@@ -531,7 +561,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
           } catch {
             return previewError(
               `Proveedor #${supplierId}`,
-              `El proveedor ${supplierId} no existe en esta tienda u organización.`,
+              `El proveedor ${supplierId} no existe en esta tienda u organización. Búscalo con find_supplier.`,
             );
           }
           const label = `${supplier.name} (${supplier.code ?? `#${supplier.id}`})`;
@@ -591,7 +621,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             if (openPos > 0 || debt > 0) {
               return previewError(
                 label,
-                `Tiene ${openPos} orden(es) abierta(s) y $${debt} de deuda formalizada: cierra o paga esos documentos antes de archivar.`,
+                `Tiene ${openPos} orden(es) abierta(s) y $${debt} de deuda formalizada: cierra o paga esos documentos antes de archivar (get_supplier_summary).`,
               );
             }
             return {
@@ -606,7 +636,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
                 },
               ],
               message:
-                'Archivar saca al proveedor de listados y lo desvincula como carrier por defecto, pero conserva sus OCs, CxP y retenciones. Se bloquea si aparecen documentos abiertos.',
+                'Archivar saca al proveedor de listados y lo desvincula como carrier por defecto, pero conserva sus órdenes de compra, cuentas por pagar y retenciones. Se bloquea si aparecen documentos abiertos.',
               domain: 'suppliers',
             };
           }
@@ -627,7 +657,10 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
           }
           const checked = toValidatedDto(UpdateSupplierDto, scalars);
           if (!checked.ok) {
-            return previewError(label, checked.message);
+            return previewError(
+              label,
+              `${checked.message} Corrige ese dato antes de proponer el cambio.`,
+            );
           }
           return {
             status: 'ok',
@@ -642,7 +675,10 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
           };
         } catch (error) {
           const info = describeToolError(error);
-          return previewError('Proveedor', info.message);
+          return previewError(
+            'Proveedor',
+            `${info.message} Revisa el proveedor con get_supplier.`,
+          );
         }
       },
       handler: async (args) => {
@@ -654,19 +690,19 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
               CreateInventorySupplierDto,
               pickSupplierScalars(args),
             );
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) return toolError(checked.message, 'Corrige ese dato antes de proponer el cambio.');
             const created = await suppliersService.create(checked.dto);
             return JSON.stringify({
               resumen: `Proveedor ${created.name} (${created.code}) creado`,
               supplier_id: created.id,
               siguiente_paso:
-                'Créale su primera OC con manage_purchase_orders.',
+                'Créale su primera orden de compra con manage_purchase_orders.',
             });
           }
 
           const supplierId = toPositiveInt(args.supplier_id);
           if (!supplierId) {
-            return toolError(`${action} exige supplier_id.`);
+            return toolError(`${action} exige supplier_id.`, 'Búscalo con find_supplier.');
           }
 
           if (action === 'set_state') {
@@ -676,6 +712,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             ) {
               return toolError(
                 `state "${state}" inválido. Usa ${MUTABLE_SUPPLIER_STATES.join(' o ')}.`,
+                'Corrige ese dato antes de proponer el cambio.',
               );
             }
             // Re-verificación: sigue existiendo y sigue en un estado mutable.
@@ -685,11 +722,13 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             } catch {
               return toolError(
                 `El proveedor ${supplierId} ya no existe en esta tienda.`,
+                'Búscalo con find_supplier.',
               );
             }
             if (fresh.state === state) {
               return toolError(
                 `El proveedor ${fresh.name} ya está en «${state}»: nada que cambiar.`,
+                'Revísalo con get_supplier.',
               );
             }
             const updated = await suppliersService.setState(
@@ -710,11 +749,13 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             } catch {
               return toolError(
                 `El proveedor ${supplierId} ya no existe en esta tienda.`,
+                'Búscalo con find_supplier.',
               );
             }
             if (fresh.state === supplier_state_enum.archived) {
               return toolError(
                 `El proveedor ${fresh.name} ya está archivado: nada que archivar.`,
+                'Revísalo con get_supplier.',
               );
             }
             try {
@@ -729,7 +770,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
               if (info.code === 'SUPPLIER_ARCHIVE_HAS_OPEN_DOCUMENTS') {
                 return toolError(
                   `No se puede archivar: aparecieron documentos abiertos después del preview. ${info.message}`,
-                  'Cierra las OCs, paga la CxP o cierra las remisiones y reintenta.',
+                  'Cierra las órdenes de compra, paga las cuentas por pagar o cierra las remisiones antes de archivar.',
                   info.code,
                 );
               }
@@ -743,13 +784,14 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             } catch {
               return toolError(
                 `El proveedor ${supplierId} ya no existe en esta tienda.`,
+                'Búscalo con find_supplier.',
               );
             }
             const checked = toValidatedDto(
               UpdateSupplierDto,
               pickSupplierScalars(args),
             );
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) return toolError(checked.message, 'Corrige ese dato antes de proponer el cambio.');
             const updated = await suppliersService.update(
               supplierId,
               checked.dto,
@@ -762,6 +804,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
 
           return toolError(
             `action "${action}" inválida. Usa create, update, set_state o delete.`,
+            'Corrige ese dato antes de proponer el cambio.',
           );
         } catch (error) {
           const info = describeToolError(error);

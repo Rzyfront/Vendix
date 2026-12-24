@@ -105,6 +105,13 @@ describe('crm-tags.tools · etiquetas del CRM', () => {
     });
   });
 
+  it('list_crm_tags corta la lista y dice el total real', async () => {
+    const { byName } = buildTools();
+    const out = await run(byName.list_crm_tags, { limit: 2 });
+    expect(out.data.tags).toHaveLength(2);
+    expect(out).toMatchObject({ total: 3, has_more: true });
+  });
+
   it('list_crm_tags devuelve id, nombre, color y conteo', async () => {
     const { byName } = buildTools();
     const out = await run(byName.list_crm_tags);
@@ -447,7 +454,7 @@ describe('crm-tags.tools · etiquetas del CRM', () => {
       });
       expect(out.data.applied).toEqual([{ customer_id: 1, name: 'Cliente 1' }]);
       expect(out.data.failed).toEqual([
-        { customer_id: 2, name: 'Cliente 2', reason: 'boom' },
+        { customer_id: 2, name: 'Cliente 2', reason: 'No se pudo completar por un fallo interno.' },
       ]);
       expect(deps.auditService.log).toHaveBeenCalledTimes(1);
     });

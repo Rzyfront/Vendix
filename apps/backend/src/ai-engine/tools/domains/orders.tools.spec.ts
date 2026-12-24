@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
 import { SORTABLE_COLUMNS } from '../../../domains/store/orders/orders.service';
 import {
@@ -410,8 +411,9 @@ describe('orders.tools · contrato T4', () => {
       const answer = await run(tools, 'find_order', { query: '   ' });
 
       expect(answer).toEqual({
-        error:
-          'query vacío. Pásale el número de orden o el nombre del cliente.',
+        error: 'Falta qué buscar.',
+        next_step:
+          'Pregunta el número de orden o el nombre del cliente; para listar por filtros usa list_orders.',
       });
       expect(deps.ordersService.findAll).not.toHaveBeenCalled();
     });
@@ -439,6 +441,7 @@ describe('orders.tools · contrato T4', () => {
 
       expect(answer).toEqual({
         error: 'No se pudo buscar la orden: caído',
+        next_step: 'Intenta con el número de orden o usa list_orders.',
       });
     });
   });
@@ -702,7 +705,9 @@ describe('orders.tools · contrato T4', () => {
 
       expect(answer).toEqual({
         error:
-          'No se encontró la orden 301 en esta tienda, o no se pudo leer: boom',
+          'No se encontró la orden 301 en esta tienda, o no se pudo leer: No se pudo completar por un fallo interno.',
+        next_step:
+          'Busca la orden con find_order y usa el order_id que devuelve.',
       });
     });
   });
@@ -1747,7 +1752,7 @@ describe('orders.tools · contrato T4', () => {
     it('(c) estado no reembolsable → {error, next_step}', async () => {
       const { deps, tools } = buildTools();
       deps.refundFlowService.previewRefund.mockRejectedValue(
-        new Error("Cannot refund order in state 'processing'"),
+        new BadRequestException("Cannot refund order in state 'processing'"),
       );
       deps.ordersService.findOne.mockResolvedValue(FINISHED);
 

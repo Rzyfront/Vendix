@@ -726,7 +726,7 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Cambia el precio de venta de un producto o de una variante. Acepta el precio exacto (new_price) o un porcentaje (percent_change: 10 sube 10%, -15 baja 15%). Con apply_to = "sale" cambia el precio de oferta y deja el producto en promoción; por defecto cambia el precio normal. Los precios se manejan SIN impuestos: el precio al público se calcula sumando las tarifas asignadas. Requiere product_id: obtenlo con find_product, que también te dice si el producto maneja variantes. No sirve para tarifas por volumen o por empaque (esas se editan en el módulo de productos).',
+        'Cambia el precio de venta de un producto o de una variante. Úsala para «sube el café a 4.500» o «bájale 15 % a las camisetas talla M». No la uses para descuentos por promoción (create_promotion) ni para precios por volumen o empaque (manage_product_price_tiers). Requiere el product_id (de find_product); si una variante tiene precio propio hay que indicar cuál; no puede haber stock apartado por pedidos en curso; la oferta debe ser menor que el precio normal. Acepta precio exacto (new_price) o porcentaje (percent_change); apply_to "sale" cambia la oferta y activa la promoción. Los precios van SIN impuestos. Devuelve el precio anterior, el nuevo y el precio al público. Ejemplo: product_id 12, percent_change 5.',
       parameters: {
         type: 'object',
         properties: {
@@ -882,6 +882,7 @@ export function createProductWriteTools(
           const { message } = describeError(error);
           return toolError(
             `No se pudo cambiar el precio: ${message}`,
+            'Mira cómo quedó el precio con get_product_pricing antes de proponer otro cambio.',
           );
         }
       },
@@ -964,7 +965,7 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Da de alta un producto o servicio nuevo en el catálogo de la tienda. Pide siempre al usuario el nombre y el precio de venta SIN impuestos; el resto (costo, SKU, código de barras, categoría, marca) es opcional. Si creas un insumo para una receta de restaurante (no se vende al público), márcalo siempre con is_ingredient: true, is_sellable: false, base_price: 0 y su unidad de medida en stock_unit (p. ej. "g", "kg", "ml", "L", "unit", "lb"). Puede cargar unas existencias iniciales en la bodega por defecto con initial_stock. Antes de crear, usa find_product para asegurarte de que no exista ya con otro nombre — un catálogo con duplicados rompe los informes. No crea variantes ni asigna impuestos: eso se hace después en el módulo de productos.',
+        'Crea un producto, artículo o servicio nuevo en el catálogo, con stock inicial si quieres. Úsala para «crea la hamburguesa especial a 18.000». No la uses para sumar cantidad a uno que ya existe (adjust_stock) ni para cambiarle el precio (update_product_price). Requiere nombre y precio de venta SIN impuestos (pídelos siempre) y que no haya otro con un nombre equivalente: búscalo antes con find_product, porque los duplicados rompen los informes. Lo demás es opcional. Un insumo de receta va con is_ingredient true, is_sellable false, base_price 0 y su unidad en stock_unit (g, kg, ml, L, unit, lb). initial_stock carga existencias en la bodega principal. No crea variantes ni asigna impuestos. Devuelve el producto creado. Ejemplo: name "Gaseosa 400 ml", base_price 3000, initial_stock 24.',
       parameters: {
         type: 'object',
         properties: {
@@ -1199,6 +1200,7 @@ export function createProductWriteTools(
           const { message } = describeError(error);
           return toolError(
             `No se pudo crear el producto: ${message}`,
+            'Comprueba con find_product si quedó creado antes de proponerlo otra vez.',
           );
         }
       },
@@ -1616,7 +1618,7 @@ export function createCustomerWriteTools(
       domain: 'customers',
       requiresConfirmation: true,
       description:
-        'Crea un cliente nuevo o corrige los datos de uno existente. Sin customer_id crea: persona natural con nombres y apellidos, empresa (JURIDICA) con razón social (legal_name) sin nombres. Con customer_id edita solo los campos que le pases. Antes de crear, busca siempre con find_customer: si el cliente ya existe hay que editarlo, porque un cliente duplicado parte su historial de compras y su cartera en dos. El documento (tipo + número) es lo que permite facturarle y no se puede repetir en la tienda. No borra clientes ni cambia contraseñas.',
+        'Crea un cliente nuevo o corrige los datos de uno existente. Úsala para «registra a Ana Ruiz con cédula 123» o «cambia el correo de ese cliente». No la uses para buscar clientes (find_customer) ni para crear usuarios del equipo (invite_store_user). Requiere: sin customer_id, persona natural con nombres y apellidos, o empresa (JURIDICA) con razón social (legal_name) sin nombres; busca antes con find_customer, porque un duplicado parte su historial y su cartera. El documento (tipo y número) permite facturarle y no se repite en la tienda. Con customer_id cambia solo lo que envíes. No borra clientes ni cambia contraseñas. Devuelve el id del cliente y qué cambió.',
       parameters: {
         type: 'object',
         properties: {
@@ -1769,6 +1771,7 @@ export function createCustomerWriteTools(
           const { message } = describeError(error);
           return toolError(
             `No se pudo guardar el cliente: ${message}`,
+            'Comprueba con find_customer cómo quedó antes de proponerlo otra vez.',
           );
         }
       },
@@ -2077,7 +2080,7 @@ export function createOrderWriteTools(
       domain: 'orders',
       requiresConfirmation: true,
       description:
-        'Cambia el estado de una orden: marcarla en preparación, enviada, entregada, finalizada o cancelada. Ejecuta los efectos reales de cada transición (liberar o descontar las unidades apartadas, sellar fechas, avisar a los procesos que dependen del envío), por eso es la única forma correcta de mover una orden. Requiere order_id: obtenlo con find_order. Los reembolsos NO se hacen aquí — mueven dinero y van por el detalle de la orden.',
+        'Cambia a mano el estado de una orden, con sus efectos reales (apartar o descontar unidades, fechas). Úsala para «pásala a preparación» o «finaliza la orden 88». No la uses para cancelar (cancel_order), despachar (ship_order), entregar (deliver_order_items), mover varias (bulk_transition_orders) ni devolver dinero (refund_order). Requiere el order_id (de find_order); una venta a crédito cancelada no se reactiva y no se finaliza con saldo por cobrar ni con platos de cocina sin entregar. Devuelve la orden, el estado anterior y el nuevo, y si fue un cambio forzado. Ejemplo: order_id 88, new_state "processing".',
       parameters: {
         type: 'object',
         properties: {
@@ -2190,7 +2193,7 @@ export function createOrderWriteTools(
       domain: 'orders',
       requiresConfirmation: true,
       description:
-        'Genera la remisión (nota de despacho) de una orden con TODAS las unidades que le falten por despachar. Es el documento que acompaña la mercancía y el que permite armar rutas de reparto y cobrar contra entrega. Solo aplica a órdenes en preparación o con cobro contra entrega, que tengan dirección de entrega (o sean recogida en tienda) y que no estén ya totalmente remisionadas. Nace en borrador salvo que pidas confirmarla. Requiere order_id: obtenlo con find_order, y revisa antes get_dispatch_status para saber qué falta.',
+        'Genera la remisión de una orden con todas las unidades que falten por despachar. Úsala para «hazle la remisión al pedido 412». No la uses para confirmar, anular o editar remisiones que ya existen (manage_dispatch_notes) ni para solo ver cómo va (get_dispatch_status). Requiere la orden en processing o pending_payment con cobro contra entrega, con dirección (o recogida en tienda), sin estar ya totalmente remisionada, sin platos pendientes de cocina y, si la entrega está por definir, con método de envío. Nace en borrador salvo que pidas confirmarla. Devuelve número, estado y unidades. Ejemplo: order_id 412, target_status "draft".',
       parameters: {
         type: 'object',
         properties: {
@@ -2314,7 +2317,7 @@ export function createOrderWriteTools(
           const { message } = describeError(error);
           return toolError(
             `No se pudo crear la remisión: ${message}`,
-            'Consulta get_dispatch_status para ver el estado real del despacho de esa orden.',
+            'Consulta get_dispatch_status para ver el estado real del despacho de esa orden. Si falta el método de envío, la persona lo asigna en el detalle de la orden.',
           );
         }
       },

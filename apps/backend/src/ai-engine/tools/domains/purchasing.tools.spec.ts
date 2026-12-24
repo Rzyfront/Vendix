@@ -172,6 +172,24 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       );
     });
 
+    it('dice el total real cuando hay más páginas', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findAll: jest.fn().mockResolvedValue({
+            data: [PO_ROW],
+            meta: { total: 25, page: 1, limit: 10, total_pages: 3 },
+          }),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'list_purchase_orders').handler!({}, CONTEXT),
+      );
+
+      expect(answer.total).toBe(25);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toContain('page=2');
+    });
+
     it('sad: status inválido no llama al servicio', async () => {
       const { tools, deps } = buildTools();
       const tool = getTool(tools, 'list_purchase_orders');
@@ -755,12 +773,12 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
           },
         ],
         message:
-          'La recepción mueve stock real a la bodega y recalcula costos. Guarda PO_VARIANT_001: una línea sin variante sobre un producto con variantes rechaza la recepción.',
+          'La recepción mueve stock real a la bodega y recalcula costos. Una línea sin variante sobre un producto con variantes rechaza la recepción: cancela la orden y créala con la variante.',
         domain: 'purchasing',
       });
       expect(preview.status).toBe('warning');
       expect(JSON.stringify(preview.changes)).toMatch(/pendiente 60/);
-      expect(preview.message).toMatch(/PO_VARIANT_001/);
+      expect(preview.message).toMatch(/sin variante/);
     });
 
     it('preview receive sobre borrador aborta sin token', async () => {

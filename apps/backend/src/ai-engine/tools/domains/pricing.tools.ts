@@ -182,6 +182,10 @@ const OVERRIDE_FIELD_LABELS: Record<string, string> = {
 
 const TIER_KINDS = ['customer_tier', 'sale_unit'] as const;
 
+/** Salida común cuando el id de tarifa no sirve. */
+const TIER_LOOKUP_STEP =
+  'Mira los ids con get_product_pricing sobre un producto que la use, o en la pantalla Precios y Tarifas.';
+
 function tierKindLabel(kind: string): string {
   return kind === 'sale_unit' ? 'presentación de venta' : 'nivel de cliente';
 }
@@ -319,6 +323,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       return writeFailure(
         label,
         `No existe una tarifa con id ${tierId} en esta tienda.`,
+        TIER_LOOKUP_STEP,
       );
     }
     const targetLabel = `Tarifa "${tier.name}"`;
@@ -491,6 +496,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       return writeFailure(
         label,
         `No existe una tarifa con id ${tierId} en esta tienda.`,
+        TIER_LOOKUP_STEP,
       );
     }
 
@@ -747,7 +753,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       return writeFailure(
         label,
         'price_tier_id inválido: indica la tarifa a asignar o quitar.',
-        'Llama a get_product_pricing o a list_capabilities del dominio pricing para ubicar la tarifa.',
+        TIER_LOOKUP_STEP,
       );
     }
     const tier = await loadTier(tierId);
@@ -755,6 +761,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       return writeFailure(
         label,
         `No existe una tarifa con id ${tierId} en esta tienda.`,
+        TIER_LOOKUP_STEP,
       );
     }
     const tierLabel = `Tarifa "${tier.name}"`;
@@ -858,6 +865,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
         return writeFailure(
           tierLabel,
           `No se pudo calcular el cambio: ${message}`,
+          'Revisa los productos con get_product antes de calcular de nuevo.',
         );
       }
     }
@@ -905,7 +913,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
         ],
       },
       description:
-        'Calcula, SIN escribir, qué pasaría al asignar (assign) o quitar (remove) UNA tarifa a varios productos: cuántos ya la tienen, cuántos faltan y cuáles no se pueden editar. Con all_active_products: true evalúa todos los productos activos de la tienda (los inactivos no se tocan). Devuelve batch_steps listos para propose_write_batch: úsalos tal cual para proponer UNA tarjeta. Si no falta ninguno, NO propongas lote.',
+        'Calcula, SIN escribir, qué pasaría al asignar o quitar UNA tarifa a varios productos: cuántos ya la tienen, cuántos faltan y cuáles no se pueden editar. Úsala para «ponle la tarifa mayorista a todos mis productos» o «cuántos productos tienen la tarifa bulto». No la uses para aplicar el cambio (manage_product_price_tiers) ni para fijar un precio propio (set_product_tier_override). Requiere permiso para ver productos y tarifas y, para asignar, que la tarifa esté activa. Con all_active_products: true evalúa todos los productos activos (los inactivos no se tocan). Devuelve el conteo, los conflictos y batch_steps para propose_write_batch: úsalos tal cual para proponer UNA tarjeta; si no falta ninguno, NO propongas lote.',
       parameters: {
         type: 'object',
         properties: {
@@ -996,7 +1004,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
         ],
       },
       description:
-        `Asigna (assign) o quita (remove) UNA tarifa a una lista de productos (máximo ${MAX_BULK_EDIT_IDS} por llamada), con la misma edición masiva de la web. Los que ya están como se pide no se tocan. Para «todos mis productos» llama antes a preview_product_price_tiers y propón sus batch_steps con propose_write_batch. No fija precios por producto: eso es set_product_tier_override.`,
+        `Asigna (assign) o quita (remove) UNA tarifa a una lista de productos, con la misma edición masiva de la web; los que ya están como se pide no se tocan. Úsala para «ponle la tarifa mayorista a estos productos» o «quítales la tarifa bulto». No la uses para fijar precios por producto (set_product_tier_override) ni para crear o editar la tarifa (manage_price_tiers). Requiere permiso de edición masiva de productos y de editar tarifas, a la vez, y para asignar, que la tarifa esté activa. Admite hasta ${MAX_BULK_EDIT_IDS} productos por llamada; para «todos mis productos» llama antes a preview_product_price_tiers y propón sus batch_steps con propose_write_batch. Devuelve cuántos se aplicaron, cuántos fallaron y por qué.`,
       parameters: {
         type: 'object',
         properties: {
@@ -1114,6 +1122,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
                 .slice(0, 5)
                 .map((p) => `${p.name}: ${p.reason}`)
                 .join('; ')}`,
+              'Revisa esos productos con get_product antes de proponer el cambio otra vez.',
             );
           }
           return JSON.stringify({
@@ -1131,6 +1140,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           const { message } = describeWriteError(error);
           return writeToolError(
             `No se pudo aplicar la tarifa: ${message}`,
+            'Revisa cómo quedaron con get_product_pricing antes de proponer otro cambio.',
           );
         }
       },
@@ -1143,7 +1153,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       domain: 'pricing',
       requiresConfirmation: true,
       description:
-        'Crea (create), edita (update) o desactiva (deactivate, no se puede deshacer) tarifas de la tienda: presentaciones de venta como "Bulto x50" (kind sale_unit) o niveles por tipo de cliente como "Mayorista" (kind customer_tier). El precio es descuento porcentual sobre el base salvo que el producto tenga precio propio (eso se fija con set_product_tier_override). Nunca acepta final_price: ese es un calculado de lectura.',
+        'Crea (create), edita (update) o desactiva (deactivate, no se puede deshacer) tarifas de la tienda: presentaciones de venta como "Bulto x50" (kind sale_unit) o niveles por tipo de cliente como "Mayorista" (kind customer_tier). Úsala para «crea una tarifa mayorista con 10 % de descuento» o «desactiva la tarifa bulto». No la uses para asignarla a productos (manage_product_price_tiers) ni para el precio propio de un producto (set_product_tier_override). Requiere los permisos de crear, editar y eliminar tarifas a la vez, y no permite pasar a customer_tier una presentación que ya tiene ventas. El precio es un descuento porcentual sobre el base salvo que el producto tenga precio propio; nunca acepta final_price, que es un calculado de lectura. Devuelve el id de la tarifa y los campos cambiados. Ejemplo: {"action": "create", "name": "Mayorista", "kind": "customer_tier", "discount_percentage": 10}',
       parameters: {
         type: 'object',
         properties: {
@@ -1276,6 +1286,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           const { message } = describeWriteError(error);
           return writeToolError(
             `No se pudo gestionar la tarifa: ${message}`,
+            'Revisa la tarifa en la pantalla Precios y Tarifas antes de proponer otro cambio.',
           );
         }
       },
@@ -1288,7 +1299,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       domain: 'pricing',
       requiresConfirmation: true,
       description:
-        'Fija para un producto el precio, el empaque, el margen, el código de barras o la presentación por defecto de una tarifa concreta (set), o quita el precio propio para volver a la regla general (clear). El precio es el del PAQUETE ENTERO, no el de la unidad suelta. Multi-tarifa y variantes son excluyentes: una presentación de venta (sale_unit) sobre un producto con variantes no procede. Requiere product_id (obtenlo con find_product) y price_tier_id (míralo en get_product_pricing). Nunca acepta final_price.',
+        'Fija para un producto el precio, el empaque, el margen, el código de barras o la presentación por defecto en una tarifa concreta (set), o quita el precio propio para volver a la regla general (clear). Úsala para «el bulto de arroz cuesta 100.000» o «quítale el precio especial de mayorista». No la uses para el precio base del producto (update_product_price) ni para asignar una tarifa a muchos productos (manage_product_price_tiers). Requiere product_id (find_product) y price_tier_id (get_product_pricing); la presentación por defecto solo vale para tarifas sale_unit, y una sale_unit no procede en un producto con variantes. El precio es el del PAQUETE ENTERO, no el de la unidad suelta; nunca acepta final_price. Devuelve los campos guardados o la confirmación de que se quitó. Ejemplo: {"product_id": 101, "price_tier_id": 11, "override_price": 100000}',
       parameters: {
         type: 'object',
         properties: {
@@ -1410,6 +1421,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           const { message } = describeWriteError(error);
           return writeToolError(
             `No se pudo guardar el precio por tarifa: ${message}`,
+            'Revisa el precio con get_product_pricing antes de proponer otro cambio.',
           );
         }
       },

@@ -22,6 +22,7 @@ import {
 } from '../../../domains/fiscal-operations/dto/fiscal-operations.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageInfo, pageParameters, pageRows } from '../tool-page';
 
 /**
  * Familia fiscal de Vexi (fiscal-ops): 7 reads + 7 writes.
@@ -343,7 +344,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         ok: false,
         message: 'draft_id inválido: pasa el ID numérico del borrador.',
         nextStep:
-          'Resuelve el borrador desde list_fiscal_obligations (obligación → borradores) o get_declaration_draft (F-18).',
+          'Resuelve el borrador con list_fiscal_obligations o get_declaration_draft.',
       };
     }
     let draft: any;
@@ -356,7 +357,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       return {
         ok: false,
         message: `No existe el borrador ${draft_id} para este NIT. No se ${action}.`,
-        nextStep: 'Verifica el ID con get_declaration_draft (F-18).',
+        nextStep: 'Verifica el ID con get_declaration_draft.',
       };
     }
     return { ok: true, draft };
@@ -376,7 +377,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       return {
         ok: false,
         message: 'session_id inválido: pasa el ID numérico de la sesión.',
-        nextStep: 'Resuelve la sesión con list_close_sessions (F-23).',
+        nextStep: 'Resuelve la sesión con list_close_sessions.',
       };
     }
     let session: any;
@@ -389,7 +390,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       return {
         ok: false,
         message: `No existe la sesión de cierre ${session_id} para este NIT. No se ${action}.`,
-        nextStep: 'Verifica el ID con list_close_sessions (F-23).',
+        nextStep: 'Verifica el ID con list_close_sessions.',
       };
     }
     return { ok: true, session };
@@ -419,7 +420,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Foto del estado fiscal del NIT de la tienda: conteos de obligaciones próximas, vencidas y bloqueadas, borradores de declaración listos, documentos DIAN rechazados, sesiones de cierre abiertas y montos estimados vs definitivos, más las próximas 10 obligaciones por vencimiento. Úsala cuando pregunten "cómo vamos con impuestos", "qué se vence" o como punto de partida de cualquier diagnóstico fiscal.',
+        'Resume cómo está la tienda con sus impuestos. Úsala para «¿cómo vamos con impuestos?» o «¿qué se vence?». No la uses para listar todas las obligaciones (list_fiscal_obligations) ni para saber qué falta configurar (get_fiscal_checklist). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve conteos de obligaciones por vencer, vencidas y bloqueadas, borradores listos, documentos rechazados por la DIAN, cierres abiertos, montos estimados y finales, y las próximas 10 obligaciones.',
       parameters: {
         type: 'object',
         properties: {},
@@ -466,7 +467,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Lista las obligaciones fiscales del NIT (declaraciones de IVA/INC/retenciones/ICA, exógena, revisiones) con tipo, estado, periodo, vencimiento y montos. Acepta filtros por tipo, estado y periodo. Úsala para responder "qué declaraciones tengo pendientes" o para resolver el obligation_id que exigen los writes de obligaciones (F-17). Filtra por entidad contable (NIT), nunca sólo por tienda.',
+        'Lista las obligaciones de impuestos de la tienda (IVA, INC, retenciones, ICA, exógena y revisiones). Úsala para «¿qué declaraciones tengo pendientes?» y para sacar el número de una obligación. No la uses para un resumen general (get_fiscal_overview) ni para ver las cifras de una declaración (get_declaration_draft). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve tipo, estado, periodo, vencimiento, montos y motivo de bloqueo, por páginas y con el total.',
       parameters: {
         type: 'object',
         properties: {
@@ -494,7 +495,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           },
           limit: {
             type: 'number',
-            description: 'Obligaciones por página. Por defecto 25, tope 50.',
+            description: 'Cuántas por página (por defecto 25, máximo 50).',
           },
         },
       },
@@ -573,6 +574,12 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           page: result.page,
           limit: result.limit,
           total_matching: result.total,
+          ...pageInfo({
+            shown: (result.data as any[]).length,
+            total: result.total,
+            offset: (page - 1) * limit,
+            next: `page=${page + 1}`,
+          }),
         };
       }),
     },
@@ -584,14 +591,15 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Detalle de un borrador de declaración tributaria por su ID: cabecera (tipo de declaración, estado, periodo, bases, impuestos generado/descontable, saldo a pagar o a favor) y sus líneas agrupadas por familia fiscal (iva, inc, withholding, ica). Úsala para explicar "qué va a declarar" antes de aprobar o presentar (F-21/F-22): esos writes exigen citar un borrador recalculado. Nunca presenta ni aprueba nada.',
+        'Muestra un borrador de declaración de impuestos. Úsala para «¿qué voy a declarar de IVA?» o antes de aprobar o registrar la presentación. No la uses para saber qué obligaciones hay (list_fiscal_obligations) ni para crear o recalcular el borrador (create_declaration_draft, recalculate_declaration). Requiere que la tienda tenga su identidad fiscal (NIT) configurada y el número del borrador. Devuelve estado, periodo, totales, el resumen por impuesto de todas las líneas y las líneas por páginas. No presenta ni aprueba nada.',
       parameters: {
         type: 'object',
         properties: {
           draft_id: {
             type: 'number',
-            description: 'ID del borrador de declaración.',
+            description: 'Número del borrador de declaración.',
           },
+          ...pageParameters(30),
         },
         required: ['draft_id'],
       },
@@ -640,8 +648,11 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             ) / 100;
         }
 
+        const shownLines = pageRows(lines, args, 30);
+
         return {
           accounting_entity: entityTag(resolved.fiscalCtx),
+          ...shownLines.page,
           draft: {
             id: draft.id,
             declaration_type: draft.declaration_type,
@@ -664,7 +675,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               total_payable: money(draft.total_payable),
             },
             lines_by_tax_type: byFamily,
-            lines: lines.map((l) => ({
+            lines: shownLines.rows.map((l) => ({
               id: l.id,
               line_type: l.line_type,
               tax_family: lineFamily(l.line_type),
@@ -689,7 +700,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Estado por etapa de los 3 flujos fiscales del periodo (ventas, compras, nómina) más la convergencia contable (asientos, declaraciones, obligaciones y cierre con resumen de checks). Úsala para responder "en qué va el mes fiscal" o como mapa antes de proponer obligaciones, declaraciones o cierres. Solo lectura.',
+        'Muestra en qué va el mes fiscal. Úsala para «¿cómo va julio?» o como mapa antes de proponer obligaciones, declaraciones o cierres. No la uses para el resumen de vencimientos (get_fiscal_overview) ni para los controles de un cierre (list_close_sessions). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve, por etapa, ventas, compras y nómina, más asientos, declaraciones, obligaciones y cierre del mes. Solo lectura.',
       parameters: {
         type: 'object',
         properties: {
@@ -745,7 +756,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Genera (o refresca) las obligaciones fiscales del NIT para un periodo: declaraciones de IVA/INC/retenciones/ICA, exógena y revisiones. Idempotente: las existentes se conservan salvo force_refresh. Cadena habilitante: list_fiscal_obligations (F-16).',
+        'Crea o actualiza las obligaciones de impuestos de un periodo (IVA, INC, retenciones, ICA, exógena y revisiones). Úsala para «genera las obligaciones de este mes». No la uses para consultarlas (list_fiscal_obligations) ni para liquidar una declaración (create_declaration_draft). Requiere que la tienda tenga su identidad fiscal (NIT) configurada, el perfil de contribuyente y un periodo válido. Las que ya existen se conservan salvo que pidas refrescarlas con force_refresh, así que repetirla no las duplica. Devuelve las obligaciones generadas o verificadas.',
       parameters: {
         type: 'object',
         properties: {
@@ -822,7 +833,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             },
           ],
           message:
-            'La generación es idempotente: no duplica obligaciones existentes. Verifica el resultado con list_fiscal_obligations (F-16).',
+            'La generación es idempotente: no duplica obligaciones existentes. Verifica el resultado con list_fiscal_obligations.',
           domain: 'fiscal',
         };
       },
@@ -863,7 +874,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               due_date: isoDate(o.due_date),
             })),
             next_step:
-              'Revisa el detalle con list_fiscal_obligations (F-16).',
+              'Revisa el detalle con list_fiscal_obligations.',
           };
         } catch (error: any) {
           return {
@@ -881,7 +892,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Crea (o refresca) un borrador de declaración tributaria para el NIT y periodo indicados, calculado por el dispatcher IVA/INC/retención desde los movimientos reales. El modelo NUNCA calcula impuestos: el servicio liquida. La exógena NO se crea aquí: usa generate_exogenous_report (Contabilidad › Retenciones y declaraciones). Cadena habilitante: list_fiscal_obligations (F-16) + get_declaration_draft (F-18).',
+        'Crea o actualiza el borrador de una declaración de impuestos a partir de los movimientos reales; el sistema liquida y tú NUNCA calculas impuestos. Úsala para «prepara la declaración de IVA». No la uses para la exógena (generate_exogenous_report, en Contabilidad › Retenciones y declaraciones) ni para releer un borrador (get_declaration_draft). Requiere que la tienda tenga su identidad fiscal (NIT) configurada; mira antes la obligación con list_fiscal_obligations y el borrador con get_declaration_draft. Devuelve número, estado, total a pagar y saldo a favor.',
       parameters: {
         type: 'object',
         properties: {
@@ -958,7 +969,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           if (!obligation) {
             return writePreviewError(
               label,
-              `La obligación ${validated.dto.obligation_id} no existe para este NIT. Resuélvela con list_fiscal_obligations (F-16).`,
+              `La obligación ${validated.dto.obligation_id} no existe para este NIT. Resuélvela con list_fiscal_obligations.`,
             );
           }
         }
@@ -982,7 +993,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             },
           ],
           message:
-            'El borrador nace en estado listo para revisión: no se aprueba ni se presenta solo. Revísalo con get_declaration_draft (F-18).',
+            'El borrador nace en estado listo para revisión: no se aprueba ni se presenta solo. Revísalo con get_declaration_draft.',
           domain: 'fiscal',
         };
       },
@@ -1025,13 +1036,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               balance_favor: money(draft.balance_favor),
               lines_count: (draft.lines ?? []).length,
             },
-            next_step: `Revisa el borrador con get_declaration_draft (F-18) citando draft_id=${draft.id} antes de aprobar.`,
+            next_step: `Revisa el borrador con get_declaration_draft citando draft_id=${draft.id} antes de aprobar.`,
           };
         } catch (error: any) {
           return {
             error: toolErrorMessage(error),
             next_step:
-              'El borrador no se creó. Verifica el periodo y que la obligación exista con list_fiscal_obligations (F-16).',
+              'El borrador no se creó. Verifica el periodo y que la obligación exista con list_fiscal_obligations.',
           };
         }
       }),
@@ -1043,7 +1054,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Recalcula un borrador de declaración desde los movimientos vigentes (útil cuando entraron asientos o documentos después de crearlo). Solo borradores no bloqueados: un borrador aprobado/presentado no se recalcula, se anula y se crea otro. Cadena habilitante: get_declaration_draft (F-18).',
+        'Recalcula un borrador de declaración con los movimientos vigentes, por ejemplo si entraron asientos o documentos después de crearlo. Úsala para «vuelve a calcular el IVA». No la uses para crear un borrador nuevo (create_declaration_draft) ni para aprobarlo (approve_declaration). Requiere que la tienda tenga su identidad fiscal (NIT) configurada y un borrador sin aprobar ni presentar: uno aprobado o presentado no se recalcula, se anula y se crea otro. Mira antes el borrador con get_declaration_draft. Devuelve el nuevo total a pagar y saldo a favor.',
       parameters: {
         type: 'object',
         properties: {
@@ -1115,7 +1126,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           return {
             error: `El borrador ${draft.id} pasó a ${draft.status} entre la propuesta y la aprobación: ya no se puede recalcular. No se cambió nada.`,
             next_step:
-              'Revisa el estado vigente con get_declaration_draft (F-18).',
+              'Revisa el estado vigente con get_declaration_draft.',
           };
         }
         try {
@@ -1134,13 +1145,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               balance_favor: money(recalculated.balance_favor),
               lines_count: (recalculated.lines ?? []).length,
             },
-            next_step: `Revisa el recálculo con get_declaration_draft (F-18) citando draft_id=${recalculated.id}.`,
+            next_step: `Revisa el recálculo con get_declaration_draft citando draft_id=${recalculated.id}.`,
           };
         } catch (error: any) {
           return {
             error: toolErrorMessage(error),
             next_step:
-              'El borrador no se recalculó. Revisa su estado con get_declaration_draft (F-18).',
+              'El borrador no se recalculó. Revisa su estado con get_declaration_draft.',
           };
         }
       }),
@@ -1153,7 +1164,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       irreversible: true,
       description:
-        'Aprueba un borrador de declaración en estado listo: lo congela (ya no se recalcula) y, si es de IVA, dispara su liquidación contable. Requiere haberlo revisado con get_declaration_draft tras el último cambio. Cadena habilitante: get_declaration_draft (F-18) recalculada.',
+        'Aprueba un borrador de declaración y lo congela: ya no se puede recalcular. Úsala para «aprueba la declaración de IVA». No la uses para registrar que ya se presentó (mark_declaration_submitted) ni para recalcular (recalculate_declaration). Requiere que la tienda tenga su identidad fiscal (NIT) configurada, un borrador listo y sin errores bloqueantes y, en IVA, que los documentos recibidos de proveedores estén al día; revisa antes con get_declaration_draft. En IVA dispara además el asiento de liquidación. Devuelve el estado y los montos.',
       parameters: {
         type: 'object',
         properties: {
@@ -1190,13 +1201,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (draft.status === 'approved') {
           return writePreviewError(
             draftSubject(draft),
-            'El borrador ya está aprobado: no hay nada que aprobar. Para presentarlo usa mark_declaration_submitted (F-22).',
+            'El borrador ya está aprobado: no hay nada que aprobar. Para presentarlo usa mark_declaration_submitted.',
           );
         }
         if (draft.status !== 'ready' && draft.status !== 'needs_review') {
           return writePreviewError(
             draftSubject(draft),
-            `El borrador está ${draft.status}: solo se aprueban borradores listos (ready). Si los movimientos cambiaron, recalcúlalo primero con recalculate_declaration (F-20).`,
+            `El borrador está ${draft.status}: solo se aprueban borradores listos (ready). Si los movimientos cambiaron, recalcúlalo primero con recalculate_declaration.`,
           );
         }
         return {
@@ -1237,14 +1248,14 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           return {
             error: `El borrador ${draft.id} ya está aprobado. No se cambió nada.`,
             next_step:
-              'Para presentarlo usa mark_declaration_submitted (F-22).',
+              'Para presentarlo usa mark_declaration_submitted.',
           };
         }
         if (draft.status !== 'ready' && draft.status !== 'needs_review') {
           return {
             error: `El borrador ${draft.id} está ${draft.status}: solo se aprueban borradores listos. No se aprobó nada.`,
             next_step:
-              'Si los movimientos cambiaron, recalcúlalo con recalculate_declaration (F-20) y vuelve a proponer.',
+              'Si los movimientos cambiaron, recalcúlalo con recalculate_declaration y vuelve a proponer.',
           };
         }
         try {
@@ -1262,13 +1273,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               balance_favor: money(approved.balance_favor),
             },
             next_step:
-              'Borrador aprobado y congelado. Para dejar constancia de su presentación usa mark_declaration_submitted (F-22).',
+              'Borrador aprobado y congelado. Para dejar constancia de su presentación usa mark_declaration_submitted.',
           };
         } catch (error: any) {
           return {
             error: toolErrorMessage(error),
             next_step:
-              'El borrador no se aprobó. Revisa su estado con get_declaration_draft (F-18).',
+              'El borrador no se aprobó. Revisa su estado con get_declaration_draft.',
           };
         }
       }),
@@ -1280,17 +1291,17 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Deja constancia de que una declaración APROBADA ya se presentó ante la DIAN (fecha, referencia externa y notas). No presenta nada ante la DIAN: registra la presentación que el usuario hizo por su cuenta. Cadena habilitante: get_declaration_draft (F-18) aprobada.',
+        'Deja constancia de que una declaración aprobada ya se presentó ante la DIAN; no presenta nada, solo registra lo que la persona hizo por su cuenta. Úsala para «ya presenté el IVA, anótalo». No la uses para aprobar (approve_declaration) ni para recalcular (recalculate_declaration). Requiere que la tienda tenga su identidad fiscal (NIT) configurada, la declaración aprobada (mírala con get_declaration_draft) y el número de radicado en external_reference o un soporte ya adjunto en el módulo fiscal. Devuelve estado y fecha de presentación.',
       parameters: {
         type: 'object',
         properties: {
           draft_id: {
             type: 'number',
-            description: 'ID del borrador aprobado.',
+            description: 'Número del borrador aprobado.',
           },
           submitted_at: {
             type: 'string',
-            description: 'Fecha/hora de la presentación (ISO).',
+            description: 'Fecha y hora en que se presentó (AAAA-MM-DD).',
           },
           external_reference: {
             type: 'string',
@@ -1331,7 +1342,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (draft.status !== 'approved' && draft.status !== 'rejected') {
           return writePreviewError(
             draftSubject(draft),
-            `El borrador está ${draft.status}: solo se marca como presentada una declaración aprobada. Apruébala primero con approve_declaration (F-21).`,
+            `El borrador está ${draft.status}: solo se marca como presentada una declaración aprobada. Apruébala primero con approve_declaration.`,
           );
         }
         const payload: Record<string, unknown> = {};
@@ -1389,7 +1400,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (draft.status !== 'approved' && draft.status !== 'rejected') {
           return {
             error: `El borrador ${draft.id} está ${draft.status}: solo se marca como presentada una declaración aprobada. No se cambió nada.`,
-            next_step: 'Apruébala primero con approve_declaration (F-21).',
+            next_step: 'Apruébala primero con approve_declaration.',
           };
         }
         const payload: Record<string, unknown> = {};
@@ -1436,7 +1447,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Lista las sesiones de cierre fiscal del NIT con su estado, periodo y resumen de checks (pasados, fallidos, bloqueantes). Úsala para responder "cómo va el cierre" o para resolver el session_id que exigen run_close_checks (F-24) y close_fiscal_session (F-25).',
+        'Lista los cierres fiscales con su estado, periodo y resultado de controles. Úsala para «¿cómo va el cierre?» y para sacar el número del cierre. No la uses para correr los controles (run_close_checks) ni para cerrar (close_fiscal_session). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve cada cierre con controles aprobados, fallidos y bloqueantes, y cuántos quedaron fuera.',
       parameters: {
         type: 'object',
         properties: {
@@ -1451,7 +1462,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           },
           limit: {
             type: 'number',
-            description: 'Máximo de sesiones. Por defecto 20, tope 50.',
+            description: 'Cuántos cierres traer (por defecto 20, máximo 50).',
           },
         },
       },
@@ -1514,7 +1525,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Re-ejecuta los checks de una sesión de cierre fiscal (asientos en borrador, documentos DIAN pendientes, conciliaciones…) y persiste sus resultados. No cierra nada: solo evalúa. Los overrides manuales auditados se preservan. Cadena habilitante: list_close_sessions (F-23) + get_fiscal_checklist (F-26).',
+        'Vuelve a correr los controles de un cierre fiscal (asientos en borrador, documentos pendientes ante la DIAN, conciliaciones) y guarda el resultado. No cierra nada: solo evalúa. Úsala para «revisa si ya puedo cerrar el mes». No la uses para cerrar (close_fiscal_session) ni para la configuración fiscal (get_fiscal_checklist). Requiere que la tienda tenga su identidad fiscal (NIT) configurada y un cierre que no esté cerrado ni cancelado (búscalo con list_close_sessions). Las excepciones manuales auditadas se conservan. Devuelve cada control y el resumen.',
       parameters: {
         type: 'object',
         properties: {
@@ -1584,7 +1595,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (found.session.status === 'closed') {
           return {
             error: `La sesión ${found.session.id} ya está cerrada. No se evaluó nada.`,
-            next_step: 'Lista las sesiones abiertas con list_close_sessions (F-23).',
+            next_step: 'Lista las sesiones abiertas con list_close_sessions.',
           };
         }
         try {
@@ -1608,13 +1619,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               })),
             },
             next_step:
-              'Si no quedan fallos bloqueantes, la sesión puede aprobarse y cerrarse con close_fiscal_session (F-25).',
+              'Si no quedan fallos bloqueantes, la sesión puede aprobarse y cerrarse con close_fiscal_session.',
           };
         } catch (error: any) {
           return {
             error: toolErrorMessage(error),
             next_step:
-              'Los checks no se evaluaron. Revisa la sesión con list_close_sessions (F-23).',
+              'Los checks no se evaluaron. Revisa la sesión con list_close_sessions.',
           };
         }
       }),
@@ -1626,7 +1637,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Cierra una sesión de cierre fiscal aprobada o lista: re-valida los checks en caliente y, si no hay fallos bloqueantes, cierra la sesión Y su periodo fiscal vinculado. Es la acción de control más fuerte del ciclo fiscal. Cadena habilitante: list_close_sessions (F-23) + get_fiscal_checklist (F-26) + run_close_checks (F-24).',
+        'Cierra un cierre fiscal y su periodo: es la acción de control más fuerte y en la práctica no tiene reversa. Úsala para «cierra el mes». No la uses para solo revisar (run_close_checks) ni para ver los cierres (list_close_sessions). Requiere que la tienda tenga su identidad fiscal (NIT) configurada, el cierre aprobado o listo y sin controles bloqueantes fallidos; el anual exige año terminado, los 12 meses cerrados y ser dueño o administrador. Antes usa list_close_sessions, get_fiscal_checklist y run_close_checks. Los controles se validan de nuevo al aplicar. Devuelve el cierre y su periodo ya cerrados.',
       parameters: {
         type: 'object',
         properties: {
@@ -1664,7 +1675,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (session.status !== 'approved' && session.status !== 'ready') {
           return writePreviewError(
             closeSubject(session),
-            `La sesión está ${session.status}: solo se cierran sesiones aprobadas o listas. Corre run_close_checks (F-24) y apruébala desde el módulo fiscal.`,
+            `La sesión está ${session.status}: solo se cierran sesiones aprobadas o listas. Corre run_close_checks y apruébala desde el módulo fiscal.`,
           );
         }
         const summary = summarizeChecks(session);
@@ -1716,7 +1727,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           return {
             error: `La sesión ${session.id} está ${session.status}: solo se cierran sesiones aprobadas o listas. No se cerró nada.`,
             next_step:
-              'Corre run_close_checks (F-24) y revisa list_close_sessions (F-23).',
+              'Corre run_close_checks y revisa list_close_sessions.',
           };
         }
         try {
@@ -1741,7 +1752,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           return {
             error: toolErrorMessage(error),
             next_step:
-              'La sesión no se cerró. Si la re-validación en caliente encontró fallos bloqueantes, resuélvelos y repite run_close_checks (F-24).',
+              'La sesión no se cerró. Si la re-validación en caliente encontró fallos bloqueantes, resuélvelos y repite run_close_checks.',
           };
         }
       }),
@@ -1754,7 +1765,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Checklist de configuración fiscal de la tienda: qué prerrequisitos están completos (identidad fiscal, DIAN, PUC, periodos, impuestos, mapeos, resoluciones) y cuáles bloquean la operación, cada uno con su ruta de solución. Úsala antes de proponer cualquier write fiscal: si algo falta, manda al usuario a configurarlo en vez de proponer a ciegas. No responde «¿qué me falta para facturar?»: para eso usa get_fiscal_wizard_pending_items (la lista del asistente y el plan).',
+        'Revisa la configuración fiscal de la tienda (identidad, DIAN, cuentas, periodos, impuestos, mapeos y numeración). Úsala para «¿está bien mi configuración fiscal?» y antes de proponer cambios fiscales: si algo falta, manda a la persona a configurarlo. No la uses para «¿qué me falta para facturar?» (get_fiscal_wizard_pending_items) ni para los controles de un cierre (run_close_checks). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve porcentaje, lo que bloquea y cómo resolver cada punto.',
       parameters: {
         type: 'object',
         properties: {},
@@ -1804,7 +1815,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Lista las facturas y documentos electrónicos de la tienda con número, estado, adquiriente, totales y estado DIAN. Acepta filtros por estado y búsqueda por texto. Úsala para responder "qué facturas hay" o para resolver el documento que citará un write de facturación. Solo lectura.',
+        'Lista las facturas y documentos electrónicos de la tienda. Úsala para «¿qué facturas hay?», «busca la factura de Marta» o para sacar el número interno de un documento. No la uses para el detalle del estado ante la DIAN de una sola (get_invoice_status) ni para las ventas del periodo (get_sales_report). Requiere que la tienda tenga su identidad fiscal (NIT) configurada. Devuelve número, estado, cliente, totales y estado DIAN, por páginas y con el total. Solo lectura.',
       parameters: {
         type: 'object',
         properties: {
@@ -1824,7 +1835,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           },
           limit: {
             type: 'number',
-            description: 'Documentos por página. Por defecto 10, tope 50.',
+            description: 'Cuántos por página (por defecto 10, máximo 50).',
           },
         },
       },
@@ -1885,6 +1896,12 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           page,
           limit,
           total_matching: total,
+          ...pageInfo({
+            shown: data.length,
+            total,
+            offset: (page - 1) * limit,
+            next: `page=${page + 1}`,
+          }),
         };
       }),
     },

@@ -264,7 +264,6 @@ describe('invoicing.tools · contrato canónico T4', () => {
           id: 9,
           name: 'Ana Ríos',
           person_type: 'natural',
-          email: 'ana@example.com',
         },
         resolution: {
           id: 5,
@@ -300,6 +299,21 @@ describe('invoicing.tools · contrato canónico T4', () => {
       });
       expect(deps.invoicingService.findOne).not.toHaveBeenCalled();
       expect(deps.dianEventsService.findByInvoice).not.toHaveBeenCalled();
+    });
+
+    it('el correo del cliente solo sale si se pide el detalle', async () => {
+      const { deps, tools } = buildTools();
+      deps.invoicingService.findOne.mockResolvedValue(INVOICE_ROW);
+      deps.dianEventsService.findByInvoice.mockResolvedValue([]);
+
+      const brief = await run(tools, 'get_invoice_status', { invoice_id: 42 });
+      const full = await run(tools, 'get_invoice_status', {
+        invoice_id: 42,
+        detail: true,
+      });
+
+      expect(JSON.stringify(brief)).not.toContain('ana@example.com');
+      expect(full.customer.email).toBe('ana@example.com');
     });
 
     it('(c) factura inexistente → {error, next_step} guiado', async () => {
@@ -377,11 +391,11 @@ describe('invoicing.tools · contrato canónico T4', () => {
         valid_transitions: ['send', 'void'],
         discard_route: null,
         emission_chain: {
-          send_tool: 'send_invoice_dian (F-30)',
+          send_tool: 'send_invoice_dian',
           requires: [
-            'get_emit_readiness con emittable=true (F-32)',
-            'get_dian_status con emission.is_live=true (F-35)',
-            'list_invoice_resolutions con una resolución activa y saldo disponible (F-34)',
+            'get_emit_readiness con emittable=true',
+            'get_dian_status con emission.is_live=true',
+            'list_invoice_resolutions con una resolución activa y saldo disponible',
             'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
           ],
         },
@@ -479,7 +493,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
       });
       // Sin saldo: el cursor agotado fija remaining en 0, nunca negativo.
       expect(answer.resolutions[1].remaining).toBe(0);
-      expect(answer.emission_chain.send_tool).toBe('send_invoice_dian (F-30)');
+      expect(answer.emission_chain.send_tool).toBe('send_invoice_dian');
     });
 
     it('active_only filtra en la tool sin cambiar el llamado al service', async () => {
@@ -580,11 +594,11 @@ describe('invoicing.tools · contrato canónico T4', () => {
           ],
         },
         emission_chain: {
-          send_tool: 'send_invoice_dian (F-30)',
+          send_tool: 'send_invoice_dian',
           requires: [
-            'get_emit_readiness con emittable=true (F-32)',
-            'get_dian_status con emission.is_live=true (F-35)',
-            'list_invoice_resolutions con una resolución activa y saldo disponible (F-34)',
+            'get_emit_readiness con emittable=true',
+            'get_dian_status con emission.is_live=true',
+            'list_invoice_resolutions con una resolución activa y saldo disponible',
             'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
           ],
         },
@@ -632,7 +646,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
           field: 'efecto',
           label: 'Efecto',
           from: null,
-          to: 'habilita la emisión con send_invoice_dian (F-30)',
+          to: 'habilita la emisión con send_invoice_dian',
         },
       ]);
       expect(card.domain).toBe('invoicing');
@@ -656,7 +670,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
         invoice_number: 'FV-011',
         status: 'validated',
         total_amount: 119000,
-        enables: 'send_invoice_dian (F-30)',
+        enables: 'send_invoice_dian',
       });
       expect(deps.invoiceFlowService.validate).toHaveBeenCalledWith(11);
     });
@@ -674,7 +688,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
 
       const answer = await run(tools, 'validate_invoice', { invoice_id: 11 });
       expect(answer.error).toContain('ya no está en borrador');
-      expect(answer.next_step).toContain('F-28');
+      expect(answer.next_step).toContain('get_invoice_status');
       expect(deps.invoiceFlowService.validate).not.toHaveBeenCalled();
     });
 
@@ -688,7 +702,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
 
       const card = await preview(tools, 'validate_invoice', { invoice_id: 11 });
       expect(card.status).toBe('error');
-      expect(card.message).toContain('get_emit_readiness (F-32)');
+      expect(card.message).toContain('get_emit_readiness');
 
       const answer = await run(tools, 'validate_invoice', { invoice_id: 11 });
       expect(answer.error).toContain('dejó de ser validable');
@@ -758,7 +772,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
       expect(card.message).toContain(
         'Un documento electrónico emitido ante la DIAN no se puede deshacer',
       );
-      expect(card.message).toContain('F-32 emisible');
+      expect(card.message).toContain('factura emisible');
       const byField = Object.fromEntries(
         card.changes.map((change: any) => [change.field, change.to]),
       );
@@ -802,11 +816,11 @@ describe('invoicing.tools · contrato canónico T4', () => {
           remaining_before: 989,
         },
         emission_chain: {
-          send_tool: 'send_invoice_dian (F-30)',
+          send_tool: 'send_invoice_dian',
           requires: [
-            'get_emit_readiness con emittable=true (F-32)',
-            'get_dian_status con emission.is_live=true (F-35)',
-            'list_invoice_resolutions con una resolución activa y saldo disponible (F-34)',
+            'get_emit_readiness con emittable=true',
+            'get_dian_status con emission.is_live=true',
+            'list_invoice_resolutions con una resolución activa y saldo disponible',
             'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
           ],
         },
@@ -846,7 +860,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
       const answer = await run(tools, 'send_invoice_dian', { invoice_id: 12 });
 
       expect(answer.error).toContain('saldo de numeración');
-      expect(answer.next_step).toContain('F-34');
+      expect(answer.next_step).toContain('list_invoice_resolutions');
       expect(deps.invoiceFlowService.send).not.toHaveBeenCalled();
     });
 
@@ -861,7 +875,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
         invoice_id: 12,
       });
       expect(noReady.error).toContain('no es emisible');
-      expect(noReady.next_step).toContain('F-32');
+      expect(noReady.next_step).toContain('get_emit_readiness');
       expect(blocked.deps.invoiceFlowService.send).not.toHaveBeenCalled();
 
       const down = chainedDeps({
@@ -871,7 +885,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
         invoice_id: 12,
       });
       expect(noLive.error).toContain('no está en vivo');
-      expect(noLive.next_step).toContain('F-35');
+      expect(noLive.next_step).toContain('get_dian_status');
       expect(down.deps.invoiceFlowService.send).not.toHaveBeenCalled();
     });
 
@@ -882,7 +896,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
       const draftAnswer = await run(draft.tools, 'send_invoice_dian', {
         invoice_id: 12,
       });
-      expect(draftAnswer.next_step).toContain('F-29');
+      expect(draftAnswer.next_step).toContain('validate_invoice');
 
       const accepted = chainedDeps({
         invoice: { ...INVOICE, status: 'accepted' },
@@ -1079,7 +1093,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
       });
       expect(card.status).toBe('ok');
       expect(card.target).toBe('Factura borrador desde la orden #9');
-      expect(card.message).toContain('F-32');
+      expect(card.message).toContain('get_emit_readiness');
 
       const answer = await run(tools, 'create_invoice_from_order', {
         order_id: 9,
@@ -1094,7 +1108,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
         subtotal: 100000,
         tax_amount: 19000,
         total_amount: 119000,
-        next_step: 'Evalúa el borrador con get_emit_readiness (F-32).',
+        next_step: 'Evalúa el borrador con get_emit_readiness.',
       });
       expect(deps.invoicingService.createFromOrder).toHaveBeenCalledWith(9);
     });
@@ -1175,7 +1189,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
             is_exhausted: false,
           },
         ],
-        enables: 'promote_dian_to_production (F-37)',
+        enables: 'promote_dian_to_production',
       });
       expect(JSON.stringify(answer)).not.toContain('SECRETA');
       expect(JSON.stringify(answer)).not.toContain('technical_key');

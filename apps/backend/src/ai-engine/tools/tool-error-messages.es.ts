@@ -322,7 +322,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   AI_VISION_001:
     'Este escáner no tiene un modelo de visión enlazado. Regístralo en super-admin → IA → Configuraciones; mientras tanto, escribe los datos a mano.',
   AI_APP_004: 'Se excedió el límite de solicitudes de esta aplicación.',
-  AI_LOG_001: 'Error logging AI operation.',
+  AI_LOG_001: 'No se pudo registrar el uso de la inteligencia artificial.',
   AI_CHAT_008:
     'Vex todavía está trabajando en esta conversación. Espera a que termine o toca «Detener».',
   AI_CHAT_009:
@@ -681,7 +681,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   AI_AGENT_003: 'No se pudo completar la consulta.',
   AI_AGENT_004: 'Tu usuario no tiene permiso para esta acción.',
   AI_AGENT_005: 'Este cambio necesita tu aprobación.',
-  AI_EMBED_002: 'No relevant information found.',
+  AI_EMBED_002: 'No se encontró información relacionada.',
   DSP_FIND_001: 'Remisión no encontrada',
   DSP_VALIDATE_001: 'Transición de estado no válida para esta remisión',
   DSP_VALIDATE_002: 'Stock insuficiente para confirmar la remisión',
@@ -897,7 +897,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   PROMO_001: 'El plan promocional ya no es elegible.',
   PROMO_NOT_ELIGIBLE:
     'El cupón no aplica para esta tienda. Verifica el código o las condiciones del cupón.',
-  PLAN_001: 'Este plan esta archivado y no acepta nuevas suscripciones.',
+  PLAN_001: 'Este plan está archivado y no acepta nuevas suscripciones.',
   PLAN_002: 'Este plan no está disponible para reventa.',
   TRIAL_001: 'Tu periodo de prueba termino. Elige un plan para continuar.',
   FISCAL_SCOPE_INVALID_VALUE:

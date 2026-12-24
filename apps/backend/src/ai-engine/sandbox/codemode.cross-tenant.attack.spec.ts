@@ -470,7 +470,7 @@ describe('(1) store_id / organization_id in the arguments', () => {
 
 describe('(2) ids of another store (order, customer, product) are not found, never B data', () => {
   const attacks: Array<[string, string, Record<string, unknown>, RegExp]> = [
-    ['order', 'get_order', { order_id: 200 }, /TOOL_BUSINESS_ERROR: Comprueba el identificador/],
+    ['order', 'get_order', { order_id: 200 }, /TOOL_BUSINESS_ERROR: Busca la orden con find_order/],
     ['customer', 'get_customer_history', { customer_id: 600 }, /TOOL_BUSINESS_ERROR: Usa find_customer/],
     ['product', 'get_product', { product_id: 800 }, /TOOL_BUSINESS_ERROR: Usa find_product/],
   ];

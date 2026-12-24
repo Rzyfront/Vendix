@@ -35,6 +35,7 @@ import {
   AgentToolDeniedEvent,
   closedToolCatalog,
   isStorefrontTool,
+  hasClosedToolCatalog,
 } from './agent-tool-catalog';
 
 /**

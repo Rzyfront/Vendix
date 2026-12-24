@@ -407,6 +407,20 @@ describe('get_receivables_aging · edades = pantalla', () => {
 });
 
 describe('get_customer_statement · estado de cuenta', () => {
+  it('el correo de cobro solo sale si se pide el detalle', () =>
+    scope(async () => {
+      const { registry } = build();
+      const answer = await read(registry, 'get_customer_statement', {
+        customer_name: 'ana  ruíz',
+        detail: true,
+      });
+
+      expect(answer.collection_profile).toEqual({
+        email: 'ana@cliente.co',
+        phone: '3001112233',
+      });
+    }));
+
   it('lista las cuentas del cliente con abonos, acuerdos y su cartera por edades, por nombre y sin escribir', () =>
     scope(async () => {
       const { deps, registry, confirmations, audit, arPrisma } = build();
@@ -416,7 +430,6 @@ describe('get_customer_statement · estado de cuenta', () => {
 
       expect(answer.customer).toBe('Ana Ruiz');
       expect(answer.collection_profile).toEqual({
-        email: 'ana@cliente.co',
         phone: '3001112233',
       });
       expect(answer.totals).toEqual({

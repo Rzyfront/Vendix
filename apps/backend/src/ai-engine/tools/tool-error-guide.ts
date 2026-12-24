@@ -171,7 +171,7 @@ export const DOMAIN_NEXT_STEPS: Readonly<Record<string, string>> = {
 const logger = new Logger('ToolFailure');
 
 const SPANISH =
-  /[áéíóúñ¿¡]|\b(el|la|los|las|del|un|una|es|está|ya|con|que|por|para|sin|tu|su|se|al|solo|falta|debe|indica|hay)\b/i;
+  /[áéíóúñ¿¡]|\b(el|la|los|las|del|de|un|una|es|está|esta|ese|esa|ya|con|que|por|para|sin|tu|su|se|al|en|solo|falta|debe|indica|hay|usa|revisa|puedes?|encontrad[oa]s?|insuficientes?|disponibles?|permitid[oa]s?|existen?|espera|demasiado|duplicad[oa]s?|bloquead[oa]s?|bloqueo|inactiv[oa]s?)\b/i;
 
 /** Text a person can read as it is: Spanish, short, and not a stack or a query. */
 export function isReadableSpanish(message: string): boolean {
@@ -184,7 +184,7 @@ export function isReadableSpanish(message: string): boolean {
   );
 }
 
-const DEV_MESSAGES = new Map(
+const DEV_MESSAGES = new Map<string, string>(
   Object.values(ErrorCodes).map((entry) => [entry.code, entry.devMessage]),
 );
 

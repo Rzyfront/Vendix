@@ -1,6 +1,7 @@
 import { RegisteredTool } from '../interfaces/tool.interface';
 import { CustomersService } from '../../../domains/store/customers/customers.service';
 import { fullName, formatDocument } from '../_adapters/customer.adapter';
+import { toolErrorMessage } from '../tool-error-guide';
 
 export interface CustomerToolDeps {
   customersService: CustomersService;
@@ -212,7 +213,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Resuelve UN cliente de la tienda a partir de cómo lo nombraría una persona: nombre o apellido ("el cliente Martínez"), número de documento, teléfono o correo. Es el primer paso obligatorio de cualquier flujo que necesite un customer_id (historial, ventas del cliente, cartera): ninguna otra herramienta adivina el cliente por su nombre. Si hay varias coincidencias las devuelve TODAS con documento, teléfono, ciudad y última compra para que preguntes al usuario cuál es; no elijas tú.',
+        'Busca un cliente por nombre, documento, teléfono o correo. Úsala para «el cliente Martínez» o «busca el 300 123 4567». No la uses para ver su historial (get_customer_history) ni para saber si un dato ya está registrado antes de crearlo (lookup_customer). No tiene requisitos; solo encuentra clientes de esta tienda. Es el primer paso de todo lo que necesite un customer_id. Si hay varios, muéstralos todos y pide que confirme cuál; no elijas tú. Devuelve documento, teléfono, ciudad y última compra. Ejemplo: {"query":"Martínez"}',
       parameters: {
         type: 'object',
         properties: {
@@ -439,7 +440,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Ficha completa de UN cliente: datos de contacto, cuánto ha comprado, cuánto debe, sus últimas órdenes y los productos que más lleva. Úsala cuando el usuario pregunte "qué compra fulano", "cuánto nos debe", "cuándo vino por última vez". Requiere customer_id: si solo tienes el nombre, llama primero a find_customer.',
+        'Muestra la ficha de compras de un cliente: contacto, cuánto ha comprado, cuánto debe, últimas órdenes y productos que más lleva. Úsala para «qué compra Ana» o «cuánto nos debe». No la uses para su seguimiento comercial, notas y etiquetas (get_customer_crm_profile) ni para buscarlo por nombre (find_customer). Requiere customer_id de un cliente de esta tienda; si solo tienes el nombre, llama antes a find_customer. Devuelve totales, saldo pendiente, órdenes recientes y productos. Ejemplo: {"customer_id":42,"limit":5}',
       parameters: {
         type: 'object',
         properties: {
@@ -580,7 +581,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Clasifica a los clientes de la tienda en grupos accionables a partir de sus compras reales: RFM (qué tan reciente, qué tan seguido y cuánto compran), por gasto o por frecuencia. Úsala para responder "a quién le hago una promo", "qué clientes se me están enfriando", "quiénes son mis mejores clientes". Devuelve el tamaño de cada grupo, su gasto medio y unos pocos ejemplos con customer_id para encadenar con get_customer_history.',
+        'Agrupa a los clientes según sus compras reales: recencia, frecuencia y gasto. Úsala para «quiénes son mis mejores clientes» o «qué clientes se me están enfriando». No la uses para ver los segmentos ya guardados (list_crm_segments) ni para proponer segmentos nuevos para campañas (propose_crm_segments). No tiene requisitos; solo cuenta órdenes finalizadas del período y analiza hasta 5000 clientes, avisando si llega al tope. Devuelve cada grupo con tamaño, gasto medio y ejemplos con customer_id. Ejemplo: {"criteria":"rfm","period_days":180}',
       parameters: {
         type: 'object',
         properties: {
@@ -791,7 +792,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Verifica si un documento, teléfono o correo YA es cliente de la tienda, para soporte POS ("¿este número ya es cliente?") sin crear duplicados. Es solo resolución de identidad: no crea, no edita. Si hay varias coincidencias las devuelve todas para que el usuario confirme; si no hay ninguna, lo dice y sugiere crearlo desde el módulo de clientes.',
+        'Comprueba si un documento, teléfono o correo ya es cliente de la tienda. Úsala para «¿este número ya es cliente?» antes de registrar a alguien. No la uses para buscar por nombre (find_customer) ni para ver su historial (get_customer_history). Requiere al menos uno de documento, telefono o email. Solo consulta: no crea ni edita. Devuelve las coincidencias para que la persona confirme; si no hay ninguna, se puede crear en el módulo de clientes.',
       parameters: {
         type: 'object',
         properties: {
@@ -846,7 +847,8 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
           }
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo buscar el cliente: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudo buscar el cliente. ${toolErrorMessage(error)}`,
+            next_step: 'Prueba a buscarlo con find_customer.',
           });
         }
 
@@ -889,7 +891,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Radiografía de la base de clientes de la tienda: cuántos hay, cuántos compran, cuántos llegaron este mes, cuánto han facturado y el ranking de los que más órdenes finalizadas tienen. Úsala para "¿cuántos clientes tenemos?", "¿quiénes son los top?". Los ids del ranking encadenan con get_customer_history.',
+        'Resume la base de clientes: cuántos hay, cuántos han comprado, nuevos del mes, facturación y los que más compran. Úsala para «cuántos clientes tenemos» o «quiénes son los top». No la uses para agruparlos por comportamiento (get_customer_segments) ni para la ficha de uno (get_customer_history). No tiene requisitos. El ranking ordena por órdenes finalizadas; por defecto trae 5 y como máximo 20. Devuelve los totales y el ranking con customer_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -921,7 +923,9 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
           ]);
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudieron calcular las estadísticas: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudieron calcular las estadísticas. ${toolErrorMessage(error)}`,
+            next_step:
+              'Puedes ver los clientes en el módulo de clientes, o agruparlos con get_customer_segments.',
           });
         }
 

@@ -97,7 +97,6 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
             code: 'AND-01',
             state: 'active',
             contact_person: 'Marcela Ríos',
-            email: 'compras@andina.co',
             phone: '6015550101',
             tax_id: '900123456',
             products_count: 3,
@@ -108,7 +107,6 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
             code: 'AND-02',
             state: 'active',
             contact_person: null,
-            email: null,
             phone: null,
             tax_id: null,
             products_count: 0,
@@ -122,7 +120,6 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
         code: 'AND-01',
         state: 'active',
         contact_person: 'Marcela Ríos',
-        email: 'compras@andina.co',
         phone: '6015550101',
         tax_id: '900123456',
         products_count: 3,
@@ -259,7 +256,6 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
             code: 'AND-01',
             state: 'active',
             contact_person: 'Marcela Ríos',
-            email: 'compras@andina.co',
             phone: '6015550101',
             tax_id: '900123456',
             products_count: undefined,
@@ -311,7 +307,7 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
       expect(getSupplierPayables).not.toHaveBeenCalled();
     });
 
-    it('sad: supplier_id inválido responde {error} sin next_step inventado', async () => {
+    it('sad: supplier_id inválido responde {error} y cómo resolverlo', async () => {
       const tools = buildTools();
       const tool = getTool(tools, 'get_supplier_summary');
       const answer = JSON.parse(
@@ -319,6 +315,7 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
       );
 
       expect(answer.error).toMatch(/inválido/);
+      expect(answer.next_step).toMatch(/find_supplier/);
     });
 
     it('sad: proveedor inexistente responde {error, next_step}', async () => {
@@ -389,6 +386,43 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
           productos: [{ product_id: 9, name: 'Café 500g', sku: 'CAFE-500' }],
         }),
       );
+    });
+
+    it('el correo solo sale con detail true', async () => {
+      const tools = buildTools({
+        findOne: jest.fn().mockResolvedValue(SUPPLIER),
+      });
+      const tool = getTool(tools, 'get_supplier');
+
+      const short = await tool.handler!({ supplier_id: 21 }, CONTEXT);
+      expect(short).not.toContain('compras@andina.co');
+
+      const full = JSON.parse(
+        await tool.handler!({ supplier_id: 21, detail: true }, CONTEXT),
+      );
+      expect(full.proveedor.email).toBe('compras@andina.co');
+    });
+
+    it('corta los productos y dice el total real', async () => {
+      const tools = buildTools({
+        findOne: jest.fn().mockResolvedValue({
+          ...SUPPLIER,
+          supplier_products: Array.from({ length: 51 }, (_, i) => ({
+            product_id: i + 1,
+          })),
+        }),
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'get_supplier').handler!(
+          { supplier_id: 21 },
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.proveedor.productos).toHaveLength(50);
+      expect(answer.proveedor.has_more).toBe(true);
+      expect(answer.proveedor.aviso).toContain('50 de 51');
+      expect(answer.proveedor.products_count).toBe(51);
     });
 
     it('happy: include_products=false omite el catálogo', async () => {

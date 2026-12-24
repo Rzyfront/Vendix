@@ -347,7 +347,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
             .join(', ');
       return {
         ok: false,
-        message: `No encontré en esta tienda un empleado con ${document ? `el documento ${document}` : `el nombre «${name}»`}.${similar ? ` Parecidos: ${similar}. Pregunta cuál es y usa su documento.` : ''}`,
+        message: `No encontré en esta tienda un empleado con ${document ? `el documento ${document}` : `el nombre «${name}»`}.${similar ? ` Parecidos: ${similar}. Pregunta cuál es y usa su documento.` : ' Búscalo con list_employees.'}`,
       };
     }
     if (candidates.length > 1) {
@@ -595,7 +595,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
         ok: false,
         message:
           code === 'PAYROLL_CALC_001'
-            ? `No hay empleados activos en esta tienda con ingreso hasta el ${period_end}: no hay a quién liquidar en ese periodo.`
+            ? `No hay empleados activos en esta tienda con ingreso hasta el ${period_end}: no hay a quién liquidar en ese periodo. Revisa los empleados con list_employees o créalos con create_employee.`
             : `No pude calcular la vista previa: ${toolErrorMessage(error)}`,
       };
     }
@@ -799,36 +799,56 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       version: '1',
       domain: 'payroll',
       description:
-        'Crea un empleado en la nómina de esta tienda, igual que «Nuevo empleado» en Nómina > Empleados: nombres, apellidos, tipo y número de documento, fecha de ingreso, tipo de contrato y salario base (obligatorios), y opcionalmente cargo, área, centro de costo, periodicidad de pago, EPS, fondo de pensiones, nivel de riesgo ARL, cesantías, caja de compensación y datos bancarios. Muestra la vista previa y pide confirmación; un empleado no se borra (se edita o se retira), así que va solo, nunca en un lote.',
+        'Crea un empleado en la nómina de esta tienda, igual que «Nuevo empleado» en Nómina > Empleados. Úsala para «agrega a Ana a la nómina». No la uses para buscar empleados (list_employees) ni para cambiar su retención en la fuente (update_employee_fiscal_profile). Requiere nombres, apellidos, tipo y número de documento, fecha de ingreso, contrato y salario base, y fecha de fin si es a término fijo; el documento y el código de empleado no pueden repetirse. Opcionales: cargo, área, pago, seguridad social y banco. Solo crea empleados nuevos, pide confirmación y va solo, nunca en un lote, porque un empleado no se borra (se edita o se retira). Devuelve nombre, código, documento, contrato, salario e ingreso.',
       parameters: {
         type: 'object',
         properties: {
-          first_name: { type: 'string' },
-          last_name: { type: 'string' },
+          first_name: { type: 'string', description: 'Nombres.' },
+          last_name: { type: 'string', description: 'Apellidos.' },
           document_type: { type: 'string', description: 'Tipo de documento (CC, CE, TI, PA, PEP…).' },
-          document_number: { type: 'string' },
-          employee_code: { type: 'string', description: 'Código interno del empleado (opcional; si no, se asigna el siguiente).' },
+          document_number: { type: 'string', description: 'Número de documento.' },
+          employee_code: { type: 'string', description: 'Código del empleado (opcional y sin repetir; si no, se asigna el siguiente).' },
           hire_date: { type: 'string', description: 'Fecha de ingreso AAAA-MM-DD.' },
-          contract_type: { type: 'string', enum: Object.keys(CONTRACT_LABELS) },
+          contract_type: {
+            type: 'string',
+            enum: Object.keys(CONTRACT_LABELS),
+            description: 'indefinite indefinido, fixed_term fijo, service servicios, apprentice aprendizaje, obra_labor obra o labor.',
+          },
           contract_end_date: { type: 'string', description: 'Fin del contrato AAAA-MM-DD (obligatorio a término fijo).' },
-          salary_type: { type: 'string', enum: Object.keys(SALARY_TYPE_LABELS) },
+          salary_type: {
+            type: 'string',
+            enum: Object.keys(SALARY_TYPE_LABELS),
+            description: 'ordinary ordinario o integral.',
+          },
           base_salary: { type: 'number', description: 'Salario base mensual en pesos.' },
-          payment_frequency: { type: 'string', enum: Object.keys(EMPLOYEE_FREQUENCY_LABELS) },
-          position: { type: 'string' },
-          department: { type: 'string' },
-          cost_center: { type: 'string', enum: Object.keys(COST_CENTER_LABELS) },
+          payment_frequency: {
+            type: 'string',
+            enum: Object.keys(EMPLOYEE_FREQUENCY_LABELS),
+            description: 'monthly mensual, biweekly quincenal, weekly semanal.',
+          },
+          position: { type: 'string', description: 'Cargo.' },
+          department: { type: 'string', description: 'Área.' },
+          cost_center: {
+            type: 'string',
+            enum: Object.keys(COST_CENTER_LABELS),
+            description: 'operational operativo, administrative administrativo, sales ventas.',
+          },
           birth_date: { type: 'string', description: 'AAAA-MM-DD.' },
-          gender: { type: 'string', enum: Object.keys(GENDER_LABELS) },
-          email: { type: 'string' },
-          phone: { type: 'string' },
+          gender: {
+            type: 'string',
+            enum: Object.keys(GENDER_LABELS),
+            description: 'male masculino, female femenino, other otro.',
+          },
+          email: { type: 'string', description: 'Correo del empleado.' },
+          phone: { type: 'string', description: 'Teléfono.' },
           health_provider: { type: 'string', description: 'EPS.' },
-          pension_fund: { type: 'string' },
+          pension_fund: { type: 'string', description: 'Fondo de pensiones.' },
           arl_risk_level: { type: 'number', description: 'Nivel de riesgo ARL 1 a 5.' },
           severance_fund: { type: 'string', description: 'Fondo de cesantías.' },
           compensation_fund: { type: 'string', description: 'Caja de compensación.' },
-          bank_name: { type: 'string' },
-          bank_account_type: { type: 'string' },
-          bank_account_number: { type: 'string' },
+          bank_name: { type: 'string', description: 'Banco.' },
+          bank_account_type: { type: 'string', description: 'Tipo de cuenta, como ahorros o corriente.' },
+          bank_account_number: { type: 'string', description: 'Número de cuenta.' },
         },
         required: [
           'first_name',
@@ -881,18 +901,22 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       version: '1',
       domain: 'payroll',
       description:
-        'Actualiza el perfil de retención en la fuente de un empleado (Nómina > Empleados > Perfil fiscal): dependientes, intereses de vivienda, medicina prepagada, pensión voluntaria y ahorro AFC mensuales (art. 387 ET), y el procedimiento de retención (1: tabla del art. 383; 2: porcentaje fijo semestral, con su porcentaje y semestre AAAA-1 o AAAA-2). El empleado se identifica por su documento o nombre completo, nunca por un id. Solo cambia los campos indicados; el resto se conserva.',
+        'Cambia el perfil de retención en la fuente de un empleado (Nómina > Empleados > Perfil fiscal). Úsala para «Juan tiene dos dependientes». No la uses para crear empleados (create_employee) ni para la configuración general de nómina (update_payroll_settings). Requiere el documento o nombre completo del empleado, y el porcentaje si usas el procedimiento 2. Cubre dependientes, intereses de vivienda, medicina prepagada, pensión voluntaria y AFC mensuales (art. 387 ET) y el procedimiento (1, tabla del art. 383; 2, porcentaje fijo semestral). Solo cambia lo indicado. Devuelve el perfil como quedó.',
       parameters: {
         type: 'object',
         properties: {
           employee_document: { type: 'string', description: 'Número de documento del empleado.' },
           employee_name: { type: 'string', description: 'Nombre completo, si no hay documento.' },
-          dependents_count: { type: 'number' },
-          housing_interest_monthly: { type: 'number' },
-          prepaid_medicine_monthly: { type: 'number' },
-          voluntary_pension_monthly: { type: 'number' },
-          afc_monthly: { type: 'number' },
-          retention_procedure: { type: 'string', enum: ['proc1', 'proc2'] },
+          dependents_count: { type: 'number', description: 'Número de dependientes.' },
+          housing_interest_monthly: { type: 'number', description: 'Intereses de vivienda al mes, en pesos.' },
+          prepaid_medicine_monthly: { type: 'number', description: 'Medicina prepagada al mes, en pesos.' },
+          voluntary_pension_monthly: { type: 'number', description: 'Pensión voluntaria al mes, en pesos.' },
+          afc_monthly: { type: 'number', description: 'Ahorro AFC al mes, en pesos.' },
+          retention_procedure: {
+            type: 'string',
+            enum: ['proc1', 'proc2'],
+            description: 'proc1 tabla del art. 383; proc2 porcentaje fijo semestral.',
+          },
           fixed_retention_rate: { type: 'number', description: 'Porcentaje fijo 0-100 (procedimiento 2).' },
           rate_semester: { type: 'string', description: 'Semestre del porcentaje fijo: AAAA-1 o AAAA-2.' },
         },
@@ -937,11 +961,15 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       version: '1',
       domain: 'payroll',
       description:
-        'Crea una nómina (corrida) de esta tienda para un periodo, en borrador, igual que «Nueva nómina». Antes de confirmar muestra los empleados que liquidaría y sus totales (devengado, deducciones, aportes del empleador y neto) con el mismo cálculo de «Calcular», sin guardar nada. Después de crearla se calcula con calculate_payroll. Va siempre sola, nunca en un lote. La nómina única por periodo de la organización se crea en el panel de la organización.',
+        'Crea la nómina de un periodo en borrador, igual que «Nueva nómina». Úsala para «liquida la quincena». No la uses para calcularla después (calculate_payroll) ni para consultar las que existen (list_payroll_runs). Requiere periodicidad, inicio y fin del periodo, empleados activos con ingreso hasta el fin y los datos fiscales de la tienda. Antes de confirmar muestra empleados y totales (devengado, deducciones, aportes y neto) con el mismo cálculo de «Calcular», sin guardar. Va siempre sola, nunca en un lote, y la nómina única de la organización se crea en su panel. Devuelve el número, estado y periodo.',
       parameters: {
         type: 'object',
         properties: {
-          frequency: { type: 'string', enum: Object.keys(RUN_FREQUENCY_LABELS) },
+          frequency: {
+            type: 'string',
+            enum: Object.keys(RUN_FREQUENCY_LABELS),
+            description: 'monthly mensual, biweekly quincenal, weekly semanal.',
+          },
           period_start: { type: 'string', description: 'Inicio del periodo AAAA-MM-DD.' },
           period_end: { type: 'string', description: 'Fin del periodo AAAA-MM-DD.' },
           payment_date: { type: 'string', description: 'Fecha de pago AAAA-MM-DD (opcional).' },
@@ -1004,7 +1032,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       domain: 'payroll',
       readOnly: true,
       description:
-        'Muestra la configuración de nómina de la tienda: periodicidad de pago, si practica retención en la fuente sobre salarios, qué aportes paga (SENA, ICBF, caja de compensación, salud, ARL, pensión) y el operador PILA. Dice si son los valores por defecto y si la configura la organización.',
+        'Muestra cómo está configurada la nómina de la tienda. Úsala para «¿cada cuánto pago nómina?» o «¿qué aportes pago?». No la uses para cambiarla (update_payroll_settings) ni para ver nóminas liquidadas (list_payroll_runs). No tiene requisitos. Devuelve periodicidad de pago, retención en la fuente sobre salarios, aportes (SENA, ICBF, caja de compensación, salud, ARL, pensión), operador PILA, si son los valores por defecto y si la configura la organización.',
       parameters: { type: 'object', properties: {} },
       requiredPermissions: [PERM_SETTINGS_READ],
       handler: guard(async (_args, context) => {
@@ -1033,18 +1061,22 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       version: '1',
       domain: 'payroll',
       description:
-        'Cambia la configuración de nómina de la tienda: periodicidad de pago (MENSUAL, QUINCENAL, SEMANAL), retención en la fuente sobre salarios, los aportes que paga (sena, icbf, caja_compensacion, eps, arl, pension: sí o no) y el operador PILA. Solo cambia lo indicado; el resto se conserva. Si la nómina la configura la organización, desde la tienda solo se consulta.',
+        'Cambia la configuración de nómina de la tienda. Úsala para «pasa la nómina a quincenal» o «ya no pago SENA». No la uses para consultarla (get_payroll_settings) ni para el perfil de retención de un empleado (update_employee_fiscal_profile). Requiere que la nómina no la configure la organización, porque en ese caso la tienda solo consulta. Cambia periodicidad (MENSUAL, QUINCENAL, SEMANAL), retención, aportes (sena, icbf, caja_compensacion, eps, arl, pension en sí o no) y operador PILA; el resto se conserva. Devuelve la configuración como quedó.',
       parameters: {
         type: 'object',
         properties: {
-          payment_frequency: { type: 'string', enum: Object.keys(SETTINGS_FREQUENCY_LABELS) },
-          withholding_enabled: { type: 'boolean' },
+          payment_frequency: {
+            type: 'string',
+            enum: Object.keys(SETTINGS_FREQUENCY_LABELS),
+            description: 'Periodicidad de pago.',
+          },
+          withholding_enabled: { type: 'boolean', description: 'Si la tienda retiene en la fuente sobre salarios.' },
           parafiscales: {
             type: 'object',
             description: 'Solo los aportes a cambiar, p. ej. { "sena": false }.',
             properties: Object.fromEntries(PARAFISCAL_KEYS.map((k) => [k, { type: 'boolean' }])),
           },
-          pila_operator: { type: 'string' },
+          pila_operator: { type: 'string', description: 'Nombre del operador PILA.' },
         },
       },
       requiredPermissions: [PERM_SETTINGS_WRITE],
@@ -1089,11 +1121,15 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       domain: 'payroll',
       readOnly: true,
       description:
-        'Descarga un reporte de nómina en Excel o PDF, el mismo archivo de Reportes > Nómina: «summary» (resumen por nómina), «by-employee» (nómina por empleado) o «provisions» (provisiones laborales), con rango de fechas por el fin del periodo. Mismas columnas y totales que la pantalla. Sin confirmación.',
+        'Descarga un reporte de nómina en Excel o PDF, el mismo archivo de Reportes > Nómina, sin confirmación. Úsala para «pásame la nómina del mes en Excel». No la uses para el desprendible de una persona (export_paystub_pdf) ni para otros reportes (export_report). No tiene requisitos. Reportes: summary (resumen por nómina), by-employee (por empleado) o provisions (provisiones), filtrados por el fin del periodo y con las mismas columnas y totales que la pantalla. Devuelve el archivo para mostrar, las filas y los totales.',
       parameters: {
         type: 'object',
         properties: {
-          report: { type: 'string', enum: REPORT_KINDS },
+          report: {
+            type: 'string',
+            enum: REPORT_KINDS,
+            description: 'summary resumen, by-employee por empleado, provisions provisiones.',
+          },
           format: { type: 'string', enum: ['xlsx', 'pdf'], description: 'Por defecto xlsx.' },
           date_from: { type: 'string', description: 'AAAA-MM-DD (opcional).' },
           date_to: { type: 'string', description: 'AAAA-MM-DD (opcional).' },
@@ -1146,13 +1182,13 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       domain: 'payroll',
       readOnly: true,
       description:
-        'Descarga en PDF el desprendible de pago (colilla) de un empleado en una nómina ya calculada, el mismo de la pantalla de la nómina. Se identifica por el número de la nómina (p. ej. NOM-2026-0003) y el documento o nombre del empleado, nunca por ids. Sin confirmación.',
+        'Descarga en PDF el desprendible de pago (colilla) de un empleado, sin confirmación. Úsala para «dame la colilla de Ana». No la uses para el reporte de toda la nómina (export_payroll_report) ni para ver sus liquidaciones en pantalla (get_payroll_run). Requiere el número de la nómina ya calculada (como NOM-2026-0003, lo da list_payroll_runs) y el documento o nombre del empleado. Devuelve el archivo para mostrar, el número de nómina, el empleado y su neto.',
       parameters: {
         type: 'object',
         properties: {
-          payroll_number: { type: 'string' },
-          employee_document: { type: 'string' },
-          employee_name: { type: 'string' },
+          payroll_number: { type: 'string', description: 'Número de la nómina, como NOM-2026-0003.' },
+          employee_document: { type: 'string', description: 'Número de documento del empleado.' },
+          employee_name: { type: 'string', description: 'Nombre completo, si no hay documento.' },
         },
         required: ['payroll_number'],
       },
@@ -1167,11 +1203,11 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
         if (!document && !name) return { error: 'Indica el documento o el nombre del empleado.' };
 
         const run: any = await resolveRun(payroll_number);
-        if (!run) return { error: `No encontré la nómina ${payroll_number} en esta tienda.` };
+        if (!run) return { error: `No encontré la nómina ${payroll_number} en esta tienda. Búscala con list_payroll_runs.` };
         const items: any[] = run.payroll_items ?? [];
         if (!items.length) {
           return {
-            error: `La nómina ${run.payroll_number} está ${RUN_STATUS_LABELS[run.status]?.toLowerCase() ?? run.status} y aún no tiene empleados liquidados: calcúlala primero.`,
+            error: `La nómina ${run.payroll_number} está ${RUN_STATUS_LABELS[run.status]?.toLowerCase() ?? run.status} y aún no tiene empleados liquidados: calcúlala primero con calculate_payroll.`,
           };
         }
         const matches = items.filter((item) =>

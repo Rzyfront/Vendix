@@ -106,7 +106,7 @@ describe('ecommerce-support.tools · O-44 get_cart_summary / O-45 get_checkout_o
         await tool.handler!({ items: [] }, CONTEXT),
       );
 
-      expect(answer.error).toMatch(/snapshot del carrito/);
+      expect(answer.error).toMatch(/carrito del comprador/);
       expect(answer.next_step).toMatch(/comprador/);
       expect(getCartSummary).not.toHaveBeenCalled();
     });
