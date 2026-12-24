@@ -40,6 +40,7 @@ import {
   AgentPlanStatus,
   AgentPlanToolName,
   AgentPlanToolOutcome,
+  userQuestions,
 } from '../../../ai-engine/interfaces/agent-plan.interface';
 import {
   normalizeToolException,
@@ -882,7 +883,18 @@ export class VexiPlanStateService {
     }
 
     if (!current || current.status !== 'active') {
-      return reject('no hay plan activo');
+      // Asking does not need a plan: most tasks never declare one.
+      const text = name === 'ask_user' ? userQuestions(args).text : '';
+      return text
+        ? {
+            result: JSON.stringify({ ok: true, asked: true }),
+            endTurn: { text },
+          }
+        : reject(
+            name === 'ask_user'
+              ? 'escribe la pregunta para la persona'
+              : 'no hay plan activo',
+          );
     }
     const plan = current;
     const robust = !!session;
@@ -1222,7 +1234,7 @@ export class VexiPlanStateService {
     plan: AgentPlan,
     args: Record<string, any>,
   ): AgentPlanToolOutcome {
-    const question = str(args.question);
+    const question = userQuestions(args).text;
     if (!question) return reject('escribe la pregunta para la persona');
     const step =
       (args.step_order != null

@@ -63,6 +63,7 @@ function moduleLabel(args: Record<string, unknown> | undefined): string {
  */
 const DATA_SUBJECTS: Record<string, string> = {
   find_product: 'el producto',
+  find_products: 'tus productos',
   get_product: 'la ficha del producto',
   list_products: 'tu catálogo',
   get_product_pricing: 'los precios del producto',
@@ -89,15 +90,23 @@ const DATA_SUBJECTS: Record<string, string> = {
   get_cash_session_status: 'la caja',
   get_business_snapshot: 'el pulso del negocio',
   get_store_profile: 'la ficha de la tienda',
+  get_operating_scope: 'la forma de operar del negocio',
+  get_subscription_status: 'tu suscripción',
+  list_capabilities: 'lo que puedo hacer',
 
   get_balance_sheet: 'el balance general',
   get_income_statement: 'el estado de resultados',
   get_trial_balance: 'la balanza de comprobación',
   get_account_ledger: 'el libro mayor',
+  get_subsidiary_ledger: 'el libro auxiliar',
+  get_journal_entry: 'el asiento contable',
   get_recent_journal_entries: 'los asientos recientes',
   find_puc_account: 'la cuenta PUC',
   get_vat_summary: 'el resumen de IVA',
   list_fiscal_periods: 'tus periodos fiscales',
+  get_fiscal_overview: 'tu panorama fiscal',
+  get_emit_readiness: 'lo que falta para facturar',
+  list_exogenous_reports: 'tus reportes de exógena',
 };
 
 /** `get_low_stock_alerts` → `low stock alerts`, for tools with no entry yet. */

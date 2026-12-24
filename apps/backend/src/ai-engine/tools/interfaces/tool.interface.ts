@@ -101,6 +101,21 @@ export const FISCAL_RESPONSIBILITY_VALUES: readonly FiscalResponsibility[] = [
   'strict',
 ];
 
+/**
+ * A read that now lives inside another one that did almost the same. It keeps
+ * its own handler, limits and errors; the model only sees the tool it joined.
+ * The registry never lists it: it turns its name into an alias and runs it
+ * when the call asks for it (`when`). Both must open with the same permissions.
+ */
+export interface ToolMerge {
+  /** Tool that answers for this one from now on. */
+  tool: string;
+  /** Arguments a call by the old name needs to land here. */
+  preset?: Readonly<Record<string, unknown>>;
+  /** Whether a call to `tool` with these arguments is for this one. */
+  when: (args: Record<string, any>) => boolean;
+}
+
 export interface RegisteredTool {
   name: string;
   domain: string;
@@ -146,6 +161,18 @@ export interface RegisteredTool {
    * everywhere it gates the tool (offer, preview and execution).
    */
   permissionCheck?: (held: readonly string[]) => boolean;
+  /** Set on a read that joined another one. See {@link ToolMerge}. */
+  mergedInto?: ToolMerge;
+  /**
+   * Arguments this tool needs when the call is not for one of the tools that
+   * joined it: its published schema cannot require them any more.
+   */
+  requiredAlone?: string[];
+  /**
+   * Only of use from the organization panel: a store is never offered it.
+   * Presentation, not permission — the role decides as always.
+   */
+  orgPanelOnly?: boolean;
   access?: 'public';
   /** Written reason a public tool needs no permission. Required with `access`. */
   accessReason?: string;

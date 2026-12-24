@@ -3,7 +3,7 @@
   "name": "venta-cobro",
   "description": "Crear orden con cliente e items, revisar stock/precios e ingresar un pago único por pay_order.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -11,7 +11,7 @@
     "workflow_key": "venta-cobro",
     "tool_contracts": [
       {
-        "name": "check_stock_availability",
+        "name": "get_stock_levels",
         "version": "1"
       },
       {
@@ -99,7 +99,7 @@
       {
         "id": "stock",
         "section": "steps",
-        "tool": "check_stock_availability",
+        "tool": "get_stock_levels",
         "instruction": "Validar disponibles si controla inventario; servicios/variantes sin tracking no se bloquean por stock cero.",
         "depends_on": [],
         "approval": "none",
@@ -362,7 +362,7 @@ Resolver permisos actuales y tools/versiones del metadata, app/industria, scope 
 Snapshots fiscales del dominio no se recalculan desde catálogo. Nunca dos seams de pago para la misma venta; efecto desconocido bloquea retry.
 
 ## steps
-- `stock` (inicio) → `check_stock_availability` v1: Validar disponibles si controla inventario; servicios/variantes sin tracking no se bloquean por stock cero.
+- `stock` (inicio) → `get_stock_levels` v1: Validar disponibles si controla inventario; servicios/variantes sin tracking no se bloquean por stock cero.
 - `create` (stock) → `create_order` v1: Proponer orden con cliente, esperar aprobación.
 - `items` (create) → `manage_order_items` v1: Proponer líneas y precios aceptados sobre orden creada; aprobación individual.
 - `review` (items) → `get_order` v1: Releer orden completa, impuestos typed, saldo e items.

@@ -478,7 +478,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       return writeFailure(
         label,
         'product_id inválido.',
-        'Usa find_product para obtener el product_id antes de fijar el precio.',
+        'Usa find_products para obtener el product_id antes de fijar el precio.',
       );
     }
 
@@ -507,7 +507,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       return writeFailure(
         label,
         `No existe un producto con id ${productId} en esta tienda.`,
-        'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+        'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       );
     }
 
@@ -1299,7 +1299,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
       domain: 'pricing',
       requiresConfirmation: true,
       description:
-        'Fija para un producto el precio, el empaque, el margen, el código de barras o la presentación por defecto en una tarifa concreta (set), o quita el precio propio para volver a la regla general (clear). Úsala para «el bulto de arroz cuesta 100.000» o «quítale el precio especial de mayorista». No la uses para el precio base del producto (update_product_price) ni para asignar una tarifa a muchos productos (manage_product_price_tiers). Requiere product_id (find_product) y price_tier_id (get_product_pricing); la presentación por defecto solo vale para tarifas sale_unit, y una sale_unit no procede en un producto con variantes. El precio es el del PAQUETE ENTERO, no el de la unidad suelta; nunca acepta final_price. Devuelve los campos guardados o la confirmación de que se quitó. Ejemplo: {"product_id": 101, "price_tier_id": 11, "override_price": 100000}',
+        'Fija para un producto el precio, el empaque, el margen, el código de barras o la presentación por defecto en una tarifa concreta (set), o quita el precio propio para volver a la regla general (clear). Úsala para «el bulto de arroz cuesta 100.000» o «quítale el precio especial de mayorista». No la uses para el precio base del producto (update_product_price) ni para asignar una tarifa a muchos productos (manage_product_price_tiers). Requiere product_id (find_products) y price_tier_id (get_product_pricing); la presentación por defecto solo vale para tarifas sale_unit, y una sale_unit no procede en un producto con variantes. El precio es el del PAQUETE ENTERO, no el de la unidad suelta; nunca acepta final_price. Devuelve los campos guardados o la confirmación de que se quitó. Ejemplo: {"product_id": 101, "price_tier_id": 11, "override_price": 100000}',
       parameters: {
         type: 'object',
         properties: {
@@ -1311,7 +1311,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           },
           product_id: {
             type: 'number',
-            description: 'ID del producto, obtenido con find_product.',
+            description: 'ID del producto, obtenido con find_products.',
           },
           price_tier_id: {
             type: 'number',

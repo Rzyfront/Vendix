@@ -230,7 +230,7 @@ export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
       domain: 'sales',
       readOnly: true,
       description:
-        'Da el ranking de los productos más vendidos en un periodo, por facturación o por unidades. Úsala para «¿qué es lo que más se vende?», «¿cuáles son mis productos estrella?» o para decidir qué reponer. No la uses para los totales de ventas (get_sales_report) ni para ver qué está por agotarse (get_low_stock_alerts). No tiene requisitos. Devuelve por producto las unidades, ingresos, precio promedio real y margen estimado; el ranking por facturación y por unidades puede ser muy distinto, pregunta o elige según lo que la persona quiera saber.',
+        'Da el ranking de los productos más vendidos en un periodo, por facturación o por unidades. Úsala para «¿qué es lo que más se vende?», «¿cuáles son mis productos estrella?» o para decidir qué reponer. No la uses para los totales de ventas (get_sales_report) ni para ver qué está por agotarse (get_stock_levels). No tiene requisitos. Devuelve por producto las unidades, ingresos, precio promedio real y margen estimado; el ranking por facturación y por unidades puede ser muy distinto, pregunta o elige según lo que la persona quiera saber.',
       parameters: {
         type: 'object',
         properties: {

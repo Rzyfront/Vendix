@@ -215,7 +215,7 @@ describe('C shared loop wiring: Vex/Vexi, D1 pins and B discovery', () => {
     run(async () => {
       chat.mockResolvedValueOnce(
         answer([
-          call('load_playbook', { id: 'reponer-inventario', version: '1.0.0' }),
+          call('load_playbook', { id: 'reponer-inventario', version: '1.0.1' }),
         ]),
       );
       const load = jest.spyOn(playbooks, 'load');
@@ -236,7 +236,7 @@ describe('C shared loop wiring: Vex/Vexi, D1 pins and B discovery', () => {
     const create = jest.spyOn(playbooks, 'createSession');
     chat.mockResolvedValueOnce(
       answer([
-        call('load_playbook', { id: 'reponer-inventario', version: '1.0.0' }),
+        call('load_playbook', { id: 'reponer-inventario', version: '1.0.1' }),
       ]),
     );
     const result = await service.runAgent({

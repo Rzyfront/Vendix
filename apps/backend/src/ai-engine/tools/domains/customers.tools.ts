@@ -3,6 +3,7 @@ import { CustomersService } from '../../../domains/store/customers/customers.ser
 import { fullName, formatDocument } from '../_adapters/customer.adapter';
 import { toolErrorMessage } from '../tool-error-guide';
 import { withReadMany } from '../read-many';
+import { givenArg } from '../tool-args.validator';
 
 export interface CustomerToolDeps {
   customersService: CustomersService;
@@ -214,7 +215,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Busca un cliente por nombre, documento, teléfono o correo. Úsala para «el cliente Martínez» o «busca el 300 123 4567». No la uses para ver su historial (get_customer_history) ni para saber si un dato ya está registrado antes de crearlo (lookup_customer). No tiene requisitos; solo encuentra clientes de esta tienda. Es el primer paso de todo lo que necesite un customer_id. Si hay varios, muéstralos todos y pide que confirme cuál; no elijas tú. Devuelve documento, teléfono, ciudad y última compra. Ejemplo: {"query":"Martínez"}',
+        'Busca un cliente por nombre, documento, teléfono o correo. Úsala para «el cliente Martínez», «busca el 300 123 4567» o, antes de registrar a alguien, «¿este número ya es cliente?» (con documento, telefono o email). No la uses para ver su historial (get_customer_history). Requiere query o uno de esos datos; solo encuentra clientes de esta tienda. Es el primer paso de todo lo que necesite un customer_id. Si hay varios, muéstralos todos y pide que confirme cuál; no elijas tú. Devuelve documento, teléfono, ciudad y última compra. Ejemplo: {"query":"Martínez"}',
       parameters: {
         type: 'object',
         properties: {
@@ -232,9 +233,22 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
             description:
               'Incluir clientes archivados. Por defecto false; úsalo solo si el usuario pide expresamente uno dado de baja.',
           },
+          documento: {
+            type: 'string',
+            description:
+              'En vez de query: comprobar si este documento ya está registrado.',
+          },
+          telefono: {
+            type: 'string',
+            description: 'En vez de query: comprobar si este teléfono ya está registrado.',
+          },
+          email: {
+            type: 'string',
+            description: 'En vez de query: comprobar si este correo ya está registrado.',
+          },
         },
-        required: ['query'],
       },
+      requiredAlone: ['query'],
       requiredPermissions: ['store:customers:read'],
       handler: async (args, context) => {
         const storeId = context.store_id;
@@ -792,6 +806,12 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'customers',
       readOnly: true,
+      mergedInto: {
+        tool: 'find_customer',
+        when: (args) =>
+          !givenArg(args.query) &&
+          [args.documento, args.telefono, args.email].some(givenArg),
+      },
       description:
         'Comprueba si un documento, teléfono o correo ya es cliente de la tienda. Úsala para «¿este número ya es cliente?» antes de registrar a alguien. No la uses para buscar por nombre (find_customer) ni para ver su historial (get_customer_history). Requiere al menos uno de documento, telefono o email. Solo consulta: no crea ni edita. Devuelve las coincidencias para que la persona confirme; si no hay ninguna, se puede crear en el módulo de clientes.',
       parameters: {
