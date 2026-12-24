@@ -670,6 +670,45 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     });
   });
 
+  describe('nothing could be saved', () => {
+    const failedWith = async (output: string) => {
+      const h = build();
+      h.executeTool.mockResolvedValue(output);
+      h.planState.applyDurableEffect.mockImplementation(
+        async (_input: any, dispatch: () => Promise<string>) => ({
+          output: await dispatch(),
+          result: { status: 'recoverable_error', effect_status: 'not_applied' },
+        }),
+      );
+      await approve(h, ['s1']);
+      const [step] = finalWrite(h).data.steps;
+      expect(step.status).toBe('failed');
+      return step.error as string;
+    };
+    const refused = (error: string) =>
+      JSON.stringify({ error, error_code: 'NOT_APPLIED' });
+
+    it('tells the reason the tool gave', async () => {
+      const reason = 'No se guardó nada. 105: La 105 tiene reservas asignadas.';
+      expect(await failedWith(refused(reason))).toBe(reason);
+    });
+
+    it('cuts a very long reason', async () => {
+      const shown = await failedWith(refused('x'.repeat(5000)));
+      expect(shown).toHaveLength(600);
+      expect(shown.endsWith('…')).toBe(true);
+    });
+
+    it.each([
+      JSON.stringify({ error: 'column "x" does not exist', error_code: 'SYS_1' }),
+      refused(' '),
+      'null',
+      'texto suelto',
+    ])('keeps the generic line for anything else: %s', async (output) => {
+      expect(await failedWith(output)).toBe(USER_NOTICES.apply_failed);
+    });
+  });
+
   describe('pure helpers', () => {
     it('writeBatchTerminalStatus', () => {
       const s = (...st: string[]) => st.map((status) => ({ status })) as any;

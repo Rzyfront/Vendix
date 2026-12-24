@@ -473,7 +473,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'shipping',
       description:
-        'Activa, edita, desactiva, reactiva o retira un método de envío de la tienda. Úsala para «desactiva el envío en moto». No la uses para zonas o precios (manage_shipping_rates) ni para cotizar (quote_shipping). Requiere leer antes con list_shipping_config, y para cobrar por distancia el método necesita el punto de despacho (latitud y longitud). Para activar uno nuevo hace falta el número de un método del sistema aún sin activar, que ninguna herramienta lista, así que esa activación conviene hacerla en Configuración > Envíos. Retirar es irreversible. Devuelve qué quedó hecho.',
+        'Activa, edita, desactiva, reactiva o retira un método de envío de la tienda. Úsala para «desactiva el envío en moto». No la uses para zonas o precios (manage_shipping_rates) ni para cotizar (quote_shipping). Requiere leer antes con list_shipping_config, y para cobrar por distancia el método necesita el punto de despacho (latitud y longitud). Para activar uno nuevo se usa el id de list_available_shipping_methods. Retirar es irreversible. Devuelve qué quedó hecho.',
       parameters: {
         type: 'object',
         properties: {
@@ -485,7 +485,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           method_id: {
             type: 'number',
             description:
-              'ID del método de la tienda (sale de list_shipping_config). En enable es el ID del método del sistema a activar, que se activa mejor desde Configuración > Envíos.',
+              'ID del método de la tienda (sale de list_shipping_config). En enable es el ID que da list_available_shipping_methods.',
           },
           name: { type: 'string', description: 'Nombre visible.' },
           min_order_amount: {

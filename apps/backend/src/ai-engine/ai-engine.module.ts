@@ -38,6 +38,7 @@ import { PlaybookLoaderService } from './playbooks/playbook-loader.service';
 import { PlaybookService } from './playbooks/playbook.service';
 import { createPlaybookTools } from './tools/domains/playbook.tools';
 
+import { StoreLookupsService } from './store-lookups.service';
 import { AIToolRegistry } from './tools/ai-tool-registry';
 import { createSearchTools } from './tools/domains/search.tools';
 import { uiTools } from './tools/domains/ui.tools';
@@ -136,6 +137,7 @@ import { RequestContextService } from '../common/context/request-context.service
     // standalone.
     VexiAttachmentsService,
     VexiUiChannelService,
+    StoreLookupsService,
     AiToolboxService,
     // ia-cargas F5a: the toolbox prepares documents with the shared ai-ingest
     // page service. Provided here as a plain class (no dependencies) and NOT
@@ -185,6 +187,7 @@ import { RequestContextService } from '../common/context/request-context.service
     VexiConfirmationService,
     VexiAttachmentsService,
     VexiUiChannelService,
+    StoreLookupsService,
     AiToolboxService,
     ApiCatalogService,
     CapabilityRegistryService,

@@ -27,6 +27,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { ReminderSourceRegistry } from '../notifications/reminders/reminder-source.registry';
 import { DispatchRouteReminderSource } from './reminders/dispatch-route-reminders.source';
 import { DispatchRouteRemindersJob } from './reminders/dispatch-route-reminders.job';
+import { createVehicleListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
+import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 @Module({
   imports: [
@@ -87,6 +89,7 @@ export class DispatchRoutesModule implements OnModuleInit {
     private readonly vehiclesService: VehiclesService,
     private readonly reminderSources: ReminderSourceRegistry,
     private readonly dispatchRouteReminderSource: DispatchRouteReminderSource,
+    private readonly storeModuleGate: StoreModuleGateService,
   ) {}
 
   /**
@@ -101,6 +104,12 @@ export class DispatchRoutesModule implements OnModuleInit {
         routeFlowService: this.routeFlowService,
         dispatchNotesService: this.dispatchNotesService,
         vehiclesService: this.vehiclesService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createVehicleListTools({
+        vehiclesService: this.vehiclesService,
+        moduleGate: this.storeModuleGate,
       }),
     );
   }

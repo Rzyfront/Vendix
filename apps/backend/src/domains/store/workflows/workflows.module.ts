@@ -164,6 +164,8 @@ import { WorkflowExportController } from './export/workflow-export.controller';
 import { WorkflowExportService } from './export/workflow-export.service';
 import { WorkflowExportBuilder } from './export/workflow-export.builder';
 import { WorkflowExportCron } from './export/workflow-export.cron';
+import { createWorkGroupTools } from '../../../ai-engine/tools/domains/venue-lists.tools';
+import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 /**
  * Flujos: motor (start / completeTask / claim / transition / cancel / tick),
@@ -406,6 +408,8 @@ export class WorkflowsModule implements OnModuleInit {
     private readonly prisma: StorePrismaService,
     private readonly globalPrisma: GlobalPrismaService,
     private readonly vexDesign: WorkflowVexDesignService,
+    private readonly workGroups: WorkGroupsService,
+    private readonly storeModuleGate: StoreModuleGateService,
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
@@ -458,6 +462,12 @@ export class WorkflowsModule implements OnModuleInit {
       createVexFlowDesignTools({
         design: this.vexDesign,
         planFeatures: this.planFeatures,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createWorkGroupTools({
+        workGroupsService: this.workGroups,
+        moduleGate: this.storeModuleGate,
       }),
     );
   }

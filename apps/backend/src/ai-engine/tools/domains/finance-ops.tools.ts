@@ -74,7 +74,7 @@ const guard =
   };
 
 const BUDGET_NEXT_STEP =
-  'Pide a la persona el número del presupuesto: lo ve en Contabilidad → Presupuestos (ninguna herramienta los lista).';
+  'Busca el presupuesto con list_budgets.';
 
 const CONSOLIDATION_NEXT_STEP =
   'La consolidación solo existe en organizaciones con varias tiendas; se administra en Organización → Contabilidad → Consolidación.';
@@ -211,7 +211,7 @@ export function createFinanceOpsTools(
           },
           category_id: {
             type: 'number',
-            description: 'Número de la categoría de activo.',
+            description: 'Categoría de activo (sale de list_fixed_asset_categories).',
           },
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
@@ -375,13 +375,13 @@ export function createFinanceOpsTools(
       domain: 'finance-ops',
       readOnly: true,
       description:
-        'Compara lo presupuestado con lo ejecutado según los asientos, cuenta por cuenta. Úsala para «¿cómo vamos contra el presupuesto?» o «¿en qué nos pasamos en marzo?». No la uses para el resultado del negocio sin presupuesto (get_income_statement) ni para crear o cambiar presupuestos, que se hace en Contabilidad → Presupuestos. Requiere el número de un presupuesto que ya exista; ninguna herramienta los lista, así que lo da la persona. Devuelve presupuesto, ejecutado y diferencia por cuenta, del mes pedido o del año si omites month, de a 50 cuentas con el total.',
+        'Compara lo presupuestado con lo ejecutado según los asientos, cuenta por cuenta. Úsala para «¿cómo vamos contra el presupuesto?» o «¿en qué nos pasamos en marzo?». No la uses para el resultado del negocio sin presupuesto (get_income_statement) ni para crear o cambiar presupuestos (save_budgets). Requiere un presupuesto que ya exista (list_budgets). Devuelve presupuesto, ejecutado y diferencia por cuenta, del mes pedido o del año si omites month, de a 50 cuentas con el total.',
       parameters: {
         type: 'object',
         properties: {
           budget_id: {
             type: 'number',
-            description: 'Número del presupuesto.',
+            description: 'Presupuesto (sale de list_budgets).',
           },
           month: {
             type: 'number',

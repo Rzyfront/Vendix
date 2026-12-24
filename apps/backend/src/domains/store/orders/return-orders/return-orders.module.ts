@@ -6,6 +6,8 @@ import { ReturnOrdersController } from './return-orders.controller';
 import { ReturnOrdersService } from './return-orders.service';
 import { InventoryModule } from '../../inventory/inventory.module';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { StoreLookupsService } from '../../../../ai-engine/store-lookups.service';
+import { createReturnOrderListTools } from '../../../../ai-engine/tools/domains/store-lists-read.tools';
 
 @Module({
   imports: [PrismaModule, InventoryModule],
@@ -19,6 +21,7 @@ export class ReturnOrdersModule implements OnModuleInit {
     private readonly returnOrdersService: ReturnOrdersService,
     // Viene de `InventoryAdjustmentsModule`, re-exportado por `InventoryModule`.
     private readonly adjustmentsService: InventoryAdjustmentsService,
+    private readonly storeLookups: StoreLookupsService,
   ) {}
 
   /**
@@ -32,6 +35,12 @@ export class ReturnOrdersModule implements OnModuleInit {
       createReturnTools({
         returnOrdersService: this.returnOrdersService,
         adjustmentsService: this.adjustmentsService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createReturnOrderListTools({
+        returnOrdersService: this.returnOrdersService,
+        lookups: this.storeLookups,
       }),
     );
   }
