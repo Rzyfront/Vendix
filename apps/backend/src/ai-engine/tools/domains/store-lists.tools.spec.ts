@@ -1,11 +1,13 @@
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { APPROVED_STATE_ARG, RegisteredTool } from '../interfaces/tool.interface';
+import { throughJsonb } from '../../../testing/through-jsonb';
 import { createBudgetListTools } from './accounting-lists.tools';
-import { createLodgingRateTools } from './lodging-lists.tools';
+import { createLodgingRateTools, createRoomTypeTools } from './lodging-lists.tools';
 import {
   createCashRegisterListTools,
   createCategoryListTools,
   createCustomFieldTools,
+  createMembershipPlanListTools,
   createQuickReplyTools,
 } from './store-lists.tools';
 import {
@@ -15,6 +17,7 @@ import {
   createReturnOrderListTools,
 } from './store-lists-read.tools';
 import {
+  createKitchenScreenTools,
   createProductOptionGroupTools,
   createServiceStationTools,
 } from './venue-lists.tools';
@@ -48,7 +51,8 @@ const preview = (tool: RegisteredTool, ...items: unknown[]) =>
 /** Tarjeta, aprobación, cambio y (si se pide) deshacer. */
 async function apply(tool: RegisteredTool, ...items: unknown[]) {
   const card = await preview(tool, ...items);
-  const args = { items, [APPROVED_STATE_ARG]: card.approvedState };
+  // El lote guarda el pedido en JSONB: las claves vuelven en otro orden.
+  const args = throughJsonb({ items, [APPROVED_STATE_ARG]: card.approvedState });
   const snapshot = await tool.compensate!.capture(args, CONTEXT);
   const handlerOutput = await tool.handler!(args, CONTEXT);
   return {
@@ -79,6 +83,10 @@ beforeEach(() => {
     'store:reservations:update',
     'store:accounting:budgets:create',
     'store:accounting:budgets:update',
+    'store:kds:update',
+    'store:kds:create',
+    'store:membership_plans:update',
+    'store:lodging:inventory:write',
   ];
   jest.spyOn(RequestContextService, 'getContext').mockImplementation(
     () => ({ store_id: 7, permissions }) as never,
@@ -228,6 +236,88 @@ describe('estaciones', () => {
       rental_block_minutes: 60,
     });
     expect(card.message).toContain('necesita los minutos del bloque y su precio');
+    const priced = await preview(save, {
+      name: 'Cancha 3',
+      intake_template_id: 1,
+      rental_block_minutes: 60,
+      rental_block_price: 50000,
+    });
+    expect(priced.message).toContain('Cancha 3: el alquiler queda sin impuesto');
+  });
+});
+
+describe('pantallas de cocina', () => {
+  it('dice a cuál reemplaza la que recibe por defecto, y solo una por pedido', async () => {
+    const save = pick(
+      createKitchenScreenTools({
+        kdsService: {
+          findAll: async () => [
+            { id: 1, name: 'Parrilla', code: 'P', is_default: true, is_active: true },
+            { id: 2, name: 'Bar', code: 'B', is_default: false, is_active: true },
+          ],
+        } as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_kitchen_screens',
+    );
+    const card = await preview(
+      save,
+      { id: 2, is_default: true },
+      { name: 'Postres', code: 'PO', is_default: true },
+    );
+    expect(card.affectedRecords).toBe(1);
+    expect(card.message).toContain('Bar (B): reemplaza a Parrilla');
+    expect(card.message).toContain('otra del mismo pedido ya queda por defecto');
+  });
+});
+
+describe('planes de membresía', () => {
+  it('quita el límite de ingresos, y deshacer lo devuelve', async () => {
+    const row: any = {
+      id: 1,
+      name: 'Mensual',
+      code: 'M',
+      access_limit_per_period: 12,
+      class_limit_per_period: null,
+    };
+    const update = jest.fn(async (_id, dto) => Object.assign(row, dto));
+    const save = pick(
+      createMembershipPlanListTools({
+        membershipPlansService: {
+          findAll: async () => ({ data: [{ ...row }], meta: { total: 1 } }),
+          update,
+        } as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_membership_plans',
+    );
+    const { card, undo } = await apply(save, {
+      id: 1,
+      access_limit_per_period: null,
+      class_limit_per_period: 4,
+    });
+    expect(card.changes[0]).toMatchObject({ from: '12', to: 'vacío' });
+    expect(row).toMatchObject({ access_limit_per_period: null, class_limit_per_period: 4 });
+    await undo();
+    expect(row).toMatchObject({ access_limit_per_period: 12, class_limit_per_period: null });
+  });
+});
+
+describe('tipos de habitación', () => {
+  it('al crear avisa que queda sin impuesto y rotula el precio', async () => {
+    const save = pick(
+      createRoomTypeTools({
+        unitTypesService: { findAll: async () => [] } as never,
+        moduleGate,
+      }),
+      'save_room_types',
+    );
+    const card = await preview(save, { name: 'Cabaña', max_adults: 4, base_price: 280000 });
+    expect(card.changes[0].to).toContain('(antes de impuestos): $280.000');
+    expect(card.status).toBe('warning');
+    expect(card.message).toContain('Cabaña: se crea sin impuesto');
   });
 });
 
@@ -342,6 +432,30 @@ describe('hospedaje', () => {
     expect(card.message).toContain('es el plan por defecto');
   });
 
+  it('una política con reglas anidadas se guarda tal como se aprobó', async () => {
+    const rows: any[] = [];
+    const tools = createLodgingRateTools({
+      ratePlansService: {} as never,
+      seasonsService: {} as never,
+      policiesService: {
+        findAll: async () => rows,
+        create: async (dto: any) => {
+          rows.push({ id: 1, is_active: true, ...dto });
+          return rows[0];
+        },
+      } as never,
+      lookups,
+    });
+    const save = pick(tools, 'save_cancellation_policies');
+    permissions = [...permissions, ...save.requiredPermissions!];
+    const { out } = await apply(save, {
+      rules: [{ penalty_value: 1, penalty_type: 'nights', hours_before: 48 }],
+      no_show_penalty: { penalty_value: 100, penalty_type: 'percent' },
+      name: 'Flexible',
+    });
+    expect(out).toMatchObject({ created_ids: [1], verificado: true });
+  });
+
   it('dos temporadas cruzadas con igual prioridad no entran', async () => {
     const { tools } = setup(
       [],
@@ -387,8 +501,10 @@ describe('presupuestos', () => {
       fiscalPeriodsService: { findAll: async () => [{ id: 1, name: 'Año 2027' }] } as never,
       chartOfAccountsService: {
         findAll: async () => [
-          { id: 1, code: '5120', name: 'Arriendos' },
-          { id: 2, code: '5135', name: 'Servicios' },
+          { id: 1, code: '5120', name: 'Arriendos', accepts_entries: true, is_active: true },
+          { id: 2, code: '5135', name: 'Servicios', accepts_entries: true, is_active: true },
+          { id: 3, code: '51', name: 'Operacionales', accepts_entries: false, is_active: true },
+          { id: 4, code: '5195', name: 'Diversos', accepts_entries: true, is_active: false },
         ],
       } as never,
     });
@@ -401,6 +517,25 @@ describe('presupuestos', () => {
     expect(card.status).toBe('error');
     expect(card.message).toContain('está aprobado');
     expect(card.message).toContain('es de la organización');
+  });
+
+  it('aparta cuentas agrupadoras o inactivas, sin frenar las que ya tenía', async () => {
+    const { save, budgets } = setup();
+    const line = (account_id: number, value: number) => ({
+      account_id,
+      months: Array(12).fill(value),
+    });
+    const card = await preview(
+      save,
+      { id: 1, lines: [line(3, 50)] },
+      { name: 'Otro', fiscal_period_id: 1, lines: [line(4, 50)] },
+    );
+    expect(card.status).toBe('error');
+    expect(card.message).toContain('51 Operacionales está inactiva o solo agrupa');
+    expect(card.message).toContain('5195 Diversos está inactiva o solo agrupa');
+    budgets[0].budget_lines.push({ account_id: 4, ...months(10) });
+    expect((await preview(save, { id: 1, lines: [line(2, 50)] })).status).toBe('ok');
+    expect((await preview(save, { id: 1, lines: [line(4, 0)] })).status).toBe('ok');
   });
 
   it('agrega una cuenta sin tocar las otras, y deshacer la deja en cero', async () => {

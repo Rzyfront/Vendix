@@ -30,3 +30,5 @@
 - 2026-12-24 · La prueba de deshacer encontró que los montos volvían como texto y el servicio los rechazaba; corregido en la fábrica.
 - 2026-12-24 · Sin Deshacer para lo creado en categorías de gasto, categorías de activos y presupuestos: quitarlo sería un borrado definitivo.
 - 2026-12-24 · Comparte `bulk-write.helpers.ts` y el tope de 100 registros con vexh-4 (#2114), copiados sin cambios para que las ramas unan.
+- 2026-12-24 · Corrección 1: lo aprobado ya no se rechaza solo (el lote reordena las claves al guardarse). Avisos de «sin impuesto» en habitaciones y estaciones, presupuestos solo en cuentas que reciben movimientos, límites de membresía que se pueden quitar, aviso de a cuál predeterminado reemplaza y relectura antes de reemplazar un registro entero.
+- 2026-12-24 · Las tarifas de precio (mayorista, caja x12) solo ganan consulta: crear y editar ya existe en `manage_price_tiers`. Pasarlas a la fábrica cambia sus permisos y su manejo de precios, y va en una unidad aparte.

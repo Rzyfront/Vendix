@@ -47,6 +47,11 @@ const MONTH_NAMES = [
   'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
 ];
 
+interface BudgetAccount {
+  name: string;
+  /** Activa y con movimientos propios: las agrupadoras nunca muestran gasto. */
+  usable: boolean;
+}
 interface BudgetLine {
   account_id: number;
   months: number[];
@@ -126,7 +131,7 @@ export function createBudgetListTools(deps: {
     },
     save: {
       tool: 'save_budgets',
-      description: `Crea presupuestos en borrador o cambia su nombre, descripción, alerta de desvío y lo presupuestado por cuenta y mes. Úsala para «arma el presupuesto 2027 con arriendo de 3 millones al mes». No la uses para aprobarlo, activarlo o cerrarlo, que se hace en Contabilidad › Presupuestos, ni para compararlo (get_budget_variance). Requiere el periodo (list_fiscal_periods) al crear y las cuentas de find_puc_account; aprobado ya no se cambia. ${SAVE_RULES}`,
+      description: `Crea presupuestos en borrador o cambia su nombre, descripción, alerta de desvío y lo presupuestado por cuenta y mes. Úsala para «arma el presupuesto 2027 con arriendo de 3 millones al mes». No la uses para aprobarlo, activarlo o cerrarlo, que se hace en Contabilidad › Presupuestos, ni para compararlo (get_budget_variance). Requiere el periodo (list_fiscal_periods) al crear y las cuentas de find_puc_account con only_postable=true; aprobado ya no se cambia. ${SAVE_RULES}`,
       createPermission: 'store:accounting:budgets:create',
       updatePermission: 'store:accounting:budgets:update',
       synonyms: ['crear presupuesto', 'presupuestar gastos por mes', 'editar presupuesto'],
@@ -194,7 +199,13 @@ export function createBudgetListTools(deps: {
               limit: ids.length,
             });
             return new Map(
-              accounts.map((row: any) => [row.id, `${row.code} ${row.name}`]),
+              accounts.map((row: any): [number, BudgetAccount] => [
+                row.id,
+                {
+                  name: `${row.code} ${row.name}`,
+                  usable: row.accepts_entries && row.is_active,
+                },
+              ]),
             );
           },
           merge: (value: BudgetLine[], current) => {
@@ -211,7 +222,11 @@ export function createBudgetListTools(deps: {
               });
             return [...all.values()].sort((a, b) => a.account_id - b.account_id);
           },
-          problem: (value: BudgetLine[], names: Map<number, string>) => {
+          problem: (
+            value: BudgetLine[],
+            accounts: Map<number, BudgetAccount>,
+            current,
+          ) => {
             const wrong = value.find(
               ({ months }) =>
                 !Array.isArray(months) ||
@@ -220,12 +235,27 @@ export function createBudgetListTools(deps: {
             );
             if (wrong)
               return 'cada cuenta lleva 12 valores, uno por mes, sin negativos';
-            const missing = value.find(({ account_id }) => !names.has(account_id));
-            return missing
-              ? `la cuenta con id ${missing.account_id} no existe en el plan de cuentas de esta tienda`
+            const missing = value.find(({ account_id }) => !accounts.has(account_id));
+            if (missing)
+              return `la cuenta con id ${missing.account_id} no existe en el plan de cuentas de esta tienda`;
+            // Lo que ya tenía el presupuesto se respeta, y siempre se puede dejar en cero.
+            const had = new Map(
+              (current ? linesOf(current) : []).map((line) => [
+                line.account_id,
+                String(line.months),
+              ]),
+            );
+            const idle = value.find(
+              ({ account_id, months }) =>
+                !accounts.get(account_id)!.usable &&
+                months.some(Boolean) &&
+                had.get(account_id) !== String(months),
+            );
+            return idle
+              ? `la cuenta ${accounts.get(idle.account_id)!.name} está inactiva o solo agrupa a otras y nunca mostraría gasto: elige una subcuenta que reciba movimientos`
               : null;
           },
-          text: (value: BudgetLine[], other: BudgetLine[] | null, names) => {
+          text: (value: BudgetLine[], other: BudgetLine[] | null, accounts?: Map<number, BudgetAccount>) => {
             const rest = new Map(
               (other ?? []).map((line) => [line.account_id, String(line.months)]),
             );
@@ -234,7 +264,7 @@ export function createBudgetListTools(deps: {
                 .filter((line) => rest.get(line.account_id) !== String(line.months))
                 .map(
                   (line) =>
-                    `${names?.get(line.account_id) ?? `cuenta ${line.account_id}`}: ${monthsText(line.months)}`,
+                    `${accounts?.get(line.account_id)?.name ?? `cuenta ${line.account_id}`}: ${monthsText(line.months)}`,
                 )
                 .join('; ') || 'sin presupuestar'
             );
@@ -243,6 +273,7 @@ export function createBudgetListTools(deps: {
       ],
       dto: { create: CreateBudgetDto, update: UpdateBudgetDto },
       checkWith: 'list_budgets',
+      replaces: true,
       check: ({ values, current }) => {
         if (current?.owner_scope === 'organization')
           return 'es de la organización: desde la tienda solo se consulta';

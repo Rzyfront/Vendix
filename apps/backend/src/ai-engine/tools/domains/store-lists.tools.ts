@@ -196,8 +196,12 @@ export function createMembershipPlanListTools(
         description(2000),
         money('price', 'Precio sin impuestos', { required: true }),
         integer('duration_days', 'Duración en días', 1, 3650),
-        integer('access_limit_per_period', 'Ingresos por periodo', 0, 100_000),
-        integer('class_limit_per_period', 'Clases por periodo', 0, 100_000),
+        integer('access_limit_per_period', 'Ingresos por periodo', 0, 100_000, {
+          nullable: true,
+        }),
+        integer('class_limit_per_period', 'Clases por periodo', 0, 100_000, {
+          nullable: true,
+        }),
         {
           key: 'product_id',
           label: 'Servicio con el que se cobra',

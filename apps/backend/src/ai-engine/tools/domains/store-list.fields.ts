@@ -1,7 +1,7 @@
 import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 import { StoreLookupsService } from '../../store-lookups.service';
 import { pesos, toNumberOrNull } from './bulk-write.helpers';
-import { ListField, ListRow } from './store-list.factory';
+import { ListField, ListRow, PlannedLine } from './store-list.factory';
 
 /** Campos y textos que se repiten en las listas de la tienda. */
 
@@ -120,6 +120,19 @@ export const location = (
   },
   ...extra,
 });
+
+export const marksDefault = (line: Pick<PlannedLine, 'values'>): boolean =>
+  line.values.is_default === true;
+
+/** Marcar uno por defecto desmarca el de hoy: se dice cuál antes de aprobar. */
+export const replacesDefault =
+  (what: string) =>
+  (line: PlannedLine, rows: ListRow[]): string | null => {
+    const today = rows.find((row) => row.is_default && row.id !== line.id);
+    return marksDefault(line) && today
+      ? `reemplaza a ${today.name} como ${what}, y Deshacer no lo devuelve`
+      : null;
+  };
 
 export const personName = (
   person?: { first_name?: string | null; last_name?: string | null } | null,

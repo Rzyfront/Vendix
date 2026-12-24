@@ -85,6 +85,8 @@ metadata:
 - A short list of the store (expense categories, registers, rooms, seasons…) is a `StoreListSpec` for `buildStoreListTools` (`tools/domains/store-list.factory.ts`), not a hand-written tool: `read` gives `list_*`, `save` gives `save_*` with up to 100 entries per approval.
 - The factory owns the card (every entry, names instead of ids), the entries set aside with their reason, the separate create/edit permission of each entry, the signature of what the card showed, the re-read and «Deshacer». The spec only says fields, DTOs, own rules (`check`) and the service calls of the screen.
 - `gate` repeats the industry block of the screen with `StoreModuleGateService`: a tool calls the service directly and skips the HTTP guards.
+- The approved batch comes back from a JSONB column with its keys reordered: anything signed or shown must follow the field order of the spec, never `Object.keys` of the request. Test it with `throughJsonb` (`src/testing/through-jsonb.ts`).
+- `replaces: true` when saving rewrites the whole record: the factory reads it again right before. `warn` says what the card does not show (no tax, which default it replaces).
 - `undoCreated` only deactivates or archives. A list whose only way out is a permanent delete declares none.
 - Out of this pattern: money already recorded, user permissions, e-invoicing and permanent deletes.
 

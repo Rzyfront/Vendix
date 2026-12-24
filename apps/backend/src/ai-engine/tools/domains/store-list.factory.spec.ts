@@ -6,6 +6,7 @@ import {
   RegisteredTool,
   ToolExecutionContext,
 } from '../interfaces/tool.interface';
+import { throughJsonb } from '../../../testing/through-jsonb';
 import { buildStoreListTools, ListRow, sameValue } from './store-list.factory';
 
 class CreateDto {
@@ -37,7 +38,11 @@ class UpdateDto {
 const CONTEXT = { store_id: 7, user_id: 1 } as unknown as ToolExecutionContext;
 
 function setup(
-  options: { permissions?: string[]; blocked?: string | null } = {},
+  options: {
+    permissions?: string[];
+    blocked?: string | null;
+    replaces?: boolean;
+  } = {},
 ) {
   const rows: ListRow[] = [
     { id: 1, name: 'Fletes', price: '10.00', place_id: 1, is_active: true },
@@ -116,6 +121,7 @@ function setup(
       dto: { create: CreateDto, update: UpdateDto },
       unique: [{ key: 'name', label: 'el nombre' }],
       checkWith: 'list_things',
+      replaces: options.replaces,
       create: (dto) => service.create(dto),
       update: (id, dto) => service.update(id, dto),
       undoCreated: { permission: 'x:update', run: (id) => service.retire(id) },
@@ -124,10 +130,16 @@ function setup(
   return { rows, service, list, save };
 }
 
-/** El circuito real: la tarjeta firma lo que mostró y el cambio lo recibe. */
+/**
+ * El circuito real: la tarjeta firma lo que mostró, el lote se guarda en JSONB
+ * y el cambio lo recibe con las claves en otro orden.
+ */
 async function approve(tool: RegisteredTool, items: unknown[]) {
   const card = await tool.preview!({ items }, CONTEXT);
-  return { card, args: { items, [APPROVED_STATE_ARG]: card.approvedState } };
+  return {
+    card,
+    args: throughJsonb({ items, [APPROVED_STATE_ARG]: card.approvedState }),
+  };
 }
 const run = async (tool: RegisteredTool, args: any) =>
   JSON.parse(await tool.handler!(args, CONTEXT));
@@ -267,6 +279,39 @@ describe('listas de la tienda · guardar', () => {
       verificado: true,
     });
     expect(out.revisar).toBeUndefined();
+  });
+
+  it('guarda lo aprobado aunque el lote devuelva las claves en otro orden', async () => {
+    const { save, service } = setup();
+    const items = [
+      { price: 5, name: 'Nómina' },
+      { id: 1, place_id: 2, name: 'Fletes y acarreos', price: 15 },
+    ];
+    const { card, args } = await approve(save, items);
+    expect(card.affectedRecords).toBe(2);
+    expect(Object.keys(args.items[0] as object)).not.toEqual(Object.keys(items[0]));
+    // Pasados 30 minutos el lote compara la tarjeta entera.
+    expect(await save.preview!({ items: args.items }, CONTEXT)).toEqual(card);
+    const out = await run(save, args);
+    expect(out).toMatchObject({ created_ids: [3], updated_ids: [1] });
+    expect(out.no_incluidos).toBeUndefined();
+    expect(service.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('si reemplaza el registro entero, no pisa un cambio hecho mientras guardaba', async () => {
+    const { save, service, rows } = setup({ replaces: true });
+    const { args } = await approve(save, [
+      { id: 1, price: 15 },
+      { id: 2, price: 30 },
+    ]);
+    service.update.mockImplementationOnce(async (id, dto) => {
+      Object.assign(rows.find((row) => row.id === id)!, dto);
+      rows[1].name = 'Arriendo local';
+    });
+    const out = await run(save, args);
+    expect(out.updated_ids).toEqual([1]);
+    expect(out.no_incluidos).toContain('Arriendo: alguien lo cambió');
+    expect(rows[1].price).toBe(20);
   });
 
   it('lo que cambió después de la tarjeta queda igual', async () => {

@@ -29,9 +29,11 @@ import {
   flag,
   integer,
   location,
+  marksDefault,
   money,
   nameField,
   personName,
+  replacesDefault,
   SAVE_RULES,
   StoreListDeps,
   text,
@@ -90,7 +92,10 @@ export function createKitchenScreenTools(
       dto: { create: CreateKdsDto, update: UpdateKdsDto },
       unique: [{ key: 'code', label: 'el código' }],
       checkWith: 'list_kitchen_screens',
-      check: ({ values, current }) => {
+      warn: replacesDefault('la que recibe por defecto'),
+      check: ({ values, current }, { planned }) => {
+        if (values.is_default === true && planned.some(marksDefault))
+          return 'otra del mismo pedido ya queda por defecto';
         const isDefault = values.is_default ?? current?.is_default;
         const isActive = values.is_active ?? current?.is_active;
         if (current?.is_default && values.is_default === false)
@@ -210,6 +215,13 @@ export function createServiceStationTools(
       dto: { create: CreateServiceStationDto, update: UpdateServiceStationDto },
       unique: [{ key: 'name', label: 'el nombre' }],
       checkWith: 'list_service_stations',
+      // El precio nuevo de una estación que aún no tiene impuesto de alquiler.
+      warn: ({ values, before, current }) =>
+        values.rental_block_price > 0 &&
+        before.rental_block_price == null &&
+        !current?.rental_tax_category_id
+          ? 'el alquiler queda sin impuesto; si cobras IVA, ponlo en Reservas › Estaciones'
+          : null,
       check: ({ values, current }) => {
         const { rental_block_minutes: minutes, rental_block_price: price } =
           withRentalPair(values, current ?? undefined);
@@ -588,6 +600,7 @@ export function createProductOptionGroupTools(
       },
       unique: [{ key: 'name', label: 'el nombre' }],
       checkWith: 'list_product_option_groups',
+      replaces: true,
       check: ({ values, current }) => {
         const min = values.min_select ?? current?.min_select ?? 0;
         const max = values.max_select ?? current?.max_select ?? 1;

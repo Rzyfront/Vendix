@@ -40,7 +40,9 @@ import {
   flag,
   integer,
   money,
+  marksDefault,
   nameField,
+  replacesDefault,
   ruleProblem,
   SAVE_RULES,
   StoreListDeps,
@@ -103,7 +105,7 @@ export function createLodgingRateTools(deps: {
 
   const prices: ListField = {
     key: 'prices',
-    label: 'Precios por noche',
+    label: 'Precios por noche (antes de impuestos)',
     schema: {
       type: 'array',
       description:
@@ -242,7 +244,11 @@ export function createLodgingRateTools(deps: {
         dto: { create: CreateRatePlanDto, update: UpdateRatePlanDto },
         unique: [{ key: 'name', label: 'el nombre' }],
         checkWith: 'list_lodging_rate_plans',
-        check: ({ values, current }) => {
+        replaces: true,
+        warn: replacesDefault('el plan por defecto'),
+        check: ({ values, current }, { planned }) => {
+          if (values.is_default === true && planned.some(marksDefault))
+            return 'otro del mismo pedido ya queda por defecto';
           const isActive = values.is_active ?? current?.is_active ?? true;
           if (values.is_default === true && !isActive)
             return 'uno inactivo no puede quedar por defecto';
@@ -536,7 +542,7 @@ export function createRoomTypeTools(
           },
           clean: (value: string[]) => [...new Set(value)],
         },
-        money('base_price', 'Precio base por noche', {
+        money('base_price', 'Precio base por noche (antes de impuestos)', {
           required: true,
           from: (row) => amount(row.product?.base_price),
         }),
@@ -545,6 +551,10 @@ export function createRoomTypeTools(
       dto: { create: CreateUnitTypeDto, update: UpdateUnitTypeDto },
       unique: [{ key: 'name', label: 'el nombre' }],
       checkWith: 'list_room_types',
+      warn: ({ id }) =>
+        id === null
+          ? 'se crea sin impuesto; si cobras IVA, ponlo en Hospedaje › Habitaciones antes de vender'
+          : null,
       check: ({ values, current }) => {
         if (current && 'base_price' in values && current.product?.base_price == null)
           return 'tu rol no ve el precio de las habitaciones';

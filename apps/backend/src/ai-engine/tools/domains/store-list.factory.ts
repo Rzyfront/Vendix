@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { canonicalJson } from '../../../domains/store/vexi/vexi-confirmation.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { normalizeSearchText } from '../../../common/utils/search-text.util';
 import {
@@ -69,7 +70,7 @@ export interface ListField {
   refs?: (values: any[]) => Promise<any>;
   /** Une lo pedido con lo que ya tenía la fila, cuando no se manda completo. */
   merge?: (value: any, current: ListRow | null, refs: any) => unknown;
-  problem?: (value: any, refs: any) => string | null;
+  problem?: (value: any, refs: any, current: ListRow | null) => string | null;
   /** Cómo se escribe en la tarjeta; `other` es el valor con que se compara. */
   text?: (value: any, other: any, refs: any) => string;
   /** Por qué deshacer no devuelve este campo (p. ej. cuál es el predeterminado). */
@@ -144,8 +145,13 @@ export interface StoreListSpec {
       line: Omit<PlannedLine, 'dto'>,
       context: CheckContext,
     ) => string | null | Promise<string | null>;
-    /** Aviso propio de un elemento que sí entra. */
-    warn?: (line: PlannedLine) => string | null;
+    /** Aviso propio de un elemento que sí entra. `rows`: la lista de hoy. */
+    warn?: (line: PlannedLine, rows: ListRow[]) => string | null;
+    /**
+     * Guardar reemplaza el registro entero con lo leído (precios, opciones):
+     * se vuelve a leer justo antes para no pisar un cambio simultáneo.
+     */
+    replaces?: boolean;
     create: (
       dto: any,
       context: ToolExecutionContext,
@@ -173,6 +179,7 @@ interface AsideRow extends SetAside {
 }
 
 interface Plan {
+  rows: ListRow[];
   lines: PlannedLine[];
   aside: AsideRow[];
   names: Map<string, Names>;
@@ -228,8 +235,15 @@ const nameKey = (value: unknown): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
+/**
+ * No depende del orden de las claves: el lote guarda el pedido en una columna
+ * JSONB y Postgres las reordena. Primero se pasa a JSON por los Decimal y Date.
+ */
 const fingerprint = (value: unknown): string =>
-  createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 20);
+  createHash('sha256')
+    .update(canonicalJson(JSON.parse(JSON.stringify(value))))
+    .digest('hex')
+    .slice(0, 20);
 
 const holds = (permission: string): boolean => {
   const context = RequestContextService.getContext();
@@ -415,11 +429,18 @@ function saveTool(
     if (current && plan.lines.some((line) => line.id === current.id))
       return 'está dos veces en el pedido';
 
+    const unknown = Object.keys(input)
+      .filter((field) => field !== 'id' && input[field] !== undefined)
+      .sort()
+      .find((field) => !byKey.has(field));
+    if (unknown) return `el dato «${unknown}» no se puede cambiar desde aquí`;
+
     const values: ListValues = {};
-    for (const [field, raw] of Object.entries(input)) {
-      if (field === 'id' || raw === undefined) continue;
-      const known = byKey.get(field);
-      if (!known) return `el dato «${field}» no se puede cambiar desde aquí`;
+    // En el orden de la ficha y no en el del pedido, que cambia al guardarse.
+    for (const known of save.fields) {
+      const field = known.key;
+      const raw = input[field];
+      if (raw === undefined) continue;
       const text = typeof raw === 'string' ? raw.trim() : raw;
       if (isEmpty(text)) {
         if (known.nullable && current) values[field] = null;
@@ -441,7 +462,7 @@ function saveTool(
       }
       const refs = plan.refs.get(field);
       const whole = known.merge ? known.merge(value, current ?? null, refs) : value;
-      const refused = known.problem?.(whole, refs);
+      const refused = known.problem?.(whole, refs, current ?? null);
       if (refused) return refused;
       values[field] = whole;
     }
@@ -533,7 +554,13 @@ function saveTool(
     if (blocked) return { problem: blocked };
 
     const rows = await spec.load();
-    const plan: Plan = { lines: [], aside: [], names: new Map(), refs: new Map() };
+    const plan: Plan = {
+      rows,
+      lines: [],
+      aside: [],
+      names: new Map(),
+      refs: new Map(),
+    };
     const touched = new Set(items.map((item) => toPositiveInt(item?.id)));
     for (const field of save.fields) {
       if (!field.lookup && !field.refs) continue;
@@ -579,8 +606,34 @@ function saveTool(
     return { plan };
   }
 
+  const warningOf = (plan: Plan, line: PlannedLine) =>
+    save.warn?.(line, plan.rows) ?? null;
+
   const sign = (plan: Plan, line: PlannedLine) =>
-    fingerprint([line.before, line.values, changesOf(plan, line)]);
+    fingerprint([
+      line.before,
+      line.values,
+      changesOf(plan, line),
+      warningOf(plan, line),
+    ]);
+
+  /** La fila de ahora, o la razón por la que ya no se puede reemplazar. */
+  async function reread(id: number, seen: ListRow): Promise<ListRow | string> {
+    let row: ListRow | undefined;
+    try {
+      row = (await spec.load()).find((entry) => entry.id === id);
+    } catch {
+      return 'no pude volver a leerlo antes de guardar';
+    }
+    if (!row) return 'ya no está en la lista';
+    // Cuál es el predeterminado puede cambiar por otro del mismo pedido.
+    const changed = save.fields.some(
+      (field) =>
+        !field.noUndo &&
+        !same(field.key, valueOf(field, seen), valueOf(field, row!)),
+    );
+    return changed ? 'alguien lo cambió mientras se guardaba' : row;
+  }
 
   /** Deja solo lo que la persona vio en la tarjeta, tal como lo vio. */
   function keepApproved(plan: Plan, approved: ApprovedLines): void {
@@ -624,12 +677,13 @@ function saveTool(
       ]
         .filter(Boolean)
         .join(' y ');
+      const warnings = plan.lines.flatMap((line) => {
+        const reason = warningOf(plan, line);
+        return reason ? [{ label: line.name, reason }] : [];
+      });
       const notes = [
         save.note,
-        ...plan.lines.map((line) => {
-          const warning = save.warn?.(line);
-          return warning ? `${line.name}: ${warning}` : null;
-        }),
+        warnings.length ? `${describeAside(warnings)}.` : null,
         asideNote(plan.aside),
       ].filter(Boolean);
       return {
@@ -684,6 +738,13 @@ function saveTool(
           const row = await save.create(line.dto, context, line.values);
           done.push({ id: Number(row?.id), line });
         } else {
+          if (save.replaces) {
+            const now = await reread(line.id, line.current!);
+            if (typeof now === 'string') {
+              plan.aside.push({ label: line.name, reason: now });
+              continue;
+            }
+          }
           await save.update(line.id, line.dto, context, line.values);
           done.push({ id: line.id, line });
         }
@@ -835,6 +896,13 @@ function saveTool(
           else back[key] = isEmpty(value) ? null : storedInput(field, value);
         }
         if (!Object.keys(back).length) continue;
+        if (save.replaces) {
+          const now = await reread(edit.id, row);
+          if (typeof now === 'string') {
+            leave(now);
+            continue;
+          }
+        }
         await attempt(edit.name, () => {
           const body = {
             ...(save.toUpdate?.(back, row) ?? back),
