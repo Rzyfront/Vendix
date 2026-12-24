@@ -19,6 +19,7 @@ import {
   buildBlindCloseEmail,
   stripEmailScripts,
 } from '../../cash-registers/sessions/blind-close-email.template';
+import { findOwnerEmails } from '../../cash-registers/sessions/owner-emails';
 import { PrintGatewayService } from '../services/print-gateway.service';
 import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 
@@ -76,7 +77,7 @@ export class CashSessionBlindCloseEmailListener {
       select: { name: true, organization_id: true },
     });
     const owners = store
-      ? await this.findOwnerEmails(store.organization_id)
+      ? await findOwnerEmails(this.globalPrisma, store.organization_id)
       : [];
     if (owners.length === 0) {
       this.logger.warn(
@@ -132,38 +133,5 @@ export class CashSessionBlindCloseEmailListener {
         );
       }
     }
-  }
-
-  /**
-   * Dueños activos de la organización de la tienda, con correo. El rol `owner`
-   * cuenta si es el del sistema (`organization_id` nulo) o el de esa misma
-   * organización: nunca un rol `owner` de otra organización.
-   */
-  private async findOwnerEmails(organization_id: number): Promise<string[]> {
-    const users = await this.globalPrisma.users.findMany({
-      where: {
-        organization_id,
-        state: 'active',
-        email: { not: null },
-        user_roles: {
-          some: {
-            roles: {
-              name: 'owner',
-              OR: [{ organization_id: null }, { organization_id }],
-            },
-          },
-        },
-      },
-      select: { email: true },
-      orderBy: { id: 'asc' },
-    });
-    const seen = new Set<string>();
-    return users
-      .map((user) => user.email?.trim().toLowerCase() ?? '')
-      .filter((email) => {
-        if (!email || seen.has(email)) return false;
-        seen.add(email);
-        return true;
-      });
   }
 }

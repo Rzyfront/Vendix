@@ -15,6 +15,8 @@ export interface BlindCloseEmailInput {
   /** Fechas ya formateadas en la zona horaria de la tienda. */
   openedAt: string;
   closedAt: string | null;
+  /** QUI-1379: nombre del documento; por defecto, el del correo de cierre ciego. */
+  title?: string;
 }
 
 export interface BlindCloseEmailContent {
@@ -51,8 +53,9 @@ export function buildBlindCloseEmail(
   const diffLabel =
     diff == null ? 'Diferencia' : diff > 0 ? 'Sobrante' : diff < 0 ? 'Faltante' : 'Diferencia';
 
+  const title = input.title ?? 'Cierre de caja ciego';
   const lines: string[] = [
-    `Cierre de caja ciego · Sesión #${r.session.id}`,
+    `${title} · Sesión #${r.session.id}`,
     ...(store ? [`Tienda: ${store}`] : []),
     `Caja: ${register}`,
     `Cajero: ${cashier}`,
@@ -105,12 +108,12 @@ export function buildBlindCloseEmail(
     ...(r.session.closing_notes
       ? ['', `Notas del cierre: ${singleLine(r.session.closing_notes)}`]
       : []),
-    '',
-    'El detalle completo también está en Cajas registradoras.',
+    // Quien recibe el cierre fuera de la tienda no entra a esa pantalla.
+    ...(input.title ? [] : ['', 'El detalle completo también está en Cajas registradoras.']),
   ];
 
   const subject = singleLine(
-    `Cierre de caja ciego · ${register}${store ? ` · ${store}` : ''} · ${input.closedAt ?? input.openedAt}`,
+    `${title} · ${register}${store ? ` · ${store}` : ''} · ${input.closedAt ?? input.openedAt}`,
   );
 
   return { subject, lines, text: lines.join('\n') };

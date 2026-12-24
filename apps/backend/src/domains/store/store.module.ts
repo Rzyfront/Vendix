@@ -41,6 +41,7 @@ import { QuotationsModule } from './quotations/quotations.module';
 import { QuotationProfilesModule } from './backend-quotations-profiles/quotation-profiles.module';
 import { ContractsModule } from './contracts/contracts.module';
 import { CashRegistersModule } from './cash-registers/cash-registers.module';
+import { CloseNoticeModule } from './cash-registers/close-notice/close-notice.module';
 import { KdsModule } from './kds/kds.module';
 import { KdsVoiceModule } from './kds/voice/kds-voice.module';
 import { LayawayModule } from './layaway/layaway.module';
@@ -160,6 +161,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     QuotationProfilesModule,
     ContractsModule,
     CashRegistersModule,
+    CloseNoticeModule,
     KdsModule,
     KdsVoiceModule,
     LayawayModule,
