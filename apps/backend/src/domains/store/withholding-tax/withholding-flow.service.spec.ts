@@ -2,6 +2,7 @@ import {
   WithholdingFlowService,
   SufferedOperationItem,
 } from './withholding-flow.service';
+import { WithholdingResolverService } from './withholding-resolver.service';
 
 /**
  * Unit tests for `resolveSufferedByOperation` — Step 1 del plan
@@ -279,5 +280,119 @@ describe('WithholdingFlowService — año de los cobros sin `year` (QUI-1207)', 
       uvt: 2025,
       persisted: 2025,
     });
+  });
+});
+
+/**
+ * QUI-1208 — la compra separa bienes de servicios antes de elegir el concepto.
+ * Corre el motor real; solo se simulan las lecturas.
+ */
+describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', () => {
+  const concept = (id: number, code: string, applies_to: string, rate: number, over = {}) => ({
+    id,
+    code,
+    applies_to,
+    rate,
+    min_uvt_threshold: 10,
+    withholding_type: 'retefuente',
+    supplier_type_filter: 'any',
+    account_code: null,
+    ...over,
+  });
+  const COMPRAS = concept(1, 'COMPRAS', 'purchase', 0.025);
+  const ARRIENDO = concept(2, 'ARRIENDO_INMUEBLES', 'rent', 0.035);
+  const HONORARIOS_PN = concept(3, 'HONORARIOS_PN', 'fees', 0.1, {
+    min_uvt_threshold: 0,
+    supplier_type_filter: 'persona_natural',
+  });
+  const SERVICIOS = concept(4, 'SERVICIOS', 'service', 0.04, { min_uvt_threshold: 2 });
+  const RETEIVA = concept(5, 'RETEIVA', 'service', 0.15, { withholding_type: 'reteiva' });
+
+  const practiced = async (
+    concepts: object[],
+    params: { base: number; ivaAmount?: number; items: SufferedOperationItem[] },
+  ) => {
+    const prisma = {
+      suppliers: {
+        findFirst: jest.fn().mockResolvedValue({
+          tax_regime: 'COMUN',
+          person_type: 'NATURAL',
+          is_self_withholder: false,
+        }),
+      },
+      withholding_concepts: { findMany: jest.fn().mockResolvedValue(concepts) },
+    };
+    const calculator = { getUvtValue: jest.fn().mockResolvedValue(52_374) };
+    const flow = new WithholdingFlowService(
+      prisma as any,
+      undefined as any,
+      new WithholdingResolverService(prisma as any, calculator as any),
+      calculator as any,
+    );
+    jest
+      .spyOn(flow as any, 'getTenantFiscalProfile')
+      .mockResolvedValue({ is_withholding_agent: true });
+    const { lines } = await flow.resolvePracticed({
+      organization_id: 1,
+      supplier_id: 4,
+      on_date: '2026-12-23',
+      ...params,
+    });
+    return lines.map((l) => [l.concept_code, l.base, l.amount]);
+  };
+  const goods = (base: number) => ({ product_type: 'physical', base });
+  const service = (base: number) => ({ product_type: 'service', base });
+
+  it('mercancía con Compras, Arriendo y Honorarios PN aceptados retiene Compras', async () => {
+    await expect(
+      practiced([COMPRAS, ARRIENDO, HONORARIOS_PN], {
+        base: 2_000_000,
+        items: [goods(2_000_000)],
+      }),
+    ).resolves.toEqual([['COMPRAS', 2_000_000, 50_000]]);
+  });
+
+  it('mercancía bajo la base mínima, o sin concepto de compras, no toma otra tarifa', async () => {
+    await expect(
+      practiced([COMPRAS, HONORARIOS_PN], { base: 100_000, items: [goods(100_000)] }),
+    ).resolves.toEqual([]);
+    await expect(
+      practiced([ARRIENDO], { base: 2_000_000, items: [goods(2_000_000)] }),
+    ).resolves.toEqual([]);
+  });
+
+  it('una compra mixta retiene cada parte con lo suyo y suma la base con su descuento', async () => {
+    await expect(
+      practiced([COMPRAS, SERVICIOS, ARRIENDO], {
+        base: 2_700_000,
+        items: [goods(2_000_000), service(1_000_000)],
+      }),
+    ).resolves.toEqual([
+      ['COMPRAS', 1_800_000, 45_000],
+      ['SERVICIOS', 900_000, 36_000],
+    ]);
+  });
+
+  it('un único reteIVA cubre bienes y servicios en una sola línea', async () => {
+    await expect(
+      practiced([RETEIVA], {
+        base: 3_000_000,
+        ivaAmount: 570_000,
+        items: [
+          { ...goods(2_000_000), ivaAmount: 380_000 },
+          { ...service(1_000_000), ivaAmount: 190_000 },
+        ],
+      }),
+    ).resolves.toEqual([['RETEIVA', 570_000, 85_500]]);
+  });
+
+  it('sin saber qué se compró: Compras si existe; si no, el concepto que haya', async () => {
+    const items = [{ product_type: null, base: 2_000_000 }];
+    await expect(
+      practiced([COMPRAS, ARRIENDO, HONORARIOS_PN], { base: 2_000_000, items }),
+    ).resolves.toEqual([['COMPRAS', 2_000_000, 50_000]]);
+    await expect(
+      practiced([HONORARIOS_PN], { base: 2_000_000, items }),
+    ).resolves.toEqual([['HONORARIOS_PN', 2_000_000, 200_000]]);
   });
 });

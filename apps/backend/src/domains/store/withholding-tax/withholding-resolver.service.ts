@@ -94,6 +94,11 @@ export type EvaluateParams =
        * concepts are evaluated and gate (e) / applies_to filters them.
        */
       appliesTo?: string | string[];
+      /**
+       * Tipos que, si la organización no tiene NINGÚN concepto de esa
+       * operación, se evalúan con los que tenga en vez de no retener.
+       */
+      anyOperationIfNone?: WithholdingTypeValue[];
       tenant: TenantFiscalProfile;
       supplier: SupplierFiscalProfile;
     }
@@ -189,6 +194,17 @@ export class WithholdingResolverService {
     const { role, base, uvtValue, concepts } = params;
     const ivaAmount = Number(params.ivaAmount ?? 0);
     const appliesToSet = this.normalizeAppliesTo(params.appliesTo);
+    // Se mira si EXISTE un concepto de la operación, no si superó su base
+    // mínima: una compra por debajo de ella no retiene con otro concepto.
+    const anyOperation = new Set(
+      (role === 'practiced' ? (params.anyOperationIfNone ?? []) : []).filter(
+        (type) =>
+          !concepts.some(
+            (c) =>
+              c.withholding_type === type && appliesToSet?.has(c.applies_to),
+          ),
+      ),
+    );
     // Collect every concept that passes the gates, then keep AT MOST ONE per
     // withholding_type (deterministic selection below) to avoid double-applying
     // e.g. two retefuente concepts to the same operation.
@@ -201,7 +217,11 @@ export class WithholdingResolverService {
 
     for (const concept of concepts) {
       // Gate (d/c): applies_to must match the operation when a filter is given.
-      if (appliesToSet && !appliesToSet.has(concept.applies_to)) {
+      if (
+        appliesToSet &&
+        !appliesToSet.has(concept.applies_to) &&
+        !anyOperation.has(concept.withholding_type)
+      ) {
         continue;
       }
 
@@ -347,6 +367,7 @@ export class WithholdingResolverService {
           /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
           on_date?: string;
           appliesTo?: string | string[];
+          anyOperationIfNone?: WithholdingTypeValue[];
           tenant: TenantFiscalProfile;
           supplier: SupplierFiscalProfile;
           client?: ResolverDbClient;
@@ -438,6 +459,7 @@ export class WithholdingResolverService {
         uvtValue,
         concepts,
         appliesTo: context.appliesTo,
+        anyOperationIfNone: context.anyOperationIfNone,
         tenant: context.tenant,
         supplier: context.supplier,
       });

@@ -11,7 +11,10 @@ import {
   fiscalIssueDate,
   resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
-import { WithholdingFlowService } from './withholding-flow.service';
+import {
+  SufferedOperationItem,
+  WithholdingFlowService,
+} from './withholding-flow.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 
 /**
@@ -681,17 +684,17 @@ export class LateWithholdingService {
   }
 
   /**
-   * Fecha civil que decide qué versión de la tabla oficial le tocaba
-   * (QUI-1208): la del documento soporte o, sin él, la de la compra. `null` si
-   * no hay ninguna de su año gravable: rige la del cierre de ese año.
+   * Qué se compró y la fecha civil que decide qué versión de la tabla oficial
+   * le tocaba (QUI-1208): del documento soporte o, sin él, de la compra. Fecha
+   * `null` si no hay ninguna de su año gravable: rige la del cierre de ese año.
    *
    * Se lee en la tienda de la retención: con un solo NIT, el pago de una tienda
    * descuenta aplazadas de otra, y desde la que paga no se ve ese documento.
    */
-  private async documentDate(
+  private async documentFacts(
     late: LateRow,
     client?: Prisma.TransactionClient,
-  ): Promise<string | null> {
+  ): Promise<{ on_date: string | null; items: SufferedOperationItem[] }> {
     const db = client ?? this.prisma;
     return LateWithholdingService.inStoreOf(late, async () => {
       const timezone = await resolveStoreTimezoneOrDefault(
@@ -701,10 +704,26 @@ export class LateWithholdingService {
       if (late.invoice_id != null) {
         const invoice = await db.invoices.findFirst({
           where: { id: late.invoice_id, organization_id: late.organization_id },
-          select: { issue_date: true },
+          select: {
+            issue_date: true,
+            invoice_items: {
+              select: {
+                total_amount: true,
+                tax_amount: true,
+                product: { select: { product_type: true } },
+              },
+            },
+          },
         });
         if (invoice?.issue_date) {
-          return fiscalIssueDate(invoice.issue_date, timezone);
+          return {
+            on_date: fiscalIssueDate(invoice.issue_date, timezone),
+            items: (invoice.invoice_items ?? []).map((item) => ({
+              product_type: item.product?.product_type ?? null,
+              base: Number(item.total_amount) - Number(item.tax_amount),
+              ivaAmount: Number(item.tax_amount),
+            })),
+          };
         }
       }
       const purchase = await db.purchase_orders.findFirst({
@@ -712,12 +731,31 @@ export class LateWithholdingService {
           id: late.purchase_order_id,
           organization_id: late.organization_id,
         },
-        select: { supplier_invoice_date: true, order_date: true },
+        select: {
+          supplier_invoice_date: true,
+          order_date: true,
+          purchase_order_items: {
+            select: {
+              quantity_ordered: true,
+              unit_cost: true,
+              tax_amount: true,
+              products: { select: { product_type: true } },
+            },
+          },
+        },
       });
+      const items = (purchase?.purchase_order_items ?? []).map((item) => ({
+        product_type: item.products?.product_type ?? null,
+        base: Number(item.unit_cost ?? 0) * item.quantity_ordered,
+        ivaAmount: Number(item.tax_amount ?? 0),
+      }));
       const bought_at = purchase?.supplier_invoice_date ?? purchase?.order_date;
-      if (!bought_at) return null;
+      if (!bought_at) return { on_date: null, items };
       const on_date = fiscalIssueDate(bought_at, timezone);
-      return on_date.startsWith(`${late.year}-`) ? on_date : null;
+      return {
+        on_date: on_date.startsWith(`${late.year}-`) ? on_date : null,
+        items,
+      };
     });
   }
 
@@ -753,13 +791,14 @@ export class LateWithholdingService {
     counterparty_type: string | null;
   } | null> {
     try {
-      const on_date = await this.documentDate(late, client);
+      const { on_date, items } = await this.documentFacts(late, client);
       const resolution = await this.withholdingFlow.resolvePracticed({
         organization_id: late.organization_id,
         store_id: late.store_id,
         supplier_id: late.supplier_id,
         base: Number(late.base_amount),
         ivaAmount: Number(late.iva_amount),
+        items,
         year: late.year,
         ...(on_date ? { on_date } : {}),
         ...(client ? { client } : {}),

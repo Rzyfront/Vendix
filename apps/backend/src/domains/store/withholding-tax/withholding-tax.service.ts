@@ -22,11 +22,15 @@ import {
   zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
-import { WithholdingFlowService } from './withholding-flow.service';
+import {
+  SufferedOperationItem,
+  WithholdingFlowService,
+} from './withholding-flow.service';
 import {
   CreateWithholdingConceptDto,
   UpdateWithholdingConceptDto,
   PreviewWithholdingDto,
+  PreviewWithholdingItemDto,
   CalculationsQueryDto,
 } from './dto';
 import {
@@ -203,7 +207,8 @@ export class WithholdingTaxService {
       });
     }
 
-    // Por operación se practica UN solo concepto de cada tipo: uno nuevo
+    // Por operación se practica UN solo concepto de cada tipo (la compra le dice
+    // al motor si son bienes o servicios): otro de la misma operación
     // competiría con el que ya usa la organización y le cambiaría la retención.
     const rival = await this.prisma.withholding_concepts.findFirst({
       where: {
@@ -716,7 +721,6 @@ export class WithholdingTaxService {
     lines: WithholdingLine[];
     total_withholding: number;
   }> {
-    assertCivilDate(dto.on_date);
     const context = RequestContextService.getContext()!;
 
     // Fiscal gate (defense in depth): retefuente is an `accounting` subfeature.
@@ -742,8 +746,8 @@ export class WithholdingTaxService {
             supplier_id: dto.supplier_id ?? null,
             base: dto.base,
             ivaAmount: dto.ivaAmount,
+            items: await this.purchaseItems(dto.items ?? []),
             year: dto.year,
-            on_date: dto.on_date || undefined,
           })
         : await this.withholdingFlow.resolveSufferedByOperation({
             organization_id: context.organization_id!,
@@ -768,7 +772,6 @@ export class WithholdingTaxService {
                     },
                   ],
             year: dto.year,
-            on_date: dto.on_date || undefined,
           });
 
     const total_withholding = resolution.lines.reduce(
@@ -777,6 +780,30 @@ export class WithholdingTaxService {
     );
 
     return { lines: resolution.lines, total_withholding };
+  }
+
+  /** Líneas de la compra con el tipo del catálogo, igual que al causarla. */
+  private async purchaseItems(
+    items: PreviewWithholdingItemDto[],
+  ): Promise<SufferedOperationItem[]> {
+    const ids = [
+      ...new Set(items.flatMap((item) => (item.product_id ? [item.product_id] : []))),
+    ];
+    const products = ids.length
+      ? await this.prisma.products.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, product_type: true },
+        })
+      : [];
+    const type_by_id = new Map<number, string | null>(
+      products.map((p) => [p.id, p.product_type]),
+    );
+    return items.map((item) => ({
+      product_type:
+        type_by_id.get(item.product_id ?? 0) ?? item.product_type ?? null,
+      base: item.base,
+      ivaAmount: item.ivaAmount ?? 0,
+    }));
   }
 
   // ===== Apply Withholding to Invoice =====

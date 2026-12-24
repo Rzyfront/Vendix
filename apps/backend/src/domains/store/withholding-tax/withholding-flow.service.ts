@@ -15,6 +15,7 @@ import type { TenantFiscalProfile } from './withholding-resolver.service';
 import {
   WithholdingLine,
   WithholdingRoleValue,
+  WithholdingTypeValue,
 } from 'src/common/interfaces/withholding-breakdown.interface';
 
 /**
@@ -106,6 +107,9 @@ export interface PersistWithholdingContext {
   client?: WithholdingDbClient;
 }
 
+const roundMoney = (value: number): number =>
+  Math.round((value + Number.EPSILON) * 100) / 100;
+
 /**
  * Una línea/renglón de la venta, tal como cada llamador la tiene a mano: apenas
  * lo necesario para decidir el grupo (bien vs servicio) y aportar su base/IVA
@@ -124,6 +128,70 @@ export interface SufferedOperationItem {
   base: number;
   /** IVA atribuible a esta línea (reteIVA del grupo se calcula sobre esto). */
   ivaAmount?: number;
+}
+
+/** Parte de una compra que se retiene como una sola operación. */
+export interface PracticedOperation {
+  appliesTo: 'purchase' | 'service';
+  base: number;
+  ivaAmount: number;
+  anyOperationIfNone: WithholdingTypeValue[];
+}
+
+/**
+ * QUI-1208 — separa una compra en bienes y servicios, con la misma regla que la
+ * venta (solo `service` es servicio). Sin esto competían todos los conceptos y
+ * la mercancía podía salir con la tarifa de arriendo u honorarios.
+ *
+ * Las líneas dan la proporción y los grupos suman exactamente `base` e
+ * `ivaAmount`, que ya traen el descuento general.
+ *
+ * ReteIVA y reteICA suelen ser un solo concepto para todo: si no hay uno de la
+ * operación, siguen con el que exista. La retefuente también, pero solo cuando
+ * ninguna línea dice qué se compró (documento soporte escrito a mano).
+ */
+export function splitPracticedOperations(params: {
+  base: number;
+  ivaAmount?: number;
+  items: SufferedOperationItem[];
+}): PracticedOperation[] {
+  const base = Number(params.base) || 0;
+  const ivaAmount = Number(params.ivaAmount) || 0;
+  const { items } = params;
+  const isService = (item: SufferedOperationItem) =>
+    item.product_type === 'service';
+  const share = (value: (item: SufferedOperationItem) => number): number => {
+    const sum = (rows: SufferedOperationItem[]) =>
+      rows.reduce((acc, item) => acc + Math.max(value(item) || 0, 0), 0);
+    const total = sum(items);
+    return total > 0 ? sum(items.filter(isService)) / total : 0;
+  };
+
+  const anyOperationIfNone: WithholdingTypeValue[] = ['reteiva', 'reteica'];
+  if (items.length > 0 && items.every(isService)) {
+    return [{ appliesTo: 'service', base, ivaAmount, anyOperationIfNone }];
+  }
+
+  const service_base = roundMoney(base * share((i) => Number(i.base)));
+  const service_iva = roundMoney(ivaAmount * share((i) => Number(i.ivaAmount)));
+  const goods: PracticedOperation = {
+    appliesTo: 'purchase',
+    base: roundMoney(base - service_base),
+    ivaAmount: roundMoney(ivaAmount - service_iva),
+    anyOperationIfNone: items.some((item) => item.product_type)
+      ? anyOperationIfNone
+      : [...anyOperationIfNone, 'retefuente'],
+  };
+  if (service_base <= 0) return [{ ...goods, ivaAmount }];
+  return [
+    goods,
+    {
+      appliesTo: 'service',
+      base: service_base,
+      ivaAmount: service_iva,
+      anyOperationIfNone,
+    },
+  ];
 }
 
 /**
@@ -370,7 +438,12 @@ export class WithholdingFlowService {
     supplier_id?: number | null;
     base: number;
     ivaAmount?: number;
-    appliesTo?: string | string[];
+    /**
+     * Líneas de la compra: separan bienes de servicios (ver
+     * {@link splitPracticedOperations}). Solo dan la proporción; el valor
+     * retenido sale de `base` e `ivaAmount`.
+     */
+    items: SufferedOperationItem[];
     year?: number;
     /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
     on_date?: string;
@@ -413,22 +486,38 @@ export class WithholdingFlowService {
       supplier.person_type,
     );
 
-    const lines = await this.resolver.resolve({
-      role: 'practiced',
-      organization_id: params.organization_id,
-      base: params.base,
-      ivaAmount: params.ivaAmount,
-      year,
-      on_date,
-      appliesTo: params.appliesTo,
-      tenant,
-      supplier: {
-        tax_regime: supplier.tax_regime,
-        person_type: supplier.person_type,
-        is_self_withholder: supplier.is_self_withholder,
-      },
-      client: params.client,
-    });
+    // Secuencial a propósito: `client` suele ser un `tx` interactivo.
+    const lines: WithholdingLine[] = [];
+    for (const operation of splitPracticedOperations(params)) {
+      const resolved = await this.resolver.resolve({
+        role: 'practiced',
+        organization_id: params.organization_id,
+        base: operation.base,
+        ivaAmount: operation.ivaAmount,
+        year,
+        on_date,
+        appliesTo: operation.appliesTo,
+        anyOperationIfNone: operation.anyOperationIfNone,
+        tenant,
+        supplier: {
+          tax_regime: supplier.tax_regime,
+          person_type: supplier.person_type,
+          is_self_withholder: supplier.is_self_withholder,
+        },
+        client: params.client,
+      });
+      for (const line of resolved) {
+        // Un mismo concepto (reteIVA) puede cubrir bienes y servicios: una sola
+        // línea, porque el cálculo es único por compra y concepto.
+        const same = lines.find((l) => l.concept_id === line.concept_id);
+        if (same && line.concept_id !== undefined) {
+          same.base = roundMoney(same.base + line.base);
+          same.amount = roundMoney(same.amount + line.amount);
+        } else {
+          lines.push({ ...line });
+        }
+      }
+    }
 
     const uvt_value_used = await this.safeUvtValue(
       params.organization_id,

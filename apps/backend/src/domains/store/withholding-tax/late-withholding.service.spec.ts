@@ -292,6 +292,35 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       expect(resolvePracticed.mock.calls[0][0].on_date).toBe(on_date);
     });
 
+    it('dice al motor qué se compró: del documento soporte o de la compra (QUI-1208)', async () => {
+      await seedPending();
+      db.client.invoices.findFirst.mockResolvedValueOnce({
+        issue_date: new Date('2027-03-10T00:00:00Z'),
+        invoice_items: [
+          { total_amount: 1190, tax_amount: 190, product: { product_type: 'service' } },
+          { total_amount: 500, tax_amount: 0, product: null },
+        ],
+      } as any);
+      await pay(100, 900, 10_000);
+      expect(resolvePracticed.mock.calls[0][0].items).toEqual([
+        { product_type: 'service', base: 1000, ivaAmount: 190 },
+        { product_type: null, base: 500, ivaAmount: 0 },
+      ]);
+
+      db.client.invoices.findFirst.mockResolvedValueOnce(null);
+      db.client.purchase_orders.findFirst.mockResolvedValueOnce({
+        supplier_invoice_date: null,
+        order_date: new Date('2027-02-02T15:00:00Z'),
+        purchase_order_items: [
+          { quantity_ordered: 3, unit_cost: 200, tax_amount: 114, products: { product_type: 'physical' } },
+        ],
+      } as any);
+      await pay(100, 901, 10_000);
+      expect(resolvePracticed.mock.calls[1][0].items).toEqual([
+        { product_type: 'physical', base: 600, ivaAmount: 114 },
+      ]);
+    });
+
     it('si aún falta la UVT, el pago sigue sin descuento y la retención queda pendiente', async () => {
       await seedPending();
       resolvePracticed.mockRejectedValueOnce(uvtMissing());

@@ -36,7 +36,6 @@ import {
 import { PurchaseOrder } from '../../interfaces';
 import { WithholdingTaxService } from '../../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../../withholding-tax/interfaces/withholding.interface';
-import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
@@ -264,19 +263,25 @@ export class PopCartService {
           const supplierId = Number(state.supplierId ?? 0) || 0;
           const base = Number(state.summary.subtotal ?? 0) || 0;
           const ivaAmount = Number(state.summary.tax_amount ?? 0) || 0;
-          // La retención es la de la fecha de la compra, no la de hoy.
-          const onDate = toLocalDateString(state.orderDate);
-          return { supplierId, base, ivaAmount, onDate };
+          // Sin fecha: la orden se guarda con la de hoy, y esa es la que rige.
+          // Las líneas separan bienes de servicios (QUI-1208).
+          const items = state.items.map((item) => ({
+            ...(item.product.id > 0 ? { product_id: item.product.id } : {}),
+            product_type: item.prebulk_data?.product_type ?? null,
+            base: Math.max(Number(item.subtotal) || 0, 0),
+            ivaAmount: Math.max(Number(item.tax_amount) || 0, 0),
+          }));
+          return { supplierId, base, ivaAmount, items };
         }),
         distinctUntilChanged(
           (a, b) =>
             a.supplierId === b.supplierId &&
             a.base === b.base &&
             a.ivaAmount === b.ivaAmount &&
-            a.onDate === b.onDate,
+            JSON.stringify(a.items) === JSON.stringify(b.items),
         ),
         debounceTime(300),
-        switchMap(({ supplierId, base, ivaAmount, onDate }) => {
+        switchMap(({ supplierId, base, ivaAmount, items }) => {
           // Fiscal gate: retefuente is an `accounting` subfeature. Skip the
           // preview entirely when the tenant's accounting area is not ACTIVE/
           // LOCKED. `activeFiscalAreas()` already resolves store-vs-org by
@@ -294,7 +299,7 @@ export class PopCartService {
             supplier_id: supplierId,
             base,
             ivaAmount,
-            on_date: onDate,
+            items,
           });
         }),
         takeUntilDestroyed(this.destroyRef),

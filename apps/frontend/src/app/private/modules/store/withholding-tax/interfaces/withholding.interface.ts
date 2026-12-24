@@ -122,11 +122,9 @@ export interface PreviewWithholdingRequest {
   customer_id?: number;
   ivaAmount?: number;
   year?: number;
-  /** Fecha del documento ('YYYY-MM-DD'); sin ella rige hoy. */
-  on_date?: string;
   /**
-   * QUI-576 — sólo `role='suffered'`: grupos por tipo de operación (bienes /
-   * servicios), igual que el cobro del POS. Sin `items`, un solo grupo.
+   * QUI-576 — líneas por tipo de operación (bienes / servicios), igual que el
+   * cobro del POS o la compra. Sin `items`, un solo grupo.
    */
   items?: PreviewWithholdingItem[];
 }
@@ -135,6 +133,8 @@ export interface PreviewWithholdingRequest {
 export interface PreviewWithholdingItem {
   /** `products.product_type`; sólo `'service'` cuenta como servicio. */
   product_type?: string | null;
+  /** Compra: el servidor lee el tipo del catálogo. */
+  product_id?: number;
   base: number;
   ivaAmount?: number;
 }

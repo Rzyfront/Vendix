@@ -991,6 +991,9 @@ export class InvoiceFlowService {
           supplier_id,
           base,
           ivaAmount,
+          items: await this.buildSufferedOperationItems(
+            invoice.invoice_items ?? [],
+          ),
           year,
           on_date,
         });

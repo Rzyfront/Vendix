@@ -818,13 +818,11 @@ describe('PopCartService — QUI-891 la última línea eliminada no resucita', (
   });
 });
 
-describe('PopCartService — retención estimada con la fecha de la compra (QUI-1208)', () => {
-  it('envía la fecha de la compra y vuelve a calcular cuando cambia', async () => {
+describe('PopCartService — retención estimada por tipo de línea (QUI-1208)', () => {
+  it('envía las líneas para separar bienes de servicios, sin fecha: la orden se guarda con la de hoy', async () => {
     const preview = jasmine
       .createSpy('previewWithholding')
-      .and.callFake(({ on_date }: { on_date: string }) =>
-        of({ lines: [], total_withholding: on_date < '2027-01-01' ? 25 : 30 }),
-      );
+      .and.returnValue(of({ lines: [], total_withholding: 25 }));
     TestBed.configureTestingModule({
       providers: [
         PopCartService,
@@ -850,12 +848,11 @@ describe('PopCartService — retención estimada con la fecha de la compra (QUI-
       })
       .subscribe();
     await settle();
-    expect(preview.calls.mostRecent().args[0].on_date).toBe('2027-01-02');
-    expect(service.currentState.summary.withholding_amount).toBe(30);
-
-    service.setOrderDate(new Date(2026, 11, 30));
-    await settle();
-    expect(preview.calls.mostRecent().args[0].on_date).toBe('2026-12-30');
+    const request = preview.calls.mostRecent().args[0];
+    expect(request.items).toEqual([
+      { product_id: 1, product_type: null, base: 1000, ivaAmount: 0 },
+    ]);
+    expect(request.on_date).toBeUndefined();
     expect(service.currentState.summary.withholding_amount).toBe(25);
   });
 });
