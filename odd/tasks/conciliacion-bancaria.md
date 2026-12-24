@@ -1,0 +1,39 @@
+# Conciliación bancaria (QUI-1330)
+
+## Specs
+
+Como administrador de una tienda, quiero conciliar el extracto del banco contra mis libros (o contra mis ventas y gastos si no llevo contabilidad) para saber qué falta por explicar.
+
+- Interruptor por tienda `store_settings.settings.bank_reconciliation.enabled`, apagado sin clave. Apagado: todo igual que antes, también sus defectos.
+- Con contabilidad activa la diferencia es banco − saldo de la cuenta contable del banco. Sin ella se cruza con ventas y gastos y la pantalla no menciona libros.
+- Completar exige todo cruzado y diferencia cero. Cruzar y completar nunca crean asientos.
+- Lo completado antes se marca «Método anterior» (`closing_basis` nulo) y no se reabre.
+- Una cuenta que usan varias tiendas la concilia un responsable de la organización; las demás personas ven solo lo de su tienda, sin saldos.
+- Un traslado entre dos bancos propios es un solo asiento y soporta una línea en cada banco. Una venta o un gasto sirve una sola vez en toda la organización.
+- Bajo un solo NIT, el responsable de la organización compara con todo lo de la cuenta contable; la tienda, con la regla de los reportes (tienda de la línea), y se le avisa si hay registros que no ve.
+- La reversión de un asiento de otro periodo se muestra sin poder cruzarla. Si saldo inicial + movimientos ≠ saldo final, se avisa y se pueden corregir los dos saldos sin perder los cruces. Con contabilidad ese aviso no impide completar; sin ella sí, porque la diferencia sale de esos saldos.
+- Una línea del banco se cruza en una sola conciliación; en otra se ve sin poder elegirla. No se abren dos conciliaciones de la misma cuenta sobre los mismos días.
+- Lo cerrado se lee con lo que se cerró (`closing_basis`): `ledger`, `ledger_own` (había registros de la cuenta que la tienda no ve) o `sales`.
+- Un asiento contabilizado después de cerrar el periodo de su fecha se muestra en el siguiente como «De un periodo ya conciliado». No es obligatorio cruzarlo y el cruce automático no lo toma.
+- Lo cerrado con el método nuevo muestra solo lo que se cruzó. Lo que entra después no aparece ahí.
+- Un movimiento o registro de $0 no se exige cruzar.
+- Un movimiento del banco sin cruzar se puede eliminar desde la revisión de una conciliación abierta.
+- El contenido del extracto no va a los registros técnicos.
+
+Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`statement-reconciliation.service.ts` es el flujo nuevo) y `apps/frontend/.../accounting/components/bank-reconciliation/`.
+
+## Tasks
+
+- [x] E0 · T0–T2: H1–H17 reproducidos; H1–H8, H12, H13 y H16 corregidos.
+- [ ] Leer PDF y Excel (H14).
+- [ ] Cruce de uno a varios, días vecinos y empates (H9, H10, H11).
+- [ ] Guardar quién completó, junto con el cierre con nota.
+- [ ] Ajustes, cuenta puente de recaudos, cierre con nota, reapertura e informe (H15, H17).
+- [ ] Antes de encender el interruptor: cierre con nota (cubre un asiento de otro mes anulado después, un asiento con fecha de un mes ya conciliado que nunca pasó por el banco y, sin contabilidad, los reembolsos por transferencia y pagos a proveedores, que no se ofrecen para cruzar) y recorrido en navegador, en computador y celular.
+
+## Log
+
+- 2026-12-23 · E0. Hallazgos extra con el interruptor apagado: el cruce automático guarda un tipo que la base no conoce; «Siguiente» de la carga nunca se enciende; los botones llevan a `/store/accounting/...`, que no existe.
+- 2026-12-23 · Corrección 1: traslados entre bancos propios, uso simultáneo en dos bancos, reversiones de otro mes, asientos de la organización, aviso de cifras del extracto y opciones guardadas de la cuenta.
+- 2026-12-23 · Corrección 2: un depósito ya no concilia dos ventas, periodos abiertos sin solaparse, lo cerrado no cambia si se activa o apaga la contabilidad, gastos devueltos, borrar con bloqueo y aviso de registros no sumados al completar y después.
+- 2026-12-24 · Corrección 3: corregir saldos, asientos de un periodo ya conciliado a la vista, $0 sin exigir cruce, lo cerrado sin pendientes nuevos, eliminar movimientos y separador decimal según todo el archivo.

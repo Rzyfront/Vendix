@@ -957,6 +957,11 @@ jobs:
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
           src/domains/store/payroll/employees/employees.service.spec.ts
           src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
+          src/domains/store/accounting/bank-reconciliation/statement-matching.util.spec.ts
+          src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/bank-transactions.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/reconciliation-isolation.spec.ts
           src/domains/store/products/products-bulk.service.spec.ts
           src/domains/store/products/products.service.spec.ts
           src/domains/store/products/services/product-variant.service.spec.ts
@@ -1722,6 +1727,7 @@ jobs:
           --include='**/shared/utils/plan-itinerary.util.spec.ts'
           --include='**/public/service-page/service-page.util.spec.ts'
           --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
+          --include='**/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts'
           --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
           --include='**/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts'
           --include='**/store/payment-requests/interfaces/payment-request.interface.spec.ts'

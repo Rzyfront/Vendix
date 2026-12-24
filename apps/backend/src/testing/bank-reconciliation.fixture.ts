@@ -1,0 +1,419 @@
+import { Prisma } from '@prisma/client';
+import { matchesWhere } from './prisma-where-matcher';
+import { BankAccountsService } from '../domains/store/accounting/bank-reconciliation/bank-accounts.service';
+import { BankReconciliationAccessService } from '../domains/store/accounting/bank-reconciliation/bank-reconciliation-access.service';
+import { ReconciliationMatchingService } from '../domains/store/accounting/bank-reconciliation/reconciliation-matching.service';
+import { ReconciliationService } from '../domains/store/accounting/bank-reconciliation/reconciliation.service';
+import { StatementReconciliationService } from '../domains/store/accounting/bank-reconciliation/statement-reconciliation.service';
+
+/**
+ * QUI-1330 — base en memoria de la conciliación bancaria: los servicios reales,
+ * viejos y nuevos, sobre las mismas filas. Los `where` se evalúan de verdad
+ * (`matchesWhere`), así que un filtro de tienda olvidado hace fallar la prueba.
+ */
+
+type Row = Record<string, any>;
+
+export const day = (value: string) => new Date(`${value}T00:00:00.000Z`);
+const money = (value: number) => new Prisma.Decimal(value);
+
+export const STORE = 10;
+export const SISTER_STORE = 20;
+export const ORGANIZATION = 1;
+export const BANK_LEDGER_ACCOUNT = 1110;
+
+export class BankReconciliationWorld {
+  enabled = true;
+  accounting = true;
+  fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE';
+  store_id = STORE;
+
+  readonly tables: Record<string, Row[]> = {
+    bank_accounts: [],
+    bank_transactions: [],
+    bank_reconciliations: [],
+    bank_reconciliation_matches: [],
+    accounting_entries: [],
+    payments: [],
+    expenses: [],
+    stores: [
+      { id: STORE, organization_id: ORGANIZATION, is_active: true },
+      { id: SISTER_STORE, organization_id: ORGANIZATION, is_active: true },
+    ],
+  };
+
+  readonly prisma: Row;
+  readonly access: BankReconciliationAccessService;
+  readonly statement: StatementReconciliationService;
+  readonly reconciliations: ReconciliationService;
+  readonly matching: ReconciliationMatchingService;
+
+  constructor() {
+    this.prisma = this.buildPrisma();
+    const scope: any = {
+      getFiscalScope: () => Promise.resolve(this.fiscal_scope),
+    };
+    const gate: any = {
+      isAreaEnabled: () => Promise.resolve(this.accounting),
+    };
+    const accounts = {
+      findOne: (id: number) => {
+        const account = this.tables.bank_accounts.find((row) => row.id === id);
+        return Promise.resolve({ ...account, can_edit: true });
+      },
+      updateBalance: () => Promise.resolve(),
+    } as unknown as BankAccountsService;
+    this.access = new BankReconciliationAccessService(
+      this.prisma as any,
+      scope,
+      gate,
+    );
+    this.statement = new StatementReconciliationService(
+      this.prisma as any,
+      accounts,
+      this.access,
+    );
+    this.reconciliations = new ReconciliationService(
+      this.prisma as any,
+      accounts,
+      scope,
+      this.statement,
+    );
+    this.matching = new ReconciliationMatchingService(
+      this.prisma as any,
+      this.reconciliations,
+      this.statement,
+    );
+  }
+
+  // ─── Datos ─────────────────────────────────────────────────────────
+
+  account(overrides: Row = {}): Row {
+    return this.add('bank_accounts', {
+      id: 100,
+      organization_id: ORGANIZATION,
+      store_id: STORE,
+      name: 'Bancolombia',
+      status: 'active',
+      opening_balance: money(0),
+      chart_account_id: BANK_LEDGER_ACCOUNT,
+      available_in_all_stores: true,
+      store_assignments: [],
+      column_mapping: null,
+      ...overrides,
+    });
+  }
+
+  line(
+    id: number,
+    date: string,
+    amount: number,
+    type: 'credit' | 'debit' = 'credit',
+    overrides: Row = {},
+  ): Row {
+    return this.add('bank_transactions', {
+      id,
+      bank_account_id: 100,
+      store_id: STORE,
+      transaction_date: day(date),
+      description: `Movimiento ${id}`,
+      amount: money(amount),
+      type,
+      is_reconciled: false,
+      external_id: null,
+      ...overrides,
+    });
+  }
+
+  /** Asiento que toca la cuenta del banco: positivo entra, negativo sale. */
+  entry(id: number, date: string, amount: number, overrides: Row = {}): Row {
+    return this.add('accounting_entries', {
+      id,
+      organization_id: ORGANIZATION,
+      store_id: STORE,
+      entry_number: `AE-${id}`,
+      entry_date: day(date),
+      description: `Asiento ${id}`,
+      status: 'posted',
+      source_type: 'manual',
+      source_id: null,
+      accounting_entry_lines: [
+        {
+          account_id: BANK_LEDGER_ACCOUNT,
+          debit_amount: money(Math.max(amount, 0)),
+          credit_amount: money(Math.max(-amount, 0)),
+        },
+      ],
+      ...overrides,
+    });
+  }
+
+  payment(id: number, at: string, amount: number, overrides: Row = {}): Row {
+    return this.add('payments', {
+      id,
+      amount: money(amount),
+      state: 'succeeded',
+      paid_at: new Date(at),
+      created_at: new Date(at),
+      bank_account_id: 100,
+      gateway_reference: null,
+      orders: {
+        order_number: `V-${id}`,
+        store_id: STORE,
+        stores: { organization_id: ORGANIZATION },
+      },
+      store_payment_method: {
+        display_name: 'Transferencia',
+        system_payment_method: { type: 'bank_transfer' },
+      },
+      ...overrides,
+    });
+  }
+
+  expense(id: number, date: string, amount: number, overrides: Row = {}): Row {
+    return this.add('expenses', {
+      id,
+      organization_id: ORGANIZATION,
+      store_id: STORE,
+      amount: money(amount),
+      state: 'paid',
+      description: `Gasto ${id}`,
+      paid_at: null,
+      expense_date: day(date),
+      ...overrides,
+    });
+  }
+
+  reconciliation(overrides: Row = {}): Row {
+    return this.add('bank_reconciliations', {
+      id: 1,
+      bank_account_id: 100,
+      period_start: day('2026-11-01'),
+      period_end: day('2026-11-30'),
+      opening_balance: money(0),
+      statement_balance: money(0),
+      reconciled_balance: money(0),
+      difference: money(0),
+      status: 'draft',
+      closing_basis: null,
+      book_balance: null,
+      ...overrides,
+    });
+  }
+
+  private add(table: string, row: Row): Row {
+    this.tables[table].push(row);
+    return row;
+  }
+
+  // ─── Prisma en memoria ─────────────────────────────────────────────
+
+  private readonly relations: Record<string, Record<string, (row: Row) => any>> =
+    {
+      bank_reconciliations: {
+        bank_account: (row) => this.byId('bank_accounts', row.bank_account_id),
+        matches: (row) =>
+          this.where('bank_reconciliation_matches', {
+            reconciliation_id: row.id,
+          }),
+        _count: () => ({ matches: 0 }),
+      },
+      accounting_entries: {
+        accounting_entry_lines: (row) => this.linesOf(row),
+      },
+      bank_transactions: {
+        bank_reconciliation_matches: (row) =>
+          this.where('bank_reconciliation_matches', {
+            bank_transaction_id: row.id,
+          }),
+      },
+      bank_reconciliation_matches: {
+        bank_transaction: (row) =>
+          this.byId('bank_transactions', row.bank_transaction_id),
+        reconciliation: (row) =>
+          this.byId('bank_reconciliations', row.reconciliation_id),
+        accounting_entry: (row) =>
+          this.byId('accounting_entries', row.accounting_entry_id),
+        payment: (row) => this.byId('payments', row.payment_id),
+        expense: (row) => this.byId('expenses', row.expense_id),
+      },
+    };
+
+  /** Líneas de un asiento, con su tienda y su encabezado. */
+  private linesOf(entry: Row): Row[] {
+    return entry.accounting_entry_lines.map((line: Row) => {
+      const copy = { store_id: null, ...line };
+      return Object.defineProperty(copy, 'entry', {
+        enumerable: false,
+        get: () => this.view('accounting_entries', entry),
+      });
+    });
+  }
+
+  /** Copia con relaciones perezosas: no se expanden al copiar la fila. */
+  private view(table: string, row: Row): Row {
+    const copy = { ...row };
+    for (const [name, read] of Object.entries(this.relations[table] ?? {})) {
+      Object.defineProperty(copy, name, {
+        enumerable: false,
+        get: () => read(row),
+      });
+    }
+    return copy;
+  }
+
+  private byId(table: string, id: number | null): Row | null {
+    const row = id && this.tables[table].find((item) => item.id === id);
+    return row ? this.view(table, row) : null;
+  }
+
+  where(table: string, where: Row = {}): Row[] {
+    return this.tables[table]
+      .map((row) => this.view(table, row))
+      .filter((row) => matchesWhere(row, where));
+  }
+
+  /**
+   * Un campo que no está en el esquema hace fallar la consulta real; aquí
+   * también. Solo el flujo nuevo: el de siempre pide `users.user_name`, que no
+   * existe, y esa falla se conserva mientras el interruptor esté apagado.
+   */
+  private assertFields(table: string, args: Row = {}): void {
+    if (!this.enabled) return;
+    const check = (model_name: string, fields: Row = {}) => {
+      const model = Prisma.dmmf.datamodel.models.find(
+        (item) => item.name === model_name,
+      );
+      for (const [name, value] of Object.entries(fields)) {
+        if (name === '_count') continue;
+        const field = model?.fields.find((item) => item.name === name);
+        if (!field) throw new Error(`Campo inexistente: ${model_name}.${name}`);
+        if (value && typeof value === 'object') {
+          check(field.type, { ...value.select, ...value.include });
+        }
+      }
+    };
+    check(table, { ...args.select, ...args.include });
+  }
+
+  private model(table: string, scope: () => Row) {
+    // Una lista pedida con su propio `where` llega filtrada, como en Prisma.
+    const project = (row: Row, args: Row) => {
+      const fields = { ...args.select, ...args.include };
+      for (const [name, value] of Object.entries<any>(fields)) {
+        if (!value?.where) continue;
+        const items = row[name].filter((item: Row) =>
+          matchesWhere(item, value.where),
+        );
+        Object.defineProperty(row, name, { value: items });
+      }
+      return row;
+    };
+    const read = (where?: Row) =>
+      this.where(table, { AND: [where ?? {}, scope()] });
+    const raw = (id: number) =>
+      this.tables[table].find((item) => item.id === id) as Row;
+    const create = (data: Row) => {
+      const id = Math.max(0, ...this.tables[table].map((row) => row.id)) + 1;
+      // Valor por defecto de la columna en la base.
+      const defaults =
+        table === 'bank_reconciliations' ? { status: 'draft' } : {};
+      return this.view(table, this.add(table, { id, ...defaults, ...data }));
+    };
+    return {
+      findMany: async (args: Row = {}) => {
+        this.assertFields(table, args);
+        return read(args.where).map((row) => project(row, args));
+      },
+      findFirst: async ({ where, orderBy, ...args }: Row = {}) => {
+        this.assertFields(table, args);
+        const rows = read(where);
+        // El último criterio primero: el orden estable respeta los demás.
+        for (const order of [orderBy ?? []].flat().reverse()) {
+          const [key, direction] = Object.entries(order)[0];
+          const sign = direction === 'desc' ? -1 : 1;
+          rows.sort((a, b) => sign * (Number(a[key]) - Number(b[key])));
+        }
+        return rows[0] ?? null;
+      },
+      count: async ({ where }: Row = {}) => read(where).length,
+      create: async ({ data, ...args }: Row) => {
+        this.assertFields(table, args);
+        return create(data);
+      },
+      createMany: async ({ data }: Row) => {
+        data.forEach(create);
+        return { count: data.length };
+      },
+      update: async ({ where, data, ...args }: Row) => {
+        this.assertFields(table, args);
+        return this.view(table, Object.assign(raw(where.id), data));
+      },
+      updateMany: async ({ where, data }: Row) => {
+        const rows = read(where);
+        rows.forEach((row) => Object.assign(raw(row.id), data));
+        return { count: rows.length };
+      },
+      delete: async ({ where }: Row) => {
+        const index = this.tables[table].indexOf(raw(where.id));
+        return this.tables[table].splice(index, 1)[0];
+      },
+      deleteMany: async ({ where }: Row) => {
+        const ids = read(where).map((row) => row.id);
+        this.tables[table] = this.tables[table].filter(
+          (row) => !ids.includes(row.id),
+        );
+        return { count: ids.length };
+      },
+    };
+  }
+
+  private buildPrisma(): Row {
+    // El cliente real agrega solo la tienda de la sesión (o la entidad
+    // fiscal en los asientos); `withoutScope` no agrega nada.
+    const scopes: Record<string, () => Row> = {
+      payments: () => ({ orders: { store_id: this.store_id } }),
+      expenses: () => ({ store_id: this.store_id }),
+      accounting_entries: () =>
+        this.fiscal_scope === 'STORE' ? { store_id: this.store_id } : {},
+    };
+    const client: Row = {};
+    const unscoped: Row = {};
+    for (const table of Object.keys(this.tables)) {
+      client[table] = this.model(table, scopes[table] ?? (() => ({})));
+      unscoped[table] = this.model(table, () => ({}));
+    }
+    const entryLines = (where: Row): Row[] =>
+      this.where('accounting_entries', scopes.accounting_entries())
+        .flatMap((entry) => entry.accounting_entry_lines)
+        .filter((line: Row) => matchesWhere(line, where));
+    client.accounting_entry_lines = {
+      count: async ({ where }: Row) => entryLines(where).length,
+      aggregate: async ({ where }: Row) => {
+        const lines = entryLines(where);
+        const sum = (key: string) =>
+          lines.reduce(
+            (total: Prisma.Decimal, item: Row) => total.plus(item[key]),
+            money(0),
+          );
+        return {
+          _sum: {
+            debit_amount: sum('debit_amount'),
+            credit_amount: sum('credit_amount'),
+          },
+        };
+      },
+    };
+    client.store_settings = {
+      findFirst: async () => ({
+        settings: { bank_reconciliation: { enabled: this.enabled } },
+        stores: { timezone: 'America/Bogota' },
+      }),
+    };
+    client.withoutScope = () => unscoped;
+    client.$queryRaw = async () => [];
+    client.$transaction = async (run: (tx: Row) => Promise<unknown>) =>
+      run(client);
+    return client;
+  }
+}
