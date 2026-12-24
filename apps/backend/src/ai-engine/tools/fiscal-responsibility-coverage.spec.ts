@@ -114,7 +114,6 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/services.tools.ts': 'operation',
   'ai-engine/tools/domains/shipping.tools.ts': 'operation',
   'ai-engine/tools/domains/store-users.tools.ts': 'operation',
-  'ai-engine/tools/domains/stock-adjust.tools.ts': 'operation',
   'ai-engine/tools/domains/subscriptions.tools.ts': 'operation',
   'ai-engine/tools/domains/suppliers.tools.ts': 'operation',
   'ai-engine/tools/domains/tables.tools.ts': 'operation',
