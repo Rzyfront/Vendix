@@ -3316,10 +3316,13 @@ export class PurchaseOrdersService {
 
     // Flujos P1.3: a purchase order a flow governs is born held ("Pendiente de
     // aprobación"). The gate commits on its own; `approve` enforces it.
+    // Sin IVA confirmado el total aún puede subir: la solicitud sale al aprobar,
+    // con el valor final, y no se aprueba dos veces.
     const gateInput = await this.approvalGateInput(result.id);
-    const decision = gateInput
-      ? await requestApproval(this.prisma, gateInput)
-      : null;
+    const decision =
+      gateInput && !(await this.findUnconfirmedTax(this.prisma, result.id))
+        ? await requestApproval(this.prisma, gateInput)
+        : null;
 
     // Staff notice: the order is committed; it says whether it waits for approval.
     try {
@@ -4918,8 +4921,57 @@ export class PurchaseOrdersService {
         purchase_order_item_taxes: { select: { id: true } },
       },
     },
-    payment_schedules: { select: { id: true }, take: 1 },
-  } as const;
+    payment_schedules: {
+      where: { status: { in: ['planned', 'partial'] } },
+      orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
+      select: { id: true, amount: true, paid_amount: true },
+    },
+  } satisfies Prisma.purchase_ordersSelect;
+
+  /** El borrador y sus líneas sin respuesta de IVA, o `null` si no falta nada. */
+  private async findUnconfirmedTax(
+    db: any,
+    id: number,
+  ): Promise<{ order: any; lines: any[] } | null> {
+    const order = await db.purchase_orders.findUnique({
+      where: { id },
+      select: PurchaseOrdersService.TAX_CONFIRMATION_SELECT,
+    });
+    if (order?.status !== 'draft') return null;
+    const lines = (order.purchase_order_items ?? []).filter(hasUnconfirmedTax);
+    return lines.length > 0 ? { order, lines } : null;
+  }
+
+  /**
+   * Suma el IVA a las cuotas pendientes, según lo que falta por pagar de cada
+   * una, para que el calendario siga cubriendo la deuda. El centavo que sobre
+   * va en la última. Devuelve `false` si no hay cuotas pendientes.
+   */
+  private async addTaxToSchedules(
+    tx: any,
+    schedules: Array<{ id: number; amount: unknown; paid_amount: unknown }>,
+    addedTax: number,
+  ): Promise<boolean> {
+    const cents = (n: unknown) => Math.round(Number(n ?? 0) * 100);
+    const open = schedules
+      .map((s) => ({ ...s, due: cents(s.amount) - cents(s.paid_amount) }))
+      .filter((s) => s.due > 0);
+    const totalDue = open.reduce((sum, s) => sum + s.due, 0);
+    if (totalDue === 0) return false;
+    let left = cents(addedTax);
+    for (const [i, s] of open.entries()) {
+      const share =
+        i === open.length - 1
+          ? left
+          : Math.floor((cents(addedTax) * s.due) / totalDue);
+      left -= share;
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: s.id },
+        data: { amount: (cents(s.amount) + share) / 100 },
+      });
+    }
+    return true;
+  }
 
   /**
    * Freno único: toda orden pasa por aprobar antes de recibir, así que ninguna
@@ -4927,13 +4979,9 @@ export class PurchaseOrdersService {
    * aprobadas se siguen recibiendo igual.
    */
   private async assertTaxConfirmed(db: any, id: number): Promise<void> {
-    const order = await db.purchase_orders.findUnique({
-      where: { id },
-      select: PurchaseOrdersService.TAX_CONFIRMATION_SELECT,
-    });
-    if (order?.status !== 'draft') return;
-    const lines: any[] = (order.purchase_order_items ?? []).filter(hasUnconfirmedTax);
-    if (lines.length === 0) return;
+    const pending = await this.findUnconfirmedTax(db, id);
+    if (!pending) return;
+    const { order, lines } = pending;
     throw new VendixHttpException(
       ErrorCodes.PO_TAX_UNCONFIRMED_001,
       'Falta decir si esta compra lleva IVA. Confírmalo en Compras para aprobarla.',
@@ -5028,7 +5076,13 @@ export class PurchaseOrdersService {
       }
       addedTax = round2(addedTax);
       const total = round2(Number(order.total_amount ?? 0) + addedTax);
+      let schedulesRaised = false;
       if (addedTax > 0) {
+        schedulesRaised = await this.addTaxToSchedules(
+          tx,
+          order.payment_schedules,
+          addedTax,
+        );
         await tx.purchase_orders.update({
           where: { id },
           data: {
@@ -5045,10 +5099,9 @@ export class PurchaseOrdersService {
       return {
         lines: answered.map((l) => ({ line_id: l.id, tax_rate: rates.get(l.id)! })),
         total_amount: total,
-        warning:
-          addedTax > 0 && order.payment_schedules.length > 0
-            ? 'El calendario de pagos no se recalcula con el nuevo total: revísalo en la orden.'
-            : null,
+        warning: schedulesRaised
+          ? 'Las cuotas pendientes subieron para incluir el IVA.'
+          : null,
       };
     }, PO_TX_OPTIONS);
 

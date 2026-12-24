@@ -24,11 +24,13 @@ import { AccountsPayableService } from '../../accounts-payable/accounts-payable.
 import { VatResponsibilityService } from '@common/helpers/vat-responsibility.helper';
 
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { requestApproval } from '../../workflows/gates/approval-gate';
 
 // Flujos P1.3: no flow governs operations in these unit doubles.
 jest.mock('../../workflows/gates/approval-gate', () => ({
   ...jest.requireActual('../../workflows/gates/approval-gate'),
   operationIsGoverned: jest.fn(async () => false),
+  requestApproval: jest.fn(),
 }));
 
 
@@ -1673,6 +1675,7 @@ describe('PurchaseOrdersService.receive()', () => {
         tx.purchase_order_payments = {
           aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
         };
+        tx.purchase_order_payment_schedules = { update: jest.fn() };
         return { tx, order };
       };
 
@@ -1726,15 +1729,12 @@ describe('PurchaseOrdersService.receive()', () => {
       });
 
       it('con IVA suma el impuesto encima del costo, que no cambia', async () => {
-        const { tx, order } = setup([line(1, null), line(2, null)], {
-          payment_schedules: [{ id: 1 }],
-        });
+        const { tx, order } = setup([line(1, null), line(2, null)]);
         const out = await service.confirmLineTaxes(PO_ID, [
           { line_id: 1, tax_rate: 19 },
           { line_id: 2, tax_rate: 0 },
         ]);
-        expect(out).toMatchObject({ confirmed: 2, total_amount: 21900 });
-        expect(out.warning).toContain('calendario de pagos');
+        expect(out).toMatchObject({ confirmed: 2, total_amount: 21900, warning: null });
         const [{ where, data }] = tx.purchase_order_items.update.mock.calls[0];
         expect(where).toEqual({ id: 1 });
         expect(data).toMatchObject({ tax_rate: 19, tax_type: 'iva', tax_amount: 1900 });
@@ -1743,6 +1743,41 @@ describe('PurchaseOrdersService.receive()', () => {
           expect.objectContaining({ tax_type: 'iva', tax_rate: 19, tax_amount: 1900 }),
         ]);
         expect(order).toMatchObject({ tax_amount: 1900, total_amount: 21900 });
+      });
+
+      it('las cuotas pendientes suben con el IVA y siguen sumando la deuda', async () => {
+        // 20.000 en tres cuotas; la segunda ya tiene un abono de 2.000.
+        const { tx, order } = setup([line(1, null), line(2, null)], {
+          payment_schedules: [
+            { id: 1, amount: 6666.67, paid_amount: 0 },
+            { id: 2, amount: 6666.67, paid_amount: 2000 },
+            { id: 3, amount: 6666.66, paid_amount: 0 },
+          ],
+        });
+        const out = await service.confirmLineTaxes(PO_ID, [
+          { line_id: 1, tax_rate: 19 },
+          { line_id: 2, tax_rate: 5 },
+        ]);
+        expect(out.warning).toBe('Las cuotas pendientes subieron para incluir el IVA.');
+        const amounts = tx.purchase_order_payment_schedules.update.mock.calls.map(
+          ([{ where, data }]: any) => [where.id, data.amount],
+        );
+        expect(amounts).toEqual([
+          [1, 7555.55],
+          [2, 7288.89],
+          [3, 7555.56],
+        ]);
+        const sum = amounts.reduce((s: number, [, a]: any) => s + a, 0);
+        expect(sum).toBeCloseTo(order.total_amount, 2);
+      });
+
+      it('«no lleva» no mueve las cuotas', async () => {
+        const { tx } = setup([line(1, null)], {
+          payment_schedules: [{ id: 1, amount: 20000, paid_amount: 0 }],
+        });
+        const out = await service.confirmLineTaxes(PO_ID, [{ line_id: 1, tax_rate: 0 }]);
+        expect(out.warning).toBeNull();
+        expect(tx.purchase_order_payment_schedules.update).not.toHaveBeenCalled();
       });
 
       it('no pisa lo ya respondido ni toca una orden aprobada', async () => {
@@ -3908,6 +3943,26 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
         purchase_order_id: NEW_PO_ID,
       }),
     );
+  });
+
+  it.each([
+    ['sin IVA confirmado la solicitud espera a aprobar', null, 0],
+    ['con IVA confirmado la solicitud sale al crear', 19, 1],
+  ])('compra con aprobación: %s', async (_name, tax_rate, times) => {
+    const input = { operation: 'purchase_order.approve', entity_id: NEW_PO_ID };
+    jest.spyOn(service as any, 'approvalGateInput').mockResolvedValue(input);
+    (requestApproval as jest.Mock).mockClear().mockResolvedValue({ status: 'pending' });
+    prismaService.purchase_orders = {
+      findUnique: jest.fn().mockResolvedValue({
+        status: 'draft',
+        purchase_order_items: [{ id: 1, tax_rate, purchase_order_item_taxes: [] }],
+      }),
+    };
+
+    await runCreate(baseDto());
+
+    expect(requestApproval).toHaveBeenCalledTimes(times);
+    if (times) expect(requestApproval).toHaveBeenCalledWith(prismaService, input);
   });
 
   it('A.10: ignora el `status` del cliente; la orden nace en draft', async () => {
