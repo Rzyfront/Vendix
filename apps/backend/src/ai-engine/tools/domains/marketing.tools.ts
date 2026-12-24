@@ -523,6 +523,10 @@ export function createMarketingTools(
         }
         return {
           promotion_id: created.id,
+          // Es la línea que muestra la tarjeta aplicada.
+          summary: pending
+            ? `Promoción "${String(name).slice(0, 80)}" creada, pero NO se pudo activar: todavía no aplica en ventas.`
+            : resumen,
           resumen,
           ...(pending ? { next_step: pending } : {}),
           ...(resolved.skipped.length ? { apartados: resolved.skipped } : {}),

@@ -315,6 +315,11 @@ export interface ToolPreview {
    */
   fiscalResponsibility?: FiscalResponsibility;
   /**
+   * How many records the card changes, for tools that take a whole list. The
+   * batch adds them up to keep one approval within its limit.
+   */
+  affectedRecords?: number;
+  /**
    * What the card is showing, for a handler that must refuse whatever moved
    * between the proposal and the approval. The registry takes it out of the
    * preview and signs it with the arguments (`APPROVED_STATE_ARG`), so click,

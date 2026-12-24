@@ -33,6 +33,8 @@ import type { FiscalResponsibility } from '../../../../ai-engine/tools/interface
 export const WRITE_BATCH_MAX_STEPS = 25;
 /** D1: records affected across one batch (sum of each preview's reach). */
 export const WRITE_BATCH_MAX_RECORDS = 500;
+/** T22: list items (prices, order lines, stock…) one approval may cover. */
+export const WRITE_BATCH_MAX_LIST_ITEMS = 100;
 /**
  * A proposed batch not approved within this window expires. A day, like a
  * single plan: Vex keeps working while the person is away, so its card waits.

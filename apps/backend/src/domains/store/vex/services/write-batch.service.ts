@@ -13,6 +13,7 @@ import { PlanApprovalService } from './plan-approval.service';
 import { readInOrder } from '../../../../ai-engine/tools/parallel-reads';
 import { VexBlockService, type VexUiBlockView } from './vex-block.service';
 import {
+  WRITE_BATCH_MAX_LIST_ITEMS,
   WRITE_BATCH_MAX_RECORDS,
   WRITE_BATCH_MAX_STEPS,
   WRITE_BATCH_STALE_EXECUTING_MS,
@@ -257,12 +258,27 @@ export class WriteBatchService {
       ? context.permissions
       : (context.roles ?? []);
     const prepared: WriteBatchStepRecord[] = [];
+    const listItems: number[] = [];
     const checked = readInOrder(input.steps, (step, index) =>
       this.prepareStep(step, index + 1, granted, input.steps.length),
     );
     for await (const result of checked) {
       if ('refused' in result) return result;
       prepared.push(result.record);
+      listItems.push(result.listItems);
+    }
+    // Each list tool caps its own list; several lists still share ONE approval.
+    for (let i = 0; i < listItems.length; i += WRITE_BATCH_MAX_STEPS) {
+      const items = listItems
+        .slice(i, i + WRITE_BATCH_MAX_STEPS)
+        .reduce((sum, count) => sum + count, 0);
+      if (items > WRITE_BATCH_MAX_LIST_ITEMS) {
+        return {
+          refused: true,
+          reason: 'too_many_records',
+          explanation: `Estas listas suman ${items} elementos y caben ${WRITE_BATCH_MAX_LIST_ITEMS} por aprobación. No propuse el lote; propón primero una parte y sigue con la otra cuando la aprueben.`,
+        };
+      }
     }
 
     const totalRecords = prepared.reduce((n, s) => n + s.affected_records, 0);
@@ -362,7 +378,9 @@ export class WriteBatchService {
     order: number,
     granted: string[],
     stepCount: number,
-  ): Promise<{ record: WriteBatchStepRecord } | WriteBatchRefusal> {
+  ): Promise<
+    { record: WriteBatchStepRecord; listItems: number } | WriteBatchRefusal
+  > {
     const label = String(step?.label ?? step?.tool ?? '').trim();
     const where = fmtStep(order, label);
     const refuse = (
@@ -474,7 +492,9 @@ export class WriteBatchService {
         ? { fiscalResponsibility: consent.preview.fiscalResponsibility }
         : {}),
     };
+    const listItems = consent.preview.affectedRecords ?? 0;
     return {
+      listItems,
       record: {
         step_id: `s${order}`,
         order,
@@ -485,7 +505,7 @@ export class WriteBatchService {
         preview_hash: toolPreviewHash(consent.preview),
         tool_version: this.registry.getToolVersion(toolName),
         preview,
-        affected_records: estimateAffectedRecords(args),
+        affected_records: Math.max(estimateAffectedRecords(args), listItems),
         compensable: !!tool.compensate,
         status: 'pending',
       },

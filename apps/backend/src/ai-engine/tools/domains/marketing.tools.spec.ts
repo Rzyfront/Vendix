@@ -202,6 +202,8 @@ describe('marketing.tools · promociones y cupones', () => {
       expect(out.promotion_id).toBe(9);
       expect(out.resumen).toContain('sin activar');
       expect(out.next_step).toContain('No la crees otra vez');
+      // La tarjeta aplicada muestra `summary`: no puede decir solo «aplicado».
+      expect(out.summary).toContain('NO se pudo activar');
     });
 
     it('deshacer la pausa; un borrador no ofrece deshacer', async () => {

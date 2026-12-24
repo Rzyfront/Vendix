@@ -466,6 +466,28 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       expect(h.createMany).not.toHaveBeenCalled();
     });
 
+    it('varias listas no suman más de 100 elementos en una sola aprobación', async () => {
+      const listOf = (count: number) =>
+        jest.fn(async () => ({
+          preview: { status: 'ok', target: 'lista', changes: [], affectedRecords: count },
+        }));
+      const steps = [1, 2].map((n) => ({ tool: 't', arguments: { items: [] }, label: `Grupo ${n}` }));
+      const over = build({ t: writeTool() }, { previewForConsent: listOf(60) });
+      const refused: any = await run(() =>
+        over.service.propose({ conversationId: 1, goal: 'g', steps }),
+      );
+      expect(refused).toMatchObject({ refused: true, reason: 'too_many_records' });
+      expect(refused.explanation).toContain('suman 120');
+      expect(over.createMany).not.toHaveBeenCalled();
+
+      const fits = build({ t: writeTool() }, { previewForConsent: listOf(50) });
+      const accepted: any = await run(() =>
+        fits.service.propose({ conversationId: 1, goal: 'g', steps }),
+      );
+      expect(accepted.refused).toBeUndefined();
+      expect(fits.createMany.mock.calls[0][0].data[0].affected_records).toBe(100);
+    });
+
     it('accepts exactly 500 affected records', async () => {
       const h = build({ t: writeTool() });
       const res: any = await run(() =>

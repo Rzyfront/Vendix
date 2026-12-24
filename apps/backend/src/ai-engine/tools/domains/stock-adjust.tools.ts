@@ -1018,6 +1018,7 @@ export function createInventoryWriteTools(
           changes,
           message: [typeSummary(plan), ...warnings].join(' '),
           domain: 'inventory',
+          affectedRecords: plan.lines.length,
           approvedState: approvedStock(plan),
         };
       },

@@ -474,6 +474,10 @@ export function createBulkRecipeTools(
         .filter(Boolean)
         .join(' '),
       domain: DOMAIN,
+      affectedRecords: plan.lines.reduce(
+        (sum, line) => sum + line.ingredients.length,
+        0,
+      ),
       approvedState: Object.fromEntries(
         plan.lines.map((line) => [line.key, shapeOf(line)]),
       ),
