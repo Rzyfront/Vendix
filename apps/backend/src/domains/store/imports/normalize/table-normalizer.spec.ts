@@ -1404,6 +1404,39 @@ describe('TableNormalizer · row ledger (u6-21a)', () => {
     });
   });
 
+  it('what closes a report between two tables is a footer of the first one; a title is of the second (u6-21a)', () => {
+    const between = (text: string) =>
+      ledgers([
+        HEADER, // 1
+        ['A1', 'Gaseosa', '2.500'], // 2
+        ['A2', 'Agua', '1.800'], // 3
+        [], // 4 · blank
+        [text], // 5
+        [], // 6
+        ['Cliente', 'Celular'], // 7
+        ['Ana Gómez', '3109876543'], // 8
+        ['Juan Pérez', '3001234567'], // 9
+      ]);
+    const second = { received: 2, first_row: 8, last_row: 9, discarded: [] };
+    for (const footer of ['Generado por Siigo', 'Impreso el 24/12/2026', 'Página 1 de 1', 'Fin del reporte']) {
+      expect(between(footer)).toEqual([
+        {
+          received: 4,
+          first_row: 2,
+          last_row: 5,
+          discarded: [
+            { from: 4, to: 4, reason: 'blank' },
+            { from: 5, to: 5, reason: 'footer' },
+          ],
+        },
+        second,
+      ]);
+    }
+    for (const title of ['Clientes de Bogotá', 'Informe de clientes']) {
+      expect(between(title)).toEqual([{ received: 2, first_row: 2, last_row: 3, discarded: [] }, second]);
+    }
+  });
+
   it('a sheet without header receives every row; one with only its header, none', () => {
     expect(
       ledgers([

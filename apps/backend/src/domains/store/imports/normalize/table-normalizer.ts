@@ -33,6 +33,7 @@ import {
   buildHeaderNames,
   findHeaderIndex,
   isBlankLine,
+  isFooterLine,
   isHeaderBand,
   isTotalLine,
   lineKey,
@@ -448,9 +449,12 @@ export class TableNormalizerSession {
           );
     if (start !== null) {
       this.closeAfterTotal(segment);
+      // «Generado por…» between two tables closes the one above.
+      const closes = start === 1 && isFooterLine(filled[0].cells);
+      if (closes) this.skip(segment, filled[0], 'footer');
       this.decide(segment);
       segment.pending_blanks = [];
-      const sub = lines.slice(lines.indexOf(filled[0]));
+      const sub = lines.slice(lines.indexOf(filled[closes ? 1 : 0]));
       this.openSegment(sub, sub.indexOf(filled[start]));
       return;
     }
