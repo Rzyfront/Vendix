@@ -22,11 +22,11 @@ import {
   SpinnerComponent,
   StatsComponent,
   TableColumn,
-  ToastService,
   TooltipComponent,
 } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { ReportExportService } from '../../../../reports/services/report-export.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../../analytics/components/export-button/export-button.component';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
 import { LodgingFonturReport } from '../../interfaces/fontur.interface';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
@@ -80,6 +80,7 @@ const HELP = {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     RouterLink,
     SpinnerComponent,
     StatsComponent,
@@ -165,6 +166,7 @@ const HELP = {
               <app-icon name="help-circle" [size]="16" />
             </button>
           </app-tooltip>
+          <vendix-export-button barEnd [loading]="exporting()" [disabled]="!report()" (export)="export()" />
         </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
@@ -227,9 +229,8 @@ const HELP = {
 })
 export class HospitalityFonturPageComponent implements OnInit {
   private readonly reservationsService = inject(LodgingReservationsService);
-  private readonly exportService = inject(ReportExportService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly currency = inject(CurrencyFormatService);
-  private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly help = HELP;
@@ -262,13 +263,6 @@ export class HospitalityFonturPageComponent implements OnInit {
   ];
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      label: this.exporting() ? 'Exportando...' : 'Exportar a Excel',
-      icon: 'download',
-      action: 'export',
-      variant: 'outline',
-      disabled: this.exporting() || !this.report(),
-    },
     { label: 'Actualizar', icon: 'refresh-cw', action: 'refresh', variant: 'outline' },
   ]);
 
@@ -361,7 +355,6 @@ export class HospitalityFonturPageComponent implements OnInit {
 
   onActionClick(action: string): void {
     if (action === 'refresh') this.load();
-    if (action === 'export') this.export();
   }
 
   load(): void {
@@ -387,22 +380,12 @@ export class HospitalityFonturPageComponent implements OnInit {
 
   export(): void {
     const report = this.report();
-    if (this.exporting() || !report) return;
-    this.exporting.set(true);
-    this.reservationsService
-      .exportFontur(report.year, report.quarter)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          this.exporting.set(false);
-          this.exportService.downloadBlob(blob, `fontur_${report.year}_t${report.quarter}`);
-          this.toastService.success('Reporte de Fontur exportado');
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+    if (!report) return;
+    this.downloads.download(
+      this.reservationsService.exportFontur(report.year, report.quarter),
+      { base: 'fontur', range: { start_date: report.from, end_date: report.to } },
+      this.exporting,
+    );
   }
 
   private sumKind(kind: 'lodging' | 'other'): number | null {

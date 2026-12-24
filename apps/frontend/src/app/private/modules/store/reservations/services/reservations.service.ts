@@ -316,7 +316,7 @@ export class ReservationsService {
   }
 
   /** The optional body only matters for a booking with a deposit (A1); without it the booking is cancelled as always. */
-  cancelReservation(id: number, body: CancelBookingInput = {}): Observable<Booking> {
+  cancelReservation(id: number, body: CancelBookingInput = {}): Observable<Booking & { warnings?: string[] }> {
     return this.http.patch<any>(`${this.apiUrl}/${id}/cancel`, body).pipe(
       map((response) => response.data || response),
     );
@@ -351,7 +351,7 @@ export class ReservationsService {
   }
 
   /** What happens with the deposit of a booking that did not show up (S17). */
-  decideDeposit(id: number, body: DepositDecisionInput): Observable<{ action: DepositDecisionAction }> {
+  decideDeposit(id: number, body: DepositDecisionInput): Observable<{ action: DepositDecisionAction; warnings?: string[] }> {
     return this.http
       .post<any>(`${this.apiUrl}/${id}/deposit-decision`, body)
       .pipe(map((response) => response.data || response));

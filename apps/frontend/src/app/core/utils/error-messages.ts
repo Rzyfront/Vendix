@@ -152,6 +152,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya existe una cuenta de la organización con ese número, pero no está asignada a esta tienda. Asígnala desde Contabilidad → Bancos.',
   BANK_ACCOUNT_INVALID_ASSIGNMENT:
     'Selecciona al menos una tienda valida para asignar esta cuenta bancaria.',
+  EXP_FIND_001: 'El gasto ya no existe.',
+  EXP_RECEIPT_NOT_FOUND_001: 'El archivo del comprobante ya no está disponible.',
+  EXP_RECEIPT_UNAVAILABLE_001:
+    'No pudimos cargar el comprobante. Intenta de nuevo en un momento.',
+  EXP_RECEIPT_PREVIEW_001:
+    'Este PDF no se puede previsualizar aquí. Descárgalo para verlo.',
   PAYMENT_NOT_OWNED: 'No puedes operar este pago: pertenece a otra persona.',
   PRODUCT_VARIANT_MISMATCH: 'La variante seleccionada no corresponde al producto.',
   AUTH_TOKEN_001: 'Token inválido o expirado.',
@@ -361,7 +367,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
-    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda; anular la orden no devuelve el dinero de la pasarela.',
+    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda.',
   ORD_CANCEL_OPEN_TABLE_001:
     'Esta cuenta pertenece a una mesa abierta. Cierra o cobra la cuenta desde Mesas antes de cancelar la orden.',
   ORD_EMPTIED_REFUND_PENDING_001:
@@ -436,6 +442,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_REJECTED_001:
     'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  REFUND_CANCELLED_REJECTED_001:
+    'La pasarela no devolvió el dinero de esta venta cancelada. Puedes pedírselo otra vez, o devolvérselo al cliente por otro medio y usar «Resolver manualmente».',
+  REFUND_CANCELLED_UNRETURNED_001:
+    'Esta venta está cancelada y su dinero sigue sin devolverse, así que no se puede marcar como «Fallido». Devuélveselo al cliente y márcalo como «Completado».',
   REFUND_GATEWAY_IN_PROGRESS_001:
     'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
   ORD_CANCEL_GATEWAY_REFUND_001:
@@ -1575,7 +1585,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Caja registradora — transiciones de configuración (QUI-560)
   CASH_REGISTER_DISABLE_001:
-    'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas desde Caja Registradora antes de continuar.',
+    'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas en Finanzas › Cajas antes de continuar.',
 
   // Caja registradora — cierre contra un esperado rancio (QUI-572)
   CASH_SESSION_EXPECTED_STALE_001:

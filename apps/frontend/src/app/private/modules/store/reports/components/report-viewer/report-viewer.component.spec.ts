@@ -202,7 +202,10 @@ describe('ReportViewerComponent — acciones, error de carga y enlaces (FQ3)', (
     await fixture.whenStable();
 
     const comp = fixture.componentInstance;
-    expect(comp.exportActions().map((a) => a.label)).toEqual(['Exportar XLSX', 'Exportar PDF']);
+    // El Excel tiene su botón a la vista; el menú solo lleva el PDF.
+    expect(comp.exportActions().map((a) => a.label)).toEqual(['Exportar PDF']);
+    const excel = host.querySelector('vendix-export-button');
+    expect(excel).not.toBeNull();
     expect(host.querySelector('app-options-dropdown')).not.toBeNull();
 
     const xlsx = jasmine.createSpy('xlsx');
@@ -212,7 +215,7 @@ describe('ReportViewerComponent — acciones, error de carga y enlaces (FQ3)', (
     comp.onActionsDropdownClick('export-pdf');
     expect(pdf).toHaveBeenCalledTimes(1);
     expect(xlsx).not.toHaveBeenCalled();
-    comp.onActionsDropdownClick('export-xlsx');
+    excel!.dispatchEvent(new CustomEvent('export'));
     expect(xlsx).toHaveBeenCalledTimes(1);
   });
 

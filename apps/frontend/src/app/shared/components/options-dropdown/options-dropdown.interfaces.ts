@@ -70,6 +70,12 @@ export interface FilterConfig {
   countsAsActive?: boolean;
 
   /**
+   * Sólo `type: 'select'`: lista con búsqueda. Sin definir, un panel
+   * `adaptive` la activa cuando hay muchas opciones; los demás no.
+   */
+  searchable?: boolean;
+
+  /**
    * Checkbox opcional debajo del control principal, dentro del mismo bloque
    * del filtro. Ver `FilterCheckboxConfig`.
    */
@@ -94,6 +100,21 @@ export interface FilterConfig {
   timezone?: string | null;
   /** Sin fechas aplicadas, el selector queda vacío en vez de «Este Mes». */
   emptyWhenUnset?: boolean;
+  /** Calendario de rango (dos meses, atajos) en vez de período + fechas. */
+  calendar?: boolean;
+  /** Con `calendar`: elegir también hora inicial y final. */
+  withTime?: boolean;
+  /** Con `calendar`: aclaración visible dentro del calendario. */
+  calendarNote?: string;
+}
+
+/** Filtro activo que el panel `adaptive` muestra y deja quitar por separado. */
+export interface ActiveFilterChip {
+  key: string;
+  label: string;
+  value: string;
+  /** `false`: siempre tiene valor (p. ej. el período de un reporte). */
+  removable: boolean;
 }
 
 /**

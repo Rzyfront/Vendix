@@ -114,6 +114,19 @@ export async function lockRefundAndReadVoidNotice(
   return saved?.gateway_reversed === true;
 }
 
+/** Se canceló una venta y la pasarela no devolvió (o no confirmó) su pago. */
+export const CANCELLATION_UNRETURNED_EVENT = 'refund.cancellation_unreturned';
+
+export interface CancellationUnreturnedEvent {
+  store_id: number;
+  order_id: number;
+  order_number: string | null;
+  refund_id: number;
+  amount: number;
+  /** `true`: la pasarela todavía no confirma. `false`: no lo devolvió. */
+  awaiting_gateway: boolean;
+}
+
 /** La pasarela avisó que devolvió un pago que Vendix no tenía cerrado como devuelto por ella. */
 export const GATEWAY_VOID_NOTICED_EVENT = 'refund.gateway_void_noticed';
 

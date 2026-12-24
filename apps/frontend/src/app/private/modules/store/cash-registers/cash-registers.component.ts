@@ -46,6 +46,8 @@ import { InventoryLocation } from '../inventory/interfaces';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
 import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
 
+type CashRegistersTab = 'registers' | 'sessions' | 'closings';
+
 @Component({
   selector: 'app-cash-registers',
   standalone: true,
@@ -68,8 +70,8 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
   template: `
     <div class="w-full md:space-y-4">
       <app-sticky-header
-        title="Caja Registradora"
-        subtitle="Cajas y sesiones de la tienda"
+        title="Cajas"
+        subtitle="Cajas, sesiones y cierres"
         icon="monitor"
         [tabs]="tabs"
         [activeTab]="active_tab()"
@@ -187,46 +189,46 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
         </app-card>
       }
 
-      <!-- Tab: Sesiones -->
-      @if (active_tab() === 'sessions') {
+      <!-- Tabs: Sesiones (todas) y Cierres (solo cerradas) -->
+      @if (active_tab() !== 'registers') {
         <app-card [responsive]="true" [padding]="false">
           <!-- Sticky search header -->
           <app-list-search-bar
             offset="header-tabs"
-            [title]="'Historial de Sesiones (' + filtered_sessions().length + ')'"
-            placeholder="Buscar sesiones..."
+            [title]="session_view().title + ' (' + filtered_sessions().length + ')'"
+            [placeholder]="session_view().placeholder"
             [searchValue]="sessions_search_term()"
             (termChange)="onSessionsSearchChange($event)"
             [showOptions]="false"
           />
 
           <!-- Data View -->
-          @if (!is_loading_sessions() && filtered_sessions().length > 0) {
+          @if (!session_view().loading && filtered_sessions().length > 0) {
             <div class="px-2 pb-2 pt-3 md:p-4">
               <app-responsive-data-view
                 [data]="filtered_sessions()"
-                [columns]="sessions_table_columns"
-                [cardConfig]="sessions_card_config"
+                [columns]="session_view().columns"
+                [cardConfig]="session_view().card"
                 [actions]="sessions_table_actions"
-                [loading]="is_loading_sessions()"
-                emptyMessage="No hay sesiones registradas"
+                [loading]="session_view().loading"
+                [emptyMessage]="session_view().empty"
                 emptyIcon="clock"
               ></app-responsive-data-view>
             </div>
           }
 
           <!-- Loading State -->
-          @if (is_loading_sessions()) {
+          @if (session_view().loading) {
             <div class="p-4 md:p-6 text-center">
               <div
                 class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"
               ></div>
-              <p class="mt-2 text-text-secondary">Cargando sesiones...</p>
+              <p class="mt-2 text-text-secondary">Cargando...</p>
             </div>
           }
 
           <!-- Empty State -->
-          @if (!is_loading_sessions() && filtered_sessions().length === 0) {
+          @if (!session_view().loading && filtered_sessions().length === 0) {
             <div class="p-8 text-center">
               <div
                 class="w-12 h-12 mx-auto mb-3 rounded-full bg-gray-100 flex items-center justify-center"
@@ -239,15 +241,17 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
               </div>
               @if (sessions_search_term()) {
                 <p class="text-sm text-text-secondary">
-                  No se encontraron sesiones con ese criterio
+                  Sin resultados
                 </p>
               } @else {
                 <p class="text-sm text-text-secondary">
-                  No hay sesiones registradas
+                  {{ session_view().empty }}
                 </p>
-                <p class="text-xs text-gray-400 mt-1">
-                  Las sesiones aparecen al abrir una caja desde el POS
-                </p>
+                @if (active_tab() === 'sessions') {
+                  <p class="text-xs text-gray-400 mt-1">
+                    Las sesiones aparecen al abrir una caja desde el POS
+                  </p>
+                }
               }
             </div>
           }
@@ -420,9 +424,10 @@ export class CashRegistersComponent {
   readonly tabs: StickyHeaderTab[] = [
     { id: 'registers', label: 'Cajas', icon: 'monitor' },
     { id: 'sessions', label: 'Sesiones', icon: 'clock' },
+    { id: 'closings', label: 'Cierres', icon: 'lock' },
   ];
 
-  readonly active_tab = signal<'registers' | 'sessions'>('registers');
+  readonly active_tab = signal<CashRegistersTab>('registers');
 
   // Registers state (signals)
   readonly registers = signal<CashRegister[]>([]);
@@ -431,6 +436,11 @@ export class CashRegistersComponent {
   // Sessions state (signals)
   readonly sessions = signal<CashRegisterSession[]>([]);
   readonly is_loading_sessions = signal(false);
+
+  // Cierres: sesiones cerradas, pedidas aparte para que las abiertas no les
+  // quiten espacio en la página.
+  readonly closings = signal<CashRegisterSession[]>([]);
+  readonly is_loading_closings = signal(false);
 
   // Search
   readonly registers_search_term = signal('');
@@ -450,7 +460,8 @@ export class CashRegistersComponent {
 
   readonly filtered_sessions = computed(() => {
     const term = this.sessions_search_term().toLowerCase();
-    const data = this.sessions();
+    const data =
+      this.active_tab() === 'closings' ? this.closings() : this.sessions();
     if (!term) return data;
     return data.filter(
       (s) =>
@@ -778,6 +789,47 @@ export class CashRegistersComponent {
       val ? new Date(val).toLocaleDateString() : '-',
   };
 
+  private readonly closings_table_columns: TableColumn[] = [
+    ...this.sessions_table_columns.filter(
+      (column) => column.key !== 'opened_at' && column.key !== 'status',
+    ),
+    {
+      key: 'closed_at',
+      label: 'Cierre',
+      sortable: true,
+      priority: 2,
+      transform: (value: string) =>
+        value ? new Date(value).toLocaleDateString() : '-',
+    },
+  ];
+
+  private readonly closings_card_config: ItemListCardConfig = {
+    ...this.sessions_card_config,
+    footerKey: 'closed_at',
+    footerLabel: 'Cierre',
+  };
+
+  /** Lo que cambia entre las pestañas Sesiones y Cierres. */
+  readonly session_view = computed(() =>
+    this.active_tab() === 'closings'
+      ? {
+          title: 'Cierres',
+          placeholder: 'Buscar cierres...',
+          empty: 'No hay cierres registrados',
+          columns: this.closings_table_columns,
+          card: this.closings_card_config,
+          loading: this.is_loading_closings(),
+        }
+      : {
+          title: 'Historial de Sesiones',
+          placeholder: 'Buscar sesiones...',
+          empty: 'No hay sesiones registradas',
+          columns: this.sessions_table_columns,
+          card: this.sessions_card_config,
+          loading: this.is_loading_sessions(),
+        },
+  );
+
   sessions_table_actions: TableAction[] = [
     {
       label: 'Ver',
@@ -891,7 +943,8 @@ export class CashRegistersComponent {
 
   // Tab change handler
   onTabChange(tabId: string): void {
-    this.active_tab.set(tabId as 'registers' | 'sessions');
+    this.active_tab.set(tabId as CashRegistersTab);
+    if (tabId === 'closings') this.loadClosings();
   }
 
   // Search handlers
@@ -937,6 +990,24 @@ export class CashRegistersComponent {
           this.toast_service.error(extractApiErrorMessage(error));
           this.sessions.set([]);
           this.is_loading_sessions.set(false);
+        },
+      });
+  }
+
+  loadClosings(): void {
+    this.is_loading_closings.set(true);
+    this.cash_register_service
+      .getSessionHistory({ status: 'closed', limit: 50 })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.closings.set(result.data);
+          this.is_loading_closings.set(false);
+        },
+        error: (error: unknown) => {
+          this.toast_service.error(extractApiErrorMessage(error));
+          this.closings.set([]);
+          this.is_loading_closings.set(false);
         },
       });
   }

@@ -458,7 +458,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     // La pasarela no lo devolvió: se avisa y queda pendiente, sin asiento.
     expect(events.emit.mock.calls.filter(([name]) => name === 'refund.completed')).toHaveLength(0);
     const [done] = results.filter((r) => r.status === 'fulfilled') as PromiseFulfilledResult<any>[];
-    expect(done.value.warnings).toEqual([expect.stringContaining('Devuélvelo a mano')]);
+    expect(done.value.warnings).toEqual([expect.stringContaining('la pasarela no devolvió')]);
     // La tasa de devoluciones no lo cuenta: nunca fue una venta.
     const analytics: any = Object.assign(Object.create(FinancialAnalyticsService.prototype), { prisma });
     const from = new Date(run - 60_000);
@@ -467,6 +467,33 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     expect(await payByHand(orderId, order.refunds[0].id)).toEqual([]);
     expect((await unbooked()) - before).toBe(PRICE);
     expect(await analytics.aggregateRefundedSalesCancelled(storeId, from, new Date(Date.now() + 60_000))).toEqual(expect.any(Number));
+  });
+
+  it('la devolución quedó abierta y dos personas la piden otra vez a la vez: a la pasarela llega una sola', async () => {
+    const orderId = await onlineOrder('created', {
+      state: 'succeeded', paid_at: new Date(), transaction_id: `wompi-${run}-retry`,
+    });
+    await cancel(orderId);
+    const [refund] = (await snapshot(orderId)).refunds;
+    expect(refund.state).toBe('processing');
+    const identify = jest.spyOn(gateway, 'ensureWompiTransactionId').mockResolvedValue(`wompi-${run}-retry`);
+    const reverse = jest.spyOn(gateway, 'reversePaymentWithProcessor').mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return { status: 'succeeded', refundId: `void_wompi-${run}-retry`, gatewayResponse: {} };
+    });
+    const retry = () => asStaff(() => refundFlow.retryCancellationGatewayRefund(orderId, refund.id, userId));
+    try {
+      const results = await Promise.allSettled([retry(), retry()]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(reverse).toHaveBeenCalledTimes(1);
+    } finally {
+      reverse.mockRestore();
+      identify.mockRestore();
+    }
+    const after = await snapshot(orderId);
+    expect(after.refunds.map((r) => [Number(r.amount), r.state])).toEqual([[PRICE, 'completed']]);
+    expect(after.state).toBe('cancelled');
+    await expect(retry()).rejects.toMatchObject({ errorCode: 'REF_RESOLUTION_CONFLICT_001' });
   });
 
   it('productos reembolsados en efectivo y un pago en línea que entró tarde: «Cancelar» devuelve el de línea, sin asiento', async () => {

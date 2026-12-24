@@ -38,6 +38,7 @@ import { FiscalPeriodLifecycleService } from './fiscal-periods/fiscal-period-lif
 // Reports
 import { AccountingReportsController } from './reports/accounting-reports.controller';
 import { AccountingReportsService } from './reports/accounting-reports.service';
+import { ReportFilterLabelsService } from '../analytics/services/report-filter-labels.service';
 import { UnpostedDocumentsService } from './reports/unposted-documents.service';
 import { InventoryReconciliationService } from './reports/inventory-reconciliation.service';
 
@@ -132,6 +133,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     FiscalPeriodsService,
     FiscalPeriodLifecycleService,
     AccountingReportsService,
+    ReportFilterLabelsService,
     UnpostedDocumentsService,
     InventoryReconciliationService,
     AccountMappingService,
