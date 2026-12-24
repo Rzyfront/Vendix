@@ -61,6 +61,8 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       claimCount?: number;
       behaviors?: Record<string, Behavior>;
       compensate?: Record<string, any>;
+      /** Tools that set aside their own stale rows. */
+      revalidatesRows?: string[];
       persistThrowsOnRunning?: boolean;
       auditThrows?: boolean;
       /** The handler (registry `executeTool`) throws this for the tool. */
@@ -125,7 +127,11 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     });
     const registry = {
       canonicalName: (n: string) => n,
-      get: jest.fn((n: string) => ({ name: n, compensate: opts.compensate?.[n] })),
+      get: jest.fn((n: string) => ({
+        name: n,
+        compensate: opts.compensate?.[n],
+        revalidatesRows: opts.revalidatesRows?.includes(n),
+      })),
       executeTool,
       previewForConsent: opts.previewForConsent ?? jest.fn(),
     } as any;
@@ -276,6 +282,22 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
           summary: { applied: 0, message: BATCH_STEP_MESSAGES.stale },
         },
       });
+    });
+
+    it('una lista que aparta sola lo que cambió no vence completa; lo demás sí se compara', async () => {
+      const previewForConsent = jest
+        .fn()
+        .mockResolvedValue({ preview: { ...preview, target: 'otro' } });
+      const opts = { createdAt: OLD, previewForConsent, revalidatesRows: ['tool1'] };
+      const list = build({ ...opts, steps: steps() });
+      await approve(list, ['s1']);
+      expect(list.executeTool).toHaveBeenCalledTimes(1);
+      expect(previewForConsent).not.toHaveBeenCalled();
+
+      const mixed = build({ ...opts, steps: steps() });
+      await approve(mixed);
+      expect(previewForConsent).toHaveBeenCalledTimes(1);
+      expect(mixed.executeTool).not.toHaveBeenCalled();
     });
 
     it('keeps the card when the check itself could not run', async () => {

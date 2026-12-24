@@ -16,8 +16,10 @@ import {
 /**
  * Characters of every sheet plus its parameters. Growing more than 2 % fails:
  * trim other sheets first, or raise this number in the same PR saying why.
+ * 547_700: set_prices, create_purchase_orders and create_recipes do a whole
+ * list in one approval (they replace dozens of one-by-one calls).
  */
-const CATALOG_WEIGHT_BASE = 536_000;
+const CATALOG_WEIGHT_BASE = 547_700;
 const MAX_GROWTH = 0.02;
 
 /** Shared words (4+ letters) over all words of two sheets. */

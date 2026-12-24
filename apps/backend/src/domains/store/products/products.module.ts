@@ -8,6 +8,7 @@ import { createVariantTools } from '../../../ai-engine/tools/domains/variants.to
 import { createPricingTools } from '../../../ai-engine/tools/domains/pricing.tools';
 import { createProductWriteTools } from '../../../ai-engine/tools/domains/writes.tools';
 import { createProductTaxTools } from '../../../ai-engine/tools/domains/product-taxes.tools';
+import { createSetPricesTools } from '../../../ai-engine/tools/domains/set-prices.tools';
 import { SettingsService } from '../settings/settings.service';
 import { OfficialFiscalQueryService } from '../official-fiscal/official-fiscal-query.service';
 import { StoreOfficialFiscalModule } from '../official-fiscal/official-fiscal.module';
@@ -183,6 +184,11 @@ export class ProductsModule implements OnModuleInit {
         taxReview: this.taxReview,
         officialFiscal: this.officialFiscal,
       }),
+    );
+
+    // `set_prices`: precios de una lista o categoría en una sola aprobación.
+    this.toolRegistry.registerMany(
+      createSetPricesTools({ productsService: this.productsService }),
     );
   }
 }
