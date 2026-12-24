@@ -1,6 +1,9 @@
 # Vendix — Entorno de desarrollo local
 
 Monorepo npm workspaces (`apps/*`, `libs/*`) con backend NestJS, frontend Angular y app móvil Expo.
+Incluye además `apps/print`, la app de Windows para imprimir, que es Rust y no usa npm.
+
+**¿Qué app es cuál?** Ver [`apps/README.md`](apps/README.md).
 
 El entorno local es **híbrido** desde el 2026-08-30: la base de datos, Redis, el backend y nginx
 corren en Docker; el **frontend corre nativo en macOS**.

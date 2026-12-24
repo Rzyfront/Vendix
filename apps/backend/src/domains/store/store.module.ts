@@ -104,6 +104,7 @@ import { BulkImportModule } from './bulk-import/bulk-import.module';
 import { ImportsModule } from './imports/imports.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
+import { VendixPrintModule } from './vendix-print/vendix-print.module';
 import { PrintTemplateDesignModule } from './print-formats/vex-design/print-template-design.module';
 import { TemplatesModule } from './templates/templates.module';
 import { CrmModule } from './crm/crm.module';
@@ -224,6 +225,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ImportsModule,
     WeeklyReportModule,
     PrintFormatsModule,
+    VendixPrintModule,
     PrintTemplateDesignModule,
     TemplatesModule,
     CrmModule,

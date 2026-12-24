@@ -238,6 +238,9 @@ export const MODULE_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   settings_application: 'all',
   settings_support: 'all',
 
+  // ── Tools ────────────────────────────────────────────────────────────
+  tools_vendix_print: 'all',
+
   // ── Help ─────────────────────────────────────────────────────────────
   help: 'all',
   help_support: 'all',

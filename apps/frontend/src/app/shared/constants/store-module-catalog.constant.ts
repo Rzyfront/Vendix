@@ -234,6 +234,9 @@ export const MODULE_ROUTES: Record<string, string> = {
   settings_roles: '/admin/settings/roles',
   settings_cash_registers: '/admin/cash-registers',
 
+  // Herramientas
+  tools_vendix_print: '/admin/tools/vendix-print',
+
   // Ayuda
   help: '/admin/help/center',
   help_support: '/admin/help/support',

@@ -1,0 +1,203 @@
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { firstValueFrom, Observable } from 'rxjs';
+
+import { extractApiErrorMessage } from '../../../core/utils/api-error-handler';
+import { STORE_TIMEZONE } from '../../services/store-timezone.token';
+import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
+import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
+import { PrintJob } from '../../services/vendix-print/vendix-print.models';
+import { formatStoreDateTime } from '../../utils/date.util';
+import { BadgeComponent, BadgeVariant } from '../badge/badge.component';
+import { ButtonComponent } from '../button/button.component';
+import { DialogService } from '../dialog/dialog.service';
+import { SelectorComponent } from '../selector/selector.component';
+import { ToastService } from '../toast/toast.service';
+
+interface JobRow {
+  job: PrintJob;
+  when: string;
+  label: string;
+  tone: BadgeVariant;
+  detail: string | null;
+  /** Espera una decisión de la persona. */
+  open: boolean;
+  /** Pudo haber salido: primero hay que mirar la impresora. */
+  unconfirmed: boolean;
+  canRetry: boolean;
+  others: { value: number; label: string }[];
+}
+
+const STATUS: Record<PrintJob['status'], [string, BadgeVariant]> = {
+  pending: ['En cola', 'neutral'],
+  sent: ['Imprimiendo', 'info'],
+  printed: ['Impresa', 'success'],
+  failed: ['No salió', 'error'],
+  needs_review: ['Por verificar', 'warning'],
+  cancelled: ['Descartada', 'neutral'],
+};
+
+/** Impresiones con lo que se puede hacer con cada una. Nunca reimprime sola. */
+@Component({
+  selector: 'app-print-jobs-list',
+  standalone: true,
+  imports: [BadgeComponent, ButtonComponent, SelectorComponent],
+  template: `
+    <ul class="divide-y divide-border">
+      @for (row of rows(); track row.job.id) {
+        <li class="space-y-2 py-3" [attr.data-testid]="'print-job-' + row.job.id">
+          <div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+            <div class="min-w-0">
+              <p class="break-words text-sm font-semibold text-text-primary">{{ row.job.title }}</p>
+              <p class="text-xs text-text-secondary">
+                {{ row.job.printer.name }} · {{ row.when }}
+                @if (row.job.copies > 1) {
+                  · {{ row.job.copies }} copias
+                }
+              </p>
+            </div>
+            <app-badge [variant]="row.tone">{{ row.label }}</app-badge>
+          </div>
+          @if (row.detail) {
+            <p class="text-sm text-text-secondary">{{ row.detail }}</p>
+          }
+          @if (row.open) {
+            <div class="flex flex-wrap gap-2">
+              @if (row.unconfirmed) {
+                <app-button
+                  size="sm"
+                  variant="outline"
+                  [disabled]="busy() !== null"
+                  (clicked)="confirmPrinted(row.job)"
+                  >Sí salió</app-button
+                >
+              }
+              @if (row.canRetry) {
+                <app-button
+                  size="sm"
+                  [variant]="row.unconfirmed ? 'outline' : 'primary'"
+                  [disabled]="busy() !== null"
+                  [loading]="busy() === row.job.id"
+                  (clicked)="retry(row.job)"
+                  >{{ row.unconfirmed ? 'No salió, reintentar' : 'Reintentar' }}</app-button
+                >
+              }
+              @if (row.others.length) {
+                <app-button
+                  size="sm"
+                  variant="outline"
+                  [disabled]="busy() !== null"
+                  (clicked)="choosing.set(choosing() === row.job.id ? null : row.job.id)"
+                  >Usar otra impresora</app-button
+                >
+              }
+              <app-button
+                size="sm"
+                variant="ghost"
+                [disabled]="busy() !== null"
+                (clicked)="discard(row.job)"
+                >Descartar</app-button
+              >
+            </div>
+            @if (choosing() === row.job.id) {
+              <app-selector
+                label="¿En cuál impresora?"
+                placeholder="Elige una impresora"
+                [options]="row.others"
+                [disabled]="busy() !== null"
+                (valueChange)="retry(row.job, $event)"
+              />
+            }
+          }
+        </li>
+      }
+    </ul>
+  `,
+})
+export class PrintJobsListComponent {
+  private readonly api = inject(VendixPrintApiService);
+  private readonly live = inject(VendixPrintLiveService);
+  private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
+  private readonly timezone = inject(STORE_TIMEZONE);
+
+  readonly jobs = input.required<PrintJob[]>();
+  /** Algo cambió: quien muestra la lista la vuelve a pedir. */
+  readonly changed = output<void>();
+
+  protected readonly busy = signal<number | null>(null);
+  protected readonly choosing = signal<number | null>(null);
+
+  protected readonly rows = computed<JobRow[]>(() => {
+    const printers = this.live.summary()?.printers ?? [];
+    const tz = this.timezone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return this.jobs().map((job) => {
+      const waiting =
+        job.status === 'pending' &&
+        printers.find((p) => p.id === job.printer.id)?.is_online === false;
+      const failed = job.status === 'failed' || job.status === 'needs_review';
+      const [label, tone] = waiting
+        ? (['Equipo desconectado', 'warning'] as const)
+        : STATUS[job.status];
+      return {
+        job,
+        label,
+        tone,
+        when: formatStoreDateTime(job.created_at, tz),
+        detail: waiting
+          ? 'Saldrá sola si el equipo vuelve a conectarse antes de 30 minutos.'
+          : failed
+            ? job.error_message || 'La impresora no confirmó la impresión.'
+            : null,
+        open: failed || waiting,
+        unconfirmed: job.status === 'needs_review' && job.error_code === 'unconfirmed',
+        canRetry: failed && printers.some((p) => p.id === job.printer.id),
+        others: printers
+          .filter((p) => p.id !== job.printer.id)
+          .map((p) => ({
+            value: p.id,
+            label: `${p.name} (${p.agent_name}${p.is_online ? '' : ', desconectado'})`,
+          })),
+      };
+    });
+  });
+
+  protected retry(job: PrintJob, printerId?: string | number | null): Promise<void> {
+    return this.run(job, this.api.retry(job.id, Number(printerId) || undefined), (sent) =>
+      this.live.announceSent(sent),
+    );
+  }
+
+  protected confirmPrinted(job: PrintJob): Promise<void> {
+    return this.run(job, this.api.confirmPrinted(job.id));
+  }
+
+  protected async discard(job: PrintJob): Promise<void> {
+    const ok = await this.dialog.confirm({
+      title: 'Descartar impresión',
+      message: `«${job.title}» no se va a imprimir.`,
+      confirmText: 'Descartar',
+      cancelText: 'Volver',
+      confirmVariant: 'danger',
+    });
+    if (ok) await this.run(job, this.api.cancel(job.id));
+  }
+
+  private async run<T>(
+    job: PrintJob,
+    request: Observable<T>,
+    done: (result: T) => Promise<unknown> = () => this.live.refresh(),
+  ): Promise<void> {
+    if (this.busy() !== null) return;
+    this.busy.set(job.id);
+    try {
+      const result = await firstValueFrom(request);
+      this.choosing.set(null);
+      await done(result);
+    } catch (error) {
+      this.toast.error(extractApiErrorMessage(error));
+    } finally {
+      this.busy.set(null);
+      this.changed.emit();
+    }
+  }
+}

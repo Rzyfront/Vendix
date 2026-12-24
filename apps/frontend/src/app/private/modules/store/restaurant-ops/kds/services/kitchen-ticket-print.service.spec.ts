@@ -174,7 +174,7 @@ describe('KitchenTicketPrintService', () => {
       service().printCorrection(['60:correction:601:2:5']);
       await flush();
       expect(printViaGateway).toHaveBeenCalledOnceWith(
-        jasmine.objectContaining({ documentId: '60:correction:601:2:5', trigger: 'explicit' }),
+        jasmine.objectContaining({ documentId: '60:correction:601:2:5', trigger: 'explicit', quiet: true }),
       );
       expect(toast.warning).not.toHaveBeenCalled();
     });

@@ -880,6 +880,21 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     ],
   },
   {
+    // Aplicaciones que se instalan en los equipos de la tienda. Solo para quien
+    // las configura: el resto del personal resuelve las fallas de impresión desde
+    // el aviso del panel (`app-print-issues-notice`).
+    label: 'Herramientas',
+    icon: 'wrench',
+    children: [
+      {
+        label: 'Vendix Print',
+        icon: 'printer',
+        route: '/admin/tools/vendix-print',
+        panelUiKey: 'tools_vendix_print',
+      },
+    ],
+  },
+  {
     label: 'Ayuda',
     icon: 'help-circle',
     children: [

@@ -43,6 +43,16 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.api_v1_payroll_documents;
   }
 
+  // Vendix Print: the agent guard resolves a token BEFORE any tenant context
+  // exists (lookup by token_hash only); the sweep job visits every store.
+  get print_agents() {
+    return this.baseClient.print_agents;
+  }
+
+  get print_jobs() {
+    return this.baseClient.print_jobs;
+  }
+
   /** Copias públicas de imágenes: se consultan por ruta de S3, sin tienda. */
   get public_image_sizes() {
     return this.baseClient.public_image_sizes;
