@@ -1192,4 +1192,29 @@ export class GlobalPrismaService extends BasePrismaService {
   get lodging_inventory_blocks() {
     return this.baseClient.lodging_inventory_blocks;
   }
+
+  // QUI-1375 — Asistencia
+  get attendance_settings() {
+    return this.baseClient.attendance_settings;
+  }
+
+  get attendance_exclusions() {
+    return this.baseClient.attendance_exclusions;
+  }
+
+  get attendance_workdays() {
+    return this.baseClient.attendance_workdays;
+  }
+
+  get attendance_records() {
+    return this.baseClient.attendance_records;
+  }
+
+  get attendance_marks() {
+    return this.baseClient.attendance_marks;
+  }
+
+  get attendance_consents() {
+    return this.baseClient.attendance_consents;
+  }
 }

@@ -8,7 +8,7 @@ import {
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { startWith } from 'rxjs/operators';
+import { map, startWith } from 'rxjs/operators';
 import {
   FormBuilder,
   FormControl,
@@ -26,10 +26,15 @@ import {
   SettingToggleComponent,
   StickyHeaderActionButton,
   StickyHeaderComponent,
+  TaxInclusiveChipComponent,
   TextareaComponent,
   ToastService,
 } from '../../../../../../../shared/components/index';
 import { CurrencyInputDirective } from '../../../../../../../shared/directives/currency-input.directive';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { TaxCategory } from '../../../../products/interfaces';
+import { TaxesService } from '../../../../products/services/taxes.service';
+import { catalogInclusiveDefault } from '../../../../products/utils/product-tax-inclusive.util';
 
 import {
   AccessScheduleWindow,
@@ -38,7 +43,16 @@ import {
   UpdateGymPlanDto,
 } from '../../interfaces';
 import { MembershipPlansService } from '../../services';
+import { PlanTaxSummaryComponent } from '../../components/plan-tax-summary/plan-tax-summary.component';
+import {
+  planTaxBlockReason,
+  planTaxRate,
+  previewPlanTax,
+} from '../../utils/plan-tax.util';
 import { AccessScheduleEditorComponent } from '../../components/access-schedule-editor/access-schedule-editor.component';
+
+/** El selector no admite `null` como opción. */
+const NO_TAX = 0;
 
 interface PlanFormShape {
   code: FormControl<string>;
@@ -46,6 +60,8 @@ interface PlanFormShape {
   description: FormControl<string>;
   price: FormControl<number | null>;
   currency: FormControl<string>;
+  tax_category_id: FormControl<number>;
+  tax_is_inclusive: FormControl<boolean>;
   duration_days: FormControl<number | null>;
   access_limit_per_period: FormControl<number | null>;
   class_limit_per_period: FormControl<number | null>;
@@ -69,12 +85,16 @@ interface PlanFormShape {
     IconComponent,
     CurrencyInputDirective,
     AccessScheduleEditorComponent,
+    TaxInclusiveChipComponent,
+    PlanTaxSummaryComponent,
   ],
   templateUrl: './plan-form-page.component.html',
 })
 export class MembershipPlanFormPageComponent implements OnInit {
   private readonly fb = inject(FormBuilder);
   private readonly plansService = inject(MembershipPlansService);
+  private readonly taxesService = inject(TaxesService);
+  private readonly isVatBlocked = inject(AuthFacade).isVatBlocked;
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
@@ -106,6 +126,8 @@ export class MembershipPlanFormPageComponent implements OnInit {
     currency: this.fb.nonNullable.control('COP', {
       validators: [Validators.required],
     }),
+    tax_category_id: this.fb.nonNullable.control<number>(NO_TAX),
+    tax_is_inclusive: this.fb.nonNullable.control(false),
     duration_days: this.fb.nonNullable.control<number | null>(30, {
       validators: [Validators.required, Validators.min(1)],
     }),
@@ -128,6 +150,126 @@ export class MembershipPlanFormPageComponent implements OnInit {
     { initialValue: this.form.status },
   );
 
+  // ── Impuesto opcional ─────────────────────────────────────────────
+
+  private readonly formValue = toSignal(
+    this.form.valueChanges.pipe(map(() => this.form.getRawValue())),
+    { initialValue: this.form.getRawValue() },
+  );
+  private readonly taxes = signal<TaxCategory[]>([]);
+  /** El plan como está guardado (solo al editar). */
+  private readonly saved = signal<GymPlan | null>(null);
+  readonly taxesError = signal(false);
+
+  private readonly selectedTaxId = computed(() =>
+    Number(this.formValue().tax_category_id),
+  );
+
+  /** ¿Sigue el impuesto con el que se guardó el plan? */
+  private readonly keepsSavedTax = computed(
+    () => this.selectedTaxId() === (this.saved()?.tax_category_id ?? NO_TAX),
+  );
+
+  readonly taxOptions = computed<SelectorOption[]>(() => {
+    const options: SelectorOption[] = [{ value: NO_TAX, label: 'Sin impuesto' }];
+    for (const tax of this.taxes()) {
+      const reason = planTaxBlockReason(tax, this.isVatBlocked());
+      options.push({
+        value: tax.id,
+        label: reason ? `${tax.name} · ${reason}` : tax.name,
+        disabled: !!reason,
+      });
+    }
+    // Archivado o sin permiso para ver la lista: el plan conserva el suyo.
+    const own = this.saved()?.tax_category_id;
+    if (own && !this.taxes().some((tax) => tax.id === own)) {
+      options.push({
+        value: own,
+        label: this.saved()?.tax_breakdown?.name ?? 'Impuesto actual',
+      });
+    }
+    return options;
+  });
+
+  /** Impuesto elegido, con su tarifa. */
+  readonly selectedTax = computed<{ name: string; rate: number } | null>(() => {
+    const id = this.selectedTaxId();
+    if (!id) return null;
+    const tax = this.taxes().find((item) => item.id === id);
+    if (tax) return { name: tax.name, rate: planTaxRate(tax) };
+    const own = this.saved()?.tax_breakdown;
+    return own ? { name: own.name, rate: own.rate_percent / 100 } : null;
+  });
+
+  /** El plan tiene un impuesto que hoy la tienda no puede cobrar. */
+  readonly taxNotCharged = computed(
+    () =>
+      !!this.selectedTaxId() &&
+      this.keepsSavedTax() &&
+      !this.saved()?.tax_breakdown,
+  );
+
+  readonly taxPreview = computed(() => {
+    const tax = this.selectedTax();
+    if (!tax || this.taxNotCharged()) return null;
+    const { price, tax_is_inclusive } = this.formValue();
+    return previewPlanTax(Number(price ?? 0), tax.name, tax.rate, tax_is_inclusive);
+  });
+
+  /** El servicio del plan tiene otro impuesto: manda el del plan. */
+  readonly otherProductTax = computed(() =>
+    this.selectedTaxId()
+      ? (this.saved()?.product_taxes ?? [])
+          .filter((tax) => tax.id !== this.selectedTaxId())
+          .map((tax) => tax.name)
+          .join(', ')
+      : '',
+  );
+
+  readonly taxInclusive = computed(() => this.formValue().tax_is_inclusive);
+
+  /** Un impuesto recién elegido empieza con la regla de la tienda. */
+  onTaxChange(value: string | number | null): void {
+    const id = Number(value ?? NO_TAX);
+    const saved = this.saved();
+    const tax = this.taxes().find((item) => item.id === id);
+    this.setTaxInclusive(
+      id && id === saved?.tax_category_id
+        ? !!saved.tax_is_inclusive
+        : catalogInclusiveDefault(tax),
+    );
+  }
+
+  setTaxInclusive(inclusive: boolean): void {
+    this.form.controls.tax_is_inclusive.setValue(inclusive);
+  }
+
+  removeTax(): void {
+    this.form.controls.tax_category_id.setValue(NO_TAX);
+    this.setTaxInclusive(false);
+  }
+
+  private loadTaxes(): void {
+    this.taxesService
+      .getTaxCategories()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (taxes) => this.taxes.set(taxes ?? []),
+        error: () => this.taxesError.set(true),
+      });
+  }
+
+  /** Solo viaja lo que cambió: un plan sin tocar no manda nada del impuesto. */
+  private taxPayload(): Pick<CreateGymPlanDto, 'tax_category_id' | 'tax_is_inclusive'> {
+    const { tax_category_id, tax_is_inclusive } = this.form.getRawValue();
+    const id = Number(tax_category_id) || null;
+    const saved = this.saved();
+    if (!id) return saved?.tax_category_id ? { tax_category_id: null } : {};
+    return id === saved?.tax_category_id && tax_is_inclusive === !!saved.tax_is_inclusive
+      ? {}
+      : { tax_category_id: id, tax_is_inclusive };
+  }
+
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     const invalid = this.formStatus() !== 'VALID' || this.isLoadingPlan();
     return [
@@ -149,6 +291,7 @@ export class MembershipPlanFormPageComponent implements OnInit {
   });
 
   ngOnInit(): void {
+    this.loadTaxes();
     const id = this.route.snapshot.paramMap.get('id');
     if (id) {
       this.isEditMode.set(true);
@@ -164,12 +307,15 @@ export class MembershipPlanFormPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (plan: GymPlan) => {
+          this.saved.set(plan);
           this.form.patchValue({
             code: plan.code ?? '',
             name: plan.name ?? '',
             description: plan.description ?? '',
             price: Number(plan.price ?? 0),
             currency: plan.currency ?? 'COP',
+            tax_category_id: plan.tax_category_id ?? NO_TAX,
+            tax_is_inclusive: !!plan.tax_is_inclusive,
             duration_days: plan.duration_days ?? 30,
             access_limit_per_period: plan.access_limit_per_period ?? null,
             class_limit_per_period: plan.class_limit_per_period ?? null,
@@ -211,6 +357,7 @@ export class MembershipPlanFormPageComponent implements OnInit {
       description: raw.description?.trim() || undefined,
       price: Number(raw.price ?? 0),
       currency: raw.currency,
+      ...this.taxPayload(),
       duration_days: Number(raw.duration_days ?? 30),
       access_limit_per_period:
         raw.access_limit_per_period == null

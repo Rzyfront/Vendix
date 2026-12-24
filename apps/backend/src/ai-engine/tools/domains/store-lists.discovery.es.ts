@@ -28,6 +28,7 @@ export const STORE_LISTS_DISCOVERY_QUERIES_ES: Record<string, string[]> = {
     'crea un plan mensual de 80 mil para el gimnasio',
     'súbele el precio al plan trimestral',
     'desactiva el plan estudiantes',
+    'ponle IVA al plan mensual',
     'agrega un plan de membresía nuevo',
   ],
   save_categories: [
