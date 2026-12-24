@@ -17,8 +17,17 @@ describe('product-taxes.tools (QUI-1209)', () => {
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(STORE_ID);
     jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(1);
+    actAs('store:products:taxes:approve');
   });
   afterEach(() => jest.restoreAllMocks());
+
+  const actAs = (...permissions: string[]) =>
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: STORE_ID,
+      is_super_admin: false,
+      is_owner: false,
+      permissions,
+    });
 
   function setup(...args: Parameters<typeof fakeStore>) {
     const store = fakeStore(...args);
@@ -40,7 +49,7 @@ describe('product-taxes.tools (QUI-1209)', () => {
     product(4, 'Cosa rara'),
   ];
 
-  it('leer no pide aprobación; escribir sí, con permiso de editar productos', () => {
+  it('leer no pide aprobación; escribir sí, y solo dueño o contador (T37.5)', () => {
     const { tools } = setup([]);
     for (const name of [
       'get_official_tax_table',
@@ -54,7 +63,7 @@ describe('product-taxes.tools (QUI-1209)', () => {
       expect(tools.get(name)).toMatchObject({
         requiresConfirmation: true,
         fiscalResponsibility: 'strict',
-        requiredPermissions: ['store:products:bulk_update'],
+        requiredPermissions: ['store:products:taxes:approve'],
       });
       expect(tools.get(name)?.preview).toBeDefined();
     }
@@ -88,6 +97,16 @@ describe('product-taxes.tools (QUI-1209)', () => {
     expect(out.summary).toContain('precio final al cliente no cambia');
     expect(out.next_step).toContain('facturas ya emitidas no cambian');
     expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it('quien no aprueba impuestos ve la revisión, sin tarjeta y sabiendo quién puede', async () => {
+    actAs('store:products:read', 'store:products:bulk_update');
+    const { run } = setup(mixed());
+    const out = await run('review_product_taxes');
+    expect(out.data.groups).toHaveLength(2);
+    expect(out.data.batch_steps).toEqual([]);
+    expect(out.next_step).toContain('solo el dueño o el contador');
+    expect(out.next_step).not.toContain('propose_write_batch');
   });
 
   it('tienda no responsable de IVA: un solo aviso, no una duda por producto', async () => {

@@ -6,6 +6,10 @@ import {
   type TaxConfidence,
 } from '../../../domains/store/products/tax-review/product-tax-match.util';
 import {
+  canApproveTaxesInContext,
+  TAX_APPROVE_PERMISSION,
+} from '../../../domains/store/products/tax-review/product-tax-approval';
+import {
   taxFingerprint,
   taxStateOf,
 } from '../../../domains/store/products/tax-review/product-tax-plan.util';
@@ -45,8 +49,8 @@ export interface ProductTaxToolDeps {
 
 const ASSIGN_PRODUCT_TAXES = 'assign_product_taxes';
 const REVIEW_PAGE = 50;
-/** El mismo permiso que piden la edición masiva y el Excel de impuestos. */
-const EDIT_PERMISSION = 'store:products:bulk_update';
+const ASK_APPROVER =
+  'Esta persona no puede aprobar cambios de impuestos: no propongas la tarjeta. Cuéntale lo que encontraste y dile que solo el dueño o el contador pueden aprobarlos.';
 const PAST_SALES_NOTE =
   'Las facturas ya emitidas no cambian: el impuesto nuevo rige para las ventas siguientes.';
 const EMPTY_TABLE =
@@ -269,6 +273,7 @@ export function createProductTaxTools({
               result.items,
               result,
               isTaxBatchId(args.batch_id) ? args.batch_id : randomUUID(),
+              canApproveTaxesInContext(),
             ),
           );
         } catch (error) {
@@ -285,7 +290,7 @@ export function createProductTaxTools({
       requiresConfirmation: true,
       revalidatesRows: true,
       fiscalResponsibility: 'strict',
-      requiredPermissions: [EDIT_PERMISSION],
+      requiredPermissions: [TAX_APPROVE_PERMISSION],
       description: `Asigna a varios productos (máximo ${TAX_REVIEW_MAX_PRODUCTS}) el impuesto que la tabla oficial da a UNA categoría, tras la aprobación. Úsala para «ponles a estos quesos el IVA que les toca». No la uses varias veces si hay varias categorías: propón los pasos de la revisión tal cual con propose_write_batch. Requiere haber llamado a review_product_taxes. Conserva si el impuesto va incluido en el precio o se suma. Devuelve lo cambiado y lo dudoso, que se aparta solo.`,
       parameters: {
         type: 'object',
@@ -507,7 +512,7 @@ export function createProductTaxTools({
       domain: 'products',
       requiresConfirmation: true,
       fiscalResponsibility: 'strict',
-      requiredPermissions: [EDIT_PERMISSION],
+      requiredPermissions: [TAX_APPROVE_PERMISSION],
       description:
         'Deshace en bloque un cambio de impuestos ya aplicado y deja cada producto como estaba. Úsala para «devuelve los impuestos como estaban». No la uses para poner un impuesto distinto (assign_product_taxes). Requiere el batch_id de list_product_tax_changes. Devuelve los productos restaurados y los que no se tocaron porque cambiaron después.',
       parameters: {
@@ -677,6 +682,7 @@ function describeReview(
   items: ProductTaxReviewItem[],
   page: { total: number; next_after_id: number | null },
   batch_id: string,
+  can_approve: boolean,
 ) {
   const ready = items.flatMap((item) =>
     item.change && !item.change.unchanged && item.suggestion
@@ -781,7 +787,7 @@ function describeReview(
         (item) =>
           `${item.product_id} | ${item.name} | ${item.product_type} | ${item.current}`,
       ),
-      batch_steps: [...groups.values()].map((group) => ({
+      batch_steps: (can_approve ? [...groups.values()] : []).map((group) => ({
         tool: ASSIGN_PRODUCT_TAXES,
         arguments: {
           fiscal_category_code: group[0].suggestion.code,
@@ -798,10 +804,11 @@ function describeReview(
       })),
     },
     next_step: [
-      ready.length
+      ready.length && !can_approve ? ASK_APPROVER : '',
+      ready.length && can_approve
         ? `Una tarjeta admite hasta ${TAX_REVIEW_MAX_PRODUCTS} productos en total; si son más, propón esos y sigue con los demás cuando la aprueben. Para dejar uno por fuera, quita su id del paso. Si la persona solo pidió analizar, cuéntaselo y ofrece aplicarlo. Si pidió corregir, llama UNA vez a propose_write_batch con batch_steps tal cual: podrá aprobar todo o solo unos grupos.`
         : '',
-      ready.some((item) => item.confidence === 'media')
+      can_approve && ready.some((item) => item.confidence === 'media')
         ? 'Antes de proponer los de confianza media, comprueba que el nombre sí sea de esa categoría; si no, corrígelos con proposals.'
         : '',
       waiting
@@ -814,7 +821,9 @@ function describeReview(
         ? 'Clasifica los de without_suggestion con get_official_tax_table y vuelve a revisar con proposals.'
         : '',
       page.next_after_id
-        ? `Quedan productos: sigue con after_id ${page.next_after_id} y el mismo batch_id. Junta los batch_steps en una sola tarjeta solo si suman ${TAX_REVIEW_MAX_PRODUCTS} productos o menos; si no, propón primero estos.`
+        ? !can_approve
+          ? `Quedan productos: sigue con after_id ${page.next_after_id} y el mismo batch_id.`
+          : `Quedan productos: sigue con after_id ${page.next_after_id} y el mismo batch_id. Junta los batch_steps en una sola tarjeta solo si suman ${TAX_REVIEW_MAX_PRODUCTS} productos o menos; si no, propón primero estos.`
         : '',
       'Di siempre si el precio final cambia y que las facturas ya emitidas no cambian.',
     ]

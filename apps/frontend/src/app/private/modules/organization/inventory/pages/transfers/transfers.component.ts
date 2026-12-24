@@ -47,6 +47,23 @@ import type {
   TransferPickerRow,
   TransferProductSearchFn,
 } from '../../../../store/inventory/transfers/quick-move/transfer-draft';
+import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/inventory/transfers',
+  rules: {
+    status: urlOneOf([
+      'pending',
+      'approved',
+      'in_transit',
+      'partially_received',
+      'received',
+      'closed_with_loss',
+      'cancelled',
+    ]),
+    alert: urlOneOf(['with_alert']),
+  },
+};
 
 /**
  * ORG_ADMIN — Transferencias de stock con lifecycle completo
@@ -140,6 +157,8 @@ import type {
         [isLoading]="loading()"
         [paginationData]="pagination()"
         [canCreate]="canCreate()"
+        [searchValue]="searchTerm()"
+        [filterValues]="filterValues()"
         (search)="onSearch($event)"
         (filterChange)="onFilterChange($event)"
         (clearFilters)="onClearFilters()"
@@ -204,6 +223,7 @@ export class OrgTransfersComponent implements OnInit {
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
 
   readonly transfers = signal<OrgTransfer[]>([]);
   readonly loading = signal(false);
@@ -231,9 +251,8 @@ export class OrgTransfersComponent implements OnInit {
     cancelled: 0,
   });
 
-  searchTerm = '';
-  statusFilter: OrgTransferStatus | '' = '';
-  alertFilter = false;
+  readonly searchTerm = signal('');
+  readonly filterValues = signal<FilterValues>({});
 
   // ─── Permission / scope gating ──────────────────────────────────────────
   readonly isOrgScope = computed(
@@ -266,6 +285,10 @@ export class OrgTransfersComponent implements OnInit {
   );
 
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.filterValues.set(values);
+    this.pagination.update((p) => ({ ...p, page }));
     this.loadStats();
     this.loadTransfers();
     this.loadLocations();
@@ -290,12 +313,14 @@ export class OrgTransfersComponent implements OnInit {
   loadTransfers(): void {
     this.loading.set(true);
     const pag = this.pagination();
+    const { status, alert } = this.filterValues();
+    const search = this.searchTerm();
     const query: OrgTransferQuery = {
       page: pag.page,
       limit: pag.limit,
-      ...(this.statusFilter ? { status: this.statusFilter } : {}),
-      ...(this.alertFilter ? { with_alert: true } : {}),
-      ...(this.searchTerm ? { search: this.searchTerm } : {}),
+      ...(status ? { status: status as OrgTransferStatus } : {}),
+      ...(alert === 'with_alert' ? { with_alert: true } : {}),
+      ...(search ? { search } : {}),
     };
     this.orgTransfers
       .list(query)
@@ -338,28 +363,35 @@ export class OrgTransfersComponent implements OnInit {
   // ─── Filter / search handlers ──────────────────────────────────────────
 
   onSearch(term: string): void {
-    this.searchTerm = term;
+    this.searchTerm.set(term);
     this.pagination.update((p) => ({ ...p, page: 1 }));
-    this.loadTransfers();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
-    this.statusFilter = (values['status'] as OrgTransferStatus) || '';
-    this.alertFilter = values['alert'] === 'with_alert';
+    this.filterValues.set(values);
     this.pagination.update((p) => ({ ...p, page: 1 }));
-    this.loadTransfers();
+    this.saveAndLoad();
   }
 
   onClearFilters(): void {
-    this.searchTerm = '';
-    this.statusFilter = '';
-    this.alertFilter = false;
+    this.searchTerm.set('');
+    this.filterValues.set({});
     this.pagination.update((p) => ({ ...p, page: 1 }));
-    this.loadTransfers();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.pagination.update((p) => ({ ...p, page }));
+    this.saveAndLoad();
+  }
+
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.pagination().page,
+      values: this.filterValues(),
+    });
     this.loadTransfers();
   }
 

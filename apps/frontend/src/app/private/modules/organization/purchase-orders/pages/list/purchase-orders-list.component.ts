@@ -27,6 +27,7 @@ import {
   OrgPurchaseOrdersService,
 } from '../../services/org-purchase-orders.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { ListUrlConfig, ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -49,6 +50,8 @@ const STATUS_COLORS: Record<string, string> = {
   completed: '#22c55e',
   cancelled: '#ef4444',
 };
+
+const LIST_URL: ListUrlConfig = { path: '/admin/purchase-orders', rules: {} };
 
 /**
  * ORG_ADMIN — Listado consolidado de órdenes de compra org-wide.
@@ -129,6 +132,7 @@ const STATUS_COLORS: Record<string, string> = {
           label="Órdenes de compra"
           placeholder="Buscar por número, proveedor, tienda..."
           [debounceTime]="200"
+          [searchValue]="searchTerm()"
           (searchChange)="onSearch($event)"
           [showOptions]="false"
         >
@@ -170,6 +174,7 @@ export class OrgPurchaseOrdersListComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly datePipe = inject(DatePipe);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly currencyPipe = inject(CurrencyPipe);
 
   readonly loading = signal(true);
@@ -177,7 +182,7 @@ export class OrgPurchaseOrdersListComponent {
   readonly rows = signal<OrgPurchaseOrderRow[]>([]);
   readonly stats = signal<OrgPurchaseOrderStats>({});
   readonly errorMessage = signal<string | null>(null);
-  readonly searchTerm = signal('');
+  readonly searchTerm = signal(this.listUrl.read(LIST_URL).search);
 
   readonly filteredRows = computed(() => {
     const term = this.searchTerm().trim().toLowerCase();
@@ -323,6 +328,7 @@ export class OrgPurchaseOrdersListComponent {
 
   onSearch(term: string): void {
     this.searchTerm.set(term ?? '');
+    this.listUrl.write(LIST_URL, { search: this.searchTerm(), page: 1, values: {} });
   }
 
   goCreate(): void {
