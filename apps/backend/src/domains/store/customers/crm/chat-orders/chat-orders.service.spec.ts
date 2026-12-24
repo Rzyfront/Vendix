@@ -41,6 +41,9 @@ function setup(options: { messages?: any[]; events?: any[]; channel?: string } =
         messages.filter((message) => where.id.in.includes(message.id)),
       ),
     },
+    addresses: {
+      findFirst: jest.fn(async () => ({ city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO' })),
+    },
     order_events: { findMany: jest.fn(async () => options.events ?? []) },
     products: {
       findMany: jest.fn(async () => [
@@ -103,6 +106,26 @@ const code = (error: unknown) => (error as VendixHttpException).errorCode;
 
 describe('QUI-1312 · ChatOrdersService', () => {
   describe('preorden', () => {
+    it('la dirección sin ciudad propone el municipio de la tienda; con otra ciudad, no', async () => {
+      const { service, ai, prisma } = setup();
+      const cali = { city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO' };
+      const ask = () => asUser(() => service.draft(5, { message_ids: [1, 2, 3] }, user));
+      expect((await ask()).delivery).toMatchObject({ address: 'calle 10 #5-20', city: null, area: cali });
+      expect(prisma.addresses.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ store_id: 3, user_id: null }) }),
+      );
+
+      const messages = [{ ...MESSAGES[1], body: 'a la calle 10 #5-20 en Palmira' }];
+      const other = setup({ messages });
+      other.ai.run.mockResolvedValue({
+        success: true,
+        content: JSON.stringify({ lines: [], delivery: { ...ANSWER.delivery, city: 'Palmira' } }),
+      });
+      const draft = await asUser(() => other.service.draft(5, { message_ids: [2] }, user));
+      expect(draft.delivery).toMatchObject({ city: 'Palmira', area: null });
+      expect(ai.run).toHaveBeenCalledTimes(1);
+    });
+
     it('arma la preorden completa y a la IA solo le manda los mensajes', async () => {
       const { service, ai, payments } = setup();
       const draft = await asUser(() => service.draft(5, { message_ids: [1, 2, 3] }, user));

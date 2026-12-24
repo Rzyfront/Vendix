@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { geoNamesMatch } from '../../../../../common/utils/geo-name.util';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
 import { parseAiJson } from '../../../../../ai-engine/utils/ai-json.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -165,9 +166,10 @@ export class ChatOrdersService {
       findChatOrders(this.prisma, store_id, conversationId, firstDate(messages)),
     ]);
     const { extraction, status } = reading;
-    const lines = extraction.lines.length
-      ? await this.matchLines(store_id, extraction.lines)
-      : [];
+    const [lines, area] = await Promise.all([
+      extraction.lines.length ? this.matchLines(store_id, extraction.lines) : [],
+      extraction.delivery.address ? this.storeArea(store_id, extraction.delivery.city) : null,
+    ]);
 
     return {
       conversation_id: conversationId,
@@ -178,7 +180,7 @@ export class ChatOrdersService {
       ),
       lines,
       customer: extraction.customer,
-      delivery: extraction.delivery,
+      delivery: { ...extraction.delivery, area },
       payments: extraction.payments.map((payment) => ({
         ...payment,
         store_payment_method_id: matchPaymentMethod(payment.method, methods)?.id ?? null,
@@ -332,6 +334,25 @@ export class ChatOrdersService {
         status: /^(AI_POOL|SUBSCRIPTION)_/.test(code) ? 'no_balance' : 'unavailable',
       };
     }
+  }
+
+  /**
+   * Municipality of the store, for an address written without its city (or
+   * with that same one, to know its department). The person sees and edits it.
+   */
+  private async storeArea(store_id: number, saidCity: string | null) {
+    const area = await this.prisma.addresses.findFirst({
+      where: {
+        store_id,
+        user_id: null,
+        type: { in: ['store_physical', 'headquarters', 'branch_office', 'pickup'] },
+        city: { not: '' },
+        state_province: { not: null },
+      },
+      orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+      select: { city: true, state_province: true, country_code: true },
+    });
+    return area && (!saidCity || geoNamesMatch(area.city, saidCity)) ? area : null;
   }
 
   private async matchLines(storeId: number, lines: ExtractedLine[]) {
