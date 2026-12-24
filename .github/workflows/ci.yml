@@ -141,6 +141,7 @@ jobs:
           node --test infra/cloudfront/images/images.test.cjs
           node --test infra/s3/merge-lifecycle.test.cjs
           node --test apps/frontend/scripts/domain-preload.test.cjs
+          node --test apps/frontend/scripts/karma-ci.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
