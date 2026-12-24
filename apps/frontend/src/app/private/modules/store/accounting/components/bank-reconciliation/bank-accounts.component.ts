@@ -18,6 +18,7 @@ import {
   CardComponent,
 } from '../../../../../../shared/components';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
   BankAccount,
@@ -396,6 +397,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
         [isOpen]="isImportModalOpen()"
         (isOpenChange)="isImportModalOpen.set($event)"
         [bankAccounts]="editableAccounts()"
+        [newFlow]="newFlow()"
         (importComplete)="loadAccounts()"
       ></vendix-statement-import-modal>
     </div>
@@ -416,6 +418,9 @@ export class BankAccountsComponent {
   isFormModalOpen = signal(false);
   isImportModalOpen = signal(false);
   selectedAccount = signal<BankAccount | null>(null);
+
+  /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
+  newFlow = signal(false);
 
   isOrgScope = computed(
     () => this.scopeContext()?.fiscal_scope === 'ORGANIZATION',
@@ -462,6 +467,13 @@ export class BankAccountsComponent {
   });
 
   constructor() {
+    this.reconciliationService
+      .getCapabilities()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.newFlow.set(res.data?.enabled === true),
+        error: () => this.newFlow.set(false),
+      });
     this.loadAccounts();
   }
 
@@ -553,13 +565,13 @@ export class BankAccountsComponent {
 
   navigateToReconciliations(): void {
     this.router.navigate([
-      '/store/accounting/bank-reconciliation/reconciliations',
+      `${bankReconciliationPath(this.newFlow())}/reconciliations`,
     ]);
   }
 
   navigateToUnassignedPayments(): void {
     this.router.navigate([
-      '/store/accounting/bank-reconciliation/unassigned-payments',
+      `${bankReconciliationPath(this.newFlow())}/unassigned-payments`,
     ]);
   }
 

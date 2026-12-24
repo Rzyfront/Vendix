@@ -1976,6 +1976,12 @@ export class BreadcrumbService {
       icon: 'rotate-ccw',
     },
     {
+      path: '/admin/analytics/financial/reversals',
+      title: 'Devoluciones y cancelaciones',
+      parent: 'Financiero',
+      icon: 'undo-2',
+    },
+    {
       path: '/admin/analytics/sales/by-product',
       title: 'Por Producto',
       parent: 'Ventas',

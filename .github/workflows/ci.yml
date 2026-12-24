@@ -887,6 +887,9 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
           src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
           src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
+          src/domains/store/analytics/sale-reversals-report.spec.ts
+          src/domains/store/analytics/services/sale-reversals/sale-reversals.signals.spec.ts
+          src/domains/store/analytics/utils/reversal-reason.util.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
           src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
@@ -970,6 +973,11 @@ jobs:
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
           src/domains/store/payroll/employees/employees.service.spec.ts
           src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
+          src/domains/store/accounting/bank-reconciliation/statement-matching.util.spec.ts
+          src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/bank-transactions.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/reconciliation-isolation.spec.ts
           src/domains/store/products/products-bulk.service.spec.ts
           src/domains/store/products/products.service.spec.ts
           src/domains/store/products/services/product-variant.service.spec.ts
@@ -1170,6 +1178,7 @@ jobs:
           --include='**/shared/services/print/document-print.service.spec.ts'
           --include='**/shared/services/print/print-gateway-client.service.spec.ts'
           --include='**/analytics/config/analytics-registry.spec.ts'
+          --include='**/analytics/pages/financial/sale-reversals.component.spec.ts'
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
           --include='**/orders/utils/emptied-order.util.spec.ts'
@@ -1743,6 +1752,7 @@ jobs:
           --include='**/shared/utils/plan-itinerary.util.spec.ts'
           --include='**/public/service-page/service-page.util.spec.ts'
           --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
+          --include='**/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts'
           --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
           --include='**/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts'
           --include='**/store/payment-requests/interfaces/payment-request.interface.spec.ts'

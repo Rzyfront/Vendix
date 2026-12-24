@@ -142,6 +142,20 @@ export async function voidEntryWithReversal(
     },
   });
 
+  // QUI-1330 (H8): un asiento de una conciliación completada con el método
+  // nuevo no se anula. Va después del update: ya con el asiento bloqueado, se
+  // ve la conciliación que se haya completado al mismo tiempo.
+  const reconciled = await tx.bank_reconciliation_matches.findFirst({
+    where: {
+      accounting_entry_id: entry.id,
+      reconciliation: { status: 'completed', closing_basis: { not: null } },
+    },
+    select: { id: true },
+  });
+  if (reconciled) {
+    throw new VendixHttpException(ErrorCodes.ACC_ENTRY_RECONCILED);
+  }
+
   // Generate reversal entry number
   const year = new Date().getFullYear();
   const prefix = `AE-${year}-`;

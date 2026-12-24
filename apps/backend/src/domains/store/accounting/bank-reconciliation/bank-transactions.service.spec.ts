@@ -29,6 +29,8 @@ describe('BankTransactionsService — origin store_id tracking & filtering (QUI-
       prisma,
       bankAccountsService,
       parserFactory,
+      // QUI-1330: interruptor apagado, el flujo de siempre.
+      { isEnabled: jest.fn().mockResolvedValue(false) } as any,
     );
   });
 

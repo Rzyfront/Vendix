@@ -643,6 +643,9 @@ export interface StoreSettings {
   // Bandeja de clientes (QUI-1198): respuestas de correo hacia la Bandeja
   crm?: CrmSettings;
 
+  // Conciliación bancaria nueva (QUI-1330): sin clave = apagada
+  bank_reconciliation?: BankReconciliationSettings;
+
   // Secciones existentes
   general: GeneralSettings;
   inventory: InventorySettings;
@@ -1580,6 +1583,14 @@ export interface CreditRemindersSettings {
  */
 export interface CrmSettings {
   email_replies_to_inbox: boolean;
+}
+
+/**
+ * QUI-1330 — interruptor por tienda de la conciliación bancaria nueva. Apagado
+ * por defecto: la tienda sigue con la pantalla y las reglas de siempre.
+ */
+export interface BankReconciliationSettings {
+  enabled: boolean;
 }
 
 /** Adiciones de producto. Apagadas por defecto. */

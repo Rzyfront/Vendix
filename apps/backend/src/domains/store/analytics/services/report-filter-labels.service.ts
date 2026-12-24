@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { AppliedReportFilter } from '@common/reports/report-export';
 import { toCellDateTime } from '@common/reports/report-builder';
+import { REVERSAL_REASON_LABELS } from '../utils/reversal-reason.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 
 /** Query params that a report can declare as applied filters. */
@@ -10,6 +11,9 @@ export type ReportFilterKey =
   | 'cash_session_id'
   | 'seller_user_id'
   | 'collected_by_user_id'
+  | 'person_user_id'
+  | 'reason_category'
+  | 'exclude'
   | 'customer_id'
   | 'category_id'
   | 'brand_id'
@@ -48,6 +52,9 @@ const LABELS: Record<ReportFilterKey, string> = {
   cash_session_id: 'Sesión de caja',
   seller_user_id: 'Vendedor',
   collected_by_user_id: 'Cobrado por',
+  person_user_id: 'Quién lo hizo',
+  reason_category: 'Motivo',
+  exclude: 'Sin contar',
   customer_id: 'Cliente',
   category_id: 'Categoría',
   brand_id: 'Marca',
@@ -84,6 +91,14 @@ const LABELS: Record<ReportFilterKey, string> = {
 
 /** Enum values as the person reads them; unknown values are shown as received. */
 const VALUE_LABELS: Partial<Record<ReportFilterKey, Record<string, string>>> = {
+  // QUI-1349: people of the history without a user behind.
+  person_user_id: { '0': 'Sin registro', '-1': 'Automático' },
+  reason_category: REVERSAL_REASON_LABELS,
+  exclude: {
+    test: 'Pruebas',
+    bulk: 'Masivas o de soporte',
+    automatic: 'Automáticas del sistema',
+  },
   channel: {
     pos: 'POS',
     ecommerce: 'Tienda online',
@@ -204,7 +219,9 @@ export class ReportFilterLabelsService {
     } catch {
       // The filters sheet is informative: the ids are still readable.
     }
-    return values.map((v) => names.get(Number(v)) ?? `#${v}`);
+    return values.map(
+      (v) => names.get(Number(v)) ?? VALUE_LABELS[key]?.[v] ?? `#${v}`,
+    );
   }
 
   private async lookup(
@@ -261,6 +278,7 @@ export class ReportFilterLabelsService {
         return this.cashSessions(ids, tz);
       case 'seller_user_id':
       case 'collected_by_user_id':
+      case 'person_user_id':
       case 'customer_id':
         return this.people(ids);
       default:

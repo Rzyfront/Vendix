@@ -240,7 +240,12 @@ import {
   TimelineComponent,
   type PaymentSubmit,
 } from '../../../../../../shared/components';
-import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
+import {
+  applyReason,
+  CANCEL_REASON_PRESETS,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -5648,10 +5653,15 @@ export class OrderDetailsPageComponent {
   pickCancelReason(reason: string): void {
     if (this.isProcessingAction()) return;
     const control = this.cancelForm.get('reason');
-    control?.setValue(reason);
+    const text = applyReason(this.cancelReasonText(), reason, CANCEL_REASON_PRESETS);
+    control?.setValue(text);
     control?.markAsDirty();
-    this.cancelReasonText.set(reason);
+    this.cancelReasonText.set(text);
   }
+
+  /** QUI-1349 — «Otro» exige contar qué pasó. */
+  readonly cancelReasonNeedsDetail = computed(() => reasonNeedsDetail(this.cancelReasonText()));
+  readonly otherReasonHint = OTHER_REASON_HINT;
 
   /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
@@ -5661,6 +5671,7 @@ export class OrderDetailsPageComponent {
   readonly cancelConfirmBlocked = computed<boolean>(
     () =>
       this.isProcessingAction() ||
+      this.cancelReasonNeedsDetail() ||
       this.cancelRetention()?.valid === false ||
       (this.cancelRequiresDisposition() &&
         this.cancelKitchenDisposition() === null),

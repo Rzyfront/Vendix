@@ -46,14 +46,18 @@ describe('ReconciliationService & ReconciliationMatchingService isolation (QUI-1
     fiscalScopeService = {
       getFiscalScope: jest.fn().mockResolvedValue('STORE'),
     };
+    // QUI-1330: interruptor apagado, el flujo de siempre.
+    const statement: any = { isEnabled: jest.fn().mockResolvedValue(false) };
     reconciliationService = new ReconciliationService(
       prisma,
       bankAccountsService,
       fiscalScopeService,
+      statement,
     );
     matchingService = new ReconciliationMatchingService(
       prisma,
       reconciliationService,
+      statement,
     );
   });
 
