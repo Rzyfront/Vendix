@@ -394,6 +394,113 @@ export interface RefundListRow {
   refund_method: string | null;
 }
 
+/** QUI-1349 · «Devoluciones y cancelaciones». */
+export interface ReversalGroup {
+  key: string;
+  label: string;
+  count: number;
+  amount: number;
+}
+
+export interface ReversalSignal {
+  type: string;
+  title: string;
+  explanation: string;
+  person: string;
+  at: string;
+  amount: number;
+  orders: Array<{ order_id: number; order_number: string }>;
+  orders_total: number;
+}
+
+export interface SaleReversalsSummary {
+  is_restaurant: boolean;
+  truncated: boolean;
+  cancellations: {
+    amount: number;
+    items: number;
+    sales: number;
+    cancelled_orders: number;
+    /** % of what was sold in the period; `null` = nothing sold. */
+    rate: number | null;
+    previous_amount: number;
+    amount_growth: number | null;
+    by_reason: ReversalGroup[];
+    by_person: ReversalGroup[];
+    by_seller: ReversalGroup[];
+    by_product: ReversalGroup[];
+    by_hour: ReversalGroup[];
+    by_table: ReversalGroup[];
+  };
+  refunds: {
+    amount: number;
+    count: number;
+    sales: number;
+    previous_amount: number;
+    amount_growth: number | null;
+    median_minutes_since_payment: number | null;
+    by_reason: ReversalGroup[];
+    by_person: ReversalGroup[];
+    by_collector: ReversalGroup[];
+    by_method: ReversalGroup[];
+    by_product: ReversalGroup[];
+  };
+  kitchen: {
+    by_stage: ReversalGroup[];
+    lost: { count: number; cost: number };
+    returned: { count: number; cost: number };
+    items_without_cost: number;
+  } | null;
+  review: { total: number; signals: ReversalSignal[] };
+  people: Array<{ id: number; name: string }>;
+}
+
+export type ReversalView = 'sales' | 'cancellations' | 'kitchen' | 'refunds';
+
+export interface ReversalMovement {
+  key: string;
+  kind: 'cancellation' | 'refund';
+  scope: 'item' | 'units' | 'order' | 'refund';
+  whole_order: boolean;
+  product_name: string;
+  quantity: number;
+  amount: number;
+  /** ISO instant; render in the store timezone. */
+  at: string;
+  reason: string | null;
+  reason_label: string;
+  person_name: string;
+  stage: 'before_send' | 'sent' | 'ready' | 'delivered' | null;
+  delivered_at: string | null;
+  delivered_by: string | null;
+  food: 'lost' | 'returned' | null;
+  cost: number | null;
+  refund_method: string | null;
+  minutes_since_payment: number | null;
+}
+
+export interface ReversalSaleFields {
+  order_id: number;
+  order_number: string;
+  sold_at: string | null;
+  order_state: string | null;
+  order_total: number;
+  customer_name: string | null;
+  table_name: string | null;
+  seller_name: string;
+  collector_name: string | null;
+  payment_methods: string[];
+}
+
+export interface ReversalSale extends ReversalSaleFields {
+  cancelled_amount: number;
+  refunded_amount: number;
+  last_at: string;
+  movements: ReversalMovement[];
+}
+
+export type ReversalDetailRow = ReversalSaleFields & ReversalMovement;
+
 export interface TaxSummary {
   period: { start_date: string; end_date: string };
   total_tax_collected: number;
@@ -1281,6 +1388,29 @@ export class AnalyticsService {
         this.getApiUrl('financial/refunds/list'),
         { params: this.buildParams(query) },
       ),
+    );
+  }
+
+  getSaleReversalsSummary(
+    query: Record<string, unknown> = {},
+  ): Observable<ApiResponse<SaleReversalsSummary>> {
+    const cacheKey = `sale-reversals-summary-${JSON.stringify(query)}`;
+    return this.withCache(cacheKey, () =>
+      this.http.get<ApiResponse<SaleReversalsSummary>>(
+        this.getApiUrl('financial/reversals/summary'),
+        { params: this.buildParams(query) },
+      ),
+    );
+  }
+
+  getSaleReversalsList<T extends ReversalSale | ReversalDetailRow>(
+    query: { view: ReversalView } & Record<string, unknown>,
+  ): Observable<PaginatedResponse<T>> {
+    const cacheKey = `sale-reversals-list-${JSON.stringify(query)}`;
+    return this.withCache(cacheKey, () =>
+      this.http.get<PaginatedResponse<T>>(this.getApiUrl('financial/reversals/list'), {
+        params: this.buildParams(query),
+      }),
     );
   }
 

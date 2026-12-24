@@ -34,19 +34,31 @@ describe('ItemCancellationModalComponent — QUI-1308 motivos rápidos', () => {
     await fixture.whenStable();
     const host: HTMLElement = fixture.nativeElement;
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('app-reason-chips button'));
-    expect(buttons.map((b) => b.textContent?.trim())).toContain('Producto en mal estado');
+    expect(buttons.map((b) => b.textContent?.trim())).toContain('Plato en mal estado');
 
-    buttons.find((b) => b.textContent?.trim() === 'Producto en mal estado')!.click();
+    buttons.find((b) => b.textContent?.trim() === 'Plato en mal estado')!.click();
     await fixture.whenStable();
     const textarea = host.querySelector<HTMLTextAreaElement>('#item-cancellation-reason')!;
-    expect(textarea.value).toBe('Producto en mal estado');
-    expect(fixture.componentInstance.reason()).toBe('Producto en mal estado');
+    expect(textarea.value).toBe('Plato en mal estado');
+    expect(fixture.componentInstance.reason()).toBe('Plato en mal estado');
 
-    textarea.value = 'Producto en mal estado: frío';
+    textarea.value = 'Plato en mal estado: frío';
     textarea.dispatchEvent(new Event('input'));
     const emitted: ItemCancellationSubmit[] = [];
     fixture.componentInstance.confirmed.subscribe((value) => emitted.push(value));
     fixture.componentInstance.onConfirm();
-    expect(emitted[0].reason).toBe('Producto en mal estado: frío');
+    expect(emitted[0].reason).toBe('Plato en mal estado: frío');
+  });
+
+  it('«Otro» sin explicación no se envía', async () => {
+    await fixture.whenStable();
+    const emitted: ItemCancellationSubmit[] = [];
+    fixture.componentInstance.confirmed.subscribe((value) => emitted.push(value));
+    fixture.componentInstance.pickReason('Otro');
+    fixture.componentInstance.onConfirm();
+    expect(emitted).toEqual([]);
+    fixture.componentInstance.reason.set('Otro: se fue la luz');
+    fixture.componentInstance.onConfirm();
+    expect(emitted[0].reason).toBe('Otro: se fue la luz');
   });
 });

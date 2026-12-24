@@ -100,7 +100,7 @@
     <app-reason-chips
       [selected]="reason()"
       [disabled]="inFlight()"
-      (picked)="reason.set($event)"
+      (picked)="pickReason($event)"
     ></app-reason-chips>
     <textarea id="item-cancellation-reason" #reasonInput rows="3" maxlength="500"
       class="w-full rounded-lg border border-border p-3 text-sm"

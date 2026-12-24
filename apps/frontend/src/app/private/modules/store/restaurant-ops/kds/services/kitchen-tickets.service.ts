@@ -202,8 +202,12 @@ export class KitchenTicketsService {
       );
   }
 
-  cancel(ticketId: number, disposition?: 'reuse' | 'waste'): Observable<KitchenTicket> {
-    return this.mutateTicket(ticketId, 'cancel', disposition ? { disposition } : {});
+  cancel(
+    ticketId: number,
+    reason: string,
+    disposition?: 'reuse' | 'waste',
+  ): Observable<KitchenTicket> {
+    return this.mutateTicket(ticketId, 'cancel', disposition ? { reason, disposition } : { reason });
   }
 
   /**

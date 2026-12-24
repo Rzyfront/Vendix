@@ -636,6 +636,14 @@ function returnedAbonoFilter(
     (row.payment_id != null && voidedIds.has(row.payment_id));
 }
 
+/**
+ * QUI-1349 — cancelling a dish overwrites its kitchen status, and `ready_at`
+ * belongs to the whole ticket: the history keeps that this dish was ready.
+ */
+function kitchenReadyMark(status: string | null | undefined): { kitchen_ready?: true } {
+  return status === 'ready' ? { kitchen_ready: true } : {};
+}
+
 @Injectable()
 export class OrderFlowService {
   private readonly logger = new Logger(OrderFlowService.name);
@@ -7817,7 +7825,11 @@ export class OrderFlowService {
       organizationId: order.stores?.organization_id,
       type: 'item_cancelled',
       orderItemId,
-      payload: { reason: reason.trim(), cancellation_type: resolvedType },
+      payload: {
+        reason: reason.trim(),
+        cancellation_type: resolvedType,
+        ...kitchenReadyMark(activeKti?.status),
+      },
     });
 
     // Recálculo excluyendo cancelados (`cancelled_at IS NULL`).
@@ -8160,6 +8172,7 @@ export class OrderFlowService {
         quantity_cancelled: units,
         quantity_after: split.keepUnits,
         ...cancelledMoney,
+        ...kitchenReadyMark(kti?.status),
       },
     });
 
@@ -8674,6 +8687,8 @@ export class OrderFlowService {
       reason: string;
       ticketId: number;
       wasPending: boolean;
+      /** Lines whose dish was already ready when its ticket was cancelled. */
+      readyOrderItemIds?: number[];
     },
   ): Promise<void> {
     const { orderId, disposition, ticketId, wasPending } = params;
@@ -8733,6 +8748,7 @@ export class OrderFlowService {
           source: 'kitchen',
           ticket_id: ticketId,
           was_pending: wasPending,
+          ...kitchenReadyMark(params.readyOrderItemIds?.includes(item.id) ? 'ready' : null),
         },
       });
     }
@@ -10564,12 +10580,14 @@ export class OrderFlowService {
         const cancellationType =
           disposition === 'reuse' ? 'after_fire_reused' : 'after_fire_waste';
 
+        let kitchenStatus: string | null = null;
         if (meta.ticketId != null) {
           const currentKdsItem = await tx.kitchen_ticket_items.findFirst({
             where: { kitchen_ticket_id: meta.ticketId, order_item_id: item.id },
             orderBy: { id: 'desc' },
             select: { status: true },
           });
+          kitchenStatus = currentKdsItem?.status ?? null;
           if (currentKdsItem?.status === 'in_preparation' || currentKdsItem?.status === 'ready') {
             if (!kds) {
               throw new InternalServerErrorException('KitchenFireService no disponible para cancelar el plato en cocina');
@@ -10609,6 +10627,7 @@ export class OrderFlowService {
             reason: dto.reason.trim(),
             cancellation_type: cancellationType,
             cascade: true,
+            ...kitchenReadyMark(kitchenStatus),
           },
         });
       }
