@@ -22,6 +22,9 @@ import { ROLE_DEFAULT_PANEL_UI_KEYS } from '../../common/utils/role-panel-defaul
 /** Concedido después de crear el rol, con su propia migración y su spec. */
 const ADDED_LATER = [
   'store:accounting:bank_reconciliation:reopen',
+  // T37.5 y T37.7: aprueba impuestos en lista y ajustes de la conciliación.
+  'store:accounting:bank_reconciliation:approve_adjustments',
+  'store:products:taxes:approve',
   'store:attendance:self',
 ];
 const EXPECTED: string[] = [
