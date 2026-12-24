@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -9,8 +10,7 @@ import {
   selectAnalysisSources,
   type FastLaneSourceRow,
 } from '../analysis/analysis-sources';
-import { ownsImportArchiveKey } from '../cleanup/import-archive-key';
-import { purgeS3Versions } from '../cleanup/import-s3-purge';
+import { ownsImportArchiveKey, purgeImportArchiveKey } from '../cleanup/import-archive-key';
 import { importScopedQueryRaw, importScopedSql, importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { IMPORT_BLOCKING_DECISION_KINDS, IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
@@ -39,6 +39,7 @@ const EDIT_IN_FLIGHT_TEXT = 'Se está guardando otro cambio de esta importación
 
 interface SourceRow extends FastLaneSourceRow {
   sha256: string;
+  storage_status: string;
   archive_key: string | null;
 }
 
@@ -54,6 +55,7 @@ const SOURCE_SELECT = {
   lane: true,
   row_count_estimate: true,
   pages_pending: true,
+  storage_status: true,
   archive_key: true,
 } as const;
 
@@ -69,11 +71,20 @@ interface TableRow {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
 
-/** Files the last analysis could not read (`error_detail.sources`). */
-function failedSourceIds(run: Pick<StagingRunRecord, 'error_detail'>): Set<number> {
+/**
+ * Files nothing can be read from: the last analysis could not (`error_detail.sources`)
+ * or they never finished uploading (u6-21a: no analysis reads them).
+ */
+function unreadableSourceIds(run: Pick<StagingRunRecord, 'error_detail'>, sources: readonly SourceRow[]): Set<number> {
   const list = record(run.error_detail).sources;
-  return new Set((Array.isArray(list) ? list : []).map((f) => Number(record(f).source_id)));
+  return new Set([
+    ...(Array.isArray(list) ? list : []).map((f) => Number(record(f).source_id)),
+    ...sources.filter((s) => s.storage_status === 'pending_upload').map((s) => s.id),
+  ]);
 }
+
+/** One version of the working copy, as S3 names it. */
+type CopyVersion = Awaited<ReturnType<S3Service['listObjectVersions']>>['versions'][number];
 
 /**
  * The files that count, as a partial analysis sees them (0 is no file): not
@@ -110,7 +121,12 @@ function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reaso
  * - The working copy in `imports/` goes after the commit, only if no other
  *   file points at the same object. If S3 fails the file stays removed: the
  *   purge of the run's prefix deletes the copy when the import ends
- *   (`ImportSourceDisposalService`). `imports-archive/` is never touched.
+ *   (`ImportSourceDisposalService`). Only the versions there were before go:
+ *   the same content uploaded again meanwhile lands on the same key.
+ * - The original that a confirmation that did not go through had kept in
+ *   `imports-archive/` goes too, if this run made it and no other file holds
+ *   it; never the one a retry holds from its parent. No row names it any
+ *   more, so a failure alerts the platform with its key.
  */
 @Injectable()
 export class ImportSourceRemoveService {
@@ -120,6 +136,7 @@ export class ImportSourceRemoveService {
     private readonly prisma: StorePrismaService,
     private readonly s3: S3Service,
     private readonly audit: AuditService,
+    @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
   /**
@@ -128,6 +145,7 @@ export class ImportSourceRemoveService {
    */
   async remove(loaded: StagingRunRecord, sourceId: number, revision?: number): Promise<{ revision: number }> {
     const store = { store_id: loaded.store_id };
+    const versions = await this.workingVersions(loaded, sourceId);
     const done = await importScopedTx(
       this.prisma,
       store,
@@ -155,13 +173,8 @@ export class ImportSourceRemoveService {
       },
       TX_OPTIONS,
     );
-    const { archive_key } = done.source;
-    if (archive_key && ownsImportArchiveKey(loaded, archive_key)) {
-      // A confirmation that did not go through had already copied it, and
-      // nothing here deletes from `imports-archive/`: say which one is left.
-      this.logger.warn(`Import run ${loaded.public_id}: removed source ${sourceId} leaves its kept copy ${archive_key}`);
-    }
-    await this.deleteWorkingCopy(loaded, done.source);
+    await this.deleteKeptCopy(loaded, done.source);
+    await this.deleteWorkingCopy(loaded, done.source, versions);
     return { revision: done.revision };
   }
 
@@ -186,7 +199,7 @@ export class ImportSourceRemoveService {
     source: SourceRow,
     sources: readonly SourceRow[],
   ): Promise<void> {
-    const failed = failedSourceIds(run);
+    const failed = unreadableSourceIds(run, sources);
     if (failed.has(source.id)) return;
     const rest = sources.filter((s) => s.id !== source.id);
     if (rest.some((s) => !failed.has(s.id))) return;
@@ -244,7 +257,7 @@ export class ImportSourceRemoveService {
     const failures = (Array.isArray(detail.sources) ? detail.sources : []).filter(
       (f) => record(f).source_id !== removed.id,
     );
-    const failed = failedSourceIds(run);
+    const failed = unreadableSourceIds(run, sources);
 
     const pending = importPendingAnalysis(run).filter((id) => id !== removed.id);
     const live = liveSources(rest, pending, failed);
@@ -260,7 +273,11 @@ export class ImportSourceRemoveService {
 
     // As the analysis counts them: a file that could not be read adds nothing.
     const counts = (s: FastLaneSourceRow) => !failed.has(s.id);
-    const wasCounted = liveSources(sources, importPendingAnalysis(run), failed).some((s) => s.id === removed.id && counts(s));
+    // The files the notice counted, not the live ones: a correction uploaded
+    // after it has no count yet and did not take this file out of the notice.
+    const uploaded = new Set(importPendingAnalysis(run));
+    const counted = sources.filter((s) => s.row_count_estimate != null || !uploaded.has(s.id));
+    const wasCounted = liveSources(counted, [], failed).some((s) => s.id === removed.id && counts(s));
     const limit =
       importRunRowLimit(live.filter(counts).map((s) => s.row_count_estimate)) ??
       this.loadLimitLeft(detail.row_limit, wasCounted ? removed.row_count_estimate : 0);
@@ -367,11 +384,63 @@ export class ImportSourceRemoveService {
       : { status: 'ready', needs_input_reason: null };
   }
 
+  /** The versions of the working copy there are before anything changes. `null` = S3 did not say. */
+  private async workingVersions(run: StagingRunRecord, sourceId: number): Promise<CopyVersion[] | null> {
+    const source = await this.prisma.import_sources.findFirst({
+      where: { id: sourceId, run_id: run.id, store_id: run.store_id },
+      select: { s3_key: true },
+    });
+    if (!source?.s3_key) return [];
+    try {
+      const found: CopyVersion[] = [];
+      let next: { keyMarker?: string; versionIdMarker?: string } = {};
+      for (;;) {
+        const page = await this.s3.listObjectVersions(source.s3_key, next);
+        found.push(...page.versions.filter((v) => v.key === source.s3_key));
+        if (!page.next_key_marker) return found;
+        next = { keyMarker: page.next_key_marker, versionIdMarker: page.next_version_id_marker ?? undefined };
+      }
+    } catch (error) {
+      this.logger.warn(`Versions of ${source.s3_key} not listed: ${(error as Error)?.message}`);
+      return null;
+    }
+  }
+
+  /** The original a confirmation that did not go through had kept: maybe personal data nobody could find again. */
+  private async deleteKeptCopy(run: StagingRunRecord, source: SourceRow): Promise<void> {
+    const key = source.archive_key;
+    if (!key || !ownsImportArchiveKey(run, key)) return;
+    try {
+      // The parts of «Dividir» share one copy.
+      const shared = await this.prisma.import_sources.count({ where: { store_id: run.store_id, archive_key: key } });
+      if (shared > 0) return;
+      const { complete } = await purgeImportArchiveKey(this.s3, run, key);
+      if (!complete) throw new Error('versions left');
+    } catch (error) {
+      const message = `${key}: ${(error as Error)?.message ?? String(error)}`;
+      this.logger.error(`Import run ${run.public_id}: kept copy of removed source ${source.id} not deleted: ${message}`);
+      this.alerts?.capture({
+        source: 'http',
+        process: 'DELETE /store/imports/:public_id/sources/:source_id',
+        errorType: 'IMPORT_SOURCE_ARCHIVE_ORPHAN',
+        severity: 'critical',
+        title: 'Quedó sin borrar la copia de un archivo que se quitó de una importación',
+        message: message.slice(0, 500),
+        details: { run_id: run.id, source_id: source.id, archive_key: key },
+        storeId: run.store_id,
+        organizationId: run.organization_id,
+        groupKey: 'import-source-archive-orphan',
+        context: { module: 'Importador', action: 'quitar un archivo de la importación', origin: 'http:importador/quitar-archivo' },
+      });
+    }
+  }
+
   /** Best effort, after the commit: a failure never brings the file back. */
-  private async deleteWorkingCopy(run: StagingRunRecord, source: SourceRow): Promise<void> {
+  private async deleteWorkingCopy(run: StagingRunRecord, source: SourceRow, versions: CopyVersion[] | null): Promise<void> {
     const key = source.s3_key;
     if (!key) return;
     try {
+      if (!versions) throw new Error('its versions could not be listed');
       if (!key.startsWith(`${IMPORTS_S3_PREFIX}${run.organization_id}/${run.store_id}/`)) {
         throw new Error("the key is outside the store's prefix");
       }
@@ -380,8 +449,7 @@ export class ImportSourceRemoveService {
         where: { store_id: run.store_id, s3_key: key },
       });
       if (shared > 0) return;
-      const { complete } = await purgeS3Versions(this.s3, key, { exactKey: true });
-      if (!complete) throw new Error('versions left');
+      for (const version of versions) await this.s3.deleteFile(version.key, version.version_id);
       await this.audit.log({
         userId: run.user_id,
         storeId: run.store_id,
