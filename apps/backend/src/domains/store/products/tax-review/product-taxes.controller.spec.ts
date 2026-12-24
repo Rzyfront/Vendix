@@ -7,7 +7,7 @@ import type { ProductTaxReviewService } from './product-tax-review.service';
  * `PermissionsGuard` también acepta por coincidencia de ruta y método. El
  * controller exige además el permiso por nombre.
  */
-describe('ProductTaxesController: solo aplica quien puede editar (QUI-1209)', () => {
+describe('ProductTaxesController: solo aplican el dueño y el contador (QUI-1209, T37.5)', () => {
   const excel = {
     preview: jest.fn().mockResolvedValue({}),
     apply: jest.fn().mockResolvedValue({}),
@@ -23,27 +23,44 @@ describe('ProductTaxesController: solo aplica quien puede editar (QUI-1209)', ()
   });
   const file = { buffer: Buffer.from('') } as Express.Multer.File;
   const dto = { batch_id: 'x', items: [] };
+  const BULK = 'store:products:bulk_update';
+  const APPROVE = 'store:products:taxes:approve';
+  const preview = (r: any) => controller.previewExcel(file, r);
   const calls = [
-    ['preview', (r: any) => controller.previewExcel(file, r), excel.preview],
     ['apply', (r: any) => controller.applyExcel(dto, r), excel.apply],
     ['revert', (r: any) => controller.revert('x', r), review.revertBatch],
   ] as const;
 
   beforeEach(() => jest.clearAllMocks());
 
-  it.each(calls)('%s: rechaza sin el permiso', async (_n, run, target) => {
-    for (const req of [
-      request('store:products:create'),
-      request('store:products:bulk_update', 'inactive'),
-      {},
-    ]) {
-      await expect(run(req)).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+  it.each(calls)('%s: la edición masiva sola no basta, y dice quién puede', async (_n, run, target) => {
+    for (const req of [request(BULK), request(APPROVE, 'inactive'), {}]) {
+      await expect(run(req)).rejects.toMatchObject({
+        errorCode: 'PROD_TAX_APPROVE_001',
+        message: expect.stringContaining('Solo el dueño o el contador'),
+      });
     }
     expect(target).not.toHaveBeenCalled();
   });
 
+  it('preview: lo prepara quien edita en lista o quien aprueba', async () => {
+    for (const req of [
+      request('store:products:create'),
+      request(BULK, 'inactive'),
+      {},
+    ]) {
+      await expect(preview(req)).rejects.toMatchObject({
+        errorCode: 'AUTH_PERM_001',
+      });
+    }
+    expect(excel.preview).not.toHaveBeenCalled();
+    await preview(request(BULK));
+    await preview(request(APPROVE));
+    expect(excel.preview).toHaveBeenCalledTimes(2);
+  });
+
   it.each(calls)('%s: pasa con el permiso', async (_n, run, target) => {
-    await run(request('store:products:bulk_update'));
+    await run(request(APPROVE));
     expect(target).toHaveBeenCalledTimes(1);
   });
 });

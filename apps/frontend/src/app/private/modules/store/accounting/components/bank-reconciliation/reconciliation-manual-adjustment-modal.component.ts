@@ -51,6 +51,11 @@ import { MatchOption } from './reconciliation-match-modal.component';
             }}{{ chosen.amount | currency: decimals() }}</span
           >
         </div>
+        @if (notice(); as text) {
+          <p class="text-sm font-semibold text-text-primary" data-testid="manual-notice">
+            {{ text }}
+          </p>
+        }
         <div>
           <p class="mb-1 text-sm font-medium text-text-primary">
             Cuenta contable
@@ -83,6 +88,8 @@ import { MatchOption } from './reconciliation-match-modal.component';
 })
 export class ReconciliationManualAdjustmentModalComponent {
   readonly target = input.required<MatchOption>();
+  /** Un gasto ya registrado por el mismo valor: evita repetirlo. */
+  readonly notice = input<string>();
   readonly busy = input(false);
   readonly confirmed = output<{ account_id: number; description?: string }>();
   readonly closed = output<void>();

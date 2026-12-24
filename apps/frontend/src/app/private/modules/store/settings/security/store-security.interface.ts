@@ -123,6 +123,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   PRODUCT_ARCHIVE_BULK: 'Archivó varios',
   POS_SMART_SEARCH_TOGGLE: 'Cambió la búsqueda inteligente',
   PO_CREATED: 'Creó',
+  PO_TAX_CONFIRMED: 'Confirmó el IVA',
   PO_APPROVED: 'Aprobó',
   PO_CANCELLED: 'Canceló',
   PO_RECEIVED: 'Recibió',

@@ -65,6 +65,12 @@ export interface MenuItem {
    * or the store, exactly as before. The owner always passes this layer.
    */
   panelUiSectionKey?: string;
+  /**
+   * Opened by its permission alone: it belongs to no module that can be
+   * switched off, and it stays open inside a group whose panel key is off (the
+   * group then shows with nothing else). Never the landing page of a person.
+   */
+  permissionOnly?: boolean;
   requiresFeature?: string;
   /**
    * Clave de panel_ui cuando el nodo viene del catálogo (no del sidebar):

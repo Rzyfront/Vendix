@@ -22,6 +22,8 @@ import type {
   TableColumn,
 } from '../../../../../../../shared/components/index';
 import { DateRangePickerComponent } from '../../../../../../../shared/components/date-range-picker/date-range-picker.component';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ReportExportService } from '../../../../reports/services/report-export.service';
 
@@ -134,6 +136,7 @@ export const VEX_FISCAL_LOG_COPY = {
               class="flex-1"
               [label]="copy.dates"
               [block]="true"
+              [withTime]="true"
               [initialFrom]="dateFrom()"
               [initialTo]="dateTo()"
               (dateRangeChange)="dateFrom.set($event.from); dateTo.set($event.to)"
@@ -164,6 +167,7 @@ export const VEX_FISCAL_LOG_COPY = {
 })
 export class VexFiscalLogComponent {
   private readonly http = inject(HttpClient);
+  private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly toast = inject(ToastService);
   private readonly exporter = inject(ReportExportService);
   private readonly destroyRef = inject(DestroyRef);
@@ -192,7 +196,7 @@ export class VexFiscalLogComponent {
       label: 'Fecha y hora',
       transform: (v: string | null) =>
         v
-          ? new Intl.DateTimeFormat('es-CO', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(v))
+          ? formatStoreDateTime(v, this.storeSettings.timezone())
           : '—',
     },
     { key: 'user_name', label: 'Usuario' },

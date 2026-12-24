@@ -35,6 +35,7 @@ import {
   TrialBalanceAccountRow,
   TrialBalanceReport,
 } from '../../services/org-consolidation.service';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 type ReportTab =
   | 'overview'
@@ -407,6 +408,7 @@ type ReportTab =
 })
 export class OrgConsolidationDetailComponent {
   private readonly service = inject(OrgConsolidationService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly errors = inject(ApiErrorService);
   private readonly toast = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
@@ -887,7 +889,9 @@ export class OrgConsolidationDetailComponent {
   }
 
   goBack(): void {
-    void this.router.navigate(['/admin/accounting/consolidation']);
+    void this.router.navigate(['/admin/accounting/consolidation'], {
+      queryParams: this.listUrl.returnParams('/admin/accounting/consolidation'),
+    });
   }
 
   // ── Formatting helpers ───────────────────────────────────────────────

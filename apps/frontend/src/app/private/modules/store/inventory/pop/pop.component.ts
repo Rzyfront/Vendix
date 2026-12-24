@@ -4,7 +4,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Observable, Subscription, firstValueFrom, of, throwError } from 'rxjs';
-import { catchError, last, map, retry, switchMap, tap } from 'rxjs/operators';
+import { catchError, finalize, last, map, retry, switchMap, tap } from 'rxjs/operators';
 
 import type { SelectorOption } from '../../../../../shared/components/selector/selector.component';
 
@@ -19,6 +19,7 @@ import {
 } from './services/pop-cart.service';
 import {
   cartToPurchaseOrderRequest,
+  isVatDeclared,
   mapPopLineTaxesToRequest,
   CreatePurchaseOrderRequest,
 } from './interfaces/pop-order.interface';
@@ -26,6 +27,7 @@ import {
 // Shared Components
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import { PurchaseTaxConfirmService } from '../../../../../shared/components/purchase-tax-confirm-modal';
 
 // Services
 import { PurchaseOrdersService } from '../services';
@@ -459,6 +461,8 @@ export class PopComponent implements OnInit, OnDestroy {
     }
   > = [];
   private vexiHosts = inject(VexiUiHostRegistry);
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
+  private askingVat = false;
   private dispatchNotesService = inject(DispatchNotesService);
   /**
    * PASO 1 — Acción diferida. Cuando el usuario dispara guardar/crear/recibir
@@ -2203,7 +2207,10 @@ export class PopComponent implements OnInit, OnDestroy {
     // Líneas nuevas ya resueltas por lotes: viajan con su product_id.
     this._applyResolvedLines(request, draftState);
 
-    this.purchaseOrdersService.createPurchaseOrder(request).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (response) => {
         this.toastService.success('Orden guardada como borrador');
         this._recordBulkUpload(response?.data);
@@ -2264,6 +2271,7 @@ export class PopComponent implements OnInit, OnDestroy {
    * config, arranca en Pago (comportamiento previo intacto).
    */
   private openCheckoutShell(action: 'create' | 'create-receive'): void {
+    if (this.askVatIfUndeclared(() => this.openCheckoutShell(action))) return;
     const state = this.popCartService.currentState;
 
     // Con IVA encendido, una línea con el impuesto sin confirmar viajaría con
@@ -2349,6 +2357,40 @@ export class PopComponent implements OnInit, OnDestroy {
     return true;
   }
 
+  /**
+   * Nadie ha dicho si la compra lleva IVA: se pregunta aquí mismo y se sigue
+   * con la respuesta. Cerrar sin responder detiene la acción. Devuelve true si
+   * hubo que preguntar.
+   */
+  private askVatIfUndeclared(proceed: () => void): boolean {
+    if (isVatDeclared(this.popCartService.currentState)) return false;
+    // Doble toque: una sola pregunta abierta.
+    if (this.askingVat) return true;
+    this.askingVat = true;
+    this.purchaseTaxConfirm
+      .askHasVat()
+      .pipe(
+        finalize(() => (this.askingVat = false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((hasVat) => {
+        if (hasVat === null) return;
+        this.popCartService.setHasVat(hasVat);
+        // «Sí» con líneas sin tasa: `proceed` avisa y no avanza; en celular se
+        // abre el carrito, que es donde se elige la tasa.
+        if (
+          hasVat &&
+          this.usesMobileCart() &&
+          submitBlockMessage(this.popCartService.currentState)
+        ) {
+          this.showOrderConfirmModal.set(false);
+          this.showCartModal.set(true);
+        }
+        proceed();
+      });
+    return true;
+  }
+
   private blockSubmitIfTaxUnconfirmed(): boolean {
     const msg = submitBlockMessage(this.popCartService.currentState);
     if (!msg) return false;
@@ -2369,6 +2411,7 @@ export class PopComponent implements OnInit, OnDestroy {
         );
         return;
       }
+      if (this.askVatIfUndeclared(() => this.onOrderConfirmed())) return;
       if (this.blockSubmitIfTaxUnconfirmed()) return;
       if (
         this.confirmOrderAction === 'create-receive' &&
@@ -2814,6 +2857,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this._applyResolvedLines(request, state);
 
     this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
       switchMap((response) => {
         if (!response?.success || !response.data) return of(response);
         // La aprobación NO puede tumbar una orden que ya existe: si falla, la
@@ -3453,6 +3497,11 @@ export class PopComponent implements OnInit, OnDestroy {
     this.bulkRetryAction = null;
   }
 
+  /** T37.5: la compra se creó, pero no cambió impuestos de productos. */
+  private warnKeptTaxes(order?: { tax_warning?: string } | null): void {
+    if (order?.tax_warning) this.toastService.warning(order.tax_warning);
+  }
+
   /**
    * A.10 — aprueba la OC recién creada por la VÍA CORRECTA.
    *
@@ -3512,6 +3561,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this._applyResolvedLines(request, state);
 
     return this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
       switchMap((response) =>
         response.success && response.data
           ? of(response.data)
