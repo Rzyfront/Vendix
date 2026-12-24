@@ -26,6 +26,7 @@ import {
   EmptyStateComponent,
   CardComponent,
 } from '../../../../../../shared/components/index';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { PurchaseTaxConfirmService } from '../../../../../../shared/components/purchase-tax-confirm-modal';
 
 import { PurchaseOrdersService } from '../../../inventory/services';
@@ -616,9 +617,7 @@ export class PurchaseOrderListComponent {
         },
         error: (error: any) => {
           console.error('Error approving purchase order:', error);
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al aprobar la orden.',
-          );
+          this.toastService.error(parseApiError(error).userMessage);
           // El IVA ya cambió el total aunque la aprobación no pasara.
           if (taxesSaved) this.loadOrders();
         },

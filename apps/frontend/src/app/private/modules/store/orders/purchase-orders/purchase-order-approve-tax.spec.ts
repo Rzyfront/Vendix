@@ -139,7 +139,7 @@ describe('Compras — aprobar pasa por el IVA sin confirmar', () => {
       answered = true;
       outcome = throwError(() => ({ status: 409, error: { message: 'Requiere aprobación' } }));
       await s.approve();
-      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledOnceWith('Requiere aprobación');
       expect(s.reads).toHaveBeenCalledTimes(1);
     });
   }

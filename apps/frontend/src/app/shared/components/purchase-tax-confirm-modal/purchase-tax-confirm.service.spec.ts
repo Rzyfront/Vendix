@@ -66,6 +66,8 @@ describe('PurchaseTaxConfirmService', () => {
     await settle();
 
     expect(modal()?.textContent).toContain('Arroz');
+    expect(modal()?.textContent).toContain('Costo sin IVA: $1000');
+    expect(modal()?.textContent).toContain('Total con IVA');
     expect(buttons('Guardar y aprobar')[0].disabled).toBeTrue();
 
     buttons('No lleva')[1].click(); // Arroz (el primero es «Toda la compra»)

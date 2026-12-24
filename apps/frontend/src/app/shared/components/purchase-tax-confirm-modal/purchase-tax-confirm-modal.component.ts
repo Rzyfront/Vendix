@@ -68,7 +68,7 @@ export interface LineTaxAnswer {
                   {{ line.name }}
                 </p>
                 <p class="text-xs text-[var(--color-text-secondary)]">
-                  {{ line.net_total | currency }}
+                  Costo sin IVA: {{ line.net_total | currency }}
                 </p>
               </div>
               <app-input-buttons
@@ -84,7 +84,7 @@ export interface LineTaxAnswer {
         <div
           class="flex items-center justify-between text-sm font-semibold text-[var(--color-text-primary)]"
         >
-          <span>Total</span>
+          <span>Total con IVA</span>
           <span data-testid="tax-confirm-total">{{ total() | currency }}</span>
         </div>
       </div>
