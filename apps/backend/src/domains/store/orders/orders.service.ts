@@ -10,7 +10,7 @@ import {
 } from '../sellers/order-people.util';
 import { SURPLUS_ABONO_REFERENCE } from '../payments/utils/credit-payment-legs.util';
 import { readSellerCodePolicy } from '../sellers/pos-seller.util';
-import { findActiveSellerById } from '../sellers/seller-code.util';
+import { activeSellerOrNull, findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
@@ -28,6 +28,7 @@ import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import {
   assertOrderNotInvoiceLocked,
   findReopenInvoiceBlock,
+  findReplacementInvoiceBlock,
   isOrderInvoiceLocked,
 } from './utils/invoice-lock.util';
 import {
@@ -2759,12 +2760,22 @@ export class OrdersService {
           reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, id),
           undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, id),
           openServiceSession: await hasOpenServiceSession(this.prisma, id),
+          ...(order.payment_form === '2'
+            ? { replacementInvoiceBlock: await findReplacementInvoiceBlock(this.prisma, order) }
+            : {}),
         }
-      : {};
+      : // QUI-1341 — una venta reemplazada por otra no se reactiva.
+        { continues_in: links.continues_in };
     // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
     const uncredited_invoices = isEmptiedOrder(order)
       ? await findUncreditedInvoices(this.prisma, { id, store_id: (order as any).store_id })
       : null;
+    // QUI-1341 — la venta que reemplace este crédito no hereda a un vendedor inactivo.
+    const seller = (order as unknown as { seller: ReturnType<typeof orderSeller> }).seller;
+    const seller_inactive =
+      seller != null && order.payment_form === '2' && isEmptiedOrder(order)
+        ? !(await activeSellerOrNull(this.prisma, order.store_id, seller.user_id))
+        : false;
     // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
     // flujo gestiona el borrador (misma consulta que la guarda del endpoint).
     const zeroTotalDraftOwned = isZeroTotalFinishCandidate(order)
@@ -2864,6 +2875,7 @@ export class OrdersService {
       account_invoices,
       ...links,
       ...(uncredited_invoices ? { uncredited_invoices } : {}),
+      ...(seller_inactive ? { seller_inactive } : {}),
       order_events: undefined,
       order_items: orderItemsWithActions,
       cancellation_policy: getOrderCancellationPolicy({ ...order, ...emptiedFacts }),

@@ -41,6 +41,7 @@
           <app-payment-credit-fields
             [(terms)]="creditTerms"
             [initialCreditType]="preferredCreditType()"
+            [initialTerms]="initialCreditTerms()"
             [financeBase]="effectiveBase()"
             [paymentMethods]="creditInitialMethods()"
             [bankAccountsByMethod]="creditBankAccountsByMethod()"
@@ -751,6 +752,7 @@
               <app-payment-credit-fields
                 [(terms)]="creditTerms"
                 [initialCreditType]="preferredCreditType()"
+                [initialTerms]="initialCreditTerms()"
                 [financeBase]="effectiveBase()"
                 [paymentMethods]="creditInitialMethods()"
                 [bankAccountsByMethod]="creditBankAccountsByMethod()"
@@ -1267,6 +1269,7 @@
         <app-payment-credit-fields
           [(terms)]="creditTerms"
           [initialCreditType]="preferredCreditType()"
+          [initialTerms]="initialCreditTerms()"
           [financeBase]="effectiveBase()"
           [paymentMethods]="creditInitialMethods()"
           [bankAccountsByMethod]="creditBankAccountsByMethod()"

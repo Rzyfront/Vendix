@@ -310,6 +310,8 @@ export interface Order {
   continues_from?: { id: number; order_number: string } | null;
   /** QUI-1284 — quién vendió la orden (null si no se registró). */
   seller?: OrderPerson | null;
+  /** QUI-1341 — crédito sin productos: ese vendedor ya no está activo y no pasa a la venta nueva. */
+  seller_inactive?: boolean;
   /** QUI-1284 — quién registró la orden. */
   registered_by?: OrderPerson | null;
   /**

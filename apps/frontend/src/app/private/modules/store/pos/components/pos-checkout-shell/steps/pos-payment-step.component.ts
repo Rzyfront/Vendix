@@ -80,6 +80,8 @@ import {
   stationDepositSkippedMessage,
   withStationDeposits,
 } from '../../../utils/pos-station-deposit.util';
+import { PosSaleReplacementService } from '../../../services/pos-sale-replacement.service';
+import { PosSaleReplacementNoticeComponent } from '../../pos-sale-replacement-notice.component';
 import { PosSellerCodeService } from '../../../services/pos-seller-code.service';
 import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-seller-code-field.component';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
@@ -198,6 +200,7 @@ export function isAdoptedOrEditedOrder(
     PosRegisterConfigModalComponent,
     DepositPaymentModalComponent,
     PosSellerCodeFieldComponent,
+    PosSaleReplacementNoticeComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -330,6 +333,12 @@ export class PosPaymentStepComponent implements OnInit {
   private readonly sellerCodeField = viewChild(PosSellerCodeFieldComponent);
 
   private readonly sellerCode = inject(PosSellerCodeService);
+  /** QUI-1341 — venta a crédito que reemplaza este cobro. */
+  protected readonly saleReplacement = inject(PosSaleReplacementService);
+  protected readonly replacesCreditSale = computed(
+    () =>
+      !this.isAnonymous() && !this.isAlias() && this.saleReplacement.matches(this.cartState()),
+  );
   private readonly paymentService = inject(PosPaymentService);
   private readonly serialNumbersService = inject(SerialNumbersService);
   private readonly cashRegisterService = inject(PosCashRegisterService);
@@ -777,6 +786,8 @@ export class PosPaymentStepComponent implements OnInit {
    * read it defensively.
    */
   readonly defaultPaymentForm = computed<PaymentMode>(() => {
+    // Conserva las condiciones de la venta a crédito que reemplaza.
+    if (this.replacesCreditSale()) return 'credito';
     const form = (
       this.settingsFacade.pos() as { default_payment_form?: string } | null
     )?.default_payment_form;

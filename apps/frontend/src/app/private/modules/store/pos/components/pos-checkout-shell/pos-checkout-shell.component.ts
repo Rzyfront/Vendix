@@ -123,6 +123,7 @@ export type { EntregaChoice };
  */
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { PosSaleReplacementService } from '../../services/pos-sale-replacement.service';
 import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosSellerCodeFieldComponent } from '../pos-seller-code-field/pos-seller-code-field.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
@@ -268,6 +269,7 @@ export class PosCheckoutShellComponent {
   private readonly paymentService = inject(PosPaymentService);
   private readonly scheduledOrders = inject(PosScheduledOrderService);
   private readonly sellerCode = inject(PosSellerCodeService);
+  private readonly saleReplacement = inject(PosSaleReplacementService);
   private readonly integration = inject(PosRestaurantIntegrationService);
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   // CP-POS-MODAL-SCOPE-001 / Phase A.2 — orderService for PUT /editor
@@ -767,12 +769,15 @@ export class PosCheckoutShellComponent {
       this.cartState()?.linkedOrderId ??
       (this.checkoutSessionId() != null
         ? (this.integration.currentTableSession()?.order_id ?? null)
-        : null),
+        : null) ??
+      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza; una
+      // cuenta de mesa abierta conserva el suyo.
+      this.saleReplacement.replacedIdFor(this.cartState()),
   );
   /** Una cuenta de mesa abierta por el comensal no tiene vendedor: se pide el código. */
   readonly askSellerWithoutOwner = computed<boolean>(
     () =>
-      this.checkoutSessionId() != null &&
+      (this.checkoutSessionId() != null || this.saleReplacement.matches(this.cartState())) &&
       this.editingOrderId() == null &&
       this.cartState()?.linkedOrderId == null,
   );
@@ -3977,6 +3982,9 @@ export class PosCheckoutShellComponent {
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
 
+    // QUI-1341 — un borrador no confirma la venta que cancela la anterior.
+    if (this.saleReplacement.blocksUnconfirmed(state)) return;
+
     // A station schedule whose deposit quote was never read: read it again, then save (or say why not).
     if (state.linkedOrderId == null && linesMissingStationCharge(state).length > 0) {
       this.cartService
@@ -4521,6 +4529,8 @@ export class PosCheckoutShellComponent {
 
   openRoomCharge(): void {
     if (!this.canChargeToRoom() || this.checkoutActionsLocked()) return;
+    // QUI-1341 — cargar a la habitación guarda un borrador, no confirma la venta.
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     this.roomChargeOpen.set(true);
   }
 
@@ -4546,6 +4556,7 @@ export class PosCheckoutShellComponent {
   onRoomChargeConfirmed(room: InHouseRoom): void {
     const state = this.cartState();
     if (!state?.items?.length || this.roomChargeBusy()) return;
+    if (this.saleReplacement.blocksUnconfirmed(state)) return;
     this.roomChargeBusy.set(true);
     const draftState = state.customer?.id != null ? state : { ...state, customer: null };
     const orderId$ =
