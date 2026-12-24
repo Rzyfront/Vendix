@@ -34,6 +34,8 @@ export interface AttendanceStatus extends StateResult {
   enabled: boolean;
   needs_consent: boolean;
   server_time: Date;
+  /** Con la que el servidor cuenta los días y lee las correcciones. */
+  timezone: string;
   workday: {
     work_date: string;
     expected_start_at: Date | null;
@@ -101,7 +103,7 @@ export class AttendanceMarksService {
   async status(actor: AttendanceActor): Promise<AttendanceStatus> {
     const store = await this.engine.storeOf(actor);
     const now = new Date();
-    if (!store.enabled) return this.off(now);
+    if (!store.enabled) return this.off(store.tz, now);
     const workday = await this.engine.refresh(store, now);
     return this.statusOf(this.prisma, store, actor.id, workday, now);
   }
@@ -250,7 +252,8 @@ export class AttendanceMarksService {
     now: Date,
   ): Promise<AttendanceStatus> {
     const config = store.config;
-    if (!config) return this.off(now);
+    // Suspendida, ofrecer la marca solo llevaría a un rechazo.
+    if (!config || store.suspended) return this.off(store.tz, now);
     const [[person], exclusions, record, consent] = await Promise.all([
       this.engine.staff(client, store, userId),
       this.engine.exclusions(client, store.id, userId),
@@ -285,6 +288,7 @@ export class AttendanceMarksService {
       ...state,
       needs_consent: asks && !consent,
       server_time: now,
+      timezone: store.tz,
       workday: workday && {
         work_date,
         expected_start_at: workday.expected_start_at,
@@ -306,7 +310,7 @@ export class AttendanceMarksService {
     };
   }
 
-  private off(now: Date): AttendanceStatus {
+  private off(timezone: string, now: Date): AttendanceStatus {
     return {
       enabled: false,
       state: 'off',
@@ -314,6 +318,7 @@ export class AttendanceMarksService {
       next_change_at: null,
       needs_consent: false,
       server_time: now,
+      timezone,
       workday: null,
       record: null,
       place: null,

@@ -55,6 +55,8 @@ export interface AttendanceStore {
   organization_id: number;
   /** Inactiva o suspendida por suscripción: nadie puede marcar ni queda ausente. */
   can_mark: boolean;
+  /** Suspendida por suscripción: el servidor rechaza toda marca. */
+  suspended: boolean;
   enabled: boolean;
   tz: string;
   config: AttendanceConfig | null;
@@ -113,11 +115,12 @@ export class AttendanceEngine {
     if (!row) return null;
     const saved = row.attendance_settings;
     const enabled = row.attendance_enabled && !!saved;
+    const suspended = enabled && (await this.suspended(row.id, client));
     return {
       id: row.id,
       organization_id: row.organization_id,
-      can_mark:
-        row.is_active && !(enabled && (await this.suspended(row.id, client))),
+      can_mark: row.is_active && !suspended,
+      suspended,
       enabled,
       tz: await resolveStoreTimezoneOrDefault(
         // Con el candado puesto se lee por la misma conexión: pedir otra con

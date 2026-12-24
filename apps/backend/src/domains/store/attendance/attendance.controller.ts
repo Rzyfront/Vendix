@@ -215,7 +215,7 @@ export class AttendanceController {
       result.limit,
       undefined,
       undefined,
-      { summary: result.summary },
+      { summary: result.summary, timezone: result.timezone },
     );
   }
 }

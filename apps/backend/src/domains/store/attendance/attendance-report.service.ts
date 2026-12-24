@@ -204,6 +204,7 @@ export class AttendanceReportService {
     return {
       enabled: store.enabled,
       server_time: now,
+      timezone: store.tz,
       work_date: workday && dateOnlyString(workday.work_date),
       present: rows.filter((row) => row.is_open),
       finished: rows.filter((row) => !row.is_open),
@@ -476,7 +477,14 @@ export class AttendanceReportService {
       (page - 1) * limit,
       limit,
     );
-    return { data: rows, total: summary.total, page, limit, summary };
+    return {
+      data: rows,
+      total: summary.total,
+      page,
+      limit,
+      summary,
+      timezone: store.tz,
+    };
   }
 
   /**

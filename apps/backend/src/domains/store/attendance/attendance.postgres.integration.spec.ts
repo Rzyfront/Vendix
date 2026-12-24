@@ -904,6 +904,20 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
     );
   });
 
+  it('suspendida por suscripción: no se ofrece marcar, y al volver sí', async () => {
+    const shop = await openShop();
+    clock('2027-05-03T07:30');
+    await subscribe(shop.id, 'suspended');
+    await expect(marks.status(shop.cashier)).resolves.toMatchObject({
+      state: 'off',
+      timezone: 'America/Bogota',
+    });
+    await subscribe(shop.id, 'active');
+    await expect(marks.status(shop.cashier)).resolves.toMatchObject({
+      state: 'can_check_in',
+    });
+  });
+
   it('M4 · suspendida después de la entrada: el día no deja ausentes ni en vivo ni al cerrar', async () => {
     const shop = await openShop();
     clock('2027-05-03T08:00');
