@@ -11,7 +11,7 @@
   Bajar cantidades o quitar líneas al editar una orden (antes de cocina) no cuenta como cancelación: es corregir el pedido, no pide motivo y no aparece en el reporte.
 - S3. Una línea que salió de la orden por un reembolso cuenta como devolución y no como cancelación. Una venta pagada y cancelada muestra las dos cosas; los totales de cancelado y devuelto nunca se suman entre sí.
 - S4. Persona: la que guarda el historial. Sin registro → «Sin registro». Lo que canceló el sistema → «Automático», aunque el historial traiga la persona de la sesión.
-- S5. Motivos: lista de 8 con el componente de pastillas que ya existe. Se sigue guardando texto; el motivo elegido manda y el comentario no lo cambia; los textos libres se agrupan por parecido al leer. Cancelar desde el listado de órdenes también pide motivo. La API no cambia.
+- S5. Motivos: lista de 8 con el componente de pastillas que ya existe. Se sigue guardando texto; el motivo elegido manda y el comentario no lo cambia; los textos libres se agrupan por parecido al leer. Cancelar desde el listado de órdenes y desde el tablero de cocina también pide motivo. La única API que cambia es la de cancelar un ticket de cocina, que ahora recibe un motivo opcional (sin él guarda «Cancelado en cocina», como antes).
 - S6. Permiso `store:analytics:read`, el mismo de los reportes financieros. Vex lee los mismos endpoints con el token de la persona.
 - S7. Se pueden excluir pruebas, masivas o de soporte y automáticas.
 
@@ -30,3 +30,4 @@
 - 2026-12-23. El costo de un plato sale de los insumos que la receta descontó al enviarlo a cocina (`inventory_transactions`), porque la línea de venta casi nunca lo guarda. Sin dato dice «Sin registro», nunca $0.
 - 2026-12-23. Cocina cuenta lo que pasa por cocina y lo que ya se había entregado; lo demás está en Cancelaciones.
 - 2026-12-23. Revisión 1: al cancelar una venta pagada, su pago queda `cancelled`; el reporte lo lee si se recibió (`paid_at`) o si una devolución lo enlaza. «Masivas» usa una ventana móvil de 2 minutos. La API sigue aceptando «Otro» a secas: el detalle se exige en pantalla.
+- 2026-12-23. Revisión 2: el tablero de cocina pide el motivo. Los textos que escribe el sistema (cocina, vaciar el carrito del POS, automáticas) no cuentan como motivo repetido. «Cancela mucho más que el resto» compara con todo el período aunque se filtre por persona o motivo; si solo una persona canceló, aparece cuando alguien más vendió o cobró en esas ventas. Vex no descarga los reportes contables: exigen elegir el período fiscal, así que envía al módulo de Reportes.
