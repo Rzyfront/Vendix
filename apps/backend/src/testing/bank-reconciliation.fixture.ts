@@ -82,6 +82,8 @@ export class BankReconciliationWorld {
     ],
   };
 
+  /** Filas creadas por el código que se prueba, no por la prueba. */
+  private readonly written = new WeakSet<Row>();
   readonly prisma: Row;
   readonly access: BankReconciliationAccessService;
   readonly statement: StatementReconciliationService;
@@ -514,9 +516,12 @@ export class BankReconciliationWorld {
           } as Record<string, Row>
         )[table] ?? {};
       const row = this.add(table, { id, ...defaults, ...data });
+      this.written.add(row);
       for (const item of items?.create ?? []) {
         const details = this.tables.bank_reconciliation_match_items;
-        details.push({ id: details.length + 1, match_id: id, ...item });
+        const detail = { id: details.length + 1, match_id: id, ...item };
+        details.push(detail);
+        this.written.add(detail);
       }
       return this.view(table, row);
     };
@@ -655,6 +660,7 @@ export class BankReconciliationWorld {
     client.$queryRaw = async () => [];
     client.$executeRaw = async () => 0;
     // Todo o nada, como en la base: un error deja las filas como estaban.
+    // Lo que otra persona guardó mientras tanto se queda.
     client.$transaction = async (run: (tx: Row) => Promise<unknown>) => {
       const before = Object.entries(this.tables).map(
         ([table, rows]) =>
@@ -664,9 +670,13 @@ export class BankReconciliationWorld {
         return await run(client);
       } catch (error) {
         for (const [table, rows] of before) {
-          this.tables[table] = rows.map(([row, copy]) =>
-            Object.assign(row, copy),
-          );
+          const known = new Set(rows.map(([row]) => row));
+          this.tables[table] = [
+            ...rows.map(([row, copy]) => Object.assign(row, copy)),
+            ...this.tables[table].filter(
+              (row) => !known.has(row) && !this.written.has(row),
+            ),
+          ];
         }
         throw error;
       }
