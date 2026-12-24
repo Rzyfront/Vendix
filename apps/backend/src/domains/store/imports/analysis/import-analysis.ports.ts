@@ -40,11 +40,13 @@ export abstract class ImportStagingWriterPort {
     table: Pick<StagingTableRecord, 'id' | 'source_id' | 'table_key'>,
     rows: readonly StagingExtractedRow[],
   ): Promise<number>;
-  abstract prepareTable(run: StagingRunRecord, tableId: bigint): Promise<void>;
+  /** `checkpoint` runs between pages and throws once the run was cancelled or timed out. */
+  abstract prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void>;
   abstract reconcileCorrectedTable(
     run: StagingRunRecord,
     oldTableId: bigint,
     newTableId: bigint,
+    checkpoint?: () => Promise<void>,
   ): Promise<number>;
 }
 

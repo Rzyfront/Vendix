@@ -206,8 +206,8 @@ export class ImportStagingWriterService {
    * `suggested_by`, applied here like the manual ones —, resolves relations by batches,
    * finds in-file duplicates in SQL and validates in pages of 500.
    */
-  async prepareTable(run: StagingRunRecord, tableId: bigint): Promise<void> {
-    await this.validation.revalidateTable(run, tableId);
+  async prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
+    await this.validation.revalidateTable(run, tableId, checkpoint);
   }
 
   /**
@@ -245,7 +245,12 @@ export class ImportStagingWriterService {
    * leaves the run (`skipped`, `decided_by.replaced_by`, rows deleted) and the
    * preview no longer serves it. Safe to run again after a killed worker.
    */
-  async reconcileCorrectedTable(run: StagingRunRecord, oldTableId: bigint, newTableId: bigint): Promise<number> {
+  async reconcileCorrectedTable(
+    run: StagingRunRecord,
+    oldTableId: bigint,
+    newTableId: bigint,
+    checkpoint?: () => Promise<void>,
+  ): Promise<number> {
     const [oldTable, newTable] = (await Promise.all([
       this.prisma.import_tables.findFirst({ where: { id: oldTableId, run_id: run.id } }),
       this.prisma.import_tables.findFirst({ where: { id: newTableId, run_id: run.id } }),
@@ -270,7 +275,7 @@ export class ImportStagingWriterService {
       });
     }
     const kept = await this.carryRows(run, oldTable, newTable);
-    await this.validation.revalidateTable(run, newTableId);
+    await this.validation.revalidateTable(run, newTableId, checkpoint);
 
     // The old table leaves the run: its rows go (they would weigh twice in the
     // store budget and in the row cap) and it stays only as a trace.

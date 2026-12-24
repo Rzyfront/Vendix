@@ -520,14 +520,15 @@ export class ImportTableAnalysisService {
     stages: AnalysisStages,
   ): Promise<void> {
     const left = new Map((replaced.old.get(source.row.id) ?? []).map((t) => [t.id.toString(), t]));
+    const checkpoint = () => stages.checkpoint();
     for (const table of tables) {
-      await stages.checkpoint();
+      await checkpoint();
       const twins = replaced.twins.get(refOf(table)) ?? [];
       for (const twin of twins) {
-        await this.staging.reconcileCorrectedTable(run, twin.id, table.id);
+        await this.staging.reconcileCorrectedTable(run, twin.id, table.id, checkpoint);
         left.delete(twin.id.toString());
       }
-      if (!twins.length) await this.staging.prepareTable(run, table.id);
+      if (!twins.length) await this.staging.prepareTable(run, table.id, checkpoint);
       await stages.advance(table.rows);
     }
     // Sheets the corrected file no longer has leave the run with the old file.

@@ -461,6 +461,34 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     ]);
   });
 
+  it('códigos escritos como número en Excel: llegan con todos sus dígitos, también en la exportación de Siigo', async () => {
+    const [company, title, header, ...data] = siigo();
+    const [code, barcode] = [header.indexOf('Código del producto'), header.indexOf('Código de barras')];
+    const native = data.map((row, i) => row.map((v, c) => (c === barcode ? 7701234500000 + i : c === code ? 12345678901000 + i : v)));
+    const run = await analyzed(a, {
+      'siigo.xlsx': xlsx({ Productos: [company, title, header, ...native] }),
+      'lista.xlsx': xlsx({
+        Hoja1: [
+          ['Nombre', 'SKU', 'Precio', 'Código de barras'],
+          ['Arroz', 12345678901234, 123456789.12, 7701234567890],
+          ['Frijol', 12345678901235, 4500, 7701234567891],
+        ],
+      }),
+    });
+    const [siigoTable, list] = await tablesOf(run);
+    const rows = await rowsOf(run, siigoTable);
+    expect(rows).toHaveLength(412);
+    expect(rows.map((r) => [r.data.sku, r.data.barcode])).toEqual(native.map((r) => [String(r[code]), String(r[barcode])]));
+    const listed = await rowsOf(run, list);
+    expect(listed.map((r) => [r.data.sku, r.data.barcode, Number(r.data.base_price)])).toEqual([
+      ['12345678901234', '7701234567890', 123456789.12],
+      ['12345678901235', '7701234567891', 4500],
+    ]);
+    const issues = [...rows, ...listed].flatMap((r) => (r.errors as Row[]) ?? []);
+    expect(issues.filter((i) => /repite/.test(i.message))).toEqual([]);
+    expect((await openCards(run)).map((c) => c.kind)).not.toContain('duplicate');
+  });
+
   it('matar el worker a mitad de la escritura y reintentar deja las mismas filas, sin duplicar', async () => {
     const run = await upload(a, { 'grande.csv': csv([PRODUCT_HEADERS, ...products(2_500)]) });
     const repo = app.get(ImportStagingRepository);
@@ -756,6 +784,26 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await rowsOf(run)).map((r) => Number(r.data.weight))).toEqual([1.25, 2.5, 0.125]);
   });
 
+  it('precios escritos «$ 5.000»: la respuesta «coma» no daña la fila nueva de la versión corregida, y «punto» sí cambia el dato', async () => {
+    const list = [['Arroz', 'A-1', '$ 5.000'], ['Café', 'C-1', '$ 45.900']];
+    const book = (rows: unknown[][]) => xlsx({ Hoja1: [PRODUCT_HEADERS, ...rows] });
+    const prices = async (run: SpecRun) => (await rowsOf(run)).map((r) => Number(r.data.base_price));
+    const answer = async (run: SpecRun, value: string) => {
+      const card = (await openCards(run)).find((c) => c.kind === 'format')!;
+      await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value }));
+    };
+    const run = await analyzed(a, { 'precios.xlsx': book(list) });
+    const [source] = await sourcesOf(run);
+    await answer(run, 'comma');
+    expect(await prices(run)).toEqual([5000, 45900]);
+    await addFile(a, run, 'precios v2.xlsx', book([...list, ['Sal', 'S-1', '$ 1.234,50']]), source.id);
+    expect(await prices(run)).toEqual([5000, 45900, 1234.5]);
+
+    const other = await analyzed(a, { 'precios.xlsx': book(list) });
+    await answer(other, 'dot');
+    expect(await prices(other)).toEqual([5, 45.9]);
+  });
+
   it.each([
     ['dañada', () => Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x00, 0x13])],
     ['solo con encabezados', () => xlsx({ Productos: [PRODUCT_HEADERS] })],
@@ -877,6 +925,10 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
   it.each([
     ['con NIT', ['Proveedor', 'NIT proveedor'], ['Granos SAS', '900.123.456-8']],
     ['sin NIT', ['Proveedor'], ['Granos SAS']],
+    ['solo con el NIT', ['NIT proveedor'], ['900.123.456-8']],
+    ...['Nombre del proveedor', 'Proveedores', 'Proveedor principal', 'Razón social proveedor', 'Código proveedor'].map(
+      (header): [string, string[], string[]] => [`«${header}»`, [header], ['Granos SAS']],
+    ),
   ])('productos con columna Proveedor %s: 0 tablas de proveedores y el aviso', async (_name, headers, cells) => {
     const run = await analyzed(a, {
       'productos.csv': csv([[...PRODUCT_HEADERS, ...headers], ...products(3).map((p) => [...p, ...cells])]),
@@ -887,6 +939,26 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(noticesOf(tables[0])).toEqual(['imports.notice.supplier_column_not_loaded']);
     expect((await openCards(run)).filter((c) => c.kind === 'column')).toEqual([]);
     expect((await rowsOf(run)).flatMap((r) => (r.errors as Row[]) ?? []).filter((e) => e.severity === 'error')).toEqual([]);
+    expect(((await review(a, run)).relations as Row[]).filter((r) => r.to_target === 'suppliers')).toEqual([]);
+  });
+
+  it('una tabla que la persona dice que es de productos: «Proveedor» queda sin mapear y con el aviso; al cambiarla de módulo se va', async () => {
+    const run = await analyzed(a, {
+      'raro.csv': csv([['Alfa', 'Beta', 'Gama', 'Proveedor'], ['x1', 'y1', 'z1', 'Granos SAS'], ['x2', 'y2', 'z2', 'Café SA']]),
+    });
+    const [table] = await tablesOf(run);
+    expect(table.target_key).toBeNull();
+    const move = (target_key: string) =>
+      edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key }));
+    await move('products');
+    const [products] = await tablesOf(run);
+    expect(fieldsOf(products).Proveedor).toBeNull();
+    expect(noticesOf(products)).toEqual(['imports.notice.supplier_column_not_loaded']);
+    expect(((await review(a, run)).relations as Row[]).filter((r) => r.to_target === 'suppliers')).toEqual([]);
+    await reanalyze(a, run);
+    expect(noticesOf((await tablesOf(run))[0])).toEqual(['imports.notice.supplier_column_not_loaded']);
+    await move('customers');
+    expect(noticesOf((await tablesOf(run))[0])).toEqual([]);
   });
 
   it('dos tiendas: cada una ve solo lo suyo y el trabajo de una no toca la otra', async () => {

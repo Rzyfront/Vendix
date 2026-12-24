@@ -1,9 +1,13 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { FieldSpec } from '../contracts/imports-contract';
-
-/** Rows one `drop_rows` op may name (bounded `IN`, §7.6). */
-export const STAGING_MAX_DROP_ROWS = 2_000;
-import { cellText, parseDateCell, parseNumberCell } from '../normalize/value-parsers';
+import {
+  cellText,
+  isNumericText,
+  parseCommaDecimalNumber,
+  parseDateCell,
+  parseNumberCell,
+  parseRenderedNumber,
+} from '../normalize/value-parsers';
 import type {
   LayoutInvalidDetail,
   LayoutSeparator,
@@ -11,6 +15,9 @@ import type {
   StagingLayoutOp,
   StagingRaw,
 } from './staging.types';
+
+/** Rows one `drop_rows` op may name (bounded `IN`, §7.6). */
+export const STAGING_MAX_DROP_ROWS = 2_000;
 
 /**
  * Deterministic table layout of the preview (§7.6, §7.7; D20: no AI).
@@ -265,11 +272,22 @@ export function canonicalNumberText(value: number | string): string {
   return /^[-+]?\d+\.\d{3}$/.test(text) ? `${text}0` : text;
 }
 
+/**
+ * A figure written with that decimal separator, as plain text: «$ 1.234,50»
+ * with a comma → «1234.50». `null` when the text cannot be read that way
+ * («1.5» or «1,234.50» with a comma): the separator says nothing about it.
+ */
+function decimalText(text: string, decimal: ',' | '.'): string | null {
+  const value = decimal === ',' ? parseCommaDecimalNumber(text) : parseRenderedNumber(text);
+  if (value === null) return null;
+  const digits = text.replace(/[^\d.,]/g, '');
+  const plain = decimal === ',' ? digits.replace(/\./g, '').replace(',', '.') : digits.replace(/,/g, '');
+  return canonicalNumberText(value < 0 ? `-${plain}` : plain);
+}
+
 /** `written`: the text of the file, when `value` is already a reading of it. */
 function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>, written?: string): string {
-  // The separator the person chose is the one of the FILE: on «1234.5», read
-  // from «1.234,50», a decimal comma would give 12345.
-  let text = op.decimal && written !== undefined && /^[-+]?[\d.,\s]+$/.test(written) ? written : value;
+  let text = value;
   if (!text) return text;
   if (op.unit) {
     const unit = op.unit.toLowerCase();
@@ -277,14 +295,13 @@ function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>
     if (lower.endsWith(unit)) text = text.slice(0, text.length - unit.length).trim();
   }
   if (op.decimal) {
-    const compact = text.replace(/\s/g, '');
-    if (/^[-+]?[\d.,]+$/.test(compact)) {
-      text =
-        op.decimal === ','
-          ? compact.replace(/\./g, '').replace(',', '.')
-          : compact.replace(/,/g, '');
-      text = canonicalNumberText(text);
-    }
+    // The separator the person chose is the one of the FILE: on «1234.5», read
+    // from «$ 1.234,50», a decimal comma would give 12345.
+    const said = written !== undefined && isNumericText(text) ? written : text;
+    const [, figure, unit] = /^(.*\d)(\s*[a-záéíóú][a-záéíóú.]*)$/i.exec(said) ?? [said, said, ''];
+    const read = decimalText(figure, op.decimal);
+    // A cell already read as a figure lost its unit («1.250 kg» → 1250).
+    if (read !== null) text = isNumericText(text) ? read : `${read}${unit}`;
   }
   if (op.date_order) {
     const iso = parseDateCell(text, op.date_order);
@@ -323,6 +340,22 @@ export function layoutRow(
   }
   for (const [ref, value] of Object.entries(raw.edits ?? {})) values[ref] = value;
   return values;
+}
+
+/**
+ * Text of the file behind each decimal figure of the row, by column ref:
+ * «0.375» where the staging keeps «0.3750». Only where nobody changed the
+ * cell (edits, layout). A text field loads this one: «0.375» may be a caliber.
+ */
+export function writtenFigures(raw: StagingRaw, layout: CompiledLayout): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (layout.merges.length) return out;
+  for (const [ref, file] of Object.entries(raw.file ?? {})) {
+    const col = Number(ref);
+    if (raw.edits?.[ref] !== undefined || [...layout.splits, ...layout.parses].some((op) => op.col === col)) continue;
+    if (/^-?\d+\.\d+$/.test(raw.cells[col] ?? '') && isNumericText(file)) out[ref] = file;
+  }
+  return out;
 }
 
 /** The row as the file says it, by base column: neither how it was read nor the person's edits. */
@@ -529,18 +562,20 @@ function figureText(text: string): string {
  * Field-keyed data of a row: what `validateRows` checks and the load writes.
  * `numeric`: fields that hold a figure. The cell keeps the text of the file
  * («10.500» may be a code) until a numeric field makes it a number.
+ * `written`: see `writtenFigures`.
  */
 export function rowData(
   values: Record<string, string>,
   columns: readonly Pick<StagingColumn, 'ref' | 'field'>[],
   numeric: ReadonlySet<string> = new Set(),
+  written: Readonly<Record<string, string>> = {},
 ): Record<string, unknown> {
   const data: Record<string, unknown> = {};
   for (const column of columns) {
     if (!column.field) continue;
     const value = values[column.ref];
     if (value === undefined || value === '') continue;
-    if (data[column.field] === undefined) data[column.field] = numeric.has(column.field) ? figureText(value) : value;
+    if (data[column.field] === undefined) data[column.field] = numeric.has(column.field) ? figureText(value) : (written[column.ref] ?? value);
   }
   return data;
 }

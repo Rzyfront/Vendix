@@ -441,6 +441,40 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(confirmed.status).toBe('queued');
   });
 
+  it('al cambiar la fila de encabezados, una lista de productos con proveedor lleva el aviso (§18.4.1)', async () => {
+    const w = build({ tokensCap: 0 });
+    const { run, tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [['Código', 'Nombre', 'Nombre del proveedor'], ['P-1', 'Arroz', 'Granos SAS']],
+      { layout: 'raw', table_key: 'p1', column_map: [], source: { format_class: 'pdf_text', file_name: 'lista.pdf' } },
+    );
+    const setLayout = async (ops: unknown[]) =>
+      asUser(AUTHOR, () => w.staging.setLayout(run.public_id, tableId, { revision: fresh(w, run).revision, ops }));
+    const table = () => w.db.rows('import_tables', { id: tableId })[0];
+    await setLayout([{ op: 'header_row', row_ref: rowsOf(w, tableId)[0].row_ref }]);
+    expect((table().column_map as any[]).map((c) => c.field)).toEqual(['sku', 'name', null]);
+    expect((table().decided_by as any).notices).toEqual([{ key: 'imports.notice.supplier_column_not_loaded' }]);
+    await setLayout([]);
+    expect((table().decided_by as any).notices).toEqual([]);
+  });
+
+  it('cancelar durante la validación la detiene entre páginas, y al repetirla queda completa', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, Array.from({ length: 1_200 }, (_, i) => productRow(i + 1)));
+    let pages = 0;
+    const cancelled = async () => {
+      if (++pages === 2) throw new Error('cancelled');
+    };
+    await asUser(AUTHOR, async () => {
+      const record = await w.access.reload(run);
+      await expect(w.writer.prepareTable(record, tableId, cancelled)).rejects.toThrow('cancelled');
+      expect(pages).toBe(2);
+      await w.writer.prepareTable(record, tableId, async () => undefined);
+    });
+    expect(rowsOf(w, tableId).filter((r) => (r.data as any)?.sku)).toHaveLength(1_200);
+  });
+
   it('sin IA, una tabla cruda de PDF se arregla con layout y se asignan los datos del documento', async () => {
     const w = build({ tokensCap: 0 });
     const { run, tableId } = await analyzed(

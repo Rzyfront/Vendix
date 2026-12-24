@@ -1,7 +1,8 @@
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { NormalizeInput } from '../normalize/normalize.types';
 import { TableNormalizer } from '../normalize/table-normalizer';
-import { compileLayout, layoutRow, numericFields, rowData } from '../staging/staging-layout';
+import { compileLayout, layoutRow, numericFields, rowData, writtenFigures } from '../staging/staging-layout';
+import type { StagingRaw } from '../staging/staging.types';
 import { stagedCells, stagedRow } from './staged-cells';
 
 /**
@@ -118,8 +119,63 @@ describe('stagedCells', () => {
       layoutRow('1:s1:2', { cells: [cell], file: { '0': file } }, compileLayout([{ op: 'parse', col: 0, decimal: separator } as never]))!['0'];
     expect(decimal('1234.5', '1.234,50', ',')).toBe('1234.50');
     expect(decimal('1.25', '1.250', '.')).toBe('1.2500');
-    // Not a plain figure: what was read stays.
-    expect(decimal('1234.5', '$ 1,234.50', '.')).toBe('1234.5');
+    // With the currency sign, the same: the figure of the file.
+    expect(decimal('1234.5', '$ 1.234,50', ',')).toBe('1234.50');
+    expect(decimal('1234.5', '$ 1,234.50', '.')).toBe('1234.50');
+    expect(decimal('5000', '$ 5.000', '.')).toBe('5.0000');
+    expect(decimal('-1234.5', '($ 1.234,50)', ',')).toBe('-1234.50');
+    // The answer does not fit this figure: what was read stays.
+    expect(decimal('1234.5', '$ 1,234.50', ',')).toBe('1234.5');
+    expect(decimal('1.5', '1.5', ',')).toBe('1.5');
+    // The unit of the column is not part of the figure; its own unit stays.
+    expect(decimal('1250', '1.250 kg', '.')).toBe('1.2500');
+    expect(decimal('1.250 g', '1.250 g', '.')).toBe('1.2500 g');
+  });
+
+  it.each([
+    ['es-CO', '$ 1.234,50', ',', 1234.5],
+    ['es-CO', '1.234,50', ',', 1234.5],
+    ['en-US', '$ 1,234.50', ',', 1234.5],
+    ['es-CO', '$ 5.000', '.', 5],
+    ['es-CO', '$ 5.000', ',', 5000],
+  ])('precio %s «%s» con el separador «%s» respondido a mano → %d', (_locale, price, separator, expected) => {
+    const [table] = new TableNormalizer({ today: '2027-03-20' }).normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [HEADERS, ['Arroz', price, '', '', 'A1'], ['Frijol', price, '', '', 'A2']],
+      text_rendering: 'sheetjs',
+    });
+    const values = layoutRow('1:s1:2', stagedRow(table.rows[0], table.columns), compileLayout([{ op: 'parse', col: 1, decimal: separator } as never]))!;
+    expect(Number(rowData(values, [{ ref: '1', field: 'base_price' }], new Set(['base_price'])).base_price)).toBe(expected);
+  });
+
+  it('una cifra con decimales asignada a un campo de texto lleva el texto del archivo; en uno de cifras, el número', () => {
+    const raw = { cells: ['0.3750', '1.25', '1234.5'], file: { '0': '0.375', '1': '1.250' } };
+    const load = (from: StagingRaw, numeric: string[], ops: Record<string, unknown>[] = []) => {
+      const layout = compileLayout(ops as never);
+      const columns = [{ ref: '0', field: 'variant_diameter' }, { ref: '1', field: 'sku' }];
+      return rowData(layoutRow('1:s1:2', from, layout)!, columns, new Set(numeric), writtenFigures(from, layout));
+    };
+    expect(load(raw, [])).toEqual({ variant_diameter: '0.375', sku: '1.250' });
+    expect(load(raw, ['variant_diameter', 'sku'])).toEqual({ variant_diameter: '0.3750', sku: '1.25' });
+    // What the person typed or answered wins; a document keeps its digits.
+    expect(load({ ...raw, edits: { '0': '3/8' } }, []).variant_diameter).toBe('3/8');
+    expect(load(raw, [], [{ op: 'parse', col: 1, decimal: '.' }]).sku).toBe('1.2500');
+    expect(load({ cells: ['', '1020304050'], file: { '1': '1.020.304.050' } }, []).sku).toBe('1020304050');
+  });
+
+  it('un módulo que no es Productos: las cifras de un ajuste se leen igual y el código queda como vino', () => {
+    const numeric = numericFields([
+      { key: 'sku', type: 'string' },
+      { key: 'quantity', type: 'number' },
+      { key: 'unit_cost', type: 'money' },
+    ] as never);
+    const columns = ['sku', 'quantity', 'unit_cost'].map((field, i) => ({ ref: String(i), field }));
+    expect(rowData({ '0': '10.500', '1': '1.500', '2': '$ 3.200,50' }, columns, numeric)).toEqual({
+      sku: '10.500',
+      quantity: '1500',
+      unit_cost: '3200.5',
+    });
   });
 
   it('responder «punto» o «coma» en la tarjeta de formato lee 3 decimales como decimales', () => {
