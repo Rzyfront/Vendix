@@ -90,6 +90,8 @@ import { BrandQuickCreateComponent } from '../../components/brand-quick-create.c
 import { TaxQuickCreateComponent } from '../../components/tax-quick-create.component';
 import { AccountCodeSelectComponent } from '../../components/account-code-select.component';
 import { ProductImageSourceModalComponent } from '../../components/product-image-source-modal.component';
+import { ProductImageUploadStatusComponent } from '../../components/product-image-upload-status.component';
+import { ProductImageUploads } from '../../services/product-image-uploads.service';
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
@@ -387,6 +389,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
     BrandQuickCreateComponent,
     TaxQuickCreateComponent,
     ProductImageSourceModalComponent,
+    ProductImageUploadStatusComponent,
     ProductImageAiEnhanceModalComponent,
     AdjustmentCreateModalComponent,
     StickyHeaderComponent,
@@ -401,6 +404,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
     AccountCodeSelectComponent,
     TaxInclusiveChipComponent,
   ],
+  providers: [ProductImageUploads],
   templateUrl: './product-create-page.component.html',
   styles: [
     `
@@ -687,6 +691,8 @@ export class ProductCreatePageComponent {
   readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
 
   private fb = inject(FormBuilder);
+  /** Sube cada foto apenas se elige; al guardar solo viaja su clave. */
+  private readonly imageUploads = inject(ProductImageUploads);
   private productsService = inject(ProductsService);
   private categoriesService = inject(CategoriesService);
   private brandsService = inject(BrandsService);
@@ -4468,6 +4474,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = newImageUrl;
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4488,6 +4495,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = images[0];
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4510,6 +4518,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = image;
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4532,6 +4541,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = newImageUrl;
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4561,6 +4571,7 @@ export class ProductCreatePageComponent {
       const variant = this.generatedVariants[idx];
       if (variant) {
         variant.image_url = original;
+        this.imageUploads.track(variant.image_url);
         variant.image_file = undefined;
         variant.image_id = undefined;
         this.generatedVariants = [...this.generatedVariants];
@@ -4916,6 +4927,7 @@ export class ProductCreatePageComponent {
   }
 
   private markImagesTouched(): void {
+    this.imageUploads.track(...this.imageUrls);
     this.imagesTouched.set(true);
     this.refreshImageList();
   }
@@ -6044,12 +6056,28 @@ export class ProductCreatePageComponent {
     // sale data even if a UI race left a value behind. Idempotent.
     this.applyIngredientRetailControls();
     this.isSubmitting.set(true);
+    const newImages = [
+      ...this.imageUrls,
+      ...(this.hasVariants ? this.generatedVariants.map((v) => v.image_url) : []),
+    ];
+    if (this.imageUploads.isUploading(newImages)) {
+      this.toastService.info('Terminando de subir las fotos…');
+      void this.imageUploads
+        .settle(newImages)
+        .then(() => this.sendProduct(stockUomConversion));
+      return;
+    }
+    this.sendProduct(stockUomConversion);
+  }
+
+  private sendProduct(stockUomConversion?: 'convert'): void {
+    const imageReference = this.imageUploads.references();
     const formValue = this.productForm.getRawValue();
 
     // Prepare Images
     const images: CreateProductImageDto[] = this.imageUrls.map(
       (url, index) => ({
-        image_url: url,
+        image_url: imageReference(url),
         is_main: index === this.mainImageIndex,
       }),
     );
@@ -6297,7 +6325,7 @@ export class ProductCreatePageComponent {
         } = isNewImage
           ? {
               image_id: v.image_id ?? null,
-              variant_image_url: v.image_url,
+              variant_image_url: imageReference(v.image_url as string),
             }
           : !hasImage
             ? {

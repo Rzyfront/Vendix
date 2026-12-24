@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
+import { uploadCompressed } from '../../../../../shared/utils/compress-image';
 import { environment } from '../../../../../../environments/environment';
 
 interface ApiResponse<T> {
@@ -140,17 +141,19 @@ export class BrandsService {
   }
 
   uploadBrandLogo(file: File): Observable<BrandLogoUploadResponse> {
-    const formData = new FormData();
-    formData.append('file', file);
+    return uploadCompressed(file, 'logo', (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
 
-    return this.http
-      .post<
-        ApiResponse<BrandLogoUploadResponse>
-      >(`${this.apiUrl}/store/brands/upload-logo`, formData)
-      .pipe(
-        map((response) => response.data),
-        catchError(this.handleError),
-      );
+      return this.http
+        .post<
+          ApiResponse<BrandLogoUploadResponse>
+        >(`${this.apiUrl}/store/brands/upload-logo`, formData)
+        .pipe(
+          map((response) => response.data),
+          catchError(this.handleError),
+        );
+    });
   }
 
   toggleBrandState(id: number, state: BrandState): Observable<Brand> {

@@ -742,11 +742,14 @@ export class ProductsService {
       );
   }
 
+  /** `sourceHash`: huella del ZIP original cuando se envía uno aligerado. */
   analyzeBulkImages(
     file: File,
+    sourceHash?: string,
   ): Observable<BulkImageAnalysisResult & BulkUploadFileInfo> {
     const formData = new FormData();
     formData.append('file', file);
+    if (sourceHash) formData.append('source_hash', sourceHash);
     return this.http
       .post<
         ApiResponse<BulkImageAnalysisResult & BulkUploadFileInfo>
@@ -760,12 +763,14 @@ export class ProductsService {
   uploadBulkImagesFromSession(
     sessionId: string,
     fileInfo?: Pick<BulkUploadFileInfo, 'file_name' | 'file_hash'>,
+    page?: { offset: number; limit: number },
   ): Observable<BulkImageUploadResult> {
     return this.http
       .post<
         ApiResponse<BulkImageUploadResult>
       >(`${this.apiUrl}/store/products/bulk-images/upload-session`, {
         session_id: sessionId,
+        ...page,
         ...this.fileInfoBody(fileInfo),
       })
       .pipe(

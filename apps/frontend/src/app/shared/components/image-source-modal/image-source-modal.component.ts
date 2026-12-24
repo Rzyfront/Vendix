@@ -14,7 +14,8 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { Observable } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Observable, firstValueFrom } from 'rxjs';
 // Rutas directas, no el barrel '../index': este modal lo carga el shell de la
 // app (global-user-modals → profile-modal) y el barrel arrastra al arranque
 // ECharts, marked y decenas de componentes del panel.
@@ -25,6 +26,9 @@ import { InputComponent } from '../input/input.component';
 import { ToastService } from '../toast/toast.service';
 import { CameraComponent } from '../camera/camera.component';
 import { ImageUploadService } from '../../services/image-upload.service';
+import { compressImage } from '../../utils/compress-image';
+import { isHeic } from '../../utils/decode-image';
+import { extractApiErrorMessage } from '../../../core/utils/api-error-handler';
 
 type Stage = 'select' | 'url' | 'camera' | 'crop' | 'loading';
 type ImageModalMode = 'add' | 'edit';
@@ -68,6 +72,8 @@ const ASPECT_RATIOS: {
 ];
 
 const DEFAULT_ASPECT: AspectRatio = 'free';
+
+const UNTYPED_IMAGE = /\.(heic|heif|tiff?|avif)$/i;
 
 /* ── Exportación del recorte ──────────────────────────────────────────────
    Calidad de cada ruta de exportación. La ruta opaca (JPEG) conserva el 0.9
@@ -789,28 +795,69 @@ export class ImageSourceModalComponent {
 
     const remaining = this.effectiveRemainingSlots();
     const filesArr = Array.from(files)
-      .filter((f) => f.type.startsWith('image/'))
+      // iPhone y Windows a veces no informan el tipo de las fotos HEIC o TIFF.
+      .filter((f) => f.type.startsWith('image/') || UNTYPED_IMAGE.test(f.name))
       .slice(0, remaining);
+    input.value = '';
 
     if (filesArr.length === 0) {
       this.toastService.warning('Selecciona archivos de imagen válidos');
-      input.value = '';
       return;
     }
 
+    this.stage.set('loading');
     const pending: PendingImage[] = [];
     for (const file of filesArr) {
       try {
-        const dataUrl = await this.readAsDataURL(file);
-        pending.push({ dataUrl, fileName: file.name });
-      } catch (_err) {
-        this.toastService.error(`Error al leer ${file.name}`);
+        pending.push({
+          dataUrl: await this.readImage(file),
+          fileName: file.name,
+        });
+      } catch (error) {
+        this.toastService.error(
+          error instanceof HttpErrorResponse
+            ? extractApiErrorMessage(error)
+            : `Error al leer ${file.name}`,
+        );
       }
     }
-    input.value = '';
-    if (pending.length === 0) return;
+    // La persona pudo cerrar mientras se leían.
+    if (this.stage() !== 'loading') return;
+    if (pending.length === 0) {
+      this.stage.set('select');
+      return;
+    }
 
     this.startCropFlow(pending);
+  }
+
+  /**
+   * La foto lista para el recorte. Las que el navegador muestra pasan tal cual;
+   * un HEIC se convierte aquí mismo y, si no se puede, lo convierte el servidor.
+   */
+  private async readImage(file: File): Promise<string> {
+    if (!isHeic(file)) {
+      const dataUrl = await this.readAsDataURL(file);
+      if (await this.canShow(dataUrl)) return dataUrl;
+    } else {
+      const converted = await compressImage(file);
+      if (converted !== file) return this.readAsDataURL(converted);
+    }
+    const preview = await firstValueFrom(
+      this.imageUploadService
+        .getImagePreview(file)
+        .pipe(takeUntilDestroyed(this.destroyRef)),
+    );
+    return preview.dataUrl;
+  }
+
+  private canShow(dataUrl: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = dataUrl;
+    });
   }
 
   goToUrl(): void {

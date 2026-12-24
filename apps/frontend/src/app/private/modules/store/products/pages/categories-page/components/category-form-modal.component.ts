@@ -113,9 +113,26 @@ import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/acco
                 <p class="text-sm font-medium text-gray-900">
                   Imagen para la tienda online
                 </p>
-                <p class="text-xs text-gray-500">
-                  Se usará en el inicio y en filtros visuales de categorías.
-                </p>
+                @if (failedImage()) {
+                  <p class="text-xs text-red-600" role="alert">
+                    No se pudo subir.
+                    <button
+                      type="button"
+                      class="font-semibold underline"
+                      (click)="retryImage()"
+                    >
+                      Reintentar
+                    </button>
+                  </p>
+                } @else {
+                  <p class="text-xs text-gray-500">
+                    {{
+                      isUploadingImage()
+                        ? 'Subiendo…'
+                        : 'Se usará en el inicio y en filtros visuales de categorías.'
+                    }}
+                  </p>
+                }
               </div>
               <app-button
                 variant="outline"
@@ -128,7 +145,7 @@ import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/acco
                 <app-icon slot="icon" name="image" size="16"></app-icon>
                 {{ imagePreviewUrl() ? 'Cambiar' : 'Agregar' }}
               </app-button>
-              @if (imagePreviewUrl()) {
+              @if (imagePreviewUrl() && !isUploadingImage()) {
                 <app-button
                   variant="ghost"
                   type="button"
@@ -239,6 +256,8 @@ export class CategoryFormModalComponent {
 
   readonly imagePreviewUrl = signal<string | null>(null);
   readonly isUploadingImage = signal(false);
+  /** La que no se pudo subir, para reintentar sin volver a elegirla. */
+  readonly failedImage = signal<string | null>(null);
   readonly isImageSourceModalOpen = signal(false);
   // True solo si el usuario subió/quitó imagen en esta sesión de edición.
   // Evita re-enviar la URL firmada de display (thumbnail) en el payload, que
@@ -261,6 +280,7 @@ export class CategoryFormModalComponent {
         this.form.reset({ state: true, is_featured: false });
         this.imagePreviewUrl.set(null);
         this.imageDirty.set(false);
+    this.failedImage.set(null);
       }
     });
   }
@@ -300,6 +320,7 @@ export class CategoryFormModalComponent {
     });
     this.imagePreviewUrl.set(category.image_url ?? null);
     this.imageDirty.set(false);
+    this.failedImage.set(null);
   }
 
   getError(field: string): string {
@@ -374,6 +395,10 @@ export class CategoryFormModalComponent {
     const dataUrl = images?.[0];
     if (!dataUrl) return;
 
+    // Se ve al instante; mientras tanto se sube.
+    const previous = this.imagePreviewUrl();
+    this.imagePreviewUrl.set(dataUrl);
+    this.failedImage.set(null);
     this.isUploadingImage.set(true);
     try {
       const file = dataUrlToFile(dataUrl, `category-image-${Date.now()}.jpg`);
@@ -384,18 +409,25 @@ export class CategoryFormModalComponent {
       );
 
       this.form.patchValue({ image_url: result.key });
-      this.imagePreviewUrl.set(result.url);
       this.imageDirty.set(true);
       this.form.markAsDirty();
       this.toastService.success('Imagen cargada correctamente');
     } catch (error) {
+      this.imagePreviewUrl.set(previous);
+      this.failedImage.set(dataUrl);
       this.toastService.error(extractApiErrorMessage(error));
     } finally {
       this.isUploadingImage.set(false);
     }
   }
 
+  retryImage(): void {
+    const dataUrl = this.failedImage();
+    if (dataUrl) void this.onImagesAdded([dataUrl]);
+  }
+
   removeImage(): void {
+    this.failedImage.set(null);
     this.form.patchValue({ image_url: '' });
     this.imagePreviewUrl.set(null);
     this.imageDirty.set(true);

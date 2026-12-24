@@ -98,6 +98,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   UPLOAD_TYPE_001: 'El tipo de archivo no está soportado en esta sección.',
   UPLOAD_FORBIDDEN_001: 'No tiene permisos para acceder a este archivo.',
   UPLOAD_FAILED_001: 'No se pudo subir el archivo. Intente de nuevo.',
+  UPLOAD_IMAGE_UNREADABLE_001:
+    'No pudimos leer esta foto. Guárdala como JPG o PNG y vuelve a intentarlo.',
   UPLOAD_REMOTE_URL_001: 'La URL de la imagen no es valida.',
   UPLOAD_REMOTE_FORBIDDEN_001:
     'No se puede usar esa imagen remota por seguridad.',
