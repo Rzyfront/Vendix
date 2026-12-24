@@ -605,6 +605,14 @@ jobs:
           npx jest --ci --runInBand --config jest.isolated.config.js
           --runTestsByPath
           src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+          src/domains/store/notifications/external/notice-links.service.spec.ts
+          src/domains/store/notifications/external/notice-recipients.service.spec.ts
+          src/domains/store/notifications/external/notice-deliveries.service.spec.ts
+          src/domains/store/notifications/external/notice-deliveries.job.spec.ts
+          src/domains/store/notifications/external/notice-delivery-status.spec.ts
+          src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
+          src/domains/store/cash-registers/close-notice/close-notice.spec.ts
+          src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
@@ -1804,6 +1812,8 @@ jobs:
           --include='**/store/tools/vendix-print/vendix-print.page.spec.ts'
           --include='**/store/cash-registers/cash-registers.component.spec.ts'
           --include='**/settings/center/**/*.spec.ts'
+          --include='**/settings/general/components/notice-recipients/notice-recipients.component.spec.ts'
+          --include='**/store/pos/components/pos-session-detail-modal.component.spec.ts'
           --include='**/memberships/access/components/access-settings-forms.spec.ts'
           --include='**/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts'
           --include='**/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts'

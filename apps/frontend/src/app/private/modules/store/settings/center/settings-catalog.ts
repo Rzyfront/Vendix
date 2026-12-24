@@ -582,6 +582,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             id: 'productos-cierre', name: 'Productos en el cierre', hint: 'Lista lo vendido en el turno',
             labels: ['Incluir productos vendidos en el cierre'],
           },
+          {
+            id: 'enviar-cierre', name: 'Enviar cada cierre', hint: 'Por correo o WhatsApp a quien elijas',
+            keywords: 'cierre de caja automático pdf destinatarios contador resumen',
+          },
           { id: 'caja-defecto', name: 'Caja por defecto', hint: 'Crea sola la primera caja', labels: ['Auto-crear Caja por Defecto'] },
         ],
       },
