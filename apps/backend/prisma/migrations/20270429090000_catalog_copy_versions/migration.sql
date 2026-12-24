@@ -22,8 +22,12 @@
 -- triggers de esta migración).
 -- =============================================================================
 
--- Toma por milisegundos un bloqueo de escritura por tabla; si algo la tiene
--- ocupada, falla y se reintenta en vez de frenar las ventas.
+-- Bloquea la escritura de las 22 tablas, una por una, y las suelta todas al
+-- terminar. Si alguna sigue ocupada tras 5 s, la migración falla entera, no
+-- queda nada a medias y la publicación SE DETIENE: no se reintenta sola.
+-- Publicar en hora de poco uso. Si falla, comprobar que no quedó nada aplicado,
+-- correr esto y volver a publicar:
+--   npx prisma migrate resolve --rolled-back 20270429090000_catalog_copy_versions
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE IF NOT EXISTS "catalog_changes" (
