@@ -4,7 +4,7 @@ import { Component, Type, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { firstValueFrom, of } from 'rxjs';
+import { firstValueFrom, of, throwError } from 'rxjs';
 
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -36,7 +36,7 @@ import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosStationBookingService } from '../../services/pos-station-booking.service';
 import { PosDocumentSearchComponent } from '../pos-document-search/pos-document-search.component';
 import { PosProductSelectionComponent } from '../pos-product-selection.component';
-import { PosDocumentComponent } from './pos-document.component';
+import { DOCUMENT_TIER_KEY, PosDocumentComponent } from './pos-document.component';
 
 /**
  * QUI-1224 — Como cajero, quiero vender desde un documento con los ítems en
@@ -77,7 +77,13 @@ const product = (id: number, name: string, price: number) => ({
 });
 const RICE = product(1, 'Arroz', 5000);
 const OIL = product(2, 'Aceite', 11900);
-const WHOLESALE = { id: 7, name: 'Mayorista', is_active: true };
+const WHOLESALE = { id: 7, name: 'Mayorista', is_active: true, discount_percentage: 10 };
+const DEALER = { id: 8, name: 'Distribuidor', is_active: true, discount_percentage: 20 };
+const tiered = (base: ReturnType<typeof product>, ...tierIds: number[]) => ({
+  ...base,
+  has_multiple_price_tiers: true,
+  enabled_price_tier_ids: tierIds,
+});
 
 @Component({
   standalone: true,
@@ -137,10 +143,21 @@ describe('Venta en tabla (QUI-1224)', () => {
             explain: () => null,
           }),
         },
-        { provide: PriceResolverService, useValue: { resolve: (p: { base_price?: number }) => ({ unitPrice: Number(p.base_price ?? 0) }) } },
+        { provide: PriceResolverService, useValue: {
+          resolve: (p: { base_price?: number }) => ({ unitPrice: Number(p.base_price ?? 0) }),
+          resolveWithTier: (
+            p: { base_price?: number },
+            _variant: unknown,
+            tier: { id: number; name: string; discount_percentage: number } | null,
+          ) => ({
+            unitPrice: Number(p.base_price ?? 0) * (1 - (tier?.discount_percentage ?? 0) / 100),
+            appliedPriceTierId: tier?.id ?? null,
+            appliedPriceTierName: tier?.name ?? null,
+          }),
+        } },
         {
           provide: PriceTierCacheService,
-          useValue: loose({ getActiveTiers: () => of([WHOLESALE]), getProductOverrides: () => of([]) }),
+          useValue: loose({ getActiveTiers: () => of([WHOLESALE, DEALER]), getProductOverrides: () => of([]) }),
         },
         { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
         {
@@ -268,6 +285,17 @@ describe('Venta en tabla (QUI-1224)', () => {
     return post.calls.mostRecent().args[1];
   }
 
+  /** La única línea con precio editable en estas pruebas. */
+  function priceCell(fixture: ComponentFixture<unknown>): HTMLInputElement {
+    return fixture.nativeElement.querySelector('.line__price input') as HTMLInputElement;
+  }
+
+  function typePrice(cell: HTMLInputElement, text: string): void {
+    cell.dispatchEvent(new Event('focus'));
+    cell.value = text;
+    cell.dispatchEvent(new Event('input'));
+  }
+
   beforeEach(configure);
   afterEach(() => localStorage.clear());
 
@@ -332,10 +360,12 @@ describe('Venta en tabla (QUI-1224)', () => {
     spyOn(doc, 'canOverridePrices').and.returnValue(true);
     expect(doc.canTypePrice(oil)).toBeTrue();
     expect(doc.canTypePrice(rice)).toBeFalse();
-    doc.commitTypedPrice(oil);
+    await settle(fixture);
+    const cell = priceCell(fixture);
+    cell.dispatchEvent(new Event('blur'));
     expect(cart.getCurrentState().items[0].isPriceOverridden).not.toBeTrue();
-    doc.onPriceTyped(oil, 10000);
-    doc.commitTypedPrice(oil);
+    typePrice(cell, '10000');
+    cell.dispatchEvent(new Event('blur'));
     await settle(fixture);
     const edited = cart.getCurrentState().items[0];
     expect(edited.finalPrice).toBe(10000);
@@ -366,5 +396,123 @@ describe('Venta en tabla (QUI-1224)', () => {
     doc.headerTierId.set(WHOLESALE.id);
     doc.onProductAdded(RICE.id);
     expect(applyTier.calls.mostRecent().args[0]).toEqual([cart.getCurrentState().items[0].id]);
+  });
+
+  it('el precio descartado, vacío o rechazado no se queda en pantalla', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    const cart = TestBed.inject(PosCartService);
+    spyOn(doc, 'canOverridePrices').and.returnValue(true);
+    await fixture.componentInstance.search().onAddToCart({ ...OIL, allow_pos_price_override: true });
+    await settle(fixture);
+    const cell = priceCell(fixture);
+    document.body.appendChild(fixture.nativeElement);
+    expect(cell.value).toBe('11.900');
+
+    cell.focus();
+    typePrice(cell, '5000');
+    expect(cell.value).toBe('5.000');
+    cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    cell.dispatchEvent(new Event('blur'));
+    await settle(fixture);
+    expect(cell.value).toBe('11.900');
+
+    typePrice(cell, '');
+    cell.dispatchEvent(new Event('blur'));
+    await settle(fixture);
+    expect(cell.value).toBe('11.900');
+
+    const save = spyOn(cart, 'updateCartItemPrice').and.returnValue(throwError(() => new Error('sin red')));
+    typePrice(cell, '5000');
+    cell.dispatchEvent(new Event('blur'));
+    await settle(fixture);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(cell.value).toBe('11.900');
+    expect(cart.getCurrentState().items[0].finalPrice).toBe(11900);
+
+    // Tras descartar, el mismo precio se puede volver a escribir y guardar.
+    save.and.callThrough();
+    typePrice(cell, '5000');
+    cell.dispatchEvent(new Event('blur'));
+    await settle(fixture);
+    expect(cell.value).toBe('5.000');
+    expect(cart.getCurrentState().items[0].finalPrice).toBe(5000);
+    fixture.nativeElement.remove();
+  });
+
+  it('F9 cobra con el cursor en la cantidad o en el precio', async () => {
+    const fixture = await mount(SaleHost);
+    const host = fixture.componentInstance;
+    spyOn(host.document(), 'canOverridePrices').and.returnValue(true);
+    await host.search().onAddToCart({ ...OIL, allow_pos_price_override: true });
+    await settle(fixture);
+    // Como la pantalla del POS: solo atiende la tecla que el campo no canceló.
+    const onKey = (event: Event) => {
+      if (!event.defaultPrevented) host.document().handleShortcut(event as KeyboardEvent);
+    };
+    fixture.nativeElement.addEventListener('keydown', onKey);
+    for (const selector of ['.line__qty input', '.line__price input']) {
+      fixture.nativeElement
+        .querySelector(selector)
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'F9', bubbles: true, cancelable: true }));
+    }
+    expect(host.charged).toBe(2);
+  });
+
+  it('cambiar la lista de precios no deja líneas en la anterior ni borra precios escritos a mano', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    const cart = TestBed.inject(PosCartService);
+    const search = fixture.componentInstance.search();
+    await search.onAddToCart(tiered(RICE, WHOLESALE.id));
+    await search.onAddToCart(tiered(OIL, WHOLESALE.id, DEALER.id));
+    await search.onAddToCart(tiered(product(3, 'Sal', 2000), WHOLESALE.id, DEALER.id));
+    await settle(fixture);
+    const prices = () =>
+      Object.fromEntries(cart.getCurrentState().items.map((item) => [item.product.name, item.finalPrice]));
+    const salt = cart.getCurrentState().items.find((item) => item.product.name === 'Sal')!;
+    await firstValueFrom(cart.updateCartItemPrice({ itemId: salt.id, finalPrice: 1500 }));
+
+    doc.onHeaderTierChange(WHOLESALE.id);
+    await settle(fixture);
+    expect(prices()).toEqual({ Arroz: 4500, Aceite: 10710, Sal: 1500 });
+
+    doc.onHeaderTierChange(DEALER.id);
+    await settle(fixture);
+    expect(prices()).toEqual({ Arroz: 5000, Aceite: 9520, Sal: 1500 });
+
+    doc.onHeaderTierChange(0);
+    await settle(fixture);
+    expect(prices()).toEqual({ Arroz: 5000, Aceite: 11900, Sal: 1500 });
+  });
+
+  it('al recargar, la lista de precios de arriba coincide con las líneas; al vaciar se olvida', async () => {
+    const first = await mount(SaleHost);
+    const cart = TestBed.inject(PosCartService);
+    await first.componentInstance.search().onAddToCart(tiered(RICE, WHOLESALE.id));
+    await settle(first);
+    first.componentInstance.document().onHeaderTierChange(WHOLESALE.id);
+    await settle(first);
+    first.destroy();
+
+    const second = await mount(SaleHost);
+    const doc = second.componentInstance.document();
+    expect(doc.headerTierId()).toBe(WHOLESALE.id);
+    await firstValueFrom(cart.clearCart());
+    await settle(second);
+    expect(doc.headerTierId()).toBeNull();
+    expect(localStorage.getItem(DOCUMENT_TIER_KEY)).toBeNull();
+  });
+
+  it('Supr sostenida borra una sola línea', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    await fixture.componentInstance.search().onAddToCart(RICE);
+    await fixture.componentInstance.search().onAddToCart(OIL);
+    await settle(fixture);
+    doc.handleShortcut(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    doc.handleShortcut(new KeyboardEvent('keydown', { key: 'Delete' }));
+    expect(doc.handleShortcut(new KeyboardEvent('keydown', { key: 'Delete', repeat: true }))).toBeTrue();
+    expect(TestBed.inject(PosCartService).getCurrentState().items.length).toBe(1);
   });
 });

@@ -1191,16 +1191,19 @@ protected cartService = inject(PosCartService);
     item: CartItem,
     finalPrice: number,
     reason: string | undefined,
+    onRejected?: () => void,
   ): void {
     this.cartService
       .updateCartItemPrice({ itemId: item.id, finalPrice, reason })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => this.toastService.success('Precio actualizado'),
-        error: (error) =>
+        error: (error) => {
           this.toastService.error(
             extractApiErrorMessage(error) || 'No se pudo actualizar el precio',
-          ),
+          );
+          onRejected?.();
+        },
       });
   }
 

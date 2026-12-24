@@ -1,6 +1,6 @@
 import { DecimalPipe } from '@angular/common';
 import { Component, ElementRef, forwardRef, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgModel } from '@angular/forms';
 
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
@@ -9,6 +9,7 @@ import { QuantityControlComponent } from '../../../../../../shared/components/qu
 import { ToggleComponent } from '../../../../../../shared/components/toggle/toggle.component';
 import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
 import { CurrencyInputDirective } from '../../../../../../shared/directives/currency-input.directive';
+import { restoreNgModel } from '../../../../../../shared/utils/restore-ng-model.util';
 import type { PopCartItem } from '../services/pop-cart.service';
 import { LineTaxesEditorComponent } from './line-taxes-editor/line-taxes-editor.component';
 import {
@@ -102,12 +103,13 @@ ${POP_CART_LINE_QUANTITY}
               <div class="line__price num" role="cell">
                 <input
                   appCurrencyInput
+                  #costField="ngModel"
                   class="cell-input num"
                   [selectOnFocus]="true"
                   [ngModel]="item.unit_cost"
                   [ngModelOptions]="{ standalone: true }"
                   (ngModelChange)="onCostTyped($event)"
-                  (blur)="commitCost(item)"
+                  (blur)="commitCost(item, costField)"
                   (keydown.enter)="leaveCell($event)"
                   [attr.aria-label]="'Costo unitario de ' + item.product.name"
                 />
@@ -218,10 +220,13 @@ export class PopDocumentComponent extends PopCartComponent {
   }
 
   /** Al salir de la celda: cada tecla recalculaba la orden entera. */
-  commitCost(item: PopCartItem): void {
+  commitCost(item: PopCartItem, field: NgModel): void {
     const cost = this.typedCost;
     this.typedCost = null;
-    if (cost === null || cost === item.unit_cost) return;
+    if (cost === null || cost === item.unit_cost) {
+      restoreNgModel(field, item.unit_cost);
+      return;
+    }
     this.updateCost(item.id, cost);
   }
 
@@ -255,6 +260,8 @@ export class PopDocumentComponent extends PopCartComponent {
     if (event.key === 'ArrowUp') return this.moveActiveLine(-1);
     const active = this.activeLineId();
     if (event.key === 'Delete' && active) {
+      // Sostenida no sigue borrando: una pulsación, una línea.
+      if (event.repeat) return true;
       const items = this.cartState()?.items ?? [];
       const index = items.findIndex((item) => item.id === active);
       this.activeLineId.set((items[index + 1] ?? items[index - 1])?.id ?? null);

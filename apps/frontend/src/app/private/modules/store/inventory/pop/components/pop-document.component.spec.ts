@@ -263,10 +263,18 @@ describe('Compra en tabla (QUI-1224)', () => {
     expect(headers).toEqual(['#', 'Código', 'Producto', 'Cantidad y unidad', 'Costo unitario', 'Descuento', 'Impuesto', 'Subtotal', 'Quitar']);
     const line = el.querySelector('.line') as HTMLElement;
     expect(line.querySelector('.line__code')?.textContent?.trim()).toBe('ARR-1');
-    const item = cart.currentState.items[0];
-    host.document().onCostTyped(3000);
-    host.document().commitCost(item);
-    await settle(fixture);
+    const cost = line.querySelector('.line__price input') as HTMLInputElement;
+    const type = async (text: string) => {
+      cost.dispatchEvent(new Event('focus'));
+      cost.value = text;
+      cost.dispatchEvent(new Event('input'));
+      cost.dispatchEvent(new Event('blur'));
+      await settle(fixture);
+    };
+    await type('');
+    expect(cart.currentState.items[0].unit_cost).toBe(2500);
+    expect(cost.value).toBe('2.500');
+    await type('3000');
     expect(cart.currentState.items[0].unit_cost).toBe(3000);
     expect(el.querySelector('.line__total')?.textContent).toContain('3000');
   });
@@ -306,5 +314,19 @@ describe('Compra en tabla (QUI-1224)', () => {
     expect(host.created).toBe(1);
     expect(press('a')).toBeFalse();
     el.remove();
+  });
+
+  it('Supr sostenida borra una sola línea', async () => {
+    const { fixture, host, el, cart } = await mount();
+    for (const code of ['770001', '770002']) {
+      scan(host.search(), code);
+      await settle(fixture);
+    }
+    expect(el.querySelectorAll('.line').length).toBe(2);
+    const doc = host.document();
+    doc.handleShortcut(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    doc.handleShortcut(new KeyboardEvent('keydown', { key: 'Delete' }));
+    expect(doc.handleShortcut(new KeyboardEvent('keydown', { key: 'Delete', repeat: true }))).toBeTrue();
+    expect(cart.currentState.items.length).toBe(1);
   });
 });
