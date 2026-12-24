@@ -631,7 +631,6 @@ export const TOOL_DISCOVERY_NAMES: ReadonlySet<string> = new Set([
   'search_tools',
   'list_capabilities',
   'list_endpoints',
-  'explain_capability',
 ]);
 
 export const REFUSAL_SEARCH_NUDGE =
@@ -2376,8 +2375,8 @@ export class AIAgentService {
               ? 'Si necesitas una del índice que no tienes cargada, búscala con search_tools por intención o llámala directamente por su nombre exacto: se carga y se ejecuta en esta misma ronda.'
               : 'Si necesitas una del índice que no tienes cargada, llámala directamente por su nombre exacto: se carga y se ejecuta en esta misma ronda.',
             'Cuando la persona cambie de tema, usa las herramientas del tema nuevo. No inventes nombres de herramientas ni DTOs anidados.',
-            granted.has('explain_capability')
-              ? 'Si dudas del contrato, consulta explain_capability.'
+            granted.has('list_capabilities')
+              ? 'Si dudas de qué datos pide un proceso, consulta list_capabilities con domain y action.'
               : '',
             stubsOn && granted.has(DESCRIBE_TOOL)
               ? TOOL_STUBS_ROUTING_SENTENCE
@@ -3123,7 +3122,15 @@ export class AIAgentService {
         }
 
         if (response.tool_calls?.length) {
-          for (const call of response.tool_calls) {
+          // From here on a call by an old name is a call to today's tool, with
+          // the arguments that keep it doing what it did.
+          response = {
+            ...response,
+            tool_calls: response.tool_calls.map((call) =>
+              this.toolRegistry.resolveProviderCall(call),
+            ),
+          };
+          for (const call of response.tool_calls!) {
             const canonical = this.toolRegistry.canonicalName(call.function.name);
             if (TOOL_DISCOVERY_NAMES.has(canonical)) {
               discoveryToolsUsedThisTurn.push(canonical);

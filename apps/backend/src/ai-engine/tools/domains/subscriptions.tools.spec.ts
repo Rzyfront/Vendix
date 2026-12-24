@@ -897,7 +897,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         deps.subscriptionPaymentService.prepareWidgetCharge,
       ).not.toHaveBeenCalled();
       expect(out.error).toMatch(/#999/);
-      expect(out.next_step).toMatch(/get_dunning_state|deuda/);
+      expect(out.next_step).toMatch(/get_subscription_status|deuda/);
     });
   });
 

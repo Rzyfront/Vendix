@@ -18,6 +18,7 @@ import { toolErrorMessage } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
 import { resolveDianPartyTaxScheme } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-codes';
 import { toDianTaxLevelCode } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-level-codes';
+import { givenArg } from '../tool-args.validator';
 
 export interface InvoicingToolDeps {
   invoicingService: InvoicingService;
@@ -90,7 +91,7 @@ const EMISSION_CHAIN = {
   send_tool: 'send_invoice_dian',
   requires: [
     'get_emit_readiness con emittable=true',
-    'get_dian_status con emission.is_live=true',
+    'get_emit_readiness sin invoice_id con emission.is_live=true',
     'list_invoice_resolutions con una resolución activa y saldo disponible',
     'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
   ],
@@ -343,7 +344,7 @@ export function createInvoicingTools(
       return {
         ok: false,
         message: `No se pudo leer el estado DIAN: ${describeReadError(error)}`,
-        next_step: 'Revisa la operación DIAN con get_dian_status.',
+        next_step: 'Revisa la operación DIAN con get_emit_readiness (sin invoice_id).',
       };
     }
     if (emission?.is_live !== true) {
@@ -351,7 +352,7 @@ export function createInvoicingTools(
         ok: false,
         message: `La DIAN no está en vivo: ${emission?.reason ?? 'sin motivo reportado'}.`,
         next_step:
-          'Resuelve los bloqueantes de get_dian_status antes de emitir.',
+          'Resuelve los bloqueantes de get_emit_readiness (sin invoice_id) antes de emitir.',
       };
     }
 
@@ -508,16 +509,15 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Revisa si una factura está lista para emitirse, sin cambiar nada ni gastar el consecutivo. Úsala para «¿puedo mandar esta factura a la DIAN?» y siempre antes de proponer send_invoice_dian. No la uses para saber en qué va una factura ya enviada (get_invoice_status) ni para ver si la DIAN está en producción (get_dian_status). Requiere el número interno de la factura. Devuelve si es emitible, lo que la bloquea, advertencias y las acciones posibles.',
+        'Dice si se puede emitir ante la DIAN, sin cambiar nada ni gastar el consecutivo: una factura con invoice_id, o la tienda sin él. Úsala para «¿puedo mandar esta factura a la DIAN?», «¿está activa mi facturación electrónica?» y siempre antes de proponer send_invoice_dian. No la uses para saber en qué va una factura ya enviada (get_invoice_status) ni para el detalle del paso a producción (get_production_readiness). No tiene requisitos. Devuelve, de una factura, si es emitible, lo que la bloquea, advertencias y acciones posibles; de la tienda, si emite en producción, motivos cuando no, el número de la configuración (emission.configuration_id), actividad reciente y estado del certificado.',
       parameters: {
         type: 'object',
         properties: {
           invoice_id: {
             type: 'number',
-            description: 'Número interno de la factura a evaluar.',
+            description: 'Número interno de la factura a evaluar. Sin él responde por la tienda.',
           },
         },
-        required: ['invoice_id'],
       },
       requiredPermissions: ['invoicing:read'],
       handler: async (args, _context: ToolExecutionContext) => {
@@ -564,7 +564,7 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Lista las resoluciones de numeración DIAN de la tienda y cuántos números quedan en cada una. Úsala para «¿me quedan números de factura?» y siempre antes de proponer send_invoice_dian. No la uses para registrar o cambiar una resolución (pantalla Facturación › Impuestos y numeración) ni para el estado de la DIAN (get_dian_status). No tiene requisitos. Devuelve rango, saldo, vigencia y si está activa; la clave técnica nunca se muestra, solo si está cargada.',
+        'Lista las resoluciones de numeración DIAN de la tienda y cuántos números quedan en cada una. Úsala para «¿me quedan números de factura?» y siempre antes de proponer send_invoice_dian. No la uses para registrar o cambiar una resolución (pantalla Facturación › Impuestos y numeración) ni para el estado de la DIAN (get_emit_readiness). No tiene requisitos. Devuelve rango, saldo, vigencia y si está activa; la clave técnica nunca se muestra, solo si está cargada.',
       parameters: {
         type: 'object',
         properties: {
@@ -638,6 +638,10 @@ export function createInvoicingTools(
       version: '1',
       domain: 'invoicing',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_emit_readiness',
+        when: (args) => !givenArg(args.invoice_id),
+      },
       description:
         'Dice si la tienda está emitiendo en producción ante la DIAN ahora mismo. Úsala para «¿está activa mi facturación electrónica?» y antes de proponer send_invoice_dian. No la uses para una factura concreta (get_invoice_status) ni para el detalle del paso a producción (get_production_readiness). No tiene requisitos. Devuelve si emite, motivos cuando no, el número de la configuración (emission.configuration_id), actividad reciente y estado del certificado.',
       parameters: {
@@ -851,7 +855,7 @@ export function createInvoicingTools(
       version: '1',
       domain: 'invoicing',
       description:
-        'Envía una factura validada a la DIAN. Es IRREVERSIBLE y gasta el consecutivo; una rechazada se puede reenviar. Úsala para «manda la factura a la DIAN». No la uses para validar el borrador (validate_invoice) ni para aceptar, rechazar o anular (accept_invoice). Requiere factura validada o rechazada, orden de contado pagada (a crédito no hace falta), periodo abierto, área de facturación activa y plan con emisión. Antes se revisa: get_emit_readiness sin bloqueos, emisor responsable del impuesto (sin eso nunca emitir), get_dian_status en vivo y resolución con saldo (list_invoice_resolutions). Devuelve estado, CUFE y numeración usada.',
+        'Envía una factura validada a la DIAN. Es IRREVERSIBLE y gasta el consecutivo; una rechazada se puede reenviar. Úsala para «manda la factura a la DIAN». No la uses para validar el borrador (validate_invoice) ni para aceptar, rechazar o anular (accept_invoice). Requiere factura validada o rechazada, orden de contado pagada (a crédito no hace falta), periodo abierto, área de facturación activa y plan con emisión. Antes se revisa: get_emit_readiness sin bloqueos, con la factura y también sin invoice_id (en vivo), emisor responsable del impuesto (sin eso nunca emitir) y resolución con saldo (list_invoice_resolutions). Devuelve estado, CUFE y numeración usada.',
       parameters: {
         type: 'object',
         properties: {
@@ -1336,7 +1340,7 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Revisa si la configuración DIAN ya puede pasar a producción. Úsala para «¿qué me falta para facturar de verdad?». No la uses para saber si ya se está emitiendo (get_dian_status) ni para hacer el cambio (promote_dian_to_production). Requiere el número de la configuración, que da get_dian_status en emission.configuration_id. Devuelve si está lista, lo que falta, advertencias y las resoluciones evaluadas; la clave técnica nunca se muestra.',
+        'Revisa si la configuración DIAN ya puede pasar a producción. Úsala para «¿qué me falta para facturar de verdad?». No la uses para saber si ya se está emitiendo (get_emit_readiness) ni para hacer el cambio (promote_dian_to_production). Requiere el número de la configuración, que da get_emit_readiness sin invoice_id en emission.configuration_id. Devuelve si está lista, lo que falta, advertencias y las resoluciones evaluadas; la clave técnica nunca se muestra.',
       parameters: {
         type: 'object',
         properties: {
@@ -1400,7 +1404,7 @@ export function createInvoicingTools(
       domain: 'invoicing',
       irreversible: true,
       description:
-        'Pasa la configuración DIAN de habilitación a producción. Es IRREVERSIBLE: cambia todo lo que se emita después. Úsala para «ya pasé las pruebas, actívame producción». No la uses para revisar requisitos (get_production_readiness) ni para subir el certificado (upload_dian_certificate). Requiere el checklist completo: léelo con get_production_readiness y mira get_dian_status. Devuelve ambiente, estado de habilitación y fecha.',
+        'Pasa la configuración DIAN de habilitación a producción. Es IRREVERSIBLE: cambia todo lo que se emita después. Úsala para «ya pasé las pruebas, actívame producción». No la uses para revisar requisitos (get_production_readiness) ni para subir el certificado (upload_dian_certificate). Requiere el checklist completo: léelo con get_production_readiness y mira get_emit_readiness (sin invoice_id). Devuelve ambiente, estado de habilitación y fecha.',
       parameters: {
         type: 'object',
         properties: {
@@ -1514,7 +1518,7 @@ export function createInvoicingTools(
       domain: 'invoicing',
       irreversible: true,
       description:
-        'Sube y activa el certificado digital .p12 que firma los documentos ante la DIAN. Úsala para «cambia mi certificado de facturación». No la uses para pasar a producción (promote_dian_to_production) ni para ver su estado (get_dian_status). Requiere el número de la configuración, el archivo y su contraseña, y que el .p12 sea del NIT de esa configuración y esté vigente; se valida antes de guardar nada. La contraseña y el archivo nunca se devuelven ni se narran. Devuelve los datos del certificado activado.',
+        'Sube y activa el certificado digital .p12 que firma los documentos ante la DIAN. Úsala para «cambia mi certificado de facturación». No la uses para pasar a producción (promote_dian_to_production) ni para ver su estado (get_emit_readiness). Requiere el número de la configuración, el archivo y su contraseña, y que el .p12 sea del NIT de esa configuración y esté vigente; se valida antes de guardar nada. La contraseña y el archivo nunca se devuelven ni se narran. Devuelve los datos del certificado activado.',
       parameters: {
         type: 'object',
         properties: {
@@ -1577,7 +1581,7 @@ export function createInvoicingTools(
             status: 'error',
             target: 'Subir certificado DIAN',
             changes: [],
-            message: `No se pudo leer la configuración ${configId}: ${describeReadError(error)}. Verifica con get_dian_status.`,
+            message: `No se pudo leer la configuración ${configId}: ${describeReadError(error)}. Verifica con get_emit_readiness (sin invoice_id).`,
           };
         }
         let validation: CertificateValidationResult;
@@ -1654,7 +1658,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo leer la configuración ${configId}: ${describeReadError(error)}`,
-            'Verifica con get_dian_status.',
+            'Verifica con get_emit_readiness (sin invoice_id).',
           );
         }
         let validation: CertificateValidationResult;
@@ -1702,7 +1706,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo activar el certificado: ${describeReadError(error)}`,
-            'Revisa la configuración con get_dian_status.',
+            'Revisa la configuración con get_emit_readiness (sin invoice_id).',
           );
         }
         return JSON.stringify({

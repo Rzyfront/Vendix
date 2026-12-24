@@ -3,7 +3,7 @@
   "name": "cerrar-caja",
   "description": "Cerrar la sesión indicada con efectivo contado por la persona, revisar pendientes y demostrar cierre y diferencia.",
   "metadata": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -11,7 +11,7 @@
     "workflow_key": "cerrar-caja",
     "tool_contracts": [
       {
-        "name": "get_active_cash_session",
+        "name": "get_cash_session_status",
         "version": "1"
       },
       {
@@ -81,11 +81,13 @@
       {
         "id": "active",
         "section": "steps",
-        "tool": "get_active_cash_session",
+        "tool": "get_cash_session_status",
         "instruction": "Identificar sesión abierta; comparar con session_id y detener si cambió.",
         "depends_on": [],
         "approval": "none",
-        "arguments": {}
+        "arguments": {
+          "view": "open_session"
+        }
       },
       {
         "id": "movements",

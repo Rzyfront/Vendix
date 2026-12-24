@@ -60,7 +60,10 @@
     "groups": [
      [
       {
-       "tool": "get_low_stock_alerts"
+       "tool": "get_stock_levels",
+       "args": {
+        "view": "to_reorder"
+       }
       }
      ],
      [
@@ -133,7 +136,10 @@
        "tool": "get_sales_report"
       },
       {
-       "tool": "get_low_stock_alerts"
+       "tool": "get_stock_levels",
+       "args": {
+        "view": "to_reorder"
+       }
       },
       {
        "tool": "get_income_statement"
@@ -361,14 +367,14 @@
     "groups": [
      [
       {
-       "tool": "find_product",
+       "tool": "find_products",
        "args": {
         "query": "Camiseta M"
        },
        "rows": 3
       },
       {
-       "tool": "find_product",
+       "tool": "find_products",
        "args": {
         "query": "Gorra negra"
        },
@@ -557,7 +563,10 @@
     "groups": [
      [
       {
-       "tool": "get_low_stock_alerts",
+       "tool": "get_stock_levels",
+       "args": {
+        "view": "to_reorder"
+       },
        "rows": 12
       }
      ],

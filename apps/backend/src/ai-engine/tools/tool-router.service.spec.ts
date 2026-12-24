@@ -265,15 +265,27 @@ describe('ToolRouterService B: relevance is not authority', () => {
     );
     expect(result.fullCatalogReason).toBe('index_coverage_below_90');
   });
-  it('T60: exposes the no_evidence reason when no layer finds anything', async () => {
+  it('T60: says no_evidence, and does not open everything, when no layer finds anything', async () => {
     const result = await router.select(
       router.createSession('zzqqxx_nothing_matches', 's'),
       registry.getAllDefinitions(),
       false,
       false,
     );
-    expect(result.retrievalSource).toBe('full_catalog_fallback');
+    expect(result.degraded).toContain('no_evidence');
+    expect(result.fullCatalogReason).toBeNull();
+    expect(result.definitions).toHaveLength(result.coreCount);
+  });
+  it('a turn without a message keeps the whole authorized catalog', async () => {
+    const all = registry.getAllDefinitions();
+    const result = await router.select(
+      router.createSession('  ', 's'),
+      all,
+      false,
+      false,
+    );
     expect(result.fullCatalogReason).toBe('no_evidence');
+    expect(result.definitions).toHaveLength(all.length);
   });
   it('T60: exposes router_error and router_timeout reasons', async () => {
     rank.mockRejectedValue(new Error('offline'));
@@ -601,7 +613,6 @@ describe('ToolRouterService (d): cierre de caja en lenguaje coloquial', () => {
   // chip mostraba "4 no se pudieron". Fábricas REALES, ranking léxico local.
   const QUERY = 'Oe me ayudas a analizar un cierre de caja que no me dio?';
   const CASH_READS = [
-    'get_active_cash_session',
     'get_cash_session_close_report',
     'get_cash_session_status',
     'list_cash_session_movements',

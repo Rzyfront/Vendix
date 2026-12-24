@@ -337,7 +337,10 @@ export class VexiRealtimeService {
     let session = await this.consent!.validateSession(sessionId);
     if (session.channel !== 'realtime')
       throw new NotFoundException('Voice session not found');
-    const name = this.toolRegistry.canonicalName(requestedName);
+    const { name, args: calledArgs } = this.toolRegistry.resolveCall(
+      requestedName,
+      suppliedArgs,
+    );
     let offered = session.tools.find((tool) => tool.name === name);
     // Hard rule («el mecánico»): an AUTHORIZED tool the model calls without it
     // being loaded is loaded into this session and runs in the same turn, under
@@ -357,7 +360,7 @@ export class VexiRealtimeService {
       sessionId,
       name,
       offered,
-      suppliedArgs,
+      calledArgs,
       _callId,
     );
     return loadedTools && !result.tools

@@ -447,7 +447,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     if (!productId) {
       return fail(
         `product_id inválido: "${rawId ?? ''}".`,
-        'Usa find_product para obtener el product_id del servicio.',
+        'Usa find_products para obtener el product_id del servicio.',
       );
     }
     let product: any;
@@ -456,7 +456,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     } catch {
       return fail(
         `No existe un producto activo con id ${productId} en esta tienda.`,
-        'Usa find_product con el nombre del servicio para obtener su product_id.',
+        'Usa find_products con el nombre del servicio para obtener su product_id.',
       );
     }
     if (product?.product_type !== ProductType.SERVICE) {
@@ -1210,7 +1210,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         type: 'object',
         properties: {
           action: { type: 'string', enum: SERVICE_ACTIONS, description: 'create = nuevo servicio; update = editar uno existente (requiere product_id).' },
-          product_id: { type: 'number', description: 'Servicio a editar (update). Obtenlo con find_product.' },
+          product_id: { type: 'number', description: 'Servicio a editar (update). Obtenlo con find_products.' },
           name: { type: 'string', description: 'Nombre del servicio (obligatorio en create).' },
           description: { type: 'string', description: 'Descripción.' },
           base_price: { type: 'number', description: 'Precio SIN impuestos (obligatorio en create; precio del paquete o por persona según plan.price_mode en un plan).' },
@@ -1296,7 +1296,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           );
         }
         if (!productId) {
-          return toolError('El servicio se creó pero no se obtuvo su id.', 'Búscalo con find_product.');
+          return toolError('El servicio se creó pero no se obtuvo su id.', 'Búscalo con find_products.');
         }
         const pending: string[] = [];
         const failedFields = new Set<string>();
@@ -1341,7 +1341,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         type: 'object',
         properties: {
           action: { type: 'string', enum: PLAN_ACTIONS, description: 'Qué cambiar del plan.' },
-          product_id: { type: 'number', description: 'Servicio del plan (find_product).' },
+          product_id: { type: 'number', description: 'Servicio del plan (find_products).' },
           plan: { type: 'object', description: 'set_plan: {price_mode? per_group|per_person, duration_days? (solo si el servicio no tiene duración y es de varios días), duration_nights? (≤ días), departure_mode? fixed|on_demand|both, min_pax?, max_pax?, includes?, excludes?, recommendations?}.' },
           departure_date: { type: 'string', description: 'add/update_departure: fecha YYYY-MM-DD (no pasada).' },
           departure_dates: { type: 'array', items: { type: 'string' }, description: `add_departure: varias fechas YYYY-MM-DD con el mismo cupo (máx ${MAX_DEPARTURES_PER_CALL}), p. ej. todos los sábados.` },
@@ -1415,7 +1415,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       parameters: {
         type: 'object',
         properties: {
-          product_id: { type: 'number', description: 'Servicio del plan (find_product).' },
+          product_id: { type: 'number', description: 'Servicio del plan (find_products).' },
           include_past: { type: 'boolean', description: 'Incluye eventos pasados (por defecto false).' },
           detail: { type: 'boolean', description: 'Incluye descripción, contacto del tercero y demás campos de cada actividad y las notas de cada evento (por defecto false).' },
           ...pageParameters(50),
@@ -1430,7 +1430,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         }
         const productId = positiveInt(args.product_id);
         if (!productId) {
-          return toolError(`product_id inválido: "${args.product_id ?? ''}".`, 'Usa find_product para obtener el product_id del servicio.');
+          return toolError(`product_id inválido: "${args.product_id ?? ''}".`, 'Usa find_products para obtener el product_id del servicio.');
         }
         const loaded = await loadService(productId);
         if (!loaded.ok) return toolError(loaded.message, loaded.nextStep);

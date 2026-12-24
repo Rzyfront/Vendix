@@ -147,16 +147,12 @@ describe('ToolRouterService: núcleo fijo por agente + conjunto dinámico (regis
     expect(
       CORE_DISCOVERY.length + AGENT_TOOL_CORE.vexi.length,
     ).toBeLessThanOrEqual(14);
-    // Vex = the 14 budget + 2 per-turn tools its prompt orders by name:
-    // suggest_followup (F1/T5, evaluated every turn) and compute (F7/T48, exact
-    // arithmetic). Cost measured from the definitions: ~3.2k schema chars,
-    // ~800 tokens on every Vex turn. Raise only for a tool the Vex prompt names
-    // by exact identifier; everything else arrives through discovery.
-    // +1 read_attachment (F6/T43, the Vex prompt names it) and +1 finish_turn
-    // (turn-close contract: TURN_CLOSE_RULE names it in every chat turn).
+    // Vex = search and bridge, table/chart/kpi, and what its prompt orders on
+    // every turn by name (follow-up, compute, attachment, close). Everything
+    // else, the other blocks included, arrives when the message asks for it.
     expect(
       CORE_DISCOVERY.length + AGENT_TOOL_CORE.vex.length,
-    ).toBeLessThanOrEqual(18);
+    ).toBeLessThanOrEqual(12);
     // F5/T34: the batch circuit is reached through discovery and playbooks,
     // never by widening the fixed core.
     expect(AGENT_TOOL_CORE.vex).not.toContain('propose_write_batch');
@@ -239,7 +235,6 @@ describe('ToolRouterService: núcleo fijo por agente + conjunto dinámico (regis
       'get_report',
       'call_endpoint',
       'write_endpoint',
-      'explain_capability',
       'list_cash_sessions',
     ]);
     const auth = vexiAuth.filter((d) => !denied.has(d.function.name));
@@ -261,19 +256,113 @@ describe('ToolRouterService: núcleo fijo por agente + conjunto dinámico (regis
     expect(names(vex).filter((n) => n.startsWith('vex_'))).toEqual([]);
   });
 
-  it('sin evidencia en ninguna capa cae al catálogo autorizado completo (piso de la cascada)', async () => {
+  it('sin evidencia en ninguna capa no se abre todo: queda el núcleo, con el buscador', async () => {
     const selection = await router.select(
       router.createSession('qwxz', 's', [], 'vexi'),
       vexiAuth,
       false,
       false,
     );
-    expect(selection.degraded).toContain('full_catalog_fallback');
-    expect(selection.retrievalSource).toBe('full_catalog_fallback');
-    expect(names(selection)).toContain('adjust_stock');
-    expect(selection.definitions).toHaveLength(
-      vexiAuth.filter((d) => !isAgentPlanTool(d.function.name)).length,
+    expect(selection.degraded).toContain('no_evidence');
+    expect(selection.degraded).not.toContain('full_catalog_fallback');
+    expect(selection.definitions).toHaveLength(selection.coreCount);
+    expect(names(selection)).toContain('search_tools');
+  });
+
+  it('quien no puede buscar herramientas conserva su catálogo completo', async () => {
+    const auth = vexiAuth.filter((d) => d.function.name !== 'search_tools');
+    const selection = await router.select(
+      router.createSession('qwxz', 's', [], 'vexi'),
+      auth,
+      false,
+      false,
     );
+    expect(selection.fullCatalogReason).toBe('no_evidence');
+    expect(selection.definitions).toHaveLength(
+      auth.filter((d) => !isAgentPlanTool(d.function.name)).length,
+    );
+  });
+
+  it('una coincidencia del núcleo ya es evidencia: no se amplía ni se abre todo', async () => {
+    const auth = vexAuth.filter((d) =>
+      [...CORE_DISCOVERY, ...AGENT_TOOL_CORE.vex, 'upsert_customer'].includes(
+        d.function.name,
+      ),
+    );
+    const selection = await router.select(
+      router.createSession('gráfica', 's', [], 'vex'),
+      auth,
+      false,
+      false,
+    );
+    expect(selection.fullCatalogReason).toBeNull();
+    expect(selection.degraded).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/widened|no_evidence/)]),
+    );
+  });
+
+  it('«hola» no carga herramientas de negocio', async () => {
+    const selection = await router.select(
+      router.createSession('hola', 's', [], 'vex'),
+      vexAuth,
+      false,
+      false,
+    );
+    expect(selection.definitions).toHaveLength(selection.coreCount);
+  });
+
+  it.each([
+    ['invntario', /stock|inventory/],
+    ['provedorres', /supplier|purchase/],
+  ])('«%s», mal escrito, encuentra por parecido', async (query, wanted) => {
+    const selection = await router.select(
+      router.createSession(query, 's', [], 'vex'),
+      vexAuth,
+      false,
+      false,
+    );
+    expect(selection.degraded).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^widened_/)]),
+    );
+    expect(selection.fullCatalogReason).toBeNull();
+    expect(names(selection).some((name) => wanted.test(name))).toBe(true);
+    expect(selection.definitions.length).toBeLessThanOrEqual(MAX_TOOLS);
+  });
+
+  it('después de mostrar una tabla queda a mano con qué ordenarla o filtrarla', async () => {
+    const session = router.createSession('¿cuánto vendí hoy?', 's', [], 'vex');
+    await router.select(session, vexAuth, false, false);
+    expect(router.isLoaded(session, 'vex_block_transform')).toBe(false);
+    router.markUsed(session, 'vex_render_table', vexAuth);
+    expect(router.isLoaded(session, 'vex_block_transform')).toBe(true);
+    // Y en el turno siguiente: «ordénala» no nombra ninguna tabla.
+    for (const query of ['ordénala', 'quita la columna costo']) {
+      const next = router.createSession(query, 's', [], 'vex', {
+        history: ['vex_render_table'],
+      });
+      expect(names(await router.select(next, vexAuth, false, false))).toContain(
+        'vex_block_transform',
+      );
+    }
+  });
+
+  it('los bloques que salieron del núcleo de Vex llegan cuando se piden', async () => {
+    for (const [query, block] of [
+      ['Muéstrame la línea de tiempo de esta orden', 'vex_render_timeline'],
+      ['Muéstrame una lista de tarjetas con los pedidos pendientes', 'vex_render_list'],
+      ['pásame el informe de ventas en PDF', 'vex_render_file'],
+      ['muéstrame otra vez la foto del producto', 'vex_render_image'],
+      ['muéstrame otra vez la tabla de ventas que armaste', 'vex_block_read'],
+      ['agrúpame los gastos por categoría', 'vex_block_transform'],
+    ]) {
+      const selection = await router.select(
+        router.createSession(query, 's', [], 'vex'),
+        vexAuth,
+        false,
+        false,
+      );
+      expect(names(selection)).toContain(block);
+    }
   });
 
   it('una escritura autorizada con evidencia se carga desde la primera inferencia', async () => {

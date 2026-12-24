@@ -487,7 +487,7 @@ describe('products.tools · contrato canónico T4', () => {
         currency: 'COP',
         products: [EXPECTED_CARD],
         next_step:
-          'Ya tienes el product_id para encadenar get_product, get_product_pricing, check_stock_availability o adjust_stock.',
+          'Ya tienes el product_id para encadenar get_product, get_product_pricing, get_stock_levels o adjust_stock.',
         notes: [
           'available_stock en null significa que ese producto o variante NO lleva control de inventario; no es lo mismo que cero unidades y no impide venderlo.',
         ],
@@ -840,12 +840,12 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'product_id inválido. Resuelve el producto con find_product antes de pedir su ficha.',
+          'product_id inválido. Resuelve el producto con find_products antes de pedir su ficha.',
       });
       expect(deps.productsService.findOne).not.toHaveBeenCalled();
     });
 
-    it('(c) service lanza → {error, next_step} hacia find_product', async () => {
+    it('(c) service lanza → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findOne.mockRejectedValue(new Error('no existe'));
 
@@ -855,7 +855,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto activo con id 999 en esta tienda (los eliminados no se devuelven).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
     });
   });
@@ -970,7 +970,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'product_id inválido. Resuelve el producto con find_product antes de pedir sus precios.',
+          'product_id inválido. Resuelve el producto con find_products antes de pedir sus precios.',
       });
       expect(
         deps.productsService.findProductPricingForAgent,
@@ -990,7 +990,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existe un producto con id 999 en esta tienda.',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
     });
 
@@ -1162,7 +1162,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(deps.productsService.update).not.toHaveBeenCalled();
     });
 
-    it('(c) producto inexistente → {error, next_step} hacia find_product', async () => {
+    it('(c) producto inexistente → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findOne.mockRejectedValue(new Error('no existe'));
 
@@ -1175,7 +1175,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto activo con id 999 en esta tienda (los eliminados no se editan).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.update).not.toHaveBeenCalled();
     });
@@ -1361,7 +1361,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(deps.productsService.deactivate).not.toHaveBeenCalled();
     });
 
-    it('(c) producto inexistente → {error, next_step} hacia find_product', async () => {
+    it('(c) producto inexistente → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findOne.mockRejectedValue(new Error('no existe'));
 
@@ -1373,7 +1373,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto con id 999 en esta tienda (los eliminados no se desactivan: ya están fuera del catálogo).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.deactivate).not.toHaveBeenCalled();
     });
@@ -1438,7 +1438,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'product_id inválido.',
         next_step:
-          'Usa find_product para obtener el product_id antes de eliminar.',
+          'Usa find_products para obtener el product_id antes de eliminar.',
       });
       expect(
         deps.productsService.findProductArchivePreviewForAgent,
@@ -1460,7 +1460,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto que se pueda eliminar con id 999 en esta tienda (inexistente o ya eliminado).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
     });
 
@@ -2486,7 +2486,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'product_id inválido. Resuelve el producto con find_product antes de pedir sus promociones.',
+          'product_id inválido. Resuelve el producto con find_products antes de pedir sus promociones.',
       });
       expect(deps.productsService.findOne).not.toHaveBeenCalled();
       expect(deps.productsService.getProductPromotions).not.toHaveBeenCalled();
@@ -2503,7 +2503,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existe un producto con id 999 en esta tienda.',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.getProductPromotions).not.toHaveBeenCalled();
     });

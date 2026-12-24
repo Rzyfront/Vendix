@@ -3,7 +3,7 @@
   "name": "ajustar-inventario-conteo",
   "description": "Cuadrar las existencias de un producto en una bodega con el conteo físico de la persona, revisar antes la causa de la diferencia y demostrar la cantidad final.",
   "metadata": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -11,7 +11,7 @@
     "workflow_key": "ajustar-inventario-conteo",
     "tool_contracts": [
       {
-        "name": "find_product",
+        "name": "find_products",
         "version": "1"
       },
       {
@@ -82,7 +82,7 @@
       {
         "id": "find",
         "section": "steps",
-        "tool": "find_product",
+        "tool": "find_products",
         "instruction": "Resolver el producto y su variante; con varias coincidencias preguntar cuál.",
         "depends_on": [],
         "approval": "none",

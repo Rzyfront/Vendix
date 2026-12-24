@@ -1000,7 +1000,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Balance de prueba: débitos, créditos y saldo de cada cuenta con movimiento en el periodo. Úsala para «dame los saldos por cuenta» o para revisar un grupo completo por el inicio del código (11 disponible, 13 cartera, 5 gastos). No la uses para los movimientos de una cuenta (get_account_ledger) ni para la utilidad (get_income_statement). Requiere al menos un periodo fiscal creado. Devuelve los totales del periodo, las cuentas ordenadas por tamaño de saldo y cuántas quedaron sin mostrar.',
+        'Balance de prueba: débitos, créditos y saldo de cada cuenta con movimiento en el periodo. Úsala para «dame los saldos por cuenta» o para revisar un grupo completo por el inicio del código (11 disponible, 13 cartera, 5 gastos). No la uses para los movimientos de una cuenta (get_subsidiary_ledger) ni para la utilidad (get_income_statement). Requiere al menos un periodo fiscal creado. Devuelve los totales del periodo, las cuentas ordenadas por tamaño de saldo y cuántas quedaron sin mostrar.',
       parameters: {
         type: 'object',
         properties: {
@@ -1106,6 +1106,11 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_subsidiary_ledger',
+        preset: { view: 'balances' },
+        when: (args) => args.view === 'balances',
+      },
       description:
         'Saldo y movimientos de una cuenta del plan de cuentas y de sus subcuentas directas. Úsala para «¿cuánto tengo en bancos?», «¿qué movió la 1435?» o «¿quién me debe en la 1305?». No la uses para saldos de todas las cuentas (get_trial_balance) ni para buscar el código de una cuenta (find_puc_account). Requiere que el código de la cuenta exista (búscalo antes con find_puc_account). Devuelve el total, el saldo de cada cuenta, los movimientos más recientes con su tercero y cuántos quedaron sin mostrar.',
       parameters: {
@@ -1205,7 +1210,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Resumen del IVA ya contabilizado: generado en ventas, descontable en compras y saldo por pagar o a favor. Úsala para «¿cuánto IVA debo?» o para preparar la declaración bimestral. No la uses para declarar ni liquidar (no hace ninguna de las dos, solo lee saldos contabilizados) ni para ver los movimientos de una cuenta (get_account_ledger). No tiene requisitos, pero sin fechas suma todo el histórico. Devuelve IVA generado, descontable, neto por pagar o a favor, otras cuentas de IVA y notas. Ejemplo: {"date_from":"2026-05-01","date_to":"2026-06-30"}',
+        'Resumen del IVA ya contabilizado: generado en ventas, descontable en compras y saldo por pagar o a favor. Úsala para «¿cuánto IVA debo?» o para preparar la declaración bimestral. No la uses para declarar ni liquidar (no hace ninguna de las dos, solo lee saldos contabilizados) ni para ver los movimientos de una cuenta (get_subsidiary_ledger). No tiene requisitos, pero sin fechas suma todo el histórico. Devuelve IVA generado, descontable, neto por pagar o a favor, otras cuentas de IVA y notas. Ejemplo: {"date_from":"2026-05-01","date_to":"2026-06-30"}',
       parameters: {
         type: 'object',
         properties: {
@@ -1491,7 +1496,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Busca cuentas del plan de cuentas (PUC) por código o nombre. Úsala para «¿cuál es la cuenta de caja?» o cuando nombran una cuenta en lenguaje natural y necesitas su código. No la uses para ver saldos o movimientos (get_account_ledger) ni para saber a qué cuenta va un evento automático (list_account_mappings). No tiene requisitos. Devuelve solo cuentas activas: código, nombre, tipo, naturaleza, nivel, si acepta movimientos y su cuenta padre.',
+        'Busca cuentas del plan de cuentas (PUC) por código o nombre. Úsala para «¿cuál es la cuenta de caja?» o cuando nombran una cuenta en lenguaje natural y necesitas su código. No la uses para ver saldos o movimientos (get_subsidiary_ledger) ni para saber a qué cuenta va un evento automático (list_account_mappings). No tiene requisitos. Devuelve solo cuentas activas: código, nombre, tipo, naturaleza, nivel, si acepta movimientos y su cuenta padre.',
       parameters: {
         type: 'object',
         properties: {
@@ -1554,7 +1559,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Detalle completo de un asiento contable: cabecera, totales, si cuadra y todas sus líneas con cuenta, débito, crédito y tercero. Úsala para «muéstrame ese asiento» y siempre antes de contabilizarlo o anularlo. No la uses para listar o buscar asientos (get_recent_journal_entries) ni para rastrear los de una venta o compra (find_journal_entries_by_source). Requiere el número interno del asiento, que sale de esas búsquedas. Devuelve el asiento con su origen, periodo, estado y líneas.',
+        'Detalle completo de un asiento contable: cabecera, totales, si cuadra y todas sus líneas con cuenta, débito, crédito y tercero. Úsala para «muéstrame ese asiento», siempre antes de contabilizarlo o anularlo, y con view=origin para «¿de dónde salió el asiento AE-2026-000123?». No la uses para listar o buscar asientos (get_recent_journal_entries) ni para rastrear los de una venta o compra (find_journal_entries_by_source). Requiere el número interno (entry_id), que sale de esas búsquedas; para el origen basta entry_number. Devuelve el asiento con su origen, periodo, estado y líneas; con origin, el documento, la operación, el tercero y qué asiento revierte: si responde «Sin documento origen», nunca lo deduzcas por tu cuenta.',
       parameters: {
         type: 'object',
         properties: {
@@ -1563,9 +1568,20 @@ export function createAccountingTools(
             description: 'Número interno del asiento.',
           },
           ...pageParameters(100, 200),
+          view: {
+            type: 'string',
+            enum: ['detail', 'origin'],
+            description:
+              'detail (por defecto): el asiento con sus líneas. origin: de qué documento salió.',
+          },
+          entry_number: {
+            type: 'string',
+            description:
+              'Con origin: número del asiento como lo ve la persona (p. ej. "AE-2026-000123").',
+          },
         },
-        required: ['entry_id'],
       },
+      requiredAlone: ['entry_id'],
       requiredPermissions: [PERM_JOURNAL],
       handler: guard(async (args, context) => {
         const entry_id = Number(args.entry_id);

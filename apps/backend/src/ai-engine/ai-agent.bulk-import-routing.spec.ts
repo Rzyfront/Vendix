@@ -27,6 +27,7 @@ describe('Vex F5: reglas de conducta en prompt para cargas masivas', () => {
       getAvailableDefinitions: jest.fn(() => toolNames.map(def)),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) =>
         toolNames.includes(n) ? { name: n, domain: 'products' } : undefined,

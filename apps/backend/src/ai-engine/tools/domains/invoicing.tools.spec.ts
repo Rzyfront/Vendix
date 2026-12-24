@@ -184,9 +184,8 @@ describe('invoicing.tools · contrato canónico T4', () => {
       expect(getTool(tools, 'get_invoice_status').parameters.required).toEqual([
         'invoice_id',
       ]);
-      expect(getTool(tools, 'get_emit_readiness').parameters.required).toEqual([
-        'invoice_id',
-      ]);
+      // Sin invoice_id responde el estado general ante la DIAN.
+      expect(getTool(tools, 'get_emit_readiness').parameters.required ?? []).toEqual([]);
       expect(
         getTool(tools, 'list_invoice_resolutions').parameters.required,
       ).toEqual([]);
@@ -394,7 +393,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
           send_tool: 'send_invoice_dian',
           requires: [
             'get_emit_readiness con emittable=true',
-            'get_dian_status con emission.is_live=true',
+            'get_emit_readiness sin invoice_id con emission.is_live=true',
             'list_invoice_resolutions con una resolución activa y saldo disponible',
             'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
           ],
@@ -597,7 +596,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
           send_tool: 'send_invoice_dian',
           requires: [
             'get_emit_readiness con emittable=true',
-            'get_dian_status con emission.is_live=true',
+            'get_emit_readiness sin invoice_id con emission.is_live=true',
             'list_invoice_resolutions con una resolución activa y saldo disponible',
             'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
           ],
@@ -819,7 +818,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
           send_tool: 'send_invoice_dian',
           requires: [
             'get_emit_readiness con emittable=true',
-            'get_dian_status con emission.is_live=true',
+            'get_emit_readiness sin invoice_id con emission.is_live=true',
             'list_invoice_resolutions con una resolución activa y saldo disponible',
             'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
           ],
@@ -885,7 +884,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
         invoice_id: 12,
       });
       expect(noLive.error).toContain('no está en vivo');
-      expect(noLive.next_step).toContain('get_dian_status');
+      expect(noLive.next_step).toContain('get_emit_readiness');
       expect(down.deps.invoiceFlowService.send).not.toHaveBeenCalled();
     });
 

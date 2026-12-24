@@ -254,7 +254,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Hazle a la persona UNA pregunta concreta y natural cuando falte algo que solo ella puede decidir. Úsala para «¿a cuál de los dos clientes me refiero?». No la uses para avisos ni para datos que puedes consultar tú (find_product, find_customer), y no aludas a pasos ni a planes. No tiene requisitos. Termina el turno: espera su respuesta. Devuelve la pregunta.',
+        'Hazle a la persona UNA pregunta concreta y natural cuando falte algo que solo ella puede decidir. Úsala para «¿a cuál de los dos clientes me refiero?». No la uses para avisos ni para datos que puedes consultar tú (find_products, find_customer), y no aludas a pasos ni a planes. No tiene requisitos. Termina el turno: espera su respuesta. Devuelve la pregunta.',
       parameters: {
         type: 'object',
         properties: {
