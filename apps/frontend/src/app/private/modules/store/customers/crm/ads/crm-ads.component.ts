@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import {
   CardComponent,
+  DateRangePickerComponent,
   EmptyStateComponent,
   InputComponent,
   ResponsiveDataViewComponent,
@@ -16,6 +17,7 @@ import type {
   StickyHeaderActionButton,
   TableColumn,
 } from '../../../../../../shared/components';
+import type { DateRange } from '../../../../../../shared/components/date-range-picker/date-range-picker.component';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -44,6 +46,7 @@ const EMPTY = '—';
   imports: [
     FormsModule,
     CardComponent,
+    DateRangePickerComponent,
     EmptyStateComponent,
     InputComponent,
     ResponsiveDataViewComponent,
@@ -72,19 +75,14 @@ const EMPTY = '—';
             (tabChange)="setGroupBy($event)"
           ></app-scrollable-tabs>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <app-input
-              label="Desde"
-              type="date"
-              [ngModel]="dateFrom()"
-              (ngModelChange)="setDate('from', $event)"
-            ></app-input>
-            <app-input
-              label="Hasta"
-              type="date"
-              [error]="rangeInvalid() ? 'Debe ser igual o posterior a «Desde».' : undefined"
-              [ngModel]="dateTo()"
-              (ngModelChange)="setDate('to', $event)"
-            ></app-input>
+            <app-date-range-picker
+              class="sm:col-span-2"
+              label="Fechas"
+              [block]="true"
+              [initialFrom]="dateFrom() || null"
+              [initialTo]="dateTo() || null"
+              (dateRangeChange)="setDates($event)"
+            ></app-date-range-picker>
             <app-input
               label="Ventana (días)"
               type="number"
@@ -185,10 +183,6 @@ export class CrmAdsComponent {
   );
   protected readonly rows = computed(() => this.report()?.rows ?? []);
   /** `YYYY-MM-DD` strings compare in calendar order. */
-  protected readonly rangeInvalid = computed(
-    () => !!this.dateFrom() && !!this.dateTo() && this.dateFrom() > this.dateTo(),
-  );
-
   /** Rebuilt when the store currency resolves, so formatted amounts repaint. */
   protected readonly columns = computed<TableColumn[]>(() => {
     this.currency.resolution();
@@ -261,8 +255,9 @@ export class CrmAdsComponent {
     void this.load();
   }
 
-  protected setDate(which: 'from' | 'to', value: string | null): void {
-    (which === 'from' ? this.dateFrom : this.dateTo).set(value ?? '');
+  protected setDates({ from, to }: DateRange): void {
+    this.dateFrom.set(from ?? '');
+    this.dateTo.set(to ?? '');
     void this.load();
   }
 
@@ -279,7 +274,6 @@ export class CrmAdsComponent {
 
   async load(): Promise<void> {
     // An inverted range is flagged on «Hasta»; the last valid report stays.
-    if (this.rangeInvalid()) return;
     const seq = ++this.requestSeq;
     this.loading.set(true);
     this.error.set(null);

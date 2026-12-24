@@ -39,6 +39,7 @@ import {
   AlertBannerComponent,
   ButtonComponent,
   CardComponent,
+  DateRangePickerComponent,
   IconComponent,
   InputsearchComponent,
   PaginationComponent,
@@ -48,6 +49,7 @@ import {
   type SelectorOption,
   type TableColumn,
 } from '../../../../../shared/components/index';
+import type { DateRange } from '../../../../../shared/components/date-range-picker/date-range-picker.component';
 import type { RowSelectionState } from '../../../../../shared/components/table/table.component';
 import {
   BulkCustomerFilters,
@@ -83,6 +85,7 @@ export function displayCustomerName(
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    DateRangePickerComponent,
     FormsModule,
     AlertBannerComponent,
     ButtonComponent,
@@ -427,9 +430,12 @@ export class BulkCustomerSelectionPanelComponent {
     this.applyFilters({ ...this.filters(), [key]: String(value ?? '') });
   }
 
-  onDateFilter(key: 'created_from' | 'created_to', event: Event): void {
-    const target = event.target as HTMLInputElement | null;
-    this.applyFilters({ ...this.filters(), [key]: target?.value ?? '' });
+  onCreatedRange({ from, to }: DateRange): void {
+    this.applyFilters({
+      ...this.filters(),
+      created_from: from ?? '',
+      created_to: to ?? '',
+    });
   }
 
   /** Quita UN filtro desde su chip y recarga. */

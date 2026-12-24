@@ -6,6 +6,7 @@ import { environment } from '../../../../../../../../environments/environment';
 import {
   ButtonComponent,
   CardComponent,
+  DateRangePickerComponent,
   IconComponent,
   InputComponent,
   ResponsiveDataViewComponent,
@@ -43,6 +44,7 @@ interface ApiResponse<T> {
     ExportButtonComponent,
     ButtonComponent,
     CardComponent,
+    DateRangePickerComponent,
     IconComponent,
     InputComponent,
     ResponsiveDataViewComponent,
@@ -91,16 +93,14 @@ interface ApiResponse<T> {
                 [value]="costCenter()"
                 (valueChange)="costCenter.set($event)"
               ></vendix-cost-center-filter>
-              <app-input
-                type="date"
-                [label]="filterLabels.date_from"
-                (inputChange)="dateFrom.set($event || null)"
-              ></app-input>
-              <app-input
-                type="date"
-                [label]="filterLabels.date_to"
-                (inputChange)="dateTo.set($event || null)"
-              ></app-input>
+              <app-date-range-picker
+                class="md:col-span-2"
+                [label]="filterLabels.date_range"
+                [block]="true"
+                [initialFrom]="dateFrom()"
+                [initialTo]="dateTo()"
+                (dateRangeChange)="dateFrom.set($event.from); dateTo.set($event.to)"
+              ></app-date-range-picker>
             </div>
             <div class="flex justify-end">
               <app-button

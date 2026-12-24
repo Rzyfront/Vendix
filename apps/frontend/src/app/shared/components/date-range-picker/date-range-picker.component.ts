@@ -21,9 +21,14 @@ export interface DateRange {
   standalone: true,
   imports: [DateRangeFilterComponent],
   template: `
+    @if (label()) {
+      <span class="mb-1 block text-xs text-text-secondary">{{ label() }}</span>
+    }
     <vendix-date-range-filter
       [value]="value()"
       [calendar]="true"
+      [stacked]="block()"
+      [withTime]="withTime()"
       [presetRange]="presetRange()"
       [emptyWhenUnset]="showClear() || !value()"
       (valueChange)="onChange($event)"
@@ -35,6 +40,11 @@ export class DateRangePickerComponent {
   readonly initialTo = input<string | null>(null);
   readonly showClear = input<boolean>(true);
   readonly presetRange = input<DatePresetRange>('toDate');
+  readonly label = input<string>('');
+  /** El botón ocupa todo el ancho disponible. */
+  readonly block = input<boolean>(false);
+  /** Sólo si el servidor filtra por hora. */
+  readonly withTime = input<boolean>(false);
 
   readonly dateRangeChange = output<DateRange>();
 
