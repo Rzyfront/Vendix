@@ -515,6 +515,7 @@ export function recalculateNote(
         price_unit_quantity: resolved.item.price_unit_quantity,
         unit_code: resolved.item.unit_code,
         account_code: resolved.item.account_code ?? undefined,
+        iva_excluded: resolved.item.iva_excluded,
       },
     );
     return {
@@ -537,7 +538,9 @@ export function recalculateNote(
     }
     taxes = exactRows.map((row) => mapTaxRow(row, row.line_index));
   } else {
-    const lineTaxInputs = calculated.lines.map((line) => ({
+    const lineTaxInputs = calculated.lines.map((line, index) => ({
+      taxes: line.taxes,
+      iva_excluded: resolved_lines[index]?.item.iva_excluded,
       omit_tax_total: line.omit_tax_total,
       taxable_amount: line.taxable_amount,
       line_extension_amount: line.line_extension_amount,

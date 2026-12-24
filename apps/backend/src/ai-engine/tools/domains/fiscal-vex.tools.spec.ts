@@ -414,6 +414,107 @@ describe('configure_withholding_and_ica · vista previa, confirmación y plan', 
       });
     }));
 
+  describe('concepto que sigue la tabla oficial (QUI-1208)', () => {
+    // Propio 2,5 % desde 27 UVT; oficial 3 % desde 10.
+    const FOLLOWER = {
+      ...CONCEPT,
+      code: 'RF-COMPRAS',
+      name: 'Compras',
+      rate: '0.02500',
+      min_uvt_threshold: '27.00',
+      withholding_type: 'retefuente',
+      applies_to: 'purchase',
+      official_code: 'COMPRAS',
+      official: { name: 'Compras', rate: 0.03, min_uvt_threshold: 10 },
+    };
+    const TOOL = 'configure_withholding_and_ica';
+    const setup = (concept: Record<string, unknown> = FOLLOWER) => {
+      const built = build();
+      built.deps.withholdingTaxService.findAllConcepts.mockResolvedValue([concept] as any);
+      built.deps.withholdingTaxService.updateConcept.mockImplementation(
+        async (_id: number, dto: any) => ({ ...concept, official: undefined, ...dto }),
+      );
+      return built;
+    };
+
+    it.each([
+      [2.5, '2.5 %', 0.025],
+      [4, '4 %', 0.04],
+    ])('«ponla en %s %%» parte de la oficial, avisa y deja de seguirla', (rate_percent, to, rate) =>
+      scope(async () => {
+        const { deps, registry } = setup();
+        const args = { concept_code: 'RF-COMPRAS', rate_percent };
+        const { preview } = await proposal(registry, TOOL, args);
+        expect(preview.changes).toEqual([
+          { field: 'rate', label: 'Tarifa', from: '3 %', to },
+          // No se pidió, pero al soltar la tabla vuelve la base propia.
+          { field: 'min_uvt_threshold', label: 'Base mínima (UVT)', from: 10, to: 27 },
+        ]);
+        expect(preview.message).toContain('deja de seguirla');
+
+        const answer = await apply(registry, TOOL, args);
+        expect(deps.withholdingTaxService.updateConcept).toHaveBeenCalledWith(
+          41,
+          { rate },
+          { unfollow_official: true },
+        );
+        expect(answer.concept).toMatchObject({ rate: to, min_uvt_threshold: 27 });
+      }),
+    );
+
+    it('pedir la tarifa oficial que ya rige no cambia nada', () =>
+      scope(async () => {
+        const { registry } = setup();
+        const { preview } = await proposal(registry, TOOL, {
+          concept_code: 'RF-COMPRAS',
+          rate_percent: 3,
+        });
+        expect(preview.status).toBe('error');
+        expect(preview.message).toContain('ya tiene esos valores');
+      }));
+
+    it('cambiar el nombre repitiendo la tarifa vigente sigue la tabla', () =>
+      scope(async () => {
+        const { deps, registry } = setup();
+        const args = { concept_code: 'RF-COMPRAS', name: 'Compras 2027', rate_percent: 3 };
+        const { preview } = await proposal(registry, TOOL, args);
+        expect(preview.message).not.toContain('tabla oficial');
+        const answer = await apply(registry, TOOL, args);
+        expect(deps.withholdingTaxService.updateConcept).toHaveBeenCalledWith(41, {
+          name: 'Compras 2027',
+        });
+        expect(answer.concept).toMatchObject({ rate: '3 %', min_uvt_threshold: 10 });
+      }));
+
+    it('al soltarla guarda también lo pedido que coincide con el oficial', () =>
+      scope(async () => {
+        const { deps, registry } = setup();
+        await apply(registry, TOOL, {
+          concept_code: 'RF-COMPRAS',
+          rate_percent: 4,
+          min_uvt_threshold: 10,
+        });
+        expect(deps.withholdingTaxService.updateConcept).toHaveBeenCalledWith(
+          41,
+          { rate: 0.04, min_uvt_threshold: 10 },
+          { unfollow_official: true },
+        );
+      }));
+
+    it('si el valor oficial ya no rige, compara con el propio y también avisa', () =>
+      scope(async () => {
+        const { registry } = setup({ ...FOLLOWER, official: null });
+        const { preview } = await proposal(registry, TOOL, {
+          concept_code: 'RF-COMPRAS',
+          rate_percent: 4,
+        });
+        expect(preview.changes).toEqual([
+          { field: 'rate', label: 'Tarifa', from: '2.5 %', to: '4 %' },
+        ]);
+        expect(preview.message).toContain('deja de seguirla');
+      }));
+  });
+
   it('un código nuevo con sus datos se crea; sin datos, se explica qué falta y no escribe', () =>
     scope(async () => {
       const { deps, registry } = build();

@@ -913,6 +913,25 @@ export class CreateProductDto {
   @IsInt({ each: true })
   tax_category_ids?: number[];
 
+  @ApiPropertyOptional({
+    description:
+      'Código de la categoría fiscal oficial. Solo informa: propone el impuesto, no lo cambia. null la quita.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  fiscal_category_code?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Excluido de IVA: no causa IVA. Distinto de exento, que es IVA al 0 %.',
+  })
+  // La columna no admite nulos: `null` es «no lo cambies».
+  @Transform(({ value }) => value ?? undefined)
+  @IsOptional()
+  @IsBoolean()
+  iva_excluded?: boolean;
+
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
@@ -1590,6 +1609,25 @@ export class UpdateProductDto {
   @IsArray()
   @IsInt({ each: true })
   tax_category_ids?: number[];
+
+  @ApiPropertyOptional({
+    description:
+      'Código de la categoría fiscal oficial. Solo informa: propone el impuesto, no lo cambia. null la quita.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  fiscal_category_code?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Excluido de IVA: no causa IVA. Distinto de exento, que es IVA al 0 %.',
+  })
+  // La columna no admite nulos: `null` es «no lo cambies».
+  @Transform(({ value }) => value ?? undefined)
+  @IsOptional()
+  @IsBoolean()
+  iva_excluded?: boolean;
 
   @IsOptional()
   @IsArray()

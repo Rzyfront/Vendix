@@ -317,7 +317,7 @@
               -->
               <app-button
                 variant="outline"
-                (clicked)="isTaxCategoryCreateOpen = true"
+                (clicked)="openTaxCreate(null)"
                 customClasses="!w-[42px] !h-[42px] !p-0 flex items-center justify-center self-end"
               >
                 <app-icon slot="icon" name="plus" size="20"></app-icon>
@@ -355,6 +355,14 @@
                 }
               </div>
             }
+
+            <app-fiscal-category-picker
+              class="block md:col-span-3"
+              [form]="productForm"
+              [taxCategories]="taxCategoriesSig()"
+              [vatBlocked]="isVatBlocked()"
+              (createTax)="openTaxCreate($event)"
+            ></app-fiscal-category-picker>
           </div>
 
           <!-- Row 3: Desglose de precio + Oferta -->
@@ -4270,6 +4278,7 @@
 
 <app-tax-quick-create
   [(isOpen)]="isTaxCategoryCreateOpen"
+  [prefill]="taxPrefill()"
   (created)="onTaxCategoryCreated($event)"
 ></app-tax-quick-create>
 

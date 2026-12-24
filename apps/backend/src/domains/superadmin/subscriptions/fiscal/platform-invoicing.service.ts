@@ -22,6 +22,10 @@ import { SubscriptionFiscalService } from './subscription-fiscal.service';
 import { resolveDianMunicipality } from '../../../store/invoicing/providers/dian-direct/constants/dian-geography';
 import { assertManualAcquirerEmail } from '../../../store/invoicing/utils/acquirer-email.util';
 import { PLATFORM_TIMEZONE } from '../../../../common/constants/platform-fiscal.constants';
+import {
+  applyOfficialWithholding,
+  isCivilDate,
+} from '../../../../common/services/official-fiscal-resolver';
 import { localDateString } from '../../../../common/utils/store-timezone.util';
 import { dianPartyId, normalizeNit } from '../../../../common/utils/nit.util';
 
@@ -934,11 +938,18 @@ export class PlatformInvoicingService {
    * plataforma cree. El selector de retenciones del wizard los consume
    * con `concept_id` numérico (entero), NO con `code` tipo 'RCO01'.
    *
+   * `rate` y `min_uvt_threshold` son los que rigen en `on_date` ('YYYY-MM-DD',
+   * hoy si falta): los oficiales si el concepto sigue la tabla oficial y los
+   * propios si no (QUI-1208).
+   *
    * Devuelve un envelope plano `{ data: WithholdingConceptDto[] }` que
    * el controller mete dentro de `responseService.success(...)` igual que
    * el resto de listados del rail.
    */
-  async listWithholdingConceptsForPlatform(organizationId: number): Promise<{
+  async listWithholdingConceptsForPlatform(
+    organizationId: number,
+    on_date?: string,
+  ): Promise<{
     data: Array<{
       id: number;
       code: string;
@@ -949,6 +960,12 @@ export class PlatformInvoicingService {
       min_uvt_threshold: number;
     }>;
   }> {
+    if (on_date && !isCivilDate(on_date)) {
+      throw new VendixHttpException(
+        ErrorCodes.OFFICIAL_FISCAL_INVALID,
+        'La fecha debe tener el formato AAAA-MM-DD.',
+      );
+    }
     const rows = await this.prismaClient.withholding_concepts.findMany({
       where: {
         organization_id: organizationId,
@@ -964,20 +981,27 @@ export class PlatformInvoicingService {
         withholding_type: true,
         account_code: true,
         min_uvt_threshold: true,
+        official_code: true,
+        official_since: true,
       },
     });
+    const effective = await applyOfficialWithholding(
+      this.prismaClient,
+      rows,
+      on_date || localDateString(new Date(), PLATFORM_TIMEZONE),
+    );
     return {
-      data: rows.map((row: any) => ({
+      data: effective.map(({ concept: row, rate, min_uvt_threshold }) => ({
         id: row.id,
         code: row.code,
         name: row.name,
         // Decimal → number: la regla DIAN no exige mas de 4 decimales y el
         // campo se persiste como Decimal(7,4) en schema. El frontend opera
         // en fracción (0..1), consistente con `MvpV1InvoiceWithholdingInputDto.rate`.
-        rate: Number(row.rate),
+        rate,
         withholding_type: row.withholding_type,
         account_code: row.account_code ?? null,
-        min_uvt_threshold: Number(row.min_uvt_threshold),
+        min_uvt_threshold,
       })),
     };
   }

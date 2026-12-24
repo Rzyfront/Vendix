@@ -10,6 +10,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { PURCHASE_ORDER_CREATE_ITEMS_MAX } from '../../orders/purchase-orders/dto/create-purchase-order.dto';
 
 /**
  * QUI-576 — Una línea (o un grupo de líneas) del carrito para el preview de
@@ -22,6 +23,11 @@ export class PreviewWithholdingItemDto {
   @IsOptional()
   @IsString()
   product_type?: string | null;
+
+  /** Compra: producto de la línea; su tipo se lee del catálogo (QUI-1208). */
+  @IsOptional()
+  @IsInt()
+  product_id?: number;
 
   /** Base neta (sin impuesto) de la línea o el grupo. */
   @IsNumber()
@@ -92,15 +98,15 @@ export class PreviewWithholdingDto {
   product_type?: string;
 
   /**
-   * QUI-576 — Sólo para `role='suffered'`: desglose por línea/grupo. Cuando
-   * viene, el preview resuelve bienes y servicios por separado, igual que el
-   * cobro del POS (que cobra el neto con esta misma retención), y se ignoran
-   * `base`/`ivaAmount`/`product_type` sueltos. Ausente → un solo grupo
-   * (comportamiento histórico).
+   * QUI-576 — Desglose por línea/grupo: el preview resuelve bienes y servicios
+   * por separado. En `suffered` es igual que el cobro del POS (que cobra el neto
+   * con esta misma retención) y se ignoran `base`/`ivaAmount`/`product_type`
+   * sueltos. En `practiced` (QUI-1208) las líneas dan la proporción y mandan
+   * `base`/`ivaAmount`. Ausente → un solo grupo.
    */
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(500)
+  @ArrayMaxSize(PURCHASE_ORDER_CREATE_ITEMS_MAX)
   @ValidateNested({ each: true })
   @Type(() => PreviewWithholdingItemDto)
   items?: PreviewWithholdingItemDto[];

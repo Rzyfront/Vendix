@@ -10,11 +10,40 @@ export interface WithholdingConcept {
   account_code?: string | null;
   is_active: boolean;
   created_at: string;
+  /** Concepto oficial que sigue (QUI-1208); `null` = solo valores propios. */
+  official_code?: string | null;
+  /** Desde qué fecha de documento lo sigue. */
+  official_since?: string | null;
+  /** Valor oficial que rige hoy. `rate` y `min_uvt_threshold` son los propios. */
+  official?: {
+    name: string;
+    rate: number;
+    min_uvt_threshold: number;
+    effective_from: string;
+    source_ref: string | null;
+    source_url: string | null;
+  } | null;
   /**
    * Present only on the create/update response: the system account does not
    * fit this plan, so the concept was saved without its own account.
    */
   account_notice?: string;
+}
+
+/** Concepto vigente de la tabla oficial de la plataforma (QUI-1208). */
+export interface OfficialWithholdingConcept {
+  code: string;
+  name: string;
+  rate: number;
+  min_uvt_threshold: number;
+  applies_to: string;
+  supplier_type_filter: string;
+  withholding_type: 'retefuente' | 'reteiva';
+  effective_from: string;
+  source_ref: string | null;
+  source_url: string | null;
+  /** La tienda es autorretenedora: seguirlo puede cambiar la de sus ventas. */
+  may_change_self_withholding?: boolean;
 }
 
 /** UVT que usa la organización en un año: propia u oficial heredada. */
@@ -75,6 +104,8 @@ export type WithholdingType = 'retefuente' | 'reteiva' | 'reteica';
 export interface WithholdingLine {
   withholding_type: WithholdingType;
   concept_code: string;
+  /** Solo en compras. */
+  concept_name?: string;
   rate: number;
   base: number;
   amount: number;
@@ -96,8 +127,8 @@ export interface PreviewWithholdingRequest {
   ivaAmount?: number;
   year?: number;
   /**
-   * QUI-576 — sólo `role='suffered'`: grupos por tipo de operación (bienes /
-   * servicios), igual que el cobro del POS. Sin `items`, un solo grupo.
+   * QUI-576 — líneas por tipo de operación (bienes / servicios), igual que el
+   * cobro del POS o la compra. Sin `items`, un solo grupo.
    */
   items?: PreviewWithholdingItem[];
 }
@@ -106,6 +137,8 @@ export interface PreviewWithholdingRequest {
 export interface PreviewWithholdingItem {
   /** `products.product_type`; sólo `'service'` cuenta como servicio. */
   product_type?: string | null;
+  /** Compra: el servidor lee el tipo del catálogo. */
+  product_id?: number;
   base: number;
   ivaAmount?: number;
 }
@@ -114,6 +147,10 @@ export interface PreviewWithholdingItem {
 export interface WithholdingPreviewResult {
   lines: WithholdingLine[];
   total_withholding: number;
+  /** Compra: honorarios o arriendos activos que no se aplicaron (QUI-1208). */
+  review_concepts?: string[];
+  /** Compra: mercancía sin retefuente por no haber concepto de «Compras». */
+  missing_purchase_concept?: boolean;
 }
 
 // ── Calculations audit (`GET /store/withholding-tax/calculations`) ──

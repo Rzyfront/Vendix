@@ -38,6 +38,7 @@ describe('BreadcrumbService · Super Admin system pages', () => {
     ['/super-admin/system/backups', 'Copias de Seguridad'],
     ['/super-admin/system/payroll-defaults', 'Parámetros de Nómina'],
     ['/super-admin/fiscal/uvt', 'UVT por año'],
+    ['/super-admin/fiscal/official-table', 'Tabla oficial fiscal'],
     ['/super-admin/system/settings-sync', 'Sincronización de Settings'],
     ['/super-admin/system/notification-sounds', 'Sonidos de notificación'],
     ['/super-admin/legal-documents', 'Documentos Legales'],

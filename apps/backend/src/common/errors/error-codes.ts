@@ -6487,6 +6487,49 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Solo se puede registrar la UVT hasta el año siguiente.',
   },
+  // QUI-1208: tabla oficial fiscal (súper admin) y su uso en las tiendas.
+  OFFICIAL_FISCAL_NOT_FOUND: {
+    code: 'OFFICIAL_FISCAL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese dato de la tabla oficial no existe o no está vigente.',
+  },
+  OFFICIAL_FISCAL_EXISTS: {
+    code: 'OFFICIAL_FISCAL_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya hay una versión de ese código con la misma fecha de inicio.',
+  },
+  OFFICIAL_FISCAL_INVALID: {
+    code: 'OFFICIAL_FISCAL_INVALID',
+    httpStatus: 422,
+    devMessage: 'Revisa los datos de la tabla oficial.',
+  },
+  OFFICIAL_FISCAL_LOCKED: {
+    code: 'OFFICIAL_FISCAL_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'Esa versión ya está vigente: crea una versión nueva para cambiarla.',
+  },
+  PROD_IVA_EXCLUDED_001: {
+    code: 'PROD_IVA_EXCLUDED_001',
+    httpStatus: 400,
+    devMessage:
+      'Un producto excluido no lleva IVA. Quita el IVA o desmarca «Excluido de IVA».',
+  },
+  PROD_FISCAL_CATEGORY_001: {
+    code: 'PROD_FISCAL_CATEGORY_001',
+    httpStatus: 400,
+    devMessage: 'Esa categoría fiscal no está vigente en la tabla oficial.',
+  },
+  OFFICIAL_DOCUMENT_NOT_FOUND: {
+    code: 'OFFICIAL_DOCUMENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese documento no existe o ya no está publicado.',
+  },
+  OFFICIAL_DOCUMENT_FILE_INVALID: {
+    code: 'OFFICIAL_DOCUMENT_FILE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Sube un PDF, Excel (.xlsx o .xls) o CSV de máximo 20 MB.',
+  },
   // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
   EXOGENOUS_FORMAT_UNAVAILABLE: {
     code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
