@@ -155,7 +155,7 @@ export function createProductTaxTools({
       domain: 'products',
       readOnly: true,
       requiredPermissions: ['store:products:read'],
-      description: `Compara, SIN cambiar nada, el impuesto de los productos con la tabla oficial. Úsala para «¿está bien el IVA del queso?», «revisa los lácteos» (search_terms con varias palabras) o todo el catálogo (de a ${REVIEW_PAGE}; sigue con after_id y el mismo batch_id). No la uses para consultar la norma (get_official_tax_table) ni para ver cambios ya hechos (list_product_tax_changes). No tiene requisitos. Devuelve los que no tienen impuesto, los que tienen uno que no corresponde, si el precio final cambia, los ya vendidos con el impuesto anterior y batch_steps para UNA tarjeta de propose_write_batch. Los de without_suggestion los puedes clasificar tú: vuelve a llamar con proposals y la categoría de la tabla; confidence «baja» si dudas. Lo que va para el contador no se cambia.`,
+      description: `Compara, SIN cambiar nada, el impuesto de los productos con la tabla oficial. Úsala para «revisa los lácteos» (search_terms con varias palabras) o todo el catálogo (de a ${REVIEW_PAGE}; sigue con after_id y el mismo batch_id). No la uses para consultar la norma (get_official_tax_table) ni para ver cambios ya hechos (list_product_tax_changes). No tiene requisitos. Devuelve los que no tienen impuesto, los que tienen uno que no corresponde, si el precio final cambia, los ya vendidos con el impuesto anterior y batch_steps para UNA tarjeta de propose_write_batch. Los de without_suggestion los puedes clasificar tú: vuelve a llamar con proposals y la categoría de la tabla; confidence «baja» si dudas. Lo que va para el contador no se cambia.`,
       parameters: {
         type: 'object',
         properties: {
@@ -188,7 +188,7 @@ export function createProductTaxTools({
                 condition_ok: {
                   type: 'boolean',
                   description:
-                    'true solo si la persona confirmó en el chat que ese producto es de la categoría y cumple su condición.',
+                    'true solo si la persona confirmó categoría y condición.',
                 },
               },
               required: ['product_id', 'fiscal_category_code', 'confidence'],
@@ -300,7 +300,7 @@ export function createProductTaxTools({
           condition_ok: {
             type: 'boolean',
             description:
-              'true solo si la persona confirmó en el chat que esos productos son de la categoría y cumplen su condición.',
+              'true solo si la persona confirmó categoría y condición.',
           },
           batch_id: {
             type: 'string',
