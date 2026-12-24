@@ -9,6 +9,7 @@
  * its unit removes the key, `unsupported` for the unsupported list.
  */
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import type {
   ImportDeferredKind,
   ImportFormatClass,
@@ -39,25 +40,28 @@ export function formatSignature(
   return null;
 }
 
+/** «N° factura», «Nro. factura», «Núm. factura» and «Número factura» are the same header. */
+const wordsOf = (value: string): string => headerKey(value).replace(/\b(n|nro|num|numero)\b/g, 'no');
+
 /** Header keys of a table with whole-word lookups (same idea as the mapper). */
 class HeaderSet {
   private readonly padded: string[];
 
   constructor(headers: readonly string[]) {
-    this.padded = headers.map((h) => headerKey(h)).filter(Boolean).map((k) => ` ${k} `);
+    this.padded = headers.map((h) => wordsOf(h)).filter(Boolean).map((k) => ` ${k} `);
   }
 
   /** Some header contains one of the phrases as whole words. */
   has(...phrases: string[]): boolean {
     return phrases.some((phrase) => {
-      const key = headerKey(phrase);
+      const key = wordsOf(phrase);
       return !!key && this.padded.some((h) => h.includes(` ${key} `));
     });
   }
 
   /** Some header IS one of the phrases («Fecha», not «Fecha de vencimiento»). */
   is(...phrases: string[]): boolean {
-    return phrases.some((phrase) => this.padded.includes(` ${headerKey(phrase)} `));
+    return phrases.some((phrase) => this.padded.includes(` ${wordsOf(phrase)} `));
   }
 
   /** Some header has one word of each list, in any order and distance. */
@@ -137,31 +141,51 @@ const SUPPLIER = ['proveedor', 'proveedores', 'supplier'];
 const UNPAID = ['saldo', 'vencimiento', 'pendiente', 'por cobrar', 'por pagar'];
 const ORDER = ['remision', 'pedido', 'orden de compra', 'numero de orden', 'pop'];
 
-/** Words of a dated line that say it is a movement: whom, with which document, what is left. */
-const MOVEMENT_WORDS = [
-  ...['movimiento', 'mov', 'mvto', 'movto', 'concepto', 'documento', 'comprobante'],
-  ...['operacion', 'transaccion', 'naturaleza', 'cliente', 'tercero', 'origen', 'destino'],
-];
-/** What is left after a movement, next to the quantity that moved. */
-const BALANCE_WORDS = ['saldo', 'existencia final', 'cantidad final'];
+/** Words of a dated line that may say it is a movement. */
+const MOVEMENT_WORDS = ['movimiento', 'mov', 'mvto', 'movto', 'concepto', 'transaccion', 'tercero'];
 /** Headers that name the movement, or its document, of each row: no date needed. */
 const MOVEMENT_HEADERS = ['movimiento', 'movimientos', 'mov', 'movs', 'mvto', 'mvtos', 'movto', 'mvt', 'movement'];
-const DOCUMENT_HEADERS = [...INVOICE_NUMBER, 'recibo', 'documento', 'no documento', 'numero documento', 'numero de documento', 'comprobante', 'no comprobante', 'numero comprobante', 'consecutivo', 'soporte'];
+const DOCUMENT_HEADERS = [...INVOICE_NUMBER, 'recibo', 'no recibo', 'documento', 'no documento', 'no de documento', 'comprobante', 'no comprobante', 'no de comprobante', 'consecutivo', 'soporte'];
 /** The stock before and after a movement («Existencia anterior» → «Existencia nueva»). */
 const BEFORE_WORDS = ['anterior', 'previo', 'previa', 'antes', 'inicial'];
 const AFTER_WORDS = ['nuevo', 'nueva', 'final', 'actual', 'despues', 'resultante', 'posterior'];
 /** One of the two ways alone («Código, Entradas, Saldo»). */
 const ONE_WAY_HEADERS = ['entrada', 'entradas', 'salida', 'salidas'];
 const MOVED_HEADERS = ['compras', 'ventas', 'entradas', 'salidas', 'ajustes', 'consumos', 'traslados', 'devoluciones'];
+/** The two ways of the stock, side by side. */
+const TWO_WAYS: readonly (readonly [readonly string[], readonly string[]])[] = [
+  [['entrada', 'entradas'], ['salida', 'salidas']],
+  [['ingreso', 'ingresos'], ['egreso', 'egresos']],
+  [['compras'], ['ventas']],
+];
+/** «Última entrada» or «Fecha de salida» is a date of the product; «Cuenta ventas», an account. */
+const NOT_A_WAY = ['ultimo', 'ultima', 'ultimos', 'ultimas', 'proximo', 'proxima', 'fecha', 'fec', 'f', 'hora', 'precio', 'cuenta', 'iva', 'impuesto'];
+/** Who typed the row: a kardex has it, and so may a count. */
+const USER_HEADERS = ['usuario', 'user', 'registrado por', 'creado por', 'realizado por', 'hecho por'];
+/**
+ * A quantity or a value that already happened, said by its own header
+ * («Cantidad vendida», «Unidades recibidas», «Total comprado»).
+ */
+const PAST_PARTICIPLES: readonly { kind: ImportUnsupportedKind; words: readonly string[] }[] = [
+  { kind: 'historical_sales', words: ['vendido', 'vendida', 'vendidos', 'vendidas'] },
+  { kind: 'purchases_history', words: ['comprado', 'comprada', 'comprados', 'compradas', 'recibido', 'recibida', 'recibidos', 'recibidas'] },
+  {
+    kind: 'inventory_movements',
+    words: ['enviad', 'despachad', 'trasladad', 'consumid', 'devuelt', 'movid'].flatMap((w) => ['o', 'a', 'os', 'as'].map((end) => w + end)),
+  },
+];
+const PAID = ['pagado', 'pagada', 'pagados', 'pagadas', 'abonado', 'abonada'];
+/** Not how much moved: when it did, who did it, or its state. */
+const NOT_A_FIGURE = ['ultimo', 'ultima', 'fecha', 'estado', 'por', 'mas', 'forma', 'medio'];
 /** The same, but only as the whole header: «Tipo», never «Tipo de producto». «E/S» reads `es`. */
-const MOVEMENT_KIND_HEADERS = ['tipo', 'motivo', 'clase', 'causa', 'razon', 'es', 'signo', 'type', 'reason'];
+const MOVEMENT_KIND_HEADERS = ['tipo', 'motivo', 'clase', 'causa', 'razon', 'operacion', 'naturaleza', 'es', 'signo', 'type', 'reason'];
 /** More ways to write the date of a movement; none is a date OF the product. */
 const MOVEMENT_DATE = [
   ...['fecha registro', 'fecha de registro', 'fecha doc', 'fecha mov', 'fecha mvto', 'fecha movto', 'fecha ajuste', 'fecha de ajuste'],
   ...['fecha operacion', 'fecha de operacion', 'fecha traslado', 'fecha de traslado'],
 ];
-const PURCHASE_DATE = ['fecha compra', 'fecha de compra'];
 const PRICE = ['precio', 'precios', 'price'];
+const COST = ['costo', 'costos', 'coste', 'cost'];
 const SALE_PRICE = ['precio venta', 'precio de venta', 'precio publico', 'precio al publico', 'precio de venta al publico', 'pvp'];
 /** First word of a cell that names a movement of stock, whichever way it goes: no date needed next to them… */
 const IN_OUT_VALUES = new Set(['entrada', 'entradas', 'salida', 'salidas', 'ingreso', 'ingresos', 'egreso', 'egresos', 'traslado', 'traslados']);
@@ -174,7 +198,7 @@ const TRADE_VALUES = new Set([
 /** …while a reason to adjust only tells a movement when it is dated. */
 const REASON_VALUES = new Set([
   ...['ajuste', 'ajustes', 'baja', 'bajas', 'merma', 'mermas', 'dano', 'danos', 'averia', 'averias', 'perdida', 'perdidas'],
-  ...['robo', 'hurto', 'vencimiento', 'donacion', 'obsequio', 'muestra', 'reposicion'],
+  ...['robo', 'hurto', 'vencimiento', 'vencido', 'vencidos', 'vencida', 'vencidas', 'roto', 'rota', 'danado', 'danada', 'donacion', 'obsequio', 'muestra', 'reposicion'],
   ...['adjustment', 'adjustments', 'damage', 'loss', 'waste', 'theft'],
 ]);
 /** The two ways of a movement, abbreviated or as a sign: «ENT / SAL», «EN-001 / SA-001», «Positivo / Negativo». */
@@ -190,6 +214,11 @@ const DESCRIPTIVE_COLUMNS = [
 ];
 /** With one of these apart, the same product on two rows is two places or two lots, not two movements. */
 const PLACE_COLUMNS = [
+  // The axes of a variant are the ones of the products target: two variants are not two movements.
+  ...Object.entries(BULK_ENTITY_PROFILES.products.synonyms as Record<string, string[]>).flatMap(([field, names]) =>
+    /^(variant_|attr_)/.test(field) ? names : [],
+  ),
+  ...['sabor', 'diseno', 'estilo', 'genero', 'sexo', 'atributo', 'variante'],
   ...['bodega', 'almacen', 'ubicacion', 'sede', 'sucursal', 'tienda', 'zona', 'area', 'estante', 'pasillo'],
   ...['lote', 'serial', 'serie', 'vencimiento', 'talla', 'color', 'variante', 'presentacion', 'unidad'],
   ...['corte', 'caducidad', 'fabricacion', 'imei', 'modelo', 'medida', 'warehouse', 'location', 'batch', 'lot', 'size'],
@@ -200,13 +229,11 @@ const isAccounting = (h: HeaderSet): boolean =>
   h.has('cuenta', 'codigo cuenta', 'cuenta contable', 'puc') && h.has(...DEBIT, ...CREDIT);
 
 /**
- * History of another system (§18.3): what already happened. These shapes are
- * decisive — they win over any module that also explains the columns —
- * because a purchase, a payment or a kardex line looks like a product or a
- * stock count («SKU, Producto, Cantidad, Costo») and loading it there would
- * write figures that are not today's.
+ * History of another system (§18.3) that no enabled module looks like: its
+ * headers name it. Stock, sales, purchases and payments do look like a
+ * product, a customer or a count: {@link historyEvidence} weighs those.
  */
-const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: HeaderSet, c: MovementCells) => boolean }[] = [
+const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: HeaderSet) => boolean }[] = [
   {
     // Before the kardex: a booking also has «Entrada» and «Salida».
     kind: 'lodging_reservations',
@@ -214,21 +241,6 @@ const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: Head
       h.has('check in', 'checkin', 'llegada', 'fecha entrada', 'fecha de entrada', 'fecha ingreso', 'entrada') &&
       h.has('check out', 'checkout', 'salida') &&
       h.has('habitacion', 'huesped', 'huespedes', 'reserva', 'alojamiento', 'noches'),
-  },
-  {
-    kind: 'inventory_movements',
-    test: (h) =>
-      h.has('kardex') ||
-      (h.has(...PRODUCT_REF, 'nombre') &&
-        ((h.has('entrada', 'entradas') && h.has('salida', 'salidas')) ||
-          (h.is(...ONE_WAY_HEADERS) && (h.has(...STOCK_QUANTITY) || (h.has(...PRODUCT_ONLY) && !h.is(...PRICE, ...SALE_PRICE)))) ||
-          (h.has('ingreso', 'ingresos') && h.has('egreso', 'egresos')) ||
-          (h.has(...QUANTITY) && h.has('origen') && h.has('destino')) ||
-          h.has('tipo de movimiento', 'tipo movimiento', 'movimiento de inventario', 'clase de movimiento') ||
-          (h.is(...RECORD_DATE) &&
-            h.has(...QUANTITY) &&
-            h.has('movimiento', 'saldo', 'concepto', 'documento', 'comprobante', 'existencia final', 'cantidad final') &&
-            !h.has(...TOTALS, ...INVOICE, ...SUPPLIER, ...ORDER, 'cliente')))),
   },
   {
     kind: 'credit_notes',
@@ -247,28 +259,6 @@ const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: Head
         !h.has(...UNPAID, 'recibo', 'recibo de caja', 'numero de recibo')),
   },
   {
-    kind: 'payments_history',
-    test: (h) =>
-      !h.has('saldo') &&
-      ((h.has('recibo', 'recibo de caja', 'comprobante de egreso', 'comprobante egreso', 'numero de egreso', 'egreso') &&
-        h.has(...DATE) &&
-        h.has(...AMOUNT, 'pagado', 'abono')) ||
-        (h.is(...RECORD_DATE) &&
-          h.has('cliente', 'proveedor', 'tercero', 'factura') &&
-          (h.has('abono', 'abonos', 'pagado') || (h.has('pago', 'pagos') && h.has(...AMOUNT))) &&
-          !h.has('debito', 'cargo', 'retiro', ...QUANTITY, ...TOTALS)) ||
-        // A receipt number says it without a date…
-        (h.has('recibo', 'recibo de caja', 'comprobante de egreso', 'comprobante egreso') &&
-          h.has('cliente', 'proveedor', 'tercero') &&
-          h.has(...AMOUNT, 'pagado', 'abono') &&
-          !h.has(...QUANTITY)) ||
-        // …and so does what a customer gave on a date.
-        (h.is(...RECORD_DATE) &&
-          h.has('cliente', 'tercero') &&
-          h.is(...RECORD_AMOUNT) &&
-          !h.has(...PRODUCT_ONLY, ...QUANTITY, ...DEBIT, ...UNPAID, 'cuenta', 'puc', 'gasto', 'gastos', 'total'))),
-  },
-  {
     kind: 'cash_sessions',
     test: (h) =>
       h.has('cierre de caja', 'apertura de caja', 'arqueo', 'cuadre de caja', 'efectivo contado') ||
@@ -284,107 +274,7 @@ const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: Head
       // A priced product with the commission it pays is a product.
       !(h.is(...PRICE, ...SALE_PRICE) && !h.has(...DATE, 'periodo', 'mes', 'factura')),
   },
-  {
-    // A supplier next to a dated invoice with its total, or dated lines bought.
-    kind: 'purchases_history',
-    test: (h, c) =>
-      !h.has(...UNPAID, ...ORDER) &&
-      !(isProductListWithPurchaseDate(h) && !c.repeatsOnOtherDates) &&
-      ((h.has(...PURCHASE_DOCUMENT) &&
-        (h.has(...DATE) || (h.has(...SUPPLIER, 'nit') && !h.is(...PRICE, ...SALE_PRICE))) &&
-        h.has(...TOTALS, ...AMOUNT, 'costo')) ||
-        // What was bought from a supplier: on a date, with an invoice, or an amount no list of suppliers has.
-        (h.has(...SUPPLIER) &&
-          (h.is(...RECORD_DATE, ...INVOICE_NUMBER) || !h.has(...PRODUCT_REF, 'nombre', 'descripcion', 'marca')) &&
-          h.is(...RECORD_TOTAL, ...RECORD_AMOUNT) &&
-          !h.has(...OTHER_RECORD)) ||
-        (h.has(...SUPPLIER) &&
-          h.is(...INVOICE_NUMBER) &&
-          h.has(...PRODUCT_REF) &&
-          h.has(...QUANTITY) &&
-          !h.is(...PRICE, ...SALE_PRICE)) ||
-        (h.has(...SUPPLIER) && h.has(...INVOICE) && h.has(...DATE) && h.has(...TOTALS)) ||
-        (h.is(...RECORD_DATE) &&
-          (h.has(...SUPPLIER) || h.is('fecha compra', 'fecha de compra')) &&
-          h.has(...PRODUCT_REF) &&
-          h.has(...QUANTITY) &&
-          h.has(...TOTALS, 'costo', 'precio', 'valor'))),
-  },
-  {
-    // Sales by lines without an invoice number («Fecha, Producto, Cantidad, Valor unitario, Total»).
-    kind: 'historical_sales',
-    test: (h) =>
-      h.is(...RECORD_DATE) &&
-      h.has(...PRODUCT_REF) &&
-      h.has(...QUANTITY) &&
-      h.has(...TOTALS) &&
-      !h.has(...SUPPLIER, ...UNPAID, ...ORDER, 'costo total', 'costo unitario'),
-  },
-  {
-    // Sales without a total: whom each line was sold to, or a priced product that comes back.
-    kind: 'historical_sales',
-    test: (h, c) => {
-      if (h.has(...SUPPLIER, ...UNPAID, ...ORDER, 'costo', 'costo total', 'costo unitario')) return false;
-      const recorded = h.is(...RECORD_DATE);
-      const invoice = h.is(...INVOICE_NUMBER);
-      if (h.has(...PRODUCT_REF) && h.has(...QUANTITY)) {
-        if (c.inOut || c.named || h.is(...MOVEMENT_KIND_HEADERS, ...MOVEMENT_HEADERS) || h.has('origen', 'destino')) return false;
-        return h.has('cliente') ? recorded || invoice : (recorded || invoice) && h.is(...PRICE, ...SALE_PRICE) && c.repeatsOnOtherDates;
-      }
-      if (!h.has('cliente') || h.has(...OTHER_RECORD, ...DEBIT)) return false;
-      // With a date AND an invoice it may be a receivable: the later levels tell.
-      return invoice ? !h.has(...DATE) && h.is(...RECORD_TOTAL, ...RECORD_AMOUNT) : (recorded || !h.has(...DATE, ...PRODUCT_REF)) && h.is(...RECORD_TOTAL);
-    },
-  },
-  {
-    // Last: any other line of stock that is dated or says which way it went.
-    // It names no better kind above, but it is a movement, never today's stock.
-    kind: 'inventory_movements',
-    test: (h, c) => {
-      const product = h.has(...PRODUCT_ONLY);
-      // «Saldo» or «Contado» next to a name alone is what a customer owes or paid.
-      const quantity = h.has(...QUANTITY, 'existencia', 'existencias', 'stock') || (product && h.has(...STOCK_QUANTITY));
-      if (!quantity || !h.has(...PRODUCT_REF, 'nombre')) return false;
-      if (c.inOut || c.opposite || hasRunningBalance(h)) return true;
-      const priced = h.is(...PRICE, ...SALE_PRICE);
-      // No date needed: the document of each row, or a product that keeps coming back.
-      if (!priced && (c.documented || (c.repeatsOften && (product || !h.has(...PERSON))))) return true;
-      // «Cantidad» next to «Saldo» is what moved and what was left.
-      if (!priced && product && h.has(...QUANTITY) && h.has('saldo', 'balance')) return true;
-      // A count is taken on a day; lines of several days or months are movements.
-      if (!priced && c.spread && h.has(...QUANTITY) && (product || !h.has(...PERSON))) return true;
-      if (!priced && (c.traded || h.only(MOVEMENT_HEADERS, ['fecha', 'f', 'ultimo', 'ultima']))) return true;
-      if (!priced && product && h.is(...DOCUMENT_HEADERS) && !h.has(...ORDER)) return true;
-      const recorded = h.is(...RECORD_DATE.filter((d) => !priced || !PURCHASE_DATE.includes(d)), ...MOVEMENT_DATE);
-      if (!recorded && !(h.dated() && product && (!priced || c.named))) return c.repeatsOnOtherDates && h.is(...RECORD_DATE);
-      return (
-        c.repeatsOnOtherDates ||
-        c.named ||
-        (!priced && (c.negative || c.repeatsInPlace || (recorded && h.has(...SUPPLIER)))) ||
-        (h.has(...MOVEMENT_WORDS, ...INVOICE, ...(h.has(...QUANTITY) ? BALANCE_WORDS : [])) && !h.has(...ORDER)) ||
-        // «Tipo» of a priced list may be the type of product: its cells say.
-        (h.is(...MOVEMENT_KIND_HEADERS) && !(priced && c.read))
-      );
-    },
-  },
 ];
-
-/** The stock before and after, with what moved in between (or when it did). */
-function hasRunningBalance(h: HeaderSet): boolean {
-  const stock = [...STOCK_QUANTITY, 'inventario'];
-  if (!h.both(stock, BEFORE_WORDS) || !h.both(stock, AFTER_WORDS)) return false;
-  return h.dated() || h.is(...MOVED_HEADERS) || h.only(STOCK_QUANTITY, [...BEFORE_WORDS, ...AFTER_WORDS, 'minimo', 'maximo', 'reservado']);
-}
-
-/** «Nombre, SKU, Costo, Precio, Cantidad, Fecha de compra»: products that remember when they were bought. */
-function isProductListWithPurchaseDate(h: HeaderSet): boolean {
-  return (
-    // What it costs and what it sells for: a bare «Fecha» is then one more fact of the product.
-    ((h.is('fecha', ...PURCHASE_DATE) && h.has('costo') && h.is(...PRICE, ...SALE_PRICE)) ||
-      (h.is(...PURCHASE_DATE) && h.is(...SALE_PRICE))) &&
-    !h.has(...INVOICE, ...TOTALS)
-  );
-}
 
 /** What the cells of a table say about being movements of stock. */
 interface MovementCells {
@@ -392,8 +282,12 @@ interface MovementCells {
   read: boolean;
   /** A column says entrada / salida (or E / S, ENT / SAL, + / −) row by row. */
   inOut: boolean;
+  /** Which one, or the one that names movements. */
+  typeColumn: number | null;
   /** A column names movements (compra, venta, ajuste…) row by row. */
   named: boolean;
+  /** …under a header that asks for it («Motivo», «Tipo»). */
+  namedByKind: boolean;
   /** Of them, the ones of buying, selling or moving stock: they need no date. */
   traded: boolean;
   negative: boolean;
@@ -403,12 +297,14 @@ interface MovementCells {
   repeatsInPlace: boolean;
   /** …in so many rows that it is not a product counted twice by mistake. */
   repeatsOften: boolean;
-  /** The same product in the same place with a positive and a negative quantity. */
+  /** The same product in the same place with a positive and a negative quantity: the sign says which way. */
   opposite: boolean;
   /** The rows are of several days or periods. */
   spread: boolean;
-  /** A free column holds document numbers («FC-120»). */
-  documented: boolean;
+  /** The free column that holds document numbers («FC-120»). */
+  documentColumn: number | null;
+  /** …when it is called «Referencia»: it may be the model of the product. */
+  documentReference: boolean;
 }
 
 /** From this share of repeated rows on, a product comes back because it moved. */
@@ -421,9 +317,9 @@ function movementCells(headers: readonly string[], rows: readonly (readonly stri
   const sets = headers.map((header) => new HeaderSet([header]));
   const column = (index: number) => rows.map((row) => (row[index] ?? '').trim());
   const out: MovementCells = {
-    ...{ read: rows.length > 0, inOut: false, named: false, traded: false },
+    ...{ read: rows.length > 0, inOut: false, typeColumn: null, named: false, namedByKind: false, traded: false },
     ...{ negative: false, repeatsOnOtherDates: false, repeatsInPlace: false },
-    ...{ repeatsOften: false, opposite: false, spread: false, documented: false },
+    ...{ repeatsOften: false, opposite: false, spread: false, documentColumn: null, documentReference: false },
   };
   if (!out.read) return out;
   // Next to the code of the product, «Referencia» may be the one of the document.
@@ -433,7 +329,8 @@ function movementCells(headers: readonly string[], rows: readonly (readonly stri
     if (!values.length) return;
     const reference = coded && header.is('referencia');
     if ((reference || !header.has(...DESCRIPTIVE_COLUMNS, ...PLACE_COLUMNS)) && values.filter((v) => DOCUMENT_CODE.test(headerKey(v))).length >= values.length * 0.5) {
-      out.documented = true;
+      if (reference) out.documentReference = true;
+      else out.documentColumn ??= index;
     }
     if (header.has(...DESCRIPTIVE_COLUMNS)) return;
     // «EN-001» and «EN001» are the same word: the letters it starts with.
@@ -442,10 +339,15 @@ function movementCells(headers: readonly string[], rows: readonly (readonly stri
     const mostly = (...lists: ReadonlySet<string>[]) => words.filter((w) => lists.some((l) => l.has(w))).length >= words.length * 0.8;
     if (mostly(IN_WORDS, OUT_WORDS)) {
       const bothWays = words.some((w) => IN_WORDS.has(w)) && words.some((w) => OUT_WORDS.has(w));
-      if (bothWays || (header.is(...MOVEMENT_KIND_HEADERS) && words.every((w) => w.length > 2))) out.inOut = true;
+      if (bothWays || (header.is(...MOVEMENT_KIND_HEADERS) && words.every((w) => w.length > 2))) {
+        out.inOut = true;
+        out.typeColumn ??= index;
+      }
     }
     if (!mostly(IN_OUT_VALUES, TRADE_VALUES, REASON_VALUES)) return;
     out.named = true;
+    out.typeColumn ??= index;
+    if (header.is(...MOVEMENT_KIND_HEADERS)) out.namedByKind = true;
     if (words.some((w) => IN_OUT_VALUES.has(w))) out.inOut = true;
     if (words.some((w) => TRADE_VALUES.has(w))) out.traded = true;
   });
@@ -455,11 +357,14 @@ function movementCells(headers: readonly string[], rows: readonly (readonly stri
   if (quantity !== undefined) {
     out.negative = figures.some(isNegative);
     // «+10» next to «-3»: nobody signs a count.
-    if (out.negative && figures.some((value) => /^\+\s*\d/.test(value))) out.inOut = true;
+    if (out.negative && figures.some((value) => /^\+\s*\d/.test(value))) {
+      out.inOut = true;
+      out.typeColumn ??= quantity;
+    }
   }
   const exactDate = sets.findIndex((h) => h.is(...RECORD_DATE, ...MOVEMENT_DATE));
   const date = exactDate >= 0 ? exactDate : sets.findIndex((h) => h.dated());
-  const id = PRODUCT_ID.map((name) => sets.findIndex((h) => h.has(name) && !h.has('bodega', 'cliente', 'proveedor'))).find((i) => i >= 0);
+  const id = PRODUCT_ID.map((name) => sets.findIndex((h) => h.has(name) && !h.has('bodega', 'cliente', 'proveedor', 'padre', 'barras'))).find((i) => i >= 0);
   const when = date >= 0 ? date : sets.findIndex((h) => h.is(...PERIOD));
   const dates = when < 0 ? rows.map(() => '') : column(when).map(dayOf);
   out.spread = when >= 0 && (exactDate >= 0 || !sets[when].has(...PRODUCT_DATE)) && new Set(dates.filter(Boolean)).size > 1;
@@ -513,25 +418,290 @@ const HISTORY_SHEET_NAMES: readonly { kind: ImportUnsupportedKind; name: RegExp;
   { kind: 'purchases_history', name: /\bcompras\b|\bfacturas? de compra\b/, amounts: [...AMOUNT, ...TOTALS] },
   { kind: 'historical_sales', name: /\b(ventas|facturas)\b/, amounts: [...TOTALS, 'vendido', 'vendida', 'vendidos', 'vendidas'] },
 ];
+/** Sheets of stock that already moved, when they carry a quantity. */
+const MOVEMENT_SHEET_NAME = /\b(salidas?|entradas?|traslados?|historial|historico)\b/;
 /** «Clientes ventas» or «Productos - compras» are lists, whatever comes after. */
-const LIST_SHEET_NAME = /^(productos?|clientes?|proveedores|terceros|catalogo|inventario|existencias|precios|lista|medios|formas)\b/;
+const LIST_SHEET_NAME =
+  /^(productos?|articulos?|clientes?|proveedores|terceros|catalogo|inventarios?|existencias|stock|precios|lista|medios|formas)\b/;
 
-/** What the name of the sheet says of a table whose rows are records. */
-function sheetHistory(h: HeaderSet, sheet: string): ImportUnsupportedKind | null {
-  if (!sheet || LIST_SHEET_NAME.test(sheet) || h.has(...UNPAID)) return null;
-  const entry = HISTORY_SHEET_NAMES.find(({ name }) => name.test(sheet));
-  return entry && (h.is(...RECORD_DATE) || h.has(...entry.amounts)) ? entry.kind : null;
+/** The sheet (or the file, when it has no sheets) is called as a list: «Productos», «Inventario». */
+export function isListSheet(sheetName: string | undefined): boolean {
+  return LIST_SHEET_NAME.test(headerKey(sheetName ?? ''));
 }
 
-/** Kinds that look alike by their columns: between them, the name of the sheet decides. */
-const LOOK_ALIKE: ReadonlySet<ImportUnsupportedKind> = new Set(['historical_sales', 'purchases_history', 'payments_history', 'inventory_movements']);
+/** Name of a table by its locator: the sheet, also inside a ZIP, or the text file without its extension. */
+export function tableNameOf(locator: string | null | undefined): string {
+  const sheet = (locator ?? '').replace(/^.*?\.(?:xlsx|xlsm|xls|ods) · /i, '');
+  return sheet.replace(/^(?:.*[/·])?\s*(.+)\.(?:csv|tsv|txt)$/i, '$1');
+}
+
+/** What the name of the sheet says of a table whose rows are records. */
+function sheetHistory(t: TableFacts, sheet: string): ImportUnsupportedKind | null {
+  const { h } = t;
+  if (!sheet || LIST_SHEET_NAME.test(sheet)) return null;
+  const entry = HISTORY_SHEET_NAMES.find(({ name }) => name.test(sheet));
+  if (entry) {
+    if (h.has(...UNPAID)) return null;
+    // Sold lines need neither a date nor a total: what and how many, or to whom.
+    const sold = entry.kind === 'historical_sales' && (t.lines || (h.has('cliente') && h.has(...PRODUCT_REF, ...AMOUNT, ...PRICE)));
+    return sold || h.is(...RECORD_DATE) || h.has(...entry.amounts) ? entry.kind : null;
+  }
+  return t.lines && MOVEMENT_SHEET_NAME.test(sheet) ? 'inventory_movements' : null;
+}
 
 /**
- * Lines of stock that already went in or out (§18.3): the quantities of a
- * kardex, or of a sales export, never load as stock.
+ * Lines that already happened (§18.3): a kardex, or sales, purchases and
+ * payments already made. They never load, neither as stock nor as records.
  */
 export function isPastStock(kind: string | null | undefined): boolean {
-  return kind === 'inventory_movements' || kind === 'historical_sales';
+  return kind === 'inventory_movements' || kind === 'historical_sales' || kind === 'purchases_history' || kind === 'payments_history';
+}
+
+/** The table says it is history: `other` is a voucher that does not tell if it was sold or bought. */
+export function isHistoryRecord(evidence: HistoryEvidence | null): evidence is Extract<HistoryEvidence, { level: 'strong' }> {
+  return evidence?.level === 'strong' && (evidence.kind === 'other' || isPastStock(evidence.kind));
+}
+
+/** What made a table look like history: a header, or the name of its sheet. */
+export interface HistoryCause {
+  column?: string;
+  sheet?: string;
+}
+
+/**
+ * How sure a table is about being history (§18.3):
+ * - `strong`: it says so. Not loaded, not even by hand.
+ * - `weak`: it may be. Nobody decides alone: the person picks the module, and
+ *   what they pick is respected.
+ * - `null`: nothing says it.
+ */
+export type HistoryEvidence =
+  | { level: 'strong'; kind: ImportUnsupportedKind; cause: HistoryCause }
+  | { level: 'weak' };
+
+const WEAK: HistoryEvidence = { level: 'weak' };
+
+/** What a table has, read once from its headers and its sampled cells. */
+interface TableFacts {
+  h: HeaderSet;
+  c: MovementCells;
+  headers: readonly string[];
+  /** One set per column, to tell which one said it. */
+  columns: readonly HeaderSet[];
+  /** Products with a quantity. */
+  lines: boolean;
+  /** A column that can only be of a product («SKU», «Producto»). */
+  product: boolean;
+  priced: boolean;
+  cost: boolean;
+  /** «Stock», «Existencias»: what there is today, apart from what moved. */
+  currentStock: boolean;
+}
+
+function tableFacts(headers: readonly string[], rows: readonly (readonly string[])[]): TableFacts {
+  const h = new HeaderSet(headers);
+  const product = h.has(...PRODUCT_ONLY);
+  // «Saldo» or «Contado» next to a name alone is what a customer owes or paid.
+  const quantity = h.has(...QUANTITY, 'existencia', 'existencias', 'stock') || (product && h.has(...STOCK_QUANTITY));
+  const notToday = [...PAST_PARTICIPLES.flatMap((p) => p.words), ...BEFORE_WORDS, 'minimo', 'maximo', 'min', 'max', 'reservado', 'controla', 'maneja'];
+  return {
+    h,
+    c: movementCells(headers, rows),
+    headers,
+    columns: headers.map((header) => new HeaderSet([header])),
+    lines: quantity && h.has(...PRODUCT_REF, 'nombre') && (product || !h.has(...PERSON)),
+    product,
+    priced: h.has(...PRICE, 'pvp'),
+    cost: h.has(...COST),
+    currentStock: h.only(['existencia', 'existencias', 'stock', 'inventario', 'disponible', 'saldo'], notToday),
+  };
+}
+
+const causeOf = (t: TableFacts, test: (column: HeaderSet) => boolean): HistoryCause => {
+  const at = t.columns.findIndex(test);
+  return at < 0 ? {} : { column: t.headers[at] };
+};
+const strong = (kind: ImportUnsupportedKind, cause: HistoryCause = {}): HistoryEvidence => ({ level: 'strong', kind, cause });
+
+/** A header whose figures already happened: «Cantidad vendida», or «Vendidos» over numbers. */
+function pastFigure(t: TableFacts, words: readonly string[], rows: readonly (readonly string[])[]): number {
+  return t.columns.findIndex((column, index) => {
+    if (!column.has(...words) || column.has(...NOT_A_FIGURE)) return false;
+    if (column.has(...QUANTITY, ...AMOUNT, 'unidad', 'und', 'uds', 'stock', 'existencia', 'existencias')) return true;
+    const cells = rows.map((row) => (row[index] ?? '').trim()).filter(Boolean);
+    // «Vendido: sí / no» is a state.
+    return column.is(...words) && cells.filter((cell) => /\d/.test(cell)).length * 2 >= cells.length;
+  });
+}
+
+/** What the header of a quantity or a value says by itself: sold, bought, received, sent, paid. */
+function participleEvidence(t: TableFacts, rows: readonly (readonly string[])[]): HistoryEvidence | null {
+  const { h } = t;
+  if (h.has(...PRODUCT_REF, 'nombre', 'descripcion') && (t.product || !h.has(...PERSON)) && !t.currentStock) {
+    for (const { kind, words } of PAST_PARTICIPLES) {
+      const at = pastFigure(t, words, rows);
+      if (at < 0) continue;
+      // «Nombre, Precio, Cantidad, Vendidos»: the plain quantity may be today's stock.
+      const plain = h.is(...QUANTITY) && t.priced && !t.columns[at].has(...AMOUNT);
+      return plain ? WEAK : strong(kind, { column: t.headers[at] });
+    }
+  }
+  const party = h.has(...SUPPLIER, 'cliente', 'tercero', 'nit', 'cedula', 'razon social', 'documento', 'identificacion');
+  if (!party || h.has('saldo', 'salario', 'sueldo')) return null;
+  const paid = pastFigure(t, PAID, rows);
+  if (paid >= 0) return strong('payments_history', { column: t.headers[paid] });
+  return h.has('abono', 'abonos') && h.is(...RECORD_DATE) && !h.has(...DEBIT)
+    ? strong('payments_history', causeOf(t, (x) => x.has('abono', 'abonos')))
+    : null;
+}
+
+/** Every row says which movement it is: its type, its reason, its sign, or where it came from and went to. */
+function movementTypeEvidence(t: TableFacts): HistoryEvidence | null {
+  const { h, c } = t;
+  const type = ['tipo de movimiento', 'tipo movimiento', 'movimiento de inventario', 'clase de movimiento'];
+  const by = (cause: HistoryCause) => strong('inventory_movements', cause);
+  if (h.has(...PRODUCT_REF, 'nombre') && h.has(...type)) return by(causeOf(t, (x) => x.has(...type)));
+  if (!t.lines) return null;
+  const typed = c.typeColumn === null ? {} : { column: t.headers[c.typeColumn] };
+  if (c.inOut) return by(typed);
+  if (c.opposite) return by(causeOf(t, (x) => x.has(...STOCK_QUANTITY)));
+  if (h.has('origen') && h.has('destino')) return by(causeOf(t, (x) => x.has('origen')));
+  const dated = h.is(...RECORD_DATE, ...MOVEMENT_DATE) || (h.dated() && t.product);
+  if (!t.priced && h.only(MOVEMENT_HEADERS, ['fecha', 'f', 'ultimo', 'ultima'])) {
+    return by(causeOf(t, (x) => x.only(MOVEMENT_HEADERS, ['fecha', 'f', 'ultimo', 'ultima'])));
+  }
+  if ((c.traded && !t.priced) || (c.named && dated) || (c.namedByKind && !t.priced)) return by(typed);
+  // Without rows to look at, a dated «Tipo» is the one of the movement.
+  return !c.read && dated && h.is(...MOVEMENT_KIND_HEADERS) ? by(causeOf(t, (x) => x.is(...MOVEMENT_KIND_HEADERS))) : null;
+}
+
+/** What came in next to what went out, or the stock before next to the one after. */
+function twoWaysEvidence(t: TableFacts): HistoryEvidence | 'catalog' | null {
+  const { h } = t;
+  if (!h.has(...PRODUCT_REF, 'nombre')) return null;
+  const ways = TWO_WAYS.find(([first, second]) => h.only(first, NOT_A_WAY) && h.only(second, NOT_A_WAY));
+  const stock = [...STOCK_QUANTITY, 'inventario'];
+  const change = h.both(stock, BEFORE_WORDS) && h.both(stock, AFTER_WORDS);
+  if (!ways && !change) return null;
+  if (h.has('nombre', 'producto', 'articulo', 'descripcion', 'item')) {
+    // A priced catalog that also tells how much came in and out.
+    if (t.priced) return t.currentStock ? 'catalog' : WEAK;
+    if (ways && t.cost && t.currentStock) return WEAK;
+  }
+  if (ways) return strong('inventory_movements', causeOf(t, (x) => x.only(ways[0], NOT_A_WAY)));
+  // «Stock inicial» and «Stock actual» alone may be two facts of a product.
+  const moved = h.dated() || h.is(...MOVED_HEADERS) || h.only(STOCK_QUANTITY, [...BEFORE_WORDS, ...AFTER_WORDS, 'minimo', 'maximo', 'reservado']);
+  return moved || h.both(stock, ['anterior', 'previo', 'previa', 'antes'])
+    ? strong('inventory_movements', causeOf(t, (x) => x.both(stock, BEFORE_WORDS)))
+    : WEAK;
+}
+
+/** Every row carries the number of its document, and no price or cost of a list. */
+function documentEvidence(t: TableFacts): HistoryEvidence | null {
+  const { h, c } = t;
+  if (h.has(...OTHER_RECORD, ...DEBIT)) return null;
+  const amount = h.has(...AMOUNT, ...TOTALS, 'pagado', 'abono');
+  const supplier = h.has(...SUPPLIER);
+  if (t.lines) {
+    if (t.priced || t.cost || h.has(...ORDER)) return null;
+    // Next to a customer, «Documento» is who they are.
+    const names = h.has('cliente') ? DOCUMENT_HEADERS.filter((name) => !name.endsWith('documento')) : DOCUMENT_HEADERS;
+    const numbered = [...names, ...PURCHASE_DOCUMENT];
+    const column = h.is(...numbered) ? causeOf(t, (x) => x.is(...numbered)) : c.documentColumn !== null ? { column: t.headers[c.documentColumn] } : null;
+    if (!column || (!t.product && !h.has('codigo'))) return null;
+    const kind = supplier || h.has(...PURCHASE_DOCUMENT) ? 'purchases_history' : h.has('cliente', ...TOTALS) ? 'historical_sales' : 'inventory_movements';
+    return strong(kind, column);
+  }
+  if (!amount || h.has(...UNPAID)) return null;
+  const receipt = ['recibo', 'recibo de caja', 'comprobante de egreso', 'comprobante egreso', 'no de egreso', 'no egreso', 'egreso'];
+  if (h.has(...receipt) && (h.has(...DATE) || h.has('cliente', 'tercero', ...SUPPLIER)) && !h.has(...QUANTITY)) {
+    return strong('payments_history', causeOf(t, (x) => x.has(...receipt)));
+  }
+  const dated = h.has(...DATE);
+  if (h.has(...PURCHASE_DOCUMENT) && (dated || h.has(...SUPPLIER, 'nit')) && !t.priced) {
+    return strong('purchases_history', causeOf(t, (x) => x.has(...PURCHASE_DOCUMENT)));
+  }
+  const total = h.is(...RECORD_TOTAL, ...RECORD_AMOUNT);
+  if (supplier && h.has(...INVOICE) && total && !t.priced) return strong('purchases_history', causeOf(t, (x) => x.has(...INVOICE)));
+  // With a date AND an invoice of a customer it may be a receivable: the later levels tell.
+  if (h.has('cliente') && h.is(...INVOICE_NUMBER) && !dated && total) return strong('historical_sales', causeOf(t, (x) => x.is(...INVOICE_NUMBER)));
+  const voucher = ['comprobante', 'no comprobante', 'no de comprobante'];
+  if (h.is(...voucher) && dated && total && h.has(...SUPPLIER, 'cliente', 'tercero', 'nit', 'razon social')) {
+    // «NIT, Razón social» does not say if it was sold or bought: the notice does not guess.
+    return strong(supplier ? 'purchases_history' : h.has('cliente') ? 'historical_sales' : 'other', causeOf(t, (x) => x.is(...voucher)));
+  }
+  return null;
+}
+
+/** Signs that a list may be records of the past, but that a good list has too. */
+function hasWeakSigns(t: TableFacts): boolean {
+  const { h, c } = t;
+  const recorded = h.is(...RECORD_DATE);
+  const catalog = t.priced || t.cost;
+  if (h.is(...ONE_WAY_HEADERS) && h.has(...PRODUCT_REF, 'nombre') && !(catalog && (t.currentStock || !t.lines))) return true;
+  if (t.lines) {
+    // The same product again: with a price it is still not one product per row.
+    if (c.repeatsOften || c.repeatsOnOtherDates) return true;
+    if (!catalog && ((c.spread && h.has(...QUANTITY)) || (h.dated() && (c.negative || c.repeatsInPlace)))) return true;
+    if (!catalog && (h.has(...USER_HEADERS) || c.documentReference)) return true;
+    if (h.has('cliente')) return true;
+    if (h.has(...SUPPLIER) && recorded && !(t.priced && t.cost)) return true;
+    if (!t.priced && h.has(...QUANTITY) && h.has(...BALANCE)) return true;
+    if (h.has(...ORDER)) return false;
+    if ((recorded && h.has(...TOTALS)) || h.is(...DOCUMENT_HEADERS) || c.documentColumn !== null) return true;
+    return !t.priced && h.dated() && (h.has(...MOVEMENT_WORDS) || h.is(...MOVEMENT_KIND_HEADERS));
+  }
+  // Whom and how much: what was sold, bought or paid, unless it is an invoice, a debt or an expense.
+  if (h.has(...QUANTITY, ...UNPAID, ...OTHER_RECORD, ...DEBIT, ...INVOICE) || !h.is(...RECORD_TOTAL, ...RECORD_AMOUNT)) return false;
+  const party = h.has('cliente', ...SUPPLIER);
+  const somebody = party || h.has('tercero', 'nit', 'cedula', 'razon social') || (h.has('documento') && h.has('nombre'));
+  // A quote, a payroll or an expense has its own shape.
+  const shape = headerSignature(t.headers);
+  if (shape && shape.kind !== 'historical_sales') return false;
+  return recorded ? somebody && !t.product : party && !h.has(...PRODUCT_REF, 'nombre', 'descripcion', 'marca');
+}
+
+/**
+ * The one reading of a table as history (§18.3), for the cascade, the changes
+ * by hand and `confirm`. `rows` is a sample, with its cells in the order of
+ * `headers`; `sheetName`, the sheet or the text file ({@link tableNameOf}).
+ */
+export function historyEvidence(
+  headers: readonly string[],
+  sheetName?: string,
+  rows: readonly (readonly string[])[] = [],
+): HistoryEvidence | null {
+  const t = tableFacts(headers, rows);
+  const { h, c } = t;
+  if (isAccounting(h)) return null;
+  const sheet = headerKey(sheetName ?? '');
+  const bySheet: HistoryCause = { sheet: sheetName };
+  if (/\b(kardex|movimientos? de inventario)\b/.test(sheet)) return strong('inventory_movements', bySheet);
+  if (h.has('kardex')) return strong('inventory_movements', causeOf(t, (x) => x.has('kardex')));
+  const list = LIST_SHEET_NAME.test(sheet);
+  /** On a sheet called as a list, the same evidence only asks. */
+  const unlessList = (evidence: HistoryEvidence): HistoryEvidence => (list ? WEAK : evidence);
+
+  if (h.has('cufe') && !h.has(...UNPAID)) return strong(h.has(...SUPPLIER) ? 'purchases_history' : 'historical_sales', causeOf(t, (x) => x.has('cufe')));
+  if (isInvoiceLines(h)) return unlessList(strong('historical_sales', causeOf(t, (x) => x.has(...INVOICE))));
+  const other = HISTORY_SIGNATURES.find((sig) => sig.test(h));
+  if (other) return strong(other.kind);
+
+  const named = sheetHistory(t, sheet);
+  /** «Ventas» tells better than its columns which history it is, unless they say entrada / salida. */
+  const settle = (evidence: HistoryEvidence): HistoryEvidence =>
+    evidence.level === 'strong' && named && !c.inOut ? { ...evidence, kind: named } : evidence;
+  // The participle and the type of movement win even over a sheet called «Productos».
+  const said = participleEvidence(t, rows) ?? movementTypeEvidence(t);
+  if (said?.level === 'strong') return settle(said);
+  if (named) return strong(named, bySheet);
+  // A priced list on a sheet called «Movimientos» needs something else that says so.
+  if (/\b(movimientos?|entradas y salidas)\b/.test(sheet) && t.lines && (!t.priced || h.dated())) return unlessList(strong('inventory_movements', bySheet));
+  const ways = twoWaysEvidence(t);
+  if (ways && ways !== 'catalog') return ways.level === 'strong' ? unlessList(ways) : ways;
+  const document = documentEvidence(t);
+  if (document) return unlessList(document);
+  return said ?? (hasWeakSigns(t) ? WEAK : null);
 }
 
 /** Ordered: the first matching shape wins. */
@@ -639,58 +809,21 @@ const HEADER_SIGNATURES: readonly {
 ];
 
 /**
- * Header shapes that name their kind without doubt, so they win over the
- * scoring of supported targets: a sales export by lines (Código, Producto,
- * Cantidad, Valor unitario…) also looks like Products, but a CUFE or an
- * invoice number with its date and total is a sales invoice, and unsupported
- * data «never goes to another module by resemblance» (IMPORT_UNSUPPORTED_KINDS).
- * The invoice-number path also needs the lines (quantity + product reference).
- * Supplier or receivable words keep it out (received invoices, AR balances).
- *
- * The history of §18.3 ({@link HISTORY_SIGNATURES}) is decisive too, and so is
- * the NAME of the sheet («Ventas», «Kardex») when its headers do not say it.
- * `rows` (a sample, cells in the order of `headers`) tells a kardex whose
- * headers are the ones of a count: «Entrada» / «Salida», the same product on
- * several dates, negative quantities.
+ * An invoice number with its date, its total and its lines (quantity +
+ * product). A customer list («Última factura», «Fecha de registro», «Total
+ * compras») or an AR export («Cliente, No. factura, Fecha, Total») has the
+ * same three words without lines, and supplier or receivable words are other
+ * documents: none of them is decided here.
  */
-export function decisiveHeaderSignature(
-  headers: readonly string[],
-  sheetName?: string,
-  rows: readonly (readonly string[])[] = [],
-): SignatureKind | null {
-  const h = new HeaderSet(headers);
-  const unsupported = (kind: ImportUnsupportedKind): SignatureKind => ({ outcome: 'unsupported', kind, via: 'headers' });
-  if (isAccounting(h)) return null;
-  const sheet = headerKey(sheetName ?? '');
-  if (/\b(kardex|movimientos? de inventario)\b/.test(sheet)) return unsupported('inventory_movements');
-  const cells = movementCells(headers, rows);
-  // A priced list on a sheet called «Movimientos» needs something else that says so.
-  const listed = h.is(...PRICE, ...SALE_PRICE) && !h.dated() && !cells.named && !cells.inOut;
-  if (/\b(movimientos?|entradas y salidas)\b/.test(sheet) && h.has(...PRODUCT_REF) && h.has(...QUANTITY) && !listed) {
-    return unsupported('inventory_movements');
-  }
-  const sale = saleSignature(h);
-  if (sale) return sale;
-  const named = sheetHistory(h, sheet);
-  const history = HISTORY_SIGNATURES.find((sig) => sig.test(h, cells));
-  if (history && !(named && LOOK_ALIKE.has(history.kind) && !cells.inOut)) return unsupported(history.kind);
-  return named ? unsupported(named) : null;
-}
-
-function saleSignature(h: HeaderSet): SignatureKind | null {
-  if (h.has('proveedor', 'supplier', 'saldo', 'vencimiento', 'pendiente', 'por cobrar')) return null;
-  // Without a CUFE, an invoice number with date and total is decisive only
-  // with its lines (quantity + product reference): a customer list («Última
-  // factura», «Fecha de registro», «Total compras») or an AR export («Cliente,
-  // No. factura, Fecha, Total») has the same three words and is not a sale.
-  const invoice =
-    h.has('cufe') ||
-    (h.has('factura', 'no factura', 'numero factura', 'factura de venta', 'prefijo') &&
-      h.has('total', 'valor total', 'subtotal', 'iva', 'total factura') &&
-      h.has(...DATE) &&
-      h.has(...QUANTITY) &&
-      h.has(...PRODUCT_REF));
-  return invoice ? { outcome: 'unsupported', kind: 'historical_sales', via: 'headers' } : null;
+function isInvoiceLines(h: HeaderSet): boolean {
+  return (
+    !h.has('proveedor', 'supplier', 'saldo', 'vencimiento', 'pendiente', 'por cobrar') &&
+    h.has('factura', 'no factura', 'factura de venta', 'prefijo') &&
+    h.has('total', 'valor total', 'subtotal', 'iva', 'total factura') &&
+    h.has(...DATE) &&
+    h.has(...QUANTITY) &&
+    h.has(...PRODUCT_REF)
+  );
 }
 
 const ACCOUNT = ['codigo cuenta', 'codigo de cuenta', 'cuenta contable', 'cuenta puc', 'puc', 'nombre cuenta', 'nombre de la cuenta'];
@@ -735,6 +868,11 @@ export function offModuleSignature(
 ): ImportDeferredKind | null {
   const h = new HeaderSet(headers);
   return OFF_MODULE_SIGNATURES.find((sig) => isOff(sig.kind) && sig.test(h))?.kind ?? null;
+}
+
+/** The header that makes a table a list of invoices. */
+export function invoiceColumn(headers: readonly string[]): string | undefined {
+  return headers.find((header) => new HeaderSet([header]).has('cufe', 'factura', 'comprobante', 'prefijo'));
 }
 
 /** «No. factura · Fecha · Total», each one whole: a list of invoices, also with the data of their customers. */

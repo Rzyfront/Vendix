@@ -15,7 +15,7 @@ import type { CascadeTableInput, CascadeTableResult } from './cascade.types';
 import { IMPORT_CASCADE_MAX_K_CALLS, cascadeTableRef } from './cascade.types';
 import { formatDoubts, formatOpForChoice } from './format-ops';
 import { ImportCascadeService } from './import-cascade.service';
-import { decisiveHeaderSignature } from './signatures';
+import { historyEvidence } from './signatures';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import {
   CascadeTargetCatalog,
@@ -1039,7 +1039,9 @@ describe('ImportCascadeService · datos que Vendix no importa', () => {
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', byCufe), sheet('s2', byPrefix), sheet('s3', PRODUCT_TEMPLATE)] });
     for (const id of ['s1', 's2']) {
       const t = table(result, id);
-      expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales', column_map: [] });
+      // Only the column that says it, so Revisar can name it.
+      expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales' });
+      expect(t.column_map).toEqual([expect.objectContaining({ field: null, history: true })]);
       expect(t.decisions).toEqual([
         expect.objectContaining({ kind: 'target', status: 'resolved', suggested_by: 'rule', chosen: 'unsupported:historical_sales' }),
       ]);
@@ -1247,7 +1249,7 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
   it.each([
     ['inventory_movements', ['Fecha', 'SKU', 'Producto', 'Tipo de movimiento', 'Cantidad']],
     ['inventory_movements', ['SKU', 'Producto', 'Entradas', 'Salidas', 'Cantidad']],
-    ['purchases_history', ['Fecha', 'Proveedor', 'SKU', 'Producto', 'Cantidad', 'Costo unitario']],
+    ['purchases_history', ['Factura de compra', 'Fecha', 'Proveedor', 'SKU', 'Producto', 'Cantidad']],
     ['payments_history', ['Recibo de caja', 'Fecha', 'Cliente', 'Valor']],
   ])('%s nunca cae en un destino operativo: %j', async (kind, headers) => {
     const h = b1();
@@ -1261,9 +1263,8 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
     expect(table(result, 's1')).toMatchObject({ status: 'unsupported', unsupported_kind: kind, target: { key: null } });
     const cards = table(result, 's1').decisions;
     expect(cards.every((d) => d.status === 'resolved')).toBe(true);
-    if (kind === 'inventory_movements') {
-      expect(cards.flatMap((d) => d.options.map((o) => o.value))).not.toContain('inventory_adjustments');
-    }
+    // No module on the card: by hand neither (§18.3).
+    expect(cards.flatMap((d) => d.options.map((o) => o.value))).toEqual([`unsupported:${kind}`]);
   });
 
   describe('un kardex con las columnas reales de Ajustes', () => {
@@ -1294,23 +1295,31 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
       }
     });
 
-    it('un nuevo análisis no lo lleva a Ajustes por lo que la persona eligió antes, ni carga su Cantidad en Productos', async () => {
+    it('un nuevo análisis no lo lleva al módulo que la persona eligió antes', async () => {
       const tables = [sheet('s1', kardex(['Fecha', 'SKU', 'Nombre', 'Tipo', 'Cantidad']))];
       const ref = cascadeTableRef(tables[0].source_id, tables[0].table_key);
-      const again = async (target: string) =>
-        table(await real().service.classify({ ...RUN, ai_disabled: true, person_targets: { [ref]: target }, tables }), 's1');
-      expect(await again('inventory_adjustments')).toMatchObject({ status: 'unsupported', unsupported_kind: 'inventory_movements' });
-      const products = await again('products');
-      expect(products).toMatchObject({ target: { key: 'products' }, stock_history: true });
-      expect(products.column_map.map((c) => c.field)).not.toContain('stock_quantity');
-      expect(products.decisions.filter((d) => d.kind === 'column_movement')).toEqual([]);
+      for (const target of ['inventory_adjustments', 'products']) {
+        const result = await real().service.classify({ ...RUN, ai_disabled: true, person_targets: { [ref]: target }, tables });
+        expect(table(result, 's1')).toMatchObject({ status: 'unsupported', unsupported_kind: 'inventory_movements', target: { key: null } });
+      }
     });
+  });
+
+  it('con evidencia débil ni el clasificador ni lo recordado deciden: tarjeta abierta sin sugerencia', async () => {
+    const h = b1({ respond: (id) => (id === 'target' ? { choice: 'products', confidence: 0.95 } : undefined) });
+    const rows = [['Fecha', 'SKU', 'Nombre', 'Cantidad', 'Total'], ['2025-11-01', 'A1', 'Café', '2', '18000'], ['2025-11-02', 'B2', 'Té', '1', '7000']];
+    const result = await h.service.classify({ ...RUN, context_hint: 'products', tables: [sheet('s1', rows)] });
+    const t = table(result, 's1');
+    expect(t).toMatchObject({ status: 'classified', target: { key: null } });
+    expect(t.decisions).toContainEqual(expect.objectContaining({ kind: 'target', status: 'open', suggested: null, chosen: null }));
+    expect(h.http).not.toHaveBeenCalled();
+    expect(cascadeCanConfirm(result.tables)).toBe(false);
   });
 
   it('la firma del kardex reconoce cada nombre que Ajustes toma como su cantidad', () => {
     const quantity = INVENTORY_ADJUSTMENT_IMPORT_FIELDS.find((f) => f.key === 'quantity')!;
     for (const name of [quantity.label, ...(quantity.synonyms ?? [])]) {
-      expect([name, decisiveHeaderSignature(['SKU', 'Tipo Mov', name])?.kind]).toEqual([name, 'inventory_movements']);
+      expect([name, historyEvidence(['SKU', 'Tipo Mov', name])]).toMatchObject([name, { level: 'strong', kind: 'inventory_movements' }]);
     }
   });
 

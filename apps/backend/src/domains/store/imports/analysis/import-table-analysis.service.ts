@@ -673,7 +673,8 @@ function replacedBy(table: ReplacedTable): string | null {
 /** Header keys of a stored table, in column order (the parts of a split are not columns of the file). */
 function oldHeaders(table: ReplacedTable): string[] {
   return (Array.isArray(table.column_map) ? (table.column_map as Record<string, unknown>[]) : [])
-    .filter((c) => typeof c?.column_index === 'number')
+    // The column that says a table is history is not its header row.
+    .filter((c) => typeof c?.column_index === 'number' && c.history !== true)
     .map((c) => headerKey(String(c.header ?? '')));
 }
 

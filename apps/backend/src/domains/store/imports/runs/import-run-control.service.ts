@@ -368,8 +368,10 @@ export class ImportRunControlService {
               layout: table.layout,
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
-              // A kardex is still one with only its failed rows (§18.3).
-              ...(record(table.decided_by)?.[STOCK_HISTORY_KEY] === true ? { decided_by: { [STOCK_HISTORY_KEY]: true } } : {}),
+              // A kardex is still one with only its failed rows, and a list still a list (§18.3).
+              ...(typeof record(table.decided_by)?.[STOCK_HISTORY_KEY] === 'boolean'
+                ? { decided_by: { [STOCK_HISTORY_KEY]: record(table.decided_by)![STOCK_HISTORY_KEY] as boolean } }
+                : {}),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,

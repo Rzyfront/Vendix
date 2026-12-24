@@ -2080,7 +2080,7 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
 
     it('unas ventas ya hechas tampoco pasan a Ajustes a mano, con su tipo o sin él', async () => {
       const w = world();
-      const headers = ['Fecha', 'SKU', 'Producto', 'Cliente', 'Cantidad'];
+      const headers = ['Fecha', 'SKU', 'Producto', 'Cliente', 'Cantidad vendida'];
       const rows = [['2025-11-01', 'A1', 'Café', 'Ana', '10'], ['2025-11-02', 'B2', 'Té', 'Luis', '3']];
       const { run, tableId } = await analyzed(w, AUTHOR, rows, { target_key: null, movement: null, column_map: map(headers) });
       await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
@@ -2088,15 +2088,35 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
       await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
     });
 
-    it('pasar por Productos no abre la puerta de Ajustes ni trae su Cantidad', async () => {
+    const messageOf = (error: any): string => error.getResponse().message;
+
+    it('no pasa a ningún módulo a mano, y el mensaje dice qué columna lo hizo ver así', async () => {
       const w = world();
       const { run, tableId } = await analyzed(w, AUTHOR, KARDEX_ROWS, { target_key: null, movement: null, column_map: map(KARDEX) });
-      Object.assign(tableOf(w, tableId), { status: 'unsupported', unsupported_kind: 'inventory_movements' });
-      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
-      await move(w, run, tableId, 'products');
-      expect(tableOf(w, tableId)).toMatchObject({ target_key: 'products', unsupported_kind: null, decided_by: { stock_history: true } });
-      expect(tableOf(w, tableId).column_map.map((c: any) => c.field)).toEqual([null, 'sku', 'name', null, null]);
-      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      for (const marked of [false, true]) {
+        if (marked) Object.assign(tableOf(w, tableId), { status: 'unsupported', unsupported_kind: 'inventory_movements' });
+        for (const target of ['inventory_adjustments', 'products']) {
+          const error = await expectHttp(move(w, run, tableId, target), 422, 'IMPORT_ROW_INVALID');
+          expect(messageOf(error)).toContain('La columna «Tipo» muestra que esta tabla es un historial');
+        }
+      }
+      expect(tableOf(w, tableId)).toMatchObject({ target_key: null });
+    });
+
+    it('unas compras ya hechas tampoco (4b-M1)', async () => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, [['A1', 'Café', '10'], ['B2', 'Té', '3']], {
+        target_key: null,
+        movement: null,
+        column_map: map(['SKU', 'Producto', 'Cantidad comprada']),
+      });
+      const error = await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      expect(messageOf(error)).toContain('«Cantidad comprada»');
+    });
+
+    it('un borrador que ya estaba en Productos no trae su Cantidad ni se confirma', async () => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, KARDEX_ROWS, { ...CREATE, column_map: map(KARDEX, [null, 'sku', 'name']) });
       await expectHttp(
         asUser(AUTHOR, () =>
           w.staging.setColumn(run.public_id, tableId, '4', { revision: fresh(w, run).revision, field: 'stock_quantity' }),
@@ -2118,13 +2138,63 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
         422,
         'IMPORT_ROW_INVALID',
       );
-      expect(tableOf(w, tableId)).toMatchObject({ target_key: 'products', movement: 'create' });
+      w.db.rows('import_decisions', { id: card.id })[0].status = 'obsolete';
+      expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: false });
+      const error = await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      expect(reasonOf(error)).toBe('stock_history');
+      expect(messageOf(error)).toContain('«Tipo»');
+    });
+
+    it('con evidencia débil manda la persona: elige Productos y carga su Cantidad', async () => {
+      const w = world();
+      const headers = ['Fecha', 'SKU', 'Producto', 'Cantidad'];
+      const rows = [['2025-11-01', 'A1', 'Café', '10'], ['2025-11-02', 'B2', 'Té', '3']];
+      const { run, tableId } = await analyzed(w, AUTHOR, rows, { target_key: null, movement: null, column_map: map(headers) });
+      await move(w, run, tableId, 'products');
+      expect(tableOf(w, tableId)).toMatchObject({ target_key: 'products', decided_by: { stock_history: false } });
+      expect(tableOf(w, tableId).column_map.map((c: any) => c.field)).toEqual([null, 'sku', 'name', 'stock_quantity']);
+      expect(await at(w, run)).toMatchObject({ confirm_mode: 'load' });
+    });
+
+    it('un encabezado puesto a mano se vuelve a mirar: si es un historial, sale sin Cantidad y no se confirma', async () => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, [['SKU', 'Nombre', 'Tipo', 'Cantidad'], ['A1', 'Café', 'Entrada', '10'], ['B2', 'Té', 'Salida', '3']], {
+        ...CREATE,
+        layout: 'raw',
+        column_map: map(['a', 'b', 'c', 'd'], ['sku', 'name', null, 'stock_quantity']),
+        decided_by: { stock_history: false },
+      });
+      await asUser(AUTHOR, () =>
+        w.staging.setLayout(run.public_id, tableId, {
+          revision: fresh(w, run).revision,
+          ops: [{ op: 'header_row', row_ref: rowsOf(w, tableId)[0].row_ref }],
+        }),
+      );
+      expect(tableOf(w, tableId).decided_by).toMatchObject({ stock_history: true });
+      expect(tableOf(w, tableId).column_map.map((c: any) => c.field)).not.toContain('stock_quantity');
+      expect((await at(w, run)).can_confirm).toBe(false);
+    });
+
+    it('la vista no vuelve a leer las filas de una tabla que el análisis ya miró (4b-m4)', async () => {
+      const w = world();
+      const headers = ['SKU', 'Producto', 'Cantidad'];
+      const { run, tableId } = await analyzed(w, AUTHOR, [['A1', 'Café', '10'], ['B2', 'Té', '3']], {
+        ...CREATE,
+        column_map: map(headers, ['sku', 'name', 'stock_quantity']),
+      });
+      const read = jest.spyOn(w.view, 'readsAsHistory');
+      await at(w, run);
+      expect(read).toHaveBeenCalled();
+      read.mockClear();
+      tableOf(w, tableId).decided_by = { stock_history: false };
+      await at(w, run);
+      expect(read).not.toHaveBeenCalled();
     });
 
     it('sin marca del análisis, lo dicen sus columnas y sus filas', async () => {
       const w = world();
-      const headers = ['Fecha', 'SKU', 'Producto', 'Cantidad'];
-      const rows = [['2025-11-01', 'A1', 'Café', '10'], ['2025-11-02', 'A1', 'Café', '3']];
+      const headers = ['Fecha', 'SKU', 'Producto', 'Detalle', 'Cantidad'];
+      const rows = [['2025-11-01', 'A1', 'Café', 'Compra', '10'], ['2025-11-02', 'A1', 'Café', 'Venta', '3']];
       const { run, tableId } = await analyzed(w, AUTHOR, rows, { ...CREATE, column_map: map(headers, [null, 'sku', 'name']) });
       await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
     });

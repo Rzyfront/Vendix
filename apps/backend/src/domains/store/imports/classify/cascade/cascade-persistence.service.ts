@@ -543,7 +543,7 @@ export class ImportCascadePersistenceService {
     const data: Record<string, unknown> = {
       ...(movement ? { movement: movement.value } : {}),
       decided_by: json({
-        ...this.decidedBy(table),
+        ...this.decidedBy(table, previous),
         ...(movement ? { movement: { kind: movement.value, decided_by: 'user' } } : {}),
       }),
     };
@@ -634,6 +634,7 @@ export class ImportCascadePersistenceService {
       decided_by: c.decided_by as string,
       ...(c.movement ? { movement: c.movement } : {}),
       ...(c.split_of !== undefined ? { split_of: c.split_of } : {}),
+      ...(c.history ? { history: true } : {}),
     }));
     return [...columns, ...(parts as unknown as typeof columns)];
   }
@@ -667,12 +668,14 @@ export class ImportCascadePersistenceService {
     return [...manual, ...suggested];
   }
 
-  private decidedBy(table: CascadeTableResult) {
+  private decidedBy(table: CascadeTableResult, previous: PreviousTable | null) {
+    const byHand = this.layoutOps(table, previous?.layout_ops ?? null).some((op) => !op.suggested_by && op.op === 'header_row');
     return {
       target: table.target,
       movement: table.movement,
       notices: table.notices,
-      ...(table.stock_history ? { [STOCK_HISTORY_KEY]: true } : {}),
+      // With a layout set by hand (its header row) the analysis read other columns: Revisar looks again.
+      ...(table.stock_history !== undefined && !byHand ? { [STOCK_HISTORY_KEY]: table.stock_history } : {}),
       ...(table.cache_hit ? { cache_hit: table.cache_hit } : {}),
       ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, ...(table.deferred.route ? { route: table.deferred.route } : {}) } } : {}),
       ...(table.classifier_payload_sha256
@@ -689,7 +692,7 @@ export class ImportCascadePersistenceService {
       movement: table.movement.kind,
       source_system: table.source_system?.slice(0, 32) ?? null,
       column_map: json(this.columnMap(table, previous)),
-      decided_by: json(this.decidedBy(table)),
+      decided_by: json(this.decidedBy(table, previous)),
       confidence:
         table.target.confidence === null || table.target.confidence === undefined
           ? null

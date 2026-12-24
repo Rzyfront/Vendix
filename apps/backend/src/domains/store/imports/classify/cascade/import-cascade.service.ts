@@ -296,6 +296,9 @@ export class ImportCascadeService {
       }
       if (rule.kind === 'unsupported') {
         const out = this.unsupportedResult(result, rule.unsupported_kind, 'rule', rule.profile?.system);
+        // Its rows are not staged: the header is what lets Revisar say why it does not load.
+        const said = rule.history_column ? table.table?.columns.find((c) => c.header === rule.history_column) : undefined;
+        if (said) out.column_map = [{ column: said.header, column_index: said.index, field: null, confidence: 1, decided_by: 'rule', history: true }];
         if (correctable) out.decisions = [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}${rule.unsupported_kind}`, 'rule', 1)];
         results.push(out);
         continue;
@@ -313,20 +316,16 @@ export class ImportCascadeService {
         results.push(result);
         continue;
       }
-      const w = this.startWork(table, rule, specs, byPerson);
-      if (byPerson && isStockHistory(table, this.profiles)) {
-        // §18.3: in Products a kardex may name its products, never their stock.
-        result.stock_history = true;
-        for (const [index, current] of w.state) {
-          if (current.field && STOCK_FIELDS.has(current.field)) w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
-        }
-      }
-      work.push(w);
+      // What says it is history never gets here (§18.3): Revisar does not read the table again.
+      result.stock_history = false;
+      work.push(this.startWork(table, rule, specs, byPerson));
       results.push(result);
     }
 
     // ── C ──
     for (const w of work) {
+      // It may be history: only the person picks its module.
+      if (w.rule.undecided) continue;
       // A settled table still looks: a confirmed choice beats R's synonym guesses.
       const guessed = [...w.state.values()].some((c) => c.decided_by === 'rule' && c.confidence !== null && c.confidence < 1);
       if (this.isSettled(w) && !guessed) continue;
@@ -462,8 +461,8 @@ export class ImportCascadeService {
       done.decisions = [personCard()];
       return { done };
     }
-    // A corrected file that turned out to be a kardex does not follow the old choice (§18.3).
-    if (value === 'inventory_adjustments' && isStockHistory(table, this.profiles)) return null;
+    // A corrected file that turned out to be history does not follow the old choice (§18.3).
+    if (isStockHistory(table, this.profiles)) return null;
     const spec = specs.find((s) => s.key === value && !this.deferredKinds[s.key as ImportDeferredKind]);
     return spec ? { rule: forcedTargetRule(table, spec) } : null;
   }
@@ -606,6 +605,7 @@ export class ImportCascadeService {
 
   /** What K would be asked about this table; `null` when nothing is open. */
   private kPlan(w: WorkTable, specs: readonly CascadeTargetSpec[], hint: ImportTargetKey | null) {
+    if (w.rule.undecided) return null;
     // R's own template is enough (§3.3): never an AI call, the rest is U.
     if (w.rule.source_system === VENDIX_TEMPLATE_SYSTEM && w.targetBy === 'rule') return null;
     const askTarget = !w.target;
@@ -692,15 +692,19 @@ export class ImportCascadeService {
   /**
    * Target card of a table recognised as deferred / unsupported
    * (`deferred:<kind>` / `unsupported:<kind>`), resolved: the person can move
-   * it to a module of the catalog from Revisar. It never counts in
-   * `can_confirm` (the table is outside it).
+   * it to a module of the catalog from Revisar, unless it is history (§18.3).
+   * It never counts in `can_confirm` (the table is outside it).
    */
   private kindCard(
     specs: readonly CascadeTargetSpec[],
     value: string,
     by: 'rule' | 'classifier',
     confidence: number | null,
+    /** K is not sure: every module stays on the card. */
+    doubtful = false,
   ): CascadeDecisionDraft {
+    const kind = value.startsWith(UNSUPPORTED_CHOICE_PREFIX) ? value.slice(UNSUPPORTED_CHOICE_PREFIX.length) : null;
+    const history = !doubtful && (isPastStock(kind) || (by === 'rule' && kind === 'other'));
     const label = value.startsWith(DEFERRED_CHOICE_PREFIX)
       ? IMPORT_DEFERRED_LABELS[value.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind]
       : IMPORT_UNSUPPORTED_LABELS[value.slice(UNSUPPORTED_CHOICE_PREFIX.length) as keyof typeof IMPORT_UNSUPPORTED_LABELS];
@@ -709,10 +713,7 @@ export class ImportCascadeService {
       impact: 'low',
       status: 'resolved',
       options: [
-        // §18.3: the quantities of a kardex or of past sales are never an adjustment.
-        ...this.targetOptions(specs).filter(
-          (o) => o.value !== 'inventory_adjustments' || !value.startsWith(UNSUPPORTED_CHOICE_PREFIX) || !isPastStock(value.slice(UNSUPPORTED_CHOICE_PREFIX.length)),
-        ),
+        ...(history ? [] : this.targetOptions(specs)),
         { value, label: label ?? value },
       ],
       suggested: value,
@@ -779,7 +780,7 @@ export class ImportCascadeService {
     if (!w.target && kindSuggestion) {
       targetOpen = true;
       result.decisions.push({
-        ...this.kindCard(specs, kindSuggestion.value, 'classifier', kindSuggestion.confidence),
+        ...this.kindCard(specs, kindSuggestion.value, 'classifier', kindSuggestion.confidence, true),
         status: 'open',
         chosen: null,
         chosen_by: null,
@@ -912,7 +913,7 @@ export class ImportCascadeService {
     const fieldKeys = new Set(spec?.fields.map((f) => f.key) ?? []);
     const highTarget = !!spec && spec.movements.every((m) => spec!.impact(m) === 'high');
     const columnOptions: ImportDecisionOption[] = [
-      ...(spec?.fields ?? []).filter((f) => !base.stock_history || !STOCK_FIELDS.has(f.key)).map((f) => ({ value: f.key, label: f.label })),
+      ...(spec?.fields ?? []).map((f) => ({ value: f.key, label: f.label })),
       { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
     ];
     const columnMap: CascadeColumnDecision[] = [];

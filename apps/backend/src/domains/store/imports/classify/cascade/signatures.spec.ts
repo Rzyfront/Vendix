@@ -1,5 +1,11 @@
 import { decisionStatus } from './decision-rule';
-import { decisiveHeaderSignature, formatSignature, headerSignature, isSupplierDataHeader, offModuleSignature } from './signatures';
+import { formatSignature, headerSignature, historyEvidence, isSupplierDataHeader, offModuleSignature } from './signatures';
+
+/** The kind a table says it is, or `null`; `'weak'` when it only may be. */
+const decisiveHeaderSignature = (headers: string[], sheet?: string, rows: string[][] = []) => {
+  const evidence = historyEvidence(headers, sheet, rows);
+  return evidence?.level === 'strong' ? { outcome: 'unsupported', kind: evidence.kind, via: 'headers' } : evidence && 'weak';
+};
 
 /** u2-02 · R signatures (§3.3) and the confidence × impact rule. */
 
@@ -78,7 +84,6 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     ['inventory_movements', ['Fecha', 'SKU', 'Producto', 'Tipo de movimiento', 'Cantidad']],
     ['inventory_movements', ['Código', 'Descripción', 'Saldo inicial', 'Entradas', 'Salidas', 'Saldo final']],
     ['inventory_movements', ['Fecha', 'Código', 'Producto', 'Documento', 'Cantidad', 'Saldo']],
-    ['purchases_history', ['Fecha', 'Proveedor', 'SKU', 'Producto', 'Cantidad', 'Costo unitario']],
     ['purchases_history', ['Factura de compra', 'Fecha', 'NIT', 'Total']],
     ['payments_history', ['Recibo de caja', 'Fecha', 'Cliente', 'Valor']],
     ['payments_history', ['Comprobante de egreso', 'Fecha', 'Proveedor', 'Valor']],
@@ -88,7 +93,6 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     ['lodging_reservations', ['Reserva', 'Huésped', 'Habitación', 'Check-in', 'Check-out', 'Total']],
     ['commissions', ['Vendedor', 'Periodo', 'Ventas', 'Comisión']],
     ['settled_receivables', ['Factura', 'Cliente', 'Fecha de pago', 'Valor pagado']],
-    ['historical_sales', ['Fecha', 'Producto', 'Cantidad', 'Valor unitario', 'Total']],
   ])('%s · %j', (kind, headers) => {
     expect(decisiveHeaderSignature(headers)).toEqual({ outcome: 'unsupported', kind, via: 'headers' });
   });
@@ -142,8 +146,6 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     ['dice entrada o salida, sin fecha', ['SKU', 'Clasificación', 'Cantidad'], [['A1', 'Entrada compra', '10'], ['B2', 'Salida', '3']]],
     ['dice E o S', ['SKU', 'Mvt', 'Cantidad'], [['A1', 'E', '10'], ['B2', 'S', '3']]],
     ['nombra compras y ventas con fecha', ['Fecha', 'SKU', 'Detalle', 'Cantidad'], [['2025-11-01', 'A1', 'Compra', '10'], ['2025-11-02', 'B2', 'Venta', '3']]],
-    ['resta cantidades', ['Fecha', 'SKU', 'Producto', 'Cantidad'], [['2025-11-01', 'A1', 'Café', '10'], ['2025-11-01', 'B2', 'Té', '-3']]],
-    ['repite el producto en otra fecha', ['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], [['2025-11-01', 'A1', 'Café', '10', 'P'], ['2025-11-02', 'A1', 'Café', '3', 'P']]],
   ])('kardex por sus filas: %s', (_name, headers, rows) => {
     expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'inventory_movements' });
   });
@@ -175,7 +177,6 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     [['Fecha', 'SKU', 'Cantidad', 'Observación'], two(['2025-11-01', 'A1', '1', 'Merma'], ['2025-11-01', 'B2', '2', 'Daño'])],
     [['SKU', 'Tipo', 'Existencias'], two(['A1', 'Entrada', '10'], ['A1', 'Salida', '3'])],
     [['Fecha', 'SKU', 'Tipo', 'Existencias'], two(['2025-11-01', 'A1', 'Entrada', '10'], ['2025-11-01', 'A1', 'Salida', '3'])],
-    [['Fecha', 'SKU', 'Producto', 'Cantidad'], two(['2025-11-01', 'A1', 'Café', '10'], ['2025-11-01', 'A1', 'Café', '3'])],
     [['SKU', 'Producto', 'No. documento', 'Cantidad'], two(['A1', 'Café', '1001', '10'], ['A1', 'Café', '1002', '3'])],
   ])('kardex de la tercera revisión: %j', (headers, rows) => {
     expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'inventory_movements' });
@@ -221,21 +222,13 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
   it.each([
     [['SKU', 'Cantidad', 'Saldo'], [['A1', '10', '10'], ['A1', '-3', '7'], ['A1', '5', '12']]],
     [['SKU', 'Bodega', 'Cantidad', 'Saldo'], [['A1', 'P', '10', '10'], ['A1', 'P', '-3', '7']]],
-    [['Mes', 'SKU', 'Cantidad'], two(['Noviembre', 'A1', '10'], ['Diciembre', 'A1', '3'])],
-    [['Mes', 'SKU', 'Cantidad'], two(['Noviembre', 'A1', '10'], ['Diciembre', 'B2', '3'])],
-    [['Período', 'SKU', 'Bodega', 'Cantidad'], two(['2025-11', 'A1', 'P', '10'], ['2025-12', 'A1', 'P', '3'])],
     [['SKU', 'Factura', 'Cantidad', 'Bodega'], two(['A1', 'FC-120', '10', 'P'], ['A1', 'FV-88', '3', 'P'])],
     [['SKU', 'Detalle', 'Cantidad', 'Bodega'], two(['A1', 'FC-120', '10', 'P'], ['B2', 'FV-88', '3', 'P'])],
-    [['SKU', 'Referencia', 'Cantidad'], two(['A1', 'FC-120', '10'], ['B2', 'FV-88', '3'])],
-    [['Código', 'Entradas', 'Saldo', 'Bodega'], two(['A1', '10', '10', 'P'], ['A1', '3', '13', 'P'])],
     [['SKU', 'Type', 'Quantity'], two(['A1', 'Purchase', '10'], ['A1', 'Sale', '3'])],
     [['SKU', 'Item', 'Type', 'Quantity'], two(['A1', 'Coffee', 'Purchase', '10'], ['B2', 'Tea', 'Sale', '3'])],
     [['SKU', 'Producto', 'Cantidad'], two(['A1', 'Café', '10'], ['A1', 'Café', '-3'])],
     [['SKU', 'Cantidad', 'Precio'], two(['A1', '10', '900'], ['A1', '3-', '900'])],
-    [['Código', 'Cantidad', 'Bodega'], two(['A1', '10', 'P'], ['A1', '3', 'P'])],
     [['Fecha', 'SKU', 'Cantidad', 'Bodega', 'Observación'], days(100, (i) => [day(i), `P${i}`, '4', 'P', `${i % 2 ? 'FV' : 'FC'} ${100 + i}`])],
-    [['Fecha', 'Código', 'Producto', 'Cantidad', 'Bodega', 'Usuario'], days(100, (i) => [day(i), `P${i}`, `Café ${i}`, '4', 'P', 'ana'])],
-    [['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], days(100, (i) => [day(i), `P${i}`, `Café ${i}`, '4', 'P'])],
     [['SKU', 'Producto', 'Cantidad', 'Bodega'], days(20, (i) => [`P${i % 5}`, `Café ${i % 5}`, `${i % 2 ? -3 : 10 + i}`, 'P'])],
   ])('kardex de la cuarta revisión: %j', (headers, rows) => {
     expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'inventory_movements' });
@@ -258,20 +251,12 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
   });
 
   it.each([
-    ['purchases_history', ['Fecha', 'Proveedor', 'NIT', 'Total'], undefined],
     ['purchases_history', ['No. compra', 'Proveedor', 'NIT', 'Total'], undefined],
     ['purchases_history', ['Proveedor', 'NIT', 'Teléfono', 'Total'], 'Compras'],
     ['purchases_history', ['NIT', 'Proveedor', 'Teléfono', 'Valor'], 'Compras 2025'],
-    ['purchases_history', ['Orden', 'Proveedor', 'NIT', 'Total'], undefined],
-    ['historical_sales', ['Cliente', 'NIT', 'Total'], undefined],
-    ['purchases_history', ['No. factura', 'Proveedor', 'Producto', 'Cantidad', 'Costo'], undefined],
     ['payments_history', ['Fecha', 'Proveedor', 'NIT', 'Valor'], 'Pagos a proveedores'],
-    ['payments_history', ['Fecha', 'Cliente', 'Documento', 'Valor'], undefined],
     ['payments_history', ['Cliente', 'Documento', 'Recibo', 'Valor'], undefined],
-    ['historical_sales', ['Factura', 'Cliente', 'Producto', 'Cantidad', 'Precio'], undefined],
-    ['historical_sales', ['Fecha', 'Cliente', 'Documento', 'Total'], undefined],
     ['historical_sales', ['Fecha', 'Cliente', 'Producto', 'Cantidad', 'Precio'], 'Ventas'],
-    ['historical_sales', ['Fecha', 'Producto', 'Cantidad', 'Precio', 'Cliente'], undefined],
     ['historical_sales', ['Fecha', 'Producto', 'Cantidad', 'Precio'], 'Ventas 2025'],
     ['historical_sales', ['Fecha', 'Producto', 'Cantidad'], 'Detalle de ventas'],
     ['historical_sales', ['Producto', 'Cantidad vendida', 'Total vendido'], 'Ventas'],
@@ -284,10 +269,31 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     expect(decisiveHeaderSignature(['Nombre', 'Documento', 'Fecha'], 'Clientes ventas')).toBeNull();
   });
 
-  it('esas mismas columnas sí son compras si el producto vuelve con otra fecha', () => {
-    const headers = ['SKU', 'Producto', 'Cantidad', 'Costo', 'Precio', 'Fecha de compra'];
-    const rows = [['A1', 'Café', '10', '500', '900', '2025-11-01'], ['A1', 'Café', '5', '550', '900', '2025-12-01']];
-    expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'purchases_history' });
+  /** May be history, may be a list: nobody decides alone (u6-00, closed list). */
+  it.each<[string[], ...string[][][]]>([
+    [['Fecha', 'Proveedor', 'SKU', 'Producto', 'Cantidad', 'Costo unitario']],
+    [['Fecha', 'Producto', 'Cantidad', 'Valor unitario', 'Total']],
+    [['Fecha', 'SKU', 'Producto', 'Cantidad'], two(['2025-11-01', 'A1', 'Café', '10'], ['2025-11-01', 'B2', 'Té', '-3'])],
+    [['Fecha', 'SKU', 'Producto', 'Cantidad'], two(['2025-11-01', 'A1', 'Café', '10'], ['2025-11-01', 'A1', 'Café', '3'])],
+    [['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], two(['2025-11-01', 'A1', 'Café', '10', 'P'], ['2025-11-02', 'A1', 'Café', '3', 'P'])],
+    [['Mes', 'SKU', 'Cantidad'], two(['Noviembre', 'A1', '10'], ['Diciembre', 'B2', '3'])],
+    [['Período', 'SKU', 'Bodega', 'Cantidad'], two(['2025-11', 'A1', 'P', '10'], ['2025-12', 'A1', 'P', '3'])],
+    [['SKU', 'Referencia', 'Cantidad'], two(['A1', 'FC-120', '10'], ['B2', 'FV-88', '3'])],
+    [['Código', 'Entradas', 'Saldo', 'Bodega'], two(['A1', '10', '10', 'P'], ['A1', '3', '13', 'P'])],
+    [['Código', 'Cantidad', 'Bodega'], two(['A1', '10', 'P'], ['A1', '3', 'P'])],
+    [['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], days(100, (i) => [day(i), `P${i}`, `Café ${i}`, '4', 'P'])],
+    // The product comes back with another date, whatever its prices say.
+    [['SKU', 'Producto', 'Cantidad', 'Costo', 'Precio', 'Fecha de compra'], two(['A1', 'Café', '10', '500', '900', '2025-11-01'], ['A1', 'Café', '5', '550', '900', '2025-12-01'])],
+    [['Fecha', 'Proveedor', 'NIT', 'Total']],
+    [['Orden', 'Proveedor', 'NIT', 'Total']],
+    [['Cliente', 'NIT', 'Total']],
+    [['No. factura', 'Proveedor', 'Producto', 'Cantidad', 'Costo']],
+    [['Fecha', 'Cliente', 'Documento', 'Valor']],
+    [['Factura', 'Cliente', 'Producto', 'Cantidad', 'Precio']],
+    [['Fecha', 'Cliente', 'Documento', 'Total']],
+    [['Fecha', 'Producto', 'Cantidad', 'Precio', 'Cliente']],
+  ])('evidencia débil, se pregunta: %j', (...[headers, rows]) => {
+    expect(historyEvidence(headers, undefined, rows)).toEqual({ level: 'weak' });
   });
 
   it('contabilidad y cartera solo mientras su destino está apagado', () => {

@@ -20,13 +20,18 @@ import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   formatSignature,
-  decisiveHeaderSignature,
   headerSignature,
+  historyEvidence,
+  invoiceColumn,
+  isHistoryRecord,
   isInvoiceList,
+  isListSheet,
   isPastStock,
   isSupplierDataHeader,
   mentionsSupplier,
   offModuleSignature,
+  tableNameOf,
+  type HistoryEvidence,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
 import { IMPORT_TARGET_SIGNAL_FIELDS, IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
@@ -73,6 +78,8 @@ export type RuleOutcome =
       kind: 'unsupported';
       unsupported_kind: ImportUnsupportedKind;
       via: 'format' | 'headers' | 'profile';
+      /** Header that says it is history (§18.3); without it, the name of the sheet does. */
+      history_column?: string;
       profile?: SourceProfile;
     }
   | {
@@ -91,6 +98,8 @@ export type RuleOutcome =
       format_ops: CascadeFormatOp[];
       /** Every target scored, best first (K reads the top ones). */
       candidates: RuleCandidate[];
+      /** It may be history (§18.3): only the person picks its module, no later level suggests one. */
+      undecided?: true;
     };
 
 export interface RuleLevelOptions {
@@ -295,26 +304,29 @@ function bestDeferred(
   return hinted && enabled.score - hinted.score < RULE_MIN_MARGIN ? hinted.key : null;
 }
 
-/** The decisive shape of a table by its headers, its sheet and its sampled cells. */
-function contentSignature(input: CascadeTableInput) {
+/** How sure the headers, the name and the sampled cells of a table are about it being history. */
+function historyOf(input: CascadeTableInput): HistoryEvidence | null {
   const columns = input.table?.columns ?? [];
-  return decisiveHeaderSignature(
+  return historyEvidence(
     columns.map((c) => c.header),
-    input.sheet_name,
+    tableName(input),
     (input.table?.rows ?? []).map((row) => columns.map((c) => row.cells[c.index]?.raw ?? '')),
   );
 }
 
+/** The sheet, or the file when it has no sheets («ventas.csv»). */
+const tableName = (input: CascadeTableInput): string => input.sheet_name ?? tableNameOf(input.locator);
+
 /**
- * §18.3 · the table is a kardex (or a sales export), whatever module the person moved it to: its
- * quantities already happened, so they never load as stock. A recognised
- * export of another system is what its profile says.
+ * §18.3 · the table says it is history, whatever module the person moved it
+ * to: it already happened, so it never loads. A recognised export of another
+ * system is what its profile says.
  */
 export function isStockHistory(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): boolean {
   if (!input.table) return false;
   const match = profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
-  const kind = match ? match.sheet.unsupported : contentSignature(input)?.kind;
-  return isPastStock(kind);
+  if (match) return isPastStock(match.sheet.unsupported);
+  return isHistoryRecord(historyOf(input));
 }
 
 /** Default movement R picks when the table did not say (low impact first). */
@@ -426,17 +438,26 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // words, so it only decides when no supported target explains the table:
   // a customers list with «Segmento» or an employees sheet with «Centro de
   // costos» stays in its module (D11: classified by its content).
-  // Except the decisive shapes (a CUFE, an invoice number with date and
-  // total): those win even over a strong candidate.
-  const decisive = contentSignature(input);
-  const offKind = decisive
-    ? null
-    : (offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ?? bestDeferred(scored, options, table.columns, input.sheet_name));
+  // Except the history that says it is (§18.3): it wins even over a strong
+  // candidate. When it only may be, nobody decides: the person is asked.
+  const history = historyOf(input);
+  if (history?.level === 'strong') {
+    return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}) };
+  }
+  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
+  const offKind =
+    offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ??
+    (history ? null : bestDeferred(scored, options, table.columns, input.sheet_name));
   if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
+  if (history) return undecided;
   const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
-  const headerSig = decisive ?? (supported ? null : headerSignature(headers));
-  if (headerSig?.outcome === 'unsupported')
-    return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers' };
+  const headerSig = supported ? null : headerSignature(headers);
+  if (headerSig?.outcome === 'unsupported') {
+    // Loose words of an invoice on a sheet called «Productos» do not decide either.
+    if (isPastStock(headerSig.kind) && isListSheet(tableName(input))) return undecided;
+    const said = isPastStock(headerSig.kind) ? invoiceColumn(headers) : undefined;
+    return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers', ...(said ? { history_column: said } : {}) };
+  }
   if (headerSig?.outcome === 'deferrable') {
     const deferred = deferrableOutcome(headerSig.kind, 'headers', options);
     if (deferred) return deferred;

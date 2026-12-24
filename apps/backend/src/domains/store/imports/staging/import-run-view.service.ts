@@ -10,8 +10,8 @@ import {
   importRunCanExtend,
 } from '../contracts/import-decisions';
 import { VENDIX_TEMPLATE_SYSTEM } from '../classify/cascade/rule-level';
-import { decisiveHeaderSignature, isPastStock } from '../classify/cascade/signatures';
-import { IMPORT_STOCK_FIELDS, IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
+import { historyEvidence, isHistoryRecord, isPastStock, tableNameOf, type HistoryEvidence } from '../classify/cascade/signatures';
+import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
   IMPORT_SOURCE_ERROR_CODES,
@@ -75,6 +75,7 @@ import {
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
+  stockHistoryMessage,
   importPendingAnalysis,
   isStagingTableReplaced,
   type StagingRowRecord,
@@ -289,7 +290,7 @@ export class ImportRunViewService {
     // §18.3: the same refusal `confirm` gives, before the person tries.
     const canConfirm =
       this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
-      !(confirmMode === 'load' && (await this.loadsStockHistory(run, tables)));
+      !(confirmMode === 'load' && (await this.historyToLoad(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
     // Saving the file writes in no module, so it asks for no permission (§18.2).
     const missingPermissions = isAuthor && confirmMode === 'load'
@@ -487,14 +488,36 @@ export class ImportRunViewService {
   }
 
   /**
-   * §18.3 · the table is a kardex, whatever module it is in now: the analysis
-   * marked it, or its columns and rows say so (a header row set by hand). Its
-   * quantities are entries and exits that already happened, never stock.
+   * §18.3 · the table is history, whatever module it is in now. The analysis
+   * already said it for its tables (the person's answer to a doubtful one
+   * counts); an unmarked one is read here.
    */
   async isStockHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
-    if (isPastStock(table.unsupported_kind) || record(table.decided_by)[STOCK_HISTORY_KEY] === true) return true;
-    // A recognised export of another system is what its profile said.
-    if (table.source_system && table.source_system !== VENDIX_TEMPLATE_SYSTEM) return false;
+    const known = record(table.decided_by)[STOCK_HISTORY_KEY];
+    if (typeof known === 'boolean') return known;
+    return isPastStock(table.unsupported_kind) || this.readsAsHistory(run, table);
+  }
+
+  /** What the columns and the first rows of the table say, without looking at its mark. */
+  async readsAsHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
+    return isHistoryRecord(await this.historyEvidence(run, table));
+  }
+
+  /** The refusal of a table of history, with the column or the sheet that says it is. */
+  async stockHistoryMessage(run: StagingRunRecord, table: StagingTableRecord): Promise<string> {
+    // Set aside by the analysis: it has no rows, only the column that said it, or the name of its sheet.
+    const said = (Array.isArray(table.column_map) ? table.column_map : []).map(record).find((c) => c.history === true);
+    if (typeof said?.header === 'string') return stockHistoryMessage({ column: said.header });
+    if (table.unsupported_kind && record(record(table.decided_by).target).decided_by === 'rule' && !table.source_system) {
+      return stockHistoryMessage({ sheet: tableNameOf(table.locator) });
+    }
+    const evidence = await this.historyEvidence(run, table);
+    return stockHistoryMessage(isHistoryRecord(evidence) ? evidence.cause : {});
+  }
+
+  private async historyEvidence(run: StagingRunRecord, table: StagingTableRecord): Promise<HistoryEvidence | null> {
+    // Typed by hand, or a recognised export of another system: it is what its profile said.
+    if (table.is_manual || (table.source_system && table.source_system !== VENDIX_TEMPLATE_SYSTEM)) return null;
     const columns = await this.columnsOf(run, table);
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const rows = (await this.prisma.import_staging_rows.findMany({
@@ -506,19 +529,15 @@ export class ImportRunViewService {
       const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
       return values ? [columns.map((c) => values[c.ref] ?? '')] : [];
     });
-    return isPastStock(decisiveHeaderSignature(columns.map((c) => c.header ?? ''), undefined, cells)?.kind);
+    return historyEvidence(columns.map((c) => c.header ?? ''), tableNameOf(table.locator), cells);
   }
 
-  /** A kardex about to load as stock: as adjustments or by a quantity column of another module. */
-  async loadsStockHistory(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<boolean> {
+  /** The first table of history that would load, or `null`. */
+  async historyToLoad(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<StagingTableRecord | null> {
     for (const table of tables) {
-      if (!this.isIncluded(table)) continue;
-      const stock =
-        table.target_key === 'inventory_adjustments' ||
-        readColumnMap(table.column_map).some((c) => !!c.movement || (!!c.field && IMPORT_STOCK_FIELDS.has(c.field)));
-      if (stock && (await this.isStockHistory(run, table))) return true;
+      if (this.isIncluded(table) && (await this.isStockHistory(run, table))) return table;
     }
-    return false;
+    return null;
   }
 
   /** Required fields «Datos del documento» supplies for `table` (handler hook; none by default). */

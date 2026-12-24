@@ -487,6 +487,18 @@ describe('ImportCascadePersistenceService', () => {
     expect(prisma.tables.find((t: any) => t.table_key === 's1').status).toBe('pending');
   });
 
+  it('guarda si la tabla es un historial, salvo que el encabezado lo haya puesto la persona (§18.3)', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    const list = tableResult({ stock_history: false });
+    await service.persist(RUN, run([list]));
+    expect(prisma.tables[0].decided_by).toMatchObject({ stock_history: false });
+    // The analysis read other headers than the ones on screen: Revisar looks again.
+    prisma.tables[0].layout_ops = [{ op: 'header_row', row_ref: '1:s1:2' }];
+    await service.persist(RUN, run([list]));
+    expect(prisma.tables[0].decided_by).not.toHaveProperty('stock_history');
+  });
+
   it('lo que la persona ajustó sin tarjeta (módulo, movimiento, campos) sigue igual al volver a analizar', async () => {
     const prisma = memoryPrisma();
     const service = new ImportCascadePersistenceService(prisma);

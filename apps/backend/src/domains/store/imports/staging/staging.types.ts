@@ -153,13 +153,20 @@ export interface StagingTableRecord {
 }
 
 /**
- * `import_tables.decided_by` key: the table is a kardex (§18.3). It survives a
- * change of module, a new analysis and a retry, so its quantities never
- * load as stock.
+ * `import_tables.decided_by` key: whether the table is history (§18.3), as the
+ * analysis or the last change of its header row read it. It survives a change
+ * of module and a retry. Without it, the table is read when it is needed.
  */
 export const STOCK_HISTORY_KEY = 'stock_history';
-export const STOCK_HISTORY_MESSAGE =
-  'Un historial de movimientos no se carga como existencias: cambiaría tu stock con entradas y salidas que ya pasaron.';
+/** Why a table of history does not load, naming the header or the sheet that says it is. */
+export function stockHistoryMessage(cause: { column?: string; sheet?: string } = {}): string {
+  const said = cause.column
+    ? `La columna «${cause.column}» muestra que esta tabla es un historial`
+    : cause.sheet
+      ? `El nombre «${cause.sheet}» indica que esta tabla es un historial`
+      : 'Esta tabla es un historial';
+  return `${said}: lo que ya pasó no se carga como productos, clientes ni existencias. Tu archivo queda guardado.`;
+}
 
 /** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
 export const IMPORT_PENDING_ANALYSIS_KEY = 'pending_analysis_sources';

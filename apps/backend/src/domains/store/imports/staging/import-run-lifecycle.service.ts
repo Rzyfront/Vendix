@@ -35,7 +35,6 @@ import { ImportStagingDecisionsService } from './import-staging-decisions.servic
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
   IMPORT_PENDING_ANALYSIS_KEY,
-  STOCK_HISTORY_MESSAGE,
   importPendingAnalysis,
   type StagingRunRecord,
 } from './staging.types';
@@ -104,8 +103,12 @@ export class ImportRunLifecycleService {
       // A draft from before the scope changed says which part is off.
       assertImportTablesInScope(this.view.scopedTables(tables, counts));
       // §18.3: whatever path the table took to get here.
-      if (await this.view.loadsStockHistory(run, tables)) {
-        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, STOCK_HISTORY_MESSAGE, { reason: 'stock_history' });
+      const history = await this.view.historyToLoad(run, tables);
+      if (history) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, await this.view.stockHistoryMessage(run, history), {
+          reason: 'stock_history',
+          table_id: history.id.toString(),
+        });
       }
     }
     if (view.missing_permissions.length > 0) {
