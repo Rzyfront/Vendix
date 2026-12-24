@@ -10679,6 +10679,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The cash session is already closed',
   },
+  CASH_SESSION_REVERSAL_EXPLAINED_001: {
+    code: 'CASH_SESSION_REVERSAL_EXPLAINED_001',
+    httpStatus: 409,
+    devMessage: 'Ya se aclaró qué se hizo con este producto.',
+  },
 
   // Caja registradora — movimientos manuales (B13).
   CASH_MOVEMENT_FOREIGN_SESSION_001: {

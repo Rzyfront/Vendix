@@ -1,3 +1,5 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { Workbook } from 'exceljs';
 import type { Response } from 'express';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -7,6 +9,7 @@ import {
   NIGHT_NOT_SLEPT_REASON,
   NIGHT_NOT_SOLD_REASON,
 } from '../hospitality/reservations/folio/night-release-reasons';
+import { SaleReversalsQueryDto } from './dto/sale-reversals-query.dto';
 import { SaleReversalsController } from './sale-reversals.controller';
 import { ReportFilterLabelsService } from './services/report-filter-labels.service';
 import { SaleReversalsAnalyticsService } from './services/sale-reversals/sale-reversals-analytics.service';
@@ -58,6 +61,7 @@ const sale = (id: number, extra: Record<string, unknown> = {}) => ({
 });
 
 const ANSWERS: Array<[RegExp, unknown[]]> = [
+  [/e\.event_type = \?/, []], // explanations (QUI-1378)
   [/AS revenue/, [{ revenue: '100000' }]],
   [
     /oi\.cancelled_at >=/,
@@ -149,14 +153,23 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
       },
     ],
   ],
-  [/kitchen_ticket_items/, [{ order_item_id: 1, fired_at: at('16:50'), ready_at: at('17:05') }]],
+  [/kitchen_ticket_items/, [{ order_item_id: 1, fired_at: at('16:50'), ready_at: at('17:05'), station: 'Cocina' }]],
   [/inventory_transactions/, [{ order_item_id: 1, cost: '3500' }]],
-  [/FROM refund_items ri\s+JOIN order_items/, [{ refund_id: 41, product_id: 5, product_name: 'Jugo', quantity: 2, refund_amount: '11900' }]],
+  [/FROM refund_items ri\s+JOIN order_items/, [{
+    refund_id: 41, order_item_id: 4, product_id: 5, product_name: 'Jugo', quantity: 2,
+    refund_amount: '11900', tax_amount: '1900', inventory_action: 'restock', delivered_at: null, fired: false,
+  }]],
   [/o\.order_number/, [sale(1), sale(2, { state: 'cancelled' }), sale(3), sale(4)]],
+  // QUI-1378 — cash session: the sessions of the day and what ties each order to one.
+  [/AS origin/, []],
+  [/s\.opened_by/, []],
   [/cash_register_movements/, []],
 ];
 
 describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
+  const SESSION = {
+    id: 77, store_id: 1, opened_by: 7, closed_by: 7, opened_at: at('13:00'), closed_at: at('21:00'),
+  };
   const queries: Array<{ text: string; values: unknown[] }> = [];
   let industries: string[];
   let emptyBefore: boolean;
@@ -164,6 +177,9 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
   const prisma = {
     stores: { findFirst: jest.fn(async () => ({ name: 'Sede Norte', industries })) },
     store_settings: { findFirst: jest.fn(async () => null), findUnique: jest.fn(async () => null) },
+    cash_register_sessions: { findFirst: jest.fn(async () => SESSION as unknown) },
+    cash_register_movements: { findMany: jest.fn(async () => [{ type: 'refund', reference: 'refund:41' }]) },
+    refunds: { findMany: jest.fn(async () => [{ id: 41 }]) },
     users: { findMany: jest.fn(async () => [{ id: 7, first_name: 'Ana', last_name: 'Ruiz' }]) },
     withoutScope: () => ({
       $queryRaw: async (sql: { sql: string; values: unknown[] }) => {
@@ -491,5 +507,119 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     expect(text).toContain('Masivas o de soporte');
     industries = ['retail'];
     expect((await download(period)).worksheets.map((w) => w.name)).not.toContain('Cocina');
+  });
+
+  describe('QUI-1378 · sesión de caja y entregados sin explicación', () => {
+    const session = { cash_session_id: 77 };
+    const window = { id: 77, opened_by: 7, opened_at: at('13:00'), closed_at: at('21:00') };
+    const other = { id: 78, opened_by: 8, opened_at: at('13:00'), closed_at: at('21:00') };
+    const link = (order_id: number, session_id: number | null) => ({
+      order_id, origin: session_id, session_id, collected: true,
+    });
+
+    it('trae solo lo de esa sesión, y sus reembolsos con la misma regla del cierre', async () => {
+      await answering('s\\.opened_by', [window, other], () =>
+        answering('AS origin', [link(1, 77), link(2, 78), link(3, 77)], async () => {
+          const summary = await service.getSummary(session as never);
+          // #2 belongs to the other cash register.
+          expect(summary.cancellations).toMatchObject({ amount: 10800 + 5000, rate: null, amount_growth: null });
+          expect(summary.refunds).toMatchObject({ amount: 11900, count: 1 });
+          const { data } = await service.getList({ ...session, view: 'sales' } as never);
+          expect((data as any[]).map((s) => s.order_id).sort()).toEqual([1, 3, 4]);
+        }),
+      );
+      const refunds = queries.find((q) => /FROM refunds r/.test(q.text))!;
+      expect(refunds.values).toContainEqual([41]);
+      expect(prisma.refunds.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: expect.arrayContaining([{ id: { in: [41] } }, { cash_session_id: 77 }]),
+          }),
+        }),
+      );
+    });
+
+    it('la dirección del reporte acepta los filtros nuevos y rechaza lo que no conoce', async () => {
+      const check = (plain: object) => {
+        const dto = plainToInstance(SaleReversalsQueryDto, plain, { enableImplicitConversion: true });
+        return validate(dto, { whitelist: true, forbidNonWhitelisted: true }).then((errors) => ({ dto, errors }));
+      };
+      const { dto, errors } = await check({
+        cash_session_id: '77', delivery_state: 'delivered', unexplained: 'false',
+      });
+      expect(errors).toEqual([]);
+      expect(dto).toMatchObject({ cash_session_id: 77, delivery_state: ['delivered'], unexplained: false });
+      expect((await check({ delivery_state: 'otro' })).errors).toHaveLength(1);
+    });
+
+    it('con cierre a ciegas, una caja abierta no se consulta por sesión; cerrada, sí', async () => {
+      const blind = { settings: { pos: { cash_register: { blind_close: true } } } };
+      prisma.store_settings.findFirst.mockResolvedValue(blind as never);
+      try {
+        prisma.cash_register_sessions.findFirst.mockResolvedValueOnce({ ...(SESSION as object), status: 'open' });
+        await expect(service.getSummary(session as never)).rejects.toMatchObject({ status: 403 });
+        prisma.cash_register_sessions.findFirst.mockResolvedValueOnce({ ...(SESSION as object), status: 'closed' });
+        await expect(
+          answering('s\\.opened_by', [window, other], () =>
+            answering('AS origin', [link(1, 77)], () => service.getSummary(session as never)),
+          ),
+        ).resolves.toBeDefined();
+      } finally {
+        prisma.store_settings.findFirst.mockResolvedValue(null);
+      }
+    });
+
+    it('una sesión de otra tienda no existe', async () => {
+      prisma.cash_register_sessions.findFirst.mockResolvedValueOnce(null);
+      await expect(service.getSummary({ cash_session_id: 99 } as never)).rejects.toMatchObject({ status: 404 });
+      expect(prisma.cash_register_sessions.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: { id: 99, store_id: 1 } }),
+      );
+    });
+
+    const doubtful = line({
+      cancelled_at: at('17:40'), cancellation_reason: null, cancellation_type: null,
+      fired: true, delivered_at: at('17:10'),
+    });
+    const items = async (extra: object = {}) =>
+      (await service.getList({ ...period, view: 'cancellations', ...extra } as never)).data as any[];
+
+    it('entregado y cancelado sin motivo queda «Sin explicación», con estación, y se puede filtrar', async () => {
+      await answering('oi\\.cancelled_at >=', [doubtful], async () => {
+        const rows = await items({ unexplained: true });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ order_id: 1, unexplained: true, station: 'Cocina', tax: 800 });
+        expect(await items({ delivery_state: ['delivered'] })).toHaveLength(1);
+      });
+    });
+
+    it('con un motivo claro o una baja registrada no queda pendiente', async () => {
+      expect(await items({ unexplained: true })).toHaveLength(0); // the usual dish: a waste is recorded
+      await answering('oi\\.cancelled_at >=', [{ ...doubtful, cancellation_reason: 'Demora: esperó mucho' }], async () => {
+        expect(await items({ unexplained: true })).toHaveLength(0);
+      });
+    });
+
+    it('al aclararlo deja de estar pendiente y queda quién y cuándo, sin tocar el dato original', async () => {
+      await answering('oi\\.cancelled_at >=', [doubtful], async () => {
+        const [{ key }] = await items({ unexplained: true });
+        const event = {
+          id: 90, order_id: 1, order_item_id: 1, event_type: 'item_outcome_explained', created_at: at('22:00'),
+          actor_user_id: 7, actor_label: 'Ana Ruiz', actor_type: 'user',
+          payload: { row_key: key, outcome: 'lost', note: 'Se cayó' },
+        };
+        await answering('e\\.event_type = \\?', [event], async () => {
+          expect(await items({ unexplained: true })).toHaveLength(0);
+          const row = (await items()).find((r) => r.key === key);
+          expect(row).toMatchObject({
+            unexplained: false, reason: null, amount: 10800,
+            explanation: { outcome: 'lost', note: 'Se cayó', by: 'Ana Ruiz', at: at('22:00') },
+          });
+          const text = JSON.stringify((await download(period)).worksheets.map((w) => w.getSheetValues()));
+          expect(text).toContain('Se dio de baja o se perdió');
+          expect(text).toContain('Se cayó');
+        });
+      });
+    });
   });
 });

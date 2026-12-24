@@ -1,0 +1,57 @@
+import { type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
+
+const t = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
+const ana = { id: 7, name: 'Ana' };
+const support = { id: 99, name: 'Soporte' };
+
+const session = (id: number, opened_by: number, from: string, to: string | null): SessionWindow => ({
+  id, opened_by, opened_at: t(from), closed_at: to ? t(to) : null,
+});
+const row = (extra: object = {}) => ({
+  at: t('12:00'), order_id: 1, person: support, tags: [], whole_order: false, ...extra,
+});
+const links = (extra: Partial<OrderSessions>) =>
+  new Map([[1, { origin: null, cancelled_in: [], collected_in: [], ...extra }]]);
+const none = new Map<number, OrderSessions>();
+
+/** Two cashiers at the same time. */
+const both = [session(1, 7, '08:00', '18:00'), session(2, 8, '09:00', null)];
+
+describe('QUI-1378 · a qué sesión de caja pertenece una cancelación', () => {
+  it('una orden cobrada y cancelada va a la caja de donde salió el dinero', () => {
+    const paidOut = links({ origin: 1, collected_in: [1], cancelled_in: [2] });
+    expect(sessionOfCancellation(row({ whole_order: true, person: ana }), both, paidOut)).toBe(2);
+  });
+
+  it('un producto cancelado va a la caja de quien lo canceló', () => {
+    expect(sessionOfCancellation(row({ person: ana }), both, links({ origin: 2 }))).toBe(1);
+  });
+
+  it('con varias cajas de la misma persona usa la que tiene que ver con la orden', () => {
+    const own = [session(1, 7, '08:00', null), session(3, 7, '08:30', null)];
+    expect(sessionOfCancellation(row({ person: ana }), own, links({ collected_in: [3] }))).toBe(3);
+  });
+
+  it('si canceló otra persona, va a la caja de la orden', () => {
+    expect(sessionOfCancellation(row(), both, links({ origin: 2 }))).toBe(2);
+  });
+
+  it('una caja que ya cerró no recibe lo cancelado después', () => {
+    const late = row({ at: t('20:00'), person: ana });
+    expect(sessionOfCancellation(late, [session(1, 7, '08:00', '18:00')], links({ origin: 1 }))).toBeNull();
+  });
+
+  it('con una sola caja abierta es de esa; con varias y sin vínculo no se adivina', () => {
+    expect(sessionOfCancellation(row(), [both[0]], none)).toBe(1);
+    expect(sessionOfCancellation(row(), both, none)).toBeNull();
+  });
+
+  it.each(['bulk', 'automatic'])('lo %s sin vínculo no se le carga al turno de nadie', (tag) => {
+    expect(sessionOfCancellation(row({ tags: [tag] }) as never, [both[0]], none)).toBeNull();
+  });
+
+  it('dos cierres del mismo día nunca cuentan la misma cancelación', () => {
+    const shifts = [session(1, 7, '08:00', '11:59'), session(2, 7, '12:00', '20:00')];
+    expect(sessionOfCancellation(row({ person: ana }), shifts, none)).toBe(2);
+  });
+});

@@ -1145,6 +1145,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   CASH_SESSION_PENDING_005:
     'Hay ventas o devoluciones de esta caja sin terminar de registrar.',
   CASH_SESSION_PENDING_006: 'Esa caja ya está cerrada.',
+  CASH_SESSION_REVERSAL_EXPLAINED_001:
+    'Ya se aclaró qué se hizo con este producto.',
   CASH_MOVEMENT_FOREIGN_SESSION_001:
     'Esa caja la abrió otra persona: solo puedes registrar movimientos en tu propia caja.',
   CASH_MOVEMENT_NOTES_REQUIRED_001: 'Un egreso de caja necesita el motivo.',

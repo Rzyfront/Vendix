@@ -1,9 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { localCivil, resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import {
+  BLIND_CLOSE_OPEN_REPORT_MESSAGE,
+  cashSessionRefundsWhere,
+  linkedRefundIds,
+} from '../../../cash-registers/sessions/session-refunds.util';
 import { NIGHT_NOT_SOLD_REASON } from '../../../hospitality/reservations/folio/night-release-reasons';
 import { resolveOrderLineTaxTotal } from '../../../taxes/utils/final-price.util';
 import {
@@ -23,16 +28,22 @@ import type {
 import { getPreviousPeriod, parseDateRange } from '../../utils/date.util';
 import {
   classifyReversalReason,
+  isMeaninglessReason,
   isSupportReason,
   isSystemReason,
   normalizeReason,
   REVERSAL_REASON_LABELS,
 } from '../../utils/reversal-reason.util';
+import { type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
 import { buildReviewSignals } from './sale-reversals.signals';
 import {
+  deliveryStateOf,
+  EXPLAINED_OUTCOMES,
+  type ExplainedOutcome,
   KITCHEN_STAGE_LABELS,
   type KitchenStage,
   type RefundedItem,
+  type ReversalExplanation,
   type ReversalGroup,
   type ReversalPerson,
   type ReversalRow,
@@ -53,6 +64,9 @@ const LIST_MAX_LIMIT = 500;
 /** Same text on this many sales within this window is not a person at work. */
 const BULK_MIN_SALES = 10;
 const BULK_WINDOW_MS = 2 * 60_000;
+
+/** History entry with what somebody said was done with a cancelled product. */
+export const ITEM_EXPLAINED_EVENT = 'item_outcome_explained' as const;
 
 const METHOD_LABELS: Record<string, string> = {
   original_payment: 'Medio de pago original',
@@ -135,6 +149,7 @@ interface RefundRow {
   person_id: number | null;
   person_name: string | null;
   payment_paid_at: Date | null;
+  payment_method: string | null;
   session_closed_at: Date | null;
 }
 
@@ -142,6 +157,7 @@ interface KitchenRow {
   order_item_id: number;
   fired_at: Date | null;
   ready_at: Date | null;
+  station: string | null;
 }
 
 /** What the recipe took from stock when the line was sent to the kitchen. */
@@ -168,7 +184,21 @@ interface PaymentRow {
   collector_id: number | null;
   collector_name: string | null;
   method: string | null;
+  amount: Money;
   is_cash: boolean;
+}
+
+interface RefundLineRow {
+  refund_id: number;
+  order_item_id: number;
+  product_id: number | null;
+  product_name: string;
+  quantity: number;
+  refund_amount: Money;
+  tax_amount: Money;
+  inventory_action: string | null;
+  delivered_at: Date | null;
+  fired: boolean;
 }
 
 interface Dataset {
@@ -178,6 +208,23 @@ interface Dataset {
   cancelledOrders: Set<number>;
   truncated: boolean;
 }
+
+/** Cash session as the reading needs it. */
+export interface CashSessionScope {
+  id: number;
+  store_id: number;
+  opened_by: number | null;
+  closed_by: number | null;
+  opened_at: Date;
+  closed_at: Date | null;
+}
+
+const EMPTY_DATASET: Dataset = {
+  rows: [],
+  sales: new Map(),
+  cancelledOrders: new Set(),
+  truncated: false,
+};
 
 const num = (value: Money | undefined): number => Number(value ?? 0) || 0;
 const fullName = (alias: string): Prisma.Sql =>
@@ -235,12 +282,16 @@ export class SaleReversalsAnalyticsService {
     const { storeId, tz } = await this.scope();
     const { startDate, endDate } = parseDateRange(query, tz);
     const { previousStartDate, previousEndDate } = getPreviousPeriod(startDate, endDate);
+    // A cash session has no «previous period» nor sales of its own to compare with.
+    const bySession = !!query.cash_session_id;
 
     const [isRestaurant, current, previous, revenue] = await Promise.all([
       this.isRestaurant(storeId),
-      this.load(storeId, startDate, endDate),
-      this.load(storeId, previousStartDate, previousEndDate, false),
-      this.operatingRevenue(storeId, startDate, endDate),
+      this.loadFor(storeId, tz, query),
+      bySession
+        ? EMPTY_DATASET
+        : this.load(storeId, previousStartDate, previousEndDate, { detail: false }),
+      bySession ? 0 : this.operatingRevenue(storeId, startDate, endDate),
     ]);
 
     const rows = this.applyFilters(current.rows, query);
@@ -259,7 +310,7 @@ export class SaleReversalsAnalyticsService {
     const refundedAmount = sum(refunds);
     const growth = (now: number, then: number) => {
       // An incomplete previous period would make the comparison false.
-      if (previous.truncated) return null;
+      if (bySession || previous.truncated) return null;
       const value = computeGrowth(now, then);
       return value === null ? null : round2(value);
     };
@@ -343,7 +394,6 @@ export class SaleReversalsAnalyticsService {
   /** One page of a tab. «Por venta» returns sales with what happened to each. */
   async getList(query: SaleReversalsListQueryDto) {
     const { storeId, tz } = await this.scope();
-    const { startDate, endDate } = parseDateRange(query, tz);
     const view: ReversalView = query.view ?? 'sales';
     const page = clampInt(query.page, 1, 100_000, 1);
     const limit = clampInt(query.limit, 1, LIST_MAX_LIMIT, LIST_DEFAULT_LIMIT);
@@ -351,7 +401,7 @@ export class SaleReversalsAnalyticsService {
     if (view === 'kitchen' && !(await this.isRestaurant(storeId))) {
       return { data: [], total: 0, page, limit };
     }
-    const dataset = await this.load(storeId, startDate, endDate);
+    const dataset = await this.loadFor(storeId, tz, query);
     const all = this.viewRows(view, dataset, query);
     return {
       data: all.slice((page - 1) * limit, page * limit),
@@ -364,10 +414,9 @@ export class SaleReversalsAnalyticsService {
   /** Every tab of the period, for the XLSX. */
   async getExport(query: SaleReversalsQueryDto) {
     const { storeId, tz } = await this.scope();
-    const { startDate, endDate } = parseDateRange(query, tz);
     const [store, dataset] = await Promise.all([
       this.storeInfo(storeId),
-      this.load(storeId, startDate, endDate),
+      this.loadFor(storeId, tz, query),
     ]);
     const isRestaurant = (store?.industries ?? []).map(String).includes('restaurant');
     return {
@@ -385,6 +434,78 @@ export class SaleReversalsAnalyticsService {
         this.applyFilters(dataset.rows, query),
         dataset.sales,
         this.everybody(dataset.rows, query),
+      ),
+    };
+  }
+
+  /**
+   * QUI-1378 — what belongs to a cash session: the closing, its receipt, its
+   * e-mail and the report filtered by session read these very rows.
+   */
+  async forCashSession(session: CashSessionScope): Promise<{
+    rows: ReversalRow[];
+    sales: ReadonlyMap<number, SaleContext>;
+    truncated: boolean;
+  }> {
+    const movements = await this.prisma.cash_register_movements.findMany({
+      where: { session_id: session.id, type: 'refund', reference: { startsWith: 'refund:' } },
+      select: { type: true, reference: true },
+    });
+    const refunds = await this.prisma.refunds.findMany({
+      where: cashSessionRefundsWhere(session, linkedRefundIds(movements)),
+      select: { id: true },
+    });
+    const start = session.opened_at;
+    const end = session.closed_at ?? new Date();
+    const dataset = await this.load(session.store_id, start, end, {
+      refundIds: refunds.map((r) => r.id),
+    });
+    const cancelled = dataset.rows.filter((r) => r.kind === 'cancellation');
+    if (!cancelled.length) return dataset;
+
+    const orderIds = unique(cancelled.map((r) => r.order_id));
+    const [sessions, links] = await Promise.all([
+      this.read<SessionWindow>(Prisma.sql`
+        SELECT s.id, s.opened_by, s.opened_at, s.closed_at
+        FROM cash_register_sessions s
+        WHERE s.store_id = ${session.store_id} AND s.opened_at <= ${end}
+          AND (s.closed_at IS NULL OR s.closed_at >= ${start})
+        ORDER BY s.opened_at, s.id`),
+      this.read<{
+        order_id: number;
+        origin: number | null;
+        session_id: number | null;
+        collected: boolean | null;
+      }>(Prisma.sql`
+        SELECT o.id AS order_id, o.origin_cash_session_id AS origin,
+          m.session_id, (m.type::text = 'sale') AS collected
+        FROM orders o
+        LEFT JOIN cash_register_movements m ON m.order_id = o.id AND (
+          m.type::text = 'sale'
+          OR (m.type::text = 'refund' AND (
+            m.reference LIKE 'payment_cancelled%' OR m.reference LIKE 'order_cancelled%'))
+          OR (m.type::text = 'cash_out' AND m.reference LIKE 'Cancelación orden%')
+        )
+        WHERE o.store_id = ${session.store_id} AND o.id = ANY(${orderIds}::int[])
+        ORDER BY m.id`),
+    ]);
+    const orders = new Map<number, OrderSessions>();
+    for (const link of links) {
+      const order = orders.get(link.order_id) ?? {
+        origin: link.origin,
+        cancelled_in: [],
+        collected_in: [],
+      };
+      if (link.session_id !== null) {
+        (link.collected ? order.collected_in : order.cancelled_in).push(link.session_id);
+      }
+      orders.set(link.order_id, order);
+    }
+    return {
+      ...dataset,
+      rows: dataset.rows.filter(
+        (r) =>
+          r.kind === 'refund' || sessionOfCancellation(r, sessions, orders) === session.id,
       ),
     };
   }
@@ -456,11 +577,18 @@ export class SaleReversalsAnalyticsService {
   ): ReversalRow[] {
     const people = query.person_user_id?.length ? new Set(query.person_user_id) : null;
     const reasons = query.reason_category?.length ? new Set(query.reason_category) : null;
+    const states = query.delivery_state?.length ? new Set(query.delivery_state) : null;
+    const reached = (r: { stage: KitchenStage | null }) => {
+      const state = deliveryStateOf(r.stage);
+      return state !== null && !!states?.has(state);
+    };
     const exclude = query.exclude ?? [];
     return rows.filter(
       (r) =>
         (!people || people.has(r.person.id)) &&
         (!reasons || reasons.has(r.reason_category)) &&
+        (!states || reached(r) || r.items.some(reached)) &&
+        (!query.unexplained || r.unexplained) &&
         !r.tags.some((tag) => exclude.includes(tag)),
     );
   }
@@ -494,6 +622,18 @@ export class SaleReversalsAnalyticsService {
     return (store?.industries ?? []).map(String).includes('restaurant');
   }
 
+  private async isBlindClose(storeId: number): Promise<boolean> {
+    const row = await this.prisma.store_settings.findFirst({
+      where: { store_id: storeId },
+      select: { settings: true },
+    });
+    const settings = row?.settings as
+      | { pos?: { cash_register?: { blind_close?: unknown } } }
+      | null
+      | undefined;
+    return settings?.pos?.cash_register?.blind_close === true;
+  }
+
   private async read<T>(sql: Prisma.Sql): Promise<T[]> {
     return (await this.prisma.withoutScope().$queryRaw<T[]>(sql)) ?? [];
   }
@@ -508,12 +648,55 @@ export class SaleReversalsAnalyticsService {
     return num(row?.revenue);
   }
 
-  /** `detail: false` skips what only the period on screen needs (previous period). */
+  /** The cash session when there is one; otherwise, the period. */
+  private async loadFor(
+    storeId: number,
+    tz: string,
+    query: SaleReversalsQueryDto,
+  ): Promise<Dataset> {
+    if (!query.cash_session_id) {
+      const { startDate, endDate } = parseDateRange(query, tz);
+      return this.load(storeId, startDate, endDate);
+    }
+    const session = await this.prisma.cash_register_sessions.findFirst({
+      where: { id: Number(query.cash_session_id), store_id: storeId },
+      select: {
+        id: true,
+        store_id: true,
+        status: true,
+        opened_by: true,
+        closed_by: true,
+        opened_at: true,
+        closed_at: true,
+      },
+    });
+    if (!session) throw new NotFoundException('Sesión de caja no encontrada');
+    // QUI-1171 — same rule as the closing report: with blind closing, an open
+    // cash register shows nothing until it is counted.
+    if (session.status !== 'closed' && (await this.isBlindClose(storeId))) {
+      throw new VendixHttpException(
+        ErrorCodes.CASH_SESSION_BLIND_CLOSE_001,
+        BLIND_CLOSE_OPEN_REPORT_MESSAGE,
+      );
+    }
+    const { rows, sales, truncated } = await this.forCashSession(session);
+    return {
+      rows,
+      sales: new Map(sales),
+      truncated,
+      cancelledOrders: new Set(rows.filter((r) => r.whole_order).map((r) => r.order_id)),
+    };
+  }
+
+  /**
+   * `detail: false` skips what only the period on screen needs (previous
+   * period). `refundIds` reads those refunds instead of the ones of the period.
+   */
   private async load(
     storeId: number,
     start: Date,
     end: Date,
-    detail = true,
+    { detail = true, refundIds }: { detail?: boolean; refundIds?: number[] } = {},
   ): Promise<Dataset> {
     const cap = REVERSALS_ROW_CAP;
     const [lines, orders, partials, refunds] = await Promise.all([
@@ -579,22 +762,29 @@ export class SaleReversalsAnalyticsService {
       this.read<RefundRow>(Prisma.sql`
         SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund, r.reason,
           r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
-          p.paid_at AS payment_paid_at, s.closed_at AS session_closed_at
+          p.paid_at AS payment_paid_at,
+          COALESCE(spm.display_name, sys.display_name) AS payment_method, s.closed_at AS session_closed_at
         FROM refunds r
         JOIN orders o ON o.id = r.order_id
         LEFT JOIN users u ON u.id = r.processed_by_user_id
         LEFT JOIN payments p ON p.id = r.payment_id
+        LEFT JOIN store_payment_methods spm ON spm.id = p.store_payment_method_id
+        LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
         LEFT JOIN cash_register_sessions s ON s.id = r.cash_session_id
         WHERE o.store_id = ${storeId}
-          AND r.state IN (${sqlStateList(REFUND_RECOGNIZED_STATES)})
-          AND r.created_at >= ${start} AND r.created_at <= ${end}
+          AND ${
+            refundIds
+              ? Prisma.sql`r.id = ANY(${refundIds}::int[])`
+              : Prisma.sql`r.state IN (${sqlStateList(REFUND_RECOGNIZED_STATES)})
+          AND r.created_at >= ${start} AND r.created_at <= ${end}`
+          }
         ORDER BY r.created_at DESC LIMIT ${cap}`),
     ]);
     const truncated = [lines, orders, partials, refunds].some((l) => l.length >= cap);
 
     const cancelledOrderIds = orders.map((o) => o.id);
     const partialItemIds = partials.flatMap((e) => e.order_item_id ?? []);
-    const [aliveLines, partialLines] = await Promise.all([
+    const [aliveLines, partialLines, refundLines] = await Promise.all([
       // What was still in the sale when the whole order was cancelled.
       this.linesWhere(
         storeId,
@@ -607,6 +797,7 @@ export class SaleReversalsAnalyticsService {
         partialItemIds,
         Prisma.sql`oi.id = ANY(${partialItemIds}::int[])`,
       ),
+      this.refundItems(detail ? refunds.map((r) => r.id) : []),
     ]);
 
     const orderIds = unique([
@@ -619,11 +810,11 @@ export class SaleReversalsAnalyticsService {
       ...lines.map((l) => l.id),
       ...aliveLines.map((l) => l.id),
       ...partialItemIds,
+      ...refundLines.map((l) => l.order_item_id),
     ]);
-    const [events, kitchen, refundItems, sales] = await Promise.all([
+    const [events, kitchen, sales] = await Promise.all([
       this.itemEvents(storeId, unique(lines.map((l) => l.order_id))),
       this.kitchenTimes(storeId, detail ? itemIds : []),
-      this.refundItems(detail ? refunds.map((r) => r.id) : []),
       this.saleContexts(storeId, detail ? orderIds : [], refunds),
     ]);
     const recipeCosts = await this.recipeCosts(
@@ -708,6 +899,7 @@ export class SaleReversalsAnalyticsService {
         base: refundedBefore
           ? 0
           : charges - num(order.tip_amount) - num(order.shipping_tax_amount),
+        tax: refundedBefore ? 0 : round2(num(order.shipping_tax_amount)),
         at: order.cancelled_at,
         reason,
         reason_category: classifyReversalReason(reason),
@@ -726,8 +918,14 @@ export class SaleReversalsAnalyticsService {
       if (row) rows.push(row);
     }
 
+    const linesByRefund = new Map<number, RefundLineRow[]>();
+    for (const line of refundLines) {
+      linesByRefund.set(line.refund_id, [...(linesByRefund.get(line.refund_id) ?? []), line]);
+    }
     for (const refund of refunds) {
-      const items = refundItems.get(refund.id) ?? [];
+      const items = (linesByRefund.get(refund.id) ?? []).map((line) =>
+        refundedItem(line, kitchen.get(line.order_item_id), refund.created_at),
+      );
       const paidAt = refund.payment_paid_at ?? sales.get(refund.order_id)?.paid_at ?? null;
       rows.push({
         ...emptyRow(),
@@ -741,6 +939,7 @@ export class SaleReversalsAnalyticsService {
         quantity: items.reduce((total, i) => total + i.quantity, 0),
         amount: round2(num(refund.amount)),
         base: num(refund.amount) - num(refund.tax_refund),
+        tax: round2(num(refund.tax_refund)),
         at: refund.created_at,
         reason: refund.reason,
         reason_category: classifyReversalReason(refund.reason),
@@ -751,6 +950,9 @@ export class SaleReversalsAnalyticsService {
         refund_method: refund.refund_method
           ? (METHOD_LABELS[refund.refund_method] ?? refund.refund_method)
           : null,
+        refund_paid_by: refund.refund_method?.startsWith('original')
+          ? (refund.payment_method ?? null)
+          : null,
         minutes_since_payment:
           paidAt && refund.created_at >= paidAt
             ? Math.round((refund.created_at.getTime() - paidAt.getTime()) / 60_000)
@@ -760,6 +962,7 @@ export class SaleReversalsAnalyticsService {
     }
 
     tagRows(rows);
+    if (detail) await this.explain(storeId, rows);
     rows.sort((a, b) => b.at.getTime() - a.at.getTime() || a.key.localeCompare(b.key));
     return { rows, sales, cancelledOrders: new Set(cancelledOrderIds), truncated };
   }
@@ -779,6 +982,7 @@ export class SaleReversalsAnalyticsService {
     },
   ): ReversalRow {
     const base = num(line.total_price);
+    const tax = lineTax(line);
     const stage = stageOf(
       line.cancellation_type,
       line.fired,
@@ -799,8 +1003,9 @@ export class SaleReversalsAnalyticsService {
       product_id: line.product_id,
       product_name: line.product_name,
       quantity: line.quantity,
-      amount: round2(base + lineTax(line)),
+      amount: round2(base + tax),
       base,
+      tax: round2(tax),
       at: how.at,
       reason: how.reason,
       reason_category: classifyReversalReason(how.reason),
@@ -808,6 +1013,7 @@ export class SaleReversalsAnalyticsService {
       stage,
       delivered_at: line.delivered_at,
       delivered_by: line.delivered_by,
+      station: how.kitchen?.station ?? null,
       food: foodOf(line.cancellation_type, stage),
       cost: costOf(line, line.quantity, how.recipe),
     };
@@ -853,11 +1059,13 @@ export class SaleReversalsAnalyticsService {
       quantity: units,
       amount: round2(base + tax),
       base,
+      tax: round2(tax),
       at: event.created_at,
       reason,
       reason_category: classifyReversalReason(reason),
       person: personOf(event, reason),
       stage,
+      station: kitchen?.station ?? null,
       food: foodOf(type, stage),
       cost: line ? costOf(line, units, recipe) : null,
     };
@@ -902,9 +1110,11 @@ export class SaleReversalsAnalyticsService {
   ): Promise<Map<number, KitchenRow>> {
     if (!itemIds.length) return new Map();
     const rows = await this.read<KitchenRow>(Prisma.sql`
-      SELECT kti.order_item_id, MIN(kt.fired_at) AS fired_at, MIN(kt.ready_at) AS ready_at
+      SELECT kti.order_item_id, MIN(kt.fired_at) AS fired_at, MIN(kt.ready_at) AS ready_at,
+        STRING_AGG(DISTINCT k.name, ', ') AS station
       FROM kitchen_ticket_items kti
       JOIN kitchen_tickets kt ON kt.id = kti.kitchen_ticket_id
+      LEFT JOIN kds k ON k.id = kt.kds_id
       WHERE kt.store_id = ${storeId} AND kti.order_item_id = ANY(${itemIds}::int[])
       GROUP BY kti.order_item_id`);
     return new Map(rows.map((r) => [r.order_item_id, r]));
@@ -960,31 +1170,44 @@ export class SaleReversalsAnalyticsService {
     );
   }
 
-  private async refundItems(refundIds: number[]): Promise<Map<number, RefundedItem[]>> {
-    const result = new Map<number, RefundedItem[]>();
-    if (!refundIds.length) return result;
-    const rows = await this.read<{
-      refund_id: number;
-      product_id: number | null;
-      product_name: string;
-      quantity: number;
-      refund_amount: Money;
-    }>(Prisma.sql`
-      SELECT ri.refund_id, oi.product_id, oi.product_name, ri.quantity, ri.refund_amount
+  private async refundItems(refundIds: number[]): Promise<RefundLineRow[]> {
+    if (!refundIds.length) return [];
+    return this.read<RefundLineRow>(Prisma.sql`
+      SELECT ri.refund_id, ri.order_item_id, oi.product_id, oi.product_name, ri.quantity,
+        ri.refund_amount, ri.tax_amount, ri.inventory_action, oi.delivered_at,
+        oi.inventory_consumed_at_fire AS fired
       FROM refund_items ri
       JOIN order_items oi ON oi.id = ri.order_item_id
       WHERE ri.refund_id = ANY(${refundIds}::int[])
       ORDER BY ri.id`);
-    for (const row of rows) {
-      const item = {
-        product_id: row.product_id,
-        product_name: row.product_name,
-        quantity: row.quantity,
-        amount: round2(num(row.refund_amount)),
-      };
-      result.set(row.refund_id, [...(result.get(row.refund_id) ?? []), item]);
+  }
+
+  /**
+   * Marks what was delivered and then cancelled with nothing saying what was done
+   * with it, and adds what somebody explained later. The original row stays as is.
+   */
+  private async explain(storeId: number, rows: readonly ReversalRow[]): Promise<void> {
+    const doubtful = rows.filter(
+      (r) =>
+        r.order_item_id !== null &&
+        r.kind === 'cancellation' &&
+        r.stage === 'delivered' &&
+        r.food === null &&
+        (r.reason_category === 'none' || isMeaninglessReason(r.reason)),
+    );
+    if (!doubtful.length) return;
+    const events = await this.read<EventRow>(Prisma.sql`
+      SELECT e.id, e.order_id, e.order_item_id, e.event_type, e.created_at,
+        e.actor_user_id, e.actor_label, e.actor_type, e.payload
+      FROM order_events e
+      WHERE e.store_id = ${storeId} AND e.event_type = ${ITEM_EXPLAINED_EVENT}
+        AND e.order_id = ANY(${unique(doubtful.map((r) => r.order_id))}::int[])
+      ORDER BY e.id`);
+    const byKey = new Map(events.map((e) => [e.payload?.['row_key'], explanationOf(e)]));
+    for (const row of doubtful) {
+      row.explanation = byKey.get(row.key) ?? null;
+      row.unexplained = row.explanation === null;
     }
-    return result;
   }
 
   private async saleContexts(
@@ -1011,7 +1234,7 @@ export class SaleReversalsAnalyticsService {
       this.read<PaymentRow>(Prisma.sql`
         SELECT p.order_id, COALESCE(p.paid_at, p.created_at) AS paid_at,
           u.id AS collector_id, ${fullName('u')} AS collector_name,
-          COALESCE(spm.display_name, sys.display_name) AS method,
+          COALESCE(spm.display_name, sys.display_name) AS method, p.amount,
           COALESCE(sys.type::text = 'cash', FALSE) AS is_cash
         FROM payments p
         JOIN orders o ON o.id = p.order_id
@@ -1057,6 +1280,7 @@ export class SaleReversalsAnalyticsService {
           collector: null,
           paid_at: null,
           payment_methods: [],
+          payments: [],
           paid_in_cash: false,
           table_name: o.table_name,
           session_closings: [],
@@ -1067,6 +1291,7 @@ export class SaleReversalsAnalyticsService {
       const sale = sales.get(p.order_id);
       if (!sale) continue;
       sale.paid_at ??= p.paid_at;
+      sale.payments.push({ at: p.paid_at, amount: num(p.amount) });
       if (p.collector_id && (!sale.collector || sale.collector.id === 0)) {
         sale.collector = {
           id: p.collector_id,
@@ -1104,6 +1329,7 @@ function emptyRow(): ReversalRow {
     quantity: 0,
     amount: 0,
     base: 0,
+    tax: 0,
     at: new Date(0),
     reason: null,
     reason_category: 'none',
@@ -1113,11 +1339,45 @@ function emptyRow(): ReversalRow {
     delivered_at: null,
     delivered_by: null,
     food: null,
+    station: null,
+    unexplained: false,
+    explanation: null,
     cost: null,
     refund_id: null,
     refund_method: null,
+    refund_paid_by: null,
     minutes_since_payment: null,
     items: [],
+  };
+}
+
+function refundedItem(
+  line: RefundLineRow,
+  kitchen: KitchenRow | undefined,
+  at: Date,
+): RefundedItem {
+  return {
+    order_item_id: line.order_item_id,
+    product_id: line.product_id,
+    product_name: line.product_name,
+    quantity: line.quantity,
+    amount: round2(num(line.refund_amount)),
+    tax: round2(num(line.tax_amount)),
+    stage: stageOf(null, line.fired, kitchen, at, !!line.delivered_at, false, false),
+    delivered_at: line.delivered_at ?? null,
+    station: kitchen?.station ?? null,
+    inventory_action: line.inventory_action ?? null,
+  };
+}
+
+function explanationOf(event: EventRow): ReversalExplanation {
+  const outcome = event.payload?.['outcome'] as ExplainedOutcome;
+  const note = event.payload?.['note'];
+  return {
+    outcome: EXPLAINED_OUTCOMES.includes(outcome) ? outcome : 'other',
+    note: typeof note === 'string' && note.trim() ? note.trim() : null,
+    by: personOf(event, null).name,
+    at: event.created_at,
   };
 }
 

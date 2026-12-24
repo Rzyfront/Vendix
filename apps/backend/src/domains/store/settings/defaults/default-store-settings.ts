@@ -194,6 +194,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         track_non_cash_payments: true,
         blind_close: false,
         include_products_in_close: false,
+        reversals_detail_in_close: true,
       },
       // `enabled` se OMITE a propósito: sin valor la tienda resuelve por
       // industria (restaurante=true, resto=false). Un `enabled` aquí lo

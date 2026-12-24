@@ -1,0 +1,143 @@
+import type {
+  ReversalRow,
+  SaleContext,
+} from '../../analytics/services/sale-reversals/sale-reversals.types';
+import {
+  buildCloseReversals,
+  CLOSE_REVERSALS_ROWS,
+  groupReversals,
+  neverEntered,
+} from './cash-session-reversals.util';
+import type { CashConsolidatedRow } from './interfaces/cash-session-close-report.interface';
+
+const t = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
+
+const row = (partial: Partial<ReversalRow> = {}): ReversalRow => ({
+  key: 'item:1', kind: 'cancellation', scope: 'item', whole_order: false, order_id: 1,
+  order_item_id: 1, product_id: 1, product_name: 'Café', quantity: 1, amount: 10800, base: 10000,
+  tax: 800, at: t('12:00'), reason: 'Demora', reason_category: 'delay',
+  person: { id: 7, name: 'Ana' }, tags: [], stage: 'before_send', delivered_at: null,
+  delivered_by: null, food: null, station: null, unexplained: false, explanation: null, cost: null,
+  refund_id: null, refund_method: null, refund_paid_by: null, minutes_since_payment: null, items: [], ...partial,
+});
+
+const sale = (partial: Partial<SaleContext> = {}): SaleContext => ({
+  order_id: 1, order_number: 'ORD-1', created_at: t('10:00'), state: 'finished', grand_total: 0,
+  customer_name: 'Marta', seller: null, collector: null, paid_at: null, payment_methods: [],
+  payments: [], paid_in_cash: false, table_name: 'Mesa 4', session_closings: [], ...partial,
+} as SaleContext);
+const sales = (partial: Partial<SaleContext> = {}) => new Map([[1, sale(partial)]]);
+const paid = (amount: number, at = t('11:00')) => ({ at, amount });
+
+describe('QUI-1378 · dinero que nunca entró', () => {
+  it('una orden cancelada antes de cobrar nunca entró', () => {
+    expect(neverEntered([row({ whole_order: true })], sales())).toBe(10800);
+  });
+
+  it('una orden cobrada y luego cancelada sí había entrado', () => {
+    const context = sales({ payments: [paid(10800)], grand_total: 10800 });
+    expect(neverEntered([row({ whole_order: true })], context)).toBe(0);
+  });
+
+  it('con un abono, solo lo que faltaba por cobrar', () => {
+    expect(neverEntered([row({ whole_order: true })], sales({ payments: [paid(4000)] }))).toBe(6800);
+  });
+
+  it('quitar un producto antes de cobrar el resto no es dinero que entró', () => {
+    const context = sales({ payments: [paid(20000, t('13:00'))], grand_total: 20000 });
+    expect(neverEntered([row()], context)).toBe(10800);
+  });
+
+  it('un producto cancelado después de cobrar todo sí había entrado', () => {
+    const context = sales({ payments: [paid(30800)], grand_total: 20000 });
+    expect(neverEntered([row()], context)).toBe(0);
+  });
+});
+
+describe('QUI-1378 · listado', () => {
+  it('una cancelación parcial suma solo sus productos, no el total de la orden', () => {
+    const [group, ...rest] = groupReversals(
+      [row(), row({ key: 'item:2', product_name: 'Torta', quantity: 2, amount: 5000.1, tax: 0.1 })],
+      sales({ grand_total: 90000 }),
+    );
+    expect(rest).toHaveLength(0);
+    expect(group).toMatchObject({
+      order_number: 'ORD-1', customer_name: 'Marta', table_name: 'Mesa 4',
+      amount: 15800.1, tax: 800.1, reasons: ['Demora'], people: ['Ana'], collector_name: null,
+    });
+    expect(group.items.map((i) => [i.name, i.quantity, i.amount])).toEqual([
+      ['Café', 1, 10800], ['Torta', 2, 5000.1],
+    ]);
+  });
+
+  it('dos devoluciones de la misma orden son dos líneas, con su medio y lo que pasó con cada producto', () => {
+    const item = {
+      order_item_id: 5, product_id: 1, product_name: 'Jugo', quantity: 2, amount: 9000, tax: 500,
+      stage: 'delivered' as const, delivered_at: t('12:30'), station: 'Barra', inventory_action: 'write_off',
+    };
+    const refund = (id: number) =>
+      row({ key: `refund:${id}`, kind: 'refund', refund_id: id, refund_method: 'Efectivo', items: [item] });
+    const groups = groupReversals([refund(1), refund(2)], sales());
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({ refund_methods: ['Efectivo'] });
+    expect(groups[0].items[0]).toMatchObject({
+      quantity: 2, state_label: 'Se entregó', station: 'Barra', outcome_label: 'Se dio de baja',
+    });
+  });
+
+  it('«Medio de pago original» dice cuál fue cuando se sabe', () => {
+    const refund = (refund_paid_by: string | null) =>
+      row({ key: 'refund:1', kind: 'refund', refund_method: 'Medio de pago original', refund_paid_by });
+    expect(groupReversals([refund('Nequi')], sales())[0].refund_methods).toEqual(['Nequi']);
+    expect(groupReversals([refund(null)], sales())[0].refund_methods).toEqual(['Medio de pago original']);
+  });
+
+  it('sin registro de la entrega no se inventa un estado', () => {
+    const [{ items }] = groupReversals([row({ stage: null })], sales());
+    expect(items[0]).toMatchObject({ state_label: null, delivery_state: null, outcome_label: null });
+  });
+});
+
+describe('QUI-1378 · bloque del cierre', () => {
+  const consolidated = [
+    { method: 'cash', refunds: 1000.1, cancellations: 2000.2 },
+    { method: 'card', refunds: 500, cancellations: 0 },
+  ] as unknown as CashConsolidatedRow[];
+
+  it('sin nada cancelado ni devuelto no hay bloque', () => {
+    expect(buildCloseReversals({ rows: [], sales: new Map() }, consolidated, true)).toBeNull();
+  });
+
+  it('cuenta órdenes, separa grupos y toma el dinero del mismo consolidado del arqueo', () => {
+    const block = buildCloseReversals(
+      {
+        rows: [row(), row({ key: 'item:2' }), row({ key: 'refund:1', kind: 'refund', amount: 3500, tax: 100 })],
+        sales: sales(),
+      },
+      consolidated,
+      true,
+    )!;
+    expect(block.cancellations).toEqual({ count: 1, total: 21600, tax: 1600 });
+    expect(block.refunds).toEqual({ count: 1, total: 3500, tax: 100 });
+    expect(block.money).toEqual({ cash_out: 3000.3, other_out: 500, never_entered: 21600 });
+  });
+
+  it('corta con «y N más» sin perder el total, y lo que falta explicar va primero', () => {
+    const rows = Array.from({ length: 300 }, (_, i) =>
+      row({ key: `item:${i}`, order_id: i + 1, amount: 1000, tax: 0 }),
+    );
+    rows[299] = { ...rows[299], stage: 'delivered', reason: 'x', unexplained: true };
+    const block = buildCloseReversals({ rows, sales: new Map() }, [], true)!;
+    expect(block.rows).toHaveLength(CLOSE_REVERSALS_ROWS);
+    expect(block.more).toBe(300 - CLOSE_REVERSALS_ROWS);
+    expect(block.cancellations).toMatchObject({ count: 300, total: 300000 });
+    expect(block.rows[0]).toMatchObject({ order_id: 300, unexplained: 1 });
+    expect(block.unexplained).toEqual({ count: 1, total: 1000 });
+  });
+
+  it('un motivo larguísimo se recorta', () => {
+    const block = buildCloseReversals({ rows: [row({ reason: 'muy '.repeat(80) })], sales: sales() }, [], true)!;
+    expect(block.rows[0].reason!.length).toBeLessThanOrEqual(60);
+    expect(block.rows[0].reason).toMatch(/…$/);
+  });
+});

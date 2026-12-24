@@ -2452,7 +2452,10 @@ export class PrintLayoutComposerService {
         row('Total cobrado', fmt(sl.grand_total), 'csr-strong') +
         row('Ticket promedio', fmt(sl.average_ticket)) +
         (cancelled && cancelled.count > 0
-          ? row(`Canceladas / reembolsadas (${cancelled.count})`, fmt(cancelled.total))
+          ? row(
+              `${r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas'} (${cancelled.count})`,
+              fmt(cancelled.total),
+            )
           : ''),
     );
 
@@ -2656,11 +2659,55 @@ export class PrintLayoutComposerService {
           )
         : '';
 
+    // QUI-1378 — solo llega si hubo algo cancelado o devuelto; sin ella el
+    // cierre no cambia. Mantener alineado con `reversalsSection` del frontend
+    // (apps/frontend/.../pos/services/cash-session-report-print.service.ts).
+    const rv = r.reversals;
+    const reversalRows = (kind: string): string =>
+      rv.rows
+        .filter((o: any) => o.kind === kind)
+        .map(
+          (o: any) =>
+            table(row(`${o.unexplained > 0 ? '(!) ' : ''}#${o.order_number}`, fmt(o.total))) +
+            `<div class="csr-empty">${esc(o.reason || 'Sin motivo')}${o.unexplained > 0 ? ' · Sin explicación' : ''}</div>`,
+        )
+        .join('');
+    const reversalGroup = (label: string, group: any, kind: string): string =>
+      group.count > 0
+        ? table(
+            row(`${label} (${group.count})`, fmt(group.total), 'csr-strong') +
+              row('Impuesto', fmt(group.tax), 'csr-sub'),
+          ) + (rv.show_detail ? reversalRows(kind) : '')
+        : '';
+    const reversalsHtml = rv
+      ? block(
+          'Canceladas y devueltas',
+          reversalGroup('Canceladas', rv.cancellations, 'cancellation') +
+            reversalGroup('Devueltas', rv.refunds, 'refund') +
+            (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
+            table(
+              (rv.money.cash_out > 0
+                ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out))
+                : '') +
+                (rv.money.other_out > 0
+                  ? row('Devuelto por otros medios', fmt(rv.money.other_out))
+                  : '') +
+                (rv.money.never_entered > 0
+                  ? row('Cancelado sin cobrar (nunca entró)', fmt(rv.money.never_entered))
+                  : ''),
+            ) +
+            (rv.unexplained.count > 0
+              ? `<div class="csr-note">${esc(
+                  `(!) ${rv.unexplained.count} ${rv.unexplained.count === 1 ? 'entregado' : 'entregados'} sin explicación: `,
+                )}${fmt(rv.unexplained.total)}</div>`
+              : ''),
+        )
+      : '';
+
     return `
       <div class="print-section section-cash-session-report" data-section-id="${esc(sid)}">
         ${header}
-        ${top}
-        ${productsHtml}
+        ${top}${reversalsHtml}${productsHtml}
         ${block('Descuentos', discounts)}
         <div class="csr-meta csr-printed">Impreso: ${esc(r.printed_at_formatted || '')}</div>
         <div class="csr-sign"><div>Firma cajero</div><div>Firma supervisor</div></div>
