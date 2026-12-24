@@ -89,6 +89,7 @@ const MEANINGS: Record<AdjustmentConcept, AccountMeaning[]> = {
     },
   ],
   transfer: [],
+  recorded_expense: [],
   rounding: [
     {
       ...expense,

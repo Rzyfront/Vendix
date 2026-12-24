@@ -30,6 +30,7 @@ import {
   CONCEPT_LABELS,
   LineCause,
   OtherAccountLine,
+  RecordedCost,
   ROUNDING_LIMIT_CENTS,
   ROUNDING_SOURCE,
   cardFeePartLabel,
@@ -56,6 +57,13 @@ import {
 
 const ROUNDING_KEY = 'rounding';
 const MAX_CANDIDATES = 3;
+/** Lo que cuentan los asientos de un gasto. */
+const EXPENSE_SOURCES = [
+  'expense.approved',
+  'expense.paid',
+  'expense.cancelled',
+  'expense.refunded',
+];
 const DAY_MS = 86_400_000;
 
 export interface Account {
@@ -246,6 +254,16 @@ export class ReconciliationAdjustmentsService {
                   amount: chosen.cents / 100,
                   confidence: chosen.confidence,
                   reason: chosen.reason,
+                  ...(chosen.recorded && {
+                    recorded: chosen.recorded.map(({ id, amount }) => ({
+                      entry_id: id,
+                      // Un total puede quedar aprobado por partes.
+                      cents:
+                        chosen.recorded!.length === 1
+                          ? Math.abs(chosen.cents)
+                          : toCents(amount),
+                    })),
+                  }),
                 },
               },
               tx,
@@ -256,8 +274,9 @@ export class ReconciliationAdjustmentsService {
         return numbers;
       },
       {
+        // Un gasto no dice de qué banco es: dos bancos podrían usar el mismo.
         lock_all_accounts: items.some((item) =>
-          item.key.startsWith('transfer:'),
+          /^(?:transfer|expense):/.test(item.key),
         ),
       },
     );
@@ -399,7 +418,7 @@ export class ReconciliationAdjustmentsService {
       reserved,
     } = this.statement.suggestions(state);
     const lines = pending.filter((line) => !suggestions.has(line.id));
-    const [others, candidates, discarded] = await Promise.all([
+    const [others, candidates, discarded, known] = await Promise.all([
       state.basis === 'ledger'
         ? this.otherAccountLines(reconciliation, policy, lines, db)
         : [],
@@ -408,6 +427,9 @@ export class ReconciliationAdjustmentsService {
         where: { reconciliation_id: reconciliation.id, status: 'discarded' },
         select: { concept: true, bank_transaction_ids: true },
       }),
+      state.basis === 'ledger'
+        ? this.recordedCosts(reconciliation, policy, lines, state, db)
+        : { recorded: [], outside: [] },
     ]);
     const { causes, drafts } = explainLines({
       period_start: toDayString(reconciliation.period_start),
@@ -419,6 +441,7 @@ export class ReconciliationAdjustmentsService {
         ({ kind, id }) => !reserved.has(supportKey(kind, id)),
       ),
       other_accounts: others,
+      ...known,
       unrecorded: new Set(candidates.keys()),
       discarded: new Set(
         discarded.flatMap((row) =>
@@ -557,32 +580,9 @@ export class ReconciliationAdjustmentsService {
       },
     });
     if (entries.length === 0) return lines;
-    const by_entry = {
-      accounting_entry_id: { in: entries.map((entry) => entry.id) },
-    };
-    const matches = await all.bank_reconciliation_matches.findMany({
-      where: {
-        OR: [by_entry, { items: { some: by_entry } }],
-        reconciliation: {
-          bank_account: { chart_account_id: { in: account_ids } },
-        },
-      },
-      select: {
-        accounting_entry_id: true,
-        items: { select: { accounting_entry_id: true } },
-        reconciliation: {
-          select: { bank_account: { select: { chart_account_id: true } } },
-        },
-      },
-    });
-    // Un traslado soporta una línea en cada banco: cuenta lo usado en ese.
-    const used = new Set(
-      matches.flatMap((match) =>
-        [match, ...match.items].map(
-          (row) =>
-            `${match.reconciliation.bank_account.chart_account_id}|${row.accounting_entry_id}`,
-        ),
-      ),
+    const used = await this.usedEntries(
+      entries.map((entry) => entry.id),
+      account_ids,
     );
     const free = new Map(
       account_ids.map((account_id) => [
@@ -630,6 +630,422 @@ export class ReconciliationAdjustmentsService {
         ) && !suggestMatches([line], supports).has(line.id)
       );
     });
+  }
+
+  /** Asientos ya cruzados en esas cuentas contables, como `cuenta|asiento`. */
+  private async usedEntries(
+    entry_ids: number[],
+    account_ids: number[],
+  ): Promise<Set<string>> {
+    if (entry_ids.length === 0 || account_ids.length === 0) return new Set();
+    const by_entry = { accounting_entry_id: { in: entry_ids } };
+    const matches = await this.prisma
+      .withoutScope()
+      .bank_reconciliation_matches.findMany({
+        where: {
+          OR: [by_entry, { items: { some: by_entry } }],
+          reconciliation: {
+            bank_account: { chart_account_id: { in: account_ids } },
+          },
+        },
+        select: {
+          accounting_entry_id: true,
+          items: { select: { accounting_entry_id: true } },
+          reconciliation: {
+            select: { bank_account: { select: { chart_account_id: true } } },
+          },
+        },
+      });
+    // Un traslado soporta una línea en cada banco: cuenta lo usado en ese.
+    return new Set(
+      matches.flatMap((match) =>
+        [match, ...match.items].map(
+          (row) =>
+            `${match.reconciliation.bank_account.chart_account_id}|${row.accounting_entry_id}`,
+        ),
+      ),
+    );
+  }
+
+  /**
+   * Costos que ya están en los libros y no se ofrecen para cruzar: gastos y
+   * asientos que salieron de otra cuenta, lo registrado mucho después y lo que
+   * registró la organización sin que la tienda lo vea. Hasta hoy, y en toda la
+   * organización: proponerlos otra vez doblaría el gasto.
+   */
+  private async recordedCosts(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    lines: StatementLine[],
+    state: ReconciliationState,
+    db: Db,
+  ): Promise<{ recorded: RecordedCost[]; outside: StatementLine[] }> {
+    if (lines.length === 0) return { recorded: [], outside: [] };
+    const { bank_account_id, period_start, period_end } = reconciliation;
+    const first = Math.min(
+      period_start.getTime(),
+      ...lines.map((line) => Date.parse(line.date)),
+    );
+    const from = new Date(first - NEIGHBOR_DAYS * DAY_MS);
+    const [on_bank, elsewhere, outside] = await Promise.all([
+      this.unseenEntries(reconciliation, policy, state, from),
+      this.costsPaidElsewhere(reconciliation, policy, from, db),
+      db.bank_transactions.findMany({
+        where: {
+          bank_account_id,
+          is_reconciled: false,
+          bank_reconciliation_matches: { none: {} },
+          id: { notIn: lines.map((line) => line.id) },
+          OR: [
+            { transaction_date: { gte: from, lt: period_start } },
+            { transaction_date: { gt: period_end } },
+          ],
+        },
+      }),
+    ]);
+    return {
+      recorded: [...on_bank, ...elsewhere].filter(
+        (item) => item.date >= toDayString(from),
+      ),
+      outside: outside.map((line) => this.statement.toStatementLine(line)),
+    };
+  }
+
+  /** Asientos de este banco que la conciliación no muestra. */
+  private async unseenEntries(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    state: ReconciliationState,
+    from: Date,
+  ): Promise<RecordedCost[]> {
+    const account_id = reconciliation.bank_account.chart_account_id;
+    if (!account_id) return [];
+    const store_id = this.statement.ledgerStoreId(reconciliation, policy);
+    const last_shown = new Date(
+      reconciliation.period_end.getTime() + NEIGHBOR_DAYS * DAY_MS,
+    );
+    const entries = await this.prisma
+      .withoutScope()
+      .accounting_entries.findMany({
+        where: {
+          organization_id: policy.organization_id,
+          status: 'posted',
+          // Con todo a la vista, solo falta mirar lo posterior.
+          entry_date: store_id === null ? { gt: last_shown } : { gte: from },
+          accounting_entry_lines: { some: { account_id } },
+        },
+        select: {
+          id: true,
+          store_id: true,
+          entry_number: true,
+          entry_date: true,
+          description: true,
+          source_type: true,
+          accounting_entry_lines: {
+            where: { account_id },
+            select: { store_id: true, debit_amount: true, credit_amount: true },
+          },
+        },
+      });
+    const shown = new Set(
+      state.supports
+        .filter((item) => item.kind === 'entry')
+        .map((item) => item.id),
+    );
+    const used = await this.usedEntries(
+      entries.map((entry) => entry.id),
+      [account_id],
+    );
+    return entries.flatMap((entry): RecordedCost[] => {
+      const hidden =
+        store_id !== null &&
+        entry.accounting_entry_lines.every(
+          (line) => (line.store_id ?? entry.store_id) !== store_id,
+        );
+      const cents = entry.accounting_entry_lines.reduce(
+        (total, line) =>
+          total + toCents(line.debit_amount) - toCents(line.credit_amount),
+        0,
+      );
+      if (
+        cents === 0 ||
+        shown.has(entry.id) ||
+        used.has(`${account_id}|${entry.id}`) ||
+        entry.source_type === 'reversal' ||
+        entry.source_type === ROUNDING_SOURCE ||
+        (!hidden && entry.entry_date <= last_shown)
+      ) {
+        return [];
+      }
+      return [
+        this.recordedCost({
+          id: entry.id,
+          date: entry.entry_date,
+          label: entry.entry_number,
+          description: entry.description,
+          cents,
+          origin: hidden ? 'hidden' : 'later',
+          account_id: null,
+        }),
+      ];
+    });
+  }
+
+  /**
+   * Gastos registrados, y costos bancarios escritos a mano contra la caja. Un
+   * gasto no guarda de qué banco salió: su pago se acredita a la cuenta
+   * asignada, que de fábrica es Caja.
+   */
+  private async costsPaidElsewhere(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    from: Date,
+    db: Db,
+  ): Promise<RecordedCost[]> {
+    const { organization_id } = policy;
+    const all = this.prisma.withoutScope();
+    const plan = await all.chart_of_accounts.findMany({
+      where: {
+        organization_id,
+        OR: [
+          { code: { startsWith: '5305' } },
+          { code: { startsWith: '1105' } },
+        ],
+      },
+      select: { id: true, code: true },
+    });
+    const idsOf = (prefix: string) =>
+      plan.filter(({ code }) => code.startsWith(prefix)).map(({ id }) => id);
+    const [costs, cash] = [idsOf('5305'), idsOf('1105')];
+    const store_id = this.statement.recordsStoreId(reconciliation, policy);
+    const entries = await all.accounting_entries.findMany({
+      where: {
+        organization_id,
+        status: 'posted',
+        entry_date: { gte: from },
+        AND: [
+          // Los de otra tienda no explican la cuenta de esta.
+          store_id === null ? {} : { OR: [{ store_id }, { store_id: null }] },
+          {
+            OR: [
+              { source_type: { in: EXPENSE_SOURCES } },
+              {
+                AND: [
+                  {
+                    OR: [
+                      { source_type: null },
+                      {
+                        source_type: { in: ['manual', 'manual_journal_entry'] },
+                      },
+                    ],
+                  },
+                  {
+                    accounting_entry_lines: {
+                      some: { account_id: { in: costs } },
+                    },
+                  },
+                  {
+                    accounting_entry_lines: {
+                      some: { account_id: { in: cash } },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      select: {
+        id: true,
+        store_id: true,
+        entry_number: true,
+        entry_date: true,
+        description: true,
+        source_type: true,
+        source_id: true,
+        accounting_entry_lines: {
+          select: { account_id: true, debit_amount: true, credit_amount: true },
+        },
+      },
+    });
+    if (entries.length === 0) return [];
+    type Entry = (typeof entries)[number];
+
+    const by_expense = new Map<number, Map<string, Entry>>();
+    const manual: Entry[] = [];
+    for (const entry of entries) {
+      if (!EXPENSE_SOURCES.includes(entry.source_type ?? '')) {
+        manual.push(entry);
+      } else if (entry.source_id !== null) {
+        const steps = by_expense.get(entry.source_id) ?? new Map();
+        by_expense.set(entry.source_id, steps.set(entry.source_type!, entry));
+      }
+    }
+    // Cancelado o devuelto, el gasto ya no está en los libros.
+    const live = [...by_expense].flatMap(([expense_id, steps]) => {
+      if (steps.has('expense.cancelled') || steps.has('expense.refunded')) {
+        return [];
+      }
+      const paid = steps.get('expense.paid');
+      const entry = paid ?? steps.get('expense.approved')!;
+      return [{ expense_id, entry, paid: !!paid }];
+    });
+    const credited = (entry: Entry) => [
+      ...new Set(
+        entry.accounting_entry_lines
+          .filter((line) => toCents(line.credit_amount) > 0)
+          .map((line) => line.account_id),
+      ),
+    ];
+    const [expenses, banks, spent] = await Promise.all([
+      all.expenses.findMany({
+        where: {
+          organization_id,
+          id: { in: live.map(({ expense_id }) => expense_id) },
+        },
+        select: { id: true, description: true, expense_date: true },
+      }),
+      all.bank_accounts.findMany({
+        where: {
+          organization_id,
+          chart_account_id: { in: entries.flatMap(credited) },
+        },
+        select: { chart_account_id: true },
+      }),
+      this.spentCosts(db),
+    ]);
+    const bank_ids = new Set(
+      banks.flatMap((row) => row.chart_account_id ?? []),
+    );
+    const used = await this.usedEntries(
+      entries.map((entry) => entry.id),
+      [...bank_ids],
+    );
+    const settled = new Set([...used].map((key) => Number(key.split('|')[1])));
+    // El ajuste va en los libros de esta tienda: la caja de otra no se toca.
+    const own_store = reconciliation.bank_account.store_id ?? policy.store_id;
+    const describe = (
+      entry: Entry,
+      paid: boolean,
+      cents: number,
+      text: { label: string; description: string | null; date: Date },
+    ): RecordedCost[] => {
+      const left = cents - (spent.get(entry.id) ?? 0);
+      const accounts = credited(entry);
+      // Si ya salió de este banco, se cruza como cualquier otro asiento.
+      if (
+        left <= 0 ||
+        settled.has(entry.id) ||
+        accounts.includes(reconciliation.bank_account.chart_account_id!)
+      ) {
+        return [];
+      }
+      return [
+        this.recordedCost({
+          id: entry.id,
+          ...text,
+          cents: -left,
+          origin: !paid
+            ? 'unpaid'
+            : accounts.some((id) => bank_ids.has(id))
+              ? 'other_bank'
+              : 'paid',
+          account_id:
+            paid &&
+            accounts.length === 1 &&
+            (policy.fiscal_scope === 'ORGANIZATION' ||
+              entry.store_id === own_store)
+              ? accounts[0]
+              : null,
+        }),
+      ];
+    };
+    return [
+      ...live.flatMap(({ expense_id, entry, paid }) => {
+        const expense = expenses.find((row) => row.id === expense_id);
+        return describe(
+          entry,
+          paid,
+          entry.accounting_entry_lines.reduce(
+            (total, line) => total + toCents(line.credit_amount),
+            0,
+          ),
+          {
+            label: `Gasto #${expense_id}`,
+            description: expense?.description ?? null,
+            date: expense?.expense_date ?? entry.entry_date,
+          },
+        );
+      }),
+      ...manual
+        // Si dice que salió de un banco, es el costo de ese banco.
+        .filter((entry) => !credited(entry).some((id) => bank_ids.has(id)))
+        .flatMap((entry) =>
+          describe(
+            entry,
+            true,
+            entry.accounting_entry_lines
+              .filter((line) => costs.includes(line.account_id))
+              .reduce(
+                (total, line) =>
+                  total +
+                  toCents(line.debit_amount) -
+                  toCents(line.credit_amount),
+                0,
+              ),
+            {
+              label: entry.entry_number,
+              description: entry.description,
+              date: entry.entry_date,
+            },
+          ),
+        ),
+    ];
+  }
+
+  /** Lo que otros ajustes vigentes ya pasaron al banco, por asiento. */
+  private async spentCosts(db: Db): Promise<Map<number, number>> {
+    const rows = await db.bank_reconciliation_adjustments.findMany({
+      where: {
+        concept: 'recorded_expense',
+        status: 'approved',
+        accounting_entry: { status: 'posted' },
+      },
+      select: { suggestion: true },
+    });
+    const spent = new Map<number, number>();
+    for (const { suggestion } of rows) {
+      const { recorded } = (suggestion ?? {}) as {
+        recorded?: Array<{ entry_id: number; cents: number }>;
+      };
+      for (const { entry_id, cents } of recorded ?? []) {
+        spent.set(entry_id, (spent.get(entry_id) ?? 0) + cents);
+      }
+    }
+    return spent;
+  }
+
+  private recordedCost({
+    date,
+    description,
+    cents,
+    ...cost
+  }: Pick<RecordedCost, 'id' | 'label' | 'origin' | 'account_id'> & {
+    date: Date;
+    description: string | null;
+    /** Con el signo del banco. */
+    cents: number;
+  }): RecordedCost {
+    return {
+      ...cost,
+      kind: 'entry',
+      date: toDayString(date),
+      description: description ?? '',
+      amount: Math.abs(cents) / 100,
+      type: cents > 0 ? 'credit' : 'debit',
+      required: false,
+      selectable: true,
+    };
   }
 
   /** P8: ventas y cartera pendientes por el valor de un abono sin registrar. */

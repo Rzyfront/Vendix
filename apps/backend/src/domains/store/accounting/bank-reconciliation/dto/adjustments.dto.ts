@@ -16,6 +16,9 @@ import {
 import { Type } from 'class-transformer';
 import { CARD_FEE_PARTS, CardFeePart } from '../statement-causes.util';
 
+/** Un 4×1000 por operación junta miles de movimientos en un mes. */
+const MAX_ADJUSTMENT_LINES = 5_000;
+
 /** QUI-1330 — un ajuste propuesto, con los movimientos que la persona dejó. */
 export class AdjustmentChoiceDto {
   @IsString()
@@ -24,7 +27,7 @@ export class AdjustmentChoiceDto {
 
   /** Vacío solo en el redondeo del periodo. */
   @IsArray()
-  @ArrayMaxSize(500)
+  @ArrayMaxSize(MAX_ADJUSTMENT_LINES)
   @ArrayUnique()
   @IsInt({ each: true })
   @IsPositive({ each: true })

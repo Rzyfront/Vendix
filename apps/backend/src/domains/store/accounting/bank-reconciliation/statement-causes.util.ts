@@ -37,6 +37,7 @@ export type AdjustmentConcept =
   | BankConcept
   | 'card_fee'
   | 'transfer'
+  | 'recorded_expense'
   | 'rounding'
   | 'other';
 
@@ -51,6 +52,7 @@ export const CONCEPT_LABELS: Record<AdjustmentConcept, string> = {
   withholding_ica: 'Retención de ICA',
   card_fee: 'Descuentos de tarjetas o pasarela',
   transfer: 'Traslado entre cuentas propias',
+  recorded_expense: 'Pago de un gasto ya registrado',
   rounding: 'Redondeo',
   other: 'Otro ajuste',
 };
@@ -117,7 +119,10 @@ const RULES: Array<{
 }> = [
   {
     concept: 'gmf',
-    text: /(?:^| )(?:gmf|4 ?x ?(?:1 ?000|mil)|4 por (?:1 ?000|mil)|cuatro por mil|gravamen (?:a |al |a los )?mov[a-z]*)(?: |$)/,
+    // Al comienzo: «traslado cuenta exenta GMF» no es el impuesto.
+    text: starts(
+      '(?:(?:impto|impuesto|imp|gobierno|gob|nacional|valor|vr|total|gravamen|de|del) )*(?:gmf|4 ?x ?(?:1 ?000|mil)|4 por (?:1 ?000|mil)|cuatro por mil|gravamen (?:a |al |a los )?mov[a-z]*)(?: (?!.*(?:traslado|exent))|$)',
+    ),
   },
   {
     concept: 'withholding_ica',
@@ -139,7 +144,13 @@ const RULES: Array<{
   {
     concept: 'bank_fee_vat',
     text: starts(
-      'iva (?:de |del |por |sobre )?(?:la |las )?(?:comis(?:ion(?:es)?)?(?: |$)|com |cuota (?:de )?manejo|serv|transf|cobro|cargo|pagos? automatic)',
+      'iva (?:de |del |por |sobre )?(?:la |las )?(?:comis(?:ion(?:es)?)?(?: |$)|com |cuota (?:de )?manejo|transf|cobro|cargo|pagos? automatic)',
+    ),
+  },
+  {
+    concept: 'bank_fee_vat',
+    text: starts(
+      `iva (?:de |del |por |sobre )?(?:el |los )?servicios?${onlyBankWords}`,
     ),
   },
   {
@@ -155,7 +166,7 @@ const RULES: Array<{
   {
     concept: 'bank_fee',
     text: starts(
-      'cuota (?:de )?manejo|costo (?:de )?(?:transf|transaccion|servicio|bancario|chequera)[a-z]*|servicio (?:de )?(?:bancario|sucursal virtual|pago (?:a )?proveedores|pago (?:de )?nomina)',
+      `cuota (?:de )?manejo|costos? (?:de )?(?:transf|transaccion|servicio|bancari|chequera)[a-z]*${onlyBankWords}|servicios? (?:de )?(?:bancari[ao]s?|sucursal virtual|pagos? (?:a )?proveedores|pagos? (?:de )?nomina)${onlyBankWords}`,
     ),
   },
   {
@@ -198,7 +209,7 @@ export function fitsDirection(
 }
 
 const ACQUIRER =
-  /redeban|credibanco|incocredito|wompi|bold|datafono|payu|epayco|mercado ?pago|addi|sistecredito|adquirencia|compensacion|(?:abono|abn|ventas?) .*(?:visa|master|tarjeta|tc|td)/;
+  /redeban|credibanco|incocredito|wompi|\bbold|datafono|payu|epayco|mercado ?pago|\baddi\b|sistecredito|adquirencia|compensacion|(?:abono|abn|ventas?) .*(?:visa|master|tarjeta|\b(?:tc|td)\b)/;
 /** ¿El abono parece de un datáfono o una pasarela? */
 export const isAcquirer = (line: StatementLine): boolean =>
   line.type === 'credit' && ACQUIRER.test(normalize(line.description));
@@ -213,6 +224,24 @@ export interface OtherAccountLine extends StatementLine {
   bank_account_name: string;
   /** Cuenta contable de ese banco: la contrapartida del traslado. */
   account_id: number;
+}
+
+/**
+ * Un costo que ya está en los libros, aunque no se pueda cruzar aquí: se
+ * registró en Gastos o por caja, con fecha posterior, o por la organización.
+ */
+export interface RecordedCost extends ReconciliationSupport {
+  origin:
+    | 'paid'
+    | 'unpaid'
+    /** Dice que salió de otro banco propio. */
+    | 'other_bank'
+    /** Toca este banco, después de los días que se ofrecen aquí. */
+    | 'later'
+    /** Toca este banco, pero esta tienda no lo ve. */
+    | 'hidden';
+  /** De dónde salió: la cuenta que se devuelve al pasarlo al banco. */
+  account_id: number | null;
 }
 
 export interface AdjustmentDraft {
@@ -234,6 +263,8 @@ export interface AdjustmentDraft {
   fixed_account_id?: number;
   /** El movimiento del otro banco, para que la persona compare los dos. */
   counterpart?: OtherAccountLine;
+  /** Lo ya registrado que este ajuste pasa al banco, para no usarlo dos veces. */
+  recorded?: RecordedCost[];
 }
 
 export type CauseKind =
@@ -241,6 +272,7 @@ export type CauseKind =
   | 'duplicate'
   | 'missing_support'
   | 'unrecorded_payment'
+  | 'already_recorded'
   | 'unknown';
 
 export interface LineCause {
@@ -266,6 +298,10 @@ export interface CauseInput {
   /** Registros libres. */
   supports: ReconciliationSupport[];
   other_accounts: OtherAccountLine[];
+  /** Costos ya contabilizados que no se pueden cruzar aquí. */
+  recorded?: RecordedCost[];
+  /** Pendientes de otros periodos: pueden ser los dueños de esos costos. */
+  outside?: StatementLine[];
   /** Registros sin pago del mismo valor que un abono, por movimiento. */
   unrecorded: ReadonlySet<number>;
   /** Conceptos que la persona descartó, como `concepto|movimiento`. */
@@ -365,6 +401,20 @@ export function explainLines(input: CauseInput): {
   const drafts = new Map<string, AdjustmentDraft>();
   const claims = claimsOf(input.lines, input.supports.filter(usable));
   const recorded_fees = recordedFees(input.lines, claims.card, input.supports);
+  const recorded = assignRecorded(
+    input.lines.flatMap((line): CostLine[] => {
+      if (input.discarded.has(`recorded_expense|${line.id}`)) return [];
+      const sales = claims.card.get(line.id);
+      if (sales) {
+        const amount = feeOf(line, sales) / 100;
+        return [{ ...line, type: 'debit', amount, cost: 'card_fee' }];
+      }
+      const cost = conceptOf(line) ?? aiConceptOf(line);
+      return cost ? [{ ...line, cost }] : [];
+    }),
+    (input.outside ?? []).filter((line) => conceptOf(line)),
+    input.recorded ?? [],
+  );
   const monthOf = (line: StatementLine): string =>
     (line.date < input.period_start ? input.period_start : line.date).slice(
       0,
@@ -395,12 +445,50 @@ export function explainLines(input: CauseInput): {
     } else drafts.set(draft.key, draft);
   };
 
+  /** Propone el ajuste, o lo que corresponda si el costo ya está registrado. */
+  const proposeCost = (line: StatementLine, draft: AdjustmentDraft) => {
+    const found = recorded.get(line.id);
+    if (!found) return propose(line, draft);
+    const [{ account_id }] = found;
+    if (
+      account_id === null ||
+      found.some(
+        (item) => item.origin !== 'paid' || item.account_id !== account_id,
+      )
+    ) {
+      return explain(
+        line,
+        'already_recorded',
+        'Posiblemente ya registrado',
+        recordedReason(found),
+      );
+    }
+    const ids = found.slice(0, 4).map((item) => item.id);
+    propose(line, {
+      line_ids: draft.line_ids,
+      supports: draft.supports,
+      cents: draft.cents,
+      // Con ventas de por medio, cada abono se aprueba aparte.
+      key: [
+        'expense',
+        ids.join('-'),
+        ...(draft.supports.length > 0 ? [line.id] : []),
+      ].join(':'),
+      concept: 'recorded_expense',
+      source: 'rules',
+      confidence: 0.7,
+      reason: recordedReason(found),
+      fixed_account_id: account_id,
+      recorded: found,
+    });
+  };
+
   for (const line of input.lines) {
     const cents = signed(line);
     const alone = { line_ids: [line.id], supports: [], cents };
     const concept = conceptOf(line);
     if (concept) {
-      propose(line, {
+      proposeCost(line, {
         ...alone,
         key: `${concept}:${line.type}:${monthOf(line)}`,
         month: monthOf(line),
@@ -472,7 +560,7 @@ export function explainLines(input: CauseInput): {
         );
       } else if (sales) {
         const total = sales.reduce((sum, item) => sum + signed(item), 0);
-        propose(line, {
+        proposeCost(line, {
           key: `card_fee:${line.id}`,
           concept: 'card_fee',
           line_ids: [line.id],
@@ -505,7 +593,7 @@ export function explainLines(input: CauseInput): {
 
     const ai_cause = aiConceptOf(line);
     if (ai_cause) {
-      propose(line, {
+      proposeCost(line, {
         ...alone,
         // Aparte de lo que se reconoce por regla: se aprueba por separado.
         key: `${ai_cause}:${line.type}:${monthOf(line)}:ai`,
@@ -528,6 +616,91 @@ export function money(cents: number): string {
     maximumFractionDigits: 2,
   });
   return `${cents < 0 ? '-' : ''}$${text}`;
+}
+
+type CostLine = StatementLine & { cost: AdjustmentConcept };
+
+const shortDate = (date: string) => date.split('-').reverse().join('/');
+
+/** Qué registro se parece y qué hacer con él. */
+function recordedReason(found: RecordedCost[]): string {
+  const other = found.find((item) => item.origin !== 'paid') ?? found[0];
+  if (other.origin === 'hidden') {
+    return 'La organización tiene un registro por este valor que esta tienda no ve. Revísalo con quien lleva su contabilidad';
+  }
+  const name = [other.label, other.description].filter(Boolean).join(' · ');
+  const many = found.length > 1 ? ` y ${found.length - 1} más` : '';
+  const text = `${name} (${shortDate(other.date)})${many}`;
+  switch (other.origin) {
+    case 'later':
+      return `${text} tiene este valor. Se cruza en la conciliación de esa fecha`;
+    case 'unpaid':
+      return `${text} ya está en los libros, sin pagar. Márcalo como pagado y vuelve aquí`;
+    case 'other_bank':
+      return `${text} ya está en los libros y salió de otro banco. Revísalo antes de registrar otro ajuste`;
+    default:
+      return `${text} ya está en los libros y no salió del banco. Se corrige de dónde salió, sin repetir el gasto`;
+  }
+}
+
+/**
+ * Qué costo ya registrado corresponde a cada movimiento: uno por uno, un total
+ * de varios movimientos o varios registros de uno solo. Cada registro se usa
+ * una vez y gana el más cercano en fecha.
+ */
+function assignRecorded(
+  costs: CostLine[],
+  outside: StatementLine[],
+  records: RecordedCost[],
+): Map<number, RecordedCost[]> {
+  const found = new Map<number, RecordedCost[]>();
+  if (costs.length === 0 || records.length === 0) return found;
+  const used = new Set<number>();
+  const by_id = new Map(records.map((record) => [record.id, record]));
+  const by_value = new Map<number, RecordedCost[]>();
+  for (const record of records) {
+    const key = signed(record);
+    by_value.set(key, [...(by_value.get(key) ?? []), record]);
+  }
+  const single = (accept: (record: RecordedCost) => boolean) =>
+    [...costs, ...outside]
+      .flatMap((line) =>
+        (by_value.get(signed(line)) ?? []).filter(accept).map((record) => ({
+          line,
+          record,
+          days: Math.abs(daysBetween(line.date, record.date)),
+        })),
+      )
+      .sort((a, b) => a.days - b.days)
+      .forEach(({ line, record }) => {
+        if (found.has(line.id) || used.has(record.id)) return;
+        found.set(line.id, [record]);
+        used.add(record.id);
+      });
+
+  // Primero lo que se llama como un costo del banco; un gasto cualquiera del
+  // mismo valor, después de los totales.
+  single((record) => conceptOf(record) !== null);
+  const cost_of = new Map(costs.map((line) => [line.id, line.cost]));
+  for (const match of suggestRecorded(
+    costs.filter((line) => !found.has(line.id)),
+    records.filter((record) => !used.has(record.id)),
+    new Map(),
+    (item) => cost_of.get(item.id) ?? conceptOf(item),
+  )) {
+    if (
+      match.line_ids.length + match.supports.length === 2 ||
+      match.line_ids.some((id) => found.has(id)) ||
+      match.supports.some(({ id }) => used.has(id))
+    ) {
+      continue;
+    }
+    const group = match.supports.map(({ id }) => by_id.get(id)!);
+    match.line_ids.forEach((id) => found.set(id, group));
+    group.forEach(({ id }) => used.add(id));
+  }
+  single(() => true);
+  return found;
 }
 
 /** El otro lado del traslado, solo si no hay duda de cuál es. */

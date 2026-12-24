@@ -3,6 +3,7 @@ import {
   CauseInput,
   conceptOf,
   explainLines,
+  isAcquirer,
 } from './statement-causes.util';
 import {
   ReconciliationSupport,
@@ -61,6 +62,11 @@ describe('conceptOf · lo que dice la descripción', () => {
     ['RETE IVA', 'withholding_vat'],
     ['COBRO IVA PAGOS AUTOMATICOS', 'bank_fee_vat'],
     ['IVA', 'bank_fee_vat'],
+    ['COBRO GMF', 'gmf'],
+    ['GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS', 'gmf'],
+    ['COSTO TRANSFERENCIA INTERBANCARIA', 'bank_fee'],
+    ['SERVICIO PAGO A PROVEEDORES', 'bank_fee'],
+    ['IVA SERVICIO BANCARIO', 'bank_fee_vat'],
     ['COMISION RETIRO CAJERO OTRO BANCO 0123', 'bank_fee'],
   ])('%s → %s', (description, concept) => {
     expect(conceptOf({ description, type: 'debit' })).toBe(concept);
@@ -88,9 +94,27 @@ describe('conceptOf · lo que dice la descripción', () => {
     ['TRANSFERENCIA A PEDRO', 'debit'],
     ['COMPRA IVANNA MODAS', 'debit'],
     ['PAGO QR', 'credit'],
+    ['TRASLADO CUENTA EXENTA GMF', 'debit'],
+    ['GMF CUENTA EXENTA', 'debit'],
+    ['COSTO SERVICIO DE GRUA', 'debit'],
+    ['IVA SERVICIO DE GRUA', 'debit'],
+    ['SERVICIO PAGO A PROVEEDORES CARLOS RUIZ', 'debit'],
     ['', 'debit'],
   ] as const)('ante la duda no hay causa: «%s»', (description, type) => {
     expect(conceptOf({ description, type })).toBeNull();
+  });
+});
+
+describe('isAcquirer', () => {
+  it.each([
+    ['ABONO TC 123', true],
+    ['ABONO VENTAS TD', true],
+    ['ABONO MASTERCARD', true],
+    ['BOLD CF', true],
+    ['ABONO TRANSFERENCIA FERRETERIA EL PINO LTDA', false],
+    ['ABONO ADDISON SAS', false],
+  ])('%s → %s', (description, expected) => {
+    expect(isAcquirer(line({ description }))).toBe(expected);
   });
 });
 
