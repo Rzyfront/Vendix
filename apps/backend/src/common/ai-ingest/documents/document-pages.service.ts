@@ -960,6 +960,8 @@ export class DocumentPagesService {
         cMapUrl: `${path.join(pdfjsPackageRoot, 'cmaps')}${path.sep}`,
         cMapPacked: true,
         standardFontDataUrl: `${path.join(pdfjsPackageRoot, 'standard_fonts')}${path.sep}`,
+        // Without it a JPEG 2000 scan is drawn as a blank page, with no error.
+        wasmUrl: `${path.join(pdfjsPackageRoot, 'wasm')}${path.sep}`,
         maxImageSize: MAX_IMAGE_PIXELS,
         CanvasFactory: canvases.Factory,
       });

@@ -92,6 +92,7 @@ describe('DocumentPagesService', () => {
       expect(params['disableAutoFetch']).toBe(true);
       expect(String(params['cMapUrl'])).toContain(`${require('node:path').sep}cmaps${require('node:path').sep}`);
       expect(String(params['standardFontDataUrl'])).toContain(`${require('node:path').sep}standard_fonts${require('node:path').sep}`);
+      expect(String(params['wasmUrl'])).toContain(`${require('node:path').sep}wasm${require('node:path').sep}`);
       expect(params['data']).toBeInstanceOf(Uint8Array);
       return loadingTask;
     });
