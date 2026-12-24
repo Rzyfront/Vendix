@@ -1674,6 +1674,7 @@ jobs:
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
           --include='**/products/bulk-edit/bulk-editable-fields.constant.spec.ts'
           --include='**/taxes/pages/taxes-list-page/taxes-list-page.component.spec.ts'
+          --include='**/organization/shared/components/org-fiscal-scope-selector.component.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.retried-photo.spec.ts'

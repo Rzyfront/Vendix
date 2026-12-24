@@ -32,6 +32,13 @@ export function assertCanApproveTaxes(request: PermissionRequest): void {
   }
 }
 
+/** Lo que cambia el impuesto de un producto: categorías, exclusión de IVA y categoría fiscal. */
+const PRODUCT_TAX_FIELDS = [
+  'tax_category_ids',
+  'iva_excluded',
+  'fiscal_category_code',
+];
+
 /** Paso de Vex que edita un producto por su ruta (`PATCH store/products/:id`) con impuestos. */
 export function editsProductTaxes(
   tool: string,
@@ -42,7 +49,7 @@ export function editsProductTaxes(
     /^\/*(api\/)?store\/products\/[^/]+\/*$/.test(
       String(args?.path ?? '').trim(),
     ) &&
-    args?.body?.tax_category_ids !== undefined
+    PRODUCT_TAX_FIELDS.some((field) => args?.body?.[field] !== undefined)
   );
 }
 

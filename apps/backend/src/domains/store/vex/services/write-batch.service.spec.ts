@@ -317,6 +317,16 @@ describe('WriteBatchService (T34 · propose / read)', () => {
         step_order: 2,
       });
 
+      // La marca «excluido de IVA» y la categoría fiscal también son impuestos.
+      for (const body of [{ iva_excluded: true }, { fiscal_category_code: 'LAPICES' }]) {
+        const steps = [edit(1, body), edit(2, body)];
+        const flags = await propose(steps, admin);
+        expect(flags.res).toMatchObject({ refused: true, reason: 'permission_denied', step_order: 1 });
+        expect(flags.saved).toBe(0);
+        expect((await propose(steps, [...admin, 'store:products:taxes:approve'])).saved).toBe(1);
+        expect((await propose([steps[0]], admin)).saved).toBe(1);
+      }
+
       expect((await propose(taxes, [...admin, 'store:products:taxes:approve'])).saved).toBe(1);
       // Un producto suelto y los lotes sin impuestos, como hoy.
       expect((await propose([taxes[0]], admin)).saved).toBe(1);

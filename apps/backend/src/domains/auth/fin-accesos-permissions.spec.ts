@@ -91,11 +91,12 @@ function allows(controller: Controller, method: string, permissions: string[]) {
       switchToHttp: () => ({ getRequest: () => request }),
     } as unknown as ExecutionContext);
   } catch (error) {
-    expect(error).toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    denied = (error as { errorCode: string }).errorCode;
     return false;
   }
 }
 
+let denied: string;
 let fake: ReturnType<typeof fakeSeedClient>;
 let rows: Map<string, { path: string; method: string }>;
 
@@ -160,6 +161,21 @@ describe('accesos de finanzas por rol (T37.5, T37.6, T37.7)', () => {
         expect(allows(controller, method, [permission])).toBe(true);
       },
     );
+  });
+
+  it('el rechazo dice quién puede; con permisos alternativos sigue el genérico', () => {
+    const none = ['store:users:read'];
+    for (const permissions of [none, []]) {
+      for (const [controller, method, code] of [
+        [ReconciliationController, 'approveAdjustments', 'AUTH_PERM_ADJUSTMENTS_001'],
+        [StorePaymentMethodsController, 'update', 'AUTH_PERM_PAYMENT_METHODS_001'],
+        [StorePaymentMethodsController, 'getEnabled', 'AUTH_PERM_001'],
+        [ReconciliationController, 'explain', 'AUTH_PERM_001'],
+      ] as Array<[Controller, string, string]>) {
+        expect(allows(controller, method, permissions)).toBe(false);
+        expect(denied).toBe(code);
+      }
+    }
   });
 
   it('el gerente conserva cruzar, buscar causas, cerrar y contabilizar asientos', () => {
