@@ -1,4 +1,4 @@
-import type { ImportRowOutcome, ImportTableTally } from '../contracts/imports-contract';
+import type { ImportRowOutcome, ImportRunTallyView, ImportTableTally } from '../contracts/imports-contract';
 
 /**
  * What happened to each row of the file (odd/tasks/importador-universal.md
@@ -32,21 +32,11 @@ export interface ImportLoadedRow {
 export type ImportOutcomeCounts = Record<ImportRowOutcome, number>;
 
 /** One table of `import_runs.tally`: ids and figures only. */
-export interface ImportStoredTableTally extends Omit<ImportTableTally, 'received' | 'outcomes'> {
-  source_id: number;
-  /** `null`: analysed before its rows were counted; it has to be analysed again. */
-  received: number | null;
-  outcomes: ImportOutcomeCounts | null;
+export interface ImportStoredTableTally extends ImportTableTally {
   /** Of `created_without_stock`, how many by reason (`variants_without_quantity`…). */
   stock_reasons: Record<string, number>;
-  /** Only the rows a retry took from its parent. */
-  retry?: true;
 }
 
-export interface ImportRunTally {
+export interface ImportRunTally extends Omit<ImportRunTallyView, 'tables'> {
   tables: ImportStoredTableTally[];
-  /** Sum of the tables that were counted. */
-  total: { received: number; outcomes: ImportOutcomeCounts; created_without_stock: number };
-  /** Tables that say nothing until they are analysed again. */
-  uncounted_tables: number;
 }

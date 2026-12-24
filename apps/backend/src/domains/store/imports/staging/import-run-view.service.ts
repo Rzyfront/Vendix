@@ -63,7 +63,7 @@ import {
   type ImportMatchFilter,
   type ImportMatchIssue,
 } from '../match/import-existing.types';
-import { ImportRowOutcomesService, type ImportRunCountView } from '../outcomes/import-row-outcomes.service';
+import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -305,7 +305,7 @@ export class ImportRunViewService {
       tables: StagingTableView[];
       decisions: ImportDecisionView[];
       missing_permissions: StagingMissingPermission[];
-    } & Partial<ImportRunCountView>
+    }
   > {
     const tenant = this.access.tenantOf(run);
     const [sources, tables, decisions, counts, plan] = await Promise.all([

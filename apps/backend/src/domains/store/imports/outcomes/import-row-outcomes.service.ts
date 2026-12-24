@@ -6,45 +6,11 @@ import {
   IMPORT_TARGET_LABELS,
   IMPORT_UNSUPPORTED_LABELS,
 } from '../classify/cascade/target-labels';
-import type { ImportRowOutcome } from '../contracts/imports-contract';
+import type { ImportRetryLink, ImportRowOutcome, ImportRunCountView } from '../contracts/imports-contract';
 import type { StagingRunRecord } from '../staging/staging.types';
 import type { QueryImportOutcomesDto } from './dto/query-import-outcomes.dto';
 import { IMPORT_TALLY_NEEDS_ANALYSIS, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
-import type { ImportRunTally, ImportStoredTableTally } from './import-row-outcomes.types';
-
-/** One table of the count, as the screen shows it. */
-export interface ImportTableTallyView extends Omit<ImportStoredTableTally, 'stock_reasons'> {
-  file_name: string;
-  /** Name of the sheet (or place) in the file. */
-  locator: string;
-  /** Module it loads into, or why it does not load («Hoja oculta»). */
-  label: string;
-  /** Why some products were created without their stock. */
-  stock_reasons: { code: string; count: number; text: string }[];
-  /** Present when the table has no count. */
-  notice?: string;
-}
-
-export interface ImportRunTallyView extends Omit<ImportRunTally, 'tables'> {
-  tables: ImportTableTallyView[];
-}
-
-/** «3 reintentadas en la importación #N»: the other run of a retry. Their counts are never added. */
-export interface ImportRetryLink {
-  public_id: string;
-  number: number;
-  rows: number;
-  text: string;
-}
-
-export interface ImportRunCountView {
-  /** `null` until the load ends. */
-  tally: ImportRunTallyView | null;
-  /** Run whose rows this one retries. */
-  retry_of: ImportRetryLink | null;
-  /** Runs that retried rows of this one. */
-  retries: ImportRetryLink[];
-}
+import type { ImportRunTally } from './import-row-outcomes.types';
 
 export interface ImportRowOutcomeView {
   table_id: string | null;
