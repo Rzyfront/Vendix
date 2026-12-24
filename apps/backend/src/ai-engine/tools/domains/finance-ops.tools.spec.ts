@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import {
   createFinanceOpsTools,
@@ -502,7 +503,7 @@ describe('finance-ops.tools · F-95..F-100', () => {
       expect(deps.reconciliationMatchingService.autoMatch).toHaveBeenCalledWith(
         9,
       );
-      expect(out).toMatchObject({
+      expect(withoutReadBack(out)).toEqual({
         matched: true,
         reconciliation_id: 9,
         total_matched: 4,

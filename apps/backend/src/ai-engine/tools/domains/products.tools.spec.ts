@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { createProductTools, ProductToolDeps } from './products.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
@@ -1078,7 +1079,7 @@ describe('products.tools · contrato canónico T4', () => {
         { name: 'Coca Cola 1.5L', base_price: 5500 },
         { lean: true },
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): 2 campo(s) actualizado(s).',
         data: {
           product_id: 101,
@@ -1297,7 +1298,7 @@ describe('products.tools · contrato canónico T4', () => {
       });
 
       expect(deps.productsService.deactivate).toHaveBeenCalledWith(101);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): desactivado, ya no se vende.',
         data: { product_id: 101, state: 'inactive' },
       });
@@ -1511,7 +1512,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(deps.productsService.remove).toHaveBeenCalledWith(101, {
         confirm_stock_write_off: true,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary:
           'Coca Cola 1L (COCA-1L): eliminado; salieron del inventario 42 unidades por 126000.',
         data: {
@@ -1822,7 +1823,7 @@ describe('products.tools · contrato canónico T4', () => {
         image_url: IMAGE_URL,
         is_main: true,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): imagen agregada.',
         data: { product_id: 101, image_id: 55, is_main: true },
       });
@@ -1840,7 +1841,7 @@ describe('products.tools · contrato canónico T4', () => {
         image_url: IMAGE_URL,
       });
 
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): imagen agregada.',
         data: { product_id: 101, image_id: 56, is_main: true },
       });
@@ -1891,7 +1892,7 @@ describe('products.tools · contrato canónico T4', () => {
       });
 
       expect(deps.productsService.removeImage).toHaveBeenCalledWith(55);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): imagen 55 eliminada.',
         data: { image_id: 55, deleted: true },
       });
@@ -2540,7 +2541,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(
         deps.productsService.updateProductPromotions,
       ).toHaveBeenCalledWith(101, [3, 5]);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): ahora pertenece a 2 promoción(es).',
         data: { product_id: 101, promotion_ids: [3, 5] },
       });

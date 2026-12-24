@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { AIToolRegistry } from '../ai-tool-registry';
@@ -458,7 +459,7 @@ describe('create_lodging_deposit_link (H9.3)', () => {
     const result = JSON.parse((await link.handler!(ARGS, CTX)) as string);
 
     expect(deposits.createLink).toHaveBeenCalledWith(31, { amount: 100000, request_id: expect.any(String) });
-    expect(result).toMatchObject({
+    expect(withoutReadBack(result)).toEqual({
       reservation_number: 'RES-0031',
       guest: 'Juan Pérez',
       amount: 100000,

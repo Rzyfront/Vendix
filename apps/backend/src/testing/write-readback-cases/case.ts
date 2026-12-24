@@ -13,3 +13,11 @@ export interface ReadBackCase {
   /** Dato que solo está en lo guardado. */
   truth: string;
 }
+
+/** La respuesta sin lo que agrega `readBack`, para comparar el resto exacto. */
+export function withoutReadBack(
+  answer: Record<string, any>,
+): Record<string, any> {
+  const { verificado, quedo: _quedo, nota, ...rest } = answer;
+  return verificado === false || nota === undefined ? rest : { ...rest, nota };
+}
