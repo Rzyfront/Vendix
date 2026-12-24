@@ -1,7 +1,8 @@
 -- Vendix Print · permisos. Configurar (equipos, impresoras y reglas) queda en
 -- dueño, administrador y gerente. Enviar a imprimir y resolver una falla
 -- («Reintentar», «Usar otra impresora») lo tienen los roles que hoy ya imprimen
--- comandas o tickets. Misma lista en el seed (permissions-roles.seed.ts y
+-- comandas o tickets. Para ticket y factura la API pide además un permiso que
+-- permita abrirlos, así que cocina solo maneja comandas. Misma lista en el seed (permissions-roles.seed.ts y
 -- LODGING_ROLE_PERMISSIONS para receptionist).
 --
 -- DATA IMPACT:

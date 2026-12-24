@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { seedPermissionsAndRoles } from '../../../prisma/seeds/permissions-roles.seed';
 import { fakeSeedClient } from '../../testing/fake-seed-client';
-import { VENDIX_PRINT_PERMISSIONS as P } from '../store/vendix-print/vendix-print.constants';
+import { PERMISSIONS_KEY } from './decorators/permissions.decorator';
+import { PrintFormatsController } from '../store/print-formats/controllers/print-formats.controller';
+import {
+  POS_DOCUMENT_PERMISSIONS,
+  VENDIX_PRINT_PERMISSIONS as P,
+} from '../store/vendix-print/vendix-print.constants';
 
 /** Configurar: dueño, admin y gerente. Imprimir: los roles que ya imprimen hoy. */
 const PRINTS = ['supervisor', 'cashier', 'employee', 'waiter', 'kitchen', 'receptionist'];
@@ -26,6 +31,14 @@ describe('permisos de Vendix Print', () => {
   });
   it.each(PRINTS)('%s solo imprime', (role) => expect(granted(role)).toEqual([P.PRINT]));
   it.each(NEVER)('%s no recibe ninguno', (role) => expect(granted(role)).toEqual([]));
+
+  it('ticket y factura piden lo mismo que abrirlos hoy, y cocina no lo tiene', () => {
+    const render = Reflect.getMetadata(PERMISSIONS_KEY, PrintFormatsController.prototype.renderDocument);
+    expect([...POS_DOCUMENT_PERMISSIONS]).toEqual(render);
+    const canOpen = (role: string) =>
+      fake.permissionNamesOf(role).some((name) => render.includes(name));
+    expect(PRINTS.filter((role) => !canOpen(role))).toEqual(['kitchen']);
+  });
 
   it('la migración concede lo mismo que el seed, solo a roles de sistema y solo con INSERT', () => {
     const raw = readFileSync(MIGRATION, 'utf8');

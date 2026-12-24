@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS "print_routes" (
     "kds_id" INTEGER,
     "cash_register_id" INTEGER,
     "printer_id" INTEGER NOT NULL,
-    "copies" INTEGER NOT NULL DEFAULT 1,
+    "copies" INTEGER,
     "created_at" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 

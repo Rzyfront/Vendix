@@ -49,7 +49,7 @@ describe('PrintGatewayService.resolveEffectiveConfig — seeded factory row', ()
         { provide: FiscalInvoicePdfRenderService, useValue: { renderBuffer: jest.fn() } },
       ],
     }).compile();
-    return { service: module.get(PrintGatewayService), prisma };
+    return { service: module.get(PrintGatewayService), prisma, module };
   }
 
   it('the row seeded by the first print resolves as factory, not customized', async () => {
@@ -64,6 +64,20 @@ describe('PrintGatewayService.resolveEffectiveConfig — seeded factory row', ()
     );
     expect(effective.definition).toEqual(systemDefinition);
     expect(effective.is_customized).toBe(false);
+  });
+
+  it('Vendix Print: a 58 mm printer gets the 80 mm template at its own width', async () => {
+    const { service, module } = await build(null);
+    const fetchDocumentData = jest.fn().mockResolvedValue({});
+    (module.get(DocumentDataProviderRegistry).getProvider as jest.Mock).mockReturnValue({ fetchDocumentData });
+    const compose = module.get(PrintLayoutComposerService).compose as jest.Mock;
+    const widthOf = async (roll?: number) => {
+      const { width_mm } = await service.renderDocument(10, 'pos_sale_ticket', 1, 'html', false, roll);
+      return [width_mm, compose.mock.lastCall![0].paper.format];
+    };
+
+    expect(await widthOf()).toEqual([80, 'thermal_80']);
+    expect(await widthOf(58)).toEqual([58, 'thermal_58']);
   });
 
   it('without any row and without seeding, the system template is factory too', async () => {

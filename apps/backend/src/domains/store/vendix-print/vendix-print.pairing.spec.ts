@@ -2,7 +2,10 @@ import { ExecutionContext } from '@nestjs/common';
 import { firstValueFrom, take, toArray } from 'rxjs';
 import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture';
 import { ApiKeyFailureLimiter } from '../integrations/api-keys/api-key-failure-limiter';
+import { SseBusModule } from '../../../common/sse-bus/sse-bus.module';
 import { PrintAgentGuard } from './print-agent.guard';
+import { PrintAgentHubService } from './services/print-agent-hub.service';
+import { VendixPrintModule } from './vendix-print.module';
 
 /** Como dueño, quiero vincular el PC con un código y poder desvincularlo. */
 const STORE = 1;
@@ -98,6 +101,13 @@ describe('Vendix Print — vinculación y token del equipo', () => {
     await expect(enter()).rejects.toMatchObject({ errorCode: 'VENDIX_PRINT_RATE_LIMITED_001' });
   });
 
+  it('un equipo mal configurado no frena a los demás de la misma conexión', async () => {
+    const { token } = await t.agents.pair({ ...PC, code: await newCode() });
+    for (let i = 0; i < 25; i++) await enter().catch(() => undefined);
+    await expect(enter()).rejects.toMatchObject({ errorCode: 'VENDIX_PRINT_RATE_LIMITED_001' });
+    await expect(enter(`Bearer ${token}`)).resolves.toBeDefined();
+  });
+
   it('impresoras: la app no pisa el nombre ni el papel de Vendix y nunca borra', async () => {
     const { agent_id } = await t.agents.pair({ ...PC, code: await newCode() });
     const sync = (...keys: string[]) =>
@@ -123,6 +133,25 @@ describe('Vendix Print — vinculación y token del equipo', () => {
     expect(await online()).toBe(false);
     await inStore(STORE, () => t.agents.heartbeat(agent_id, {}));
     expect(await online()).toBe(true);
+  });
+
+  it('los avisos llegan aunque el PC o la pantalla estén conectados a otro proceso', () => {
+    const handlers: [string, (data: unknown) => void][] = [];
+    const bus: any = {
+      register: (channel: string, handler: (data: unknown) => void) => handlers.push([channel, handler]),
+      publish: (channel: string, data: unknown) =>
+        handlers.filter(([c]) => c === channel).slice(1).forEach(([, handler]) => handler(data)),
+    };
+    const [worker, api] = [new PrintAgentHubService(bus), new PrintAgentHubService(bus)];
+    const seen: unknown[] = [];
+    const subs = [api.stream(5), api.panelStream(STORE, () => true), api.panelStream(2, () => true)].map(
+      (stream) => stream.subscribe((e) => seen.push((e.data as { type: string }).type)),
+    );
+    worker.notify(5, 'config');
+    worker.notifyPanel(STORE, { type: 'print_agent.updated', data: { id: 5 } });
+    subs.forEach((s) => s.unsubscribe());
+    expect(seen).toEqual(['jobs', 'config', 'print_agent.updated']);
+    expect(Reflect.getMetadata('imports', VendixPrintModule)).toContain(SseBusModule);
   });
 
   it('conexión en vivo: arranca pidiendo pendientes, solo lleva avisos propios y cierra al desvincular', async () => {

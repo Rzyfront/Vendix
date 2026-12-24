@@ -1,5 +1,7 @@
 import { randomUUID } from 'crypto';
+import { MessageEvent } from '@nestjs/common';
 import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture';
+import { VendixPrintController } from './vendix-print.controller';
 import { PrintJobsMaintenanceJob } from './print-jobs-maintenance.job';
 
 /**
@@ -104,7 +106,7 @@ describe('Vendix Print — entrega, confirmación y reconexión', () => {
     later(4 * MIN);
     expect(await claim()).toEqual([]);
     expect(row()).toMatchObject({ status: 'needs_review', error_code: 'unconfirmed' });
-    expect(t.push).toHaveBeenCalledWith(STORE, expect.objectContaining({ id: 0, type: 'print_job.updated' }));
+    expect(t.push).toHaveBeenCalledWith(STORE, expect.objectContaining({ type: 'print_job.updated' }));
     later(10 * MIN);
     expect(await claim()).toEqual([]);
   });
@@ -188,6 +190,111 @@ describe('Vendix Print — entrega, confirmación y reconexión', () => {
     t.render.mockRejectedValueOnce(new Error('plantilla rota'));
     await expect(send()).rejects.toThrow('plantilla rota');
     expect(t.db.rows('print_jobs')).toEqual([]);
+  });
+
+  describe('reintentar', () => {
+    const fail = async () => {
+      await send();
+      const [job] = await claim();
+      await start(job);
+      await result(job, 'failed');
+      t.render.mockClear();
+      return job;
+    };
+
+    it('en otra impresora igual de ancha sale lo mismo, sin volver a armarlo', async () => {
+      const job = await fail();
+      await store(() => t.jobs.retry(job.id, spare.id));
+      expect(t.render).not.toHaveBeenCalled();
+    });
+
+    it('en una impresora más angosta se arma de nuevo a su ancho', async () => {
+      spare.paper_width_mm = 58;
+      const job = await fail();
+      t.render.mockResolvedValueOnce({
+        html: '<p>58</p>', copies: 1, width_mm: 58, printable_width_mm: 48, content_width_mm: 48, is_roll: true,
+      });
+      await store(() => t.jobs.retry(job.id, spare.id));
+      expect(t.render).toHaveBeenCalledWith(STORE, 'pos_sale_ticket', '50', 'html', false, 58);
+      expect((await claim())[0]).toMatchObject({ html: '<p>58</p>', layout: { width_mm: 58 } });
+    });
+
+    it('un día después se arma de nuevo: los enlaces de las imágenes ya vencieron', async () => {
+      const job = await fail();
+      later(24 * 60 * MIN);
+      await store(() => t.jobs.retry(job.id));
+      expect(t.render).toHaveBeenCalledTimes(1);
+    });
+
+    it('si ya no se puede armar, sale lo guardado', async () => {
+      const job = await fail();
+      later(24 * 60 * MIN);
+      t.render.mockRejectedValueOnce(new Error('plantilla rota'));
+      await store(() => t.jobs.retry(job.id));
+      expect((await claim())[0].html).toBe(job.html);
+    });
+  });
+
+  /** Cocina no ve dinero (ADR-10): solo maneja comandas, también con `print`. */
+  describe('el rol cocina', () => {
+    const denied = { errorCode: 'AUTH_PERM_001' };
+    const kitchen = <T>(run: () => Promise<T>) =>
+      inStore(STORE, run, 9, ['store:vendix_print:print', 'store:kitchen_fire:read']);
+    beforeEach(() => {
+      t.db.add('kds', { id: 11, store_id: STORE, name: 'Cocina' });
+      t.db.add('kitchen_tickets', {
+        id: 70, store_id: STORE, order_id: 50, kds_id: 11, daily_number: 7, items: [],
+      });
+      t.route(STORE, 'kitchen_ticket', spare);
+    });
+    const comanda = () =>
+      t.jobs.enqueue({ format_type: 'kitchen_ticket', document_id: '70', trigger: 'auto' });
+
+    it('imprime, reintenta y descarta comandas', async () => {
+      const { jobs } = await kitchen(comanda);
+      await kitchen(() => t.jobs.retry(jobs[0].id));
+      expect(await kitchen(() => t.jobs.cancel(jobs[0].id))).toMatchObject({ status: 'cancelled' });
+    });
+
+    it.each(['pos_sale_ticket', 'pos_electronic_invoice'] as const)('no imprime %s', async (format_type) => {
+      await expect(
+        kitchen(() => t.jobs.enqueue({ format_type, document_id: '50', trigger: 'auto' })),
+      ).rejects.toMatchObject(denied);
+      expect(t.db.rows('print_jobs')).toEqual([]);
+    });
+
+    it('no ve, reintenta, descarta ni confirma un ticket', async () => {
+      await send();
+      const { id } = row();
+      row().status = 'needs_review';
+      await kitchen(comanda);
+      await expect(kitchen(() => t.jobs.retry(id, spare.id))).rejects.toMatchObject(denied);
+      await expect(kitchen(() => t.jobs.cancel(id))).rejects.toMatchObject(denied);
+      await expect(kitchen(() => t.jobs.confirmPrinted(id))).rejects.toMatchObject(denied);
+      expect(row()).toMatchObject({ status: 'needs_review', printer_id: printer.id });
+      const seen = await kitchen(() => t.jobs.list({}));
+      expect(seen.data.map((j) => j.format_type)).toEqual(['kitchen_ticket']);
+      expect((await kitchen(() => t.jobs.summary())).needs_attention).toBe(0);
+      expect((await store(() => t.jobs.summary())).needs_attention).toBe(1);
+    });
+
+    it('en vivo, cada persona recibe solo lo de su tienda y lo que puede ver', async () => {
+      const panel = new VendixPrintController(t.agents, t.routes, t.jobs, t.hub, {} as any);
+      const listen = async (storeId: number, permissions?: string[]) => {
+        const events: any[] = [];
+        const stream = await inStore(storeId, async () => ({ live: panel.stream() }), 9, permissions);
+        const sub = stream.live.subscribe((e: MessageEvent) => events.push(e.data));
+        return { events, stop: () => sub.unsubscribe() };
+      };
+      const open = [await listen(STORE), await listen(STORE, []), await listen(OTHER)];
+      await send();
+      await kitchen(comanda);
+      for (const { id } of t.db.rows('print_jobs')) await store(() => t.jobs.cancel(id));
+      open.forEach((o) => o.stop());
+      expect(open.map((o) => o.events.map((e) => e.data.format_type))).toEqual([
+        ['pos_sale_ticket', 'kitchen_ticket'], ['kitchen_ticket'], [],
+      ]);
+    });
   });
 
   describe('aislamiento entre tiendas', () => {

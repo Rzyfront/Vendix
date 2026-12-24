@@ -32,10 +32,6 @@ export class PrintAgentGuard implements CanActivate {
     delete req.user;
     delete req.printAgent;
 
-    const ip = extractClientIp(req);
-    if (this.failures.isBlocked(ip)) {
-      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_RATE_LIMITED_001);
-    }
     const token_hash = agentTokenHashFromHeader(req.headers?.authorization);
     const agent =
       token_hash &&
@@ -49,6 +45,12 @@ export class PrintAgentGuard implements CanActivate {
         },
       }));
     if (!agent) {
+      // Un token válido nunca se bloquea: los equipos de un local salen por la
+      // misma IP y uno mal configurado no puede frenar a los demás.
+      const ip = extractClientIp(req);
+      if (this.failures.isBlocked(ip)) {
+        throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_RATE_LIMITED_001);
+      }
       this.failures.recordFailure(ip);
       throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_AGENT_UNAUTHORIZED_001);
     }

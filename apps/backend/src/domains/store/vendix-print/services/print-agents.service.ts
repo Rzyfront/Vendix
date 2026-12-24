@@ -109,7 +109,7 @@ export class PrintAgentsService {
         where,
         select: { id: true, name: true, store: { select: { name: true } } },
       });
-      this.jobs.pushToPanel(link.store_id, 'print_agent.updated', { id: agent!.id });
+      this.hub.notifyPanel(link.store_id, { type: 'print_agent.updated', data: { id: agent!.id } });
       return {
         token,
         agent_id: agent!.id,
@@ -258,7 +258,7 @@ export class PrintAgentsService {
       where: { agent_id: agentId, printer_key: { notIn: reported.map((p) => p.key) } },
       data: { is_available: false, status_message: 'El equipo ya no ve esta impresora.' },
     });
-    this.jobs.pushToPanel(storeId, 'print_agent.updated', { id: agentId });
+    this.hub.notifyPanel(storeId, { type: 'print_agent.updated', data: { id: agentId } });
     return this.agentPrinters(agentId);
   }
 }

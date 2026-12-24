@@ -1,8 +1,9 @@
-import { Injectable, MessageEvent, Optional } from '@nestjs/common';
-import { interval, map, merge, Observable, of, Subject, takeWhile } from 'rxjs';
+import { Injectable, MessageEvent } from '@nestjs/common';
+import { filter, interval, map, merge, Observable, of, Subject, takeWhile } from 'rxjs';
 import { SseBusService } from '../../../../common/sse-bus/sse-bus.service';
 
 export const PRINT_AGENT_BUS_CHANNEL = 'vendix-print-agent';
+export const PRINT_PANEL_BUS_CHANNEL = 'vendix-print-panel';
 const KEEP_ALIVE_MS = 25_000;
 
 /**
@@ -12,56 +13,96 @@ const KEEP_ALIVE_MS = 25_000;
 export type PrintAgentSignal = 'jobs' | 'config' | 'revoked';
 const SIGNALS: readonly unknown[] = ['jobs', 'config', 'revoked'];
 
-/**
- * Conexión en vivo con cada equipo. Solo lleva avisos, nunca documentos: la app
- * reclama los trabajos por HTTP, así que perder un aviso no pierde nada (también
- * consulta cada cierto tiempo). Llega a los demás procesos por `SseBusService`.
- */
-@Injectable()
-export class PrintAgentHubService {
-  private readonly subscribers = new Map<number, Set<Subject<PrintAgentSignal>>>();
+/** Lo que cambia en las pantallas de Vendix: una impresión o un equipo. */
+export type PrintPanelEvent =
+  | { type: 'print_job.updated'; data: { id: number; format_type: string | null } }
+  | { type: 'print_agent.updated'; data: { id: number } };
 
-  constructor(@Optional() private readonly bus?: SseBusService) {
-    this.bus?.register(PRINT_AGENT_BUS_CHANNEL, (data) => {
-      const message = data as { agent_id?: unknown; signal?: unknown } | null;
-      if (!Number.isInteger(message?.agent_id)) return;
-      if (!SIGNALS.includes(message?.signal)) return;
-      this.deliver(message!.agent_id as number, message!.signal as PrintAgentSignal);
-    });
+/** Suscripciones de este proceso, por equipo o por tienda. */
+class Listeners<T> {
+  private readonly byId = new Map<number, Set<Subject<T>>>();
+
+  deliver(id: number, value: T): void {
+    for (const subject of this.byId.get(id) ?? []) subject.next(value);
   }
 
-  notify(agentId: number, signal: PrintAgentSignal): void {
-    this.deliver(agentId, signal);
-    this.bus?.publish(PRINT_AGENT_BUS_CHANNEL, { agent_id: agentId, signal });
-  }
-
-  /** Arranca con `jobs` para que la app reclame lo que quedó pendiente. */
-  stream(agentId: number): Observable<MessageEvent> {
-    const signals = new Observable<PrintAgentSignal>((observer) => {
-      const subject = new Subject<PrintAgentSignal>();
-      const set = this.subscribers.get(agentId) ?? new Set();
+  listen(id: number): Observable<T> {
+    return new Observable<T>((observer) => {
+      const subject = new Subject<T>();
+      const set = this.byId.get(id) ?? new Set();
       set.add(subject);
-      this.subscribers.set(agentId, set);
+      this.byId.set(id, set);
       const subscription = subject.subscribe(observer);
       return () => {
         subscription.unsubscribe();
         set.delete(subject);
-        if (set.size === 0 && this.subscribers.get(agentId) === set) {
-          this.subscribers.delete(agentId);
-        }
+        if (set.size === 0 && this.byId.get(id) === set) this.byId.delete(id);
       };
     });
+  }
+}
+
+/**
+ * Conexión en vivo con cada equipo y con las pantallas de la tienda. Las
+ * pantallas tienen canal propio: el compartido de la tienda también lo leen el
+ * KDS y órdenes, y ahí llegarían los títulos de tickets y facturas.
+ *
+ * A los equipos solo lleva avisos, nunca documentos: la app reclama los trabajos
+ * por HTTP, así que perder un aviso no pierde nada (también consulta cada cierto
+ * tiempo). Llega a los demás procesos por `SseBusService`.
+ */
+@Injectable()
+export class PrintAgentHubService {
+  private readonly agents = new Listeners<PrintAgentSignal>();
+  private readonly panels = new Listeners<PrintPanelEvent>();
+
+  // Sin `@Optional()`: si el módulo no trae el bus, la API no arranca en vez de
+  // dejar sin avisos, en silencio, a los demás procesos. Solo falta en specs.
+  constructor(private readonly bus?: SseBusService) {
+    this.bus?.register(PRINT_AGENT_BUS_CHANNEL, (data) => {
+      const message = data as { agent_id?: unknown; signal?: unknown } | null;
+      if (!Number.isInteger(message?.agent_id)) return;
+      if (!SIGNALS.includes(message?.signal)) return;
+      this.agents.deliver(message!.agent_id as number, message!.signal as PrintAgentSignal);
+    });
+    this.bus?.register(PRINT_PANEL_BUS_CHANNEL, (data) => {
+      const message = data as { store_id?: unknown; event?: PrintPanelEvent } | null;
+      if (!Number.isInteger(message?.store_id) || !message?.event?.data) return;
+      this.panels.deliver(message.store_id as number, message.event);
+    });
+  }
+
+  notify(agentId: number, signal: PrintAgentSignal): void {
+    this.agents.deliver(agentId, signal);
+    this.bus?.publish(PRINT_AGENT_BUS_CHANNEL, { agent_id: agentId, signal });
+  }
+
+  /** Avisa a las pantallas abiertas de la tienda. */
+  notifyPanel(storeId: number, event: PrintPanelEvent): void {
+    this.panels.deliver(storeId, event);
+    this.bus?.publish(PRINT_PANEL_BUS_CHANNEL, { store_id: storeId, event });
+  }
+
+  /** `canSee` decide por persona qué avisos le llegan. */
+  panelStream(
+    storeId: number,
+    canSee: (event: PrintPanelEvent) => boolean,
+  ): Observable<MessageEvent> {
+    return merge(
+      this.panels.listen(storeId).pipe(filter(canSee)),
+      interval(KEEP_ALIVE_MS).pipe(map(() => ({ type: 'ping' as const }))),
+    ).pipe(map((data) => ({ data })));
+  }
+
+  /** Arranca con `jobs` para que la app reclame lo que quedó pendiente. */
+  stream(agentId: number): Observable<MessageEvent> {
     return merge(
       of<PrintAgentSignal>('jobs'),
-      signals,
+      this.agents.listen(agentId),
       interval(KEEP_ALIVE_MS).pipe(map(() => 'ping' as const)),
     ).pipe(
       takeWhile((type) => type !== 'revoked', true),
       map((type) => ({ data: { type } })),
     );
-  }
-
-  private deliver(agentId: number, signal: PrintAgentSignal): void {
-    for (const subject of this.subscribers.get(agentId) ?? []) subject.next(signal);
   }
 }

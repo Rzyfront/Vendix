@@ -38,8 +38,6 @@ export function isStaffBellEvent(payload: unknown): boolean {
   // the orders list read it from their own streams; it has no flow because it
   // is not a notice (no id, title nor body), so it never reaches the bell.
   if (type.startsWith('ticket.')) return false;
-  // Vendix Print: estado de impresiones y equipos, no un aviso de la campana.
-  if (type.startsWith('print_job.') || type.startsWith('print_agent.')) return false;
   return !DINER_TABLE_ECHO_TYPES.has(type);
 }
 

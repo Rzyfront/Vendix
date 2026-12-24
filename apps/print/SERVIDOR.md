@@ -18,7 +18,20 @@ siempre con `print-formats/render`; aceptan el mismo id).
 - Ticket y factura POS: la impresora de la caja que cobra; si no tiene, la regla general.
 - Cocina física: solo con al menos una regla por estación, una hoja por área (`<comanda>:station:<estación>`). El área
   sale del producto. La automática va a las áreas con platos en esa ronda; la manual, a todas las de la orden.
-- Corrección de comanda: la impresora donde quedó la original, aunque alguien la haya movido.
+- Corrección de comanda: la impresora donde quedó la original, aunque alguien la haya movido, y con sus mismas copias.
+- Una regla de una estación o caja borrada no cuenta.
+- Copias: las de la regla; si no las indica, las de la plantilla del documento.
+- Ancho: si la plantilla es de rollo y la impresora es más angosta (58 mm), el servidor arma la hoja a ese ancho. Nunca
+  la ensancha. Para un ancho que no sea 58 u 80 mm deja el de la plantilla, y la app debe reducir la hoja hasta que quepa
+  (`layout.width_mm` contra `paper_width_mm`).
+- Reintentar imprime lo mismo que se guardó. Solo se arma de nuevo si la impresora elegida es más angosta o si pasaron
+  11 horas, porque los enlaces del logo y las imágenes vencen.
+
+## Avisos en las pantallas de Vendix
+
+`GET /api/store/vendix-print/stream?token=…` (SSE, permiso `print`): `print_job.updated` trae la impresión sin el
+documento, `print_agent.updated` el equipo que cambió y `ping` llega cada 25 s. Es un canal propio: no pasa por la
+campana, el KDS ni órdenes. Al reconectar hay que volver a pedir `GET /summary` y `GET /jobs`.
 
 ## Estados
 
@@ -63,3 +76,6 @@ Obligaciones de la app para no perder ni repetir:
 - El código de vinculación tiene 8 caracteres, dura 10 minutos y sirve una vez. Hay límite de intentos por conexión.
 - Cada consulta va filtrada por tienda, y la base impide unir filas de tiendas distintas (FKs compuestas con `store_id`).
 - Los permisos son `store:vendix_print:read`, `:manage` (dueño, administrador, gerente) y `:print` (roles que ya imprimen).
+- Ticket y factura piden además un permiso que hoy permita abrirlos (el mismo de `print-formats/render`). Cocina tiene
+  `print`, pero solo ve y maneja comandas.
+- Muchos intentos con un token inválido bloquean esa conexión un minuto, pero nunca a un equipo con token válido.

@@ -14164,7 +14164,8 @@ model print_routes {
   kds_id           Int?
   cash_register_id Int?
   printer_id       Int
-  copies           Int                    @default(1)
+  /// null = las copias de la plantilla.
+  copies           Int?
   created_at       DateTime               @default(now()) @db.Timestamp(6)
   updated_at       DateTime               @default(now()) @updatedAt @db.Timestamp(6)
 

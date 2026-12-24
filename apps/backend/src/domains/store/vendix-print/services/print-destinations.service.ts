@@ -12,12 +12,14 @@ import {
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
 import { pickPrintRoute } from '../utils/print-routing.util';
-import { PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
+import { ActivePrintRoute, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
 
 export interface PrintTarget {
   printer_id: number;
   agent_id: number;
-  copies: number;
+  paper_width_mm: number;
+  /** `null` = las de la plantilla. */
+  copies: number | null;
 }
 
 /** Una hoja y a dónde va. `target: null` = se imprime como hoy, en el navegador. */
@@ -37,12 +39,11 @@ export interface PrintRequest {
   cash_register_id?: number;
 }
 
-type ActiveRoute = Awaited<ReturnType<PrintRoutesService['activeRoutes']>>[number];
-
-const targetOf = (route: ActiveRoute | null): PrintTarget | null =>
+const targetOf = (route: ActivePrintRoute | null): PrintTarget | null =>
   route && {
     printer_id: route.printer.id,
     agent_id: route.printer.agent_id,
+    paper_width_mm: route.printer.paper_width_mm,
     copies: route.copies,
   };
 
@@ -52,6 +53,9 @@ const ITEMS = {
 
 const isLive = (item: { status: string }) =>
   !(DEAD_KITCHEN_ITEM_STATES as readonly string[]).includes(item.status);
+
+/** Un número mayor no cabe en la base: no existe, en vez de un error del servidor. */
+const isDbId = (id: number) => Number.isInteger(id) && id > 0 && id <= 2_147_483_647;
 
 const notFound = () => new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
 
@@ -76,12 +80,12 @@ export class PrintDestinationsService {
 
   private async kitchen(
     { document_id, trigger }: PrintRequest,
-    routes: ActiveRoute[],
+    routes: ActivePrintRoute[],
   ): Promise<PrintDestination[]> {
     const correction = parseKitchenCorrectionDocumentId(document_id);
     const station = parseKitchenStationDocumentId(document_id);
     const ticketId = correction?.ticketId ?? station?.ticketId ?? Number(document_id);
-    if (!Number.isInteger(ticketId)) throw notFound();
+    if (!isDbId(ticketId) || (station && !isDbId(station.kdsId))) throw notFound();
 
     const ticket = await this.prisma.kitchen_tickets.findFirst({
       where: { id: ticketId },
@@ -172,19 +176,26 @@ export class PrintDestinationsService {
         printer: USABLE_PRINTER,
       },
       orderBy: { id: 'desc' },
-      select: { printer_id: true, agent_id: true },
+      select: {
+        printer_id: true,
+        agent_id: true,
+        copies: true,
+        printer: { select: { paper_width_mm: true } },
+      },
     });
-    return original && { ...original, copies: 1 };
+    if (!original) return null;
+    const { printer, ...target } = original;
+    return { ...target, paper_width_mm: printer.paper_width_mm };
   }
 
   // ------------------------------------------------------ ticket y factura POS
 
   private async pos(
     request: PrintRequest,
-    routes: ActiveRoute[],
+    routes: ActivePrintRoute[],
   ): Promise<PrintDestination> {
     const id = Number(request.document_id);
-    if (!Number.isInteger(id)) throw notFound();
+    if (!isDbId(id)) throw notFound();
 
     let orderId: number | null = id;
     let title: string;

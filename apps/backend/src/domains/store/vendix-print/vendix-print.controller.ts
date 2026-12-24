@@ -10,8 +10,11 @@ import {
   Post,
   Put,
   Query,
+  Sse,
   UseGuards,
 } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -24,14 +27,17 @@ import {
   UpdatePrintAgentDto,
   UpdatePrintPrinterDto,
 } from './dto/vendix-print.dto';
+import { PrintAgentHubService } from './services/print-agent-hub.service';
 import { PrintAgentsService } from './services/print-agents.service';
 import { PrintJobsService } from './services/print-jobs.service';
 import { PrintRoutesService } from './services/print-routes.service';
+import { canPrintPosDocuments, isPosFormat } from './utils/print-access.util';
 import { VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
 
 /**
  * Herramientas → Vendix Print. Configurar pide `manage`; enviar a imprimir y
- * resolver una falla pide `print`, que tienen los roles que ya imprimen.
+ * resolver una falla pide `print` y, para tickets y facturas, también un permiso
+ * que hoy permita abrirlos (`print-access.util.ts`).
  */
 @Controller('store/vendix-print')
 @UseGuards(PermissionsGuard)
@@ -40,6 +46,7 @@ export class VendixPrintController {
     private readonly agents: PrintAgentsService,
     private readonly routes: PrintRoutesService,
     private readonly jobs: PrintJobsService,
+    private readonly hub: PrintAgentHubService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -114,6 +121,24 @@ export class VendixPrintController {
   @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
   async summary() {
     return this.responseService.success(await this.jobs.summary());
+  }
+
+  /**
+   * Avisos en vivo de impresiones y equipos. Sin `@Query()`: EventSource se
+   * autentica con `?token=` y el validador global rechazaría ese parámetro.
+   */
+  @Sse('stream')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  stream() {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    // Se lee aquí: cuando llega un aviso ya no hay contexto de la petición.
+    const seesPos = canPrintPosDocuments();
+    return this.hub.panelStream(
+      storeId,
+      (event) =>
+        event.type !== 'print_job.updated' || seesPos || !isPosFormat(event.data.format_type),
+    );
   }
 
   @Get('jobs')

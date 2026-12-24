@@ -63,6 +63,7 @@ export class SavePrintRouteDto {
   @Min(1)
   printer_id!: number;
 
+  /** Ausente = las copias de la plantilla del documento. */
   @IsOptional()
   @IsInt()
   @Min(1)

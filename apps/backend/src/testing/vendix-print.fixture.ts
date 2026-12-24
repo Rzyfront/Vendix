@@ -25,9 +25,9 @@ const UNIQUE: Record<string, (row: Row) => string> = {
 const DEFAULTS: Record<string, () => Row> = {
   print_agents: () => ({ token_hash: null, last_seen_at: null, revoked_at: null }),
   print_printers: () => ({ is_active: true, is_available: true, status_message: null }),
-  print_routes: () => ({ copies: 1 }),
+  print_routes: () => ({ copies: null }),
   print_jobs: () => ({
-    status: 'pending', attempts: 0, claim_id: null, lease_expires_at: null,
+    status: 'pending', copies: 1, attempts: 0, claim_id: null, lease_expires_at: null,
     printing_started_at: null, printed_at: null, error_code: null, error_message: null,
   }),
 };
@@ -176,9 +176,15 @@ class FakeRedis {
   }
 }
 
-export const inStore = <T>(storeId: number, run: () => Promise<T>, userId?: number): Promise<T> =>
+/** Por defecto, alguien de caja; `permissions` prueba otros roles. */
+export const inStore = <T>(
+  storeId: number,
+  run: () => Promise<T>,
+  userId?: number,
+  permissions: string[] = ['store:pos:access'],
+): Promise<T> =>
   RequestContextService.runIsolated(
-    { store_id: storeId, organization_id: storeId * 10, user_id: userId, is_super_admin: false, is_owner: false },
+    { store_id: storeId, organization_id: storeId * 10, user_id: userId, permissions, is_super_admin: false, is_owner: false },
     run,
   );
 
@@ -188,8 +194,11 @@ export function buildVendixPrint(client?: any) {
   const prisma = client ?? db.client(true);
   const hub = new PrintAgentHubService();
   const notify = jest.spyOn(hub, 'notify');
-  const push = jest.fn();
-  const render = jest.fn(async (_store: number, format: string, id: string) => ({
+  const push = jest.spyOn(hub, 'notifyPanel');
+  const render = jest.fn(async (
+    _store: number, format: string, id: string, _engine?: string, _bodyOnly?: boolean, _roll?: number,
+  ) => ({
+    copies: 1,
     html: `<p>${format} ${id}</p>`,
     width_mm: 80,
     printable_width_mm: 72,
@@ -199,7 +208,7 @@ export function buildVendixPrint(client?: any) {
   const routes = new PrintRoutesService(prisma);
   const destinations = new PrintDestinationsService(prisma, routes);
   const jobs = new PrintJobsService(
-    prisma, { renderDocument: render } as any, destinations, hub, { push } as any,
+    prisma, { renderDocument: render } as any, destinations, hub,
   );
   const agentJobs = new PrintAgentJobsService(prisma, jobs);
   const redis = new FakeRedis();

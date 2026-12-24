@@ -29,6 +29,7 @@ import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { fitRollPaper } from '../lib/fit-roll-paper';
 import {
   PdfPrintDesign,
   PdfPrintDesignResolver,
@@ -475,6 +476,8 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     documentId: number | string,
     engine: 'html' | 'pdf' = 'html',
     bodyOnly: boolean = false,
+    /** Vendix Print: rollo de la impresora de destino. Solo afecta al HTML. */
+    rollWidthMm?: number,
   ): Promise<RenderResult> {
     const start = Date.now();
     // ADR-15 §4 — el registro (no una lista literal aparte) decide qué
@@ -588,7 +591,8 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     const provider = this.registry.getProvider(formatType);
     const data = await provider.fetchDocumentData(storeId, documentId);
 
-    const html = await this.composeForStore(storeId, effective.definition, data, formatType);
+    const definition = fitRollPaper(effective.definition, rollWidthMm);
+    const html = await this.composeForStore(storeId, definition, data, formatType);
 
     const elapsed = Date.now() - start;
     this.logger.log(
@@ -621,18 +625,18 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
       duration_seconds: elapsed / 1000,
     });
 
-    const geometry = resolvePrintGeometry(effective.definition.paper);
+    const geometry = resolvePrintGeometry(definition.paper);
     return {
       format_type: formatType,
       html: bodyOnly ? this.extractBodyContent(html) : html,
       pdf_buffer,
       body_only: bodyOnly,
-      copies: effective.definition.paper.copies || 1,
-      is_roll: effective.definition.paper.is_roll,
+      copies: definition.paper.copies || 1,
+      is_roll: definition.paper.is_roll,
       // Papel conocido: el ancho sale del formato, no de un width_mm rancio del merge.
       width_mm:
-        effective.definition.paper.format === 'custom'
-          ? effective.definition.paper.width_mm
+        definition.paper.format === 'custom'
+          ? definition.paper.width_mm
           : geometry.paper_width_mm,
       printable_width_mm: geometry.printable_width_mm,
       content_width_mm: geometry.content_width_mm,

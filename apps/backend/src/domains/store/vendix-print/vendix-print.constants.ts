@@ -13,6 +13,13 @@ export const POS_FORMATS = [
   'pos_electronic_invoice',
 ] as const satisfies readonly print_format_type_enum[];
 export const DIRECT_PRINT_FORMATS = [KITCHEN_FORMAT, ...POS_FORMATS] as const;
+/** Uno de estos abre hoy un ticket o una factura: los mismos de `POST print-formats/render`. */
+export const POS_DOCUMENT_PERMISSIONS = [
+  'store:pos:access',
+  'store:orders:read',
+  'store:settings:read',
+  'invoicing:read',
+] as const;
 export type DirectPrintFormat = (typeof DIRECT_PRINT_FORMATS)[number];
 
 const SECOND = 1_000;
@@ -32,6 +39,11 @@ export const PRINTING_LEASE_MS = 3 * MINUTE;
 /** Un trabajo más viejo que esto no sale solo: pide confirmación. */
 export const JOB_TTL_MS = 30 * MINUTE;
 export const CLAIM_MAX_JOBS = 10;
+/**
+ * Las imágenes van con enlaces que duran al menos 12 h (se firman por 24 y se
+ * reutilizan hasta 12). Al reintentar algo más viejo se vuelve a armar.
+ */
+export const JOB_IMAGES_FRESH_MS = 11 * 60 * MINUTE;
 
 /** Una falla sin resolver se cierra (y se borra el documento) a los 7 días. */
 export const UNRESOLVED_JOB_RETENTION_DAYS = 7;

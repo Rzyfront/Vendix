@@ -4,9 +4,16 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
 import { SavePrintRouteDto } from '../dto/vendix-print.dto';
+import { PrintRouteScope } from '../utils/print-routing.util';
 
 /** Impresora a la que se le puede mandar algo. */
 export const USABLE_PRINTER = { is_active: true, agent: { revoked_at: null } } as const;
+
+export interface ActivePrintRoute extends PrintRouteScope {
+  id: number;
+  copies: number | null;
+  printer: { id: number; agent_id: number; paper_width_mm: number };
+}
 
 const ROUTE_VIEW = {
   id: true,
@@ -24,8 +31,8 @@ export class PrintRoutesService {
   constructor(private readonly prisma: StorePrismaService) {}
 
   /** Reglas que hoy aplican: impresora activa y equipo vinculado. */
-  async activeRoutes(format: DirectPrintFormat) {
-    return this.prisma.print_routes.findMany({
+  async activeRoutes(format: DirectPrintFormat): Promise<ActivePrintRoute[]> {
+    const routes: ActivePrintRoute[] = await this.prisma.print_routes.findMany({
       where: { format_type: format, printer: USABLE_PRINTER },
       orderBy: { id: 'asc' },
       select: {
@@ -33,18 +40,25 @@ export class PrintRoutesService {
         kds_id: true,
         cash_register_id: true,
         copies: true,
-        printer: { select: { id: true, agent_id: true } },
+        printer: { select: { id: true, agent_id: true, paper_width_mm: true } },
       },
     });
+    return routes.length ? this.withScopeNames(routes) : [];
   }
 
   async list() {
-    const [routes, stations, registers] = await Promise.all([
-      this.prisma.print_routes.findMany({
+    return this.withScopeNames(
+      await this.prisma.print_routes.findMany({
         where: { printer: { agent: { revoked_at: null } } },
         orderBy: { id: 'asc' },
         select: ROUTE_VIEW,
       }),
+    );
+  }
+
+  /** Agrega el nombre de la estación o caja y descarta las reglas de una que se borró. */
+  private async withScopeNames<T extends PrintRouteScope>(routes: T[]) {
+    const [stations, registers] = await Promise.all([
       this.prisma.kds.findMany({ select: { id: true, name: true } }),
       this.prisma.cash_registers.findMany({ select: { id: true, name: true } }),
     ]);
@@ -58,7 +72,6 @@ export class PrintRoutesService {
           ? (registerNames.get(route.cash_register_id) ?? null)
           : null,
       }))
-      // La estación o la caja se borró: la regla ya no puede aplicar.
       .filter(
         (r) => (!r.kds_id || r.kds_name) && (!r.cash_register_id || r.cash_register_name),
       );
@@ -79,7 +92,7 @@ export class PrintRoutesService {
       kds_id: dto.kds_id ?? null,
       cash_register_id: dto.cash_register_id ?? null,
     };
-    const data = { printer_id: dto.printer_id, copies: dto.copies ?? 1 };
+    const data = { printer_id: dto.printer_id, copies: dto.copies ?? null };
     // `print_routes_scope_uq` descarta la segunda de dos altas simultáneas; el
     // UPDATE deja siempre el último valor pedido.
     await this.prisma.print_routes.createMany({

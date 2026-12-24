@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
+import { SseBusModule } from '../../../common/sse-bus/sse-bus.module';
 import { ApiKeyFailureLimiter } from '../integrations/api-keys/api-key-failure-limiter';
-import { NotificationsModule } from '../notifications/notifications.module';
 import { PrintFormatsModule } from '../print-formats/print-formats.module';
 import { PrintAgentController, PrintAgentPairingController } from './print-agent.controller';
 import { PrintAgentGuard } from './print-agent.guard';
@@ -20,7 +20,7 @@ import { VendixPrintController } from './vendix-print.controller';
  * imprime como siempre. Contrato con la app: `apps/print/SERVIDOR.md`.
  */
 @Module({
-  imports: [ResponseModule, NotificationsModule, PrintFormatsModule],
+  imports: [ResponseModule, PrintFormatsModule, SseBusModule],
   controllers: [VendixPrintController, PrintAgentPairingController, PrintAgentController],
   providers: [
     PrintAgentHubService,

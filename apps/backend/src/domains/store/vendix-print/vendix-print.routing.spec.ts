@@ -91,6 +91,42 @@ describe('Vendix Print — reglas de destino', () => {
       expect(sent()).toEqual([['70', 'Cocina']]);
     });
 
+    it('la regla de una estación borrada no separa la comanda: una sola hoja', async () => {
+      t.route(STORE, 'kitchen_ticket', cocina);
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: 99 });
+      await send();
+      expect(sent()).toEqual([['70', 'Cocina']]);
+    });
+
+    it('copias: las de la plantilla; si la regla dice otra cosa, las de la regla', async () => {
+      const real = t.render.getMockImplementation()!;
+      t.render.mockImplementation(async (...args) => ({ ...(await real(...args)), copies: 2 }));
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA, copies: 3 });
+      expect((await send()).jobs.map((j) => j.copies)).toEqual([2, 3]);
+      // La corrección sale en tantas copias como la original.
+      const { jobs } = await send({ document_id: kitchenCorrectionDocumentId(TICKET, 2, 1, 3) });
+      expect(jobs[0].copies).toBe(3);
+    });
+
+    it('la hoja se arma al ancho de la impresora que le toca', async () => {
+      barra.paper_width_mm = 58;
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      await send();
+      expect(t.render.mock.calls.map((c) => [c[2], c[5]])).toEqual([
+        ['70:station:11', 80],
+        ['70:station:12', 58],
+      ]);
+    });
+
+    it.each(['99999999999', '70:station:99999999999'])('un id imposible (%s) no existe', async (id) => {
+      t.route(STORE, 'kitchen_ticket', cocina);
+      await expect(send({ document_id: id })).rejects.toMatchObject({
+        errorCode: 'PRINT_DOCUMENT_NOT_FOUND_001',
+      });
+    });
+
     it('el área sin impresora vuelve al navegador, solo con su parte', async () => {
       t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
       const { browser_documents } = await send();
