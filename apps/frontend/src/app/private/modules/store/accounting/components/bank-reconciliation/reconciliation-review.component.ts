@@ -910,7 +910,7 @@ export class ReconciliationReviewComponent {
         ? `Sin identificar: ${this.money(this.unidentified())}.`
         : null,
       this.pendingItems().length > 0
-        ? 'Esto pasa a la siguiente conciliación.'
+        ? 'Los pendientes pasan a la siguiente conciliación.'
         : null,
     ]
       .filter(Boolean)

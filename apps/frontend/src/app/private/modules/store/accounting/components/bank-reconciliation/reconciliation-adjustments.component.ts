@@ -37,6 +37,7 @@ const cents = (value: number): number => Math.round(value * 100);
 @Component({
   selector: 'vendix-reconciliation-adjustments',
   standalone: true,
+  host: { class: 'block' },
   imports: [
     AccountSelectComponent,
     BadgeComponent,
@@ -91,11 +92,10 @@ const cents = (value: number): number => Math.round(value * 100);
               <span class="block text-sm font-semibold text-text-primary">{{
                 item.label
               }}</span>
-              <span class="block text-xs text-text-secondary">
-                {{ item.reason }}
-              </span>
               @if (item.source === 'ai') {
                 <app-badge variant="warning" size="xsm">Sugerido por IA</app-badge>
+              } @else {
+                <span class="block text-xs text-text-secondary">{{ item.reason }}</span>
               }
             </span>
             <span
