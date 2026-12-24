@@ -8,9 +8,10 @@
 
 - S1. El período es el de la cancelación o la devolución (no el de la venta), igual que «Reembolsos»: mismas filas, misma fecha y mismos estados (`REFUND_RECOGNIZED_STATES` + `refunds.created_at`).
 - S2. Cancelación = ítem cancelado + unidades canceladas en parte + lo que seguía vivo en una orden cancelada (con envío, propina y descuentos en su propia fila, para que cuadre con el total de la orden).
+  Bajar cantidades o quitar líneas al editar una orden (antes de cocina) no cuenta como cancelación: es corregir el pedido, no pide motivo y no aparece en el reporte.
 - S3. Una línea que salió de la orden por un reembolso cuenta como devolución y no como cancelación. Una venta pagada y cancelada muestra las dos cosas; los totales de cancelado y devuelto nunca se suman entre sí.
 - S4. Persona: la que guarda el historial. Sin registro → «Sin registro». Lo que canceló el sistema → «Automático», aunque el historial traiga la persona de la sesión.
-- S5. Motivos: lista de 8 con el componente de pastillas que ya existe. Se sigue guardando texto; los textos viejos se agrupan por parecido al leer. La API no cambia.
+- S5. Motivos: lista de 8 con el componente de pastillas que ya existe. Se sigue guardando texto; el motivo elegido manda y el comentario no lo cambia; los textos libres se agrupan por parecido al leer. Cancelar desde el listado de órdenes también pide motivo. La API no cambia.
 - S6. Permiso `store:analytics:read`, el mismo de los reportes financieros. Vex lee los mismos endpoints con el token de la persona.
 - S7. Se pueden excluir pruebas, masivas o de soporte y automáticas.
 
@@ -28,3 +29,4 @@
 - 2026-12-23. Contra la base local (solo lectura, tienda de restaurante con datos de prueba): devoluciones iguales a «Reembolsos» (38 por $21.357.615) y las 133 órdenes canceladas del período; un año completo se lee en menos de medio segundo.
 - 2026-12-23. El costo de un plato sale de los insumos que la receta descontó al enviarlo a cocina (`inventory_transactions`), porque la línea de venta casi nunca lo guarda. Sin dato dice «Sin registro», nunca $0.
 - 2026-12-23. Cocina cuenta lo que pasa por cocina y lo que ya se había entregado; lo demás está en Cancelaciones.
+- 2026-12-23. Revisión 1: al cancelar una venta pagada, su pago queda `cancelled`; el reporte lo lee si se recibió (`paid_at`) o si una devolución lo enlaza. «Masivas» usa una ventana móvil de 2 minutos. La API sigue aceptando «Otro» a secas: el detalle se exige en pantalla.
