@@ -1025,9 +1025,9 @@ export class AccountingReportsService {
   ) {
     const entry_where: Prisma.accounting_entriesWhereInput = {
       status: { in: REPORT_ENTRY_STATUSES },
-      ...(query.date_from && {
+      ...((query.date_from || query.date_to) && {
         entry_date: {
-          gte: new Date(query.date_from),
+          ...(query.date_from && { gte: new Date(query.date_from) }),
           ...(query.date_to && { lte: new Date(query.date_to) }),
         },
       }),

@@ -386,3 +386,24 @@ describe('Libro auxiliar por cuenta · cada fecha corta por sí sola (D3)', () =
     expect((await ledger(query as any)).grand_total.total_debit).toBe(total);
   });
 });
+
+describe('Libro auxiliar por tercero · cada fecha corta por sí sola', () => {
+  it.each([
+    ['solo hasta', { date_to: '2026-12-31' }, { lte: new Date('2026-12-31') }],
+    ['solo desde', { date_from: '2027-01-01' }, { gte: new Date('2027-01-01') }],
+    ['ninguna', {}, undefined],
+  ])('%s', async (_name, query, expected) => {
+    const prisma: any = buildPrisma();
+    prisma.accounting_entries.findMany = jest.fn(async () => []);
+    await asStore(STORE_A, () =>
+      new AccountingReportsService(prisma, fiscalScope as any).getSubsidiaryLedgerByThirdParty({
+        third_party_type: 'supplier',
+        third_party_id: 1,
+        ...query,
+      } as any),
+    );
+    const { where } = prisma.accounting_entries.findMany.mock.calls[0][0];
+    const own = where.entry_date ?? where.AND?.find((w: any) => w.entry_date)?.entry_date;
+    expect(own).toEqual(expected);
+  });
+});
