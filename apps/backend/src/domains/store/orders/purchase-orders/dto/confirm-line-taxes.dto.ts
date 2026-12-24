@@ -10,6 +10,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { PURCHASE_ORDER_CREATE_ITEMS_MAX } from './create-purchase-order.dto';
 
 export class LineTaxAnswerDto {
   @ApiProperty({ description: 'purchase_order_items.id' })
@@ -28,7 +29,7 @@ export class ConfirmLineTaxesDto {
   @ApiProperty({ type: [LineTaxAnswerDto] })
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(10000)
+  @ArrayMaxSize(PURCHASE_ORDER_CREATE_ITEMS_MAX)
   @ValidateNested({ each: true })
   @Type(() => LineTaxAnswerDto)
   lines: LineTaxAnswerDto[];
