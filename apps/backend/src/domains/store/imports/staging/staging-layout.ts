@@ -254,6 +254,16 @@ export function splitPartsOf(value: string, separator: LayoutSeparator): number 
   return splitValue(cellText(value), separator).length;
 }
 
+/**
+ * A plain number as text that every later reader (`parseMoneyCell`, §7.7)
+ * reads back as the same number: with exactly three decimals «1.250» would be
+ * taken for thousands, so it is written «1.2500».
+ */
+export function canonicalNumberText(value: number | string): string {
+  const text = String(value);
+  return /^[-+]?\d+\.\d{3}$/.test(text) ? `${text}0` : text;
+}
+
 function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>): string {
   let text = value;
   if (!text) return text;
@@ -269,6 +279,7 @@ function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>
         op.decimal === ','
           ? compact.replace(/\./g, '').replace(',', '.')
           : compact.replace(/,/g, '');
+      text = canonicalNumberText(text);
     }
   }
   if (op.date_order) {
