@@ -379,6 +379,7 @@ jobs:
           src/domains/store/settings/settings.service.ciiu.spec.ts
           src/domains/organization/settings/settings.service.ciiu.spec.ts
           src/domains/store/settings/settings.service.dian-nit-warning.spec.ts
+          src/domains/store/settings/settings.service.vexi.spec.ts
           src/domains/store/settings/defaults/default-store-settings.spec.ts
           src/domains/organization/settings/settings.service.dian-nit-warning.spec.ts
           src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
