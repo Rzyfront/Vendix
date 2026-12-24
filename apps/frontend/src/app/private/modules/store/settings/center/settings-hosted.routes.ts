@@ -59,6 +59,10 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
   }),
   // Equipo y acceso
   page({
+    path: 'asistencia',
+    loadComponent: () => import('./editors/attendance.editor').then((c) => c.AttendanceEditor),
+  }),
+  page({
     path: 'modulos',
     loadComponent: () => import('./editors/modules.editor').then((c) => c.ModulesEditor),
   }),
