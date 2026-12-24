@@ -16303,6 +16303,10 @@ model dispatch_route_stops {
   undelivered_amount    Decimal                          @default(0) @db.Decimal(12, 2)
   return_dispatch_note_id Int?
   payment_method        String?                          @db.VarChar(40)
+  // QUI-1376 — combined collection: amount per method, e.g. {"cash":300,
+  // "transfer":295}. NULL = a single method (`payment_method`); with it,
+  // `payment_method` is 'mixed' and the values add up to `collected_amount`.
+  payment_breakdown     Json?
   notes                 String?                          @db.Text
   settled_at            DateTime?                        @db.Timestamp(6)
   released_at           DateTime?                        @db.Timestamp(6)
