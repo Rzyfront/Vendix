@@ -1309,10 +1309,12 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     const h = build();
     await h.pay({ store_payment_method_id: WOMPI, amount: 30000, wompi_payment_method: NEQUI });
     await h.settle('succeeded', 501);
-    h.refunds.completeCancellationNonCashRefunds.mockResolvedValue({ manual_payout_total: 30000 });
+    h.refunds.completeCancellationNonCashRefunds.mockResolvedValue({
+      manual_payout_total: 30000, awaiting_gateway_total: 0, gateway_message: 'Pagó con Nequi.',
+    });
     const result = await h.cancelSale();
     expect(h.refunds.completeCancellationNonCashRefunds.mock.calls[0][0]).toMatchObject({ payment_form: '2' });
-    expect(result.warnings).toEqual([expect.stringContaining('la pasarela no devolvió $30.000. Devuélvelo a mano')]);
+    expect(result.warnings).toEqual([expect.stringContaining('la pasarela no devolvió $30.000 (Pagó con Nequi)')]);
   });
 
   /**

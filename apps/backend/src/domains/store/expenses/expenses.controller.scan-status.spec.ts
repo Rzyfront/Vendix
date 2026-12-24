@@ -16,6 +16,7 @@ function build(job: unknown) {
     response as any,
     monitor as any,
     {} as any, // s3 (ia-cargas F5a: scan enqueue stores the upload in S3)
+    {} as any, // receipts (QUI-1369)
   );
   return { controller, monitor, queue };
 }

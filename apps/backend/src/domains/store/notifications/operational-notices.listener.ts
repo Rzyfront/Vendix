@@ -11,7 +11,9 @@ import {
   type ResolutionThresholdNotice,
 } from '../invoicing/utils/resolution-threshold-notice';
 import {
+  CANCELLATION_UNRETURNED_EVENT,
   GATEWAY_VOID_NOTICED_EVENT,
+  type CancellationUnreturnedEvent,
   type GatewayVoidNoticedEvent,
 } from '../payments/utils/gateway-refund-claim.util';
 import {
@@ -184,6 +186,31 @@ export class OperationalNoticesListener {
           refund_id: event.refund_id,
           amount: event.amount,
           reason: `gateway_void_${event.outcome}`,
+          flow_variant: 'late_payment',
+          route: `/admin/orders/sales/${event.order_id}`,
+        },
+      );
+    });
+  }
+
+  /** Se canceló una venta y la pasarela no devolvió, o no confirmó, su pago. */
+  @OnEvent(CANCELLATION_UNRETURNED_EVENT)
+  async handleCancellationUnreturned(event: CancellationUnreturnedEvent): Promise<void> {
+    await this.safely(CANCELLATION_UNRETURNED_EVENT, async () => {
+      const order = event.order_number ?? `#${event.order_id}`;
+      await this.notify(
+        event.store_id,
+        'payment_received',
+        event.awaiting_gateway ? 'Devolución sin confirmar' : 'Falta devolver un pago',
+        event.awaiting_gateway
+          ? `Se canceló el pedido ${order}, pero la pasarela todavía no confirma la devolución de ${money(event.amount)}. No lo devuelvas aún por otro medio: revísalo en la orden.`
+          : `Se canceló el pedido ${order}, pero la pasarela no devolvió ${money(event.amount)}. Abre la orden para pedírselo otra vez o devolverlo por otro medio.`,
+        {
+          order_id: event.order_id,
+          order_number: event.order_number,
+          refund_id: event.refund_id,
+          amount: event.amount,
+          reason: event.awaiting_gateway ? 'cancellation_unconfirmed' : 'cancellation_unreturned',
           flow_variant: 'late_payment',
           route: `/admin/orders/sales/${event.order_id}`,
         },

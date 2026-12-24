@@ -847,6 +847,27 @@ describe('AuthService Login Flow', () => {
       mockConfigService.get.mockReset();
     });
 
+    it('el refresh de una sesión cerrada desde Seguridad avisa el motivo', async () => {
+      mockConfigService.get.mockReturnValue('secret');
+      mockJwtService.verify.mockReturnValue({
+        sub: 1,
+        organization_id: 1,
+        store_id: 2,
+        app_type: 'STORE_ADMIN',
+        sid: 'sid-cerrada',
+      });
+      mockPrismaService.refresh_tokens.findFirst.mockResolvedValue(null);
+      mockConcurrentSessions.endReason.mockResolvedValue('closed_from_security');
+
+      await expect(
+        service.refreshToken({ refresh_token: 'rt' } as any),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_SESSION_CLOSED_002' });
+      expect(mockConcurrentSessions.endReason).toHaveBeenCalledWith(
+        'sid-cerrada',
+      );
+      mockConfigService.get.mockReset();
+    });
+
     it('el refresh de una sesión que perdió su cupo por el tope avisa el motivo', async () => {
       mockConfigService.get.mockReturnValue('secret');
       mockJwtService.verify.mockReturnValue({

@@ -1,7 +1,6 @@
 import { Component, inject } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 
-import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { HospitalityVatExemptServicesPageComponent } from '../../hospitality/reservations/pages/vat-exempt-services-page/vat-exempt-services-page.component';
 import { SettingsSectionComponent } from '../general/components/settings-section/settings-section.component';
 import { GeneralSettingsStore } from '../general/services/general-settings.store';
@@ -23,7 +22,6 @@ import { FISCAL_SETTINGS_TEMPLATE } from './fiscal-settings.template';
   selector: 'app-fiscal-settings-page',
   standalone: true,
   imports: [
-    IconComponent,
     RouterLink,
     PosInvoicingSettingsSection,
     SettingsSectionComponent,

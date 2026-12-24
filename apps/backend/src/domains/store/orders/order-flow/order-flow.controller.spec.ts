@@ -102,7 +102,7 @@ describe('OrderFlowController.payOrder — cobro anulado y devolución antes de 
 });
 
 describe('OrderFlowController.resolveRefund — payout contract', () => {
-  const refundFlow = { manuallyResolveRefund: jest.fn() };
+  const refundFlow = { manuallyResolveRefund: jest.fn(), retryCancellationGatewayRefund: jest.fn() };
   const controller = new OrderFlowController(
     {} as any,
     refundFlow as any,
@@ -128,6 +128,19 @@ describe('OrderFlowController.resolveRefund — payout contract', () => {
       3830, 999, 'completed', 'Banco confirmó el egreso', 7,
       'BANK-999', RefundPayoutChannel.BANK_TRANSFER,
     );
+  });
+
+  it('retry-gateway asks again on behalf of the signed-in user, with the same roles as resolve', async () => {
+    refundFlow.retryCancellationGatewayRefund.mockResolvedValue({ id: 999, state: 'completed' });
+    const answer = await controller.retryGatewayRefund(3830, 999, { user: { id: 7 } } as any);
+    expect(refundFlow.retryCancellationGatewayRefund).toHaveBeenCalledWith(3830, 999, 7);
+    expect(answer).toMatchObject({ data: { id: 999, state: 'completed' } });
+    await expect(controller.retryGatewayRefund(3830, 999, {} as any)).rejects.toBeDefined();
+    const metadata = (handler: unknown) =>
+      Reflect.getMetadataKeys(handler as object).filter((key) => /roles|permissions/i.test(String(key)))
+        .map((key) => [key, Reflect.getMetadata(key, handler as object)]);
+    expect(metadata(controller.retryGatewayRefund)).toEqual(metadata(controller.resolveRefund));
+    expect(metadata(controller.retryGatewayRefund)).toHaveLength(2);
   });
 
   it('requires reference and channel only for completed, not failed with notes', async () => {

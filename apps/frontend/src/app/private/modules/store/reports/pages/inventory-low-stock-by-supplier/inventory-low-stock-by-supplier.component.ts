@@ -28,7 +28,6 @@ import {
 } from '../../../../../../shared/components';
 import type {
   FilterConfig,
-  DropdownAction,
   FilterValues,
 } from '../../../../../../shared/components';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
@@ -36,6 +35,8 @@ import { PaginationComponent } from '../../../../../../shared/components/paginat
 import { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../analytics/components/export-button/export-button.component';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
 import { Supplier } from '../../../inventory/interfaces/inventory.interface';
 
@@ -94,6 +95,7 @@ const LOW_STOCK_EXPORT_CAP = 10000;
     FormsModule,
     CardComponent,
     CurrencyPipe,
+    ExportButtonComponent,
     IconComponent,
     OptionsDropdownComponent,
     PaginationComponent,
@@ -109,6 +111,7 @@ export class InventoryLowStockBySupplierComponent {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly suppliersService = inject(SuppliersService);
 
   // ─── Filter signals ────────────────────────────────────────────────────────
@@ -398,20 +401,6 @@ export class InventoryLowStockBySupplierComponent {
     status: this.status() === 'all' ? null : this.status(),
     category_id: this.categoryId() !== null ? String(this.categoryId()) : null,
   }));
-
-  /**
-   * Actions consumed by `<app-options-dropdown>` for the
-   * "Acciones" trigger. Currently only the XLSX export — the page does
-   * not have other row-level operations.
-   */
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      label: this.exporting() ? 'Exportando…' : 'Exportar XLSX',
-      icon: 'download',
-      action: 'export-xlsx',
-      disabled: this.exporting() || this.loadingRows(),
-    },
-  ]);
 
   // ─── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -753,17 +742,6 @@ export class InventoryLowStockBySupplierComponent {
     this.refresh();
   }
 
-  /**
-   * `(actionClick)` from the `<app-options-dropdown>` actions trigger.
-   * Currently only 'export-xlsx' is wired; the dispatch table leaves
-   * room for future actions without template churn.
-   */
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportXlsx();
-    }
-  }
-
   onPageChange(page: number): void {
     this.page.set(page);
     this.refresh();
@@ -829,30 +807,14 @@ export class InventoryLowStockBySupplierComponent {
       params = params.set('sort_by', sortBy).set('sort_order', sortOrder);
     }
 
-    this.exporting.set(true);
-    this.http
-      .get(
+    // Sin período: es el stock de este momento.
+    this.downloads.download(
+      this.http.get(
         `${environment.apiUrl}/store/analytics/inventory/low-stock-by-supplier/export`,
         { params, responseType: 'blob' },
-      )
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `stock_bajo_por_proveedor_${new Date()
-            .toISOString()
-            .slice(0, 10)}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-          this.toastService.success('Reporte exportado correctamente');
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+      ),
+      { base: 'stock_bajo_por_proveedor' },
+      this.exporting,
+    );
   }
 }

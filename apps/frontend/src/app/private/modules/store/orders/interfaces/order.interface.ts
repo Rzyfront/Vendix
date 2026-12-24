@@ -174,6 +174,8 @@ export interface Order {
   cancellation_policy?: OrderCancellationPolicy;
   /** QUI-1311 — solo en el listado y sin productos activos: lo que devolverá la cancelación. */
   retained_money?: number;
+  /** Solo en el listado: lo que cancelar le pedirá devolver a Wompi. */
+  wompi_money?: number;
   /** QUI-578 — detail only; null when the order was never forced. */
   forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
@@ -1729,6 +1731,10 @@ export interface RefundRecord {
   gateway_response?: {
     /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
     manual_payout_required?: boolean;
+    /** Solo se devuelve una parte del pago: la pasarela nunca podrá hacerlo. */
+    gateway_cannot_return?: boolean;
+    /** Por qué la pasarela no devolvió, si lo dijo. */
+    message?: string | null;
     /** QUI-1359: se pidió la devolución y la pasarela aún no la confirma. */
     awaiting_gateway?: boolean;
     /** QUI-1359: hasta entonces no se puede cerrar como «Fallido» ni por otro canal. */

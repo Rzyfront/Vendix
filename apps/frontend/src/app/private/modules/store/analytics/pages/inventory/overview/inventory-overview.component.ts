@@ -13,7 +13,6 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import {
   OptionsDropdownComponent } from '../../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues} from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
@@ -35,15 +34,17 @@ import {
   formatChartPeriod,
   formatStoreDateTime,
 } from '../../../../../../../shared/utils/date.util';
-import { queryParamsToDateRange } from '../../../../shared/utils/date-range-params.util';
 import { truncateLabel, compactCountAxis } from '../../../../../../../shared/utils/chart-labels.util';
 import { AnalyticsCardComponent } from '../../../components/analytics-card/analytics-card.component';
 import { getViewsByCategory, AnalyticsView } from '../../../config/analytics-registry';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-inventory-overview',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     StatsComponent,
@@ -56,6 +57,7 @@ import { getViewsByCategory, AnalyticsView } from '../../../config/analytics-reg
   templateUrl: './inventory-overview.component.html',
   styleUrls: ['./inventory-overview.component.scss'] })
 export class InventoryOverviewComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
   private currencyService = inject(CurrencyFormatService);
@@ -148,15 +150,17 @@ export class InventoryOverviewComponent implements OnInit, OnDestroy {
     this.currencyService.loadCurrency();
 
     // Read date range from URL query params (e.g. when navigating from Reports)
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
+    const urlRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
       this.store.dispatch(InventoryActions.setDateRange({ dateRange: urlRange }));
     }
 
-    // Dispatch initial loads
-    this.store.dispatch(InventoryActions.loadInventorySummary());
-    this.store.dispatch(InventoryActions.loadMovementTrends());
-    this.store.dispatch(InventoryActions.loadValuations());
+    // Cambiar el rango ya recarga todo; sin rango elegido se carga aquí.
+    if (!urlRange) {
+      this.store.dispatch(InventoryActions.loadInventorySummary());
+      this.store.dispatch(InventoryActions.loadMovementTrends());
+      this.store.dispatch(InventoryActions.loadValuations());
+    }
 
     // Subscribe to movement trends to build trend chart
     combineLatest([this.movementTrends$, this.granularity$])
@@ -189,7 +193,7 @@ this.store.dispatch(InventoryActions.clearInventoryOverviewState());
   readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'date_range',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
       label: 'Período',
     },
   ]);
@@ -207,25 +211,6 @@ this.store.dispatch(InventoryActions.clearInventoryOverviewState());
       date_range_preset: (dr.preset ?? null) as string | null,
     } as FilterValues;
   });
-
-  /**
-   * Actions exposed via the `<app-options-dropdown>` in the card header.
-   * Single action today (Export XLSX); kept as a `DropdownAction[]` computed
-   * so future actions slot in without changing the template.
-   */
-  dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
   /**
    * Handler unificado del dropdown: el `app-options-dropdown` emite las

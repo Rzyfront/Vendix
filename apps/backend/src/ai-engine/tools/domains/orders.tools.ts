@@ -2185,9 +2185,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: 'Lee la orden con get_order para ver su estado actual.',
             });
           }
-          await orderFlowService.cancelOrder(orderId, validated.dto);
+          const cancelled: any = await orderFlowService.cancelOrder(orderId, validated.dto);
+          // Lo que no salió como se esperaba (p. ej. la pasarela no devolvió el dinero).
+          const avisos: string[] = Array.isArray(cancelled?.warnings) ? cancelled.warnings : [];
           return JSON.stringify({
             cancelacion: { order_id: orderId, estado: 'cancelled' },
+            ...(avisos.length > 0
+              ? { avisos, next_step: 'Dile al usuario estos avisos tal cual: no afirmes que el dinero ya se devolvió.' }
+              : {}),
             nota: 'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
           });
         } catch (error: any) {

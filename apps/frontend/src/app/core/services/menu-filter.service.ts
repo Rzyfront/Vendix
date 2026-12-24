@@ -426,7 +426,8 @@ export class MenuFilterService {
     // STORE_ADMIN - Reportes
     Reportes: 'reports',
 
-    // Caja Registradora (submodule of Configuración)
+    // Cajas (Finanzas, QUI-1228). The old label stays mapped for Vexi.
+    Cajas: 'settings_cash_registers',
     'Caja Registradora': 'settings_cash_registers',
 
     // Gastos
@@ -1129,6 +1130,9 @@ export class MenuFilterService {
       if (!this.passesAuthorizationGates(item)) {
         return filtered;
       }
+      if (!this.sectionAllows(item)) {
+        return filtered;
+      }
       if (!this.canSeeFiscalSetup(item, (permission) => userPermissions.includes(permission))) {
         return filtered;
       }
@@ -1574,6 +1578,17 @@ export class MenuFilterService {
           blockedBy: 'store_type',
           detail: `La tienda está configurada como "${storeType}", y en esa modalidad este módulo no se usa.`,
           fixPath: '/admin/settings/general',
+        };
+      }
+
+      // QUI-1228: the entry also closes with the section it belongs to.
+      if (!this.sectionAllows(menuItem)) {
+        return {
+          visible: false,
+          blockedBy: 'user_panel_ui',
+          detail:
+            'Configuración está apagada para tu usuario o para la tienda, y este módulo depende de ella. Pídele a un administrador que la active.',
+          fixPath: null,
         };
       }
 
@@ -2379,9 +2394,24 @@ export class MenuFilterService {
   }
 
   /**
+   * QUI-1228: verdict of `panelUiSectionKey`, the same opt-out rule the entry
+   * inherited as a child of Configuración (owner always passes).
+   */
+  private sectionAllows(item: MenuItem): boolean {
+    if (!item.panelUiSectionKey) return true;
+    return this.optOutPanelAllows({
+      label: '',
+      icon: '',
+      panelUiKey: item.panelUiSectionKey,
+      ownerAlwaysVisible: true,
+    });
+  }
+
+  /**
    * QUI-1213: true when the sidebar entry that owns `url` (longest route
    * prefix in `tree`), or one of its ancestors, is an opt-out entry
-   * (`panelUiOptOut`) switched off for this user. E.g. «Configuración»
+   * (`panelUiOptOut`) switched off for this user, or hangs from a switched
+   * off section (`panelUiSectionKey`). E.g. «Configuración»
    * blocked closes `/admin/settings/users`. The URL guards apply it to
    * non-owners so a link opens exactly what the sidebar shows.
    */
@@ -2406,7 +2436,9 @@ export class MenuFilterService {
     };
     walk(tree, []);
     return best.chain.some(
-      (item) => !!item.panelUiOptOut && !this.optOutPanelAllows(item),
+      (item) =>
+        (!!item.panelUiOptOut && !this.optOutPanelAllows(item)) ||
+        !this.sectionAllows(item),
     );
   }
 

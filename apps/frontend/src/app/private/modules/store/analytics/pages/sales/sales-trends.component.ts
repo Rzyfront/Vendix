@@ -26,7 +26,6 @@ import { compactCountAxis } from '../../../../../../shared/utils/chart-labels.ut
 import {
   OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
@@ -36,11 +35,15 @@ import {
 import { EChartsOption } from 'echarts';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-sales-trends',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     RouterModule,
     FormsModule,
     CardComponent,
@@ -105,19 +108,17 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
           <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Tendencias de Ventas</span>
         </div>
         <div class="flex items-end gap-2 flex-wrap shrink-0">
+        <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
         <app-options-dropdown
+                    [adaptive]="true"
                     class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
                     [filters]="filterConfigs()"
                     [filterValues]="dropdownFilterValues()"
-                    [actions]="dropdownActions()"
-                    [showActions]="true"
-                    triggerLabel="Acciones"
-                    triggerIcon="plus"
+                    triggerLabel="Filtros"
+                    triggerIcon="filter"
                     [debounceMs]="350"
-                    [isLoading]="exporting()"
                     (filterChange)="onFiltersDropdownChange($event)"
                     (clearAllFilters)="onClearAllFilters()"
-                    (actionClick)="onActionsDropdownClick($event)"
                   ></app-options-dropdown>
         </div>
       </div>
@@ -226,6 +227,7 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
 
 `})
 export class SalesTrendsComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
@@ -238,10 +240,8 @@ loading = signal(true);
   granularity = signal<'day' | 'week' | 'month'>('day');
   combinedChartOptions = signal<EChartsOption>({});
   aovChartOptions = signal<EChartsOption>({});
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth'});
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   granularityOptions: SelectorOption[] = [
     { value: 'day', label: 'Diario' },
@@ -258,11 +258,7 @@ loading = signal(true);
 
     // Read date range from URL query params (e.g. when navigating from Reports)
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
-    const initial: DateRangeFilter = urlRange ?? {
-      start_date: getDefaultStartDate(),
-      end_date: getDefaultEndDate(),
-      preset: 'thisMonth',
-    };
+    const initial: DateRangeFilter = urlRange ?? this.dateRange();
     this.dateRange.set(initial);
     this.dropdownFilterValues.set({
       date_range_start: initial.start_date,
@@ -281,7 +277,7 @@ loading = signal(true);
    * junto al rango para mantener una única superficie de filtros.
    */
   readonly filterConfigs = computed<FilterConfig[]>(() => [
-    { key: 'date_range', type: 'date-range', label: 'Período' },
+    { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
     {
       key: 'granularity',
       label: 'Granularidad',
@@ -521,40 +517,16 @@ loading = signal(true);
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportSalesAnalytics({
+    this.downloads.download(
+      this.analyticsService.exportReport('sales/trends', {
         date_range: this.dateRange(),
-        granularity: this.granularity()})
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `tendencias_ventas_${new Date().toISOString().split('T')[0]}.csv`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.toastService.error('Error al exportar');
-          this.exporting.set(false);
-        }});
+        granularity: this.granularity(),
+      }),
+      { base: 'tendencias_ventas', range: this.dateRange() },
+      this.exporting,
+    );
   }
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
 
   formatCurrency(value: number): string {

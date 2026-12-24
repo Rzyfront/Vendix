@@ -73,6 +73,21 @@ describe('BaseReportQueryDto date range order (QUI-1018)', () => {
     ).toEqual([INVERTED_MESSAGE]);
   });
 
+  it('rejects an inverted hour on the same day and accepts a valid one (QUI-1354)', async () => {
+    expect(
+      await messagesFor(BaseReportQueryDto, {
+        date_from: '2026-11-15T18:00',
+        date_to: '2026-11-15T08:00',
+      }),
+    ).toEqual([INVERTED_MESSAGE]);
+    expect(
+      await messagesFor(BaseReportQueryDto, {
+        date_from: '2026-11-15T08:00',
+        date_to: '2026-11-15T18:00',
+      }),
+    ).toEqual([]);
+  });
+
   it('keeps reporting a malformed date as a format error only', async () => {
     const messages = await messagesFor(BaseReportQueryDto, {
       date_from: 'not-a-date',

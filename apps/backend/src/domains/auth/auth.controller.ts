@@ -905,6 +905,7 @@ const SESSION_LIMIT_CODES: string[] = [
 /** QUI-1093: reasons a refresh ends the session that the client must show. */
 const REFRESH_END_REASON_CODES: string[] = [
   ErrorCodes.AUTH_SESSION_CLOSED_001.code,
+  ErrorCodes.AUTH_SESSION_CLOSED_002.code,
   ErrorCodes.AUTH_SESSION_LIMIT_001.code,
   ErrorCodes.AUTH_STORE_INACTIVE_001.code,
 ];
