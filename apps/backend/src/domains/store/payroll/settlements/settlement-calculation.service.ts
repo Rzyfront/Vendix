@@ -63,6 +63,11 @@ interface SalaryBase {
    * no payroll of the settled period is approved yet; null = not needed.
    */
   variable_year: SalaryAverage | null;
+  /**
+   * Last fixed salary plus the same variable average, when only the variable
+   * pay caused a different fixed salary to be averaged; null = no difference.
+   */
+  last_fixed_amount: number | null;
 }
 
 interface IndemnificationResult {
@@ -341,6 +346,19 @@ export class SettlementCalculationService {
           `Las comisiones y horas extra promedian ${money(year_variable)} al mes en los últimos 12 meses, pero en las cesantías se usó ${money(used_variable)}, el promedio de este año. Confirma con tu contador cuál corresponde (CST art. 253): el valor puede cambiar.`,
         );
       }
+      // Variable pay averages the whole salary (CST art. 253), so a small
+      // overtime can lower the cesantías of someone who got a raise. The amount
+      // stays and both figures are shown.
+      if (severance_salary.last_fixed_amount !== null) {
+        const last_fixed = severance_salary.last_fixed_amount;
+        const with_last_fixed = this.round(
+          (this.round(last_fixed + subsidyFor(last_fixed)) * days_in_year) /
+            360,
+        );
+        warnings.push(
+          `Como hubo horas extra o comisiones este año, en las cesantías el salario fijo también se promedió (CST art. 253): dieron ${money(severance)}. Con el último salario fijo más el promedio de esos pagos serían ${money(with_last_fixed)}. Confirma con tu contador cuál corresponde.`,
+        );
+      }
       // Apprentices and contractors are not paid a legal minimum wage.
       if (
         base_salary < legal.minimum_wage &&
@@ -615,6 +633,7 @@ export class SettlementCalculationService {
         amount: this.round(base_salary + year_variable),
         average: null,
         variable_year: year_variable > 0 ? last_year : null,
+        last_fixed_amount: null,
       };
     }
 
@@ -626,12 +645,21 @@ export class SettlementCalculationService {
       base_salary,
     );
     if (variable <= 0 && !changed) {
-      return { amount: base_salary, average: null, variable_year: null };
+      return {
+        amount: base_salary,
+        average: null,
+        variable_year: null,
+        last_fixed_amount: null,
+      };
     }
     return {
       amount: this.round(average.fixed + variable),
       average,
       variable_year: null,
+      last_fixed_amount:
+        !changed && Math.abs(average.fixed - base_salary) >= 0.01
+          ? this.round(base_salary + variable)
+          : null,
     };
   }
 
