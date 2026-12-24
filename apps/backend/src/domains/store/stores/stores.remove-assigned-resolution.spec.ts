@@ -15,6 +15,15 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
       template_versions: ['deleteMany'],
       print_templates: ['findMany', 'deleteMany'],
       invoice_profile_versions: ['findMany'],
+      import_run_effects: ['deleteMany'],
+      import_run_items: ['deleteMany'],
+      import_reverts: ['deleteMany'],
+      import_staging_rows: ['deleteMany'],
+      import_decisions: ['deleteMany'],
+      import_tables: ['deleteMany'],
+      import_sources: ['deleteMany'],
+      import_runs: ['updateMany', 'deleteMany'],
+      import_mapping_cache: ['deleteMany'],
       login_attempts: ['deleteMany'],
       stores: ['delete'],
     });
@@ -24,10 +33,13 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     tx.invoice_resolution_establishments.count.mockResolvedValue(assigned);
     tx.print_templates.findMany.mockResolvedValue([]);
     tx.invoice_profile_versions.findMany.mockResolvedValue([]);
-    tx.stores.delete.mockResolvedValue({ id: 12 });
+    tx.stores.delete.mockResolvedValue({ id: 12, organization_id: 3 });
     const service = new StoresService(
       prisma as never,
-      {} as never,
+      {
+        listObjectVersions: jest.fn(async () => ({ versions: [], next_key_marker: null, next_version_id_marker: null })),
+        deleteFile: jest.fn(),
+      } as never,
       {} as never,
       {} as never,
     );
@@ -56,7 +68,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
   it('sin resolución asignada borra como antes', async () => {
     const { service, prisma } = build(0);
 
-    await expect(service.remove(12)).resolves.toEqual({ id: 12 });
+    await expect(service.remove(12)).resolves.toEqual({ id: 12, organization_id: 3 });
     expect(prisma.stores.delete).toHaveBeenCalledWith({ where: { id: 12 } });
   });
 
@@ -64,7 +76,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     // El conteo de vigentes da 0; la asignación a la archivada «TB» se suelta.
     const { service, prisma, unscoped } = build(0);
 
-    await expect(service.remove(12)).resolves.toEqual({ id: 12 });
+    await expect(service.remove(12)).resolves.toEqual({ id: 12, organization_id: 3 });
     expect(unscoped.invoice_resolution_establishments.deleteMany).toHaveBeenCalledWith({
       where: { store_id: 12, invoice_resolution: { archived_at: { not: null } } },
     });
@@ -102,7 +114,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     // interactive transaction, so a store with years of data deletes as before.
     const [batch, options] = outer.$transaction.mock.calls[0];
     expect(Array.isArray(batch)).toBe(true);
-    expect(batch).toHaveLength(5);
+    expect(batch).toHaveLength(15);
     expect(options).toBeUndefined();
     expect(prisma.template_versions.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
     expect(prisma.login_attempts.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });

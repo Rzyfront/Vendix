@@ -39,6 +39,7 @@ de este documento es ítem 5 de alto riesgo (infraestructura) y es
 | «Dividir» | Una copia por grupo; se borra cuando ninguna parte se cargó ni puede cargarse |
 | Descargar | `GET store/imports/:public_id/sources/:source_id/original` (`store:imports:archive:read`). El backend lee el objeto, comprueba el sha256 y lo envía como adjunto; sin URL firmada. Si el archivo tiene empleados o nómina exige además `store:payroll:employees:read` o `store:payroll:runs:read`. Auditoría: `import.original_downloaded` |
 | Eliminar | `DELETE` en la misma ruta (`store:imports:archive:delete`, cuerpo `{ "typed_confirmation": "ELIMINAR" }`). Borra todas las versiones y marca todas las fuentes de la tienda con esa clave. No se recupera. Auditoría: `import.original_deleted` |
+| Borrar la tienda | `StoresService.remove` (tienda y superadmin) borra las tablas `import_*` en la misma transacción que la tienda (`cleanup/import-store-purge.ts`; toda tabla `import_*` nueva se suma ahí). Después del commit borra `imports-archive/<org>/<store>/` e `imports/<org>/<store>/` con todas sus versiones. Si S3 falla, la tienda ya no existe y no hay reintento automático: la alerta crítica `IMPORT_STORE_FILES_DELETE_FAILED` trae el prefijo que hay que borrar a mano. Desactivarla no borra nada |
 | Alertas | `IMPORT_SOURCE_ARCHIVE_UNREADABLE`: falta o cambió un original guardado (S3, política del punto 1b o una regla de ciclo de vida que lo expiró, punto 4a) |
 
 ### Borrado de la copia de trabajo (u2-06, `src/domains/store/imports/cleanup/`)

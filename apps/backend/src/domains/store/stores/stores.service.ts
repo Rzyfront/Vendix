@@ -25,7 +25,9 @@ import {
   releaseArchivedResolutions,
 } from '../invoicing/utils/store-resolution-guard.util';
 import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../templates/core/store-deletion.util';
-import { Prisma } from '@prisma/client';
+import { purgeStoreImportFiles, storeImportsCleanup } from '../imports/cleanup/import-store-purge';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
+import { Prisma, type stores } from '@prisma/client';
 import {
   NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
   keepNotificationFlowSettingsNotSent,
@@ -51,6 +53,7 @@ export class StoresService {
     private settingsService: SettingsService,
     // QUI-1196: caches of the store settings (notice flows) drop their copy.
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
   async create(createStoreDto: CreateStoreDto) {
@@ -375,11 +378,16 @@ export class StoresService {
       releaseArchivedResolutions(client, id),
       // D99 · sus versiones de plantilla y sus plantillas privadas de impresión.
       ...storeTemplatesCleanup(client, id),
+      // D21 · sus importaciones (todas sus FKs son RESTRICT).
+      ...storeImportsCleanup(client, id),
       // Eliminar registros relacionados que podrían causar violación de FK
       client.login_attempts.deleteMany({ where: { store_id: id } }),
       client.stores.delete({ where: { id } }),
     ]);
-    return deleted[deleted.length - 1];
+    const store = deleted[deleted.length - 1] as stores;
+    // Los archivos, solo cuando la tienda ya no existe: si el borrado falla, siguen.
+    await purgeStoreImportFiles(this.s3Service, store, this.alerts);
+    return store;
   }
 
   async updateStoreSettings(
