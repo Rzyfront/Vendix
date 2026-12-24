@@ -302,7 +302,11 @@ pub mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let q = Queue::open(&dir, |s| {
             // Si la app se cierra otra vez aquí, en disco sigue a medias.
-            assert!(std::fs::read_to_string(dir.join("a.json")).unwrap().contains("empezado"));
+            assert!(
+                std::fs::read_to_string(dir.join("a.json"))
+                    .unwrap()
+                    .contains("empezado")
+            );
             asked.borrow_mut().push(s.document());
             false
         })

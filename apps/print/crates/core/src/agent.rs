@@ -511,7 +511,13 @@ mod tests {
             store_name: "Tienda".into(),
             heartbeat_seconds: 45,
         };
-        Agent::new(net.clone(), Me::default(), Some(link), Queue::open(dir, |_| true).unwrap(), now)
+        Agent::new(
+            net.clone(),
+            Me::default(),
+            Some(link),
+            Queue::open(dir, |_| true).unwrap(),
+            now,
+        )
     }
 
     impl Pc {

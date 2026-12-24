@@ -301,9 +301,7 @@ impl Printer {
         }
         let end = Instant::now() + Duration::from_secs(5);
         loop {
-            let left = self
-                .jobs()
-                .is_none_or(|jobs| jobs.iter().any(|j| ids.contains(&j.id)));
+            let left = self.jobs().is_none_or(|jobs| jobs.iter().any(|j| ids.contains(&j.id)));
             if !left || Instant::now() > end {
                 return !left;
             }
