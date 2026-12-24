@@ -1034,6 +1034,24 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1360 — `getOrder` for the pre-flight of `payOrder`, with the refunds whose
+   * line left the order before being delivered: they already lowered the total, so
+   * that money does not pay the rest. Same exclusion `payOrder` does under its claim.
+   */
+  async getOrderForPayment(orderId: number) {
+    const order = await this.getOrder(orderId);
+    const refunds = await this.prisma.refunds.findMany({
+      where: {
+        order_id: orderId,
+        state: 'completed',
+        refund_items: { some: { order_items: { cancelled_at: { not: null } } } },
+      },
+      select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+    });
+    return { ...order, refunds };
+  }
+
+  /**
    * Contexto de `update_order_status`: la proyección mínima para resolver la
    * transición (número, estado, saldo, cumplimiento). Devuelve `null` en vez
    * de lanzar para que la tool conteste `{error, next_step}` en español.

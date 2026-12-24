@@ -858,6 +858,8 @@ jobs:
           src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+          src/domains/store/orders/order-flow/order-flow.controller.spec.ts
+          src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
           src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts

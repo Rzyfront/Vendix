@@ -1,5 +1,6 @@
 import { WebhookHandlerService } from './webhook-handler.service';
 import { GATEWAY_TABLE_PAYMENT_EVENT } from '../../tables/gateway-table-payment.event';
+import { TableSessionsService } from '../../tables/table-sessions.service';
 
 /**
  * QUI-1360 — como cajero, quiero que un pago en línea del comensal en una mesa a
@@ -149,6 +150,34 @@ describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)'
         expect.objectContaining({ payment_id: 77, unapplied_amount: 60000, already_noticed: true }),
       ]);
       expect(h.events(GATEWAY_TABLE_PAYMENT_EVENT)).toHaveLength(1);
+    });
+
+    /** Lo que lee el personal, desde la aprobación de Wompi hasta el texto del aviso. */
+    const noticeText = async (order: Record<string, any>) => {
+      const h = build({ amount: 60000, abono: 0, order: { ...open, ...order }, payment: { state: 'cancelled' } });
+      await h.approve();
+      const createAndBroadcast = jest.fn();
+      const tables = Object.assign(Object.create(TableSessionsService.prototype), {
+        notificationsSseService: { push: jest.fn() }, notificationsService: { createAndBroadcast },
+        logger: { warn: jest.fn() },
+      });
+      for (const event of h.events(GATEWAY_TABLE_PAYMENT_EVENT)) await tables.handleGatewayTablePayment(event);
+      expect(createAndBroadcast).toHaveBeenCalledTimes(1);
+      return createAndBroadcast.mock.calls[0][3] as string;
+    };
+
+    it.each([
+      ['la cuenta sigue abierta', {}, 'después de anularse o rechazarse ese cobro.'],
+      ['la cuenta ya no debía tanto', { total_paid: 90000, remaining_balance: 10000 }, 'ese cobro.'],
+      ['la orden está cancelada', { state: 'cancelled' }, 'que ya estaba cancelada o reembolsada.'],
+    ])('a crédito y %s: el aviso dice que quedó a favor, no que falta registrarlo', async (_name, order, text) => {
+      const body = await noticeText(order);
+      expect(body).toContain(`${text} Quedó como saldo a favor del cliente: devuélvelo o abónalo desde la orden.`);
+      expect(body).not.toMatch(/contabilidad|sobran|Revisa/);
+    });
+
+    it('de contado el dinero sí falta por registrar y el aviso lo sigue diciendo', async () => {
+      expect(await noticeText({ payment_form: '1' })).toMatch(/En contabilidad faltan .*60\.000.* por registrar\./);
     });
 
     it.each([[100000, 0], [40000, 60000]])(

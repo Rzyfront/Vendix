@@ -3,6 +3,7 @@ import { payments_state_enum, print_format_type_enum } from '@prisma/client';
 import { PRINTABLE_ORDER_INVOICE_WHERE } from '../lib/printable-order-invoice';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { isOrderFullyPaid } from '../../payments/services/payment-validator.service';
+import { REFUND_ITEMS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { FiscalProductionReadinessService } from '../../../store/invoicing/providers/fiscal-production-readiness.service';
@@ -211,7 +212,9 @@ export class PrintFiscalGateService {
             where: { state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] } },
             select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
           },
-          refunds: { select: { state: true, amount: true } },
+          refunds: {
+            select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+          },
         },
       });
       if (

@@ -516,7 +516,9 @@ export class WebhookHandlerService {
             ...(lateTableMoney ? { late: orderClosed ? 'order_closed' as const : 'charge_voided' as const } : {}),
             overpaid_amount: exceededBalance != null && creditSurplus === 0
               ? Math.round((receivedAmount - exceededBalance) * 100) / 100 : 0,
-            unbooked_amount: Math.round((receivedAmount - bookedAmount) * 100) / 100,
+            // QUI-1360 — late money of a credit check is booked: as customer balance.
+            unbooked_amount: lateCreditMoney ? 0 : Math.round((receivedAmount - bookedAmount) * 100) / 100,
+            ...(lateCreditMoney ? { customer_balance: receivedAmount } : {}),
           } } : {}),
           shouldConfirmOrder: approved && !lateApproval &&
             ['pending_payment', 'processing'].includes(locked.state) &&

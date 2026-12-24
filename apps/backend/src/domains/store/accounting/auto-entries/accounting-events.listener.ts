@@ -2114,7 +2114,7 @@ export class AccountingEventsListener {
               }
             : { returned_by: resolution.method }),
           ...customer,
-          user_id: event.user_id,
+          user_id: event.user_id ?? undefined,
         }),
       );
     } catch (error) {

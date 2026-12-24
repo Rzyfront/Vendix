@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrderValidationResult } from '../interfaces';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
-import { refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
+import { REFUND_ITEMS_NET_SELECT, refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 type TypedOrderValidationResult = OrderValidationResult & { errorCode?: string };
@@ -128,6 +128,7 @@ export class PaymentValidatorService {
           // the discount would silently read zero here.
           refunds: {
             where: { state: 'completed' },
+            include: { refund_items: REFUND_ITEMS_NET_SELECT },
           },
         },
       });

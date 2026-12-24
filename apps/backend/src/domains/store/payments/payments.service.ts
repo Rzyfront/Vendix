@@ -164,10 +164,7 @@ import {
 import {
   CREDIT_SURPLUS_RESOLVED_EVENT,
   creditPendingSurplus,
-  CreditSurplusResolvedEvent,
-  creditUnappliedAmount,
-  isCreditOnlineMoney,
-  isLateUnappliedPayment,
+  surplusReturnedWithPayment,
   toCents,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
@@ -720,28 +717,14 @@ export class PaymentsService {
   ): void {
     const { orders: order } = payment;
     const whole = refunded_amount == null || toCents(refunded_amount) === toCents(payment.amount);
-    if (order.payment_form !== '2' || !whole) return;
-    if (!isCreditOnlineMoney(payment) && !isLateUnappliedPayment(payment)) return;
-    const amount = creditPendingSurplus(payment);
-    if (amount <= 0) return;
-    const event: CreditSurplusResolvedEvent = {
-      store_id: order.store_id,
-      organization_id: order.stores?.organization_id ?? null,
-      order_id: order.id,
-      order_number: order.order_number ?? null,
-      payment_id: payment.id,
-      store_payment_method_id: payment.store_payment_method_id ?? null,
-      customer_id: order.customer_id ?? null,
+    if (!whole) return;
+    const event = surplusReturnedWithPayment(
+      { ...order, organization_id: order.stores?.organization_id },
+      payment,
+      'original_payment',
       user_id,
-      surplus_amount: creditUnappliedAmount(payment),
-      resolution: {
-        kind: 'returned',
-        amount,
-        method: 'original_payment',
-        at: new Date().toISOString(),
-        user_id,
-      },
-    };
+    );
+    if (!event) return;
     this.eventEmitter.emit(CREDIT_SURPLUS_RESOLVED_EVENT, event);
   }
 

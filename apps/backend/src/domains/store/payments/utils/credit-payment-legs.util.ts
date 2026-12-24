@@ -185,11 +185,13 @@ export interface CreditSurplusResolvedEvent {
   payment_id: number;
   store_payment_method_id: number | null;
   customer_id: number | null;
-  user_id: number;
+  /** `null`: la cancelación la hizo el sistema. */
+  user_id: number | null;
   /** Todo lo que el pago dejó sin aplicar al entrar: su asiento de entrada. */
   surplus_amount: number;
   /** `original_payment`: la pasarela devolvió el pago completo, con su sobrante. */
-  resolution: Omit<SurplusResolution, 'method'> & {
+  resolution: Omit<SurplusResolution, 'method' | 'user_id'> & {
+    user_id: number | null;
     method?: SurplusResolution['method'] | 'original_payment';
   };
 }
@@ -213,6 +215,47 @@ export function creditPendingSurplus(
     0,
   );
   return fromCents(Math.max(toCents(creditUnappliedAmount(payment)) - resolved, 0));
+}
+
+/**
+ * QUI-1360 — el cliente recibió de vuelta el pago COMPLETO, con lo que pagó de más:
+ * ese sobrante también sale de su saldo a favor (2805) en los libros. `null` si el
+ * pago no tiene sobrante en libros o ya se devolvió o abonó.
+ */
+export function surplusReturnedWithPayment(
+  order: {
+    id: number;
+    store_id: number;
+    order_number?: string | null;
+    customer_id?: number | null;
+    payment_form?: string | null;
+    organization_id?: number | null;
+  },
+  payment: {
+    id: number;
+    amount?: unknown;
+    gateway_response?: unknown;
+    store_payment_method_id?: number | null;
+  },
+  method: 'cash' | 'bank_transfer' | 'original_payment',
+  user_id: number | null,
+): CreditSurplusResolvedEvent | null {
+  if (order.payment_form !== '2') return null;
+  if (!isCreditOnlineMoney(payment) && !isLateUnappliedPayment(payment)) return null;
+  const amount = creditPendingSurplus(payment);
+  if (amount <= 0) return null;
+  return {
+    store_id: order.store_id,
+    organization_id: order.organization_id ?? null,
+    order_id: order.id,
+    order_number: order.order_number ?? null,
+    payment_id: payment.id,
+    store_payment_method_id: payment.store_payment_method_id ?? null,
+    customer_id: order.customer_id ?? null,
+    user_id,
+    surplus_amount: creditUnappliedAmount(payment),
+    resolution: { kind: 'returned', amount, method, at: new Date().toISOString(), user_id },
+  };
 }
 
 /**
