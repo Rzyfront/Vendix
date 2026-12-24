@@ -123,8 +123,7 @@ export class ImportRunApi {
 
   /**
    * «Quitar archivo» of a file already stored in the import (2+ files; with one
-   * the store discards the draft with `cancel`). Pending backend endpoint: the
-   * ODD does not assign `DELETE …/sources/:source_id` to any unit yet (u5-01 BLOQUEO).
+   * the store discards the draft with `cancel`).
    */
   removeSource(publicId: string, sourceId: number): Observable<unknown> {
     return this.http.delete(`${this.base}/${encodeURIComponent(publicId)}/sources/${sourceId}`);
