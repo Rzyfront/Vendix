@@ -166,7 +166,7 @@ describe('Configuración · Comercio electrónico', () => {
 
     TestBed.resetTestingModule();
     await open({}, '?grupo=adiciones', { enabled: false, allow_online: true });
-    expect(row('adiciones-linea')!.querySelector('a')!.getAttribute('href')).toContain('/admin/settings/general/venta');
+    expect(row('adiciones-linea')!.querySelector('a')!.getAttribute('href')).toBe('/admin/configuracion/ventas/pedidos-programados');
   });
 
   it('si el servidor falla, el cambio sigue en pantalla', async () => {
