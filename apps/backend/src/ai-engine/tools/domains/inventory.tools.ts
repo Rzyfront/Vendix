@@ -23,7 +23,13 @@ import {
 } from './stock-control.helper';
 import { createInventoryTransferTools } from './inventory-transfers.tools';
 import { describeToolError } from '../tool-error-guide';
-import { pageArgs, pageInfo, pageParameters, pageRows } from '../tool-page';
+import {
+  inStableOrder,
+  pageArgs,
+  pageInfo,
+  pageParameters,
+  pageRows,
+} from '../tool-page';
 
 export interface InventoryToolServices {
   stockLevelsService: StockLevelsService;
@@ -205,7 +211,16 @@ export function createInventoryTools(
               args.low_stock_only ? 'low_stock_alerts' : 'pos',
             );
 
-        const { rows, page } = pageRows<any>(results, args, 50);
+        const { rows, page } = pageRows<any>(
+          inStableOrder(results, (r) => [
+            r.product_id,
+            r.product_variant_id,
+            r.location_id,
+            r.id,
+          ]),
+          args,
+          50,
+        );
         const formatted = rows.map((r: any) => ({
           product_id: r.product_id,
           product: r.products?.name,
@@ -245,7 +260,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Productos que ya están en su mínimo o por debajo y hay que reponer. Úsala para «qué se está acabando» o «qué debo pedir». No la uses para ver cuánto hay de un producto (get_stock_levels) ni para decidir de dónde surtirlo (get_sourcing_suggestion). Requiere que el producto tenga punto de reorden. Devuelve existencia actual, mínimo y cuánto falta, por bodega.',
+        'Productos que ya están en su mínimo o por debajo y hay que reponer. Úsala para «qué se está acabando» o «qué debo pedir». No la uses para ver cuánto hay de un producto (get_stock_levels) ni para decidir de dónde surtirlo (get_sourcing_suggestion). No tiene requisitos: si el producto no tiene mínimo propio, usa el de la tienda. Devuelve existencia actual, mínimo y cuánto falta, por bodega.',
       parameters: {
         type: 'object',
         properties: {
@@ -275,7 +290,16 @@ export function createInventoryTools(
             locationId,
           );
 
-        const { rows, page } = pageRows<any>(alerts, args, 20);
+        const { rows, page } = pageRows<any>(
+          inStableOrder(alerts, (a) => [
+            a.productId,
+            a.locationId,
+            a.reorderPoint,
+            a.currentStock,
+          ]),
+          args,
+          20,
+        );
         const formatted = rows.map((a: any) => ({
           product_id: a.productId,
           product: a.productName,

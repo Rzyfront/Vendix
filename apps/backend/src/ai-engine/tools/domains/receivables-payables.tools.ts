@@ -143,7 +143,7 @@ function payableRow(ap: Record<string, any>): Record<string, any> {
       ? { supplier: pick(ap.supplier, ['id', 'name', 'tax_id', 'phone']) }
       : {}),
     ...(next
-      ? { next_payment: pick(next, ['scheduled_date', 'amount']) }
+      ? { next_payment: pick(next, ['scheduled_date', 'amount', 'paid_amount']) }
       : {}),
   };
 }
@@ -555,7 +555,7 @@ export function createReceivablesPayablesTools(
           },
           detail: {
             type: 'boolean',
-            description: 'Agrega los datos bancarios y el correo del proveedor (por defecto false).',
+            description: 'Agrega los datos bancarios del proveedor (por defecto false).',
           },
         },
         required: ['payable_id'],

@@ -692,7 +692,7 @@ export function createInvoicingTools(
       version: '1',
       domain: 'invoicing',
       description:
-        'Valida un borrador de factura para dejarlo listo para emitir. Úsala para «valida la factura de Ana». No la uses para enviarla a la DIAN (send_invoice_dian) ni para crearla desde una venta (create_invoice_from_order). Requiere un borrador con líneas, la orden pagada, el periodo fiscal abierto y que get_emit_readiness no muestre bloqueos; mira antes su estado con get_invoice_status. Devuelve número, estado y total.',
+        'Valida un borrador de factura para dejarlo listo para emitir. Úsala para «valida la factura de Ana». No la uses para enviarla a la DIAN (send_invoice_dian) ni para crearla desde una venta (create_invoice_from_order). Requiere un borrador con líneas, la orden de contado pagada (una venta a crédito se factura sin pago), el periodo fiscal abierto y que get_emit_readiness no muestre bloqueos; mira antes su estado con get_invoice_status. Devuelve número, estado y total.',
       parameters: {
         type: 'object',
         properties: {
@@ -851,7 +851,7 @@ export function createInvoicingTools(
       version: '1',
       domain: 'invoicing',
       description:
-        'Envía una factura validada a la DIAN. Es IRREVERSIBLE y gasta el consecutivo; una rechazada se puede reenviar. Úsala para «manda la factura a la DIAN». No la uses para validar el borrador (validate_invoice) ni para aceptar, rechazar o anular (accept_invoice). Requiere factura validada o rechazada, orden pagada, periodo abierto, área de facturación activa y plan con emisión. Antes se revisa: get_emit_readiness sin bloqueos, emisor responsable del impuesto (sin eso nunca emitir), get_dian_status en vivo y resolución con saldo (list_invoice_resolutions). Devuelve estado, CUFE y numeración usada.',
+        'Envía una factura validada a la DIAN. Es IRREVERSIBLE y gasta el consecutivo; una rechazada se puede reenviar. Úsala para «manda la factura a la DIAN». No la uses para validar el borrador (validate_invoice) ni para aceptar, rechazar o anular (accept_invoice). Requiere factura validada o rechazada, orden de contado pagada (a crédito no hace falta), periodo abierto, área de facturación activa y plan con emisión. Antes se revisa: get_emit_readiness sin bloqueos, emisor responsable del impuesto (sin eso nunca emitir), get_dian_status en vivo y resolución con saldo (list_invoice_resolutions). Devuelve estado, CUFE y numeración usada.',
       parameters: {
         type: 'object',
         properties: {

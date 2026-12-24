@@ -73,3 +73,22 @@ export function pageRows<T>(
     page: pageInfo({ shown: shown.length, total: all.length, offset }),
   };
 }
+
+/**
+ * Rows ordered by their ids. A query without `orderBy` may come back in another
+ * order on the next call, and paging it by `offset` would repeat or skip rows.
+ */
+export function inStableOrder<T>(
+  rows: readonly T[] | null | undefined,
+  keys: (row: T) => Array<number | null | undefined>,
+): T[] {
+  return [...(rows ?? [])].sort((a, b) => {
+    const left = keys(a);
+    const right = keys(b);
+    for (let i = 0; i < left.length; i++) {
+      const diff = Number(left[i] ?? 0) - Number(right[i] ?? 0);
+      if (diff) return diff;
+    }
+    return 0;
+  });
+}

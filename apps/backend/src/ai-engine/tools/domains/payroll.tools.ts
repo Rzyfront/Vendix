@@ -101,9 +101,6 @@ const BANK_DATA_ERRORS_ES: Record<string, string> = {
   'Invalid net pay amount': 'el neto a pagar no es mayor que cero',
 };
 
-/** Tope del contenido del plano PILA que viaja sin pedir detalle. */
-const PILA_CONTENT_LIMIT = 8000;
-
 type PayrollRunListItem = Awaited<
   ReturnType<PayrollRunsService['findAll']>
 >['data'][number];
@@ -534,7 +531,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Muestra el detalle de una nómina. Úsala para «cuánto le toca a cada uno» o «revisemos la nómina antes de aprobarla». No la uses para buscar cuál nómina es (list_payroll_runs) ni para la respuesta de la DIAN (get_payroll_dian_status). Requiere el id de la nómina. Devuelve estado, período, estado DIAN y CUNE, totales (devengos, deducciones, costo del empleador y neto), número de empleados y lo de cada uno por páginas (30 por defecto).',
+        'Muestra el detalle de una nómina. Úsala para «cuánto le toca a cada uno» o «revisemos la nómina antes de aprobarla». No la uses para buscar cuál nómina es (list_payroll_runs) ni para la respuesta de la DIAN (get_payroll_dian_status). Requiere el id de la nómina. Devuelve estado, período, estado DIAN y CUNE, totales (devengos, deducciones, costo del empleador y neto), número de empleados y lo de cada uno; con limit lo trae por partes.',
       parameters: {
         type: 'object',
         properties: {
@@ -542,7 +539,15 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'number',
             description: 'ID de la nómina.',
           },
-          ...pageParameters(30),
+          limit: {
+            type: 'number',
+            description:
+              'Cuántos empleados traer (por defecto todos, máximo 500 si lo envías).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Desde cuál seguir (por defecto 0).',
+          },
         },
         required: ['payroll_run_id'],
       },
@@ -560,7 +565,10 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           const { rows, page } = pageRows<PayrollRunItem>(
             run.payroll_items,
             args,
-            30,
+            // Everyone by default: the server check of an approved payroll
+            // compares the rows with employee_count.
+            run.payroll_items.length,
+            500,
           );
           return JSON.stringify({
             id: run.id,
@@ -2292,7 +2300,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Genera el archivo plano PILA del mes para subirlo al operador de seguridad social. Úsala para «sácame el archivo PILA de agosto». No la uses para solo ver cuánto hay que pagar (get_pila_report) ni para el archivo del banco (export_payroll_ach). Requiere año y mes. Cada vez queda registrado en el historial y anula el registro anterior del mismo mes. Devuelve nombre, número de cotizantes y contenido (si es muy grande, solo con detail=true). El formato aún no está validado contra un operador certificado: valídalo antes de usarlo.',
+        'Genera el archivo plano PILA del mes para subirlo al operador de seguridad social. Úsala para «sácame el archivo PILA de agosto». No la uses para solo ver cuánto hay que pagar (get_pila_report) ni para el archivo del banco (export_payroll_ach). Requiere año y mes. Cada vez queda registrado en el historial y anula el registro anterior del mismo mes. Devuelve nombre, número de cotizantes y contenido. El formato aún no está validado contra un operador certificado: valídalo antes de usarlo.',
       parameters: {
         type: 'object',
         properties: {
@@ -2303,11 +2311,6 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           month: {
             type: 'number',
             description: 'Mes del período (1-12).',
-          },
-          detail: {
-            type: 'boolean',
-            description:
-              'Incluye el contenido aunque sea muy grande (por defecto false).',
           },
         },
         required: ['year', 'month'],
@@ -2333,12 +2336,8 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           return JSON.stringify({
             filename: flat.filename,
             cotizantes: flat.cotizantes,
-            ...(args.detail === true ||
-            flat.content.length <= PILA_CONTENT_LIMIT
-              ? { content: flat.content }
-              : {
-                  aviso: `El contenido (${flat.content.length} caracteres) no se incluyó por su tamaño. Pídelo con detail=true.`,
-                }),
+            // Always whole: asking again would register the file twice.
+            content: flat.content,
             layout_warning: PILA_LAYOUT_WARNING,
           });
         } catch (error) {

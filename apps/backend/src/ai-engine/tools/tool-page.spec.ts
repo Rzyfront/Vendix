@@ -1,4 +1,4 @@
-import { pageArgs, pageInfo, pageRows } from './tool-page';
+import { inStableOrder, pageArgs, pageInfo, pageRows } from './tool-page';
 
 describe('tool-page', () => {
   const rows = Array.from({ length: 12 }, (_, i) => i + 1);
@@ -31,6 +31,17 @@ describe('tool-page', () => {
     [{ limit: '7', offset: '3' }, { limit: 7, offset: 3 }],
   ])('bounds %j', (args, expected) => {
     expect(pageArgs(args, 20)).toEqual(expected);
+  });
+
+  it('orders by ids so the next page never repeats a row, without touching the input', () => {
+    const input = [{ a: 2, b: null }, { a: 1, b: 5 }, { a: 1, b: null }];
+    expect(inStableOrder(input, (r) => [r.a, r.b])).toEqual([
+      { a: 1, b: null },
+      { a: 1, b: 5 },
+      { a: 2, b: null },
+    ]);
+    expect(input[0].a).toBe(2);
+    expect(inStableOrder(undefined, () => [])).toEqual([]);
   });
 
   it('names the argument of a tool that pages another way', () => {

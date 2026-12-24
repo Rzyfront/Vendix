@@ -637,7 +637,6 @@ describe('orders.tools · contrato T4', () => {
         cliente: {
           customer_id: 501,
           nombre: 'Marcela Ríos',
-          email: 'marcela@example.com',
           telefono: '3001234567',
         },
         totales: {
@@ -683,6 +682,15 @@ describe('orders.tools · contrato T4', () => {
         },
         factura_electronica: null,
       });
+    });
+
+    it('el correo del cliente solo sale con detail=true', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(ORDER_ROW);
+      const brief = await run(tools, 'get_order', { order_id: 301 });
+      expect(brief.cliente).not.toHaveProperty('email');
+      const full = await run(tools, 'get_order', { order_id: 301, detail: true });
+      expect(full.cliente.email).toBe('marcela@example.com');
     });
 
     it('(a) sad: order_id inválido → error sin llamar al service', async () => {

@@ -144,6 +144,25 @@ describe('quotations.tools · cotizaciones', () => {
     expect(out.aviso).toContain('page=2');
   });
 
+  it('get_quotation va por páginas de 50 líneas y deja ver el resto', async () => {
+    const { byName } = buildTools({
+      quotationsService: {
+        findOne: jest.fn().mockResolvedValue({
+          ...DRAFT,
+          quotation_items: Array.from({ length: 60 }, (_, i) => ({
+            product_name: `P${i}`,
+          })),
+        }),
+      },
+    });
+    const first = await run(byName.get_quotation, { quotation_id: 21 });
+    expect(first.items).toHaveLength(50);
+    expect(first).toMatchObject({ items_total: 60, has_more: true });
+    const rest = await run(byName.get_quotation, { quotation_id: 21, offset: 50 });
+    expect(rest.items).toHaveLength(10);
+    expect(rest.has_more).toBe(false);
+  });
+
   it('get_quotation no muestra correo ni teléfono sin detail', async () => {
     const { byName } = buildTools({
       quotationsService: {

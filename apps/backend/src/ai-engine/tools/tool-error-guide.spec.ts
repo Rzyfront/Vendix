@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../common/errors';
 import {
   isReadableSpanish,
@@ -28,6 +28,39 @@ describe('tool-error-guide', () => {
         ),
       ),
     ).toBe('Solo hay 3 de Arroz en Bodega Norte.');
+  });
+
+  it('a system failure never invites to repeat what may be applied', () => {
+    const inviting = Object.values(ErrorCodes)
+      .filter((entry) => entry.httpStatus >= 500)
+      .map((entry) => toolErrorMessage(new VendixHttpException(entry as any)))
+      .filter((text) => /int[eé]nt[ae]/i.test(text));
+    expect(inviting).toEqual([]);
+  });
+
+  it('keeps the detail of a refusal instead of the general sentence', () => {
+    expect(
+      toolErrorMessage(
+        new VendixHttpException(
+          ErrorCodes.ORD_STATUS_001,
+          "Cannot cancel order in state 'shipped'",
+        ),
+      ),
+    ).toBe(
+      "El sistema no aceptó los datos: Cannot cancel order in state 'shipped'",
+    );
+    // …but never the text of a query.
+    expect(
+      toolErrorMessage(
+        new VendixHttpException(ErrorCodes.ORD_STATUS_001, 'prisma invocation'),
+      ),
+    ).toBe(TOOL_ERROR_MESSAGES_ES.ORD_STATUS_001);
+  });
+
+  it('a missing permission is explained, not looked up again', () => {
+    const failure = toolFailure(new ForbiddenException('Forbidden'), 'orders');
+    expect(failure.next_step).toContain('administrador');
+    expect(failure.next_step).not.toContain('find_order');
   });
 
   it('every known code is explained in Spanish', () => {

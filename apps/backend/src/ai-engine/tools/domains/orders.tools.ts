@@ -696,7 +696,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Detalle completo de una orden. Úsala para «qué traía ese pedido» o «cuánto debe». No la uses para buscar la orden (find_order) ni para ver sus cambios en el tiempo (get_order_timeline). Requiere el order_id: si solo tienes el número o el cliente, usa antes find_order. Devuelve renglones con cantidades y precios (máximo 30, avisa si hay más), totales (subtotal, descuento, impuesto, envío, propina), pagos y saldo, cliente, dirección, método de envío y factura electrónica si ya se emitió. Ejemplo: order_id 412.',
+        'Detalle completo de una orden. Úsala para «qué traía ese pedido» o «cuánto debe». No la uses para buscar la orden (find_order) ni para ver sus cambios en el tiempo (get_order_timeline). Requiere el order_id: si solo tienes el número o el cliente, usa antes find_order. Devuelve renglones con cantidades y precios (máximo 30, avisa si hay más), totales (subtotal, descuento, impuesto, envío, propina), pagos y saldo, cliente, dirección, método de envío y factura electrónica si ya se emitió; el correo del cliente, solo con detail=true. Ejemplo: order_id 412.',
       parameters: {
         type: 'object',
         properties: {
@@ -704,6 +704,10 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'number',
             description:
               'Identificador interno de la orden, tal como lo devuelve find_order o list_orders. No es el número de orden visible.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye el correo del cliente (por defecto false).',
           },
         },
         required: ['order_id'],
@@ -748,7 +752,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             cliente: {
               customer_id: order.customer_id ?? null,
               nombre: customerName(order),
-              email: order.users?.email ?? null,
+              ...(args.detail === true && {
+                email: order.users?.email ?? null,
+              }),
               telefono: order.users?.phone ?? null,
             },
             totales: {
@@ -3496,7 +3502,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo aplicar el lote: ${info.message}`,
-            next_step: 'Vuelve a proponer el lote para previsualizarlo de nuevo.',
+            next_step:
+              'Mira con get_order_timeline cuáles alcanzaron a cambiar antes de proponer las que falten.',
           });
         }
       },

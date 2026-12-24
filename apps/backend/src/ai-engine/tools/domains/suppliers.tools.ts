@@ -7,6 +7,7 @@ import { SupplierQueryDto } from '../../../domains/store/inventory/suppliers/dto
 import { CreateInventorySupplierDto } from '../../../domains/store/inventory/suppliers/dto/create-supplier.dto';
 import { UpdateSupplierDto } from '../../../domains/store/inventory/suppliers/dto/update-supplier.dto';
 import { describeToolError } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
 
 export interface SupplierToolDeps {
   suppliersService: SuppliersService;
@@ -344,7 +345,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
       domain: 'suppliers',
       readOnly: true,
       description:
-        'Ficha de un proveedor: contacto, datos fiscales, condiciones de pago, direcciones y productos que surte. Úsala para «¿qué me vende este proveedor?» y siempre antes de cambiarlo con manage_suppliers. No la uses para buscarlo por nombre (find_supplier) ni para saber cuánto le debes (get_supplier_summary). Requiere el número del proveedor, que sale de find_supplier. El correo solo sale con detail true. Devuelve esos datos y hasta 50 productos, con el total real.',
+        'Ficha de un proveedor: contacto, datos fiscales, condiciones de pago, direcciones y productos que surte. Úsala para «¿qué me vende este proveedor?» y siempre antes de cambiarlo con manage_suppliers. No la uses para buscarlo por nombre (find_supplier) ni para saber cuánto le debes (get_supplier_summary). Requiere el número del proveedor, que sale de find_supplier. El correo solo sale con detail true. Devuelve esos datos y 50 productos por página, con el total real.',
       parameters: {
         type: 'object',
         properties: {
@@ -362,6 +363,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             type: 'boolean',
             description: 'Incluye el correo del proveedor (por defecto false).',
           },
+          ...pageParameters(PRODUCTS_CAP),
         },
         required: ['supplier_id'],
       },
@@ -387,11 +389,17 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
           const supplier = await suppliersService.findOne(supplierId);
           const withProducts = args.include_products !== false;
           const products = withProducts
-            ? (supplier.supplier_products ?? []).map((sp: any) => ({
-                product_id: sp.product_id,
-                name: sp.products?.name ?? null,
-                sku: sp.products?.sku ?? null,
-              }))
+            ? pageRows<any>(
+                (supplier.supplier_products ?? [])
+                  .map((sp: any) => ({
+                    product_id: sp.product_id,
+                    name: sp.products?.name ?? null,
+                    sku: sp.products?.sku ?? null,
+                  }))
+                  .sort((a: any, b: any) => a.product_id - b.product_id),
+                args,
+                PRODUCTS_CAP,
+              )
             : undefined;
 
           return JSON.stringify({
@@ -412,10 +420,10 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
               direcciones: (supplier as any).addresses ?? [],
               ...(products
                 ? {
-                    productos: products.slice(0, PRODUCTS_CAP),
-                    ...(products.length > PRODUCTS_CAP && {
+                    productos: products.rows,
+                    ...(products.page.has_more && {
                       has_more: true,
-                      aviso: `Se muestran ${PRODUCTS_CAP} de ${products.length} productos: busca los demás con find_products.`,
+                      aviso: products.page.aviso,
                     }),
                   }
                 : {}),

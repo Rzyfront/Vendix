@@ -670,7 +670,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               ) {
                 return toolError(
                   `location_id inválido en la línea #${raw.id}.`,
-                  'Usa list_locations para elegir la bodega.',
+                  'Usa get_inventory_locations para elegir la bodega.',
                 );
               }
             }

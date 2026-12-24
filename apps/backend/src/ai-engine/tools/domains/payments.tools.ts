@@ -190,7 +190,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           return JSON.stringify({
             error: 'payment_id vacío.',
             next_step:
-              'Pide a la persona el número de transacción del pago; en la orden lo ves con get_order.',
+              'Pide a la persona el número de transacción del pago; no es el payment_id de get_order.',
           });
         }
 

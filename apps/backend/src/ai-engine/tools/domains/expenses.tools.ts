@@ -160,7 +160,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
       domain: 'expenses',
       readOnly: true,
       description:
-        'Lista los gastos de la tienda y deja buscar por texto, estado, categoría y fechas. Úsala para «qué gastos hay pendientes» o «cuánto gasté este mes», y antes de proponer approve_expense. No la uses para deudas con proveedores (list_payables) ni para cobros a clientes (list_receivables). No tiene requisitos. El ID de categoría para filtrar sale de las filas que devuelve; las categorías se administran en Gastos, botón Categorías. Devuelve por gasto su número, descripción, monto, estado, fecha y categoría, con el total que hay. Ejemplo: {"state":"pending","limit":20}.',
+        'Lista los gastos de la tienda y deja buscar por texto, estado, categoría y fechas. Úsala para «qué gastos hay pendientes» o «muéstrame los gastos de arriendo», y antes de proponer approve_expense. No la uses para sumar cuánto se gastó en un periodo (get_income_statement), para deudas con proveedores (list_payables) ni para cobros a clientes (list_receivables). No tiene requisitos. El ID de categoría para filtrar sale de las filas que devuelve; las categorías se administran en Gastos, botón Categorías. Devuelve por gasto su número, descripción, monto, estado, fecha y categoría, con el total que hay. Ejemplo: {"state":"pending","limit":20}.',
       parameters: {
         type: 'object',
         properties: {

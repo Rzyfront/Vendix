@@ -30,6 +30,9 @@ const LOCATION_NEXT_STEP =
 const PENDING_CASH_NEXT_STEP =
   'Dile a la persona qué órdenes siguen pendientes (list_orders) y qué quiere hacer con ellas. La caja se cierra desde el POS o con close_cash_session.';
 
+const BLOCKED_NEXT_STEP =
+  'Dile a la persona que su usuario o su plan no lo permite y que un administrador puede revisarlo. No lo intentes por otro camino.';
+
 /** Next step of a Vendix error code. Every tool named here must exist. */
 export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   CASH_SESSION_REQUIRED_001: OPEN_CASH_NEXT_STEP,
@@ -173,14 +176,15 @@ const logger = new Logger('ToolFailure');
 const SPANISH =
   /[áéíóúñ¿¡]|\b(el|la|los|las|del|de|un|una|es|está|esta|ese|esa|ya|con|que|por|para|sin|tu|su|se|al|en|solo|falta|debe|indica|hay|usa|revisa|puedes?|encontrad[oa]s?|insuficientes?|disponibles?|permitid[oa]s?|existen?|espera|demasiado|duplicad[oa]s?|bloquead[oa]s?|bloqueo|inactiv[oa]s?)\b/i;
 
+const INTERNAL =
+  /prisma|invocation|\bat .+:\d+:\d+|SELECT |ECONN|undefined|is not a function/i;
+
 /** Text a person can read as it is: Spanish, short, and not a stack or a query. */
 export function isReadableSpanish(message: string): boolean {
   return (
     message.length <= 600 &&
     SPANISH.test(message) &&
-    !/prisma|invocation|\bat .+:\d+:\d+|SELECT |ECONN|undefined|is not a function/i.test(
-      message,
-    )
+    !INTERNAL.test(message)
   );
 }
 
@@ -199,8 +203,28 @@ const errorCodeOf = (error: any): string | undefined => {
   return typeof code === 'string' ? code : undefined;
 };
 
-/** What happened, in Spanish. Internal failures never leak their text. */
+const INTERNAL_FAILURE = 'No se pudo completar por un fallo interno.';
+
+/** Leaves out the sentences that ask to try again. */
+const withoutRetry = (message: string): string =>
+  message
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !/\b(re)?int[eé]nt[ae]/i.test(sentence))
+    .join(' ');
+
+/**
+ * What happened, in Spanish. Internal failures never leak their text, and a
+ * failure of the system (5xx) never invites to repeat: a write may already
+ * have been applied, a charge included.
+ */
 export function toolErrorMessage(error: any): string {
+  const message = explainError(error);
+  return (httpStatusOf(error) ?? 0) >= 500
+    ? withoutRetry(message) || INTERNAL_FAILURE
+    : message;
+}
+
+function explainError(error: any): string {
   const code = errorCodeOf(error);
   const status = httpStatusOf(error);
   const body = error?.getResponse?.() ?? error?.response;
@@ -211,14 +235,27 @@ export function toolErrorMessage(error: any): string {
   if (translated && (!message || message === DEV_MESSAGES.get(code!)))
     return translated;
   if (message && isReadableSpanish(message)) return message;
+  // A refusal keeps its detail: it names the field, state or rule that was
+  // broken, and the general sentence of its code may name another cause.
+  const denied = status === 401 || status === 403;
+  if (
+    code &&
+    message &&
+    !denied &&
+    status !== undefined &&
+    status < 500 &&
+    !INTERNAL.test(message)
+  )
+    return status === 404
+      ? `No se encontró: ${message.slice(0, 300)}`
+      : `El sistema no aceptó los datos: ${message.slice(0, 300)}`;
   if (translated) return translated;
   if (status === 404) return 'No se encontró ese registro.';
-  if (status === 401 || status === 403)
+  if (denied)
     return 'Tu usuario no tiene permiso para esta acción.';
-  // A refusal keeps its detail: it names the field or rule that was broken.
   if (status !== undefined && status < 500 && message)
     return `El sistema no aceptó los datos: ${message.slice(0, 300)}`;
-  return 'No se pudo completar por un fallo interno.';
+  return INTERNAL_FAILURE;
 }
 
 /** Code and Spanish text of a caught error, for tools that build their own body. */
@@ -257,7 +294,12 @@ export function toolFailure(error: unknown, domain?: string): ToolFailure {
   // The person reads a general sentence; the cause stays in the server log.
   if (!refused)
     logger.error(`${domain ?? 'tool'}: ${(error as Error)?.stack ?? String(error)}`);
-  const next = refused ? toolNextStep(code, domain) : undefined;
+  // Looking the record up again does not give a permission or a plan.
+  const next = !refused
+    ? undefined
+    : [401, 402, 403].includes(status)
+      ? (toolNextStep(code) ?? BLOCKED_NEXT_STEP)
+      : toolNextStep(code, domain);
   return {
     error: toolErrorMessage(error),
     ...(refused

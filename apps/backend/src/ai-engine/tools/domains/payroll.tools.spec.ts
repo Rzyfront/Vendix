@@ -415,6 +415,25 @@ describe('payroll.tools · contrato canónico T4', () => {
       ],
     };
 
+    it('trae a todos (la verificación los compara con employee_count) y con limit va por partes', async () => {
+      const { deps, tools } = buildTools();
+      deps.payrollRunsService.findOne.mockResolvedValue({
+        ...detailRow,
+        payroll_items: Array.from({ length: 31 }, () => detailRow.payroll_items[0]),
+      });
+
+      const all = await run(tools, 'get_payroll_run', { payroll_run_id: 12 });
+      expect(all.items).toHaveLength(31);
+      expect(all.has_more).toBe(false);
+
+      const part = await run(tools, 'get_payroll_run', {
+        payroll_run_id: 12,
+        limit: 10,
+      });
+      expect(part.items).toHaveLength(10);
+      expect(part).toMatchObject({ employee_count: 31, total: 31, has_more: true });
+    });
+
     it('(b) happy: estado + totales + resumen por empleado, JSON-safe', async () => {
       const { deps, tools } = buildTools();
       deps.payrollRunsService.findOne.mockResolvedValue(detailRow);
@@ -1809,6 +1828,20 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(out.cotizantes).toBe(1);
       expect(out.content).toContain('01HEADER');
       expect(out.layout_warning).toMatch(/no está validado contra un operador/);
+    });
+
+    it('un plano grande sale entero en la primera llamada: repetirla lo registraría dos veces', async () => {
+      const { deps, tools } = buildTools();
+      const content = 'x'.repeat(20_000);
+      deps.pilaReportService.generateFlatFile.mockResolvedValue({
+        filename: 'pila.txt',
+        content,
+        cotizantes: 90,
+      });
+
+      const out = await run(tools, 'get_pila_flatfile', { year: 2026, month: 8 });
+
+      expect(out.content).toBe(content);
     });
 
     it('(a) sad: mes inválido no toca el service', async () => {

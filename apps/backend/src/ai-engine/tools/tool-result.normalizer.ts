@@ -388,7 +388,11 @@ export function normalizeToolException(
   // An uncertain write keeps "verify, do not repeat"; everything else says
   // which tool or screen resolves it.
   if (!uncertain && !context.closedCatalog) {
-    const next = toolNextStep(code, context.domain);
+    // Looking the record up again does not give a permission or a plan.
+    const next = toolNextStep(
+      code,
+      normalized.status === 'blocked' ? undefined : context.domain,
+    );
     if (next) normalized.next_action = next;
   }
   return normalized;

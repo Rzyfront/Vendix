@@ -933,9 +933,9 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Tipo de imagen no soportado. Usa JPEG, PNG, WebP, GIF, BMP, TIFF, SVG, HEIC o AVIF.',
   HELP_IMAGE_TOO_LARGE: 'La imagen supera el tamaño máximo permitido (10 MB).',
   RECIPE_NOT_FOUND: 'Receta no encontrada.',
-  TABLE_NOT_FOUND: 'No encontramos esta mesa. Vuelve a escanear el código QR.',
+  TABLE_NOT_FOUND: 'No se encontró esa mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:
-    'Necesitamos tus datos para abrir la cuenta de la mesa.',
+    'Faltan los datos del cliente para abrir la cuenta de la mesa.',
   TABLE_SESSION_ITEM_NOT_REMOVABLE:
     'La orden ya fue cobrada. Usa Reembolso para devolver el plato; la cancelación no devuelve el dinero.',
   KITCHEN_TICKET_NOT_FOUND: 'Ticket de cocina no encontrado.',

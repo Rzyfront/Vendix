@@ -509,6 +509,26 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
       expect(answer.next_step).toContain('export_subsidiary_ledger');
     });
 
+    it('con más de 50 cuentas, cuenta como mostrados solo los movimientos que envía', async () => {
+      const { deps, tools } = build();
+      deps.reportsService.getAuxiliaryLedger.mockResolvedValue({
+        ...LEDGER,
+        accounts: Array.from({ length: 60 }, () => ({
+          ...LEDGER.accounts[0],
+          lines: [LEDGER.accounts[0].lines[0]],
+        })),
+      });
+
+      const answer = await run(tools, 'get_subsidiary_ledger', { account_code: '1' });
+
+      expect(answer.accounts).toHaveLength(50);
+      expect(answer).toMatchObject({
+        accounts_total: 60,
+        movements_shown: 50,
+        movements_total: 60,
+      });
+    });
+
     it('libro topado por el servicio → lo dice; los saldos siguen siendo del rango completo', async () => {
       const { deps, tools } = build();
       deps.reportsService.getAuxiliaryLedger.mockResolvedValue({ ...LEDGER, lines_truncated: true });

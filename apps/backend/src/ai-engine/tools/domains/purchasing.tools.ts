@@ -26,7 +26,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
-import { pageInfo } from '../tool-page';
+import { pageInfo, pageRows } from '../tool-page';
 import { describeToolError } from '../tool-error-guide';
 
 export interface PurchasingToolDeps {
@@ -130,6 +130,7 @@ function compactReception(reception: any) {
         variante: item.purchase_order_item?.product_variants?.name ?? null,
         quantity_received: item.quantity_received,
       })),
+      ...omitted('items', items.length),
     }),
   };
 }
@@ -478,7 +479,7 @@ export function createPurchasingTools(
       domain: 'purchasing',
       readOnly: true,
       description:
-        'Detalle de una orden de compra: proveedor, bodega, líneas pedidas, recibidas y pendientes, pagos programados, recepciones y costos. Úsala para «muéstrame la compra 123» y siempre antes de editarla, recibirla o pagarla. No la uses para listar compras (list_purchase_orders) ni para cambiarla (manage_purchase_orders). Requiere el número interno de la orden, que sale de list_purchase_orders. Devuelve la orden con sus líneas, pagos programados, recepciones y capas de costo; lo que no cabe se cuenta como omitido.',
+        'Detalle de una orden de compra: proveedor, bodega, líneas pedidas, recibidas y pendientes, pagos programados, recepciones y costos. Úsala para «muéstrame la compra 123» y siempre antes de editarla, recibirla o pagarla. No la uses para listar compras (list_purchase_orders) ni para cambiarla (manage_purchase_orders). Requiere el número interno de la orden, que sale de list_purchase_orders. Devuelve la orden con sus líneas, pagos programados, recepciones y capas de costo; trae todas las líneas y, de lo demás, cuenta como omitido lo que no cabe.',
       parameters: {
         type: 'object',
         properties: {
@@ -495,6 +496,15 @@ export function createPurchasingTools(
             type: 'boolean',
             description:
               'Incluye el resumen de costos de la orden (por defecto true).',
+          },
+          limit: {
+            type: 'number',
+            description:
+              'Cuántas líneas traer (por defecto todas, máximo 500 si lo envías).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Desde cuál línea seguir (por defecto 0).',
           },
         },
         required: ['purchase_order_id'],
@@ -531,7 +541,17 @@ export function createPurchasingTools(
               : Promise.resolve(null),
           ]);
 
-          const lines = order.purchase_order_items ?? [];
+          // Every line by default: receiving needs each line_id, and the
+          // server checks of a purchase compare them all.
+          const lines = [...(order.purchase_order_items ?? [])].sort(
+            (a: any, b: any) => a.id - b.id,
+          );
+          const { rows: shownLines, page: linesPage } = pageRows<any>(
+            lines,
+            args,
+            lines.length,
+            500,
+          );
           const schedules = order.payment_schedules ?? [];
 
           return JSON.stringify({
@@ -539,8 +559,12 @@ export function createPurchasingTools(
               ...compactPurchaseOrder(order),
               payment_terms: order.payment_terms ?? null,
               notes: order.notes ?? null,
-              lineas: lines.slice(0, DETAIL_CAP).map(compactPurchaseOrderLine),
-              ...omitted('lineas', lines.length),
+              lineas: shownLines.map(compactPurchaseOrderLine),
+              ...(linesPage.has_more && {
+                lineas_total: linesPage.total,
+                has_more: true,
+                aviso: linesPage.aviso,
+              }),
               calendario_pagos: schedules.slice(0, DETAIL_CAP),
               ...omitted('calendario_pagos', schedules.length),
             },
@@ -555,8 +579,7 @@ export function createPurchasingTools(
             ...(withCosts
               ? Array.isArray(costSummary)
                 ? {
-                    resumen_costos: costSummary.slice(0, DETAIL_CAP),
-                    ...omitted('resumen_costos', costSummary.length),
+                    resumen_costos: costSummary,
                   }
                 : { resumen_costos: costSummary }
               : {}),

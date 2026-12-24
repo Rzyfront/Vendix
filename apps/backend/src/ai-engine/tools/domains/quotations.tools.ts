@@ -5,7 +5,7 @@ import {
 } from '../interfaces/tool.interface';
 import { QuotationsService } from '../../../domains/store/quotations/quotations.service';
 import { toolFailure } from '../tool-error-guide';
-import { pageInfo } from '../tool-page';
+import { pageInfo, pageParameters, pageRows } from '../tool-page';
 
 /**
  * Familia quotations de Vex (paso 8 del plan vex-agent).
@@ -115,9 +115,9 @@ function compactQuotation(q: Record<string, any>): Record<string, any> {
 
 function quotationDetail(
   q: Record<string, any>,
-  detail: boolean,
+  args: Record<string, any>,
 ): Record<string, any> {
-  const lines: any[] = q.quotation_items ?? [];
+  const { rows, page } = pageRows<any>(q.quotation_items, args, 50);
   return {
     ...compactQuotation(q),
     subtotal_amount: q.subtotal_amount,
@@ -125,7 +125,7 @@ function quotationDetail(
     tax_amount: q.tax_amount,
     shipping_cost: q.shipping_cost,
     notes: q.notes,
-    items: lines.slice(0, 50).map((line) => ({
+    items: rows.map((line) => ({
       product_id: line.product_id,
       product_variant_id: line.product_variant_id,
       product_name: line.product_name,
@@ -138,8 +138,10 @@ function quotationDetail(
       total_price: line.total_price,
       notes: line.notes,
     })),
-    ...(lines.length > 50 && { items_total: lines.length, has_more: true }),
-    ...(detail
+    items_total: page.total,
+    has_more: page.has_more,
+    ...(page.aviso && { aviso: page.aviso }),
+    ...(args.detail === true
       ? {
           customer_email: q.customer?.email,
           customer_phone: q.customer?.phone,
@@ -306,7 +308,7 @@ export function createQuotationTools(
       domain: 'quotations',
       readOnly: true,
       description:
-        'Muestra una cotización: estado, cliente, líneas, impuestos y totales. Úsala para «¿qué le cotizamos a Juan?» y siempre antes de enviarla, aceptarla o convertirla. No la uses para buscar o listar cotizaciones (list_quotations) ni para crear una nueva (create_quotation). Requiere el número interno de la cotización, que sale de list_quotations. Devuelve encabezado, líneas y totales; con detail=true agrega correo, teléfono, notas internas, condiciones y datos del contrato.',
+        'Muestra una cotización: estado, cliente, líneas, impuestos y totales. Úsala para «¿qué le cotizamos a Juan?» y siempre antes de enviarla, aceptarla o convertirla. No la uses para buscar o listar cotizaciones (list_quotations) ni para crear una nueva (create_quotation). Requiere el número interno de la cotización, que sale de list_quotations. Devuelve encabezado, totales y 50 líneas por página, con el total; con detail=true agrega correo, teléfono, notas internas, condiciones y datos del contrato.',
       parameters: {
         type: 'object',
         properties: {
@@ -319,6 +321,7 @@ export function createQuotationTools(
             description:
               'Agrega correo, teléfono, notas internas, condiciones y datos del contrato (por defecto false).',
           },
+          ...pageParameters(50),
         },
         required: ['quotation_id'],
       },
@@ -334,7 +337,7 @@ export function createQuotationTools(
         const found = await deps.quotationsService.findOne(id);
         return quotationDetail(
           found as unknown as Record<string, any>,
-          args.detail === true,
+          args,
         );
       }),
     },

@@ -113,7 +113,7 @@ const ENTITY_ASK: Readonly<
   },
   product: {
     ask: 'guarda la ficha técnica en el producto 90',
-    read: 'get_product',
+    read: 'find_product',
   },
 };
 

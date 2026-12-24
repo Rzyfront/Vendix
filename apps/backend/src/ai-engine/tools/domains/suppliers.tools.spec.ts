@@ -421,7 +421,7 @@ describe('suppliers.tools · O-38 find_supplier / O-41 get_supplier_summary', ()
 
       expect(answer.proveedor.productos).toHaveLength(50);
       expect(answer.proveedor.has_more).toBe(true);
-      expect(answer.proveedor.aviso).toContain('50 de 51');
+      expect(answer.proveedor.aviso).toContain('offset=50');
       expect(answer.proveedor.products_count).toBe(51);
     });
 

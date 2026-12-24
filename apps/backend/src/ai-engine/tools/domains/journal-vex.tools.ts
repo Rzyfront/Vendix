@@ -474,8 +474,9 @@ export function createJournalVexTools(
         );
         let budget = max;
         let total_lines = 0;
-        const accounts = (ledger.accounts ?? []).map((section: any) => {
-          total_lines += section.lines.length;
+        const all_accounts: any[] = ledger.accounts ?? [];
+        for (const section of all_accounts) total_lines += section.lines.length;
+        const accounts = all_accounts.slice(0, MAX_LEDGER_ACCOUNTS).map((section: any) => {
           const shown = section.lines.slice(0, Math.max(budget, 0));
           budget -= shown.length;
           return {
@@ -508,12 +509,12 @@ export function createJournalVexTools(
           cost_center: ledger.cost_center?.name ?? null,
           date_from: ledger.date_from,
           date_to: ledger.date_to,
-          accounts: accounts.slice(0, MAX_LEDGER_ACCOUNTS),
-          ...(accounts.length > MAX_LEDGER_ACCOUNTS
+          accounts,
+          ...(all_accounts.length > MAX_LEDGER_ACCOUNTS
             ? {
-                accounts_total: accounts.length,
+                accounts_total: all_accounts.length,
                 has_more: true,
-                aviso: `Se muestran ${MAX_LEDGER_ACCOUNTS} de ${accounts.length} cuentas; los totales son de todas. El detalle completo sale con export_subsidiary_ledger.`,
+                aviso: `Se muestran ${MAX_LEDGER_ACCOUNTS} de ${all_accounts.length} cuentas; los totales son de todas. El detalle completo sale con export_subsidiary_ledger.`,
               }
             : {}),
           totals: ledger.totals,
