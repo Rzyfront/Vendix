@@ -1079,14 +1079,16 @@ export class PosComponent {
   /** Con una mesa abierta el cobro abre en «Mesa»; el encabezado lo muestra igual. */
   readonly defaultSaleType = computed(() => this.resolveDefaultEntrega());
   readonly preferredPaymentMethodId = signal<string | null>(null);
-  readonly documentDate = computed(() =>
-    new Intl.DateTimeFormat('es-CO', {
+  readonly documentDate = computed(() => {
+    // Se recalcula con cada cambio de la venta: la pantalla puede quedar abierta de un día para otro.
+    this.cartState();
+    return new Intl.DateTimeFormat('es-CO', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
       timeZone: this.storeTimezone(),
-    }).format(new Date()),
-  );
+    }).format(new Date());
+  });
   readonly documentSellerOrderId = computed<number | null>(
     () => this.editingOrderIdAsNumber() ?? this.cartState()?.linkedOrderId ?? null,
   );

@@ -322,7 +322,7 @@ const CART_SAVE_POLL_MS = 50;
               </div>
             }
 
-            @if (canApplyPricingTier() && availableTiers().length > 0) {
+            @if (!isSavedOrder() && canApplyPricingTier() && availableTiers().length > 0) {
               <div class="field">
                 <label class="field__label" for="pos-document-tier">Lista de precios</label>
                 <app-selector
@@ -585,6 +585,11 @@ export class PosDocumentComponent extends PosCartComponent {
   /** Líneas que el cajero dejó en precio normal aunque la orden tenga lista. */
   private readonly normalPriceLines = new Set<string>();
 
+  private waitingToCharge = false;
+
+  /** En una orden guardada la lista de precios no se puede cambiar desde aquí. */
+  protected readonly isSavedOrder = computed(() => this.cartState().linkedOrderId != null);
+
   readonly documentTitle = computed(() => {
     if (this.isQuotationMode()) return 'Cotización';
     if (this.isLayawayMode()) return 'Plan separé';
@@ -679,9 +684,11 @@ export class PosDocumentComponent extends PosCartComponent {
     // recargar, la venta recuperada conserva la lista que tenía.
     let hadItems = false;
     effect(() => {
-      const items = this.cartState().items;
+      const { items, linkedOrderId } = this.cartState();
       untracked(() => {
-        if (items.length > 0 && !hadItems) this.restoreHeaderTier(items);
+        if (linkedOrderId != null) {
+          if (this.headerTierId() !== null) this.setHeaderTier(null);
+        } else if (items.length > 0 && !hadItems) this.restoreHeaderTier(items);
         else if (items.length === 0 && hadItems) this.setHeaderTier(null);
         hadItems = items.length > 0;
         this.forgetNormalPriceLines(items);
@@ -816,6 +823,7 @@ export class PosDocumentComponent extends PosCartComponent {
 
   /** El POS aplicó o quitó la lista del cliente en las líneas: arriba se ve igual. */
   onCustomerTierApplied(tierId: number | null): void {
+    if (this.isSavedOrder()) return;
     const items = this.cartState().items.filter((item) => !item.isPriceOverridden);
     const current = this.headerTierId();
     if (tierId === null) {
@@ -970,11 +978,14 @@ export class PosDocumentComponent extends PosCartComponent {
 
   /** En una orden guardada, el precio que se acaba de escribir se guarda primero. */
   private async emitScannedCode(code: string): Promise<void> {
-    while (this.cartService.loading()) {
+    await this.cartSaved();
+    if (!this.destroyRef.destroyed) this.codeScanned.emit(code);
+  }
+
+  private async cartSaved(): Promise<void> {
+    while (this.cartService.loading() && !this.destroyRef.destroyed) {
       await new Promise((resolve) => setTimeout(resolve, CART_SAVE_POLL_MS));
-      if (this.destroyRef.destroyed) return;
     }
-    this.codeScanned.emit(code);
   }
 
   // ── Teclado ──────────────────────────────────────────────────────────────
@@ -993,7 +1004,7 @@ export class PosDocumentComponent extends PosCartComponent {
         this.focusActiveQuantity();
         return true;
       case 'F9':
-        this.runPrimaryAction();
+        void this.runPrimaryAction();
         return true;
       default:
         break;
@@ -1018,11 +1029,21 @@ export class PosDocumentComponent extends PosCartComponent {
     }
   }
 
-  private runPrimaryAction(): void {
-    if (this.isEmpty() || this.isCharging()) return;
+  private async runPrimaryAction(): Promise<void> {
+    if (this.isEmpty() || this.isCharging() || this.waitingToCharge) return;
     // Un precio o una nota a medio escribir se guarda antes de seguir.
     const active = document.activeElement as HTMLElement | null;
     if (active && this.documentHost.nativeElement.contains(active)) active.blur();
+    if (this.cartService.loading()) {
+      // En una orden guardada el precio viaja al servidor: se cobra cuando quedó.
+      const before = this.cartService.getCurrentState();
+      this.waitingToCharge = true;
+      await this.cartSaved();
+      this.waitingToCharge = false;
+      // Si el servidor lo rechazó, el carrito no cambió: el cajero lo revisa antes de cobrar.
+      if (this.destroyRef.destroyed || this.cartService.getCurrentState() === before) return;
+      if (this.isEmpty() || this.isCharging()) return;
+    }
     if (this.isQuotationMode()) this.quote.emit();
     else if (this.isLayawayMode()) this.layaway.emit();
     else if (this.hasFinancialSplit()) this.chargeAccounts.emit();

@@ -660,6 +660,59 @@ describe('Venta en tabla (QUI-1224)', () => {
     expect(cart.getCurrentState().items.map((item) => item.finalPrice)).toEqual([11900, 5000]);
   });
 
+  it('en una orden guardada no ofrece lista de precios ni conserva la de la venta anterior', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    const cart = TestBed.inject(PosCartService);
+    doc.headerOpen.set(true);
+    await fixture.componentInstance.search().onAddToCart(tiered(RICE, WHOLESALE.id));
+    await settle(fixture);
+    const field = () => fixture.nativeElement.querySelector('label[for="pos-document-tier"]');
+    doc.onHeaderTierChange(WHOLESALE.id);
+    await settle(fixture);
+    expect(field()).not.toBeNull();
+    expect(doc.headerSummary()).toContain('Mayorista');
+
+    cart.cartState.set({ ...cart.getCurrentState(), linkedOrderId: 90 });
+    await settle(fixture);
+    expect(field()).toBeNull();
+    expect(doc.headerTierId()).toBeNull();
+    expect(doc.headerSummary()).not.toContain('Mayorista');
+    doc.onCustomerTierApplied(WHOLESALE.id);
+    expect(doc.headerTierId()).toBeNull();
+
+    // La siguiente venta nueva la vuelve a ofrecer, en precio normal.
+    cart.cartState.set({ ...cart.getCurrentState(), items: [], linkedOrderId: null });
+    await settle(fixture);
+    expect(field()).not.toBeNull();
+    expect(doc.headerTierId()).toBeNull();
+  });
+
+  it('F9 espera a que se guarde el precio de una orden guardada y no cobra si se rechaza', async () => {
+    const fixture = await mount(SaleHost);
+    const host = fixture.componentInstance;
+    const cart = TestBed.inject(PosCartService);
+    await host.search().onAddToCart(OIL);
+    await settle(fixture);
+    const f9 = () => host.document().handleShortcut(new KeyboardEvent('keydown', { key: 'F9' }));
+
+    cart.loading.set(true);
+    f9();
+    f9();
+    await pause();
+    expect(host.charged).toBe(0);
+    cart.cartState.set({ ...cart.getCurrentState() });
+    cart.loading.set(false);
+    await pause();
+    expect(host.charged).toBe(1);
+
+    cart.loading.set(true);
+    f9();
+    cart.loading.set(false);
+    await pause();
+    expect(host.charged).toBe(1);
+  });
+
   it('Supr sostenida borra una sola línea', async () => {
     const fixture = await mount(SaleHost);
     const doc = fixture.componentInstance.document();
