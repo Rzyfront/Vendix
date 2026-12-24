@@ -100,11 +100,19 @@ function setup(names: Record<string, Partial<RegisteredTool>>) {
     } as never,
   );
   Object.assign(agent, { scheduler });
-  const turn = (context: ReturnType<typeof owner>, calls: AIToolCall[]) =>
+  const turn = (
+    context: ReturnType<typeof owner>,
+    calls: AIToolCall[],
+    ...nextSteps: AIToolCall[][]
+  ) =>
     RequestContextService.runIsolated(context, async () => {
       const conversation = context.store_id;
       db.seedConversation(conversation, context);
-      queues.set(context.store_id, [answer(calls), answer()]);
+      queues.set(context.store_id, [
+        answer(calls),
+        ...nextSteps.map((step) => answer(step)),
+        answer(),
+      ]);
       const session = (await sessions.open(
         conversation,
         'vex',
@@ -115,15 +123,15 @@ function setup(names: Record<string, Partial<RegisteredTool>>) {
         goal: 'Consulta registros existentes, no crees nuevos.',
         agent_key: 'vex',
         conversation_id: conversation,
-        max_iterations: 3,
+        max_iterations: 3 + nextSteps.length,
         timeout_ms: 10000,
         durable: session,
       });
       for (let n = await stream.next(); !n.done; n = await stream.next())
         chunks.push(n.value);
-      const toolMessages = sent
-        .get(context.store_id)![1]
-        .filter((message) => message.role === 'tool');
+      const toolMessages = (sent.get(context.store_id)![1] ?? []).filter(
+        (message) => message.role === 'tool',
+      );
       return { chunks, toolMessages };
     });
   return { scheduler, turn };
@@ -269,6 +277,65 @@ describe('mixed groups of calls in one step of the agent', () => {
     expect(toolMessages.every((m) => String(m.content).includes('read'))).toBe(
       true,
     );
+  });
+});
+
+describe('what is left open by an earlier step', () => {
+  const steps = (first: AIToolCall): [AIToolCall[], AIToolCall[]] => [
+    [first],
+    [call('list_orders'), call('list_payables')],
+  ];
+  const probe = () => {
+    let active = 0;
+    let peak = 0;
+    const handler = async () => {
+      peak = Math.max(peak, ++active);
+      await tick();
+      active--;
+      return '{}';
+    };
+    return { handler, peak: () => peak };
+  };
+
+  it('a list with more rows does not turn the parallel reads off', async () => {
+    const { handler, peak } = probe();
+    const { turn } = setup({
+      list_products: {
+        handler: async () => '{"rows":[1],"truncated":true}',
+      },
+      list_orders: { handler },
+      list_payables: { handler },
+    });
+    await turn(STORE, ...steps(call('list_products')));
+    expect(peak()).toBe(2);
+  });
+
+  it('a real failure still does', async () => {
+    const { handler, peak } = probe();
+    const { turn } = setup({
+      get_order: { handler: async () => '{"error":"No existe."}' },
+      list_orders: { handler },
+      list_payables: { handler },
+    });
+    await turn(STORE, ...steps(call('get_order', { order_id: 1 })));
+    expect(peak()).toBe(1);
+  });
+
+  it('an announced step is always closed, even if the turn stops first', async () => {
+    const { turn, scheduler } = setup({
+      list_orders: {
+        handler: async () =>
+          '{"error":"Sin acceso.","status":"blocked","statusCode":403}',
+      },
+      list_payables: { handler: async () => '{}' },
+    });
+    jest
+      .spyOn(scheduler, 'executeBatch')
+      .mockRejectedValue(new ToolSchedulerError('SCHEDULER_CONTEXT', 'x'));
+    const calls = [call('list_orders'), call('list_payables')];
+    const { chunks } = await turn(STORE, calls);
+    expect(ids(chunks, 'tool_call')).toEqual(calls.map((c) => c.id));
+    expect(ids(chunks, 'tool_result')).toEqual(calls.map((c) => c.id));
   });
 });
 

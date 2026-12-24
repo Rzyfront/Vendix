@@ -28,6 +28,12 @@ interface ReadManySpec {
 
 const MAX_IDS = 20;
 const MAX_PERIODS = 6;
+/**
+ * Room for the elements of one answer. With the envelope the agent loop adds it
+ * stays under `WHOLE_LIST_MAX_CHARS`, so the model always gets the list whole:
+ * past that it would be stored and re-read page by page.
+ */
+export const READ_MANY_ROOM_CHARS = 14_500;
 
 const ids = (
   key: string,
@@ -116,7 +122,7 @@ function readMany(tool: RegisteredTool, spec: ReadManySpec): RegisteredTool {
 
   return {
     ...tool,
-    description: `${tool.description} Para varios ${noun}, pasa ${list} (hasta ${max}) en UNA sola llamada en vez de repetirla.`,
+    description: `${tool.description} Para varios ${noun}, pasa ${list} (hasta ${max}) en UNA sola llamada en vez de repetirla. Si no caben todos, pending_${list} trae los que faltan por pedir.`,
     parameters: {
       ...schema,
       properties: {
@@ -182,6 +188,9 @@ function readMany(tool: RegisteredTool, spec: ReadManySpec): RegisteredTool {
           `Parte la lista en grupos de ${max}.`,
         );
 
+      // Characters read so far. Once they no longer fit, the rest is not read.
+      let used = 0;
+      const size = (item: unknown) => JSON.stringify(item).length + 1;
       const readOne = (
         input: Record<string, unknown>,
       ): Promise<Record<string, unknown>> =>
@@ -201,20 +210,43 @@ function readMany(tool: RegisteredTool, spec: ReadManySpec): RegisteredTool {
               : { error: 'No se pudo consultar. Reintenta solo este.' };
           }
         });
-      const results = await mapWithConcurrency(
+      const read = await mapWithConcurrency(
         elements,
         spec.serial ? 1 : parallelReadsCap('OBJECTIVE'),
-        async (element): Promise<Record<string, unknown>> => {
+        async (element): Promise<Record<string, unknown> | null> => {
+          if (used > READ_MANY_ROOM_CHARS) return null;
           const own = byId
             ? { [key]: element }
             : (element as Record<string, unknown>);
-          return { ...own, ...(await readOne({ ...shared, ...own })) };
+          const item = { ...own, ...(await readOne({ ...shared, ...own })) };
+          if (size(item) <= READ_MANY_ROOM_CHARS) used += size(item);
+          return item;
         },
       );
 
+      // Complete elements only, in the order asked, while they fit. One that
+      // does not fit even alone is left out: asked by itself it is delivered,
+      // and the usual compaction gives the model a reader for it.
+      const results: Array<Record<string, unknown>> = [];
+      const pending: unknown[] = [];
+      let room = READ_MANY_ROOM_CHARS;
+      let full = false;
+      read.forEach((item, index) => {
+        const alone = elements.length === 1;
+        const oversized = !!item && size(item) > READ_MANY_ROOM_CHARS;
+        if (item && !oversized && size(item) > room) full = true;
+        if (item && (alone || (!oversized && !full))) {
+          results.push(item);
+          room -= size(item);
+        } else {
+          pending.push(elements[index]);
+          if (!item) full = true;
+        }
+      });
+
       const errors = results.filter(failed);
       // Nothing came back: an error like a single read's, not an empty success.
-      if (errors.length === results.length) {
+      if (!pending.length && errors.length === results.length) {
         const { error, error_code, next_step } = errors[0];
         return JSON.stringify({
           error: `No se pudo consultar ninguno de los ${results.length} ${noun}: ${String(error)}`,
@@ -226,7 +258,7 @@ function readMany(tool: RegisteredTool, spec: ReadManySpec): RegisteredTool {
       }
       return JSON.stringify({
         read_many: true,
-        requested: results.length,
+        requested: elements.length,
         found: results.length - errors.length,
         ...(errors.length && {
           failed: errors.length,
@@ -237,6 +269,15 @@ function readMany(tool: RegisteredTool, spec: ReadManySpec): RegisteredTool {
           ({ result }) =>
             (result as { truncated?: unknown } | null)?.truncated === true,
         ) && { truncated: true }),
+        // Not `truncated`: what came is complete, the rest was just not asked.
+        ...(pending.length && {
+          [`pending_${list}`]: pending,
+          next_step: `Faltan ${pending.length} de ${elements.length} ${noun} que no cupieron: están en pending_${list}. ${
+            results.length > 1
+              ? `Pídelos ahora con ${list} en grupos de hasta ${results.length}, todos en un mismo paso`
+              : 'Pídelos ahora de a uno, todos en un mismo paso'
+          }; no los des por revisados.`,
+        }),
         results,
       });
     },

@@ -1,14 +1,23 @@
 import type { RegisteredTool } from './interfaces/tool.interface';
 
-/** Same switches as `ToolSchedulerService`: setting them to 1 turns this off. */
+/**
+ * Same switches as `ToolSchedulerService`: setting them to 1 turns this off. A
+ * small database pool lowers them the same way, so lists and previews never
+ * take every connection.
+ */
 export function parallelReadsCap(scope: 'OBJECTIVE' | 'GLOBAL'): number {
   const fallback = scope === 'OBJECTIVE' ? 3 : 6;
   const value = Number(
     process.env[`AI_PARALLEL_READS_${scope}_CAP`] ?? fallback,
   );
-  return Number.isSafeInteger(value) && value > 0
-    ? Math.min(value, fallback)
-    : fallback;
+  const cap =
+    Number.isSafeInteger(value) && value > 0
+      ? Math.min(value, fallback)
+      : fallback;
+  const pool = Number(process.env.DATABASE_POOL_MAX);
+  if (!Number.isSafeInteger(pool) || pool <= 0) return cap;
+  const share = scope === 'OBJECTIVE' ? Math.floor(pool / 2) : pool - 1;
+  return Math.min(cap, Math.max(1, share));
 }
 
 /**

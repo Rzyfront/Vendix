@@ -11,6 +11,7 @@ import {
 } from './read-many';
 import { isWholeListRead } from './surface-tools';
 import { validateToolArgs } from './tool-args.validator';
+import { normalizeToolResult } from './tool-result.normalizer';
 import { collectToolCatalog } from './tool-catalog.test-helper';
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -147,6 +148,76 @@ describe('withReadMany', () => {
     });
     expect(mixed.error_code).toBe('INVALID_ARGS');
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  /** The shape of a real `get_order`: about 1.3k characters with 3 products. */
+  const order = (id: number, products: number) => ({
+    orden: {
+      order_id: id,
+      numero: `POS-${id}`,
+      estado: 'finished',
+      x: 'o'.repeat(560),
+    },
+    items: Array.from({ length: products }, (_, i) => ({
+      product_id: i,
+      producto: 'p'.repeat(170),
+    })),
+  });
+  /** What the agent loop measures: the answer inside its envelope. */
+  const enveloped = (raw: string) =>
+    JSON.stringify(normalizeToolResult(raw, { evidenceRef: 'tool_call:c1' }));
+
+  it.each([
+    ['15 orders of 3 products', 15, () => JSON.stringify(order(1, 3)), 2],
+    ['20 orders of 3 products', 20, () => JSON.stringify(order(1, 3)), 2],
+    ['20 orders of 6 products', 20, () => JSON.stringify(order(1, 6)), 3],
+    ['20 customers', 20, () => JSON.stringify({ h: 'c'.repeat(2900) }), 5],
+  ])(
+    '%s: every answer reaches the model whole and none is lost',
+    async (_name, count, body, maxCalls) => {
+      const tool = orderTool(async () => body());
+      let left = Array.from({ length: count }, (_, i) => i + 1);
+      const seen: number[] = [];
+      let calls = 0;
+      while (left.length) {
+        calls++;
+        const raw = await tool.handler!({ order_ids: left }, ctx());
+        expect(isWholeListRead('get_order', enveloped(raw))).toBe(true);
+        const out = JSON.parse(raw);
+        expect(out.truncated).toBeUndefined();
+        expect(out.requested).toBe(left.length);
+        seen.push(...out.results.map((r: { order_id: number }) => r.order_id));
+        left = out.pending_order_ids ?? [];
+        if (left.length) {
+          expect(out.next_step).toContain('pending_order_ids');
+          expect(out.next_step).toContain(`hasta ${out.results.length}`);
+        }
+      }
+      expect(seen).toEqual(Array.from({ length: count }, (_, i) => i + 1));
+      expect(calls).toBeLessThanOrEqual(maxCalls);
+    },
+  );
+
+  it('stops reading when the answer is full', async () => {
+    const handler = jest.fn(async () => JSON.stringify('x'.repeat(5000)));
+    const out = await run(orderTool(handler), {
+      order_ids: Array.from({ length: 20 }, (_, i) => i + 1),
+    });
+    expect(out.results).toHaveLength(2);
+    expect(out.pending_order_ids).toHaveLength(18);
+    expect(handler.mock.calls.length).toBeLessThanOrEqual(6);
+  });
+
+  it('one that does not fit even alone is left for its own call', async () => {
+    const tool = orderTool(async (args) =>
+      JSON.stringify('x'.repeat(args.order_id === 1 ? 20_000 : 10)),
+    );
+    const out = await run(tool, { order_ids: [1, 2, 3] });
+    expect(out.found).toBe(2);
+    expect(out.pending_order_ids).toEqual([1]);
+    const alone = await run(tool, { order_ids: [1] });
+    expect(alone.results[0].result).toHaveLength(20_000);
+    expect(alone.pending_order_ids).toBeUndefined();
   });
 
   it('three at a time per list and six in the whole worker', async () => {

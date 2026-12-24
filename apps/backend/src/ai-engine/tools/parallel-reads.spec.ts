@@ -89,8 +89,14 @@ describe('parallel reads · audited list', () => {
 });
 
 describe('readInOrder', () => {
+  const pool = process.env.DATABASE_POOL_MAX;
+  beforeEach(() => {
+    delete process.env.DATABASE_POOL_MAX;
+  });
   afterEach(() => {
     delete process.env.AI_PARALLEL_READS_OBJECTIVE_CAP;
+    if (pool === undefined) delete process.env.DATABASE_POOL_MAX;
+    else process.env.DATABASE_POOL_MAX = pool;
   });
   const collect = async <T>(source: AsyncGenerator<T>) => {
     const out: T[] = [];
@@ -134,6 +140,20 @@ describe('readInOrder', () => {
       if (item === 1) break;
     expect(read).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    ['1', 1, 1],
+    ['4', 2, 3],
+    ['20', 3, 6],
+    ['x', 3, 6],
+  ])(
+    'a database pool of %s lowers the caps to %i and %i',
+    (max, objective, global) => {
+      process.env.DATABASE_POOL_MAX = max;
+      expect(parallelReadsCap('OBJECTIVE')).toBe(objective);
+      expect(parallelReadsCap('GLOBAL')).toBe(global);
+    },
+  );
 
   it('the cap only goes down; 1 is one at a time', async () => {
     process.env.AI_PARALLEL_READS_OBJECTIVE_CAP = '50';

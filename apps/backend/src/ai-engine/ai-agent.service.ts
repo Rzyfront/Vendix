@@ -3626,22 +3626,22 @@ export class AIAgentService {
             !/^(ui_|vex_|search_|load_playbook|load_recipe)/.test(tool.name) &&
             !isReversalToolCall(tool.name, JSON.stringify(call.arguments)) &&
             // Its own list takes the slots of the objective.
-            !isReadManyCall(tool.name, call.arguments)
+            !isReadManyCall(tool.name, call.arguments) &&
+            // A failure still open, or this same call with its page pending:
+            // the serial circuit decides call by call.
+            !recoveryPolicy.holdsParallelRead(
+              recoveryState,
+              tool.name,
+              call.arguments,
+            )
           );
         };
         /**
          * The audited reads that start at this call and can go out together.
-         * Fewer than two, or a failure still open in the recovery policy, and
-         * the serial circuit keeps deciding call by call.
+         * Fewer than two, and the serial circuit keeps deciding call by call.
          */
         const parallelRunFrom = (callId: string): ScheduledToolCall[] => {
-          if (
-            parallelResults.has(callId) ||
-            announcedCalls.has(callId) ||
-            recoveryState?.failures.some((f) => !f.resolved) ||
-            recoveryState?.unknown_effect ||
-            recoveryState?.exhausted
-          )
+          if (parallelResults.has(callId) || announcedCalls.has(callId))
             return [];
           const start = validCalls.findIndex((c) => c.call_id === callId);
           if (start < 0) return [];
@@ -3831,7 +3831,21 @@ export class AIAgentService {
           const toolName = this.toolRegistry.canonicalName(
             toolCall.function.name,
           );
-          if (semanticHalt && !parallelResults.has(toolCall.id)) break;
+          if (semanticHalt && !parallelResults.has(toolCall.id)) {
+            if (!announcedCalls.has(toolCall.id)) break;
+            // Its start was already shown (the group fell back to one by one):
+            // close that step instead of leaving it running on screen.
+            yield {
+              type: 'tool_result',
+              tool: {
+                id: toolCall.id,
+                name: toolName,
+                summary: 'No se consultó: el turno se detuvo antes.',
+                failed: true,
+              },
+            };
+            continue;
+          }
           if (
             params.durable &&
             (pendingConfirmation || vexProposals.length > 0)
