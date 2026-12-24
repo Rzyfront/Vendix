@@ -1,0 +1,111 @@
+/**
+ * QUI-1349 — groups the free text saved when something is cancelled or
+ * refunded. The saved text is never changed: it is only read into one of these
+ * groups, so old hand-written reasons («no la quiere», «cambio») add up with
+ * the ones picked from the list.
+ *
+ * The labels a person picks live in the frontend
+ * (`shared/constants/cancel-reasons.constant.ts`); the first rule of each group
+ * must keep recognizing them.
+ */
+export const REVERSAL_REASON_CATEGORIES = [
+  'customer_change',
+  'service_error',
+  'out_of_stock',
+  'delay',
+  'bad_condition',
+  'duplicate',
+  'test',
+  'other',
+  'automatic',
+  'none',
+] as const;
+
+export type ReversalReasonCategory = (typeof REVERSAL_REASON_CATEGORIES)[number];
+
+export const REVERSAL_REASON_LABELS: Record<ReversalReasonCategory, string> = {
+  customer_change: 'Cliente cambió de opinión',
+  service_error: 'Error al tomar o cobrar el pedido',
+  out_of_stock: 'Agotado',
+  delay: 'Demora',
+  bad_condition: 'Producto en mal estado',
+  duplicate: 'Pedido o cobro doble',
+  test: 'Prueba',
+  other: 'Otro',
+  automatic: 'Automática del sistema',
+  none: 'Sin motivo',
+};
+
+/** Lowercase, without accents and with single spaces. */
+export function normalizeReason(text: string | null | undefined): string {
+  return (text ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Texts the system writes by itself, or that say nothing about the cause. */
+const NO_REASON = new Set([
+  'cancelado',
+  'cancelada',
+  'cancelar',
+  'cancelacion',
+  'cancelado en cocina',
+  'cancelada desde el listado de ordenes',
+  'cancelado desde panel de administracion',
+  'legacy: cancelacion via removeitem',
+  'devolucion',
+  'reembolso',
+  'sin motivo',
+  'ninguno',
+  'na',
+  'n/a',
+]);
+
+/** Order matters: the first rule that matches wins. */
+const RULES: ReadonlyArray<[ReversalReasonCategory, RegExp]> = [
+  ['automatic', /cancelacion automatica|no completado en \d+ hora|pago rechazado|la cuenta de la mesa se cobro de otra forma/],
+  ['other', /^otr[oa]s?\b/],
+  ['test', /\b(pruebas?|probando|test(ing|eo)?|qa|e2e|demo)\b/],
+  ['duplicate', /\bdobles?\b|duplicad|repetid|dos veces/],
+  ['out_of_stock', /agotad|\bno (hay|habia|tenemos|teniamos|queda|quedan|quedaba)\b|sin (stock|existencia|inventario)|se acab(o|aron)|se termino/],
+  ['delay', /demor|tardanza|\btard(o|aron|a|e)\b|mucho tiempo|muy lent/],
+  ['bad_condition', /mal estado|danad|defectuos|\bmosca|\bfri[oa]s?\b|\bcrud[oa]s?\b|quemad|cabello|vencid|se cayo|\bcayo\b|calidad|insatisfech|mal sabor|salad[oa]/],
+  ['service_error', /\berror|equivoc|incorrect|\bmal (digitad|marcad|tomad|pedid|cobrad)|no era|digitad/],
+  ['customer_change', /cambi(o|ar|aron) de (opinion|idea|parecer|producto|plato|pedido)|^cambi(o|ar|a)$|\bno (lo|la|los|las)? ?(quier|quis|queri|dese)|\bya no\b|arrepinti|desisti|\bse (fue|fueron)\b|no (le|les) gust|cliente (cancelo|cancela|no|se|cambi|pidio|decidio)|lo cambi/],
+];
+
+export function classifyReversalReason(
+  text: string | null | undefined,
+): ReversalReasonCategory {
+  const reason = normalizeReason(text);
+  if (!reason || !/[a-z]/.test(reason) || NO_REASON.has(reason)) return 'none';
+  for (const [category, pattern] of RULES) {
+    if (pattern.test(reason)) return category;
+  }
+  return 'other';
+}
+
+/** Written by hand but without meaning: «asdf», «xxx», «...», «kk». */
+export function isMeaninglessReason(text: string | null | undefined): boolean {
+  const reason = normalizeReason(text).replace(/^otr[oa]s?\s*[:.,-]?\s*/, '');
+  const raw = normalizeReason(text);
+  if (!raw) return false;
+  const letters = reason.replace(/[^a-z]/g, '');
+  if (letters.length < 3) return true;
+  if (/^(.)\1+$/.test(letters)) return true;
+  if (!/[aeiou]/.test(letters)) return true;
+  return /^(asd|sdf|dfg|qwe|wer|zxc|jkl|hjk)[a-z]{0,5}$/.test(letters);
+}
+
+/** Support or clean-up work written in the reason itself. */
+export function isSupportReason(text: string | null | undefined): boolean {
+  return /\bsoporte\b|masiv|limpieza|depuraci|cleanup/.test(normalizeReason(text));
+}
+
+/** Written by the system itself (`…: cancelación automática`), never by a person. */
+export function isSystemReason(text: string | null | undefined): boolean {
+  return /: cancelacion automatica$/.test(normalizeReason(text));
+}
