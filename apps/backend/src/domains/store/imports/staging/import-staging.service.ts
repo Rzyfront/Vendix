@@ -26,6 +26,7 @@ import { ImportStagingValidationService } from './import-staging-validation.serv
 import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
 import {
+  answerFormat,
   applyStructural,
   autoMapColumns,
   columnEntry,
@@ -36,6 +37,7 @@ import {
   readRaw,
   splitPartsOf,
   validateLayoutOps,
+  type CompiledLayout,
   type StagingColumn,
 } from './staging-layout';
 import {
@@ -455,16 +457,7 @@ export class ImportStagingService {
     return this.access.edit(run, body.revision, async (bumped) => {
       // Parts of each split: the widest row decides.
       const layout = compileLayout(ops);
-      for (const split of layout.splits) {
-        let parts = 2;
-        await this.forEachRow(run.id, tableId, async (rows) => {
-          for (const row of rows) {
-            const base = applyStructural(readRaw(row.raw).cells, layout);
-            parts = Math.max(parts, splitPartsOf(base[split.col] ?? '', split.separator));
-          }
-        });
-        split.parts = parts;
-      }
+      await this.countSplitParts(run.id, tableId, layout);
 
       let edits_lost = 0;
       if (structuralChanged) {
@@ -727,7 +720,7 @@ export class ImportStagingService {
 
   /**
    * `PATCH …/decisions/:id`: the person's answer. Cards that change the table
-   * (target, movement, column, `column_movement`, duplicates, reactivation)
+   * (target, movement, column, `column_movement`, format, duplicates, reactivation)
    * apply it and revalidate.
    */
   async decide(
@@ -785,6 +778,19 @@ export class ImportStagingService {
             return { ...c, movement: undefined, field: null, decided_by: 'user' };
           });
           await this.saveColumns(run.id, table.id, next);
+          await this.validation.revalidateTable(bumped, table.id);
+        } else if (card.kind === 'format' && column !== null && /^\d+$/.test(column)) {
+          // Same outcome as `PATCH …/layout`: the answer changes how the column is read.
+          const details = record(record(card.suggested).details);
+          const ops = answerFormat(readLayoutOps(table.layout_ops), Number(column), body.value, details);
+          await this.countSplitParts(run.id, table.id, compileLayout(ops));
+          await this.prisma.import_tables.updateMany({
+            where: { id: table.id, run_id: run.id },
+            data: { layout_ops: ops.length ? json(ops) : Prisma.DbNull },
+          });
+          const columns = await this.view.columnsOf(bumped, { ...table, layout_ops: ops });
+          const split = ops.some((op) => op.op === 'split' && op.col === Number(column));
+          await this.saveColumns(run.id, table.id, columns.filter((c) => split || c.split_of !== Number(column)));
           await this.validation.revalidateTable(bumped, table.id);
         } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
           // Same outcome as `PATCH …/relation` with `to_target: null`.
@@ -855,6 +861,20 @@ export class ImportStagingService {
       out.push(...view.rows.filter((v) => refs.includes(v.row_ref)));
     }
     return out;
+  }
+
+  /** Parts of each split: the widest row decides (written on the op). */
+  private async countSplitParts(runId: number, tableId: bigint, layout: CompiledLayout): Promise<void> {
+    for (const split of layout.splits) {
+      let parts = 2;
+      await this.forEachRow(runId, tableId, async (rows) => {
+        for (const row of rows) {
+          const base = applyStructural(readRaw(row.raw).cells, layout);
+          parts = Math.max(parts, splitPartsOf(base[split.col] ?? '', split.separator));
+        }
+      });
+      split.parts = parts;
+    }
   }
 
   private async forEachRow(runId: number, tableId: bigint, fn: (rows: StagingRowRecord[]) => Promise<void>): Promise<void> {

@@ -1,3 +1,4 @@
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { FieldSpec } from '../contracts/imports-contract';
 
 /** Rows one `drop_rows` op may name (bounded `IN`, §7.6). */
@@ -264,8 +265,11 @@ export function canonicalNumberText(value: number | string): string {
   return /^[-+]?\d+\.\d{3}$/.test(text) ? `${text}0` : text;
 }
 
-function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>): string {
-  let text = value;
+/** `written`: the text of the file, when `value` is already a reading of it. */
+function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>, written?: string): string {
+  // The separator the person chose is the one of the FILE: on «1234.5», read
+  // from «1.234,50», a decimal comma would give 12345.
+  let text = op.decimal && written !== undefined && /^[-+]?[\d.,\s]+$/.test(written) ? written : value;
   if (!text) return text;
   if (op.unit) {
     const unit = op.unit.toLowerCase();
@@ -312,10 +316,79 @@ export function layoutRow(
   }
   for (const op of layout.parses) {
     const ref = columnRef(op.col);
-    if (values[ref] !== undefined) values[ref] = parseValue(values[ref], op);
+    if (values[ref] === undefined) continue;
+    // A merge or a split leaves another text in the column.
+    const whole = !layout.merges.length && !layout.splits.some((s) => s.col === op.col);
+    values[ref] = parseValue(values[ref], op, whole ? raw.file?.[ref] : undefined);
   }
   for (const [ref, value] of Object.entries(raw.edits ?? {})) values[ref] = value;
   return values;
+}
+
+/** The row as the file says it, by base column: neither how it was read nor the person's edits. */
+export function fileCells(raw: StagingRaw, layout: CompiledLayout): string[] {
+  return applyStructural(
+    raw.cells.map((cell, i) => raw.file?.[columnRef(i)] ?? cell),
+    layout,
+  );
+}
+
+/**
+ * The ops of a table once the person answers a `format` card (§7.7). The
+ * answer goes in as made by hand (no `suggested_by`), in place of whatever
+ * the column had for the same question; `keep` only takes that away.
+ */
+export function answerFormat(
+  ops: readonly StagingLayoutOp[],
+  col: number,
+  value: string,
+  details: { separator?: unknown; unit?: unknown },
+): StagingLayoutOp[] {
+  if (value === 'split' || value === 'keep' || value === 'strip') {
+    const { separator, unit } = details;
+    const kind = typeof separator === 'string' ? 'split' : 'unit';
+    const rest = ops.filter(
+      (op) => !((op.op === 'split' || op.op === 'parse') && op.col === col && (kind === 'split' ? op.op === 'split' : op.op === 'parse' && op.unit !== undefined)),
+    );
+    if (value === 'split' && typeof separator === 'string') {
+      return [...rest, { op: 'split', col, separator: isSeparator(separator) ? separator : { text: separator } }];
+    }
+    return value === 'strip' && typeof unit === 'string' ? [...rest, { op: 'parse', col, unit }] : rest;
+  }
+  const answer =
+    value === 'dmy' || value === 'mdy' || value === 'ymd'
+      ? { date_order: value as 'dmy' | 'mdy' | 'ymd' }
+      : value === 'comma' || value === 'dot'
+        ? { decimal: value === 'comma' ? (',' as const) : ('.' as const) }
+        : null;
+  if (!answer) return [...ops];
+  const mine = ops.filter((op): op is Extract<StagingLayoutOp, { op: 'parse' }> => op.op === 'parse' && op.col === col);
+  const merged = Object.assign({}, ...mine, { op: 'parse', col }, answer) as Extract<StagingLayoutOp, { op: 'parse' }>;
+  delete merged.suggested_by;
+  return [...ops.filter((op) => !(op.op === 'parse' && op.col === col)), merged];
+}
+
+/** Old column position → new one, by header (`column_map` of the table a corrected file replaces). */
+export function columnsByHeader(
+  before: readonly { column_index?: unknown; header?: unknown }[],
+  after: readonly { index: number; header_key: string }[],
+): Map<number, number> {
+  const free = new Map<string, number[]>();
+  for (const column of after) free.set(column.header_key, [...(free.get(column.header_key) ?? []), column.index]);
+  const out = new Map<number, number>();
+  for (const entry of before) {
+    if (typeof entry.column_index !== 'number') continue;
+    const index = free.get(headerKey(String(entry.header ?? '')))?.shift();
+    if (index !== undefined) out.set(entry.column_index, index);
+  }
+  return out;
+}
+
+/** A column ref (`"3"`, `"~3"`, `"~3.2"`) at the new position of its base column; `null` when it is gone. */
+export function movedRef(ref: string, at: ReadonlyMap<number, number>): string | null {
+  const match = /^(~?)(\d+)(\.\d+)?$/.exec(ref);
+  const index = match ? at.get(Number(match[2])) : undefined;
+  return match && index !== undefined ? `${match[1]}${index}${match[3] ?? ''}` : null;
 }
 
 // ─── Columns of a table ─────────────────────────────────────────────────────

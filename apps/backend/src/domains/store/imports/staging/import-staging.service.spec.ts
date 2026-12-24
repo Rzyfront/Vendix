@@ -1195,6 +1195,39 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(rows.map((x) => x.excluded)).toEqual([false, false, false, true]);
     });
 
+    it('la interpretación de la columna, una columna nueva o una movida no pierden la edición', async () => {
+      const w = build();
+      const map = ['SKU', 'Nombre', 'Precio'].map((header, i) => ({ ...PRODUCT_MAP[i], header }));
+      const { run, tableId } = await analyzed(w, AUTHOR, [['A1', 'Uno', '1.500'], ['A2', 'Dos', '2.500']], { column_map: map });
+      const [r1, r2] = rowsOf(w, tableId);
+      await asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, r1.row_ref, { revision: fresh(w, run).revision, cells: { '1': 'A mano' } }));
+      await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, r2.row_ref, fresh(w, run).revision, true));
+
+      const moved = [{ column_index: 0, header: 'Bodega', field: null, decided_by: 'rule' }, ...map.map((c, i) => ({ ...c, column_index: i + 1 }))];
+      const { record, newId } = await corrected(w, run, [], moved);
+      await asUser(AUTHOR, () =>
+        w.writer.writeRows(record, { id: newId, source_id: w.db.rows('import_tables', { id: newId })[0].source_id, table_key: 's1' }, [
+          { row_number: 1, cells: ['B1', 'A1', 'Uno', '1500'], file: { '3': '1.500' } },
+          { row_number: 2, cells: ['B1', 'A2', 'Dos', '2500'], file: { '3': '2.500' } },
+        ]),
+      );
+      expect(await asUser(AUTHOR, () => w.writer.reconcileCorrectedTable(record, tableId, newId))).toBe(2);
+      const rows = rowsOf(w, newId);
+      expect(rows[0]).toMatchObject({ edited: true, excluded: false, raw: { edits: { '2': 'A mano' } }, data: { sku: 'A1', name: 'A mano' } });
+      expect(rows[1]).toMatchObject({ edited: false, excluded: true, status: 'excluded' });
+    });
+
+    it('otra lista en la misma posición no recibe las ediciones ni las exclusiones de la vieja', async () => {
+      const w = build();
+      const map = ['SKU', 'Nombre', 'Precio'].map((header, i) => ({ ...PRODUCT_MAP[i], header }));
+      const { run, tableId } = await analyzed(w, AUTHOR, [['A1', 'Uno', '1']], { column_map: map });
+      await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, rowsOf(w, tableId)[0].row_ref, fresh(w, run).revision, true));
+      const other = ['SKU', 'Ciudad', 'Zona'].map((header, i) => ({ column_index: i, header, field: null, decided_by: 'rule' }));
+      const { record, newId } = await corrected(w, run, [['A1', 'Cali', 'Sur']], other);
+      expect(await asUser(AUTHOR, () => w.writer.reconcileCorrectedTable(record, tableId, newId))).toBe(0);
+      expect(rowsOf(w, newId)[0].excluded).toBe(false);
+    });
+
     it('una tabla sin clave de coincidencia cruza por el contenido de la fila', async () => {
       const w = build();
       // No SKU column: rows have no match_key.
@@ -1238,6 +1271,59 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(fresh(w, run).status).toBe('analyzing');
     expect(fresh(w, run).context.analysis_sources).toEqual([added.source_id]);
     expect(fresh(w, run).context.pending_analysis_sources).toEqual([]);
+  });
+
+  it.each([
+    ['dot', 1.25],
+    ['comma', 1250],
+  ])('responder «%s» a la pregunta de formato cambia el dato, no solo cierra la tarjeta', async (value, price) => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { price: '1.250' })]);
+    const priceCol = PRODUCT_MAP.find((c) => c.field === 'price')!.column_index;
+    const card = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'format',
+        table_id: tableId,
+        impact: 'low',
+        column: String(priceCol),
+        options: [{ value: 'comma', label: 'Coma decimal' }, { value: 'dot', label: 'Punto decimal' }],
+        details: { format_kind: 'decimal_separator' },
+      }),
+    );
+    const answer = (v: string) =>
+      asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: v }));
+    await answer(value === 'dot' ? 'comma' : 'dot');
+    await answer(value);
+    expect(Number(rowsOf(w, tableId)[0].data.price)).toBe(price);
+    // One op for the column, made by hand: a new analysis keeps it.
+    expect(w.db.rows('import_tables', { id: tableId })[0].layout_ops).toEqual([{ op: 'parse', col: priceCol, decimal: value === 'dot' ? '.' : ',' }]);
+  });
+
+  it('responder «partir en dos» crea la columna nueva y «dejar como está» la quita', async () => {
+    const w = build();
+    const nameCol = PRODUCT_MAP.find((c) => c.field === 'name')!.column_index;
+    const row = productRow(1);
+    row[nameCol] = 'Camisa talla M';
+    const { run, tableId } = await analyzed(w, AUTHOR, [row]);
+    const card = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'format',
+        table_id: tableId,
+        impact: 'low',
+        column: String(nameCol),
+        options: [{ value: 'split', label: 'Partir' }, { value: 'keep', label: 'Dejar como está' }],
+        details: { format_kind: 'split', separator: ' talla ' },
+      }),
+    );
+    const answer = (v: string) =>
+      asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: v }));
+    const parts = () => w.db.rows('import_tables', { id: tableId })[0].column_map.filter((c: any) => c.split_of === nameCol);
+    await answer('split');
+    expect(rowsOf(w, tableId)[0].data.name).toBe('Camisa');
+    expect(parts()).toHaveLength(1);
+    await answer('keep');
+    expect(rowsOf(w, tableId)[0].data.name).toBe('Camisa talla M');
+    expect(parts()).toEqual([]);
   });
 
   it('responder «none» a una tarjeta relation quita la relación de la columna (igual que PATCH …/relation)', async () => {

@@ -2,7 +2,7 @@ import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { NormalizeInput } from '../normalize/normalize.types';
 import { TableNormalizer } from '../normalize/table-normalizer';
 import { compileLayout, layoutRow, numericFields, rowData } from '../staging/staging-layout';
-import { stagedCells } from './staged-cells';
+import { stagedCells, stagedRow } from './staged-cells';
 
 /**
  * u6-24 · Como dueño que sube un Excel, quiero ver en Revisar los precios y
@@ -89,6 +89,37 @@ describe('stagedCells', () => {
     expect(cells[0][3]).toBe('900123456-8');
     expect(cells.map((c) => c[4])).toEqual(['00123', '00124', '00125']);
     expect(cells[1][1]).toBe('por definir');
+  });
+
+  it('lo que dice el archivo viaja aparte y no cambia cuando una fila más aclara la columna', () => {
+    const said = (rows: unknown[][], extra: Partial<NormalizeInput> = {}) => {
+      const [table] = new TableNormalizer({ today: '2027-03-20' }).normalize({
+        table_key: 's1',
+        locator: 'Hoja1',
+        rows: [HEADERS, ...rows],
+        ...extra,
+      });
+      const { cells, file } = stagedRow(table.rows[0], table.columns);
+      return { cells, says: cells.map((c, i) => file?.[i] ?? c) };
+    };
+    const row = ['Arroz', '1.500', '3/4/90', '', 'A1'];
+    const more = ['Frijol', '1.234,50', '25/12/90', '', 'A2'];
+    const [before, after] = [
+      said([row], { text_rendering: 'sheetjs' }),
+      said([row, more], { text_rendering: 'sheetjs' }),
+    ];
+    expect(after.cells).not.toEqual(before.cells);
+    expect(after.says).toEqual(row);
+    expect(before.says).toEqual(row);
+  });
+
+  it('el separador que eligió la persona se aplica al texto del archivo, no a lo que ya se leyó de él', () => {
+    const decimal = (cell: string, file: string, separator: string) =>
+      layoutRow('1:s1:2', { cells: [cell], file: { '0': file } }, compileLayout([{ op: 'parse', col: 0, decimal: separator } as never]))!['0'];
+    expect(decimal('1234.5', '1.234,50', ',')).toBe('1234.50');
+    expect(decimal('1.25', '1.250', '.')).toBe('1.2500');
+    // Not a plain figure: what was read stays.
+    expect(decimal('1234.5', '$ 1,234.50', '.')).toBe('1234.5');
   });
 
   it('responder «punto» o «coma» en la tarjeta de formato lee 3 decimales como decimales', () => {

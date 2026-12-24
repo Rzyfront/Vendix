@@ -36,6 +36,8 @@ import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportsModule } from '../imports.module';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
@@ -627,6 +629,133 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     ]);
   });
 
+  const BIRTHDAYS = ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'Fecha de nacimiento'];
+  const person = (i: number, birthday: string) => [`Ana ${i}`, 'Pérez', 'CC', `10203040${i}`, birthday];
+  const exclude = (store: SpecStore, run: SpecRun, table: Row, row: Row) =>
+    edit(store, run, (s, revision) => s.setRowExcluded(run.public_id, table.id, row.row_ref, revision, true));
+
+  it('versión corregida: una fecha que deja de ser ambigua por una fila nueva no borra lo editado ni lo excluido', async () => {
+    const list = [person(1, '03/04/1990'), person(2, '05/06/1991'), person(3, '07/08/1992')];
+    const run = await analyzed(a, { 'clientes.csv': csv([BIRTHDAYS, ...list]) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    const [first, second] = await rowsOf(run);
+    await editCell(a, run, table, first, 'Nombres', 'Ana Maria');
+    await exclude(a, run, table, second);
+
+    await addFile(a, run, 'clientes v2.csv', csv([BIRTHDAYS, ...list, person(4, '25/12/1992')]), source.id);
+    const rows = await rowsOf(run);
+    // The text the staging keeps did change: that is what used to lose them.
+    expect([first.raw.cells[4], rows[0].raw.cells[4]]).toEqual(['03/04/1990', '1990-04-03']);
+    expect(rows.map((r) => [r.data.first_name, r.edited, r.excluded])).toEqual([
+      ['Ana Maria', true, false],
+      ['Ana 2', false, true],
+      ['Ana 3', false, false],
+      ['Ana 4', false, false],
+    ]);
+  });
+
+  it('versión corregida: un decimal que deja de ser ambiguo, una columna nueva delante y otra que ya no viene', async () => {
+    const headers = ['Nombre', 'SKU', 'Precio', 'Peso (kg)', 'Nota'];
+    const run = await analyzed(a, {
+      'pesos.xlsx': xlsx({ Hoja1: [headers, ['Azafrán', 'AZ-1', 1000, '1.250', 'x'], ['Canela', 'CA-1', 2000, '2.500', 'y']] }),
+    });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    const [first, second] = await rowsOf(run);
+    await editCell(a, run, table, first, 'Nombre', 'A mano');
+    await exclude(a, run, table, second);
+
+    const v2 = [
+      ['Zeta', ...headers.slice(0, 4)],
+      ['z', 'Azafrán', 'AZ-1', 1000, '1.250'],
+      ['z', 'Canela', 'CA-1', 2000, '2.500'],
+      ['z', 'Clavos', 'CL-1', 3000, '1.5'],
+    ];
+    await addFile(a, run, 'pesos v2.xlsx', xlsx({ Hoja1: v2 }), source.id);
+    expect((await rowsOf(run)).map((r) => [r.data.name, r.data.sku, r.excluded])).toEqual([
+      ['A mano', 'AZ-1', false],
+      ['Canela', 'CA-1', true],
+      ['Clavos', 'CL-1', false],
+    ]);
+  });
+
+  it('versión corregida: la fila agregada a mano pasa a la tabla nueva, una sola vez aunque el worker muera', async () => {
+    const run = await analyzed(a, { 'uno.csv': csv([PRODUCT_HEADERS, ...products(2)]) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    const { row_refs } = await edit(a, run, (s, revision) => s.addRows(run.public_id, table.id, { revision }));
+    await edit(a, run, (s, revision) =>
+      s.editRow(run.public_id, table.id, row_refs[0], { revision, cells: { '0': 'Escrito a mano', '1': 'MANO-1' } }),
+    );
+    // Killed once the row is in the new table and before the old one leaves.
+    const obsolete = jest.spyOn(app.get(ImportStagingDecisionsService), 'obsoleteTable');
+    const validate = jest.spyOn(app.get(ImportStagingValidationService), 'revalidateTable').mockRejectedValueOnce(new Error('SIGKILL'));
+    jest.spyOn(app.get(ImportAnalysisRunWriter), 'fail').mockResolvedValue(false);
+    const lifecycle = app.get(ImportRunLifecycleService);
+    await inStore(a, () =>
+      lifecycle.uploadSmall(
+        run.public_id,
+        { buffer: csv([PRODUCT_HEADERS, ...products(3)]), mimetype: 'text/csv', originalname: 'v2.csv' },
+        { replaces_source_id: source.id },
+      ),
+    );
+    await inStore(a, async () => lifecycle.analyze(run.public_id, { revision: (await runOf(run)).revision }));
+    await work(jobs.at(-1)!);
+    expect(validate).toHaveBeenCalledTimes(1);
+    expect(obsolete).not.toHaveBeenCalled();
+    expect(await work(jobs.at(-1)!)).toEqual({ outcome: 'analyzed' });
+    const [fixed, ...others] = await liveTables(run);
+    expect(others).toEqual([]);
+    expect(fixed.row_count).toBe(4);
+    expect((await rowsOf(run)).map((r) => [r.data.sku, r.data.name, r.edited])).toEqual([
+      ['SKU-1', 'Producto 1', false],
+      ['SKU-2', 'Producto 2', false],
+      ['SKU-3', 'Producto 3', false],
+      ['MANO-1', 'Escrito a mano', true],
+    ]);
+  });
+
+  it('«Quedarme con la primera» sigue al volver a analizar y en la versión corregida', async () => {
+    const repeated = [['Uno', 'SKU-1', 1000], ['Uno', 'SKU-1', 2000], ['Dos', 'SKU-2', 3000]];
+    const run = await analyzed(a, { 'uno.csv': csv([PRODUCT_HEADERS, ...repeated]) });
+    const [source] = await sourcesOf(run);
+    const cards = async () =>
+      (await db().import_decisions.findMany({ where: { run_id: run.id, kind: 'duplicate', status: { not: 'obsolete' } } })) as Row[];
+    const [card] = await cards();
+    await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'keep_first' }));
+    const check = async (rows: number) => {
+      expect((await cards()).map((c) => [c.chosen.value, c.chosen_by])).toEqual([['keep_first', 'user']]);
+      const actions = (await rowsOf(run)).map((r) => r.action);
+      expect(actions).toHaveLength(rows);
+      expect(actions.slice(0, 2)).toEqual(['create', 'skip']);
+    };
+    await check(3);
+    await reanalyze(a, run);
+    await check(3);
+    await addFile(a, run, 'uno v2.csv', csv([PRODUCT_HEADERS, ...repeated, ['Tres', 'SKU-3', 4000]]), source.id);
+    await check(4);
+  });
+
+  it('pesos de Excel todos «d.ddd»: responder la pregunta de formato cambia el dato, y sigue en la versión corregida', async () => {
+    const headers = ['Nombre', 'SKU', 'Precio', 'Peso (kg)'];
+    const list = [['Azafrán', 'AZ-1', 1000, 1.25], ['Canela', 'CA-1', 2000, 2.5]];
+    const tune = (sheet: XLSX.WorkSheet) => {
+      for (const cell of ['D2', 'D3', 'D4']) if (sheet[cell]) sheet[cell].z = '0.000';
+    };
+    const run = await analyzed(a, { 'pesos.xlsx': xlsx({ Hoja1: [headers, ...list] }, tune) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    await setColumn(a, run, table, 'Peso (kg)', 'weight');
+    const card = (await openCards(run)).find((c) => c.kind === 'format')!;
+    await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'dot' }));
+    expect((await rowsOf(run)).map((r) => Number(r.data.weight))).toEqual([1.25, 2.5]);
+
+    // One more row settles the column by itself: the answer must not distort it.
+    await addFile(a, run, 'pesos v2.xlsx', xlsx({ Hoja1: [headers, ...list, ['Clavos', 'CL-1', 3000, 0.125]] }, tune), source.id);
+    expect((await rowsOf(run)).map((r) => Number(r.data.weight))).toEqual([1.25, 2.5, 0.125]);
+  });
+
   it.each([
     ['dañada', () => Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x00, 0x13])],
     ['solo con encabezados', () => xlsx({ Productos: [PRODUCT_HEADERS] })],
@@ -718,10 +847,15 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
 
   it('volver a analizar no crea tablas ni filas y conserva lo decidido', async () => {
     const run = await analyzed(a, { 'uno.csv': csv([PRODUCT_HEADERS, ...products(5)]) });
+    const [table] = await tablesOf(run);
+    await setColumn(a, run, table, 'Precio', null);
+    await editCell(a, run, table, (await rowsOf(run))[0], 'Nombre', 'A mano');
     const before = (await rowsOf(run)).map((r) => r.id);
     await reanalyze(a, run);
     expect(await tablesOf(run)).toHaveLength(1);
     expect((await rowsOf(run)).map((r) => r.id)).toEqual(before);
+    expect(fieldsOf((await tablesOf(run))[0])).toEqual({ Nombre: 'name', SKU: 'sku', Precio: null });
+    expect((await rowsOf(run))[0].data).toEqual(expect.objectContaining({ name: 'A mano' }));
   });
 
   it('cupo de staging lleno: tarjeta staging_capacity, nunca failed; al liberarlo se reintenta', async () => {

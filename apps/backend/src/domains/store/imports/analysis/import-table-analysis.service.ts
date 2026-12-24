@@ -40,7 +40,7 @@ import {
   ImportDecisionCardsPort,
   ImportStagingWriterPort,
 } from './import-analysis.ports';
-import { stagedCells } from './staged-cells';
+import { stagedRow } from './staged-cells';
 
 type Semantics = Record<string, NormalizeDeclaredColumn>;
 
@@ -502,7 +502,7 @@ export class ImportTableAnalysisService {
         if (!entry) continue;
         for (const row of batch.rows) {
           if (row.row_number <= entry.from) continue;
-          entry.buffer.push({ row_number: row.row_number, cells: stagedCells(row, entry.table.columns) });
+          entry.buffer.push({ row_number: row.row_number, ...stagedRow(row, entry.table.columns) });
           if (entry.buffer.length >= IMPORT_LIMITS.stagingWriteChunkRows) await flush(entry);
         }
       }

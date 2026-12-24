@@ -4,6 +4,7 @@ import type {
   NormalizedColumn,
   NormalizedRow,
 } from '../normalize/normalize.types';
+import { cellText } from '../normalize/value-parsers';
 import { canonicalNumberText } from '../staging/staging-layout';
 
 /**
@@ -13,7 +14,8 @@ import { canonicalNumberText } from '../staging/staging-layout';
  * adapters) read that text again, so it must say the same the normalizer
  * understood: «0.125» rendered by SheetJS is 0.125, never 125, and «3/4/26»
  * is an ISO date. What the normalizer could not read stays as it came, for
- * the row to show it with its error.
+ * the row to show it with its error. That reading depends on the whole
+ * column, so what the file says travels next to it (`file`) when it differs.
  */
 
 /** Numeric `d/m/y` text: the only dates a `date_order` can still change. */
@@ -59,4 +61,18 @@ export function stagedCellText(cell: NormalizedCell | undefined, column: Normali
 /** One text per column, in the order of `column_index`. */
 export function stagedCells(row: NormalizedRow, columns: readonly NormalizedColumn[]): string[] {
   return columns.map((column) => stagedCellText(row.cells[column.index], column));
+}
+
+/** The cells and, only where they are a reading of it, the text of the file. */
+export function stagedRow(
+  row: NormalizedRow,
+  columns: readonly NormalizedColumn[],
+): { cells: string[]; file?: Record<string, string> } {
+  const cells = stagedCells(row, columns);
+  const file: Record<string, string> = {};
+  columns.forEach((column, i) => {
+    const raw = cellText(row.cells[column.index]?.raw);
+    if (raw !== cellText(cells[i])) file[i] = raw;
+  });
+  return Object.keys(file).length ? { cells, file } : { cells };
 }
