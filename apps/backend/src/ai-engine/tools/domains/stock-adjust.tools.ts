@@ -298,6 +298,32 @@ function isLargeDifference(line: StockLine): boolean {
   );
 }
 
+/**
+ * Dónde no cuadraría lo contado con el sistema, con la misma regla con la que
+ * `adjust_stock` pide el motivo. Sin bodega elegida, mira cada una posible.
+ */
+function countMismatches(target: StockTarget, quantity: number): string[] {
+  if (!target.manages) return [];
+  const places = target.location
+    ? [{ name: null, before: target.before, hasRow: target.hasRow }]
+    : target.locationOptions.map((row) => ({
+        name: row.name,
+        before: row.onHand ?? 0,
+        hasRow: row.onHand !== null,
+      }));
+  return places
+    .filter(
+      ({ before, hasRow }) =>
+        before !== quantity &&
+        resolveType(null, { ...target, before, hasRow }, quantity) !==
+          'initial_load',
+    )
+    .map(
+      ({ name, before }) =>
+        `${target.label}${name ? ` en ${name}` : ''} (sistema ${before}, contado ${quantity})`,
+    );
+}
+
 /** Señal de conteo que no cuadra, para el ajuste de un solo producto. */
 function stockDiscrepancy(line: StockLine): DiscrepancySignal {
   const shortage = line.delta < 0;
@@ -407,14 +433,27 @@ export function createInventoryWriteTools(
       allowOversell: context.allowOversell,
       discrepancies: [],
     };
-    const seen = new Map<string, number>();
+    // Bodegas pedidas para cada producto. Dos veces el mismo producto solo vale
+    // si cada una dice una bodega distinta.
+    const places = new Map<string, Array<number | null>>();
     for (const item of items) {
       const id = key(
         Number(item?.product_id),
         toPositiveInt(item?.product_variant_id),
       );
-      seen.set(id, (seen.get(id) ?? 0) + 1);
+      places.set(id, [
+        ...(places.get(id) ?? []),
+        toPositiveInt(item?.location_id ?? args.location_id),
+      ]);
     }
+    const isRepeated = (line: StockLine) => {
+      const asked =
+        places.get(key(line.product.id, line.variant?.id ?? null)) ?? [];
+      return (
+        asked.length > 1 &&
+        (asked.includes(null) || new Set(asked).size < asked.length)
+      );
+    };
 
     for (const item of items) {
       const outcome = planItem(context, productById, args, item ?? {});
@@ -422,15 +461,13 @@ export function createInventoryWriteTools(
         plan.aside.push(outcome);
         continue;
       }
-      if (
-        (seen.get(key(outcome.product.id, outcome.variant?.id ?? null)) ?? 0) >
-        1
-      ) {
+      if (isRepeated(outcome)) {
         if (!plan.aside.some((row) => row.label === outcome.label)) {
           plan.aside.push({
             label: outcome.label,
             message: `"${outcome.label}" viene repetido en la lista.`,
-            nextStep: 'Pregunta cuál cantidad vale o si se suman.',
+            nextStep:
+              'Pregunta cuál cantidad vale o si se suman; si son bodegas distintas, manda cada una con su location_id.',
           });
         }
         continue;
@@ -447,6 +484,22 @@ export function createInventoryWriteTools(
         continue;
       }
       plan.lines.push(outcome);
+    }
+
+    // El mismo producto en dos bodegas: cada fila dice la suya, y lo que se
+    // ajusta en la otra no es algo «guardado en otras bodegas».
+    const byProduct = new Map<string, StockLine[]>();
+    for (const line of plan.lines) {
+      const id = key(line.product.id, line.variant?.id ?? null);
+      byProduct.set(id, [...(byProduct.get(id) ?? []), line]);
+    }
+    for (const same of byProduct.values()) {
+      if (same.length < 2) continue;
+      const adjusted = same.reduce((sum, line) => sum + line.before, 0);
+      for (const line of same) {
+        line.elsewhere -= adjusted - line.before;
+        line.label = `${line.label} en ${line.location.name}`;
+      }
     }
 
     if (!plan.lines.length) {
@@ -874,7 +927,7 @@ export function createInventoryWriteTools(
               ...plan.lines.filter(isLargeDifference),
               ...plan.lines.filter((line) => !isLargeDifference(line)),
             ].map((line) => ({
-              field: `quantity_on_hand:${key(line.product.id, line.variant?.id ?? null)}`,
+              field: `quantity_on_hand:${key(line.product.id, line.variant?.id ?? null)}:${line.location.id}`,
               label: line.label,
               from: quantityText(line, line.before),
               to: [
@@ -1196,25 +1249,33 @@ function findProductsTool(
           ? [{ ...result, quantity: items[index].quantity }]
           : [],
       );
+      // Los dudosos con cantidad también se miran: al aclararlos puede faltar la
+      // bodega o no cuadrar el conteo, y eso se pregunta en esta misma ronda.
+      const unclear = results.flatMap((result, index) => {
+        const { quantity } = items[index];
+        return result.status === 'doubtful' && quantity !== null
+          ? result.options.map((match) => ({ match, quantity }))
+          : [];
+      });
       const stock = await adjustmentsService.loadStockAdjustmentContextForAgent(
-        found.map((row) => row.match.product.id),
+        [...found, ...unclear].map((row) => row.match.product.id),
       );
       const locationId = toPositiveInt(args.location_id);
-      const rows = found.map((row) => {
-        const target = resolveTarget(
-          stock,
-          row.match.product,
-          row.match.variant,
-          locationId,
-        );
+      const withStock = <T extends { match: ListMatch<StockMatchProduct> }>(
+        row: T,
+      ) => {
+        const { product, variant } = row.match;
+        const target = resolveTarget(stock, product, variant, locationId);
         return {
           ...row,
           target,
           problem: target.manages
             ? null
-            : enableProblem(stock, row.match.product, row.match.variant),
+            : enableProblem(stock, product, variant),
         };
-      });
+      };
+      const rows = found.map(withStock);
+      const unclearRows = unclear.map(withStock);
 
       return JSON.stringify(buildAnswer());
 
@@ -1303,7 +1364,7 @@ function findProductsTool(
             note: 'El catálogo es muy grande y pudo quedar algún parecido por fuera: confirma los no encontrados con su SKU.',
           }),
           next_step: open
-            ? 'Haz UNA sola ronda: junta en un mensaje los dudosos (con sus opciones y precio), los que no existen y las questions. Con la respuesta, llama una vez a adjust_stock con TODOS los items; no vuelvas a buscar los ya encontrados. Si la persona prefiere no resolver alguno, déjalo por fuera y sigue.'
+            ? 'Haz UNA sola ronda: junta en un mensaje los dudosos (con sus opciones y precio), los que no existen y las questions. Con la respuesta, llama una vez a adjust_stock con TODOS los items y, si dio un motivo, con discrepancy_reviewed=true y discrepancy_reason; no vuelvas a buscar los ya encontrados. Si la persona prefiere no resolver alguno, déjalo por fuera y sigue.'
             : 'Sin dudas. Si es un conteo o una carga, llama ya a adjust_stock una sola vez con todos los items: esa es la aprobación. No pidas otra confirmación por escrito.',
         };
       }
@@ -1318,12 +1379,14 @@ function findProductsTool(
         for (const inputs of repeated.values()) {
           if (inputs.length > 1) {
             questions.push(
-              `${inputs.map((input) => `«${input}»`).join(' y ')} parecen el mismo producto: ¿se suman o cuál cantidad vale?`,
+              `${inputs.map((input) => `«${input}»`).join(' y ')} parecen el mismo producto: ¿se suman, cuál cantidad vale o son de bodegas distintas?`,
             );
           }
         }
         // Sin cantidad no es un conteo: no hay bodega ni motivo que preguntar.
-        const counted = usable.filter((row) => row.quantity !== null);
+        const known = usable.filter((row) => row.quantity !== null);
+        const unclearUsable = unclearRows.filter((row) => !row.problem);
+        const counted = [...known, ...unclearUsable];
         const options = new Map(
           counted
             .filter((row) => !row.target.location)
@@ -1335,24 +1398,33 @@ function findProductsTool(
             `¿En cuál bodega se hizo el conteo? ${[...options].map(([id, name]) => `${name} (id ${id})`).join('; ')}. Una respuesta sirve para toda la lista.`,
           );
         }
-        const different = counted.filter(
-          ({ target, quantity }) =>
-            target.manages &&
-            target.location &&
-            target.before !== quantity &&
-            !(target.before === 0 && (!target.hasRow || !target.moved)),
-        );
-        if (different.length) {
+        const mismatches = (
+          list: ReadonlyArray<{ target: StockTarget; quantity: number | null }>,
+        ) =>
+          list.flatMap(({ target, quantity }) =>
+            countMismatches(target, Number(quantity)),
+          );
+        const shown = (list: string[]) =>
+          `${list.slice(0, 20).join('; ')}${list.length > 20 ? ` y ${list.length - 20} más` : ''}`;
+        const different = mismatches(known.filter((row) => row.target.location));
+        // Dependen de cuál producto o cuál bodega responda la persona.
+        const possible = mismatches([
+          ...known.filter((row) => !row.target.location),
+          ...unclearUsable,
+        ]);
+        if (different.length || possible.length) {
           questions.push(
-            `Si las cantidades son un conteo, no coinciden con el sistema: ${different
-              .slice(0, 20)
-              .map(
-                ({ target, quantity }) =>
-                  `${target.label} (sistema ${target.before}, contado ${quantity})`,
-              )
-              .join(
-                '; ',
-              )}${different.length > 20 ? ` y ${different.length - 20} más` : ''}. ¿A qué se deben? Un motivo general sirve para todas.`,
+            [
+              different.length
+                ? `Si las cantidades son un conteo, no coinciden con el sistema: ${shown(different)}.`
+                : '',
+              possible.length
+                ? `Según lo que se aclare, ${different.length ? 'tampoco' : 'no'} coincidirían: ${shown(possible)}.`
+                : '',
+              '¿A qué se deben? Un motivo general sirve para todas; también vale decir que no se sabe.',
+            ]
+              .filter(Boolean)
+              .join(' '),
           );
         }
         return questions;

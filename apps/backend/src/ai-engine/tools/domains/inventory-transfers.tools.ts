@@ -9,11 +9,9 @@ import { CreateTransferDto } from '../../../domains/store/orders/stock-transfers
 import { TRANSFER_SUPPORT_DOCUMENT_TYPES } from '../../../domains/store/orders/stock-transfers/transfer-transport';
 import {
   StockControlReader,
-  applyStockControl,
   describeOff,
+  offNextStep,
   planStockControl,
-  stockControlChanges,
-  stockControlMessage,
   stockControlResult,
 } from './stock-control.helper';
 import { transferLineKey } from '../../../domains/store/orders/stock-transfers/transfer-item-rules';
@@ -53,7 +51,7 @@ import { transferLineKey } from '../../../domains/store/orders/stock-transfers/t
 export interface InventoryTransferToolServices {
   locationsService: LocationsService;
   transfersService: StockTransfersService;
-  /** Dice qué productos no manejan inventario y les enciende el control. */
+  /** Dice qué productos manejan inventario. */
   adjustmentsService?: StockControlReader;
 }
 
@@ -655,13 +653,15 @@ export function createInventoryTransferTools(
           if (control.off.length) {
             return previewError(
               `${target}: ${from} → ${to}`,
-              `${describeOff(control.off)} Quítalos de la transferencia o resuelve eso primero.`,
+              [
+                describeOff(control.off),
+                offNextStep(control.off),
+                'Resuélvelo primero o quítalos de la transferencia.',
+              ]
+                .filter(Boolean)
+                .join(' '),
             );
           }
-          changes.push(...stockControlChanges(control));
-          const controlMessage = stockControlMessage(control);
-          const withControl = (message: string) =>
-            [controlMessage, message].filter(Boolean).join(' ');
 
           changes.push({
             field: 'summary',
@@ -675,9 +675,8 @@ export function createInventoryTransferTools(
               status: 'warning',
               target: `Mover ahora: ${from} → ${to}`,
               changes,
-              message: withControl(
+              message:
                 'Al confirmar, el inventario se mueve de inmediato: se resta en el origen y se suma en el destino, y queda registrado quién lo hizo.',
-              ),
               domain: 'inventory',
             };
           }
@@ -708,14 +707,12 @@ export function createInventoryTransferTools(
             !parsed.external.support_document_type &&
             !parsed.external.exit_reason;
           return {
-            status: noSupport || controlMessage ? 'warning' : 'ok',
+            status: noSupport ? 'warning' : 'ok',
             target: `Orden pendiente: ${from} → ${to}`,
             changes,
-            message: withControl(
-              noSupport
+            message: noSupport
               ? 'La salida a un destino externo sin documento ni motivo queda marcada con alerta. Todavía no se mueve inventario: la orden queda pendiente de aprobar y despachar.'
               : 'Todavía no se mueve inventario: la orden queda pendiente de aprobar y despachar desde Inventario → Transferencias.',
-            ),
             domain: 'inventory',
           };
         } catch (error) {
@@ -820,8 +817,12 @@ export function createInventoryTransferTools(
             services.adjustmentsService,
             parsed.lines,
           );
-          if (control.off.length) return toolError(describeOff(control.off));
-          await applyStockControl(services.adjustmentsService, control);
+          if (control.off.length) {
+            return toolError(
+              describeOff(control.off),
+              offNextStep(control.off) || undefined,
+            );
+          }
           const result =
             parsed.mode === 'quick'
               ? await services.transfersService.createAndComplete(dto)

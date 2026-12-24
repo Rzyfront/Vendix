@@ -173,7 +173,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
     const lines: any[] = (order.return_order_items ?? []).filter((line: any) =>
       ids.has(Number(line.id)),
     );
-    const control = await planStockControl(adjustmentsService, lines, false);
+    const control = await planStockControl(adjustmentsService, lines);
     return {
       control,
       moved: lines.filter((line) => !isOff(control, line)).length,

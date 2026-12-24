@@ -2,28 +2,26 @@ import type {
   InventoryAdjustmentsService,
   StockControlState,
 } from '../../../domains/store/inventory/adjustments/inventory-adjustments.service';
-import { STOCK_CONTROL_ON_EFFECT } from '../../../domains/store/inventory/adjustments/stock-control.policy';
-import { ToolPreview } from '../interfaces/tool.interface';
 
 /**
- * Lo que una escritura que mueve existencias (compra, traslado) debe saber y
- * decir de los productos que tienen apagado el control de inventario: con él
- * apagado no se mueve ni una unidad.
+ * Lo que una escritura que mueve existencias (compra, traslado, producción,
+ * devolución) debe saber y decir de los productos que tienen apagado el control
+ * de inventario: con él apagado no se mueve ni una unidad.
+ *
+ * Solo informa, nunca enciende: esas operaciones no dicen cuánto hay en total y
+ * corren en su propia transacción. Si fallaran después de encender, el producto
+ * quedaría agotado. Encender es de `adjust_stock`, con la cantidad real.
  */
 
 export type StockControlReader = Pick<
   InventoryAdjustmentsService,
-  'loadStockControlForAgent' | 'enableInventoryControl'
+  'loadStockControlForAgent'
 >;
 
 export interface StockControlPlan {
-  /** Se encienden en la misma aprobación. */
-  enable: StockControlState[];
-  /** Siguen apagados: sus existencias no van a cambiar. */
+  /** Tienen el control apagado: sus existencias no van a cambiar. */
   off: StockControlState[];
 }
-
-const EMPTY: StockControlPlan = { enable: [], off: [] };
 
 export async function planStockControl(
   service: StockControlReader | undefined,
@@ -31,7 +29,6 @@ export async function planStockControl(
     product_id: unknown;
     product_variant_id?: unknown;
   }>,
-  wantsEnable = true,
 ): Promise<StockControlPlan> {
   const targets = lines
     .map((line) => ({
@@ -41,25 +38,9 @@ export async function planStockControl(
         : null,
     }))
     .filter((line) => Number.isInteger(line.product_id) && line.product_id > 0);
-  if (!service || !targets.length) return EMPTY;
+  if (!service || !targets.length) return { off: [] };
   const states = await service.loadStockControlForAgent(targets);
-  const untracked = states.filter((state) => !state.manages_inventory);
-  return {
-    enable: wantsEnable ? untracked.filter((state) => state.can_enable) : [],
-    off: wantsEnable
-      ? untracked.filter((state) => !state.can_enable)
-      : untracked,
-  };
-}
-
-export async function applyStockControl(
-  service: StockControlReader | undefined,
-  plan: StockControlPlan,
-): Promise<void> {
-  if (!service) return;
-  for (const state of plan.enable) {
-    await service.enableInventoryControl(state);
-  }
+  return { off: states.filter((state) => !state.manages_inventory) };
 }
 
 function names(states: readonly StockControlState[]): string {
@@ -68,32 +49,6 @@ function names(states: readonly StockControlState[]): string {
     .map((state) => state.name)
     .join(', ');
   return states.length > 10 ? `${shown} y ${states.length - 10} más` : shown;
-}
-
-export function stockControlChanges(
-  plan: StockControlPlan,
-): ToolPreview['changes'] {
-  if (!plan.enable.length) return [];
-  return [
-    {
-      field: 'track_inventory',
-      label: 'Control de inventario',
-      from: 'Apagado',
-      to: `Encendido en ${names(plan.enable)}`,
-    },
-  ];
-}
-
-/** Frase para la tarjeta de aprobación; vacía cuando todo maneja inventario. */
-export function stockControlMessage(plan: StockControlPlan): string {
-  return [
-    plan.enable.length
-      ? `${names(plan.enable)} no ${plan.enable.length === 1 ? 'maneja' : 'manejan'} inventario: al aprobar también se enciende el control. ${STOCK_CONTROL_ON_EFFECT} Las cantidades que ya tenían guardadas vuelven a contar.`
-      : '',
-    plan.off.length ? describeOff(plan.off) : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
 }
 
 export function describeOff(off: readonly StockControlState[]): string {
@@ -132,9 +87,6 @@ export function isOff(
 export function stockControlResult(plan: StockControlPlan) {
   return {
     manages_inventory: plan.off.length === 0,
-    ...(plan.enable.length && {
-      control_encendido: plan.enable.map((state) => state.name),
-    }),
     ...(plan.off.length && {
       sin_control_de_inventario: plan.off.map((state) => ({
         product_id: state.product_id,

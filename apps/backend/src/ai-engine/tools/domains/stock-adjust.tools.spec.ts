@@ -208,6 +208,79 @@ describe('find_products · junta todas las dudas', () => {
     expect(out.next_step).toContain('UNA sola ronda');
   });
 
+  // Lo que se pregunte aquí no se vuelve a preguntar al ajustar.
+  const ask = async (find: any, items: object[]) =>
+    JSON.parse(await asOwner(() => find.handler!({ items }, ctx)));
+
+  it('un dudoso que no cuadra pide el motivo en la misma ronda', async () => {
+    const { find, adjust, service } = setup(
+      [
+        product(1, 'Agua Cristal 600 ml', { track_inventory: true }),
+        product(2, 'Agua Brisa 600 ml', { track_inventory: true }),
+      ],
+      {
+        levels: [level(1, 40), level(2, 20)],
+        movements: [
+          { product_id: 1, product_variant_id: null },
+          { product_id: 2, product_variant_id: null },
+        ],
+      },
+    );
+    const out = await ask(find, [{ name: 'agua 600', quantity: 20 }]);
+    expect(out.doubtful).toHaveLength(1);
+    expect(out.questions).toHaveLength(1);
+    expect(out.questions[0]).toContain(
+      'Agua Cristal 600 ml (sistema 40, contado 20)',
+    );
+    expect(out.questions[0]).not.toContain('Brisa');
+    expect(out.questions[0]).toContain('¿A qué se deben?');
+    expect(out.next_step).toContain('discrepancy_reason');
+    expect(service.loadStockAdjustmentContextForAgent).toHaveBeenCalledTimes(1);
+
+    const preview = await asOwner(() =>
+      adjust.preview!(
+        {
+          items: [{ product_id: 1, quantity_after: 20 }],
+          discrepancy_reviewed: true,
+          discrepancy_reason: 'Ventas sin registrar',
+        },
+        ctx,
+      ),
+    );
+    expect(preview.status).toBe('warning');
+  });
+
+  it('con dos bodegas pregunta la bodega y el motivo juntos', async () => {
+    const { find } = setup([product(1, 'Pepsi', { track_inventory: true })], {
+      locations: [
+        { id: 4, name: 'Central', is_active: true },
+        { id: 5, name: 'Barra', is_active: true },
+      ],
+      levels: [level(1, 20), level(1, 7, { location_id: 5 })],
+      movements: [{ product_id: 1, product_variant_id: null }],
+    });
+    const out = await ask(find, [{ name: 'pepsi', quantity: 7 }]);
+    expect(out.questions).toHaveLength(2);
+    expect(out.questions[0]).toContain('bodega');
+    expect(out.questions[1]).toContain(
+      'Pepsi en Central (sistema 20, contado 7)',
+    );
+    expect(out.questions[1]).not.toContain('Barra');
+  });
+
+  it('si solo hay un dudoso, la bodega también se pregunta de una vez', async () => {
+    const { find } = setup([product(1, 'Agua Cristal'), product(2, 'Agua Brisa')], {
+      locations: [
+        { id: 4, name: 'Central', is_active: true },
+        { id: 5, name: 'Barra', is_active: true },
+      ],
+    });
+    const out = await ask(find, [{ name: 'agua', quantity: 7 }]);
+    // Carga inicial: pregunta la bodega, pero no un motivo que no hace falta.
+    expect(out.questions).toHaveLength(1);
+    expect(out.questions[0]).toContain('Central (id 4); Barra (id 5)');
+  });
+
   it('en varias bodegas dice el total y cuánto hay en cada una, no 0', async () => {
     const { find } = setup([product(1, 'Pepsi', { track_inventory: true })], {
       locations: [
@@ -500,6 +573,55 @@ describe('adjust_stock · listas con problemas', () => {
     );
     expect(out.summary).toContain('1 de 2');
     expect(out.data.failed).toEqual(['A: se cayó']);
+  });
+
+  describe('el mismo producto en dos bodegas', () => {
+    const over = {
+      locations: [
+        { id: 4, name: 'Central', is_active: true },
+        { id: 5, name: 'Barra', is_active: true },
+      ],
+      levels: [level(1, 2), level(1, 3, { location_id: 5 })],
+    };
+    const items = (first?: number, second?: number) => [
+      { product_id: 1, quantity_after: 5, location_id: first },
+      { product_id: 1, quantity_after: 6, location_id: second },
+    ];
+
+    it('se aprueba junto y cada fila dice su bodega', async () => {
+      const { adjust, service } = setup([product(1, 'A')], over);
+      const args = { items: items(4, 5) };
+      const preview = await asOwner(() => adjust.preview!(args, ctx));
+      expect(preview.changes.map((c) => c.label)).toEqual([
+        'A en Central',
+        'A en Barra',
+      ]);
+      expect(new Set(preview.changes.map((c) => c.field)).size).toBe(2);
+      // La otra bodega se está ajustando aquí: no son existencias aparte.
+      expect(preview.message).not.toContain('en otras bodegas');
+      await asOwner(() => adjust.handler!(args, ctx));
+      expect(
+        service.createAdjustment.mock.calls.map(([dto]) => [
+          dto.location_id,
+          dto.quantity_after,
+        ]),
+      ).toEqual([
+        [4, 5],
+        [5, 6],
+      ]);
+    });
+
+    it.each([
+      ['la misma bodega', 4, 4],
+      ['una sin bodega', 4, undefined],
+    ])('con %s sigue siendo repetido', async (_name, first, second) => {
+      const { adjust } = setup([product(1, 'A')], over);
+      const preview = await asOwner(() =>
+        adjust.preview!({ items: items(first, second) }, ctx),
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('repetido');
+    });
   });
 
   it('repetido en la lista: se aparta en vez de aplicar el último', async () => {

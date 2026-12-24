@@ -122,6 +122,42 @@ describe('ajustar un producto con el control apagado', () => {
     expect(prisma.products.update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['sin permiso', [], [], 'tu rol no permite'],
+    [
+      'con unidades apartadas',
+      ['store:products:update'],
+      [{ product_id: 3, product_variant_id: null }],
+      'unidades apartadas',
+    ],
+  ])(
+    'un encendido imposible (%s) detiene el lote antes del primer ajuste',
+    async (_name, permissions, reservations, text) => {
+      const { service, applied } = setup(
+        [product(2, { track_inventory: true }), product(3)],
+        { reservations },
+      );
+      // Primero se intenta sin encender y después aceptando: ninguna aplica nada.
+      for (const over of [{}, { enable_inventory_control: true }]) {
+        const error: any = await as([...permissions], () =>
+          service.batchCreateAndComplete(5, [count(2), count(3, over)]),
+        ).catch((e: any) => e);
+        expect(error.errorCode).toBe('INV_ADJ_CONTROL_OFF_001');
+        const { details } = error.getResponse();
+        expect(details.items).toEqual([
+          {
+            product_id: 3,
+            product_variant_id: null,
+            name: 'Producto 3',
+            can_enable: false,
+            reason: expect.stringContaining(text),
+          },
+        ]);
+      }
+      expect(applied).not.toHaveBeenCalled();
+    },
+  );
+
   it('un producto que ya maneja inventario se ajusta igual que siempre', async () => {
     const { service, applied, prisma } = setup([
       product(2, { track_inventory: true }),

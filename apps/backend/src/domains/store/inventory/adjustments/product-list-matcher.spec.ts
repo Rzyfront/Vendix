@@ -80,6 +80,9 @@ describe('cruce de una lista dictada contra el catálogo', () => {
     ['sal', ['Salsa de tomate']],
     ['ron', ['Ronda familiar']],
     ['cerveza poker botella', ['Cerveza Poker lata']],
+    ['coca cola 400', ['Coca-Cola Zero 400 ml']],
+    ['cerveza aguila', ['Cerveza Águila Light lata']],
+    ['cerveza aguila', ['Cerveza Águila sin alcohol']],
   ])('«%s» contra %j se pregunta', (input, names) => {
     const catalog = names.map((name, i) => product(i + 1, name));
     expect(matchProductList([input], catalog)[0].status).toBe('doubtful');
@@ -89,6 +92,8 @@ describe('cruce de una lista dictada contra el catálogo', () => {
     ['cerveza poker botella', ['Cerveza Poker lata', 'Cerveza Poker botella']],
     ['tomate', ['Salsa', 'Tomates']],
     ['coca cola', ['Agua', 'Cocacola']],
+    ['coca cola zero', ['Coca-Cola', 'Coca-Cola Zero 400 ml']],
+    ['agua cristal', ['Pepsi', 'Agua Cristal 600 ml']],
   ])('«%s» elige el segundo de %j', (input, names) => {
     const catalog = names.map((name, i) => product(i + 1, name));
     const result = matchProductList([input], catalog)[0];

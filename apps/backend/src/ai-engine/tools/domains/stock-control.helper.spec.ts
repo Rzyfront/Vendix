@@ -7,8 +7,8 @@ import { createVariantTools } from './variants.tools';
 
 /**
  * Como persona dueña de una tienda, quiero que Vex me diga si lo que compro,
- * traslado o consulto maneja inventario, y que lo encienda en la misma
- * aprobación cuando está apagado.
+ * traslado o consulto maneja inventario antes de aprobar, y que una compra o un
+ * traslado que falle no me deje un producto agotado.
  */
 const ctx = { store_id: 7, organization_id: 3, user_id: 11, roles: [] } as any;
 const state = (over: object = {}) => ({
@@ -62,43 +62,49 @@ describe('approve_receive_purchase_order', () => {
     items: [{ id: 1, quantity_received: 5 }],
   };
 
-  it('enciende el control antes de recibir y solo mira lo que se recibe', async () => {
+  it('avisa antes de recibir, dice cómo lograr que cuente y nunca enciende', async () => {
     const service = control(state());
     const { tool, purchaseOrdersService } = setup(service);
     const preview = await tool.preview(args, ctx);
     expect(preview.status).toBe('warning');
-    expect(preview.message).toContain('se enciende el control');
-    expect(preview.changes).toContainEqual(
-      expect.objectContaining({
-        field: 'track_inventory',
-        to: 'Encendido en Café 500g',
-      }),
-    );
+    expect(preview.message).toContain('NO cambian: Café 500g');
+    expect(preview.message).toContain('adjust_stock');
+    expect(preview.message).toContain('sin contar lo que llega');
     expect(service.loadStockControlForAgent).toHaveBeenCalledWith([
       { product_id: 9, product_variant_id: null },
     ]);
-    expect(service.enableInventoryControl).not.toHaveBeenCalled();
 
     const answer = JSON.parse(await tool.handler(args, ctx));
-    expect(answer).toMatchObject({
-      manages_inventory: true,
-      control_encendido: ['Café 500g'],
-    });
-    expect(
-      service.enableInventoryControl.mock.invocationCallOrder[0],
-    ).toBeLessThan(purchaseOrdersService.receive.mock.invocationCallOrder[0]);
+    expect(purchaseOrdersService.receive).toHaveBeenCalledTimes(1);
+    expect(answer.manages_inventory).toBe(false);
+    expect(answer.resumen).toContain('NO cambian');
+    expect(service.enableInventoryControl).not.toHaveBeenCalled();
   });
 
-  it('lo que no se puede o no se quiere encender se recibe, y dice que no cambia', async () => {
+  it('una recepción que falla deja el producto como estaba', async () => {
     const service = control(state());
     const { tool, purchaseOrdersService } = setup(service);
-    const answer = JSON.parse(
-      await tool.handler({ ...args, enable_inventory_control: false }, ctx),
-    );
-    expect(purchaseOrdersService.receive).toHaveBeenCalled();
+    purchaseOrdersService.receive.mockRejectedValueOnce(new Error('se cayó'));
+    const answer = JSON.parse(await tool.handler(args, ctx));
+    expect(answer.error).toContain('se cayó');
     expect(service.enableInventoryControl).not.toHaveBeenCalled();
-    expect(answer.manages_inventory).toBe(false);
-    expect(answer.aviso).toContain('NO cambian');
+  });
+
+  it.each([
+    ['de una vez', [{ id: 1, quantity_received: 6 }]],
+    [
+      'sumando la línea repetida',
+      [
+        { id: 1, quantity_received: 3 },
+        { id: 1, quantity_received: 3 },
+      ],
+    ],
+  ])('no propone recibir más de lo pendiente %s', async (_name, items) => {
+    const { tool } = setup(control(state({ manages_inventory: true })));
+    const preview = await tool.preview({ ...args, items }, ctx);
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('De Café 500g solo quedan 5');
+    expect((await tool.preview(args, ctx)).status).toBe('warning');
   });
 });
 
@@ -132,14 +138,16 @@ describe('create_stock_transfer', () => {
     items: [{ product_id: 9, quantity: 2 }],
   };
 
-  it('enciende el control en la misma aprobación', async () => {
+  it('con el control apagado no mueve ni enciende: manda a cargar la cantidad real', async () => {
     const service = control(state());
-    const { tool } = setup(service);
+    const { tool, transfersService } = setup(service);
     const preview = await tool.preview(args, ctx);
-    expect(preview.message).toContain('se enciende el control');
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('adjust_stock');
     const answer = JSON.parse(await tool.handler(args, ctx));
-    expect(service.enableInventoryControl).toHaveBeenCalledTimes(1);
-    expect(answer.manages_inventory).toBe(true);
+    expect(answer.next_step).toContain('adjust_stock');
+    expect(service.enableInventoryControl).not.toHaveBeenCalled();
+    expect(transfersService.createAndComplete).not.toHaveBeenCalled();
   });
 
   it('si no puede manejar inventario no propone ni mueve nada', async () => {
@@ -152,6 +160,34 @@ describe('create_stock_transfer', () => {
       'es un combo',
     );
     expect(transfersService.createAndComplete).not.toHaveBeenCalled();
+  });
+});
+
+describe('manage_stock_transfers · create', () => {
+  it('con el control apagado no crea ni enciende', async () => {
+    const service = control(state());
+    const transfersService = { create: jest.fn(async () => ({ id: 1 })) };
+    const tool = pick(
+      createInventoryTools({
+        locationsService: { findAll: jest.fn(async () => ({ data: [] })) },
+        transfersService,
+        adjustmentsService: service,
+      } as any),
+      'manage_stock_transfers',
+    );
+    const args = {
+      action: 'create',
+      from_location_id: 4,
+      to_location_id: 9,
+      items: [{ product_id: 9, quantity: 2 }],
+    };
+    const preview = await tool.preview(args, ctx);
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('adjust_stock');
+    const answer = JSON.parse(await tool.handler(args, ctx));
+    expect(answer.next_step).toContain('adjust_stock');
+    expect(transfersService.create).not.toHaveBeenCalled();
+    expect(service.enableInventoryControl).not.toHaveBeenCalled();
   });
 });
 

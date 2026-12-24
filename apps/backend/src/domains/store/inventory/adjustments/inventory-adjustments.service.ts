@@ -286,7 +286,10 @@ export class InventoryAdjustmentsService {
   ): Promise<InventoryAdjustment> {
     const { organizationId, userId } = this.resolveAdjustmentActor();
     // Antes de pedir aprobación: un ajuste que no movería nada no abre solicitud.
-    await this.assertInventoryControl([data]);
+    // Si pide encender el control, lo valida la transacción que lo enciende.
+    if (!data.enable_inventory_control) {
+      await this.assertInventoryControl([data]);
+    }
     const gate = await this.enforceAdjustmentApproval(data);
 
     // `timeout` explícito: ahora la transacción cubre también el movimiento de
@@ -320,6 +323,10 @@ export class InventoryAdjustmentsService {
    * Va aquí y no en `createAdjustmentInTransaction` porque archivar un
    * producto sin control también da de baja sus filas por ese camino.
    *
+   * Lo que sí pide encenderlo también se revisa (tipo de producto, permiso y
+   * unidades apartadas): cada ítem de un lote abre su propia transacción, y un
+   * encendido imposible a mitad de camino dejaba los anteriores aplicados.
+   *
    * Pública para que un lote de organización valide todo antes de aplicar.
    */
   async assertInventoryControl(
@@ -327,14 +334,13 @@ export class InventoryAdjustmentsService {
       StockControlTarget & { enable_inventory_control?: boolean }
     >,
   ): Promise<void> {
-    const pending = items.filter((item) => !item.enable_inventory_control);
-    if (!pending.length) return;
+    if (!items.length) return;
     const productIds = [
-      ...new Set(pending.map((item) => Number(item.product_id))),
+      ...new Set(items.map((item) => Number(item.product_id))),
     ];
     const variantIds = [
       ...new Set(
-        pending
+        items
           .filter((item) => item.product_variant_id)
           .map((item) => Number(item.product_variant_id)),
       ),
@@ -373,8 +379,10 @@ export class InventoryAdjustmentsService {
       name: string;
       can_enable: boolean;
       reason: string | null;
+      /** Ya pidió encenderlo: solo se reporta si no se puede. */
+      requested: boolean;
     }> = [];
-    for (const item of pending) {
+    for (const item of items) {
       const product = productById.get(Number(item.product_id));
       // Un producto inexistente lo rechaza el ajuste con su propio error.
       if (!product) continue;
@@ -382,25 +390,65 @@ export class InventoryAdjustmentsService {
         ? variantById.get(Number(item.product_variant_id))
         : null;
       if (managesInventory(product, variant)) continue;
-      const block = stockControlBlock(product);
+      const reason =
+        stockControlBlock(product)?.message ??
+        (canEnableStockControl()
+          ? null
+          : 'no maneja inventario y tu rol no permite encender ese control: pídelo a alguien que pueda editar productos');
       off.push({
         product_id: product.id,
         product_variant_id: variant?.id ?? null,
         name: variant?.name ? `${product.name} - ${variant.name}` : product.name,
-        can_enable: block === null,
-        reason: block?.message ?? null,
+        can_enable: reason === null,
+        reason,
+        requested: item.enable_inventory_control === true,
       });
     }
-    if (!off.length) return;
+    const candidates = off.filter((row) => row.can_enable);
+    if (candidates.length) {
+      const reservations: Array<{
+        product_id: number;
+        product_variant_id: number | null;
+      }> = await db.stock_reservations.findMany({
+        where: {
+          product_id: { in: candidates.map((row) => row.product_id) },
+          status: 'active',
+        },
+        select: { product_id: true, product_variant_id: true },
+        distinct: ['product_id', 'product_variant_id'],
+      });
+      for (const row of candidates) {
+        const reserved = reservations.some(
+          (held) =>
+            held.product_id === row.product_id &&
+            (!row.product_variant_id ||
+              held.product_variant_id === row.product_variant_id),
+        );
+        if (!reserved) continue;
+        row.can_enable = false;
+        row.reason =
+          'no maneja inventario y tiene unidades apartadas en pedidos en curso: hay que entregarlas o liberarlas antes de encender ese control';
+      }
+    }
+    const reported = off
+      .filter((row) => !row.requested || !row.can_enable)
+      .map(({ requested: _requested, ...row }) => row);
+    if (!reported.length) return;
 
-    const names = off.slice(0, 10).map((row) => row.name).join(', ');
-    const more = off.length > 10 ? ` y ${off.length - 10} más` : '';
+    const blocked = reported.filter((row) => !row.can_enable);
+    const names = reported.slice(0, 10).map((row) => row.name).join(', ');
+    const more = reported.length > 10 ? ` y ${reported.length - 10} más` : '';
     throw new VendixHttpException(
       ErrorCodes.INV_ADJ_CONTROL_OFF_001,
-      off.length === 1
+      blocked.length
+        ? `No se cambió ninguna cantidad. ${blocked
+            .slice(0, 10)
+            .map((row) => `${row.name} ${row.reason}`)
+            .join('. ')}${blocked.length > 10 ? `. Y ${blocked.length - 10} más` : ''}.`
+        : reported.length === 1
         ? `${names} no maneja inventario: enciende el control de inventario para poder ajustar sus existencias. No se cambió ninguna cantidad.`
         : `Estos productos no manejan inventario: ${names}${more}. Enciende el control de inventario para poder ajustar sus existencias. No se cambió ninguna cantidad.`,
-      { items: off },
+      { items: reported },
     );
   }
 

@@ -74,6 +74,29 @@ const UNIT_WORDS = new Set([
 /** Dos envases distintos son dos productos: «botella» nunca es «lata». */
 const CONTAINERS = ['botella', 'lata'];
 
+/**
+ * Si el catálogo las tiene y la persona no las dijo, es otra versión del
+ * producto: «coca cola 400» no es la Zero aunque sea la única que haya.
+ */
+const VERSION_WORDS = new Set(
+  [
+    'zero',
+    'cero',
+    'light',
+    'lite',
+    'diet',
+    'dieta',
+    'dietetica',
+    'dietetico',
+    'sin',
+    'descafeinado',
+    'descafeinada',
+    'deslactosado',
+    'deslactosada',
+    'integral',
+  ].map(singular),
+);
+
 const MAX_OPTIONS = 5;
 const MIN_COVERAGE = 0.5;
 
@@ -231,6 +254,7 @@ export function matchProductList<P extends MatchableProduct>(
           coverage: meaningful.length ? covered.length / meaningful.length : 0,
           hasName: covered.some((word) => !/^\d+$/.test(word)),
           extra: extra.length,
+          otherVersion: extra.some((word) => VERSION_WORDS.has(word)),
           sure:
             !otherContainer(query, candidate.words) &&
             covered.every((word) => sameWord(word, candidate.words, query)),
@@ -243,8 +267,14 @@ export function matchProductList<P extends MatchableProduct>(
     const complete = scored.filter((row) => row.coverage === 1);
     const exact = complete.filter((row) => row.sure && row.extra === 0);
     if (exact.length === 1) return decide(input, [exact[0].candidate]);
-    // Un único parecido que no es la misma palabra se pregunta, no se asume.
-    if (!exact.length && complete.length === 1 && complete[0].sure) {
+    // Un único parecido que no es la misma palabra, o que es otra versión del
+    // producto, se pregunta: no se asume.
+    if (
+      !exact.length &&
+      complete.length === 1 &&
+      complete[0].sure &&
+      !complete[0].otherVersion
+    ) {
       return decide(input, [complete[0].candidate]);
     }
     const pool = exact.length ? exact : complete.length ? complete : scored;

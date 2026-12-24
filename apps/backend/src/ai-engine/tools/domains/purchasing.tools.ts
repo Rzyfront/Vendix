@@ -13,16 +13,15 @@ import { RegisterPaymentDto } from '../../../domains/store/orders/purchase-order
 import { PurchaseOrderQueryDto } from '../../../domains/store/orders/purchase-orders/dto/purchase-order-query.dto';
 import {
   StockControlReader,
-  applyStockControl,
+  describeOff,
+  offNextStep,
   planStockControl,
-  stockControlChanges,
-  stockControlMessage,
   stockControlResult,
 } from './stock-control.helper';
 
 export interface PurchasingToolDeps {
   purchaseOrdersService: PurchaseOrdersService;
-  /** Dice qué productos no manejan inventario y les enciende el control. */
+  /** Dice qué productos manejan inventario. */
   adjustmentsService?: StockControlReader;
   suppliersService: SuppliersService;
 }
@@ -176,7 +175,6 @@ export function createPurchasingTools(
       (order?.purchase_order_items ?? []).filter((line: any) =>
         received.has(Number(line.id)),
       ),
-      args.enable_inventory_control !== false,
     );
   }
 
@@ -720,7 +718,7 @@ export function createPurchasingTools(
       domain: 'purchasing',
       irreversible: true,
       description:
-        'Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto recibido no maneja inventario, la misma aprobación le enciende el control. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.',
+        'Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto no maneja inventario, sus unidades no entran: ANTES de recibir, carga con adjust_stock lo que ya hay en la bodega sin contar lo que llega (0 si no hay nada); esa aprobación enciende el control y la recepción suma. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.',
       parameters: {
         type: 'object',
         properties: {
@@ -752,11 +750,6 @@ export function createPurchasingTools(
               },
               required: ['id', 'quantity_received'],
             },
-          },
-          enable_inventory_control: {
-            type: 'boolean',
-            description:
-              'Por defecto true: enciende el control de inventario a los productos recibidos que lo tienen apagado. false solo si la persona no quiere llevar existencias de esos productos: sus unidades no entran.',
           },
           notes: {
             type: 'string',
@@ -836,6 +829,24 @@ export function createPurchasingTools(
             const lines = (order.purchase_order_items ?? []).map(
               compactPurchaseOrderLine,
             );
+            // Mismo tope que aplica la recepción, que suma las entradas repetidas
+            // de una línea: aprobar algo que se va a rechazar no sirve.
+            const over = lines.find(
+              (line: any) =>
+                items
+                  .filter((raw: any) => Number(raw?.id) === line.line_id)
+                  .reduce(
+                    (sum: number, raw: any) =>
+                      sum + Math.max(0, Number(raw.quantity_received) || 0),
+                    0,
+                  ) > Math.max(0, line.pending),
+            );
+            if (over) {
+              return previewError(
+                label,
+                `De ${over.product ?? `la línea #${over.line_id}`} solo quedan ${Math.max(0, over.pending)} unidades pendientes: no se puede recibir más. Pregunta si la cantidad es otra; si llegó mercancía de más, va en otra orden de compra.`,
+              );
+            }
             const detail = items
               .map((raw: any) => {
                 const line = lines.find((l: any) => l.line_id === Number(raw.id));
@@ -844,11 +855,9 @@ export function createPurchasingTools(
                 return `${name}: ${raw.quantity_received}u${pending}`;
               })
               .join('; ');
-            const control = await receptionControl(order, args);
-            const controlMessage = stockControlMessage(control);
+            const { off } = await receptionControl(order, args);
             return {
-              status:
-                action === 'receive' || controlMessage ? 'warning' : 'ok',
+              status: action === 'receive' || off.length ? 'warning' : 'ok',
               target: label,
               changes: [
                 ...(action === 'approve_and_receive'
@@ -867,10 +876,13 @@ export function createPurchasingTools(
                   from: null,
                   to: detail,
                 },
-                ...stockControlChanges(control),
               ],
               message: [
-                controlMessage,
+                off.length ? describeOff(off) : '',
+                offNextStep(off),
+                offNextStep(off)
+                  ? 'Hazlo antes de recibir y sin contar lo que llega: después, la recepción lo suma.'
+                  : '',
                 'La recepción mueve stock real a la bodega y recalcula costos. Guarda PO_VARIANT_001: una línea sin variante sobre un producto con variantes rechaza la recepción.',
               ]
                 .filter(Boolean)
@@ -981,13 +993,12 @@ export function createPurchasingTools(
 
             try {
               const control = await receptionControl(fresh, args);
-              await applyStockControl(adjustmentsService, control);
               const received = await purchaseOrdersService.receive(
                 purchaseOrderId,
                 checked.dto,
               );
               return JSON.stringify({
-                resumen: `Recepción registrada en OC ${received.order_number ?? purchaseOrderId}: ${items.length} línea(s)`,
+                resumen: `Recepción registrada en OC ${received.order_number ?? purchaseOrderId}: ${items.length} línea(s)${control.off.length ? `. ${describeOff(control.off)}` : ''}`,
                 purchase_order_id: purchaseOrderId,
                 status: received.status ?? null,
                 ...stockControlResult(control),

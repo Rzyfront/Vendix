@@ -423,7 +423,7 @@
 {
 "name": "approve_receive_purchase_order",
 "domain": "purchasing",
-"description": "Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto recibido no maneja inventario, la misma aprobación le enciende el control. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purc",
+"description": "Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto no maneja inventario, sus unidades no entran: ANTES de recibir, carga con adjust_stock lo que ya hay en la bodega sin contar lo que llega (0 si no hay nada); esa aprobación enciende el control y la recepción suma. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda P",
 "readOnly": false,
 "requiresConfirmation": true,
 "clientSide": false,
@@ -473,10 +473,6 @@
 "quantity_received"
 ]
 }
-},
-"enable_inventory_control": {
-"type": "boolean",
-"description": "Por defecto true: enciende el control de inventario a los productos recibidos que lo tienen apagado. false solo si la persona no quiere llevar existencias de es"
 },
 "notes": {
 "type": "string",

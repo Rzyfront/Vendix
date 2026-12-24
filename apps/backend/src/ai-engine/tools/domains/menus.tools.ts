@@ -1406,7 +1406,6 @@ export function createProductionTools(
           product_id: item.component_product_id,
         })),
       ],
-      false,
     );
   }
 

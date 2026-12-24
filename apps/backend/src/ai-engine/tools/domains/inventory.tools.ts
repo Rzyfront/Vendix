@@ -18,11 +18,9 @@ import { UpdateLocationDto } from '../../../domains/store/inventory/locations/dt
 import { SourcingSuggestionQueryDto } from '../../../domains/store/inventory/stock-levels/dto/sourcing-suggestion-query.dto';
 import { managesInventory } from '../../../domains/store/inventory/adjustments/stock-control.policy';
 import {
-  applyStockControl,
   describeOff,
+  offNextStep,
   planStockControl,
-  stockControlChanges,
-  stockControlMessage,
   stockControlResult,
 } from './stock-control.helper';
 import { createInventoryTransferTools } from './inventory-transfers.tools';
@@ -746,13 +744,11 @@ export function createInventoryTools(
             if (control.off.length) {
               return previewError(
                 `Nueva transferencia — ${from} → ${to}`,
-                describeOff(control.off),
+                `${describeOff(control.off)} ${offNextStep(control.off)}`.trim(),
               );
             }
-            const controlMessage = stockControlMessage(control);
             return {
-              status: controlMessage ? 'warning' : 'ok',
-              ...(controlMessage && { message: controlMessage }),
+              status: 'ok',
               target: `Nueva transferencia — ${from} → ${to}`,
               changes: [
                 {
@@ -773,7 +769,6 @@ export function createInventoryTools(
                   from: null,
                   to: 'pending (aprobar reserva en origen)',
                 },
-                ...stockControlChanges(control),
               ],
               domain: 'inventory',
             };
@@ -894,7 +889,6 @@ export function createInventoryTools(
             const control = await planStockControl(
               services.adjustmentsService,
               lines,
-              false,
             );
             return {
               status: 'warning',
@@ -914,7 +908,7 @@ export function createInventoryTools(
                 },
               ],
               message: [
-                stockControlMessage(control),
+                control.off.length ? describeOff(control.off) : '',
                 'Completar descuenta en origen y acredita en destino con costeo: es el movimiento real de stock.',
               ]
                 .filter(Boolean)
@@ -994,8 +988,12 @@ export function createInventoryTools(
               services.adjustmentsService,
               items,
             );
-            if (control.off.length) return toolError(describeOff(control.off));
-            await applyStockControl(services.adjustmentsService, control);
+            if (control.off.length) {
+              return toolError(
+                describeOff(control.off),
+                offNextStep(control.off) || undefined,
+              );
+            }
             const created =
               await services.transfersService.create(checked.dto);
             return JSON.stringify({
@@ -1093,7 +1091,6 @@ export function createInventoryTools(
             const control = await planStockControl(
               services.adjustmentsService,
               fresh.stock_transfer_items ?? [],
-              false,
             );
             const completed = await services.transfersService.complete(
               transferId,
