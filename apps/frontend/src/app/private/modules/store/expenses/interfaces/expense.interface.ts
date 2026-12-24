@@ -16,7 +16,8 @@ export interface Expense {
     | 'paid'
     | 'cancelled'
     | 'refunded';
-  receipt_url?: string;
+  /** Llave del archivo guardado, NO un enlace: se abre con `getReceipt`. */
+  receipt_url?: string | null;
   notes?: string;
   created_by_user_id?: number;
   approved_by_user_id?: number;
@@ -45,6 +46,28 @@ export interface Expense {
     first_name?: string;
     last_name?: string;
   };
+}
+
+export type ExpenseReceiptKind = 'image' | 'pdf' | 'other';
+
+/** `GET store/expenses/:id/receipt`: enlaces privados que vencen en minutos. */
+export interface ExpenseReceipt {
+  kind: ExpenseReceiptKind;
+  name: string;
+  content_type: string | null;
+  size_bytes: number | null;
+  url: string;
+  download_url: string | null;
+  /** Enlace a otro sitio guardado como comprobante: solo se puede abrir. */
+  external: boolean;
+  expires_at: string | null;
+}
+
+/** Una página del comprobante en PDF, como imagen. */
+export interface ExpenseReceiptPage {
+  page: number;
+  page_count: number;
+  image: string;
 }
 
 export interface ExpenseCategory {

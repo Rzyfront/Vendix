@@ -1209,6 +1209,19 @@ describe('OrdersService', () => {
       });
     });
 
+    it('dice cuánto se le pedirá a Wompi al cancelar, solo por lo cobrado que sigue vigente', async () => {
+      const pay = (state: string, amount: number, type: string) => ({
+        state, amount, store_payment_method: { system_payment_method: { type, processing_mode: 'ONLINE' } },
+      });
+      mockPrismaService.orders.findMany.mockResolvedValueOnce([
+        { id: 1, state: 'processing', order_items: [], payments: [pay('succeeded', 60000, 'wompi'), pay('failed', 60000, 'wompi'), pay('succeeded', 40000, 'cash')] },
+        { id: 2, state: 'processing', order_items: [], payments: [pay('succeeded', 40000, 'cash')] },
+      ]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(2);
+      const { data } = await service.findAll({} as any);
+      expect(data.map((o: any) => o.wompi_money)).toEqual([60000, undefined]);
+    });
+
     it('returns per-order policy and loads safety evidence in the page query without N+1', async () => {
       mockPrismaService.orders.findMany.mockResolvedValueOnce([
         { id: 1, state: 'processing', order_items: [{ inventory_committed: true }], payments: [] },
@@ -1238,7 +1251,7 @@ describe('OrdersService', () => {
         .toEqual({ processing_mode: true, type: true });
     });
 
-    it('publishes the same monetary blocker on detail without an extra payment lookup', async () => {
+    it('publishes the same policy on detail (Wompi: order yes, payment alone no) without an extra payment lookup', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValueOnce({
         id: 7,
         state: 'processing',
@@ -1252,9 +1265,9 @@ describe('OrdersService', () => {
       const result = await service.findOne(7);
 
       expect(result.cancellation_policy).toEqual({
-        can_cancel: false,
+        can_cancel: true,
         can_cancel_payment: false,
-        reason_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+        reason_code: null,
       });
       expect(mockPrismaService.orders.findFirst).toHaveBeenCalledTimes(1);
       expect(mockPrismaService.payments.findFirst).not.toHaveBeenCalled();

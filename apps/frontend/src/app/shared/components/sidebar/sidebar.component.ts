@@ -49,6 +49,13 @@ export interface MenuItem {
    * Usuarios), so nobody can lock the owner out of undoing a block.
    */
   ownerAlwaysVisible?: boolean;
+  /**
+   * QUI-1228: opt-out `panel_ui` key that also closes this entry although it
+   * lives in another group. «Cajas» moved from Configuración to Finanzas and
+   * keeps hiding (menu and link) when `settings` is switched off for the user
+   * or the store, exactly as before. The owner always passes this layer.
+   */
+  panelUiSectionKey?: string;
   requiresFeature?: string;
   /**
    * Clave de panel_ui cuando el nodo viene del catálogo (no del sidebar):

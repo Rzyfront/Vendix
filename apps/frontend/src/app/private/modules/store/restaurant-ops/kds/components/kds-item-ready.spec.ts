@@ -3,11 +3,14 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { provideZonelessChangeDetection, signal, type Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of, Subject } from 'rxjs';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { RecipesService } from '../../recipes/services/recipes.service';
 import type { KitchenTicket, KitchenTicketItem } from '../interfaces';
+import { KdsSseService } from '../services/kds-sse.service';
 import { KitchenTicketsService } from '../services/kitchen-tickets.service';
+import { KdsSessionStatusBarComponent } from './kds-session-status-bar/kds-session-status-bar.component';
 import { KdsTicketCardComponent } from './kds-ticket-card/kds-ticket-card.component';
 import { KdsTicketDetailModalComponent } from './kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 
@@ -248,6 +251,101 @@ describe('KDS — plato por plato', () => {
     const { fixture } = render(KdsTicketDetailModalComponent, t);
     expect(fixture.componentInstance.orderedItems().map((it) => it.id)).toEqual([3, 4, 2, 1]);
     fixture.destroy();
+  });
+
+  it('QUI-1368: al cerrar la mesa, el aviso cambia la tarjeta a «Entregar» sin refrescar', async () => {
+    let source: { onmessage?: (e: { data: string }) => void; close(): void } | undefined;
+    const original = globalThis.EventSource;
+    (globalThis as any).EventSource = function (this: any) {
+      this.close = () => undefined;
+      source = this;
+    };
+    const sse = TestBed.inject(KdsSseService);
+    spyOn(TestBed.inject(StreamTicketService), 'streamUrl').and.resolveTo('/stream');
+    try {
+      const beer = (served_in_place: boolean): KitchenTicket => ({
+        ...ticket([dish(1, { status: 'ready', is_delivery_only: true })], 'ready'),
+        // Cerrar la mesa no toca el ticket: llega con la misma fecha.
+        updated_at: '2026-12-20T13:05:00Z',
+        order: { served_in_place } as KitchenTicket['order'],
+      });
+      const send = (event: unknown) => source!.onmessage!({ data: JSON.stringify(event) });
+      sse.connect();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      send({ type: 'snapshot', tickets: [beer(true)] });
+      const { fixture } = render(KdsTicketCardComponent, sse.tickets()[0]);
+      expect(all(fixture.nativeElement, 'kds-item-deliver').length).toBe(0);
+
+      send({ type: 'ticket.updated', ticket: beer(false) });
+      fixture.componentRef.setInput('ticket', sse.tickets()[0]);
+      fixture.detectChanges();
+      expect(all(fixture.nativeElement, 'kds-item-deliver').length).toBe(1);
+      expect(all(fixture.nativeElement, 'kds-item-waiting-waiter').length).toBe(0);
+    } finally {
+      sse.disconnect();
+      globalThis.EventSource = original;
+    }
+  });
+
+  // 264px = tarjeta dentro de la columna en un celular de 390px; 155px, con letra «muy grande».
+  for (const width of [155, 236, 264, 380]) {
+    it(`QUI-1368: a ${width}px ningún rótulo ni nombre se sale de la tarjeta`, () => {
+      const { fixture } = render(KdsTicketCardComponent, {
+        ...ticket([
+          dish(1, {
+            status: 'pending',
+            is_delivery_only: true,
+            cancelled_quantity: 2,
+            order_item: { is_takeaway: true } as any,
+            product: { id: 301, name: 'Cerveza Club Colombia Dorada 330ml', recipes: recipe },
+          }),
+          dish(2, { product: { id: 302, name: 'Micheladaconmaracuyáymuchohielo', recipes: recipe } }),
+        ]),
+        order: { served_in_place: true } as KitchenTicket['order'],
+      });
+      const el = fixture.nativeElement as HTMLElement;
+      el.style.width = `${width}px`;
+      const text = el.textContent!;
+      expect(text).toContain('PARA LLEVAR');
+      expect(text).toContain('Por entregar');
+      const right = el.querySelector('.kds-card')!.getBoundingClientRect().right;
+      for (const node of Array.from(el.querySelectorAll('.kds-card__name, .kds-card__tags app-badge > span'))) {
+        const box = node.getBoundingClientRect();
+        expect(box.right).withContext(node.textContent!.trim()).toBeLessThanOrEqual(right);
+        expect(node.scrollWidth).withContext(node.textContent!.trim()).toBeLessThanOrEqual(node.clientWidth + 1);
+      }
+    });
+  }
+
+  it('QUI-1368: los botones del pie de una comanda con platos se tocan con el dedo', () => {
+    for (const status of ['pending', 'in_preparation', 'ready'] as const) {
+      const { fixture } = render(KdsTicketCardComponent, ticket([dish(1, { status })], status));
+      const el = fixture.nativeElement as HTMLElement;
+      el.style.width = '264px';
+      const buttons = Array.from(el.querySelectorAll<HTMLElement>('.kds-card__actions button'));
+      expect(buttons.length).withContext(status).toBe(2);
+      for (const button of buttons) {
+        expect(button.getBoundingClientRect().height).withContext(status).toBeGreaterThanOrEqual(44);
+        expect(button.scrollWidth).withContext(status).toBeLessThanOrEqual(button.clientWidth + 1);
+      }
+      fixture.destroy();
+    }
+  });
+
+  it('QUI-1368: la barra de turno dice la hora una vez y sus botones se tocan con el dedo', () => {
+    for (const held of [false, true]) {
+      const fixture = TestBed.createComponent(KdsSessionStatusBarComponent);
+      fixture.componentRef.setInput('session', { opened_at: '2026-12-20T13:00:00Z' });
+      fixture.componentRef.setInput('canExitFullscreen', true);
+      fixture.componentRef.setInput('heldByOther', held);
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.textContent!.match(/desde/g)?.length).withContext(`${held}`).toBe(1);
+      for (const button of Array.from(el.querySelectorAll('button'))) {
+        expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      }
+      fixture.destroy();
+    }
   });
 
   it('servicio: marcar y desmarcar llaman al endpoint del plato', () => {

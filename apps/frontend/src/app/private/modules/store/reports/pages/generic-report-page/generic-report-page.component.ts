@@ -48,6 +48,7 @@ import {
   selectReportData,
   selectSummaryData,
   selectLoading,
+  selectExporting,
   selectIsForbidden,
   selectCurrentPage,
   selectTotalPages,
@@ -76,6 +77,8 @@ import {
       (dateRangeChange)="onDateRangeChange($event)"
       (pageChange)="onPageChange($event)"
       (exportClick)="onExport()"
+      (exportPdfClick)="onExportPdf()"
+      [exportLoading]="exporting()"
       [enableRefresh]="true"
       (refreshClick)="onRefresh()"
       [categoryOptions]="categoryOptions()"
@@ -100,6 +103,7 @@ export class GenericReportPageComponent {
   readonly data = toSignal(this.store.select(selectReportData));
   readonly summaryData = toSignal(this.store.select(selectSummaryData));
   readonly loading = toSignal(this.store.select(selectLoading), { initialValue: false });
+  readonly exporting = toSignal(this.store.select(selectExporting), { initialValue: false });
   readonly isForbidden = toSignal(this.store.select(selectIsForbidden), { initialValue: false });
   readonly currentPage = toSignal(this.store.select(selectCurrentPage), { initialValue: 1 });
   readonly totalPages = toSignal(this.store.select(selectTotalPages), { initialValue: 0 });
@@ -342,9 +346,12 @@ export class GenericReportPageComponent {
       let note: string | undefined;
 
       if (values['date_from'] !== undefined || values['date_to'] !== undefined) {
+        // Si solo llega un extremo, el otro se queda como está.
+        const current = this.dateRange();
         this.onDateRangeChange({
-          start_date: String(values['date_from'] ?? ''),
-          end_date: String(values['date_to'] ?? ''),
+          start_date: String(values['date_from'] ?? current.start_date),
+          end_date: String(values['date_to'] ?? current.end_date),
+          preset: 'custom',
         });
         applied.push('rango de fechas');
       }
@@ -414,6 +421,10 @@ export class GenericReportPageComponent {
 
   onExport(): void {
     this.store.dispatch(ReportsActions.exportReport());
+  }
+
+  onExportPdf(): void {
+    this.store.dispatch(ReportsActions.exportReportPdf());
   }
 
   onRefresh(): void {

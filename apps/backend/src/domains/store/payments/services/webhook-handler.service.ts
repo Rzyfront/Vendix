@@ -961,6 +961,9 @@ export class WebhookHandlerService {
         return;
       }
 
+      // Otro pago ya la cubre: cancelarla le devolvería al cliente un cobro bueno.
+      if (await this.isOrderFullyPaid(client as unknown as Prisma.TransactionClient, orderId)) return;
+
       const reason =
         gatewayResponse?.transaction?.status_message ||
         `Payment ${paymentStatus}`;

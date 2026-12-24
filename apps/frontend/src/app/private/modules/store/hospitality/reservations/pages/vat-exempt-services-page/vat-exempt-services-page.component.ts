@@ -257,6 +257,8 @@ export class HospitalityVatExemptServicesPageComponent implements OnInit {
       startKey: 'from',
       endKey: 'to',
       presetKey: 'period_preset',
+      calendar: true,
+      calendarNote: 'Este reporte cuenta días completos.',
     },
   ];
 

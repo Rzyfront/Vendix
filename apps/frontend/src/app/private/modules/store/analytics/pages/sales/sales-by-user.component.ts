@@ -16,7 +16,10 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { AnalyticsService } from '../../services/analytics.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { DateRangeFilter, PaginatedResponse } from '../../interfaces/analytics.interface';
-import { getDefaultStartDate, getDefaultEndDate, toLocalDateString } from '../../../../../../shared/utils/date.util';
+import {
+  getDefaultStartDate,
+  getDefaultEndDate,
+} from '../../../../../../shared/utils/date.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import {
@@ -34,11 +37,15 @@ import {
 import { EChartsOption } from 'echarts';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-sales-by-user',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     RouterModule,
     CardComponent,
     ChartComponent,
@@ -114,7 +121,9 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
             </span>
           </div>
           <div class="flex items-end gap-2 flex-wrap shrink-0">
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
             <app-options-dropdown
+              [adaptive]="true"
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
@@ -123,7 +132,6 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
               triggerLabel="Acciones"
               triggerIcon="plus"
               [debounceMs]="350"
-              [isLoading]="exporting()"
               (filterChange)="onFiltersDropdownChange($event)"
               (clearAllFilters)="onClearAllFilters()"
               (actionClick)="onActionsDropdownClick($event)"
@@ -181,6 +189,7 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
   `,
 })
 export class SalesByUserComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
@@ -193,18 +202,15 @@ export class SalesByUserComponent implements OnInit {
   chartOptions = signal<EChartsOption>({});
   private chartQueryKey = signal<string | null>(null);
 
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   readonly salesViews: AnalyticsView[] = getViewsByCategory('sales').filter(
     (v) => v.key !== 'sales_by_user',
   );
 
   readonly filterConfigs = computed<FilterConfig[]>(() => [
-    { key: 'date_range', type: 'date-range', label: 'Período' },
+    { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
   ]);
 
   readonly dropdownFilterValues = signal<FilterValues>({});
@@ -215,22 +221,13 @@ export class SalesByUserComponent implements OnInit {
       label: 'Actualizar',
       icon: 'refresh-cw',
     },
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
   ]);
 
   ngOnInit(): void {
     this.currencyService.loadCurrency();
 
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
-    const initial: DateRangeFilter = urlRange ?? {
-      start_date: getDefaultStartDate(),
-      end_date: getDefaultEndDate(),
-      preset: 'thisMonth',
-    };
+    const initial: DateRangeFilter = urlRange ?? this.dateRange();
     this.dateRange.set(initial);
     this.dropdownFilterValues.set({
       date_range_start: initial.start_date,
@@ -291,8 +288,6 @@ export class SalesByUserComponent implements OnInit {
   onActionsDropdownClick(action: string): void {
     if (action === 'refresh') {
       this.onRefresh();
-    } else if (action === 'export-xlsx') {
-      this.exportReport();
     }
   }
 
@@ -333,25 +328,11 @@ export class SalesByUserComponent implements OnInit {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportSalesByUser(this.buildQuery())
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `ventas_por_vendedor_${toLocalDateString()}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.toastService.error('Error al exportar ventas por vendedor');
-          this.exporting.set(false);
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('sales/by-user', { date_range: this.dateRange() }),
+      { base: 'ventas_por_vendedor', range: this.dateRange() },
+      this.exporting,
+    );
   }
 
   private updateChart(data: SalesByUser[]): void {

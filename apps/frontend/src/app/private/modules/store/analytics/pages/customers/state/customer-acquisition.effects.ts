@@ -16,6 +16,7 @@ import {
   CustomersByChannel,
 } from '../../../interfaces/customers-analytics.interface';
 import { acquisitionChannelLabel } from '../../../utils/acquisition-channel.util';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
 
 type ApiError = { error?: { message?: string }; message?: string };
 
@@ -61,6 +62,7 @@ export class CustomerAcquisitionEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
 
   loadTrends$ = createEffect(() =>
     this.actions$.pipe(
@@ -115,6 +117,16 @@ export class CustomerAcquisitionEffects {
         );
       }),
     ),
+  );
+
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(AcquisitionActions.setDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
   );
 
   filterChanged$ = createEffect(() =>

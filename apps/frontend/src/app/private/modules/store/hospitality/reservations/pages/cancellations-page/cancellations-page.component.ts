@@ -19,11 +19,11 @@ import {
   ResponsiveDataViewComponent,
   StatsComponent,
   TableColumn,
-  ToastService,
   SpinnerComponent,
 } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { ReportExportService } from '../../../../reports/services/report-export.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../../analytics/components/export-button/export-button.component';
 import {
   LodgingChannel,
   LodgingLossesQuery,
@@ -127,6 +127,7 @@ function isLossType(value: unknown): value is LodgingLossType {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     SpinnerComponent,
     StatsComponent,
     CardComponent,
@@ -199,7 +200,9 @@ function isLossType(value: unknown): value is LodgingLossType {
           (filterChange)="onFilterChange($event)"
           (clearAllFilters)="onFilterChange({})"
           (actionClick)="onActionClick($event)"
-        />
+        >
+          <vendix-export-button barEnd [loading]="exporting()" [disabled]="!report()" (export)="export()" />
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (loadError(); as message) {
@@ -250,9 +253,8 @@ function isLossType(value: unknown): value is LodgingLossType {
 })
 export class HospitalityCancellationsPageComponent implements OnInit {
   private readonly reservationsService = inject(LodgingReservationsService);
-  private readonly exportService = inject(ReportExportService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly currency = inject(CurrencyFormatService);
-  private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly metrics = METRICS;
@@ -275,6 +277,8 @@ export class HospitalityCancellationsPageComponent implements OnInit {
       startKey: 'from',
       endKey: 'to',
       presetKey: 'period_preset',
+      calendar: true,
+      calendarNote: 'Este reporte cuenta días completos.',
     },
     {
       key: 'channel',
@@ -299,13 +303,6 @@ export class HospitalityCancellationsPageComponent implements OnInit {
   ];
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      label: this.exporting() ? 'Exportando...' : 'Exportar a Excel',
-      icon: 'download',
-      action: 'export',
-      variant: 'outline',
-      disabled: this.exporting() || !this.report(),
-    },
     { label: 'Actualizar', icon: 'refresh-cw', action: 'refresh', variant: 'outline' },
   ]);
 
@@ -394,7 +391,6 @@ export class HospitalityCancellationsPageComponent implements OnInit {
 
   onActionClick(action: string): void {
     if (action === 'refresh') this.load();
-    if (action === 'export') this.export();
   }
 
   openReservation(row: LossTableRow): void {
@@ -422,23 +418,13 @@ export class HospitalityCancellationsPageComponent implements OnInit {
 
   /** Downloads the XLSX of the current filters (the backend builds it). */
   export(): void {
-    const report = this.report();
-    if (!report || this.exporting()) return;
+    if (!this.report()) return;
     const query = this.query();
-    this.exporting.set(true);
-    this.reservationsService
-      .exportCancellations(query)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          this.exporting.set(false);
-          this.exportService.downloadBlob(blob, `cancelaciones_${query.from}_${query.to}`);
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+    this.downloads.download(
+      this.reservationsService.exportCancellations(query),
+      { base: 'cancelaciones', range: { start_date: query.from, end_date: query.to } },
+      this.exporting,
+    );
   }
 
   money(value: number | null | undefined): string {

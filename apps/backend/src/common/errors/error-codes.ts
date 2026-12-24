@@ -208,6 +208,7 @@ export const ErrorCodes = {
   WORKFLOW_EXPORT_NOT_FOUND: { code: 'WORKFLOW_EXPORT_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la exportación.' },
   WORKFLOW_EXPORT_NOT_READY: { code: 'WORKFLOW_EXPORT_NOT_READY', httpStatus: 409, devMessage: 'La exportación todavía no está lista.' },
   WORKFLOW_EXPORT_EXPIRED: { code: 'WORKFLOW_EXPORT_EXPIRED', httpStatus: 410, devMessage: 'La exportación venció. Solicita una nueva.' },
+  REPORT_EXPORT_EMPTY: { code: 'REPORT_EXPORT_EMPTY', httpStatus: 422, devMessage: 'No hay datos para descargar con los filtros seleccionados.' },
   // Documental D1 (flujos-documental S5)
   DOCUMENT_TOO_LARGE: { code: 'DOCUMENT_TOO_LARGE', httpStatus: 413, devMessage: 'El archivo supera el tamaño máximo permitido.' },
   DOCUMENT_TYPE_NOT_ALLOWED: { code: 'DOCUMENT_TYPE_NOT_ALLOWED', httpStatus: 415, devMessage: 'Este tipo de archivo no está permitido.' },
@@ -786,6 +787,27 @@ export const ErrorCodes = {
     code: 'PAY_RECEIPT_NOT_FOUND_001',
     httpStatus: 404,
     devMessage: 'Payment receipt not uploaded',
+  },
+  // Gastos: comprobante (QUI-1369)
+  EXP_FIND_001: {
+    code: 'EXP_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Expense not found',
+  },
+  EXP_RECEIPT_NOT_FOUND_001: {
+    code: 'EXP_RECEIPT_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'The expense has no receipt or its file no longer exists',
+  },
+  EXP_RECEIPT_UNAVAILABLE_001: {
+    code: 'EXP_RECEIPT_UNAVAILABLE_001',
+    httpStatus: 503,
+    devMessage: 'Receipt storage could not be reached',
+  },
+  EXP_RECEIPT_PREVIEW_001: {
+    code: 'EXP_RECEIPT_PREVIEW_001',
+    httpStatus: 422,
+    devMessage: 'This receipt page cannot be shown; download the file',
   },
   PAYMENT_NOT_OWNED: {
     code: 'PAYMENT_NOT_OWNED',
@@ -2965,6 +2987,18 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_CANCELLED_REJECTED_001: {
+    code: 'REFUND_CANCELLED_REJECTED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela no devolvió el dinero de esta venta cancelada. Puedes pedírselo otra vez, o devolvérselo al cliente por otro medio y usar «Resolver manualmente».',
+  },
+  REFUND_CANCELLED_UNRETURNED_001: {
+    code: 'REFUND_CANCELLED_UNRETURNED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta está cancelada y su dinero sigue sin devolverse, así que no se puede marcar como «Fallido». Devuélveselo al cliente y márcalo como «Completado».',
   },
   REFUND_GATEWAY_IN_PROGRESS_001: {
     code: 'REFUND_GATEWAY_IN_PROGRESS_001',

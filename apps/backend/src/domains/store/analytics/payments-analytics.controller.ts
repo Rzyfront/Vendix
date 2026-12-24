@@ -8,11 +8,12 @@ import {
   type PaymentsReportRow,
 } from './services/payments-analytics.service';
 import { PaymentsAnalyticsQueryDto } from './dto/payments-analytics-query.dto';
-import { buildReportBuffer } from '@common/reports/report-builder';
+import { emitReportExport } from '@common/reports/report-export';
 import {
-  sendXlsxReport,
-  buildReportFilename,
-} from '@common/reports/report-response.util';
+  ReportFilterLabelsService,
+  type ReportFilterKey,
+} from './services/report-filter-labels.service';
+import { truncationNotice } from './utils/report-export.helpers';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -20,6 +21,17 @@ import {
   DEFAULT_STORE_TIMEZONE,
 } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+
+/** Cap of the payment exports, mirrored from the service. */
+const PAYMENTS_EXPORT_CAP = 10_000;
+
+const PAYMENT_FILTERS: ReportFilterKey[] = [
+  'state',
+  'payment_method_id',
+  'seller_user_id',
+  'collected_by_user_id',
+  'search',
+];
 
 /** Etiquetas en español de `payments_state_enum` para el XLSX. */
 const PAYMENT_STATE_LABELS: Record<string, string> = {
@@ -59,7 +71,25 @@ export class PaymentsAnalyticsController {
     private readonly payments_analytics_service: PaymentsAnalyticsService,
     private readonly response_service: ResponseService,
     private readonly prisma: StorePrismaService,
+    private readonly report_filter_labels_service: ReportFilterLabelsService,
   ) {}
+
+  private async context(
+    title: string,
+    tz: string,
+    query: PaymentsAnalyticsQueryDto,
+    rowCount: number,
+  ) {
+    const filters = await this.report_filter_labels_service.describe(
+      query,
+      PAYMENT_FILTERS,
+      tz,
+    );
+    if (rowCount >= PAYMENTS_EXPORT_CAP) {
+      filters.push(truncationNotice(rowCount));
+    }
+    return { title, tz, range: query, filters };
+  }
 
   private async resolveReportTz(): Promise<string> {
     const storeId = RequestContextService.getStoreId();
@@ -90,6 +120,8 @@ export class PaymentsAnalyticsController {
     const tz = await this.resolveReportTz();
     const rows =
       await this.payments_analytics_service.getPaymentsForExport(query);
+    // Lo que muestran las vistas de resumen y por método, con los mismos filtros.
+    const summary = await this.payments_analytics_service.getSummary(query);
 
     const columns: ReportColumn[] = [
       { key: 'effective_date', header: 'Fecha pago', type: 'date', tz },
@@ -129,17 +161,49 @@ export class PaymentsAnalyticsController {
       receipt_label: r.has_receipt ? 'Sí' : 'No',
     }));
 
-    const buffer = await buildReportBuffer({
-      sheets: [
+    await emitReportExport(
+      res,
+      'pagos',
+      [
         {
           name: 'Pagos',
           columns,
           rows: flat as unknown as Record<string, unknown>[],
           tz,
         },
+        {
+          name: 'Por método',
+          columns: [
+            { key: 'display_name', header: 'Método', type: 'text' },
+            { key: 'count', header: 'Cobros', type: 'number' },
+            { key: 'collected_amount', header: 'Recaudado', type: 'currency' },
+          ],
+          rows: summary.by_method.map((m) => ({ ...m })),
+          totals: {
+            display_name: 'Total',
+            count: summary.collected_count,
+            collected_amount: summary.total_collected,
+          },
+          tz,
+          informative: true,
+        },
+        {
+          name: 'Por estado',
+          columns: [
+            { key: 'state_label', header: 'Estado', type: 'text' },
+            { key: 'count', header: 'Pagos', type: 'number' },
+            { key: 'amount', header: 'Monto', type: 'currency' },
+          ],
+          rows: summary.by_state.map((st) => ({
+            ...st,
+            state_label: PAYMENT_STATE_LABELS[st.state] ?? st.state,
+          })),
+          tz,
+          informative: true,
+        },
       ],
-    });
-    sendXlsxReport(res, buffer, buildReportFilename('pagos', { tz }));
+      await this.context('Pagos', tz, query, rows.length),
+    );
   }
 
   @Get('by-collector')
@@ -182,8 +246,10 @@ export class PaymentsAnalyticsController {
         total_collected: method.collected_amount,
       })),
     );
-    const buffer = await buildReportBuffer({
-      sheets: [
+    await emitReportExport(
+      res,
+      'cobros_por_usuario',
+      [
         {
           name: 'Cobros por usuario',
           columns: [who, count, total],
@@ -202,11 +268,7 @@ export class PaymentsAnalyticsController {
           tz,
         },
       ],
-    });
-    sendXlsxReport(
-      res,
-      buffer,
-      buildReportFilename('cobros_por_usuario', { tz }),
+      await this.context('Cobros por usuario', tz, query, 0),
     );
   }
 
@@ -234,8 +296,10 @@ export class PaymentsAnalyticsController {
       await this.payments_analytics_service.getCollectedPaymentsForExport(
         query,
       );
-    const buffer = await buildReportBuffer({
-      sheets: [
+    await emitReportExport(
+      res,
+      'ventas_y_cobros',
+      [
         {
           name: 'Ventas y cobros',
           columns: [
@@ -254,11 +318,7 @@ export class PaymentsAnalyticsController {
           tz,
         },
       ],
-    });
-    sendXlsxReport(
-      res,
-      buffer,
-      buildReportFilename('ventas_y_cobros', { tz }),
+      await this.context('Detalle de ventas y cobros', tz, query, rows.length),
     );
   }
 

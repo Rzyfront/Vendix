@@ -67,17 +67,33 @@ export function getDefaultEndDate(): string {
 export const INVERTED_DATE_RANGE_MESSAGE =
   'La fecha de inicio no puede ser posterior a la fecha de fin.';
 
+/** Hours assumed for an end without one: the whole day is included. */
+export const RANGE_DAY_START = '00:00';
+export const RANGE_DAY_END = '23:59';
+
+/** Calendar day of a range end: `2026-12-01T08:00` → `2026-12-01`. */
+export function rangeDay(value: string): string {
+  return value.slice(0, 10);
+}
+
+/** Hour of a range end (`HH:mm`), or `null` when it covers the whole day. */
+export function rangeTime(value: string): string | null {
+  return /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})$/.exec(value)?.[1] ?? null;
+}
+
 /**
- * True when both ends are present and the start calendar day falls after the
- * end one. Compares the `YYYY-MM-DD` prefix like the backend does; the same
- * day on both ends is a valid one-day range and a missing end is not judged.
+ * True when both ends are present and the start falls after the end, by day or,
+ * on the same day, by hour (QUI-1354). An end without hour covers its whole
+ * day, like the backend reads it; a missing end is not judged.
  */
 export function isInvertedDateRange(
   start: string | null | undefined,
   end: string | null | undefined,
 ): boolean {
   if (!start || !end) return false;
-  return start.slice(0, 10) > end.slice(0, 10);
+  const from = `${rangeDay(start)}T${rangeTime(start) ?? RANGE_DAY_START}`;
+  const to = `${rangeDay(end)}T${rangeTime(end) ?? RANGE_DAY_END}`;
+  return from > to;
 }
 
 /**
