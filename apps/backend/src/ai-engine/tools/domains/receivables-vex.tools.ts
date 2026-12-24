@@ -27,6 +27,7 @@ import {
   localDateString,
 } from '../../../common/utils/store-timezone.util';
 import { toolFailure } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 /**
  * FV4 · TV4 (R1, R14 · RV1.1) — Vex en cartera.
@@ -60,7 +61,7 @@ export interface ReceivablesVexToolDeps {
     'findAll' | 'findOne' | 'writeOff'
   >;
   agingService: Pick<ArAgingService, 'getAgingReport' | 'getAgingDetail'>;
-  agreementService: Pick<PaymentAgreementService, 'create'>;
+  agreementService: Pick<PaymentAgreementService, 'create' | 'findByAr'>;
   customersService: Pick<CustomersService, 'findOne' | 'update'>;
   s3: Pick<S3Service, 'uploadFile' | 'getPresignedUrl'>;
   /** Zona horaria de la tienda (fallback America/Bogota). */
@@ -1089,6 +1090,21 @@ export function createReceivablesVexTools(
               value ?? '(vacío)',
             ]),
           ),
+          ...(await readBack(
+            () =>
+              deps.customersService.findOne(
+                context.store_id,
+                plan.customer_id,
+              ) as Promise<any>,
+            (saved) =>
+              Object.fromEntries(
+                Object.keys(plan.patch).map((field) => [
+                  PROFILE_LABELS[field],
+                  saved[field] || '(vacío)',
+                ]),
+              ),
+            'get_customer_statement',
+          )),
         };
       }),
     },
@@ -1221,6 +1237,24 @@ export function createReceivablesVexTools(
               ? { state: INSTALLMENT_STATE_LABELS[inst.state] ?? inst.state }
               : {}),
           })),
+          ...(await readBack(
+            async () =>
+              (
+                (await deps.agreementService.findByAr(plan.ar.id)) as any[]
+              ).find((saved) => saved.id === agreement?.id),
+            (saved: any) => ({
+              acuerdo: saved.agreement_number,
+              estado: AGREEMENT_STATE_LABELS[saved.state] ?? saved.state,
+              total: num(saved.total_amount),
+              cuotas: (saved.agreement_installments ?? []).map((inst: any) => ({
+                numero: inst.installment_number,
+                vence: isoDay(inst.due_date),
+                valor: num(inst.amount),
+                estado: INSTALLMENT_STATE_LABELS[inst.state] ?? inst.state,
+              })),
+            }),
+            'get_customer_statement',
+          )),
         };
       }),
     },
@@ -1312,6 +1346,16 @@ export function createReceivablesVexTools(
           balance_before: plan.balance,
           balance_after: 0,
           reason: plan.reason,
+          ...(await readBack(
+            () =>
+              deps.accountsReceivableService.findOne(plan.ar.id) as Promise<any>,
+            // El castigo cambia el estado; el saldo de la fila no se toca.
+            (saved) => ({
+              estado: AR_STATUS_LABELS[saved.status] ?? saved.status,
+              saldo_castigado: num(saved.balance),
+            }),
+            'get_receivable',
+          )),
         };
       }),
     },

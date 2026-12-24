@@ -33,6 +33,7 @@ import {
   UpdateTaxCategoryDto,
 } from '../../../domains/store/taxes/dto';
 import { toolErrorMessage } from '../tool-error-guide';
+import { readBack } from './read-back';
 import { pageArgs, pageParameters, pageRows } from '../tool-page';
 import { givenArg } from '../tool-args.validator';
 
@@ -245,6 +246,38 @@ export function createWithholdingTools(
     exogenousService,
     taxesService,
   } = deps;
+
+  /** Lo que quedó guardado del reporte de exógena, leído de nuevo. */
+  const readSavedReport = (reportId: number) =>
+    readBack(
+      () => exogenousService.findOne(reportId) as Promise<any>,
+      (saved) => ({
+        formato: saved.format_code,
+        ano: saved.fiscal_year,
+        estado: saved.status,
+        registros: toNumberOrNull(saved.total_records),
+        total: toNumberOrNull(saved.total_amount),
+        presentado_el: toIsoDate(saved.submitted_at),
+      }),
+      'list_exogenous_reports',
+    );
+
+  /** Lo que quedó guardado de la categoría de impuesto, leído de nuevo. */
+  const readSavedCategory = (categoryId: number) =>
+    readBack(
+      () => taxesService.findOne(categoryId, null) as Promise<any>,
+      (saved) => ({
+        nombre: saved.name,
+        descripcion: saved.description ?? null,
+        tipo_de_impuesto: saved.tax_type,
+        tarifas: (saved.tax_rates ?? []).map((rate: any) => ({
+          nombre: rate.name ?? null,
+          tarifa: toNumberOrNull(rate.rate),
+          compuesta: rate.is_compound ?? null,
+        })),
+      }),
+      'list_tax_categories',
+    );
 
   return [
     // ─── F-39: preview_withholding ─────────────────────────────────────
@@ -1301,6 +1334,7 @@ export function createWithholdingTools(
           total_amount: toNumberOrNull(
             generated?.report?.total_amount ?? generated?.total_amount,
           ),
+          ...(await readSavedReport(generated?.report?.id ?? generated?.id)),
         });
       },
     },
@@ -1422,6 +1456,7 @@ export function createWithholdingTools(
           fiscal_year: submitted?.fiscal_year ?? null,
           status: submitted?.status ?? 'submitted',
           submitted_at: toIsoDate(submitted?.submitted_at),
+          ...(await readSavedReport(reportId)),
         });
       },
     },
@@ -1696,6 +1731,7 @@ export function createWithholdingTools(
             id: rate.id ?? null,
             rate: toNumberOrNull(rate.rate),
           })),
+          ...(await readSavedCategory(created?.id)),
         });
       },
     },
@@ -1944,6 +1980,7 @@ export function createWithholdingTools(
           category_id: updated?.id ?? categoryId,
           name: updated?.name ?? null,
           tax_type: updated?.tax_type ?? null,
+          ...(await readSavedCategory(categoryId)),
         });
       },
     },

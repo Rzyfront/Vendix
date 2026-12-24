@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -17,6 +18,7 @@ import {
   stockControlResult,
 } from './stock-control.helper';
 import { describeToolError } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 export interface ReturnToolDeps {
   returnOrdersService: ReturnOrdersService;
@@ -149,6 +151,39 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
       moved: lines.filter((line) => !isOff(control, line)).length,
     };
   }
+
+  const HOW_TO_CHECK = 'el módulo de Devoluciones';
+
+  /** Lo que quedó guardado de la devolución, leído de nuevo. */
+  const readSavedReturn = (returnId: number) =>
+    readBack(
+      () => returnOrdersService.findOne(returnId),
+      (saved: any) => ({
+        estado: saved.status,
+        tipo: RETURN_TYPE_LABEL[String(saved.type)] ?? saved.type,
+        proveedor_id: saved.partner_id ?? null,
+        orden_relacionada_id: saved.related_order_id ?? null,
+        remision_relacionada_id: saved.related_dispatch_id ?? null,
+        motivo_id: saved.reason_id ?? null,
+        lineas: (saved.return_order_items ?? []).map(compactReturnLine),
+      }),
+      HOW_TO_CHECK,
+    );
+
+  /** Borrada = la lectura responde «no encontrada»; otro fallo no lo prueba. */
+  const readDeletedReturn = (returnId: number) =>
+    readBack(
+      () =>
+        returnOrdersService.findOne(returnId).then(
+          () => ({ eliminada: false }),
+          (error: unknown) => {
+            if (error instanceof NotFoundException) return { eliminada: true };
+            throw error;
+          },
+        ),
+      (saved) => saved,
+      HOW_TO_CHECK,
+    );
 
   async function resolveReturnOrPreviewError(
     returnId: number,
@@ -554,6 +589,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               resumen: `Devolución #${created.id} creada (${kind}, borrador)`,
               return_id: created.id,
               status: created.status ?? 'draft',
+              ...(await readSavedReturn(created.id)),
               siguiente_paso:
                 'Procésala con manage_return_orders (process) indicando la acción por línea.',
             });
@@ -622,6 +658,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               resumen: `Devolución #${returnId} actualizada (sigue en ${updated.status ?? 'draft'})`,
               return_id: returnId,
               status: updated.status ?? 'draft',
+              ...(await readSavedReturn(returnId)),
             });
           }
 
@@ -690,6 +727,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               resumen: `Devolución #${returnId} procesada: ${moved} línea(s) con stock movido${control.off.length ? `. ${describeOff(control.off)}` : ''}`,
               return_id: returnId,
               status: processed.status ?? 'processed',
+              ...(await readSavedReturn(returnId)),
               ...(adjustmentsService && stockControlResult(control)),
               ...(offNextStep(control.off) && {
                 next_step: offNextStep(control.off),
@@ -715,14 +753,20 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               resumen: `Devolución #${returnId} cancelada (sin mover stock)`,
               return_id: returnId,
               status: cancelled.status ?? 'cancelled',
+              ...(await readSavedReturn(returnId)),
             });
           }
 
           if (action === 'delete') {
             await returnOrdersService.remove(returnId);
+            const deleted = await readDeletedReturn(returnId);
+            const stillThere = deleted.verificado && !deleted.quedo.eliminada;
             return JSON.stringify({
-              resumen: `Devolución #${returnId} eliminada`,
+              resumen: stillThere
+                ? `La devolución #${returnId} sigue existiendo: no quedó eliminada`
+                : `Devolución #${returnId} eliminada`,
               return_id: returnId,
+              ...deleted,
             });
           }
 

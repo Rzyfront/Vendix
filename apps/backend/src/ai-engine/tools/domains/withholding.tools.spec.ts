@@ -977,6 +977,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         status: 'generated',
         total_records: 40,
         total_amount: 1200000,
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
       expect(deps.exogenousService.generateReport).toHaveBeenCalledWith(
         expect.objectContaining({ fiscal_year: 2025, format_code: '1001' }),
@@ -1037,6 +1039,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         fiscal_year: 2025,
         status: 'submitted',
         submitted_at: '2026-09-29T00:00:00.000Z',
+        verificado: true,
+        quedo: expect.objectContaining({ formato: '1001', ano: 2025 }),
       });
       expect(deps.exogenousService.markAsSubmitted).toHaveBeenCalledWith(7);
     });
@@ -1155,6 +1159,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         name: 'IVA general 19%',
         tax_type: 'iva',
         rates: [{ id: 9, rate: 0.19 }],
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
       expect(deps.taxesService.create).toHaveBeenCalledWith(
         expect.objectContaining({ tax_type: 'iva', rate: 19 }),
@@ -1257,6 +1263,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         category_id: 9,
         name: 'IVA general 19%',
         tax_type: 'inc',
+        verificado: true,
+        quedo: expect.objectContaining({ nombre: 'IVA general 19%' }),
       });
       expect(deps.taxesService.update).toHaveBeenCalledWith(
         9,

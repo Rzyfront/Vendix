@@ -1,13 +1,26 @@
+import { NotFoundException } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { createAccountingTools } from './accounting.tools';
 import { createCashRegisterTools } from './cash-register.tools';
 import { createCostCenterVexTools } from './cost-center-vex.tools';
 import { createDispatchTools } from './dispatch.tools';
 import { createExpenseTools } from './expenses.tools';
+import { createFiscalImportVexTools } from './fiscal-import-vex.tools';
+import { createFiscalVexTools } from './fiscal-vex.tools';
+import { createFiscalTools } from './fiscal.tools';
 import { createKitchenTools } from './kitchen.tools';
 import { createMarketingTools } from './marketing.tools';
 import { createPaymentTools } from './payments.tools';
+import { createPayrollVexTools } from './payroll-vex.tools';
+import { createPayrollTools } from './payroll.tools';
 import { createPurchasingTools } from './purchasing.tools';
+import { createReceivablesPayablesTools } from './receivables-payables.tools';
+import { createReceivablesVexTools } from './receivables-vex.tools';
 import { createReservationsTools } from './reservations.tools';
+import { createReturnTools } from './returns.tools';
+import { createWithholdingTools } from './withholding.tools';
+import { createYearEndCloseVexTools } from './year-end-close-vex.tools';
 
 /**
  * «Listo» de verdad: estas escrituras responden con lo que quedó guardado,
@@ -31,6 +44,27 @@ interface Case {
 
 const PO = { id: 5, order_number: 'OC-5', status: 'draft', total_amount: 1, purchase_order_items: [] };
 const ROUTE = { id: 9, route_number: 'PLN-9', status: 'in_transit', stops: [] };
+const RETURN = {
+  id: 5, type: 'purchase_return', status: 'draft', return_order_items: [{ id: 1, product_id: 1, quantity: 1 }],
+};
+const AR = { id: 4, status: 'overdue', balance: 100, customer_id: 8 };
+const ENTITY_LABEL = {
+  fiscalScopeService: { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(null) },
+};
+const FISCAL = {
+  contextResolver: {
+    resolveForStore: jest.fn().mockResolvedValue({
+      organization_id: 3, store_id: 7, fiscal_scope: 'STORE', accounting_entity_id: 55, accounting_entity: { id: 55 },
+    }),
+  },
+  fiscalScopeService: { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(55) },
+};
+const OBLIGATION = {
+  id: 5, type: 'vat', status: 'submitted', period_year: 2026, period_month: 10, periodicity: 'bimonthly',
+  period_start: '2026-09-01', period_end: '2026-10-31', final_amount: 100, estimated_amount: 100,
+};
+const PAYROLL_SETTINGS = { payment_frequency: 'MENSUAL', withholding_enabled: false,
+  parafiscales: { sena: true, icbf: true, caja_compensacion: true, eps: true, arl: true, pension: true } };
 const PAID = { data: { status: 'succeeded', amount: 100 } };
 
 const CASES: Case[] = [
@@ -291,9 +325,607 @@ const CASES: Case[] = [
     saved: [{ id: 6, code: 'BOD', name: 'nombre-leido', is_active: true }],
     truth: 'nombre-leido',
   },
+  // ─── Devoluciones, cartera, cocina, contabilidad, fiscal y nómina (QUI-1371) ───
+  ...(
+    [
+      ['create', { type: 'purchase_return', lines: [{ product_id: 1, quantity: 1 }] }, []],
+      ['update', { return_id: 5, reason_id: 2 }, [RETURN]],
+      ['process', { return_id: 5, process_items: [{ id: 1, action: 'restock' }] }, [RETURN]],
+      ['cancel', { return_id: 5 }, [RETURN]],
+    ] as const
+  ).map(
+    ([action, args, before]): Case => ({
+      name: 'manage_return_orders',
+      args: { action, ...args },
+      build: (read) =>
+        createReturnTools({
+          returnOrdersService: { findOne: read, [action]: jest.fn().mockResolvedValue({ id: 5 }) },
+        } as any),
+      before: [...before],
+      saved: { ...RETURN, status: 'estado-leido' },
+      truth: 'estado-leido',
+    }),
+  ),
+  {
+    name: 'collect_receivable',
+    args: { receivable_id: 4, amount: 1 },
+    build: (read) =>
+      createReceivablesPayablesTools({
+        accountsReceivableService: {
+          findOne: read,
+          registerPayment: jest.fn().mockResolvedValue({ payment: { id: 77 } }),
+        },
+      } as any),
+    before: [{ id: 4, status: 'open', balance: 10 }],
+    saved: { id: 4, status: 'partial', balance: 777, ar_payments: [{ id: 77, amount: 1 }] },
+    truth: '777',
+  },
+  {
+    name: 'pay_payable',
+    args: { payable_id: 4, amount: 1, payment_method: 'cash' },
+    build: (read) =>
+      createReceivablesPayablesTools({
+        accountsPayableService: {
+          findOne: read,
+          registerPayment: jest.fn().mockResolvedValue({ payment: { id: 77 } }),
+        },
+      } as any),
+    before: [{ id: 4, status: 'open', balance: 10 }],
+    saved: { id: 4, status: 'partial', balance: 777, ap_payments: [{ id: 77, amount: 1 }] },
+    truth: '777',
+  },
+  {
+    name: 'update_customer_collection_profile',
+    args: { customer_id: 8, email: 'nuevo@ana.co' },
+    build: (read) =>
+      createReceivablesVexTools({
+        customersService: { findOne: read, update: jest.fn().mockResolvedValue({}) },
+      } as any),
+    before: [{ id: 8, first_name: 'Ana', email: 'viejo@ana.co' }],
+    saved: { id: 8, email: 'leido@ana.co' },
+    truth: 'leido@ana.co',
+  },
+  {
+    name: 'create_payment_agreement',
+    args: { receivable_id: 4, num_installments: 2, start_date: '2027-01-15' },
+    build: (read) =>
+      createReceivablesVexTools({
+        accountsReceivableService: { findOne: jest.fn().mockResolvedValue(AR) },
+        agreementService: { create: jest.fn().mockResolvedValue({ id: 6 }), findByAr: read },
+      } as any),
+    before: [],
+    saved: [{ id: 5, total_amount: 1 }, { id: 6, state: 'active', total_amount: 777 }],
+    truth: '777',
+  },
+  {
+    name: 'write_off_receivable',
+    args: { receivable_id: 4, reason: 'cliente ilocalizable' },
+    build: (read) =>
+      createReceivablesVexTools({
+        accountsReceivableService: { findOne: read, writeOff: jest.fn().mockResolvedValue({}) },
+        agingService: { getAgingDetail: jest.fn().mockResolvedValue([]) },
+      } as any),
+    before: [AR],
+    saved: { ...AR, status: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'resend_kitchen_items',
+    args: { order_id: 4, order_item_ids: [1], reason: 'lost_command' },
+    build: (read) =>
+      createKitchenTools({
+        kitchenFireService: {
+          findTickets: jest
+            .fn()
+            .mockResolvedValue({ data: [{ id: 6, status: 'pending', items: [{ order_item_id: 1 }] }] }),
+          resendOrderItems: jest.fn().mockResolvedValue({
+            ticketId: 7, ticketIds: [7], firedItemIds: [1], cancelledTicketIds: [6],
+          }),
+          findTicketById: read,
+        },
+      } as any),
+    before: [],
+    saved: { id: 7, status: 'estado-leido', items: [] },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'post_journal_entry',
+    args: { entry_id: 5 },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        journalEntriesService: { findOne: read },
+        entryFlowService: { post: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [{ id: 5, status: 'draft' }],
+    saved: { id: 5, status: 'posted', total_debit: 777 },
+    truth: '777',
+  },
+  {
+    name: 'void_journal_entry',
+    args: { entry_id: 5, reason: 'asiento duplicado' },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        journalEntriesService: { findOne: read, findAll: jest.fn().mockResolvedValue({ data: [] }) },
+        entryFlowService: { void: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [{ id: 5, status: 'posted', fiscal_period: { status: 'open' } }],
+    saved: { id: 5, status: 'voided', total_debit: 777 },
+    truth: '777',
+  },
+  {
+    name: 'create_fiscal_period',
+    args: { name: 'Enero', start_date: '2027-01-01', end_date: '2027-01-31' },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        fiscalPeriodsService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [],
+    saved: { id: 5, name: 'nombre-leido', status: 'open' },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'close_fiscal_period',
+    args: { fiscal_period_id: 5 },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        fiscalPeriodsService: { findOne: read, close: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [{ id: 5, status: 'open' }],
+    saved: { id: 5, status: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'create_puc_account',
+    args: { code: '110510', name: 'Caja menor', account_type: 'asset', nature: 'debit' },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        chartOfAccountsService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [],
+    saved: { id: 5, code: '110510', name: 'nombre-leido' },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'update_puc_account',
+    args: { account_id: 5, name: 'Caja menor' },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        chartOfAccountsService: { findOne: read, update: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [{ id: 5, name: 'Caja' }],
+    saved: { id: 5, name: 'nombre-leido' },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'update_account_mapping',
+    args: { mapping_key: 'sales.revenue', account_code: '413505' },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        chartOfAccountsService: {
+          findByCode: jest.fn().mockResolvedValue({ id: 5, code: '413505' }),
+        },
+        accountMappingService: {
+          resolve: jest.fn().mockResolvedValue({ configured_code: '4135', source: 'default' }),
+          bulkUpsertMappings: jest.fn().mockResolvedValue(undefined),
+          getMappings: read,
+        },
+      } as any),
+    before: [],
+    saved: [{ mapping_key: 'sales.revenue', account_code: 'cuenta-leida', source: 'store' }],
+    truth: 'cuenta-leida',
+  },
+  {
+    name: 'reset_account_mappings',
+    args: {},
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        accountMappingService: {
+          getMappings: read,
+          resetToDefaults: jest.fn().mockResolvedValue(undefined),
+        },
+      } as any),
+    before: [[{ mapping_key: 'sales.revenue', source: 'store' }]],
+    saved: [{ mapping_key: 'clave-que-sigue', source: 'store' }],
+    truth: 'clave-que-sigue',
+  },
+  {
+    name: 'retry_entry_failure',
+    args: { failure_id: 5 },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        entryFailureService: {
+          findOneForCurrentTenant: read,
+          storeNamesForCurrentTenant: jest.fn().mockResolvedValue(new Map()),
+          enqueueRetry: jest.fn().mockResolvedValue(undefined),
+        },
+      } as any),
+    before: [{ id: 5, resolved_at: null }],
+    saved: { id: 5, resolved_at: new Date() },
+    truth: 'Registrado',
+  },
+  {
+    name: 'generate_fiscal_obligations',
+    args: { period_year: 2026, period_month: 11 },
+    build: (read) =>
+      createFiscalTools({
+        ...FISCAL,
+        obligationsService: {
+          findOne: read,
+          generateForContext: jest.fn().mockResolvedValue([{ id: 5 }]),
+        },
+      } as any),
+    before: [],
+    saved: { id: 5, status: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  ...(
+    [
+      ['create_declaration_draft', 'createDraft', { declaration_type: 'vat', period_year: 2026 }, []],
+      ['recalculate_declaration', 'recalculateDraft', { draft_id: 5 }, [{ id: 5, status: 'draft' }]],
+      ['approve_declaration', 'approveDraft', { draft_id: 5 }, [{ id: 5, status: 'ready' }]],
+      ['mark_declaration_submitted', 'markSubmitted', { draft_id: 5, submitted_at: '2026-11-20' }, [{ id: 5, status: 'approved' }]],
+    ] as const
+  ).map(
+    ([name, write, args, before]): Case => ({
+      name,
+      args,
+      build: (read) =>
+        createFiscalTools({
+          ...FISCAL,
+          declarationsService: { findOne: read, [write]: jest.fn().mockResolvedValue({ id: 5 }) },
+        } as any),
+      before: [...before],
+      saved: { id: 5, status: 'approved', total_payable: 777 },
+      truth: '777',
+    }),
+  ),
+  ...(
+    [
+      ['run_close_checks', 'runChecks', 'open'],
+      ['close_fiscal_session', 'close', 'ready'],
+    ] as const
+  ).map(
+    ([name, write, status]): Case => ({
+      name,
+      args: { session_id: 5 },
+      build: (read) =>
+        createFiscalTools({
+          ...FISCAL,
+          closeService: { findOne: read, [write]: jest.fn().mockResolvedValue({ id: 5 }) },
+        } as any),
+      before: [{ id: 5, status }],
+      saved: { id: 5, status: 'estado-leido' },
+      truth: 'estado-leido',
+    }),
+  ),
+  {
+    name: 'configure_withholding_and_ica',
+    args: { concept_code: 'RF1', name: 'Compras' },
+    build: (read) =>
+      createFiscalVexTools({
+        withholdingTaxService: {
+          findAllConcepts: read,
+          updateConcept: jest.fn().mockResolvedValue({ id: 5, code: 'RF1' }),
+        },
+      } as any),
+    before: [[{ id: 5, code: 'RF1', name: 'Viejo', rate: 0.02 }]],
+    saved: [{ id: 5, code: 'RF1', name: 'nombre-leido', rate: 0.02 }],
+    truth: 'nombre-leido',
+  },
+  ...(
+    [
+      { kind: 'evidence', evidence_type: 'declaration_pdf' },
+      { kind: 'payment', amount: 100, paid_at: '2026-11-20' },
+    ] as const
+  ).map(
+    (args): Case => ({
+      name: 'record_fiscal_payment_or_evidence',
+      args: { obligation_id: 5, action: args.kind, ...args },
+      build: (read) =>
+        createFiscalVexTools({
+          ...FISCAL,
+          obligationsService: { findOne: read, updateStatus: jest.fn().mockResolvedValue({}) },
+          evidenceService: { attachToObligation: jest.fn().mockResolvedValue({ id: 6 }) },
+        } as any),
+      before: [OBLIGATION],
+      saved: { ...OBLIGATION, evidence_id: 6, evidence: { metadata: { amount: 777 } } },
+      truth: '777',
+    }),
+  ),
+  {
+    name: 'apply_fiscal_import',
+    args: { import_reference: 'bi_1' },
+    build: (read) =>
+      createFiscalImportVexTools({
+        journalEntries: { findAll: read },
+        bulkImport: {
+          getSessionRecord: jest.fn().mockResolvedValue({
+            session_id: 'bi_1', entity: 'journal_entries', file_name: 'a.xlsx', status: 'ready',
+            rows: [{ row_number: 2, data: { reference: 'A' } }], applied_row_numbers: [],
+            pending_decisions: [], issues: [], summary: { invalid_rows: 0, valid_rows: 1 },
+            handler_meta: {
+              kind: 'journal_entries',
+              entries: [{ reference: 'A', balanced: true, valid: true }],
+              totals: { entries: 1, lines: 2, total_debit: 1, total_credit: 1, balanced: true },
+            },
+          }),
+          apply: jest
+            .fn()
+            .mockResolvedValue({ failed: 0, status: 'completed', results: [{ row: 2, label: 'AE-1' }] }),
+        },
+      } as any),
+    before: [],
+    saved: { data: [{ entry_number: 'AE-1', status: 'draft', total_debit: 777, total_credit: 777 }] },
+    truth: '777',
+  },
+  ...(
+    [
+      ['calculate_payroll', 'calculate', 'draft'],
+      ['approve_payroll', 'approve', 'calculated'],
+      ['pay_payroll', 'pay', 'approved'],
+    ] as const
+  ).map(
+    ([name, write, status]): Case => ({
+      name,
+      args: { payroll_run_id: 5 },
+      build: (read) =>
+        createPayrollTools({
+          payrollRunsService: { findOne: read },
+          payrollFlowService: { [write]: jest.fn().mockResolvedValue({ id: 5 }) },
+        } as any),
+      before: [{ id: 5, status, payroll_items: [] }],
+      saved: { id: 5, status: 'calculated', total_net_pay: 777 },
+      truth: '777',
+    }),
+  ),
+  {
+    name: 'send_payroll_dian',
+    args: { payroll_run_id: 5 },
+    build: (read) =>
+      createPayrollTools({
+        payrollRunsService: { findOne: read },
+        payrollFlowService: {
+          sendToDian: jest.fn().mockResolvedValue({ payroll_run: { id: 5 }, dian_summary: {} }),
+        },
+      } as any),
+    before: [{ id: 5, status: 'approved', payroll_items: [{}] }],
+    saved: { id: 5, status: 'sent', cune: 'cune-leido' },
+    truth: 'cune-leido',
+  },
+  {
+    name: 'create_payroll_novelty',
+    args: { employee_id: 3, novelty_type: 'bonus', date_start: '2026-12-01', amount: 1 },
+    build: (read) =>
+      createPayrollTools({
+        employeesService: { findOne: jest.fn().mockResolvedValue({ status: 'active' }) },
+        noveltiesService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [],
+    saved: { id: 5, amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'approve_advance',
+    args: { advance_id: 5, action: 'approve' },
+    build: (read) =>
+      createPayrollTools({
+        advancesService: { findOne: read, approve: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [{ id: 5, status: 'pending' }],
+    saved: { id: 5, status: 'approved', amount_approved: 777 },
+    truth: '777',
+  },
+  ...(
+    [
+      [
+        'calculate_settlement',
+        'createAndCalculate',
+        { employee_id: 3, termination_date: '2026-12-20', termination_reason: 'voluntary_resignation' },
+        [],
+      ],
+      ['approve_settlement', 'approve', { settlement_id: 5 }, [{ id: 5, status: 'calculated' }]],
+      ['pay_settlement', 'pay', { settlement_id: 5 }, [{ id: 5, status: 'approved' }]],
+    ] as const
+  ).map(
+    ([name, write, args, before]): Case => ({
+      name,
+      args,
+      build: (read) =>
+        createPayrollTools({
+          employeesService: { findOne: jest.fn().mockResolvedValue({ status: 'active' }) },
+          settlementsService: { findOne: read },
+          settlementFlowService: { [write]: jest.fn().mockResolvedValue({ id: 5 }) },
+        } as any),
+      before: [...before],
+      saved: { id: 5, status: 'paid', net_settlement: 777 },
+      truth: '777',
+    }),
+  ),
+  {
+    name: 'create_employee',
+    args: {
+      first_name: 'Ana', last_name: 'Ruiz', document_type: 'CC', document_number: '123',
+      hire_date: '2026-12-01', contract_type: 'indefinite', base_salary: 1,
+    },
+    build: (read) =>
+      createPayrollVexTools({
+        employeesService: {
+          findOne: read,
+          findByDocument: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 5 }),
+        },
+      } as any),
+    before: [],
+    saved: { id: 5, first_name: 'nombre-leido', base_salary: 1 },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'create_payroll_run',
+    args: { frequency: 'monthly', period_start: '2026-12-01', period_end: '2026-12-31' },
+    build: (read) =>
+      createPayrollVexTools({
+        payrollRunsService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [],
+    saved: { id: 5, payroll_number: 'NOM-777', status: 'draft' },
+    truth: 'NOM-777',
+  },
+  {
+    name: 'update_payroll_settings',
+    args: { withholding_enabled: true },
+    build: (read) =>
+      createPayrollVexTools({
+        fiscalScopeService: { getFiscalScope: jest.fn().mockResolvedValue('STORE') },
+        payrollSettingsService: { getSettings: read, updateSettings: jest.fn().mockResolvedValue({}) },
+      } as any),
+    before: [PAYROLL_SETTINGS],
+    saved: { ...PAYROLL_SETTINGS, pila_operator: 'operador-leido' },
+    truth: 'operador-leido',
+  },
+  {
+    name: 'generate_exogenous_report',
+    args: { fiscal_year: 2025, format_code: '1001' },
+    build: (read) =>
+      createWithholdingTools({
+        exogenousService: { findOne: read, generateReport: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [],
+    saved: { id: 5, status: 'generated', total_amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'submit_exogenous_report',
+    args: { report_id: 5 },
+    build: (read) =>
+      createWithholdingTools({
+        exogenousService: { findOne: read, markAsSubmitted: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [{ id: 5, status: 'generated' }],
+    saved: { id: 5, status: 'submitted', total_amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'create_tax_category',
+    args: { name: 'IVA', type: 'percentage', tax_type: 'iva', rate: 19 },
+    build: (read) =>
+      createWithholdingTools({
+        taxesService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [],
+    saved: { id: 5, name: 'nombre-leido', tax_rates: [] },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'update_tax_category',
+    args: { category_id: 5, name: 'IVA' },
+    build: (read) =>
+      createWithholdingTools({
+        taxesService: { findOne: read, update: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [{ id: 5 }],
+    saved: { id: 5, name: 'nombre-leido' },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'execute_year_end_close',
+    args: { period_year: 2025 },
+    build: (read) =>
+      createYearEndCloseVexTools({
+        ...FISCAL,
+        closeService: {
+          simulateAnnualClose: jest
+            .fn()
+            .mockResolvedValue({ period_year: 2025, year_ended: true, can_close: true, checks: [] }),
+          createCloseSession: jest.fn().mockResolvedValue({ id: 5, status: 'ready' }),
+          close: jest.fn().mockResolvedValue({ status: 'closed' }),
+          findOne: read,
+        },
+      } as any),
+    before: [],
+    saved: { id: 5, status: 'closed', closed_at: '2019-07-07T00:00:00Z' },
+    truth: '2019',
+  },
+  {
+    name: 'create_journal_entry',
+    args: {
+      fiscal_period_id: 2,
+      entry_date: '2027-01-15',
+      description: 'Ajuste de caja',
+      lines: [
+        { account_code: '110505', debit: 10 },
+        { account_code: '413505', credit: 10 },
+      ],
+    },
+    build: (read) =>
+      createAccountingTools({
+        ...ENTITY_LABEL,
+        fiscalPeriodsService: {
+          findOne: jest.fn().mockResolvedValue({ id: 2, name: 'Enero', status: 'open' }),
+        },
+        chartOfAccountsService: {
+          findByCode: jest.fn(async (code: string) => ({
+            id: Number(code), code, name: code, accepts_entries: true,
+          })),
+        },
+        journalEntriesService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+    before: [],
+    saved: { id: 5, status: 'draft', total_debit: 777 },
+    truth: '777',
+  },
+  {
+    name: 'update_employee_fiscal_profile',
+    args: { employee_document: '123', dependents_count: 2 },
+    build: (read) =>
+      createPayrollVexTools({
+        employeesService: {
+          findAll: jest
+            .fn()
+            .mockResolvedValue({ data: [{ id: 3, first_name: 'Ana', document_number: '123' }] }),
+        },
+        employeeFiscalProfileService: {
+          findCurrent: read,
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+      } as any),
+    before: [{ dependents_count: 1, retention_procedure: 'proc1' }],
+    saved: { dependents_count: 777, retention_procedure: 'proc1' },
+    truth: '777',
+  },
+  {
+    name: 'reopen_fiscal_period',
+    args: { period_year: 2025, period_month: 11, reason: 'Falta registrar una factura de noviembre' },
+    build: (read) => {
+      jest.spyOn(RequestContextService, 'isOwnerOrAdmin').mockReturnValue(true);
+      return createYearEndCloseVexTools({
+        ...FISCAL,
+        closeService: {
+          list: jest
+            .fn()
+            .mockResolvedValue([{ id: 5, close_type: 'monthly', status: 'closed', period_month: 11 }]),
+          reopen: jest.fn().mockResolvedValue({ id: 5, status: 'reopened' }),
+          findOne: read,
+        },
+      } as any);
+    },
+    before: [],
+    saved: { id: 5, status: 'reopened', reopen_reason: 'motivo-leido' },
+    truth: 'motivo-leido',
+  },
 ];
 
 describe('las escrituras responden lo que quedó guardado', () => {
+  afterEach(() => jest.restoreAllMocks());
+
   const run = async ({ name, args, build, before }: Case, last: (m: jest.Mock) => void) => {
     const read = jest.fn();
     for (const value of before) read.mockResolvedValueOnce(value);
@@ -317,4 +949,97 @@ describe('las escrituras responden lo que quedó guardado', () => {
       expect(answer.nota).toMatch(/No lo repitas/);
     },
   );
+
+  const call = async (tools: RegisteredTool[], name: string, args: Record<string, unknown>) =>
+    JSON.parse(await tools.find((t) => t.name === name)!.handler!(args, CONTEXT as any));
+
+  it.each([
+    ['responde con la comanda guardada', true],
+    ['si no puede releerla lo dice', false],
+  ])('fire_kitchen_order: %s', async (_name, readable) => {
+    const tools = createKitchenTools({
+      stockValidator: {
+        resolveInventoryPolicy: jest.fn().mockResolvedValue({ allow_ingredient_overuse: true }),
+      },
+      kitchenFireService: {
+        previewFire: jest.fn().mockResolvedValue({
+          items: [{ order_item_id: 1, product_name: 'Sopa', quantity: 1, has_active_recipe: true, components: [] }],
+        }),
+        fireOrderItems: jest.fn().mockResolvedValue({ kitchen_ticket_id: 7, kitchen_ticket_ids: [7] }),
+        findTicketById: readable
+          ? jest.fn().mockResolvedValue({ id: 7, status: 'estado-leido', items: [] })
+          : jest.fn().mockRejectedValue(new Error('timeout')),
+      },
+    } as any);
+    const args = { order_id: 4, order_item_ids: [1] };
+    const { preview_hash } = await call(tools, 'preview_kitchen_fire', args);
+    const answer = await call(tools, 'fire_kitchen_order', { ...args, preview_hash });
+    expect(answer.error).toBeUndefined();
+    expect(answer.verificado).toBe(readable);
+    expect(JSON.stringify(answer)).toContain(readable ? 'estado-leido' : 'No lo repitas');
+  });
+
+  describe('borrar una devolución', () => {
+    const remove = (after: (m: jest.Mock) => void) => {
+      const findOne = jest.fn().mockResolvedValueOnce(RETURN);
+      after(findOne);
+      return call(
+        createReturnTools({
+          returnOrdersService: { findOne, remove: jest.fn().mockResolvedValue({}) },
+        } as any),
+        'manage_return_orders',
+        { action: 'delete', return_id: 5 },
+      );
+    };
+
+    it('comprueba que ya no existe', async () => {
+      const answer = await remove((m) => m.mockRejectedValue(new NotFoundException()));
+      expect(answer).toMatchObject({ verificado: true, quedo: { eliminada: true } });
+    });
+
+    it('si sigue existiendo no dice que se eliminó', async () => {
+      const answer = await remove((m) => m.mockResolvedValue(RETURN));
+      expect(answer.quedo).toEqual({ eliminada: false });
+      expect(answer.resumen).toMatch(/no quedó eliminada/);
+    });
+
+    it('si la lectura falla no lo da por comprobado', async () => {
+      const answer = await remove((m) => m.mockRejectedValue(new Error('timeout')));
+      expect(answer.verificado).toBe(false);
+      expect(answer.nota).toMatch(/No lo repitas/);
+    });
+  });
+
+  it('un abono que no aparece en la cuenta no se da por comprobado', async () => {
+    const account = { id: 4, status: 'open', balance: 10, ar_payments: [{ id: 1, amount: 1 }] };
+    const answer = await call(
+      createReceivablesPayablesTools({
+        accountsReceivableService: {
+          findOne: jest.fn().mockResolvedValue(account),
+          registerPayment: jest.fn().mockResolvedValue({ payment: { id: 77 } }),
+        },
+      } as any),
+      'collect_receivable',
+      { receivable_id: 4, amount: 1 },
+    );
+    expect(answer.verificado).toBe(false);
+  });
+
+  it('si falla el rótulo de la entidad después de guardar, no dice que el periodo no se creó', async () => {
+    const answer = await call(
+      createAccountingTools({
+        fiscalScopeService: {
+          findFiscalAccountingEntityId: jest.fn().mockRejectedValue(new Error('timeout')),
+        },
+        fiscalPeriodsService: {
+          create: jest.fn().mockResolvedValue({ id: 5 }),
+          findOne: jest.fn().mockResolvedValue({ id: 5, name: 'Enero', status: 'open' }),
+        },
+      } as any),
+      'create_fiscal_period',
+      { name: 'Enero', start_date: '2027-01-01', end_date: '2027-01-31' },
+    );
+    expect(answer.error).toBeUndefined();
+    expect(answer).toMatchObject({ verificado: true, quedo: { name: 'Enero', status: 'open' } });
+  });
 });

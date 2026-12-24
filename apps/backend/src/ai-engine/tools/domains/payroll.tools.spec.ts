@@ -794,6 +794,8 @@ describe('payroll.tools · contrato canónico T4', () => {
           total_employer_costs: 1248000,
           total_net_pay: 4368000,
         },
+        verificado: true,
+        quedo: expect.objectContaining({ numero: 'NOM-2026-0012' }),
       });
     });
 
@@ -992,6 +994,8 @@ describe('payroll.tools · contrato canónico T4', () => {
           message: 'Aceptado',
         },
         next_step: 'Verifica el estado con get_payroll_dian_status.',
+        verificado: true,
+        quedo: expect.objectContaining({ numero: 'NOM-2026-0012' }),
       });
     });
 

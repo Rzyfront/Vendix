@@ -28,6 +28,7 @@ import {
   PayrollReportKind,
 } from '../../../common/reports/payroll-report.shared';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 /**
  * FV3 · TV3 (R1, R10 · RV1.1) — Vex en nómina, dentro de la tienda.
@@ -56,7 +57,10 @@ import { toolErrorMessage, toolFailure } from '../tool-error-guide';
  */
 
 export interface PayrollVexToolDeps {
-  employeesService: Pick<EmployeesService, 'findAll' | 'create' | 'findByDocument'>;
+  employeesService: Pick<
+    EmployeesService,
+    'findAll' | 'findOne' | 'create' | 'findByDocument'
+  >;
   employeeFiscalProfileService: Pick<
     EmployeeFiscalProfileService,
     'findCurrent' | 'upsert'
@@ -891,6 +895,19 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
             base_salary: money(saved?.base_salary ?? plan.dto.base_salary),
             hire_date: isoDay(saved?.hire_date ?? plan.dto.hire_date),
           },
+          ...(await readBack(
+            () => deps.employeesService.findOne(saved.id) as Promise<any>,
+            (fresh) => ({
+              nombre: fullName(fresh),
+              codigo: fresh.employee_code ?? null,
+              documento: `${fresh.document_type} ${fresh.document_number}`,
+              estado: fresh.status,
+              contrato: CONTRACT_LABELS[String(fresh.contract_type)] ?? null,
+              salario_base: money(fresh.base_salary),
+              fecha_de_ingreso: isoDay(fresh.hire_date),
+            }),
+            'get_employee',
+          )),
         };
       }),
     },
@@ -951,6 +968,20 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
               profileValue(field, saved?.[field]),
             ]),
           ),
+          ...(await readBack(
+            () =>
+              deps.employeeFiscalProfileService.findCurrent(
+                plan.employee.id,
+              ) as Promise<any>,
+            (fresh) =>
+              Object.fromEntries(
+                FISCAL_PROFILE_FIELDS.map((field) => [
+                  FISCAL_PROFILE_LABELS[field],
+                  profileValue(field, fresh[field]),
+                ]),
+              ),
+            'get_employee_fiscal_profile',
+          )),
         };
       }),
     },
@@ -1019,6 +1050,15 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
           payroll_number: run?.payroll_number,
           status: RUN_STATUS_LABELS[run?.status] ?? 'Borrador',
           period: `${isoDay(run?.period_start)} al ${isoDay(run?.period_end)}`,
+          ...(await readBack(
+            () => deps.payrollRunsService.findOne(run?.id) as Promise<any>,
+            (fresh) => ({
+              numero: fresh.payroll_number,
+              estado: RUN_STATUS_LABELS[fresh.status] ?? fresh.status,
+              periodo: `${isoDay(fresh.period_start)} al ${isoDay(fresh.period_end)}`,
+            }),
+            'list_payroll_runs',
+          )),
           next_step:
             'Para liquidarla, ubícala por su número con list_payroll_runs y usa calculate_payroll.',
         };
@@ -1110,6 +1150,22 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
             paid: saved?.parafiscales?.[key] === true,
           })),
           pila_operator: saved?.pila_operator ?? null,
+          ...(await readBack(
+            () =>
+              deps.payrollSettingsService.getSettings('store') as Promise<any>,
+            (fresh) => ({
+              frecuencia:
+                SETTINGS_FREQUENCY_LABELS[fresh.payment_frequency] ??
+                fresh.payment_frequency,
+              retencion_activa: fresh.withholding_enabled === true,
+              aportes: PARAFISCAL_KEYS.map((key) => ({
+                nombre: PARAFISCAL_LABELS[key],
+                se_paga: fresh.parafiscales?.[key] === true,
+              })),
+              operador_pila: fresh.pila_operator ?? null,
+            }),
+            'get_payroll_settings',
+          )),
         };
       }),
     },

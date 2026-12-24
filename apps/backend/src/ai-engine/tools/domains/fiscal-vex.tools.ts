@@ -28,6 +28,7 @@ import { fiscalObligationLabel } from '../../../domains/fiscal-operations/servic
 import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * FV1 · TV1 (R1, R5, R10 · RV1.1, RV0.7) — Vex en obligaciones, impuestos y
@@ -501,6 +502,34 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       : concept[field];
   }
 
+  /** Lo que quedó guardado de la obligación, leído de nuevo. */
+  const readSavedObligation = (
+    fiscalCtx: FiscalOperationsContext,
+    obligation_id: number,
+    evidence_id: number | undefined,
+  ) =>
+    readBack(
+      async () => {
+        const saved: any = await deps.obligationsService.findOne(
+          [fiscalCtx],
+          obligation_id,
+        );
+        // Sin el soporte recién adjuntado no se da por comprobado.
+        return evidence_id !== undefined && saved?.evidence_id === evidence_id
+          ? saved
+          : null;
+      },
+      (saved: any) => ({
+        estado: STATUS_LABELS[saved.status] ?? saved.status,
+        soporte:
+          EVIDENCE_LABELS[saved.evidence?.evidence_type as EvidenceType] ??
+          'Adjunto',
+        valor_del_soporte: saved.evidence?.metadata?.amount ?? null,
+        fecha_del_soporte: saved.evidence?.metadata?.paid_at ?? null,
+      }),
+      'list_fiscal_obligations',
+    );
+
   function formatConceptValue(field: string, value: unknown): unknown {
     if (value === null || value === undefined || value === '') return '(vacío)';
     if (field === 'rate') return percent(value);
@@ -920,6 +949,25 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
               WITHHOLDING_TYPE_LABELS[String(saved?.withholding_type)] ?? null,
             is_active: saved?.is_active !== false,
           },
+          ...(await readBack(
+            async () =>
+              (await deps.withholdingTaxService.findAllConcepts()).find(
+                (concept: any) => concept.id === saved?.id,
+              ),
+            (concept: any) => ({
+              codigo: concept.code,
+              nombre: concept.name,
+              tarifa: percent(currentConceptValue(concept, 'rate')),
+              base_minima_uvt: Number(
+                currentConceptValue(concept, 'min_uvt_threshold') ?? 0,
+              ),
+              tipo:
+                WITHHOLDING_TYPE_LABELS[String(concept.withholding_type)] ??
+                null,
+              activo: concept.is_active !== false,
+            }),
+            'Contabilidad › Impuestos › Retenciones',
+          )),
         };
       }),
     },
@@ -997,7 +1045,12 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
           } as any,
         );
         if (plan.kind === 'evidence') {
-          return { applied: true, obligation: plan.label, evidence: EVIDENCE_LABELS[plan.evidence_type] };
+          return {
+            applied: true,
+            obligation: plan.label,
+            evidence: EVIDENCE_LABELS[plan.evidence_type],
+            ...(await readSavedObligation(plan.fiscalCtx, plan.obligation.id, evidence?.id)),
+          };
         }
         try {
           const updated: any = await deps.obligationsService.updateStatus(
@@ -1021,6 +1074,7 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
             amount: plan.amount,
             receipt_paid_at: plan.paid_at,
             note: PAYMENT_DATE_NOTE,
+            ...(await readSavedObligation(plan.fiscalCtx, plan.obligation.id, evidence?.id)),
           };
         } catch (error) {
           // La evidencia ya quedó guardada: se informa y se audita.
@@ -1031,6 +1085,7 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
             error:
               'Se guardó la evidencia, pero la obligación no quedó pagada. Revisa su estado en Obligaciones fiscales antes de reintentar.',
             detail: toolErrorMessage(error),
+            ...(await readSavedObligation(plan.fiscalCtx, plan.obligation.id, evidence?.id)),
           };
         }
       }),

@@ -775,6 +775,8 @@ describe('record_fiscal_payment_or_evidence · período y obligación reales', (
         applied: true,
         obligation: 'IVA bimestral sep-oct 2026',
         evidence: 'Formulario de la declaración (PDF)',
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
     }));
 });
