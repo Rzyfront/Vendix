@@ -24,6 +24,7 @@ const TOTALS: CashCloseReversals = {
   cancellations: { count: 21, total: 90000, tax: 4200 },
   refunds: { count: 1, total: 10000, tax: 1597 },
   money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
+  in_both: 1,
   unexplained: { count: 1, total: 25000 },
   show_detail: true,
   rows: [
@@ -48,7 +49,7 @@ const order = (partial: Partial<SessionReversalGroup> = {}): SessionReversalGrou
     {
       key: 'item:1', name: 'Hamburguesa', quantity: 1, amount: 25000, tax: 0,
       state_label: 'Se entregó', station: 'Cocina', delivered_at: '2026-12-10T17:10:00.000Z',
-      outcome_label: 'Sin explicación', unexplained: true, explanation: null,
+      outcome_label: 'Se perdió', unexplained: true, explanation: null,
     },
   ],
   ...partial,
@@ -118,6 +119,7 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     expect(text()).toContain('Canceladas (21)$ 90000');
     expect(text()).toContain('Devueltas (1)$ 10000');
     expect(text()).toContain('Cancelado sin cobrar (nunca entró)$ 80000');
+    expect(text()).toContain('1 orden está en los dos grupos: no la sumes dos veces');
     expect(api.getSessionReversals).not.toHaveBeenCalled();
     await click(byId('reversals-toggle-cancellation')!);
     expect(api.getSessionReversals).toHaveBeenCalledOnceWith(
@@ -125,7 +127,7 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     );
     for (const part of [
       'POS-0008', 'Mesa 4', 'Marta', 'Sin motivo', 'Canceló: Ana', 'Cobró: Luis', 'Medio: Efectivo',
-      '1 × Hamburguesa', 'Se entregó · Cocina · Entregado 10/12/2026 12:10', 'Sin explicación',
+      '1 × Hamburguesa', 'Se entregó · Cocina · Entregado 10/12/2026 12:10 · Se perdió', 'Sin explicación',
     ]) {
       expect(text()).toContain(part);
     }
@@ -179,6 +181,21 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     );
     expect(explained).toHaveBeenCalledTimes(1);
     expect(host().querySelector('.crv-form')).toBeNull();
+  });
+
+  it('la aclaración no tapa lo que se registró al cancelar', async () => {
+    await open();
+    const [item] = order().items;
+    const explanation = { label: 'Volvió a inventario', note: 'Sin abrir', by: 'Ana', at: '2026-12-10T22:00:00.000Z' };
+    api.getSessionReversals.and.returnValue(
+      of({
+        data: [order({ items: [{ ...item, unexplained: false, explanation }] })],
+        total: 1, page: 1, limit: 20, truncated: false,
+      }),
+    );
+    await click(byId('reversals-toggle-cancellation')!);
+    expect(text()).toContain('· Se perdió');
+    expect(text()).toMatch(/Aclaró Ana, .*: Volvió a inventario\. Sin abrir/);
   });
 
   it('si no se guarda, lo dice y conserva lo escrito', async () => {
@@ -277,7 +294,7 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
     const body = service.buildBody(report(TOTALS));
     for (const part of [
       'Canceladas y devueltas', 'Canceladas (21)', '$ 90000', '$ 4200', '(!) #POS-0008',
-      'Sin motivo · Sin explicación', '&lt;b&gt;Frío&lt;/b&gt;', 'y 6 más',
+      'Sin motivo · Sin explicación', '&lt;b&gt;Frío&lt;/b&gt;', 'y 6 más', '1 orden está en los dos grupos',
       'Cancelado sin cobrar (nunca entró)', '(!) 1 entregado sin explicación',
     ]) {
       expect(body).toContain(part);

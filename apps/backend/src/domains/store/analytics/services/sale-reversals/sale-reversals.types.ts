@@ -111,7 +111,7 @@ export interface ReversalRow {
   food: FoodOutcome | null;
   /** Kitchen or bar station that prepared it. */
   station: string | null;
-  /** Delivered, cancelled, and nothing says what was done with it. */
+  /** Delivered and cancelled without a clear reason, and nobody explained it. */
   unexplained: boolean;
   explanation: ReversalExplanation | null;
   /** Recipe / purchase cost; `null` when the sale line has no cost. */
@@ -120,6 +120,8 @@ export interface ReversalRow {
   refund_method: string | null;
   /** The method behind «Medio de pago original», when the refund says which payment. */
   refund_paid_by: string | null;
+  /** The refund gave the money back in cash. */
+  refund_in_cash: boolean;
   /** Minutes between collecting the sale and giving the money back. */
   minutes_since_payment: number | null;
   items: RefundedItem[];

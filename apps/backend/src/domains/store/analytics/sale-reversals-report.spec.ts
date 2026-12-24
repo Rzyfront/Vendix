@@ -9,10 +9,15 @@ import {
   NIGHT_NOT_SLEPT_REASON,
   NIGHT_NOT_SOLD_REASON,
 } from '../hospitality/reservations/folio/night-release-reasons';
+import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { SaleReversalsQueryDto } from './dto/sale-reversals-query.dto';
 import { SaleReversalsController } from './sale-reversals.controller';
 import { ReportFilterLabelsService } from './services/report-filter-labels.service';
 import { SaleReversalsAnalyticsService } from './services/sale-reversals/sale-reversals-analytics.service';
+
+jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
+  recordTriggerEvent: jest.fn().mockResolvedValue(false),
+}));
 
 /**
  * QUI-1349 — the period of the fixture (store in Bogotá):
@@ -594,11 +599,78 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
       });
     });
 
-    it('con un motivo claro o una baja registrada no queda pendiente', async () => {
-      expect(await items({ unexplained: true })).toHaveLength(0); // the usual dish: a waste is recorded
+    it('con un motivo claro no queda pendiente', async () => {
+      expect(await items({ unexplained: true })).toHaveLength(0); // «Demora: esperó mucho»
       await answering('oi\\.cancelled_at >=', [{ ...doubtful, cancellation_reason: 'Demora: esperó mucho' }], async () => {
         expect(await items({ unexplained: true })).toHaveLength(0);
       });
+    });
+
+    /** What the real cancellation of a delivered product leaves in the line. */
+    const cancelDelivered = async (reason: string, destination: 'restock' | 'waste') => {
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'created' }]),
+        kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
+        payments: { findFirst: jest.fn().mockResolvedValue(null) },
+        order_items: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+        orders: { findFirst: jest.fn().mockResolvedValue({ active_financial_split_id: null }), update: jest.fn() },
+      };
+      const db = {
+        invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+        order_items: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 1, product_id: 1, product_variant_id: null, product_name: 'Hamburguesa', quantity: 1,
+            delivered_at: at('17:10'), cancelled_at: null, kitchen_ticket_items: [],
+          }),
+        },
+        $transaction: jest.fn((run: (t: typeof tx) => unknown) => run(tx)),
+      };
+      const none = {} as never;
+      const flow = new OrderFlowService(
+        db as never, none, none, none, none,
+        { releaseReservationQuantity: jest.fn() } as never,
+        none, none, { logCustom: jest.fn() } as never,
+      );
+      jest.spyOn(flow, 'getOrder').mockResolvedValue({
+        id: 1, state: 'created', store_id: 1, active_financial_split_id: null, payments: [],
+        stores: { organization_id: 9 },
+      } as never);
+      await flow.cancelDeliveredOrderItem(1, 1, reason, destination);
+      const { data } = tx.order_items.update.mock.calls[0][0];
+      return line({ ...data, cancelled_at: at('17:40'), fired: true, delivered_at: at('17:10') });
+    };
+
+    it.each([
+      ['waste', 'lost', 'Se perdió · Sin explicación'],
+      ['restock', 'returned', 'Volvió a inventario · Sin explicación'],
+    ] as const)('cancelar un entregado con «asdf» queda pendiente aunque guarde el destino %s', async (destination, food, label) => {
+      await answering('oi\\.cancelled_at >=', [await cancelDelivered('asdf', destination)], async () => {
+        const rows = await items({ unexplained: true });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ unexplained: true, food, reason: 'asdf' });
+        const text = JSON.stringify((await download(period)).worksheets.map((w) => w.getSheetValues()));
+        expect(text).toContain(label);
+      });
+      await answering('oi\\.cancelled_at >=', [await cancelDelivered('Producto en mal estado', destination)], async () => {
+        expect(await items({ unexplained: true })).toHaveLength(0);
+      });
+    });
+
+    it('un reembolso dice si devolvió efectivo, también con «Medio de pago original»', async () => {
+      const [refund] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
+      const inCash = async (extra: object) => {
+        let result: boolean | undefined;
+        await answering('FROM refunds r', [{ ...refund, ...extra }], async () => {
+          const { rows } = await service.forCashSession(window as never);
+          result = rows.find((r) => r.kind === 'refund')!.refund_in_cash;
+        });
+        return result;
+      };
+      expect(await inCash({ refund_method: 'cash' })).toBe(true);
+      expect(await inCash({ refund_method: 'bank_transfer', payment_is_cash: true })).toBe(false);
+      expect(await inCash({ refund_method: 'original_payment', payment_is_cash: true })).toBe(true);
+      expect(await inCash({ refund_method: 'original_payment', payment_is_cash: false })).toBe(false);
+      expect(await inCash({ refund_method: 'original_payment', payment_is_cash: null })).toBe(false);
     });
 
     it('al aclararlo deja de estar pendiente y queda quién y cuándo, sin tocar el dato original', async () => {

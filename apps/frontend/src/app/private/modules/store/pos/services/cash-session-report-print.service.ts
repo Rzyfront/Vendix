@@ -15,7 +15,11 @@ import {
   cashReportSales,
   cashReportTaxes,
 } from '../components/cash-session-report.component';
-import type { CashSessionCloseReport, SessionReversalKind } from './pos-cash-register.service';
+import {
+  inBothGroupsNote,
+  type CashSessionCloseReport,
+  type SessionReversalKind,
+} from './pos-cash-register.service';
 
 const CURRENCY_WAIT_TIMEOUT_MS = 1_000;
 const CURRENCY_WAIT_STEP_MS = 50;
@@ -325,6 +329,7 @@ export class CashSessionReportPrintService {
           reversalGroup('Canceladas', 'cancellation', rv.cancellations) +
             reversalGroup('Devueltas', 'refund', rv.refunds) +
             (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
+            (rv.in_both > 0 ? empty(inBothGroupsNote(rv.in_both)) : '') +
             table(
               (rv.money.cash_out > 0 ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out)) : '') +
                 (rv.money.other_out > 0 ? row('Devuelto por otros medios', fmt(rv.money.other_out)) : '') +

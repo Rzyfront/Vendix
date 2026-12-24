@@ -199,6 +199,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     cancellations: { count: 17, total: 90000, tax: 4200 },
     refunds: { count: 1, total: 10000, tax: 1597 },
     money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
+    in_both: 2,
     unexplained: { count: 1, total: 25000 },
     show_detail: true,
     rows: [
@@ -221,6 +222,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     expect(body).toContain('- #POS-0008: $25.000 · Sin motivo · Sin explicación');
     expect(body).toContain('Devueltas (1): $10.000 · Impuesto: $1.597');
     expect(body).toContain('y 3 más');
+    expect(body).toContain('2 órdenes están en los dos grupos: no las sumes dos veces');
     expect(body).toContain('Cancelado sin cobrar (nunca entró): $80.000');
     expect(body).toContain('Entregados sin explicación (1): $25.000');
   });

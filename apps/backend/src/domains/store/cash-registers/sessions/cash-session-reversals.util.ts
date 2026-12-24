@@ -7,17 +7,12 @@ import type {
 import {
   deliveryStateOf,
   EXPLAINED_OUTCOME_LABELS,
+  FOOD_OUTCOME_LABELS,
   STAGE_STATE_LABELS,
 } from '../../analytics/services/sale-reversals/sale-reversals.types';
-import {
-  outcomeLabel,
-  refundActionLabel,
-} from '../../analytics/services/sale-reversals/reversal-outcome.util';
+import { refundActionLabel } from '../../analytics/services/sale-reversals/reversal-outcome.util';
 import { isMeaninglessReason } from '../../analytics/utils/reversal-reason.util';
-import type {
-  CashCloseReversals,
-  CashConsolidatedRow,
-} from './interfaces/cash-session-close-report.interface';
+import type { CashCloseReversals } from './interfaces/cash-session-close-report.interface';
 
 /** Orders printed one by one; the rest is «y N más» and stays in the totals. */
 export const CLOSE_REVERSALS_ROWS = 15;
@@ -150,7 +145,8 @@ function itemsOf(row: ReversalRow): SessionReversalItem[] {
       state_label: row.stage && STAGE_STATE_LABELS[row.stage],
       station: row.station,
       delivered_at: row.delivered_at,
-      outcome_label: outcomeLabel(row),
+      // «Sin explicación» goes apart, in `unexplained`.
+      outcome_label: row.food && FOOD_OUTCOME_LABELS[row.food],
       unexplained: row.unexplained,
       explanation: row.explanation && {
         ...row.explanation,
@@ -187,11 +183,72 @@ export function neverEntered(
   return result / 100;
 }
 
+/** A refund or cancellation movement of the session, as the cash count read it. */
+export interface MoneyOutMovement {
+  order_id: number | null;
+  reference: string | null;
+  amount: number;
+  is_cash: boolean;
+}
+
+/**
+ * Money given back for the orders of the list, and only for them. A voided
+ * payment leaves its sale alive, so it counts only when it was the way of paying
+ * back an order that was cancelled. What went out by other methods comes from the
+ * refunds, because the store may not record non-cash movements.
+ */
+export function moneyOut(
+  movements: readonly MoneyOutMovement[],
+  cancellations: readonly ReversalRow[],
+  refunds: readonly ReversalRow[],
+): { cash_out: number; other_out: number } {
+  const cancelled = new Set(cancellations.map((r) => r.order_id));
+  const whole = new Set(cancellations.filter((r) => r.whole_order).map((r) => r.order_id));
+  const refunded = new Set(refunds.map((r) => r.order_id));
+  const refundOrder = new Map(refunds.map((r) => [`refund:${r.refund_id}`, r.order_id]));
+
+  let cash_out = 0;
+  let other_out = 0;
+  const cashByOrder = new Map<number, number>();
+  for (const m of movements) {
+    const reference = m.reference ?? '';
+    const order_id = refundOrder.get(reference) ?? m.order_id;
+    // Old cancellations were saved without their order.
+    const listed =
+      order_id === null
+        ? reference.startsWith('Cancelación orden')
+        : reference.startsWith('refund:')
+          ? refundOrder.has(reference)
+          : reference.startsWith('payment_cancelled')
+            ? whole.has(order_id) && !refunded.has(order_id)
+            : cancelled.has(order_id) || refunded.has(order_id);
+    if (!listed) continue;
+    const value = cents(m.amount);
+    if (m.is_cash) {
+      cash_out += value;
+      if (order_id !== null) {
+        cashByOrder.set(order_id, (cashByOrder.get(order_id) ?? 0) + value);
+      }
+    } else if (order_id === null || !refunded.has(order_id)) {
+      other_out += value;
+    }
+  }
+  for (const order_id of refunded) {
+    const own = refunds.filter((r) => r.order_id === order_id);
+    const all = own.reduce((sum, r) => sum + cents(r.amount), 0);
+    const notCash = own
+      .filter((r) => !r.refund_in_cash)
+      .reduce((sum, r) => sum + cents(r.amount), 0);
+    // A sale paid with several methods can go back part in cash.
+    other_out += Math.max(0, Math.min(notCash, all - (cashByOrder.get(order_id) ?? 0)));
+  }
+  return { cash_out: cash_out / 100, other_out: other_out / 100 };
+}
+
 /** Block of the closing report; `null` when nothing was cancelled or refunded. */
 export function buildCloseReversals(
   data: { rows: readonly ReversalRow[]; sales: ReadonlyMap<number, SaleContext> },
-  /** The very rows of the cash count: this block never works out its own cash. */
-  consolidated: readonly CashConsolidatedRow[],
+  movements: readonly MoneyOutMovement[],
   show_detail: boolean,
 ): CashCloseReversals | null {
   if (!data.rows.length) return null;
@@ -204,8 +261,7 @@ export function buildCloseReversals(
     ...groups.filter((g) => g.unexplained > 0),
     ...groups.filter((g) => g.unexplained === 0),
   ];
-  const went_out = (rows: readonly CashConsolidatedRow[]) =>
-    total(rows.flatMap((r) => [r.refunds, r.cancellations]));
+  const refunded = new Set(refunds.map((r) => r.order_id));
   return {
     cancellations: {
       count: countOrders(cancellations),
@@ -218,10 +274,10 @@ export function buildCloseReversals(
       tax: total(refunds.map((r) => r.tax)),
     },
     money: {
-      cash_out: went_out(consolidated.filter((r) => r.method === 'cash')),
-      other_out: went_out(consolidated.filter((r) => r.method !== 'cash')),
+      ...moneyOut(movements, cancellations, refunds),
       never_entered: neverEntered(cancellations, data.sales),
     },
+    in_both: countOrders(cancellations.filter((r) => r.whole_order && refunded.has(r.order_id))),
     unexplained: {
       count: unexplained.length,
       total: total(unexplained.map((r) => r.amount)),

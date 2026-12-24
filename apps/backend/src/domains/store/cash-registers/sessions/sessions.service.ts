@@ -56,6 +56,7 @@ import {
   linkedRefundIds,
 } from './session-refunds.util';
 import { SessionReversalsService } from './session-reversals.service';
+import type { MoneyOutMovement } from './cash-session-reversals.util';
 import {
   DEFAULT_STORE_TIMEZONE,
   localInstantFilter,
@@ -214,6 +215,22 @@ function classifyMovement(
     default:
       return null;
   }
+}
+
+/** QUI-1378 — reembolsos y anulaciones, con la misma clasificación del arqueo. */
+function moneyOutMovements(movements: readonly any[]): MoneyOutMovement[] {
+  return movements.flatMap((m) => {
+    const c = classifyMovement(m);
+    if (c?.kind !== 'refund' && c?.kind !== 'cancellation') return [];
+    return [
+      {
+        order_id: m.order_id ?? null,
+        reference: m.reference ?? null,
+        amount: Number(m.amount),
+        is_cash: c.method === CASH_PAYMENT_METHOD,
+      },
+    ];
+  });
 }
 
 /**
@@ -1684,7 +1701,7 @@ export class SessionsService {
       : null;
     // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra de arriba.
     const reversals =
-      (await this.session_reversals?.closeBlock(session, consolidated.rows)) ?? null;
+      (await this.session_reversals?.closeBlock(session, moneyOutMovements(movements))) ?? null;
 
     return {
       session: {

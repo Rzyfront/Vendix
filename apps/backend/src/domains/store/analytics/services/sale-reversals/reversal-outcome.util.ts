@@ -16,7 +16,7 @@ export const UNEXPLAINED_LABEL = 'Sin explicación';
 export const refundActionLabel = (action: string | null): string | null =>
   action === null ? null : (REFUND_ACTION_LABELS[action] ?? null);
 
-/** What was done with the product, as saved; `null` = nothing was saved. */
+/** What was done with the product, as saved, and whether it still needs explaining. */
 export function outcomeLabel(row: {
   kind: 'cancellation' | 'refund';
   food: FoodOutcome | null;
@@ -27,6 +27,6 @@ export function outcomeLabel(row: {
     const labels = row.items.flatMap((i) => refundActionLabel(i.inventory_action) ?? []);
     return [...new Set(labels)].join(', ') || null;
   }
-  if (row.food) return FOOD_OUTCOME_LABELS[row.food];
-  return row.unexplained ? UNEXPLAINED_LABEL : null;
+  const saved = row.food && FOOD_OUTCOME_LABELS[row.food];
+  return [saved, row.unexplained ? UNEXPLAINED_LABEL : null].filter(Boolean).join(' · ') || null;
 }

@@ -240,6 +240,7 @@ describe('CashSessionCloseDataProvider', () => {
       cancellations: { count: 17, total: 90000, tax: 4200 },
       refunds: { count: 1, total: 10000, tax: 1597 },
       money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
+      in_both: 1,
       unexplained: { count: 1, total: 25000 },
       show_detail: true,
       rows: [
@@ -263,6 +264,7 @@ describe('CashSessionCloseDataProvider', () => {
       expect(html).toContain('Sin motivo · Sin explicación');
       expect(html).toContain('&lt;b&gt;Frío&lt;/b&gt;');
       expect(html).toContain('y 3 más');
+      expect(html).toContain('1 orden está en los dos grupos: no la sumes dos veces');
       expect(html).toContain('Cancelado sin cobrar (nunca entró)');
       expect(html).toContain('(!) 1 entregado sin explicación');
     });

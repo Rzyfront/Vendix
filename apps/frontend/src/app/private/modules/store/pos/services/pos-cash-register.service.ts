@@ -270,6 +270,8 @@ export interface CashCloseReversals {
   cancellations: { count: number; total: number; tax: number };
   refunds: { count: number; total: number; tax: number };
   money: { cash_out: number; other_out: number; never_entered: number };
+  /** Órdenes cobradas y canceladas: su valor está en los dos grupos. */
+  in_both: number;
   unexplained: { count: number; total: number };
   show_detail: boolean;
   rows: {
@@ -283,6 +285,12 @@ export interface CashCloseReversals {
   }[];
   more: number;
 }
+
+/** Mismo texto en pantalla, tiquete y correo (`blind-close-email.template.ts`). */
+export const inBothGroupsNote = (count: number): string =>
+  count === 1
+    ? '1 orden está en los dos grupos: no la sumes dos veces'
+    : `${count} órdenes están en los dos grupos: no las sumes dos veces`;
 
 export type ReversalOutcome = 'returned' | 'lost' | 'other';
 

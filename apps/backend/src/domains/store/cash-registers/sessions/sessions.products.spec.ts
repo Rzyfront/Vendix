@@ -219,8 +219,10 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
       expect(after).toEqual(before);
       expect(after.cash_breakdown.expected).toBe(62000); // 50.000 + 20.000 − 8.000
       expect(reversals).toBe(block);
-      // It gets the very rows of the cash count.
-      expect(closeBlock.mock.calls[0][1]).toBe(after.consolidated.rows);
+      // It gets the refunds of the session, read as the cash count reads them.
+      expect(closeBlock.mock.calls[0][1]).toEqual([
+        { order_id: 1, reference: 'refund:9', amount: 8000, is_cash: true },
+      ]);
     });
 
     it('sin nada cancelado ni devuelto el reporte es el de siempre', async () => {

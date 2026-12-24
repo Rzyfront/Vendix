@@ -37,6 +37,12 @@ export function formatBlindCloseMoney(
   return `${n < 0 ? '-' : ''}${symbol}${abs}`;
 }
 
+/** QUI-1378 — cobrada y cancelada: su valor sale en «Canceladas» y en «Devueltas». */
+export const inBothGroupsNote = (count: number): string =>
+  count === 1
+    ? '1 orden está en los dos grupos: no la sumes dos veces'
+    : `${count} órdenes están en los dos grupos: no las sumes dos veces`;
+
 /** QUI-1378 — mismas cifras y mismo listado corto que el tiquete. */
 function reversalLines(
   { reversals: rv }: CashSessionCloseReport,
@@ -67,6 +73,7 @@ function reversalLines(
     ...group('Canceladas', 'cancellation', rv.cancellations),
     ...group('Devueltas', 'refund', rv.refunds),
     ...(rv.show_detail && rv.more > 0 ? [`y ${rv.more} más`] : []),
+    ...(rv.in_both > 0 ? [inBothGroupsNote(rv.in_both)] : []),
     ...(rv.money.cash_out > 0
       ? [`Salió de la caja en efectivo: ${money(rv.money.cash_out)}`]
       : []),

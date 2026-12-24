@@ -11,11 +11,13 @@ import {
 import { deliveryStateOf } from '../../analytics/services/sale-reversals/sale-reversals.types';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import type { ExplainReversalDto, SessionReversalsQueryDto } from '../dto/session-reversals.dto';
-import { buildCloseReversals, countOrders, groupReversals } from './cash-session-reversals.util';
-import type {
-  CashCloseReversals,
-  CashConsolidatedRow,
-} from './interfaces/cash-session-close-report.interface';
+import {
+  buildCloseReversals,
+  countOrders,
+  groupReversals,
+  type MoneyOutMovement,
+} from './cash-session-reversals.util';
+import type { CashCloseReversals } from './interfaces/cash-session-close-report.interface';
 import { cashMethodLabel } from './sales-by-method.util';
 
 const SCOPE_SELECT = {
@@ -46,14 +48,14 @@ export class SessionReversalsService {
   /** Block of the closing report; `null` = nothing to show. */
   async closeBlock(
     session: CashSessionScope,
-    consolidated: readonly CashConsolidatedRow[],
+    movements: readonly MoneyOutMovement[],
   ): Promise<CashCloseReversals | null> {
     try {
       const [data, show_detail] = await Promise.all([
         this.analytics.forCashSession(session),
         this.showDetailInClose(session.store_id),
       ]);
-      return buildCloseReversals(data, consolidated, show_detail);
+      return buildCloseReversals(data, movements, show_detail);
     } catch (error) {
       // Informative block: the closing is delivered without it.
       this.logger.error(

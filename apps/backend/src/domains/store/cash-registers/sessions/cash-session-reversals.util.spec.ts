@@ -6,9 +6,10 @@ import {
   buildCloseReversals,
   CLOSE_REVERSALS_ROWS,
   groupReversals,
+  type MoneyOutMovement,
+  moneyOut,
   neverEntered,
 } from './cash-session-reversals.util';
-import type { CashConsolidatedRow } from './interfaces/cash-session-close-report.interface';
 
 const t = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
 
@@ -18,7 +19,7 @@ const row = (partial: Partial<ReversalRow> = {}): ReversalRow => ({
   tax: 800, at: t('12:00'), reason: 'Demora', reason_category: 'delay',
   person: { id: 7, name: 'Ana' }, tags: [], stage: 'before_send', delivered_at: null,
   delivered_by: null, food: null, station: null, unexplained: false, explanation: null, cost: null,
-  refund_id: null, refund_method: null, refund_paid_by: null, minutes_since_payment: null, items: [], ...partial,
+  refund_id: null, refund_method: null, refund_paid_by: null, refund_in_cash: false, minutes_since_payment: null, items: [], ...partial,
 });
 
 const sale = (partial: Partial<SaleContext> = {}): SaleContext => ({
@@ -92,34 +93,85 @@ describe('QUI-1378 · listado', () => {
     expect(groupReversals([refund(null)], sales())[0].refund_methods).toEqual(['Medio de pago original']);
   });
 
+  it('lo pendiente muestra también el destino que quedó guardado', () => {
+    const [{ items }] = groupReversals([row({ stage: 'delivered', food: 'lost', unexplained: true })], sales());
+    expect(items[0]).toMatchObject({ outcome_label: 'Se perdió', unexplained: true });
+  });
+
   it('sin registro de la entrega no se inventa un estado', () => {
     const [{ items }] = groupReversals([row({ stage: null })], sales());
     expect(items[0]).toMatchObject({ state_label: null, delivery_state: null, outcome_label: null });
   });
 });
 
-describe('QUI-1378 · bloque del cierre', () => {
-  const consolidated = [
-    { method: 'cash', refunds: 1000.1, cancellations: 2000.2 },
-    { method: 'card', refunds: 500, cancellations: 0 },
-  ] as unknown as CashConsolidatedRow[];
+describe('QUI-1378 · dinero que salió por las órdenes del listado', () => {
+  const move = (partial: Partial<MoneyOutMovement>): MoneyOutMovement => ({
+    order_id: 1, reference: null, amount: 50000, is_cash: true, ...partial,
+  });
+  const refund = (partial: Partial<ReversalRow> = {}) =>
+    row({ key: 'refund:9', kind: 'refund', refund_id: 9, amount: 10000, refund_in_cash: true, ...partial });
+  const cancelled = row({ whole_order: true, amount: 50000 });
 
-  it('sin nada cancelado ni devuelto no hay bloque', () => {
-    expect(buildCloseReversals({ rows: [], sales: new Map() }, consolidated, true)).toBeNull();
+  it('un cobro anulado y vuelto a cobrar no es de ninguna orden del listado', () => {
+    const voided = move({ order_id: 2, reference: 'payment_cancelled' });
+    const orphan = move({ order_id: 2, reference: 'payment_cancelled:sale:4' });
+    const paid_back = move({ reference: 'refund:9', amount: 10000 });
+    expect(moneyOut([voided, orphan, paid_back], [], [refund()])).toEqual({ cash_out: 10000, other_out: 0 });
+    // Not even when a product of that sale is in the list.
+    expect(moneyOut([voided], [row({ order_id: 2 })], [])).toEqual({ cash_out: 0, other_out: 0 });
   });
 
-  it('cuenta órdenes, separa grupos y toma el dinero del mismo consolidado del arqueo', () => {
+  it('anular el cobro y luego cancelar la orden sí es su dinero', () => {
+    expect(moneyOut([move({ reference: 'payment_cancelled' })], [cancelled], []).cash_out).toBe(50000);
+  });
+
+  it('cancelar una venta cobrada en efectivo cuenta una sola salida', () => {
+    const paid = refund({ amount: 50000 });
+    expect(moneyOut([move({ reference: 'order_cancelled' })], [cancelled], [paid])).toEqual({
+      cash_out: 50000, other_out: 0,
+    });
+  });
+
+  it('una devolución por transferencia se ve aunque la tienda no registre ese movimiento', () => {
+    const transfer = refund({ amount: 100000, refund_in_cash: false });
+    expect(moneyOut([], [], [transfer])).toEqual({ cash_out: 0, other_out: 100000 });
+    const recorded = move({ reference: 'refund:9', amount: 100000, is_cash: false });
+    expect(moneyOut([recorded], [], [transfer])).toEqual({ cash_out: 0, other_out: 100000 });
+  });
+
+  it('una venta pagada con dos medios se reparte', () => {
+    const mixed = refund({ amount: 100000.1, refund_in_cash: false });
+    const cash = move({ reference: 'refund:9', amount: 30000.1 });
+    expect(moneyOut([cash], [], [mixed])).toEqual({ cash_out: 30000.1, other_out: 70000 });
+  });
+
+  it('efectivo devuelto que salió de otra caja no se llama «otros medios»', () => {
+    expect(moneyOut([], [], [refund()])).toEqual({ cash_out: 0, other_out: 0 });
+  });
+
+  it('una cancelación antigua, guardada sin su orden, sigue contando', () => {
+    const legacy = move({ order_id: null, reference: 'Cancelación orden ORD-1' });
+    expect(moneyOut([legacy], [cancelled], []).cash_out).toBe(50000);
+  });
+});
+
+describe('QUI-1378 · bloque del cierre', () => {
+  it('sin nada cancelado ni devuelto no hay bloque', () => {
+    expect(buildCloseReversals({ rows: [], sales: new Map() }, [], true)).toBeNull();
+  });
+
+  it('cuenta órdenes, separa grupos y dice qué salió', () => {
     const block = buildCloseReversals(
       {
-        rows: [row(), row({ key: 'item:2' }), row({ key: 'refund:1', kind: 'refund', amount: 3500, tax: 100 })],
+        rows: [row(), row({ key: 'item:2' }), row({ key: 'refund:1', kind: 'refund', amount: 3500, tax: 100, refund_id: 1, refund_in_cash: true })],
         sales: sales(),
       },
-      consolidated,
+      [{ order_id: 1, reference: 'refund:1', amount: 3500, is_cash: true }],
       true,
     )!;
     expect(block.cancellations).toEqual({ count: 1, total: 21600, tax: 1600 });
     expect(block.refunds).toEqual({ count: 1, total: 3500, tax: 100 });
-    expect(block.money).toEqual({ cash_out: 3000.3, other_out: 500, never_entered: 21600 });
+    expect(block.money).toEqual({ cash_out: 3500, other_out: 0, never_entered: 21600 });
   });
 
   it('corta con «y N más» sin perder el total, y lo que falta explicar va primero', () => {
@@ -133,6 +185,16 @@ describe('QUI-1378 · bloque del cierre', () => {
     expect(block.cancellations).toMatchObject({ count: 300, total: 300000 });
     expect(block.rows[0]).toMatchObject({ order_id: 300, unexplained: 1 });
     expect(block.unexplained).toEqual({ count: 1, total: 1000 });
+  });
+
+  it('avisa cuántas órdenes cobradas y canceladas salen en los dos grupos', () => {
+    const block = (whole_order: boolean) =>
+      buildCloseReversals(
+        { rows: [row({ whole_order }), row({ key: 'refund:1', kind: 'refund' })], sales: sales() }, [], true,
+      )!;
+    expect(block(true).in_both).toBe(1);
+    // One product cancelled and another one refunded: nothing is repeated.
+    expect(block(false).in_both).toBe(0);
   });
 
   it('un motivo larguísimo se recorta', () => {

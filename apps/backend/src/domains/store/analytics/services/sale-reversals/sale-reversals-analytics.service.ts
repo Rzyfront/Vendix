@@ -150,6 +150,7 @@ interface RefundRow {
   person_name: string | null;
   payment_paid_at: Date | null;
   payment_method: string | null;
+  payment_is_cash: boolean | null;
   session_closed_at: Date | null;
 }
 
@@ -763,7 +764,8 @@ export class SaleReversalsAnalyticsService {
         SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund, r.reason,
           r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
           p.paid_at AS payment_paid_at,
-          COALESCE(spm.display_name, sys.display_name) AS payment_method, s.closed_at AS session_closed_at
+          COALESCE(spm.display_name, sys.display_name) AS payment_method,
+          (sys.type::text = 'cash') AS payment_is_cash, s.closed_at AS session_closed_at
         FROM refunds r
         JOIN orders o ON o.id = r.order_id
         LEFT JOIN users u ON u.id = r.processed_by_user_id
@@ -953,6 +955,7 @@ export class SaleReversalsAnalyticsService {
         refund_paid_by: refund.refund_method?.startsWith('original')
           ? (refund.payment_method ?? null)
           : null,
+        refund_in_cash: refundInCash(refund, sales.get(refund.order_id)),
         minutes_since_payment:
           paidAt && refund.created_at >= paidAt
             ? Math.round((refund.created_at.getTime() - paidAt.getTime()) / 60_000)
@@ -1183,8 +1186,10 @@ export class SaleReversalsAnalyticsService {
   }
 
   /**
-   * Marks what was delivered and then cancelled with nothing saying what was done
-   * with it, and adds what somebody explained later. The original row stays as is.
+   * Marks what was delivered and then cancelled without a clear reason, and adds
+   * what somebody explained later. The saved destination does not count as an
+   * explanation: cancelling always saves one, already picked for the person. The
+   * original row stays as is.
    */
   private async explain(storeId: number, rows: readonly ReversalRow[]): Promise<void> {
     const doubtful = rows.filter(
@@ -1192,7 +1197,6 @@ export class SaleReversalsAnalyticsService {
         r.order_item_id !== null &&
         r.kind === 'cancellation' &&
         r.stage === 'delivered' &&
-        r.food === null &&
         (r.reason_category === 'none' || isMeaninglessReason(r.reason)),
     );
     if (!doubtful.length) return;
@@ -1346,9 +1350,16 @@ function emptyRow(): ReversalRow {
     refund_id: null,
     refund_method: null,
     refund_paid_by: null,
+    refund_in_cash: false,
     minutes_since_payment: null,
     items: [],
   };
+}
+
+/** Paid back in cash. Without a payment on it, only when the sale was all cash. */
+function refundInCash(refund: RefundRow, sale: SaleContext | undefined): boolean {
+  if (!refund.refund_method?.startsWith('original')) return refund.refund_method === 'cash';
+  return refund.payment_is_cash ?? (!!sale?.paid_in_cash && sale.payment_methods.length <= 1);
 }
 
 function refundedItem(

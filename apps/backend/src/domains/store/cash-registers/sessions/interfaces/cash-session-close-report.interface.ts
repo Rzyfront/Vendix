@@ -115,14 +115,16 @@ export interface CashCloseReversals {
   /** Los mismos reembolsos de `returns`. */
   refunds: { count: number; total: number; tax: number };
   money: {
-    /** Efectivo que salió de la caja (mismas filas del consolidado). */
+    /** Efectivo que salió de la caja por las órdenes de este bloque. */
     cash_out: number;
     /** Devuelto por otros medios. */
     other_out: number;
     /** Cancelado sin haberse cobrado: nunca entró. */
     never_entered: number;
   };
-  /** Productos entregados y cancelados que nadie explicó. */
+  /** Órdenes cobradas y canceladas: su valor está en los dos grupos. */
+  in_both: number;
+  /** Productos entregados y cancelados sin motivo claro que nadie explicó. */
   unexplained: { count: number; total: number };
   /** Opción de la tienda: imprimir el listado o solo los totales. */
   show_detail: boolean;

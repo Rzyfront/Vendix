@@ -27,6 +27,7 @@ import {
   SessionReversalGroup,
   SessionReversalItem,
   SessionReversalKind,
+  inBothGroupsNote,
 } from '../services/pos-cash-register.service';
 
 const PAGE_SIZE = 20;
@@ -161,6 +162,10 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
         </div>
       }
 
+      @if (t.in_both > 0 && !onlyUnexplained()) {
+        <p class="crv-meta" data-testid="reversals-in-both">{{ inBothNote(t.in_both) }}</p>
+      }
+
       @if (moneyLines().length) {
         <dl class="crv-money">
           @for (m of moneyLines(); track m.label) {
@@ -185,7 +190,7 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
         }
       </p>
       @if (item.explanation; as e) {
-        <p class="crv-meta">Aclaró {{ e.by }}, {{ time(e.at) }}{{ e.note ? ': ' + e.note : '' }}</p>
+        <p class="crv-meta">Aclaró {{ e.by }}, {{ time(e.at) }}: {{ e.label }}{{ e.note ? '. ' + e.note : '' }}</p>
       }
       @if (editing() === item.key) {
         <fieldset class="crv-form" [disabled]="saving()">
@@ -350,6 +355,7 @@ export class CashSessionReversalsComponent {
   readonly leave = output<void>();
 
   readonly outcomes = OUTCOMES;
+  readonly inBothNote = inBothGroupsNote;
   readonly lists = signal<Record<SessionReversalKind, ListState>>({
     cancellation: EMPTY,
     refund: EMPTY,
@@ -519,8 +525,8 @@ export class CashSessionReversalsComponent {
       item.state_label ?? 'Sin registro de entrega',
       item.station,
       item.delivered_at ? `Entregado ${this.time(item.delivered_at)}` : null,
-      // El aviso «Sin explicación» va aparte, con su acción.
-      item.unexplained ? null : (item.explanation?.label ?? item.outcome_label),
+      // Lo que se registró al cancelar; la aclaración va aparte y no lo reemplaza.
+      item.outcome_label,
     ]);
   }
 
