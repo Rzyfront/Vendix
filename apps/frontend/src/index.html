@@ -2,7 +2,7 @@
 <html lang="es">
   <head>
     <meta charset="utf-8" />
-    <title>Vendix — Plataforma de gestión y e-commerce para tu negocio</title>
+    <title>Tienda en línea</title>
     <base href="/" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/x-icon" href="favicon.ico" />
@@ -69,12 +69,14 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Vendix" />
+    <meta name="apple-mobile-web-app-title" content="Tienda" />
 
-    <!-- SEO -->
-    <meta name="description" content="Crea tu tienda online, gestiona inventario, punto de venta, envíos y clientes desde un solo lugar. Potenciado con inteligencia artificial. Comienza gratis." />
-    <meta name="keywords" content="ecommerce, tienda online, punto de venta, POS, inventario, gestión de negocio, vendix, plataforma multitenant, inteligencia artificial" />
-    <meta name="author" content="Vendix" />
+    <!-- SEO-TECH-04 (resto, 23-dic-2026): shell NEUTRA. La reciben todas las tiendas y
+         dominios propios, así que no lleva título, descripción, Open Graph ni Twitter de
+         Vendix: al compartir una tienda no debe salir la publicidad de la plataforma. Cada
+         página pone los suyos en runtime (StoreSeo, marketing-page-metadata). La marca de
+         Vendix vive en index.marketing-preview.html (portada y páginas prerenderizadas) y en
+         la copia de respaldo que genera scripts/make-brand-shell.cjs para deploy-s3.yml. -->
     <meta name="robots" content="index, follow" />
     <!-- SEO-TECH-04: esta shell la reciben TODAS las tiendas y dominios propios, así que
          no declara canonical ni og:url: apuntarían a vendix.online desde cada tienda.
@@ -82,25 +84,6 @@
          de vendix.online los trae en su HTML prerenderizado (index.marketing-preview.html).
          deploy-s3.yml genera desde aquí /noindex/index.html cambiando SOLO esta meta robots
          (make-noindex-shell.cjs): no le cambies el formato sin ajustar ese script. -->
-
-    <!-- Open Graph (Facebook, LinkedIn, WhatsApp) -->
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="Vendix — Tu negocio, simplificado" />
-    <meta property="og:description" content="Plataforma todo-en-uno para gestionar tu negocio: e-commerce, inventario, POS, envíos y más. Potenciado con IA." />
-    <meta property="og:image" content="https://vendix.online/og-image.png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta property="og:image:type" content="image/png" />
-    <meta property="og:image:alt" content="Vendix — Tu negocio, simplificado" />
-    <meta property="og:site_name" content="Vendix" />
-    <meta property="og:locale" content="es_CO" />
-
-    <!-- Twitter Card -->
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Vendix — Tu negocio, simplificado" />
-    <meta name="twitter:description" content="Plataforma todo-en-uno para gestionar tu negocio: e-commerce, inventario, POS, envíos y más." />
-    <meta name="twitter:image" content="https://vendix.online/og-image.png" />
-    <meta name="twitter:image:alt" content="Vendix — Tu negocio, simplificado" />
   </head>
   <body>
     <!--

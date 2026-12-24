@@ -60,7 +60,16 @@ const cases = [
   ['/pqr/consultar/T-123', 'vendix.online', {}, '/noindex/index.html'],
   ['/pqr/gracias/T-123', 'vendix.online', {}, '/noindex/index.html'],
   ['/legal/cookies', 'vendix.online', {}, '/index.html'],
-  ['/guias/cierre-de-caja', 'vendix.online', {}, '/index.html'],
+  // SEO-TECH-04 (resto): las guías publicadas y la comparativa salen prerenderizadas; una guía
+  // inexistente apunta a un objeto que no existe (S3 da 404). /guias, la barra final y las tiendas no cambian.
+  ['/guias/cierre-de-caja', 'vendix.online', {}, '/marketing/guias/cierre-de-caja/index.html'],
+  ['/guias/no-existe', 'vendix.online', {}, '/marketing/guias/no-existe/index.html'],
+  ['/comparativas/software-pos-colombia', 'vendix.online', {}, '/marketing/comparativas/software-pos-colombia/index.html'],
+  ['/guias', 'vendix.online', {}, '/index.html'],
+  ['/guias/cierre-de-caja/', 'vendix.online', {}, '/index.html'],
+  ['/guias/a/b', 'vendix.online', {}, '/index.html'],
+  ['/guias/Cierre_De_Caja', 'vendix.online', {}, '/index.html'],
+  ['/guias/cierre-de-caja', 'tienda-demo.vendix.online', {}, '/guias/cierre-de-caja'],
   ['/auth/login', 'vendix.online', {}, '/noindex/index.html'],
   ['/auth/verify-email', 'vendix.online', { token: { value: 'x' } }, '/noindex/index.html'],
   ['/admin/dashboard', 'vendix.online', {}, '/noindex/index.html'],
@@ -116,6 +125,8 @@ assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'HEA
 assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'POST'))), '/index.html');
 assert.strictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'HEAD'))), '/marketing/pricing/index.html');
 assert.notStrictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'POST'))), '/marketing/pricing/index.html');
+assert.strictEqual(result(handler(event('/guias/cierre-de-caja', 'vendix.online', {}, 'HEAD'))), '/marketing/guias/cierre-de-caja/index.html');
+assert.notStrictEqual(result(handler(event('/guias/cierre-de-caja', 'vendix.online', {}, 'POST'))), '/marketing/guias/cierre-de-caja/index.html');
 assert.strictEqual(result(handler(event('/cart', 'www.mesura.beauty'))), '301 https://mesura.beauty/cart');
 console.log('ok SEO-TECH-04 noindex en el HTML servido');
 

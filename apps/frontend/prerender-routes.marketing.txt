@@ -4,3 +4,13 @@
 /sectores/restaurantes
 /implementacion
 /migracion
+/comparativas/software-pos-colombia
+/guias/comandas-restaurantes
+/guias/ventas-mayoristas-al-detal
+/guias/pasar-productos-excel-a-pos
+/guias/preparar-demostracion
+/guias/cierre-de-caja
+/guias/control-de-inventario
+/guias/elegir-software-pos
+/guias/evitar-robos-en-tu-negocio
+/guias/del-cuaderno-al-sistema

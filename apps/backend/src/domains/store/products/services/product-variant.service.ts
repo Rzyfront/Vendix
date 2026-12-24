@@ -797,26 +797,6 @@ export class ProductVariantService {
 
       // Limpiar imagen de variante (DB + S3)
       if (existingVariant.image_id) {
-        if (existingVariant.product_images?.image_url) {
-          const key = existingVariant.product_images.image_url;
-          const parts = key.split('/');
-          const fileName = parts.pop();
-          const thumbKey = [...parts, `thumb_${fileName}`].join('/');
-          this.s3Service
-            .deleteFile(key)
-            .catch((err) =>
-              this.logger.warn('S3 delete failed', { key, err: err.message }),
-            );
-          this.s3Service
-            .deleteFile(thumbKey)
-            .catch((err) =>
-              this.logger.warn('S3 delete failed', {
-                key: thumbKey,
-                err: err.message,
-              }),
-            );
-        }
-
         await prisma.product_variants.update({
           where: { id: variantId },
           data: { image_id: null },
@@ -831,6 +811,29 @@ export class ProductVariantService {
               err: err.message,
             }),
           );
+
+        // La misma foto puede estar también en la galería del producto: el
+        // archivo se borra solo si ninguna fila la usa ya.
+        const key = existingVariant.product_images?.image_url;
+        if (
+          key &&
+          (await prisma.product_images.count({ where: { image_url: key } })) ===
+            0
+        ) {
+          const parts = key.split('/');
+          const fileName = parts.pop();
+          const thumbKey = [...parts, `thumb_${fileName}`].join('/');
+          for (const file of [key, thumbKey]) {
+            this.s3Service
+              .deleteFile(file)
+              .catch((err) =>
+                this.logger.warn('S3 delete failed', {
+                  key: file,
+                  err: err.message,
+                }),
+              );
+          }
+        }
       }
 
       return await prisma.product_variants.delete({

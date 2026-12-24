@@ -352,6 +352,7 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/store-security-permission.spec.ts
+          src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
           src/domains/auth/strategies/jwt.strategy.spec.ts
           src/domains/auth/auth.service.spec.ts
           src/domains/auth/auth.controller.session-limit.spec.ts
@@ -1055,6 +1056,8 @@ jobs:
           src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
           src/domains/store/accounting/bank-reconciliation/statement-matching.util.spec.ts
           src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/statement-causes.util.spec.ts
+          src/domains/store/accounting/bank-reconciliation/reconciliation-closing.spec.ts
           src/domains/store/accounting/bank-reconciliation/bank-transactions.service.spec.ts
           src/domains/store/accounting/bank-reconciliation/reconciliation-isolation.spec.ts
           src/domains/store/accounting/bank-reconciliation/bank-statements.service.spec.ts
@@ -1539,6 +1542,7 @@ jobs:
           --include='**/shared/services/image-upload.service.spec.ts'
           --include='**/shared/components/image-source-modal/image-source-modal.component.spec.ts'
           --include='**/store/products/services/product-image-uploads.service.spec.ts'
+          --include='**/store/products/services/product-missing-photos.service.spec.ts'
           --include='**/store/products/services/products.service.bulk-images.spec.ts'
           --include='**/store/products/utils/lighten-image-zip.spec.ts'
           --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'
@@ -1664,6 +1668,7 @@ jobs:
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.retried-photo.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'

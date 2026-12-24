@@ -235,6 +235,13 @@ export class ProductImageDto {
   sort_order?: number;
 }
 
+/** Clave de una foto ya subida (`POST /upload`) para una variante. */
+export class SetVariantImageDto {
+  @IsString()
+  @MaxLength(500)
+  image_url!: string;
+}
+
 /**
  * QUI-978 — una UoM en la que se puede vender el producto.
  */

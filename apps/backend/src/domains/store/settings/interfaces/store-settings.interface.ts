@@ -1602,6 +1602,8 @@ export interface CrmSettings {
  */
 export interface BankReconciliationSettings {
   enabled: boolean;
+  /** P11: en `false`, nadie reabre una conciliación cerrada. Sin clave, sí. */
+  allow_reopen?: boolean;
 }
 
 /** Adiciones de producto. Apagadas por defecto. */

@@ -209,6 +209,7 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   'store:accounting:fiscal_periods:update',
   'store:accounting:bank_reconciliation:create',
   'store:accounting:bank_reconciliation:update',
+  'store:accounting:bank_reconciliation:reopen',
   'store:accounting:budgets:create',
   'store:accounting:budgets:update',
   // Activos fijos: el seed solo tiene `:write` (crea y edita; borrar es `:delete`).
@@ -4127,6 +4128,12 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/accounting/bank-reconciliation/accounts/:id',
       method: 'DELETE',
     },
+    {
+      name: 'store:accounting:bank_reconciliation:reopen',
+      description: 'Reabrir una conciliación bancaria cerrada',
+      path: '/api/store/accounting/bank-reconciliation/reconciliations/:id/reopen',
+      method: 'POST',
+    },
 
     // ──── Presupuestos ────
     {
@@ -5883,6 +5890,8 @@ export async function seedPermissionsAndRoles(
       !p.name.startsWith('store:security:') &&
       // QUI-1284: corregir el vendedor sigue a la gestión de usuarios.
       p.name !== 'store:orders:seller:update' &&
+      // QUI-1330 (P11): reabrir lo conciliado es del dueño, el administrador o el contador.
+      p.name !== 'store:accounting:bank_reconciliation:reopen' &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&

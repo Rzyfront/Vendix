@@ -68,11 +68,11 @@
 
 ## Tasks
 
-1. [ ] Agregar las guías publicadas a la lista del prerender y a `MARKETING_PRERENDERED_PATHS`; también la comparativa, si la decisión 1 la incluye.
-2. [ ] Regla de prefijo `/guias/` en `spa-rewrite.js` y en el selector, con sus tests (guía publicada, guía inexistente, `/guias`, barra final, tienda con /guias/…).
-3. [ ] Copia de la shell con marca Vendix y su uso como respaldo en `deploy-s3.yml`, con test. Va antes de la tarea 4.
-4. [ ] Shell neutra en `apps/frontend/src/index.html` (según la decisión 2; con la opción B, también la rama en la función).
-5. [ ] `seo-smoke.cjs`: guías sin JS, guía inexistente en 404 y tienda sin metadatos de Vendix.
+1. [x] Agregar las guías publicadas a la lista del prerender y a `MARKETING_PRERENDERED_PATHS`; también la comparativa, si la decisión 1 la incluye.
+2. [x] Regla de prefijo `/guias/` en `spa-rewrite.js` y en el selector, con sus tests (guía publicada, guía inexistente, `/guias`, barra final, tienda con /guias/…).
+3. [x] Copia de la shell con marca Vendix y su uso como respaldo en `deploy-s3.yml`, con test. Va antes de la tarea 4.
+4. [x] Shell neutra en `apps/frontend/src/index.html` (según la decisión 2; con la opción B, también la rama en la función).
+5. [x] `seo-smoke.cjs`: guías sin JS, guía inexistente en 404 y tienda sin metadatos de Vendix.
 6. [ ] PR a develop. Después del deploy: curl a las 9 guías, a una guía inexistente (404), a la portada, a la comparativa, a /legal/terminos y a dos tiendas.
 
 **Verificación:**
@@ -83,3 +83,4 @@
 
 - 21-dic: propuesta escrita tras verificar en producción TECH-02 (/pricing y 4 páginas con H1 y canonical sin JS) y TECH-03 (tiendas: rutas válidas en 200, desconocidas en 404). Hallazgo: las 9 guías siguen en la shell sin H1, y las tiendas comparten la vista previa de Vendix.
 - 22-dic: correcciones tras la revisión del PR #2019, comprobadas en el repo y en producción: se agregan la comparativa y /legal/* a la decisión 2, el respaldo del deploy a los riesgos y el costo en bytes de cada opción; se corrige que /guias/no-existe responde 200 hoy y que el video es un enlace a YouTube. Las decisiones 1 y 2 siguen pendientes de Rafael.
+- 23-dic: decisiones tomadas. **1 = sí, con la comparativa** (la revisión de Rafael en #2019 recomendó prerenderizar las guías y evaluar la comparativa junto con ellas). **2 = opción A** (Adel, 23-dic): /legal, /ayuda, /pqr y paneles quedan con la shell neutra. Implementado en la rama `claude/tech04-guias-shell-neutra`: 9 guías + comparativa al prerender, regla `/^\/guias\/[a-z0-9-]+$/` en la función (10.021 de 10.240 bytes), shell neutra «Tienda en línea», copia con marca para el respaldo del deploy (`make-brand-shell.cjs` + test), checks y smoke. Falta la tarea 6 (PR, deploy y curl).

@@ -29,6 +29,12 @@ export interface ReconciliationSupport {
   closed_period?: boolean;
   /** Fecha en los días vecinos al periodo: se ofrece, no es obligatorio. */
   neighbor?: boolean;
+  /** Posterior al último día del periodo: solo lo cruza una persona. */
+  later?: boolean;
+  /** Pendiente de un cierre con nota anterior. */
+  carried?: boolean;
+  /** Saldo con el que empezaron los libros: nunca pasó por el banco. */
+  opening?: boolean;
   /** No dice de qué banco es: como mucho, el cruce es probable. */
   unassigned?: boolean;
   /** Referencia de la pasarela o del banco. */
@@ -49,6 +55,8 @@ export interface StatementLine {
    * se cruza en su propia conciliación.
    */
   outside?: boolean;
+  /** De un periodo anterior ya cerrado, sin explicar. */
+  carried?: boolean;
 }
 
 export type MatchRule =
@@ -248,6 +256,12 @@ function matchSameValue(
   const proposals: ProposedMatch[] = [];
   let left_lines = lines;
   let left_supports = supports;
+  const near = (a: { date: string }, b: { date: string }) =>
+    daysApart(a.date, b.date) <= MATCH_DAYS;
+  /** Hay otro igual cerca: el cruce es, como mucho, probable. */
+  const isContested = (line: StatementLine, support: ReconciliationSupport) =>
+    supports.filter((item) => near(item, line)).length > 1 ||
+    lines.filter((item) => near(item, support)).length > 1;
 
   const propose = (
     line: StatementLine,
@@ -309,8 +323,13 @@ function matchSameValue(
         line,
         support,
         'exact',
-        1,
-        pairReason(line, support, { text: true }),
+        support.unassigned || isContested(line, support)
+          ? pairConfidence(0, false)
+          : 1,
+        pairReason(line, support, {
+          text: true,
+          contested: isContested(line, support),
+        }),
       ),
   );
 
@@ -335,8 +354,6 @@ function matchSameValue(
     }
   }
 
-  const near = (a: { date: string }, b: { date: string }) =>
-    daysApart(a.date, b.date) <= MATCH_DAYS;
   for (const { line, support } of pairs) {
     const distance = daysApart(line.date, support.date);
     const other_support = [...free_supports].some((item) => near(item, line));
@@ -363,7 +380,7 @@ function matchSameValue(
 
 // ─── Grupos ──────────────────────────────────────────────────────────
 
-interface GroupItem {
+export interface GroupItem {
   date: string;
   cents: number;
   channel: string | null;
@@ -374,7 +391,10 @@ interface GroupItem {
  * lo de un mismo medio en esos días, con suma exacta. Una suma casual de
  * cualquier subconjunto no basta para cruzar.
  */
-function wholeGroups<T extends GroupItem>(target: number, pool: T[]): T[][] {
+export function wholeGroups<T extends GroupItem>(
+  target: number,
+  pool: T[],
+): T[][] {
   const found = new Map<string, T[]>();
   const sizes = new Map<string, number>();
   for (const { channel } of pool) {
@@ -555,7 +575,8 @@ export function proposeMatches(
 ): ProposedMatch[] {
   const available = supports.filter(
     // Lo de un periodo ya cerrado lo decide una persona.
-    (support) => support.selectable && !support.closed_period,
+    (support) =>
+      support.selectable && !support.closed_period && !support.opening,
   );
   const references = referencePairs(lines, available);
   const by_value = groupBy(available, valueKey);
@@ -582,6 +603,9 @@ export function proposeMatches(
   return [...pairs, ...groups].filter(
     (match) =>
       !match.line_ids.some((id) => outside.has(id)) &&
+      // Una venta de después del cierre pudo llegar en otro abono: compite,
+      // pero la decide una persona.
+      !match.supports.some((support) => support.later) &&
       !undone.has(matchSignature(match.line_ids, match.supports.map(keyOf))),
   );
 }
@@ -640,7 +664,11 @@ export function suggestMatches(
       }))
       .filter(
         ({ support, days, reference }) =>
-          reference || support.closed_period || days <= NEIGHBOR_DAYS,
+          reference ||
+          support.closed_period ||
+          support.carried ||
+          line.carried ||
+          days <= NEIGHBOR_DAYS,
       )
       .sort(
         (a, b) => Number(b.reference) - Number(a.reference) || a.days - b.days,
@@ -699,6 +727,169 @@ export function suggestMatches(
     );
   }
   return result;
+}
+
+/** La comisión y su IVA: suelen registrarse juntos, sin el 4×1000. */
+const FEE = 'bank_fee';
+const FEE_VAT = 'bank_fee_vat';
+
+/** Días entre un registro y el más lejano de sus movimientos. */
+export const farthestDays = (
+  items: Array<{ date: string }>,
+  date: string,
+): number => Math.max(...items.map((item) => daysApart(item.date, date)));
+
+/** Primero lo más cercano: el mismo total puede repetirse cada mes. */
+const closestFirst = <T extends { date: string }>(
+  groups: T[][],
+  date: string,
+): T[][] =>
+  [...groups].sort((a, b) => farthestDays(a, date) - farthestDays(b, date));
+
+/**
+ * Cada comisión con el IVA de su mismo día, por `sentido|total`. Si hay varias
+ * iguales, cada una va con un IVA distinto.
+ */
+function feesWithVat(
+  costs: Array<GroupLine & { cost: string }>,
+): Map<string, GroupLine[][]> {
+  const pairs = new Map<string, GroupLine[][]>();
+  const days = groupBy(costs, ({ line }) => `${line.type}|${line.date}`);
+  for (const day of days.values()) {
+    const by_cents = (cost: string) => [
+      ...groupBy(
+        day.filter((item) => item.cost === cost),
+        ({ cents }) => `${cents}`,
+      ).values(),
+    ];
+    const vats = by_cents(FEE_VAT);
+    for (const fees of by_cents(FEE)) {
+      for (const taxes of vats) {
+        const key = `${fees[0].line.type}|${fees[0].cents + taxes[0].cents}`;
+        const same = fees
+          .slice(0, taxes.length)
+          .map((fee, index) => [fee, taxes[index]]);
+        pairs.set(key, [...(pairs.get(key) ?? []), ...same]);
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Lo que puede estar ya en los libros con otra fecha: quien registra las
+ * comisiones a fin de mes, una por una o en un total, no las tiene cerca del
+ * día del banco. Mira todos los registros a la vista y solo sugiere: decide una
+ * persona. `costOf` dice qué costo del banco es un movimiento o un registro.
+ */
+export function suggestRecorded(
+  lines: StatementLine[],
+  supports: ReconciliationSupport[],
+  known: ReadonlyMap<number, ProposedMatch[]>,
+  costOf: (
+    item: Pick<StatementLine, 'id' | 'description' | 'type'>,
+  ) => string | null,
+): ProposedMatch[] {
+  const available = supports.filter(
+    (support) => support.selectable && !support.opening,
+  );
+  const found = new Map<string, ProposedMatch>();
+  const add = (match: ProposedMatch) =>
+    found.set(matchSignature(match.line_ids, match.supports.map(keyOf)), match);
+
+  const by_value = groupBy(available, valueKey);
+  const loose = lines.filter((line) => !known.has(line.id));
+  for (const line of loose) {
+    [...(by_value.get(valueKey(line)) ?? [])]
+      .sort(
+        (a, b) => daysApart(line.date, a.date) - daysApart(line.date, b.date),
+      )
+      .slice(0, MAX_SUGGESTIONS)
+      .forEach((support) =>
+        add({
+          line_ids: [line.id],
+          supports: [support],
+          rule: 'approximate',
+          confidence: 0.3,
+          reason: pairReason(line, support),
+        }),
+      );
+  }
+
+  // Un total por concepto, de las comisiones con su IVA o de todos los costos
+  // del banco juntos. Con y sin lo que ya tiene un candidato: ese parecido puede ser casual.
+  const costs = lines.flatMap((line) => {
+    const cost = costOf(line);
+    return cost ? { ...asGroupLine(line), channel: null, cost } : [];
+  });
+  const alone = costs.filter(
+    ({ line }) => !known.has(line.id) && !by_value.has(valueKey(line)),
+  );
+  for (const set of alone.length === costs.length ? [costs] : [costs, alone]) {
+    const pools = [
+      ...groupBy(set, ({ line, cost }) => `${line.type}|${cost}`).values(),
+      ...groupBy(
+        set.filter(({ cost }) => cost === FEE || cost === FEE_VAT),
+        ({ line }) => line.type,
+      ).values(),
+      ...groupBy(set, ({ line }) => line.type).values(),
+    ];
+    for (const pool of pools) {
+      for (const support of available) {
+        if (support.type !== pool[0].line.type) continue;
+        closestFirst(wholeGroups(toCents(support.amount), pool), support.date)
+          .slice(0, MAX_GROUP_SUGGESTIONS)
+          .forEach((group) =>
+            add(
+              severalLines(
+                group.map((item) => item.line),
+                support,
+              ),
+            ),
+          );
+      }
+    }
+  }
+
+  // Un solo cobro con su IVA, aunque ese día haya otros. Cada registro toma el
+  // par libre más cercano, para que varios iguales no se disputen el mismo.
+  for (const [key, pairs] of feesWithVat(costs)) {
+    const free = new Set(pairs);
+    for (const support of by_value.get(key) ?? []) {
+      const days = (pair: GroupLine[]) => farthestDays(pair, support.date);
+      const pair = (free.size > 0 ? [...free] : pairs).reduce((best, item) =>
+        days(item) < days(best) ? item : best,
+      );
+      free.delete(pair);
+      add(
+        severalLines(
+          pair.map((item) => item.line),
+          support,
+        ),
+      );
+    }
+  }
+
+  // Un solo cobro del banco, registrado por partes.
+  const recorded = available
+    .filter((support) => costOf({ ...support, id: 0 }) !== null)
+    .map((support) => ({ ...asGroupSupport(support), channel: null }));
+  for (const { line } of alone) {
+    wholeGroups(
+      toCents(line.amount),
+      recorded.filter(({ support }) => support.type === line.type),
+    )
+      .slice(0, MAX_GROUP_SUGGESTIONS)
+      .forEach((group) =>
+        add(
+          severalSupports(
+            line,
+            group.map((item) => item.support),
+          ),
+        ),
+      );
+  }
+  return [...found.values()];
 }
 
 export interface RepeatableRow {

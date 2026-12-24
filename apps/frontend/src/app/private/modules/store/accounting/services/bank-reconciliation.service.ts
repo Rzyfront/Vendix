@@ -15,6 +15,9 @@ import {
   ReconciliationMatch,
   BankReconciliationCapabilities,
   ColumnMappingConfig,
+  AdjustmentApproval,
+  AdjustmentChoice,
+  ReconciliationAdjustments,
   ReconciliationReview,
   ReconciliationSupportRef,
   ImportStatementResult,
@@ -262,9 +265,65 @@ export class BankReconciliationService {
     );
   }
 
-  completeReconciliation(id: number): Observable<ApiResponse<BankReconciliation>> {
+  completeReconciliation(id: number, note?: string): Observable<ApiResponse<BankReconciliation>> {
     return this.http.patch<ApiResponse<BankReconciliation>>(
       this.getApiUrl(`reconciliations/${id}/complete`),
+      note ? { note } : {},
+    );
+  }
+
+  // ── QUI-1330 · ajustes, reapertura e informe ───────────────────
+  reopenReconciliation(id: number, reason: string): Observable<ApiResponse<unknown>> {
+    return this.http.post<ApiResponse<unknown>>(
+      this.getApiUrl(`reconciliations/${id}/reopen`),
+      { reason },
+    );
+  }
+
+  getClosingReport(id: number, closing_id?: number): Observable<Blob> {
+    return this.http.get(this.getApiUrl(`reconciliations/${id}/report`), {
+      responseType: 'blob',
+      ...(closing_id !== undefined && { params: { closing_id } }),
+    });
+  }
+
+  getAdjustments(id: number): Observable<ApiResponse<ReconciliationAdjustments>> {
+    return this.http.get<ApiResponse<ReconciliationAdjustments>>(
+      this.getApiUrl(`reconciliations/${id}/adjustments`),
+    );
+  }
+
+  approveAdjustments(
+    id: number,
+    items: AdjustmentApproval[],
+  ): Observable<ApiResponse<{ entry_numbers: string[] }>> {
+    return this.http.post<ApiResponse<{ entry_numbers: string[] }>>(
+      this.getApiUrl(`reconciliations/${id}/adjustments/approve`),
+      { items },
+    );
+  }
+
+  createManualAdjustment(
+    id: number,
+    dto: { bank_transaction_ids: number[]; account_id: number; description?: string },
+  ): Observable<ApiResponse<{ entry_numbers: string[] }>> {
+    return this.http.post<ApiResponse<{ entry_numbers: string[] }>>(
+      this.getApiUrl(`reconciliations/${id}/adjustments/manual`),
+      dto,
+    );
+  }
+
+  discardAdjustment(id: number, item: AdjustmentChoice): Observable<ApiResponse<unknown>> {
+    return this.http.post<ApiResponse<unknown>>(
+      this.getApiUrl(`reconciliations/${id}/adjustments/discard`),
+      item,
+    );
+  }
+
+  /** Usa el saldo de IA de la tienda: solo cuando la persona lo pide. */
+  explainWithAi(id: number): Observable<ApiResponse<{ asked: number; recognized: number }>> {
+    return this.http.post<ApiResponse<{ asked: number; recognized: number }>>(
+      this.getApiUrl(`reconciliations/${id}/explain`),
       {},
     );
   }
