@@ -1904,6 +1904,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este tipo de documento todavía no está disponible en la facturación de la plataforma.',
   INVOICING_FISCAL_COVERAGE_001:
     'Esta venta se cobró sin un documento fiscal emitido. Emite la factura o el documento equivalente.',
+  INVOICING_NOTE_REFUND_001:
+    'Los reembolsos de esta venta cambiaron. Vuelve a elegir cuáles incluye la nota.',
+  INVOICING_NOTE_REFUND_002:
+    'Esas unidades ya se devolvieron en un reembolso. Marca que la nota lo incluye o corrige las cantidades.',
+  INVOICING_NOTE_REFUND_003:
+    'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
   INVOICING_REFUND_UNCONFIRMED_001:
     'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:
