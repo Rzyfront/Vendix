@@ -124,7 +124,7 @@ describe('accesos de finanzas por rol (T37.5, T37.6, T37.7)', () => {
     const sql = readFileSync(
       resolve(
         __dirname,
-        '../../../prisma/migrations/20270430100100_owner_accountant_approvals_and_payment_methods/migration.sql',
+        '../../../prisma/migrations/20270501090200_owner_accountant_approvals_and_payment_methods/migration.sql',
       ),
       'utf8',
     ).replace(/^\s*--[^\n]*/gm, '');
