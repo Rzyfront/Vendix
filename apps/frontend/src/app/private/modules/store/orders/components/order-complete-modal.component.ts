@@ -894,11 +894,15 @@ export class OrderCompleteModalComponent {
         const methods = this.availablePaymentMethods();
         if (methods.length === 0 && !this.paymentMethodsLoading()) this.loadPaymentMethods();
         const previous = this.loaded?.id === order.id ? this.loaded : null;
-        const due = `${this.balance()}|${Number(order.shipping_cost ?? 0)}`;
+        const due = [
+          this.balance(),
+          Number(order.shipping_cost ?? 0),
+          this.needsShippingConfiguration(),
+        ].join('|');
         const needsDelivery = this.needsDelivery();
         this.loaded = { id: order.id, due, needsDelivery };
         // Una relectura en vivo de la misma orden conserva lo escrito (QUI-1368);
-        // solo se pone al día lo que cambió de verdad: el saldo y la entrega.
+        // solo se pone al día lo que cambió de verdad: el saldo, el envío y la entrega.
         if (!previous) {
           // El cajero debe elegir explícitamente cómo recibió el pago.
           this.paymentMethodId.set('');

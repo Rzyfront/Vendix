@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import type { KdsSession, KdsStation } from '../../interfaces';
+import { ACTION_BUTTON_CLASSES } from '../../utils/kds-item-progress.util';
 
 /**
  * Barra de estado del turno de KDS — QUI-651.
@@ -176,6 +177,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
         <app-button
           variant="primary"
           size="sm"
+          [customClasses]="actionButtonClasses"
           [disabled]="!canStartSession()"
           [loading]="startingSession()"
           [showTextWhileLoading]="true"
@@ -361,6 +363,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
   ],
 })
 export class KdsSessionStatusBarComponent {
+  protected readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
   readonly session = input<KdsSession | null>(null);
   /** Estación seleccionada, para nombrarla incluso sin turno abierto. */
   readonly station = input<KdsStation | null>(null);

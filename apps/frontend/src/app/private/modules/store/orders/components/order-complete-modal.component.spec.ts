@@ -174,6 +174,20 @@ describe('OrderCompleteModalComponent — retención practicada por el cliente (
       expect(c.canSubmit()).toBeTrue();
     });
 
+    it('si otro equipo asigna el envío sin costo, el monto deja de sumar el valor escrito', () => {
+      const { c, reread } = open();
+      reread({ shipping_method_id: null });
+      c.shippingMethodId.set(4);
+      c.onShippingCostChange(5000);
+      expect(c.amount()).toBe(105000);
+      reread({ shipping_method_id: null });
+      expect(c.amount()).toBe(105000);
+      reread();
+      expect(c.amount()).toBe(100000);
+      expect(c.canSubmit()).toBeTrue();
+      expect(typed(c)).toEqual(kept);
+    });
+
     it('si vuelve a faltar la entrega, no queda confirmada sola', () => {
       const { c, reread } = open();
       reread({ order_items: [{ delivered_at: '2026-12-23T10:00:00Z' }] });
