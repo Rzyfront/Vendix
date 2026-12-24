@@ -57,6 +57,11 @@ interface SalaryBase {
   amount: number;
   /** Payroll average behind the amount; null = last salary. */
   average: SalaryAverage | null;
+  /**
+   * Last-year average whose variable pay was added to the last salary because
+   * no payroll of the settled period is approved yet; null = not needed.
+   */
+  variable_year: SalaryAverage | null;
 }
 
 interface IndemnificationResult {
@@ -69,6 +74,8 @@ interface IndemnificationResult {
 const MONEY = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 });
 const money = (value: number): string => `$${MONEY.format(value)}`;
 const num = (value: number): string => MONEY.format(value);
+const variablePay = (average: SalaryAverage | null): number =>
+  (average?.commissions ?? 0) + (average?.overtime ?? 0);
 const isPartial = (average: SalaryAverage | null): average is SalaryAverage =>
   average !== null && average.days_used < average.window_days;
 
@@ -152,6 +159,12 @@ export class SettlementCalculationService {
     // ── Salary bases ──
     const one_year_ago = monthsBefore(termination_date, 12);
     const last_year_start = hire_date > one_year_ago ? hire_date : one_year_ago;
+    const last_year = averageSalary(
+      salary_history,
+      last_year_start,
+      termination_date,
+      base_salary,
+    );
     const severance_salary = this.averagedBase(
       salary_history,
       severance_start,
@@ -159,6 +172,7 @@ export class SettlementCalculationService {
       base_salary,
       // Art. 253 CST: a change older than three months keeps the last salary.
       monthsBefore(termination_date, 3),
+      last_year,
     );
     const bonus_salary = this.averagedBase(
       salary_history,
@@ -166,12 +180,7 @@ export class SettlementCalculationService {
       termination_date,
       base_salary,
       semester_start,
-    );
-    const last_year = averageSalary(
-      salary_history,
-      last_year_start,
-      termination_date,
-      base_salary,
+      last_year,
     );
     // Vacation (Art. 192 CST): last salary plus the average of commissions;
     // overtime and mandatory-rest work are excluded, and so is the subsidy.
@@ -180,14 +189,12 @@ export class SettlementCalculationService {
     );
     // Indemnification: last salary plus the average of everything variable.
     const indemnification_base = this.round(
-      base_salary + (last_year?.commissions ?? 0) + (last_year?.overtime ?? 0),
+      base_salary + variablePay(last_year),
     );
 
     // A bonus of the only month in Vendix must not pass for a yearly average.
     const partial_average = [
-      (last_year?.commissions ?? 0) + (last_year?.overtime ?? 0) > 0
-        ? last_year
-        : null,
+      variablePay(last_year) > 0 ? last_year : null,
       ...(is_integral ? [] : [severance_salary.average, bonus_salary.average]),
     ].find(isPartial);
     if (partial_average) {
@@ -204,6 +211,40 @@ export class SettlementCalculationService {
       if (coverage.covered_days < coverage.window_days) {
         warnings.push(
           `Solo ${num(coverage.covered_days)} de los ${num(coverage.window_days)} días del último año anteriores al mes de retiro tienen nómina aprobada en Vendix. En los demás se supuso que no hubo comisiones, horas extra ni otros pagos variables: si los hubo, el valor real puede ser mayor.`,
+        );
+      }
+    }
+
+    // Half a month approved without variable pay, when the rest of the year had
+    // it: the commissions usually come with the payroll that is still missing.
+    if (!is_integral && variablePay(last_year) > 0) {
+      const without_variable = [
+        {
+          name: 'Las cesantías se calcularon',
+          start: severance_start,
+          days: days_in_year,
+        },
+        {
+          name: 'La prima se calculó',
+          start: semester_start,
+          days: days_in_semester,
+        },
+      ].filter(({ start, days }) => {
+        const period = averageSalary(
+          salary_history,
+          start,
+          termination_date,
+          base_salary,
+        );
+        return (
+          period !== null &&
+          variablePay(period) === 0 &&
+          period.payroll_days < Math.min(days, 30)
+        );
+      });
+      for (const { name } of without_variable) {
+        warnings.push(
+          `${name} sin pagos variables: las nóminas aprobadas de su período no llegan a un mes y no los traen, aunque el último año promedia ${money(this.round(variablePay(last_year)))} al mes. Si el empleado ganó comisiones u horas extra en esos días, el valor real es mayor.`,
         );
       }
     }
@@ -260,7 +301,7 @@ export class SettlementCalculationService {
         {
           concept: 'severance',
           amount: severance,
-          explanation: `(${this.describeBase(severance_salary, severance_subsidy)}) × ${days_in_year} días del año ÷ 360. Los años anteriores se suponen ya consignados en el fondo.`,
+          explanation: `(${this.describeBase(severance_salary, severance_subsidy)}) × ${days_in_year} días del año ÷ 360. Los años anteriores se suponen ya consignados en el fondo.${this.describeFallback(severance_salary, 'este año')}`,
           legal_basis: 'CST art. 249 y 253; Ley 1 de 1963 art. 7',
         },
         {
@@ -272,7 +313,7 @@ export class SettlementCalculationService {
         {
           concept: 'bonus',
           amount: bonus,
-          explanation: `(${this.describeBase(bonus_salary, bonus_subsidy)}) × ${days_in_semester} días del semestre ÷ 360. Se supone que la prima de este semestre no se ha pagado.`,
+          explanation: `(${this.describeBase(bonus_salary, bonus_subsidy)}) × ${days_in_semester} días del semestre ÷ 360. Se supone que la prima de este semestre no se ha pagado.${this.describeFallback(bonus_salary, 'este semestre')}`,
           legal_basis: 'CST art. 306; Ley 1 de 1963 art. 7',
         },
       );
@@ -316,6 +357,15 @@ export class SettlementCalculationService {
     ) {
       warnings.push(
         'No hay vacaciones disfrutadas registradas, así que se pagan las de todo el contrato. Confirma si el empleado ya disfrutó días.',
+      );
+    } else if (
+      // More than two years pending: the record may only be the latest rest.
+      !vacation_days_confirmed &&
+      vacation_days_pending >
+        SettlementCalculationService.VACATION_DAYS_PER_YEAR * 2
+    ) {
+      warnings.push(
+        `Solo hay ${num(vacation_days_taken)} días de vacaciones disfrutadas y se pagan ${num(vacation_days_pending)}, más de dos años. Confirma si el empleado disfrutó otros días que no están registrados en Vendix.`,
       );
     }
 
@@ -478,6 +528,10 @@ export class SettlementCalculationService {
   /**
    * Monthly salary for cesantías or prima: the last one, or the average of the
    * settled period when the salary is variable or changed since `change_since`.
+   *
+   * A period that starts in the month of the termination (January or July) has
+   * no approved payroll yet: the variable pay of the last year is used then
+   * (Art. 253 CST), instead of assuming there was none.
    */
   private averagedBase(
     history: SalaryPeriod[],
@@ -485,6 +539,7 @@ export class SettlementCalculationService {
     period_end: Date,
     base_salary: number,
     change_since: Date,
+    last_year: SalaryAverage | null,
   ): SalaryBase {
     const average = averageSalary(
       history,
@@ -492,9 +547,16 @@ export class SettlementCalculationService {
       period_end,
       base_salary,
     );
-    if (!average) return { amount: base_salary, average: null };
+    if (!average) {
+      const year_variable = variablePay(last_year);
+      return {
+        amount: this.round(base_salary + year_variable),
+        average: null,
+        variable_year: year_variable > 0 ? last_year : null,
+      };
+    }
 
-    const variable = average.overtime + average.commissions;
+    const variable = variablePay(average);
     const changed = salaryChangedWithin(
       history,
       change_since > period_start ? change_since : period_start,
@@ -502,12 +564,26 @@ export class SettlementCalculationService {
       base_salary,
     );
     if (variable <= 0 && !changed) {
-      return { amount: base_salary, average: null };
+      return { amount: base_salary, average: null, variable_year: null };
     }
-    return { amount: this.round(average.fixed + variable), average };
+    return {
+      amount: this.round(average.fixed + variable),
+      average,
+      variable_year: null,
+    };
   }
 
   private describeBase(salary: SalaryBase, subsidy: number): string {
+    if (salary.variable_year) {
+      const variable = this.round(variablePay(salary.variable_year));
+      return (
+        this.describeVariable(
+          this.round(salary.amount - variable),
+          variable,
+          salary.variable_year,
+        ) + (subsidy > 0 ? ` + auxilio de transporte ${money(subsidy)}` : '')
+      );
+    }
     const label = isPartial(salary.average)
       ? `Salario promedio de ${num(salary.average.days_used)} de ${num(salary.average.window_days)} días`
       : salary.average
@@ -519,17 +595,31 @@ export class SettlementCalculationService {
     );
   }
 
+  private describeFallback(salary: SalaryBase, period: string): string {
+    return salary.variable_year
+      ? ` No hay nómina aprobada de ${period}: se usó el pago variable del último año.`
+      : '';
+  }
+
+  private describeVariable(
+    base_salary: number,
+    variable: number,
+    average: SalaryAverage | null,
+  ): string {
+    const span = isPartial(average)
+      ? `de ${num(average.days_used)} de ${num(average.window_days)} días`
+      : 'del último año';
+    return `Salario ${money(base_salary)} + promedio variable ${span} ${money(variable)}`;
+  }
+
   private describeVariableBase(
     base_salary: number,
     base: number,
     average: SalaryAverage | null,
   ): string {
     const variable = this.round(base - base_salary);
-    const span = isPartial(average)
-      ? `de ${num(average.days_used)} de ${num(average.window_days)} días`
-      : 'del último año';
     return variable > 0
-      ? `(Salario ${money(base_salary)} + promedio variable ${span} ${money(variable)})`
+      ? `(${this.describeVariable(base_salary, variable, average)})`
       : `Salario ${money(base_salary)}`;
   }
 

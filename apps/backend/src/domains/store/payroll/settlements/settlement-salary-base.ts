@@ -25,6 +25,8 @@ export interface SalaryAverage {
   commissions: number;
   /** Total of the window (not monthly) registered as a bonus. */
   bonuses_total: number;
+  /** Days of the window that have a payroll. */
+  payroll_days: number;
   /** Days of the window the average rests on. */
   days_used: number;
   /** Days of the whole window. When above `days_used`, the average is partial. */
@@ -90,6 +92,7 @@ export function averageSalary(
     overtime,
     commissions,
     bonuses_total: sum((period) => (period.bonuses ?? 0) * period.share),
+    payroll_days: covered_days,
     days_used: Math.min(
       overtime + commissions > 0 ? covered_days : covered_days + tail_days,
       window_days,

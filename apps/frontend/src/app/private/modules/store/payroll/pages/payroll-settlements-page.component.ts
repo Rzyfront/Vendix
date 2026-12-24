@@ -241,7 +241,7 @@ export class PayrollSettlementsPageComponent {
         next: () => {
           this.toastService.show({
             variant: 'success',
-            description: 'Liquidacion aprobada' });
+            description: 'Liquidación aprobada' });
           this.onSettlementUpdated();
         },
         error: (error: unknown) =>
@@ -258,7 +258,7 @@ export class PayrollSettlementsPageComponent {
         next: () => {
           this.toastService.show({
             variant: 'success',
-            description: 'Liquidacion pagada' });
+            description: 'Liquidación pagada' });
           this.onSettlementUpdated();
         },
         error: () =>
@@ -275,7 +275,7 @@ export class PayrollSettlementsPageComponent {
         next: () => {
           this.toastService.show({
             variant: 'success',
-            description: 'Liquidacion cancelada' });
+            description: 'Liquidación cancelada' });
           this.onSettlementUpdated();
         },
         error: () =>

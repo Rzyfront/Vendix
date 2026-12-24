@@ -99,7 +99,7 @@ export class SettlementListComponent {
 
   // ── Table columns ────────────────────────────────────
   columns: TableColumn[] = [
-    { key: 'settlement_number', label: '# Liquidacion', sortable: true },
+    { key: 'settlement_number', label: '# Liquidación', sortable: true },
     {
       key: 'employee',
       label: 'Empleado',

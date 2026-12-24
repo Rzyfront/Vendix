@@ -261,9 +261,9 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     });
     await service.createAndCalculate(dto);
     const { warnings } = saved(write).calculation_detail;
-    // Vacaciones sin aprobar, otra tienda, licencia, cruce, nóminas faltantes
-    // y la prima de junio.
-    expect(warnings).toHaveLength(6);
+    // Vacaciones sin aprobar, otra tienda, licencia, cruce, nóminas faltantes,
+    // la prima de junio y el registro parcial de vacaciones.
+    expect(warnings).toHaveLength(7);
     expect(warnings.join(' ')).not.toMatch(/cancela|recalcul/i);
   });
 

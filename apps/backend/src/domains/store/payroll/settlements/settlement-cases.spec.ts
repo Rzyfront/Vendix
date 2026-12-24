@@ -534,6 +534,110 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     },
   );
 
+  // Revisión r5: el período de cesantías o prima empieza en el mes del retiro,
+  // que suele estar sin aprobar, y las comisiones del último año se perdían.
+  const year_before = (
+    end_year: number,
+    end_month: number,
+    extra: Partial<SalaryPeriod>,
+    count = 11,
+  ) =>
+    Array.from({ length: count }, (_, i) =>
+      month(end_year, end_month - 1 - count + i, 2_000_000, extra),
+    );
+  const commission = { commissions: 3_000_000 };
+
+  it('27. retiro el 31-jul sin la nómina de julio: la prima usa las comisiones del último año', () => {
+    const history = year_before(2026, 7, commission);
+    const calc = settle('2024-07-01', '2026-07-31', 2_000_000, {
+      salary_history: history,
+    });
+    // 2.000.000 + 3.000.000 = 5.000.000, sin auxilio, × 30 ÷ 360
+    expect(calc.bonus).toBe(416_666.67);
+    expect(calc.detail.bonus_base).toBe(5_000_000);
+    const bonus_step = calc.detail.steps.find((s) => s.concept === 'bonus');
+    expect(bonus_step?.explanation).toContain(
+      '(Salario $2.000.000 + promedio variable de 330 de 360 días $3.000.000)',
+    );
+    expect(bonus_step?.explanation).toContain(
+      'No hay nómina aprobada de este semestre',
+    );
+    // Las cesantías sí tienen nóminas del año: conservan su propio promedio.
+    expect(
+      calc.detail.steps.find((s) => s.concept === 'severance')?.explanation,
+    ).not.toContain('No hay nómina aprobada');
+
+    const approved = settle('2024-07-01', '2026-07-31', 2_000_000, {
+      salary_history: [...history, month(2026, 6, 2_000_000, commission)],
+    });
+    expect(approved.bonus).toBe(calc.bonus);
+    expect(explanations(approved)).not.toContain('No hay nómina aprobada');
+  });
+
+  it('27b. retiro el 31-ene sin la nómina de enero: también cesantías e intereses', () => {
+    const calc = settle('2024-07-01', '2026-01-31', 2_000_000, {
+      salary_history: year_before(2026, 1, commission),
+    });
+    expect(calc.severance).toBe(416_666.67);
+    expect(calc.severance_interest).toBe(4_166.67);
+    expect(calc.bonus).toBe(416_666.67);
+    expect(explanations(calc)).toContain('No hay nómina aprobada de este año');
+  });
+
+  it('27c. las horas extras del último año entran y el auxilio sigue si no pasa el tope', () => {
+    const calc = settle('2024-07-01', '2026-07-31', 2_000_000, {
+      salary_history: year_before(2026, 7, { overtime: 600_000 }),
+    });
+    expect(calc.detail.bonus_base).toBe(2_849_095); // 2.600.000 + 249.095
+  });
+
+  it('27d. salario fijo sin nómina en el período: sigue el último salario', () => {
+    const calc = settle('2024-07-01', '2026-07-31', 2_000_000, {
+      salary_history: year_before(2026, 7, {}),
+    });
+    expect(calc.bonus).toBe(187_424.58); // 2.249.095 × 30 ÷ 360
+    expect(explanations(calc)).not.toContain('No hay nómina aprobada');
+  });
+
+  it('27e. solo la primera quincena aprobada y sin comisión: avisa que la prima no la incluye', () => {
+    const first_half = {
+      ...month(2026, 6, 2_000_000),
+      end: date('2026-07-15'),
+    };
+    const variable = settle('2024-07-01', '2026-07-31', 2_000_000, {
+      salary_history: [...year_before(2026, 7, commission), first_half],
+    });
+    expect(variable.bonus).toBe(187_424.58);
+    expect(variable.detail.warnings.join(' ')).toContain(
+      'La prima se calculó sin pagos variables',
+    );
+    const fixed = settle('2024-07-01', '2026-07-31', 2_000_000, {
+      salary_history: [...year_before(2026, 7, {}), first_half],
+    });
+    expect(fixed.detail.warnings.join(' ')).not.toContain(
+      'sin pagos variables',
+    );
+  });
+
+  it.each([
+    [3, false, true], // 75 causados: se pagarían 72
+    [45, false, false], // quedan 30: hasta dos años no se avisa
+    [3, true, false], // los escribió la persona
+  ])(
+    '28. cinco años con %i días disfrutados (escritos: %s): aviso de registro parcial = %s',
+    (vacation_days_taken, vacation_days_confirmed, expected) => {
+      const calc = settle('2021-07-01', '2026-06-30', 3_000_000, {
+        vacation_days_taken,
+        vacation_days_confirmed,
+      });
+      expect(
+        calc.detail.warnings
+          .join(' ')
+          .includes('de vacaciones disfrutadas y se'),
+      ).toBe(expected);
+    },
+  );
+
   it('año sin decreto cargado: usa la última cifra oficial y lo advierte', () => {
     const calc = settle('2027-01-01', '2027-03-31', SMMLV);
     expect(calc.detail.minimum_wage).toBe(SMMLV);
