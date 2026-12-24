@@ -29,7 +29,7 @@ describe('product-taxes.tools (QUI-1209)', () => {
       }).map((tool) => [tool.name, tool]),
     );
     const run = async (name: string, input: Record<string, any> = {}) =>
-      JSON.parse(await tools.get(name)!.handler(input, {} as any));
+      JSON.parse(await tools.get(name)!.handler!(input, {} as any));
     return { store, tools, run };
   }
 
@@ -123,7 +123,7 @@ describe('product-taxes.tools (QUI-1209)', () => {
       [APPROVED_STATE_ARG]: preview.approvedState,
     };
     const snapshot = await tool.compensate!.capture(args, {} as any);
-    const handlerOutput = await tool.handler(args, {} as any);
+    const handlerOutput = await tool.handler!(args, {} as any);
     expect(JSON.parse(handlerOutput).data.applied).toBe(1);
     expect(stateOf(store.products[0]).assignments[0].tax_category_id).toBe(EXENTO.id);
     expect(store.products.slice(1).map(stateOf)).toEqual(before.slice(1));
