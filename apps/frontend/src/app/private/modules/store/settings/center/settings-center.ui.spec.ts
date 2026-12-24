@@ -23,6 +23,7 @@ class EditorPage {
   readonly saving = signal(false);
   readonly valid = signal(true);
   serverAccepts = true;
+  serverThrows = false;
 
   constructor() {
     drafts().register({
@@ -30,6 +31,7 @@ class EditorPage {
       saving: this.saving,
       valid: this.valid,
       save: async () => {
+        if (this.serverThrows) throw new Error('sin conexión');
         if (this.serverAccepts) this.stored.set(this.value());
         return this.serverAccepts;
       },
@@ -98,7 +100,7 @@ describe('Configuración · plantilla', () => {
     input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
     expect(navigate).toHaveBeenCalledWith(
       ['/admin/settings/general/venta'],
-      jasmine.objectContaining({ fragment: 'section-pos' }),
+      jasmine.objectContaining({ fragment: 'section-tips' }),
     );
   });
 
@@ -118,6 +120,26 @@ describe('Configuración · plantilla', () => {
     expect(TestBed.inject(Router).url).toBe('/admin/configuracion/plantillas');
     expect(root().querySelector('#settings-sections-menu')).toBeNull();
     expect(root().querySelector('h1 button')?.textContent).toContain('Plantillas');
+  });
+
+  it('salir del buscador con Tab cierra sus resultados', async () => {
+    await harness.navigateByUrl('/admin/configuracion/ventas');
+    await settle();
+    const input = root().querySelector<HTMLInputElement>('header input')!;
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    input.value = 'propina';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await settle();
+    const result = root().querySelector<HTMLAnchorElement>('header app-settings-search-results a')!;
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: result }));
+    await settle();
+    expect(root().querySelector('header app-settings-search-results')).not.toBeNull();
+
+    const outside = root().querySelector<HTMLElement>('[role="tab"]')!;
+    result.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }));
+    await settle();
+    expect(root().querySelector('header app-settings-search-results')).toBeNull();
   });
 
   it('al volver con el navegador, el desplegable no queda abierto', async () => {
@@ -196,6 +218,11 @@ describe('Configuración · plantilla', () => {
     await settle();
     expect(page.value()).toBe('malo');
     expect(button('Guardar cambios')).toBeDefined();
+
+    page.serverThrows = true;
+    spyOn(console, 'error');
+    expect(await drafts().save()).toBeFalse();
+    expect(page.value()).toBe('malo');
   });
 
   describe('salir con cambios', () => {

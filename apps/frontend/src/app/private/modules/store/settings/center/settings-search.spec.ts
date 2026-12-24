@@ -7,8 +7,8 @@ describe('Buscador de Configuración', () => {
   it('«propina», «DIAN» y «WhatsApp» llevan primero a su ajuste', () => {
     expect(ids('propina')[0]).toBe('registrar-propinas');
     expect(ids('DIAN')[0]).toBe('conexion-dian');
-    expect(ids('WhatsApp')).toContain('canales');
-    expect(['canales', 'pedido-whatsapp']).toContain(ids('WhatsApp')[0]);
+    expect(ids('WhatsApp')[0]).toBe('canales');
+    expect(ids('WhatsApp')).toContain('pedido-whatsapp');
   });
 
   it('ignora tildes, mayúsculas y plurales', () => {
@@ -31,10 +31,88 @@ describe('Buscador de Configuración', () => {
     expect(ids('imprimir al cobrar')).toEqual(['plantillas']);
   });
 
-  it('cada ajuste se encuentra escribiendo su nombre', () => {
+  it('cada ajuste sale primero al escribir su nombre', () => {
     for (const entry of SETTINGS_ENTRIES) {
-      expect(ids(entry.name)).withContext(entry.name).toContain(entry.id);
+      expect(ids(entry.name)[0]).withContext(entry.name).toBe(entry.id);
     }
+    expect(ids('Cajas')[0]).toBe('cajas');
+  });
+
+  // Copied from the screens of today, not from the catalog: what people read and type.
+  const ON_SCREEN: Record<string, string> = {
+    'Slug (URL)': 'direccion-web',
+    'Código Postal': 'direccion-local',
+    'Favicon de la app': 'icono-negocio',
+    'Habilitar Horarios': 'horario-atencion',
+    'Notificaciones en dispositivo': 'avisos-dispositivo',
+    'Correos de avisos al personal': 'correos-personal',
+    'Anónimas por Defecto': 'anonima-defecto',
+    'Registrar ventas con código de vendedor': 'codigo-vendedor',
+    'Exigir el código para registrar ventas': 'codigo-vendedor',
+    'Habilitar Ventas por Peso': 'venta-peso',
+    'Configuración de Báscula': 'venta-peso',
+    'Requerir Email': 'cola-virtual',
+    'Tamaño máximo de cola': 'cola-virtual',
+    'Porcentaje sugerido (%)': 'propina-sugerida',
+    'Habilitar Caja Registradora': 'habilitar-caja',
+    'Requerir Sesión Activa': 'sesion-obligatoria',
+    'Conteo Obligatorio al Cerrar': 'conteo-cierre',
+    'Cierre de caja ciego': 'cierre-ciego',
+    'Registrar Pagos No Efectivo': 'pagos-no-efectivo',
+    'Múltiples Sesiones por Usuario': 'varias-sesiones',
+    'Incluir productos vendidos en el cierre': 'productos-cierre',
+    'Auto-crear Caja por Defecto': 'caja-defecto',
+    'Límite Máximo de Descuento Combinado (%)': 'acumular-promociones',
+    'Avisar al cliente': 'recordatorios-cuotas',
+    'Política de cancelación': 'pedidos-programados',
+    'Email al Cliente': 'recibo-correo',
+    'Pie de Página': 'encabezado-pie',
+    'Umbral de stock bajo': 'stock-bajo',
+    'Origen de stock en el POS': 'origen-stock',
+    'Permitir sobreventa': 'sobreventa',
+    'Permitir sobre-uso de insumos': 'sobreuso-insumos',
+    'Método de costeo': 'costeo-inventario',
+    'Tiempo de preparación por defecto (minutos)': 'tiempo-preparacion',
+    'Hora de cierre de tickets': 'cierre-tickets',
+    'Marcar la orden como Entregada en vivo': 'flujo-despacho',
+    'Modo de tarifa': 'tarifa-repartidor',
+    'Validación de acceso en segundo plano': 'acceso-segundo-plano',
+    '¿Permitir reagendamiento directo?': 'reagendar',
+    '¿Permitir agendar antes del cobro?': 'agendar-sin-pago',
+    'No permitir cerrar mesa sin pago': 'mesas-cobro',
+    'Modo de escaneo QR': 'qr-mesas',
+    'Cuándo se imprime la comanda': 'impresion-comandas',
+    'Hora para marcar «No se presentó»': 'horas-hotel',
+    'Tarifa Fontur (por mil)': 'reportes-huespedes',
+    'Reservas de más por tipo de habitación': 'reservas-de-mas',
+    'Minutos para pagar una reserva en línea': 'pago-reserva-linea',
+    'Origen de cargos': 'origen-cargos',
+    'Revisar la cuenta antes de facturar': 'revisar-cuenta',
+    'Pedir una calificación privada': 'correos-huesped',
+    'Whatsapp Checkout': 'pedido-whatsapp',
+    'Permitir reseñas': 'variantes-resenas',
+    'Slider Principal': 'diseno-linea',
+  };
+
+  it('encuentra cada ajuste con la etiqueta que hoy se lee en su pantalla', () => {
+    for (const [label, id] of Object.entries(ON_SCREEN)) {
+      expect(ids(label).slice(0, 3)).withContext(label).toContain(id);
+    }
+  });
+
+  it('encuentra datos fiscales, cotizaciones y los temas que escribe la gente', () => {
+    expect(ids('datos fiscales')[0]).toBe('datos-fiscales');
+    expect(ids('rut')[0]).toBe('datos-fiscales');
+    expect(ids('cotización')[0]).toBe('perfiles-cotizacion');
+    expect(ids('caja por defecto')[0]).toBe('caja-defecto');
+    expect(ids('no se presentó')).toContain('horas-hotel');
+    expect(ids('reservas de más')[0]).toBe('reservas-de-mas');
+  });
+
+  it('el verbo del interruptor no impide encontrarlo', () => {
+    expect(ids('habilitar propinas')).toEqual(ids('propinas'));
+    expect(ids('permitir ventas anónimas')[0]).toBe('ventas-anonimas');
+    expect(ids('permitir').length).toBeGreaterThan(0);
   });
 
   it('exige todas las palabras y no parte palabras por la mitad', () => {

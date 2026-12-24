@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  type WritableSignal,
   computed,
   inject,
   signal,
@@ -54,7 +55,7 @@ const pathOf = (url: string): string => url.split(/[?#]/)[0];
           >
             <app-icon name="arrow-left" [size]="20" />
           </a>
-          <div class="relative min-w-0 flex-1 md:flex-none">
+          <div class="relative min-w-0 flex-1 md:flex-none" (focusout)="onFocusOut($event, menuOpen)">
             <h1>
               <button
                 #trigger
@@ -92,7 +93,11 @@ const pathOf = (url: string): string => url.split(/[?#]/)[0];
               </nav>
             }
           </div>
-          <div class="relative hidden flex-1 md:block" (focusin)="searchOpen.set(true)">
+          <div
+            class="relative hidden flex-1 md:block"
+            (focusin)="searchOpen.set(true)"
+            (focusout)="onFocusOut($event, searchOpen)"
+          >
             <app-inputsearch
               placeholder="Buscar un ajuste"
               ariaLabel="Buscar un ajuste"
@@ -165,6 +170,12 @@ export class SettingsCenterShellComponent {
     if (this.menuOpen()) this.trigger()?.nativeElement.focus();
     this.menuOpen.set(false);
     this.searchOpen.set(false);
+  }
+
+  /** Tab out of a panel closes it. Without a next element, the click decides. */
+  protected onFocusOut(event: FocusEvent, panel: WritableSignal<boolean>): void {
+    const next = event.relatedTarget as Node | null;
+    if (next && !(event.currentTarget as HTMLElement).contains(next)) panel.set(false);
   }
 
   protected onDocumentClick(event: MouseEvent): void {

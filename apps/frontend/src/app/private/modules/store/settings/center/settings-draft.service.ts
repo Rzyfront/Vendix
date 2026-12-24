@@ -37,11 +37,16 @@ export class SettingsDraftService {
     );
   }
 
-  /** `false` when a draft could not be saved: its changes stay on screen. */
+  /** `false` when a draft could not be saved, also if it throws: its changes stay on screen. */
   async save(): Promise<boolean> {
     if (!this.canSave()) return !this.dirty();
     for (const draft of this.drafts().filter((candidate) => candidate.dirty())) {
-      if (!(await draft.save())) return false;
+      try {
+        if (!(await draft.save())) return false;
+      } catch (error) {
+        console.error('[SettingsDraftService] save failed', error);
+        return false;
+      }
     }
     return true;
   }

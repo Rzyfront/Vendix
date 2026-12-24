@@ -6,6 +6,12 @@
 // Cada bloque dice de qué se ocupa antes del primer control, para que el
 // operador pueda escanear la pantalla en vez de leer 20 toggles sueltos.
 
+// A link to the block (`…/venta#section-tips`) leaves it below the fixed header,
+// like `.settings-section`.
+.link-target {
+  scroll-margin-top: 80px;
+}
+
 .block-head {
   margin-bottom: 0.75rem;
 }

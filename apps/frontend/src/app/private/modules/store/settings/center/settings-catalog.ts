@@ -55,6 +55,8 @@ export interface SettingDef {
   readonly name: string;
   readonly hint: string;
   readonly keywords?: string;
+  /** What its screen calls it today, control by control; only for the search. */
+  readonly labels?: readonly string[];
 }
 
 /** A setting with everything it inherits from its group and section. */
@@ -91,13 +93,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-identity',
         former: ['General › Negocio', 'Identidad y General', 'Información básica'],
         settings: [
-          { id: 'nombre-tienda', name: 'Nombre de la tienda', hint: 'Como lo ven tus clientes' },
-          { id: 'direccion-web', name: 'Dirección web', hint: 'El enlace de tu tienda', keywords: 'slug url link' },
+          { id: 'nombre-tienda', name: 'Nombre de la tienda', hint: 'Como lo ven tus clientes', labels: ['Información Básica'] },
+          { id: 'direccion-web', name: 'Dirección web', hint: 'El enlace de tu tienda', keywords: 'slug url link', labels: ['Slug (URL)'] },
           { id: 'tipo-tienda', name: 'Tipo de tienda', hint: 'Física, en línea o ambas', keywords: 'modalidad híbrida' },
           { id: 'tipos-negocio', name: 'Tipos de negocio', hint: 'Deciden qué módulos ves', keywords: 'industria giro restaurante hotel gimnasio' },
-          { id: 'moneda', name: 'Moneda', hint: 'Para precios y documentos', keywords: 'pesos cop dólares divisa' },
+          {
+            id: 'moneda', name: 'Moneda', hint: 'Para precios y documentos', keywords: 'pesos cop dólares divisa',
+            labels: ['Preferencias y Localización'],
+          },
           { id: 'zona-horaria', name: 'Zona horaria', hint: 'Para fechas y cierres', keywords: 'hora' },
-          { id: 'direccion-local', name: 'Dirección del local', hint: 'Ciudad, dirección y código postal', keywords: 'ubicación sede departamento' },
+          {
+            id: 'direccion-local', name: 'Dirección del local', hint: 'Ciudad, dirección y código postal', keywords: 'ubicación sede departamento',
+            labels: [
+              'Dirección de la Sede y Retiro en Tienda', 'Detalles adicionales (Barrio, Edificio, Local)', 'Ciudad',
+              'Departamento / Provincia', 'Código Postal',
+            ],
+          },
         ],
       },
       {
@@ -105,10 +116,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Horarios',
         menu: GENERAL,
         route: VENTA,
-        fragment: 'section-pos',
+        fragment: 'section-hours',
         former: ['General › Venta', 'Agenda › Horario'],
         settings: [
-          { id: 'horario-atencion', name: 'Horario de atención', hint: 'Días y horas en que abres', keywords: 'apertura cierre franja' },
+          {
+            id: 'horario-atencion', name: 'Horario de atención', hint: 'Días y horas en que abres', keywords: 'apertura cierre franja',
+            labels: ['Horarios de Atención', 'Habilitar Horarios', 'Horario de la tienda'],
+          },
         ],
       },
       {
@@ -119,9 +133,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-branding',
         former: ['Personalización', 'Apariencia', 'General › Negocio'],
         settings: [
-          { id: 'logo-negocio', name: 'Logo del negocio', hint: 'En el panel y tus documentos', keywords: 'logotipo imagen' },
-          { id: 'icono-negocio', name: 'Ícono', hint: 'El de la pestaña del navegador', keywords: 'favicon' },
-          { id: 'colores', name: 'Colores y tema', hint: 'Los colores del panel', keywords: 'paleta diseño' },
+          {
+            id: 'logo-negocio', name: 'Logo del negocio', hint: 'En el panel y tus documentos', keywords: 'logotipo imagen',
+            labels: ['Logo de la app', 'Recursos de Marca'],
+          },
+          { id: 'icono-negocio', name: 'Ícono', hint: 'El de la pestaña del navegador', keywords: 'favicon', labels: ['Favicon de la app'] },
+          {
+            id: 'colores', name: 'Colores y tema', hint: 'Los colores del panel', keywords: 'paleta diseño',
+            labels: ['Colores de la Marca', 'Vista previa de la paleta'],
+          },
         ],
       },
       {
@@ -132,7 +152,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'panel-principal',
         former: ['General › Negocio', 'Panel de inicio'],
         settings: [
-          { id: 'panel-inicio', name: 'Panel principal', hint: 'Lo que ve tu equipo al entrar', keywords: 'dashboard inicio' },
+          {
+            id: 'panel-inicio', name: 'Panel principal', hint: 'Lo que ve tu equipo al entrar', keywords: 'dashboard inicio',
+            labels: ['Paneles adicionales'],
+          },
         ],
       },
     ],
@@ -181,7 +204,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ownerOnly: true,
         former: ['General › Negocio'],
         settings: [
-          { id: 'activar-apps', name: 'Activar Apps', hint: 'Reúne tus apps en el menú' },
+          { id: 'activar-apps', name: 'Activar Apps', hint: 'Reúne tus apps en el menú', labels: ['Activar el módulo Apps'] },
         ],
       },
     ],
@@ -217,7 +240,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'avisos-administrativos',
         former: ['General › Notificaciones', 'Notificaciones administrativas', 'Alertas'],
         settings: [
-          { id: 'avisos-equipo', name: 'Avisos al equipo', hint: 'Qué avisa la tienda y a quién', keywords: 'campana alertas' },
+          {
+            id: 'avisos-equipo', name: 'Avisos al equipo', hint: 'Qué avisa la tienda y a quién', keywords: 'campana alertas',
+            labels: ['Notificaciones administrativas', 'Quién lo recibe', 'Ajustes del aviso'],
+          },
         ],
       },
       {
@@ -229,7 +255,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         queryParams: { seccion: 'clientes' },
         former: ['General › Notificaciones', 'Notificaciones a clientes'],
         settings: [
-          { id: 'avisos-clientes', name: 'Avisos a clientes', hint: 'Mensajes por correo y WhatsApp' },
+          {
+            id: 'avisos-clientes', name: 'Avisos a clientes', hint: 'Mensajes por correo y WhatsApp',
+            labels: ['Plantilla de WhatsApp', 'Correo electrónico'],
+          },
         ],
       },
       {
@@ -240,9 +269,21 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-notifications',
         former: ['General › Notificaciones', 'Preferencias generales'],
         settings: [
-          { id: 'correos-personal', name: 'Correos al personal', hint: 'Avisos por correo a tu equipo', keywords: 'email' },
-          { id: 'sonido-avisos', name: 'Sonido y volumen', hint: 'Cómo suenan los avisos', keywords: 'silenciar' },
-          { id: 'avisos-dispositivo', name: 'Avisos en el dispositivo', hint: 'Aunque Vendix esté cerrado', keywords: 'push navegador celular' },
+          {
+            id: 'correos-personal', name: 'Correos al personal', hint: 'Avisos por correo a tu equipo', keywords: 'email',
+            labels: ['Correos de avisos al personal', 'Canales de la tienda'],
+          },
+          {
+            id: 'sonido-avisos', name: 'Sonido y volumen', hint: 'Cómo suenan los avisos', keywords: 'silenciar',
+            labels: [
+              'Sonido de notificaciones', 'Silenciar sonidos', 'Sonido por defecto',
+              'Volumen del sonido de notificaciones',
+            ],
+          },
+          {
+            id: 'avisos-dispositivo', name: 'Avisos en el dispositivo', hint: 'Aunque Vendix esté cerrado', keywords: 'push navegador celular',
+            labels: ['Notificaciones en dispositivo', 'Notificaciones en la App'],
+          },
         ],
       },
     ],
@@ -262,12 +303,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Venta', 'Ventas y Operación'],
         settings: [
           { id: 'ventas-anonimas', name: 'Ventas anónimas', hint: 'Cobrar sin elegir cliente', keywords: 'consumidor final' },
-          { id: 'anonima-defecto', name: 'Anónima por defecto', hint: 'Cada venta empieza sin cliente' },
+          { id: 'anonima-defecto', name: 'Anónima por defecto', hint: 'Cada venta empieza sin cliente', labels: ['Anónimas por Defecto'] },
           { id: 'venta-referencia', name: 'Venta con nombre o referencia', hint: 'Para reconocer cada venta' },
-          { id: 'codigo-vendedor', name: 'Código de vendedor', hint: 'Quién atendió cada venta', keywords: 'comisión exigir' },
+          {
+            id: 'codigo-vendedor', name: 'Código de vendedor', hint: 'Quién atendió cada venta', keywords: 'comisión exigir',
+            labels: ['Registrar ventas con código de vendedor', 'Exigir el código para registrar ventas'],
+          },
           { id: 'teclado-tactil', name: 'Teclado táctil', hint: 'Números en pantalla', keywords: 'teclado numérico' },
           { id: 'lector-barras', name: 'Lector de código de barras', hint: 'Escanear agrega el producto', keywords: 'escáner' },
-          { id: 'venta-peso', name: 'Ventas por peso', hint: 'Balanza, unidad y etiquetas', keywords: 'báscula kilos gramos' },
+          {
+            id: 'venta-peso', name: 'Ventas por peso', hint: 'Balanza, unidad y etiquetas', keywords: 'báscula kilos gramos',
+            labels: [
+              'Habilitar Ventas por Peso', 'Entrada Manual de Peso', 'Configuración de Báscula', 'Unidad de peso',
+              'Velocidad (Baud Rate)', 'Protocolo', 'Etiquetas de balanza (código de barras de peso variable)',
+              'Formatos de etiqueta de balanza',
+            ],
+          },
         ],
       },
       {
@@ -275,11 +326,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Propinas',
         menu: GENERAL,
         route: VENTA,
-        fragment: 'section-pos',
+        fragment: 'section-tips',
         former: ['General › Venta', 'Punto de Venta (POS)'],
         settings: [
           { id: 'registrar-propinas', name: 'Registrar propinas', hint: 'Agregar propina al cobrar' },
-          { id: 'propina-sugerida', name: 'Propina sugerida', hint: 'Porcentaje o monto en la cuenta', keywords: 'servicio voluntario' },
+          {
+            id: 'propina-sugerida', name: 'Propina sugerida', hint: 'Porcentaje o monto en la cuenta', keywords: 'servicio voluntario',
+            labels: ['Tipo de propina sugerida', 'Monto sugerido', 'Porcentaje sugerido (%)'],
+          },
         ],
       },
       {
@@ -287,10 +341,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Cola virtual',
         menu: GENERAL,
         route: VENTA,
-        fragment: 'section-pos',
+        fragment: 'section-queue',
         former: ['General › Venta', 'Cola Virtual de Clientes'],
         settings: [
-          { id: 'cola-virtual', name: 'Cola virtual', hint: 'El cliente se registra con un QR', keywords: 'fila turnos' },
+          {
+            id: 'cola-virtual', name: 'Cola virtual', hint: 'El cliente se registra con un QR', keywords: 'fila turnos',
+            labels: [
+              'Habilitar Cola Virtual', 'Requerir Email', 'Configuración de Cola', 'Expiración (horas)',
+              'Tamaño máximo de cola',
+            ],
+          },
         ],
       },
       {
@@ -301,8 +361,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-promotions',
         former: ['General › Venta', 'Promociones y Descuentos'],
         settings: [
-          { id: 'acumular-promociones', name: 'Acumular promociones', hint: 'Cómo se suman los descuentos', keywords: 'descuentos stacking mayorista' },
-          { id: 'mostrar-promociones', name: 'Mostrar promociones', hint: 'Avisos de descuento al vender', keywords: 'conversión' },
+          {
+            id: 'acumular-promociones', name: 'Acumular promociones', hint: 'Cómo se suman los descuentos', keywords: 'descuentos stacking mayorista',
+            labels: [
+              'Modo de Evaluación de Promociones', 'Mejor Promoción (Winner-Takes-All)',
+              'Acumulación Inteligente (Stacking Groups)', 'Límite Máximo de Descuento Combinado (%)',
+              'Acumular promociones de orden con productos',
+              'Excluir productos con tarifas mayoristas / multitarifa',
+            ],
+          },
+          {
+            id: 'mostrar-promociones', name: 'Mostrar promociones', hint: 'Avisos de descuento al vender', keywords: 'conversión',
+            labels: ['Experiencia de Alta Conversión (Visualización Promocional)'],
+          },
         ],
       },
       {
@@ -313,7 +384,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-credit-reminders',
         former: ['General › Venta', 'Recordatorios de cuotas'],
         settings: [
-          { id: 'recordatorios-cuotas', name: 'Recordatorios de cuotas', hint: 'Avisa antes del vencimiento', keywords: 'crédito cartera fiado' },
+          {
+            id: 'recordatorios-cuotas', name: 'Recordatorios de cuotas', hint: 'Avisa antes del vencimiento', keywords: 'crédito cartera fiado',
+            labels: ['Días antes del vencimiento', 'Avisar al equipo', 'Avisar al cliente'],
+          },
         ],
       },
       {
@@ -325,7 +399,17 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         industryModule: 'orders_scheduled',
         former: ['General › Venta', 'Pedidos programados y adiciones'],
         settings: [
-          { id: 'pedidos-programados', name: 'Pedidos programados', hint: 'El cliente elige día y hora', keywords: 'anticipación franja encargos anticipo' },
+          {
+            id: 'pedidos-programados', name: 'Pedidos programados', hint: 'El cliente elige día y hora', keywords: 'anticipación franja encargos anticipo',
+            labels: [
+              'Anticipación mínima (horas)', 'Anticipación máxima (días)', 'Duración de la franja (minutos)',
+              'Pedidos por franja', 'Pedidos por día', 'Fechas especiales', 'Día cerrado (no se reciben pedidos)',
+              'Recordatorios', 'Política de cancelación', 'Al cancelar un pedido con anticipo',
+              'Porcentaje que se retiene (%)', 'Valor que se retiene', 'Lo que no se retiene',
+              'Retener solo si cancela con menos de (horas)', 'Impuesto de los gastos de reserva',
+              'Texto para el cliente',
+            ],
+          },
         ],
       },
       {
@@ -336,9 +420,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-receipts',
         former: ['General › Venta', 'Entrega de Recibos', 'Factura y recibo'],
         settings: [
-          { id: 'recibo-correo', name: 'Recibo por correo', hint: 'Copia digital al cliente', keywords: 'email' },
-          { id: 'encabezado-pie', name: 'Encabezado y pie', hint: 'Textos del recibo', keywords: 'mensaje ticket' },
-          { id: 'tiquete-reclamo', name: 'Tiquete de reclamo', hint: 'Para mostrador y para llevar', keywords: 'despacho' },
+          { id: 'recibo-correo', name: 'Recibo por correo', hint: 'Copia digital al cliente', keywords: 'email', labels: ['Email al Cliente'] },
+          {
+            id: 'encabezado-pie', name: 'Encabezado y pie', hint: 'Textos del recibo', keywords: 'mensaje ticket',
+            labels: ['Pie de Página', 'Contenido Personalizado', 'Contenido de la factura impresa'],
+          },
+          {
+            id: 'tiquete-reclamo', name: 'Tiquete de reclamo', hint: 'Para mostrador y para llevar', keywords: 'despacho',
+            labels: ['Permitir tiquete de reclamo en mostrador y para llevar'],
+          },
         ],
       },
       {
@@ -349,6 +439,31 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Productos › Precios y Tarifas'],
         settings: [
           { id: 'precios-tarifas', name: 'Precios y tarifas', hint: 'Listas de precio por cliente', keywords: 'mayorista multitarifa' },
+        ],
+      },
+      {
+        id: 'cotizaciones',
+        label: 'Cotizaciones',
+        menu: '/admin/orders/quotations',
+        route: '/admin/orders/quotations/profiles',
+        permissionAnyOf: ['store:quotations:read'],
+        former: ['Órdenes › Cotizaciones'],
+        settings: [
+          { id: 'perfiles-cotizacion', name: 'Perfiles de cotización', hint: 'Configuraciones que reutilizas', keywords: 'presupuesto' },
+        ],
+      },
+      {
+        id: 'tiempos-pedido',
+        label: 'Tiempos',
+        menu: GENERAL,
+        route: LOGISTICA,
+        fragment: 'section-operations',
+        former: ['General › Logística', 'Operaciones'],
+        settings: [
+          {
+            id: 'tiempo-preparacion', name: 'Tiempo de preparación', hint: 'Para la hora estimada del pedido', keywords: 'cocina',
+            labels: ['Tiempo de preparación por defecto (minutos)'],
+          },
         ],
       },
     ],
@@ -364,16 +479,35 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Reglas de caja',
         menu: GENERAL,
         route: VENTA,
-        fragment: 'section-pos',
+        fragment: 'section-cash',
         former: ['General › Venta', 'Caja Registradora'],
         settings: [
-          { id: 'habilitar-caja', name: 'Usar cajas', hint: 'Turnos con base y conteo', keywords: 'habilitar' },
-          { id: 'sesion-obligatoria', name: 'Caja abierta para vender', hint: 'Sin turno no se cobra', keywords: 'requerir sesión activa' },
-          { id: 'conteo-cierre', name: 'Conteo al cerrar', hint: 'El cajero cuenta el efectivo', keywords: 'arqueo descuadre obligatorio' },
-          { id: 'cierre-ciego', name: 'Cierre ciego', hint: 'Cuenta sin ver lo esperado', keywords: 'arqueo' },
-          { id: 'pagos-no-efectivo', name: 'Pagos sin efectivo', hint: 'Tarjeta y transferencia en el cierre', keywords: 'registrar no efectivo' },
-          { id: 'varias-sesiones', name: 'Varias cajas por cajero', hint: 'Dos turnos a la vez', keywords: 'múltiples sesiones' },
-          { id: 'productos-cierre', name: 'Productos en el cierre', hint: 'Lista lo vendido en el turno' },
+          {
+            id: 'habilitar-caja', name: 'Usar cajas', hint: 'Turnos con base y conteo', keywords: 'habilitar',
+            labels: ['Habilitar Caja Registradora'],
+          },
+          {
+            id: 'sesion-obligatoria', name: 'Caja abierta para vender', hint: 'Sin turno no se cobra', keywords: 'requerir sesión activa',
+            labels: ['Requerir Sesión Activa'],
+          },
+          {
+            id: 'conteo-cierre', name: 'Conteo al cerrar', hint: 'El cajero cuenta el efectivo', keywords: 'arqueo descuadre obligatorio',
+            labels: ['Conteo Obligatorio al Cerrar'],
+          },
+          { id: 'cierre-ciego', name: 'Cierre ciego', hint: 'Cuenta sin ver lo esperado', keywords: 'arqueo', labels: ['Cierre de caja ciego'] },
+          {
+            id: 'pagos-no-efectivo', name: 'Pagos sin efectivo', hint: 'Tarjeta y transferencia en el cierre', keywords: 'registrar no efectivo',
+            labels: ['Registrar Pagos No Efectivo'],
+          },
+          {
+            id: 'varias-sesiones', name: 'Varias cajas por cajero', hint: 'Dos turnos a la vez', keywords: 'múltiples sesiones',
+            labels: ['Múltiples Sesiones por Usuario'],
+          },
+          {
+            id: 'productos-cierre', name: 'Productos en el cierre', hint: 'Lista lo vendido en el turno',
+            labels: ['Incluir productos vendidos en el cierre'],
+          },
+          { id: 'caja-defecto', name: 'Caja por defecto', hint: 'Crea sola la primera caja', labels: ['Auto-crear Caja por Defecto'] },
         ],
       },
       {
@@ -444,6 +578,17 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Facturación › Configuración DIAN'],
         settings: [
           { id: 'conexion-dian', name: 'Conexión con la DIAN', hint: 'Certificado, software y ambiente', keywords: 'factura electrónica habilitación' },
+        ],
+      },
+      {
+        id: 'datos-fiscales',
+        label: 'Datos fiscales',
+        menu: '/admin/fiscal',
+        route: '/admin/fiscal/identity',
+        permissionAnyOf: ['store:settings:fiscal_data:read'],
+        former: ['Operación fiscal › Identidad fiscal', 'Asistente fiscal'],
+        settings: [
+          { id: 'datos-fiscales', name: 'Datos fiscales', hint: 'NIT, régimen y responsabilidades', keywords: 'rut razón social iva municipio ciiu' },
         ],
       },
       {
@@ -556,11 +701,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-inventory',
         former: ['General › Logística'],
         settings: [
-          { id: 'stock-bajo', name: 'Alerta de stock bajo', hint: 'Cantidad mínima y bodegas', keywords: 'umbral agotado' },
-          { id: 'origen-stock', name: 'Origen del stock', hint: 'De qué bodega vende el POS', keywords: 'bodega' },
-          { id: 'sin-stock', name: 'Sin stock', hint: 'Qué pasa al agotarse', keywords: 'agotado acción' },
-          { id: 'sobreventa', name: 'Sobreventa', hint: 'Vender más de lo que hay', keywords: 'negativo' },
-          { id: 'sobreuso-insumos', name: 'Sobreuso de insumos', hint: 'Producir sin insumos completos', keywords: 'receta' },
+          {
+            id: 'stock-bajo', name: 'Alerta de stock bajo', hint: 'Cantidad mínima y bodegas', keywords: 'umbral agotado',
+            labels: ['Umbral de stock bajo', 'Bodegas que se consideran para la alerta'],
+          },
+          {
+            id: 'origen-stock', name: 'Origen del stock', hint: 'De qué bodega vende el POS', keywords: 'bodega',
+            labels: ['Origen de stock en el POS', 'Stock que ve el punto de venta'],
+          },
+          {
+            id: 'sin-stock', name: 'Sin stock', hint: 'Qué pasa al agotarse', keywords: 'agotado acción',
+            labels: ['Acción sin stock', 'Comportamiento sin stock'],
+          },
+          { id: 'sobreventa', name: 'Sobreventa', hint: 'Vender más de lo que hay', keywords: 'negativo', labels: ['Permitir sobreventa'] },
+          {
+            id: 'sobreuso-insumos', name: 'Sobreuso de insumos', hint: 'Producir sin insumos completos', keywords: 'receta',
+            labels: ['Permitir sobre-uso de insumos'],
+          },
         ],
       },
       {
@@ -571,7 +728,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-inventory',
         former: ['General › Logística'],
         settings: [
-          { id: 'costeo-inventario', name: 'Costeo del inventario', hint: 'Cómo se valora lo que tienes', keywords: 'método promedio fifo peps costo' },
+          {
+            id: 'costeo-inventario', name: 'Costeo del inventario', hint: 'Cómo se valora lo que tienes', keywords: 'método promedio fifo peps costo',
+            labels: ['Método de costeo', 'Valoración de inventario'],
+          },
         ],
       },
       {
@@ -609,7 +769,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: ECOMMERCE,
         former: ['Tienda en línea'],
         settings: [
-          { id: 'tienda-publicada', name: 'Tienda publicada', hint: 'Encender, apagar y mensaje', keywords: 'activar desactivada' },
+          {
+            id: 'tienda-publicada', name: 'Tienda publicada', hint: 'Encender, apagar y mensaje', keywords: 'activar desactivada',
+            labels: ['Mensaje mientras la tienda está desactivada'],
+          },
           { id: 'idioma-moneda-linea', name: 'Idioma, moneda y zona', hint: 'Los que ve tu cliente en línea', keywords: 'horaria' },
         ],
       },
@@ -620,13 +783,34 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: ECOMMERCE,
         former: ['Tienda en línea', 'Checkout'],
         settings: [
-          { id: 'compra-registro', name: 'Compra con registro', hint: 'Pedir cuenta para comprar', keywords: 'requerir invitado' },
-          { id: 'pedido-whatsapp', name: 'Pedido por WhatsApp', hint: 'Terminar la compra en el chat', keywords: 'checkout número' },
-          { id: 'soporte-pago', name: 'Comprobante obligatorio', hint: 'En pagos por transferencia', keywords: 'soporte' },
-          { id: 'limites-carrito', name: 'Límites del carrito', hint: 'Cantidad y vencimiento', keywords: 'máximo expiración' },
-          { id: 'impuestos-carrito', name: 'Impuestos en el carrito', hint: 'Mostrar el detalle', keywords: 'iva' },
-          { id: 'sugerencias', name: 'Sugerencias antes de pagar', hint: 'Productos que suelen olvidar', keywords: 'recomendados' },
-          { id: 'reservas-invitado', name: 'Reservar sin cuenta', hint: 'Solo con nombre y contacto', keywords: 'booking invitado' },
+          {
+            id: 'compra-registro', name: 'Compra con registro', hint: 'Pedir cuenta para comprar', keywords: 'requerir invitado',
+            labels: ['Requerir registro'],
+          },
+          {
+            id: 'pedido-whatsapp', name: 'Pedido por WhatsApp', hint: 'Terminar la compra en el chat', keywords: 'checkout número',
+            labels: ['Whatsapp Checkout', 'Número de WhatsApp'],
+          },
+          {
+            id: 'soporte-pago', name: 'Comprobante obligatorio', hint: 'En pagos por transferencia', keywords: 'soporte',
+            labels: ['Soporte de pago obligatorio'],
+          },
+          {
+            id: 'limites-carrito', name: 'Límites del carrito', hint: 'Cantidad y vencimiento', keywords: 'máximo expiración',
+            labels: ['Expiración (horas)', 'Cantidad máxima por item'],
+          },
+          {
+            id: 'impuestos-carrito', name: 'Impuestos en el carrito', hint: 'Mostrar el detalle', keywords: 'iva',
+            labels: ['Mostrar impuestos en el detalle del carrito'],
+          },
+          {
+            id: 'sugerencias', name: 'Sugerencias antes de pagar', hint: 'Productos que suelen olvidar', keywords: 'recomendados',
+            labels: ['Sugerir productos antes de pagar', 'Categorías a sugerir', 'Productos puntuales'],
+          },
+          {
+            id: 'reservas-invitado', name: 'Reservar sin cuenta', hint: 'Solo con nombre y contacto', keywords: 'booking invitado',
+            labels: ['Permitir reservas sin iniciar sesión'],
+          },
         ],
       },
       {
@@ -636,9 +820,34 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: ECOMMERCE,
         former: ['Tienda en línea'],
         settings: [
-          { id: 'productos-agotados', name: 'Productos agotados', hint: 'Mostrarlos en la tienda', keywords: 'sin stock' },
-          { id: 'variantes-resenas', name: 'Variantes y reseñas', hint: 'Qué muestra cada producto', keywords: 'calificación relacionados' },
-          { id: 'filtros-linea', name: 'Filtros', hint: 'Cómo buscan tus clientes', keywords: 'rápidos avanzados' },
+          {
+            id: 'productos-agotados', name: 'Productos agotados', hint: 'Mostrarlos en la tienda', keywords: 'sin stock',
+            labels: ['Mostrar productos sin stock'],
+          },
+          {
+            id: 'variantes-resenas', name: 'Variantes y reseñas', hint: 'Qué muestra cada producto', keywords: 'calificación relacionados',
+            labels: [
+              'Permitir reseñas', 'Mostrar variantes', 'Productos relacionados', 'Productos por página',
+              'Permitir elegir presentación de venta', 'Mostrar tiempo de preparación',
+            ],
+          },
+          {
+            id: 'filtros-linea', name: 'Filtros', hint: 'Cómo buscan tus clientes', keywords: 'rápidos avanzados',
+            labels: ['Habilitar filtros', 'Activar filtros rápidos'],
+          },
+        ],
+      },
+      {
+        id: 'diseno-linea',
+        label: 'Diseño',
+        menu: ECOMMERCE,
+        route: ECOMMERCE,
+        former: ['Tienda en línea'],
+        settings: [
+          {
+            id: 'diseno-linea', name: 'Diseño de la tienda en línea', hint: 'Inicio, slider, marca y pie de página', keywords: 'banner footer redes qr',
+            labels: ['Secciones del Inicio', 'Platos fuera de horario', 'Slider Principal', 'Configuración del Footer', 'Logo de la tienda online', 'Mostrar el logo de la tienda en el slider'],
+          },
         ],
       },
       {
@@ -648,7 +857,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: ECOMMERCE,
         former: ['Tienda en línea'],
         settings: [
-          { id: 'seguimiento-pedido', name: 'Seguimiento del pedido', hint: 'Avance y tiempo estimado', keywords: 'barra preparación eta' },
+          {
+            id: 'seguimiento-pedido', name: 'Seguimiento del pedido', hint: 'Avance y tiempo estimado', keywords: 'barra preparación eta',
+            labels: [
+              'Visibilidad del Pedido Público', 'Ocultar tiempo estimado de preparación',
+              'Ocultar barra de seguimiento',
+            ],
+          },
         ],
       },
       {
@@ -660,7 +875,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         industryModule: 'orders_scheduled',
         former: ['General › Venta'],
         settings: [
-          { id: 'adiciones-linea', name: 'Adiciones en línea', hint: 'El cliente personaliza su pedido', keywords: 'extras toppings' },
+          {
+            id: 'adiciones-linea', name: 'Adiciones en línea', hint: 'El cliente personaliza su pedido', keywords: 'extras toppings',
+            labels: ['Permitir adiciones en la tienda en línea'],
+          },
         ],
       },
       {
@@ -691,8 +909,17 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         industry: 'restaurant',
         former: ['General › Mesas'],
         settings: [
-          { id: 'mesas-cobro', name: 'Mesas y cobro', hint: 'Cierre, pago y categorías', keywords: 'cuenta' },
-          { id: 'qr-mesas', name: 'QR de mesa', hint: 'Qué pasa al escanearlo', keywords: 'carta menú' },
+          {
+            id: 'mesas-cobro', name: 'Mesas y cobro', hint: 'Cierre, pago y categorías', keywords: 'cuenta',
+            labels: [
+              'Habilitar cobro desde la mesa', 'No permitir cerrar mesa sin pago',
+              'Enviar a cocina al agregar productos', 'Buscar productos por categorías',
+            ],
+          },
+          {
+            id: 'qr-mesas', name: 'QR de mesa', hint: 'Qué pasa al escanearlo', keywords: 'carta menú',
+            labels: ['Modo de escaneo QR', 'Auto-disparar a cocina'],
+          },
         ],
       },
       {
@@ -705,19 +932,25 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Mesas'],
         settings: [
           { id: 'modo-cocina', name: 'Modo de cocina', hint: 'Impresa, en pantalla o ambas', keywords: 'kds física virtual híbrida' },
-          { id: 'impresion-comandas', name: 'Impresión de comandas', hint: 'Cuándo salen', keywords: 'impresora' },
+          {
+            id: 'impresion-comandas', name: 'Impresión de comandas', hint: 'Cuándo salen', keywords: 'impresora',
+            labels: ['Cuándo se imprime la comanda'],
+          },
         ],
       },
       {
         id: 'tiempos-cocina',
-        label: 'Tiempos',
+        label: 'Tickets de cocina',
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-operations',
+        industry: 'restaurant',
         former: ['General › Logística', 'Operaciones'],
         settings: [
-          { id: 'tiempo-preparacion', name: 'Tiempo de preparación', hint: 'Minutos por defecto', keywords: 'cocina' },
-          { id: 'cierre-tickets', name: 'Cierre de tickets', hint: 'Hora en que se cierran solos', keywords: 'comandas' },
+          {
+            id: 'cierre-tickets', name: 'Cierre de tickets', hint: 'Hora en que se cierran solos', keywords: 'comandas',
+            labels: ['Hora de cierre de tickets', 'Cierre del tablero de tickets'],
+          },
         ],
       },
       {
@@ -728,7 +961,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         permissionAnyOf: ['store:kds:read'],
         former: ['Comandas › Configuración'],
         settings: [
-          { id: 'voz-cocina', name: 'Pantallas y voz', hint: 'Vista, tamaño y voz', keywords: 'kds comandas' },
+          {
+            id: 'voz-cocina', name: 'Pantallas y voz', hint: 'Vista, tamaño y voz', keywords: 'kds comandas',
+            labels: [
+              'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
+              'Qué anunciar', 'Enviar al KDS productos que no se preparan',
+            ],
+          },
         ],
       },
       {
@@ -741,8 +980,29 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         industry: 'hospitality',
         former: ['General › Hotelería'],
         settings: [
-          { id: 'horas-hotel', name: 'Llegada, salida y cierre', hint: 'Horas del día hotelero', keywords: 'check-in check-out no show' },
-          { id: 'reportes-huespedes', name: 'Reportes de huéspedes', hint: 'SIRE, TRA y RNT', keywords: 'migración mincit fontur turismo' },
+          {
+            id: 'horas-hotel', name: 'Llegada, salida y cierre', hint: 'Horas del día hotelero', keywords: 'check-in check-out no show',
+            labels: [
+              'Hora de llegada (check-in)', 'Hora de salida (check-out)', 'Hora para marcar «No se presentó»',
+              'Hora del cierre del día',
+            ],
+          },
+          {
+            id: 'reportes-huespedes', name: 'Reportes de huéspedes', hint: 'SIRE, TRA y RNT', keywords: 'migración mincit fontur turismo',
+            labels: [
+              'Registro Nacional de Turismo (RNT)', 'Recordarme renovar el RNT en marzo',
+              'Reportar huéspedes a la TRA del MinCIT', 'Listar huéspedes extranjeros para el SIRE',
+              'Horas para marcar un reporte SIRE como atrasado', 'Tarifa Fontur (por mil)',
+            ],
+          },
+          { id: 'reservas-de-mas', name: 'Reservas de más', hint: 'Por tipo de habitación', keywords: 'overbooking sobreventa', labels: ['Reservas de más por tipo de habitación'] },
+          {
+            id: 'pago-reserva-linea', name: 'Pago de la reserva en línea', hint: 'Plazo para pagar o reenviar',
+            labels: ['Minutos para pagar una reserva en línea', 'Plazo para reenviar un comprobante rechazado (minutos)'],
+          },
+          { id: 'lectura-calendarios', name: 'Lectura de calendarios', hint: 'Cada cuánto se revisan', labels: ['Minutos entre lecturas de calendarios externos'] },
+          { id: 'origen-cargos', name: 'Origen de cargos', hint: 'Cómo los ve el huésped', keywords: 'consumo habitación', labels: ['Nombre del origen'] },
+          { id: 'revisar-cuenta', name: 'Revisión de la cuenta', hint: 'Antes de facturar la salida', labels: ['Revisar la cuenta antes de facturar'] },
         ],
       },
       {
@@ -754,7 +1014,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         industry: 'hospitality',
         former: ['General › Hotelería'],
         settings: [
-          { id: 'correos-huesped', name: 'Correos al huésped', hint: 'Confirmación, llegada y salida', keywords: 'recordatorio pre-registro' },
+          {
+            id: 'correos-huesped', name: 'Correos al huésped', hint: 'Confirmación, llegada y salida', keywords: 'recordatorio pre-registro',
+            labels: [
+              'Confirmación de la reserva', 'Recordatorio antes de llegar, con el pre-registro',
+              'Horas antes de la llegada', 'Agradecimiento al salir', 'Pedir una calificación privada',
+            ],
+          },
         ],
       },
       {
@@ -779,7 +1045,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         industry: 'gym',
         former: ['General › Logística', 'Zona Fit'],
         settings: [
-          { id: 'acceso-segundo-plano', name: 'Avisos de acceso', hint: 'Mientras usas otras pantallas', keywords: 'segundo plano membresía' },
+          {
+            id: 'acceso-segundo-plano', name: 'Avisos de acceso', hint: 'Mientras usas otras pantallas', keywords: 'segundo plano membresía',
+            labels: ['Validación de acceso en segundo plano'],
+          },
         ],
       },
       {
@@ -789,7 +1058,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: '/admin/memberships/access',
         former: ['Zona Fit › Accesos'],
         settings: [
-          { id: 'control-acceso', name: 'Control de acceso', hint: 'Aforo, reingreso, huella y kiosco', keywords: 'torniquete gimnasio' },
+          {
+            id: 'control-acceso', name: 'Control de acceso', hint: 'Aforo, reingreso, huella y kiosco', keywords: 'torniquete gimnasio',
+            labels: [
+              'Configuración de acceso', 'Control de aforo', 'Capacidad máxima', 'Modo torniquete',
+              'Nivelación automática', 'Detección de reingreso', 'Ventana de reingreso (horas)',
+              'Escáner QR siempre activo (kiosko)', 'Tipo de lector',
+            ],
+          },
         ],
       },
       {
@@ -800,7 +1076,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: '/admin/manufacturing/settings',
         former: ['Manufactura › Planta'],
         settings: [
-          { id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica' },
+          {
+            id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica',
+            labels: [
+              'Plantas de producción', 'Bodegas por defecto', 'Bodega de insumos', 'Bodega de producto terminado',
+              'Costeo y lotes', 'Método de costeo', 'Exigir lote en el producto terminado',
+            ],
+          },
         ],
       },
       {
@@ -811,8 +1093,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-reservations',
         former: ['General › Reservas'],
         settings: [
-          { id: 'reagendar', name: 'Reagendar', hint: 'El cliente cambia su cita solo', keywords: 'reagendamiento citas' },
-          { id: 'agendar-sin-pago', name: 'Agendar antes del cobro', hint: 'Reservar sin pagar aún', keywords: 'citas' },
+          {
+            id: 'reagendar', name: 'Reagendar', hint: 'El cliente cambia su cita solo', keywords: 'reagendamiento citas',
+            labels: ['¿Permitir reagendamiento directo?'],
+          },
+          {
+            id: 'agendar-sin-pago', name: 'Agendar antes del cobro', hint: 'Reservar sin pagar aún', keywords: 'citas',
+            labels: ['¿Permitir agendar antes del cobro?'],
+          },
         ],
       },
       {
@@ -835,7 +1123,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-dispatch',
         former: ['General › Logística', 'Despacho y Logística'],
         settings: [
-          { id: 'flujo-despacho', name: 'Entrega de pedidos', hint: 'Remisión, ruta o entrega directa', keywords: 'despacho' },
+          {
+            id: 'flujo-despacho', name: 'Entrega de pedidos', hint: 'Remisión, ruta o entrega directa', keywords: 'despacho',
+            labels: [
+              'Actualización de estado de la orden',
+              'Marcar la orden como Entregada en vivo (al liquidar cada parada)', 'Métodos de despacho',
+              'Crear remisión con ruta de despacho', 'Entrega completa', 'Enviar a despacho',
+            ],
+          },
         ],
       },
       {
@@ -846,7 +1141,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         fragment: 'section-reparto',
         former: ['General › Logística'],
         settings: [
-          { id: 'tarifa-repartidor', name: 'Tarifa del repartidor', hint: 'Cuánto gana por entrega', keywords: 'domiciliario' },
+          {
+            id: 'tarifa-repartidor', name: 'Tarifa del repartidor', hint: 'Cuánto gana por entrega', keywords: 'domiciliario',
+            labels: ['Tarifa por defecto del repartidor', 'Modo de tarifa', 'Monto'],
+          },
         ],
       },
     ],
@@ -912,7 +1210,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Agentes IA'],
         settings: [
           { id: 'vex', name: 'Vex', hint: 'Tu asistente en el panel', keywords: 'avatar agente' },
-          { id: 'vexi', name: 'Vexi', hint: 'Atiende a tus clientes', keywords: 'chat agente' },
+          { id: 'vexi', name: 'Vexi', hint: 'Atiende a tus clientes', keywords: 'chat agente', labels: ['Vexi en tus apps públicas'] },
           { id: 'memoria-ia', name: 'Memoria', hint: 'Lo que recuerda de tu tienda' },
           { id: 'uso-ia', name: 'Uso e historial', hint: 'Consumo y conversaciones' },
         ],

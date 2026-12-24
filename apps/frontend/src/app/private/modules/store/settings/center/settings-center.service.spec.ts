@@ -237,12 +237,15 @@ describe('Acceso a Configuración por rol', () => {
     const industry = async (...industries: string[]) => groupIds(await accessOf({ role: 'owner', industries }));
     const retail = await industry('retail');
     for (const hidden of [
-      'restaurante', 'cocina', 'hoteleria', 'gimnasio', 'manufactura', 'servicios-exentos', 'pedidos-programados', 'adiciones',
+      'restaurante', 'cocina', 'tiempos-cocina', 'hoteleria', 'gimnasio', 'manufactura', 'servicios-exentos',
+      'pedidos-programados', 'adiciones',
     ]) {
       expect(retail).withContext(hidden).not.toContain(hidden);
     }
+    // It also sets the promised time of any order, so it is not of one industry.
+    expect(retail).toContain('tiempos-pedido');
     const both = await industry('restaurant', 'hospitality');
-    expect(both).toEqual(jasmine.arrayContaining(['restaurante', 'cocina', 'hoteleria', 'correos-huesped']));
+    expect(both).toEqual(jasmine.arrayContaining(['restaurante', 'cocina', 'tiempos-cocina', 'hoteleria', 'correos-huesped']));
     expect(both).not.toContain('gimnasio');
     expect(await industry('gym')).toContain('gimnasio');
     expect(both).toEqual(jasmine.arrayContaining(['servicios-exentos', 'pedidos-programados', 'adiciones']));
@@ -264,6 +267,17 @@ describe('Acceso a Configuración por rol', () => {
     expect(without).not.toContain('correo');
     const permissions = ['store:payments:view', 'store:settings:update'];
     expect(groupIds(await accessOf({ role: 'admin', panel, permissions }))).toContain('validacion-pagos');
+  });
+
+  it('datos fiscales y perfiles de cotización piden su módulo y el permiso de su pantalla', async () => {
+    const panel = { ...ADMIN, orders_quotations: true, fiscal_operations: true };
+    const permissions = ['store:settings:fiscal_data:read', 'store:quotations:read'];
+    const both = ['datos-fiscales', 'cotizaciones'];
+    expect(groupIds(await accessOf({ role: 'admin', panel, permissions }))).toEqual(jasmine.arrayContaining(both));
+    for (const person of [{ panel }, { panel: ADMIN, permissions }]) {
+      const access = groupIds(await accessOf({ role: 'admin', ...person }));
+      for (const id of both) expect(access).withContext(id).not.toContain(id);
+    }
   });
 
   it('consultar el acceso no cambia el árbol del menú que leen los guards', async () => {
