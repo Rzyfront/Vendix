@@ -36,6 +36,7 @@ import {
 import { PurchaseOrder } from '../../interfaces';
 import { WithholdingTaxService } from '../../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../../withholding-tax/interfaces/withholding.interface';
+import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
@@ -263,16 +264,19 @@ export class PopCartService {
           const supplierId = Number(state.supplierId ?? 0) || 0;
           const base = Number(state.summary.subtotal ?? 0) || 0;
           const ivaAmount = Number(state.summary.tax_amount ?? 0) || 0;
-          return { supplierId, base, ivaAmount };
+          // La retención es la de la fecha de la compra, no la de hoy.
+          const onDate = toLocalDateString(state.orderDate);
+          return { supplierId, base, ivaAmount, onDate };
         }),
         distinctUntilChanged(
           (a, b) =>
             a.supplierId === b.supplierId &&
             a.base === b.base &&
-            a.ivaAmount === b.ivaAmount,
+            a.ivaAmount === b.ivaAmount &&
+            a.onDate === b.onDate,
         ),
         debounceTime(300),
-        switchMap(({ supplierId, base, ivaAmount }) => {
+        switchMap(({ supplierId, base, ivaAmount, onDate }) => {
           // Fiscal gate: retefuente is an `accounting` subfeature. Skip the
           // preview entirely when the tenant's accounting area is not ACTIVE/
           // LOCKED. `activeFiscalAreas()` already resolves store-vs-org by
@@ -290,6 +294,7 @@ export class PopCartService {
             supplier_id: supplierId,
             base,
             ivaAmount,
+            on_date: onDate,
           });
         }),
         takeUntilDestroyed(this.destroyRef),

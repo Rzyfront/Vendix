@@ -1353,6 +1353,7 @@ jobs:
           --include='**/store/invoicing/components/invoice-create/invoice-withholding-catalog.service.spec.ts'
           --include='**/store/taxes/components/reference-documents-card/reference-documents-card.component.spec.ts'
           --include='**/store/products/components/fiscal-category-picker.component.spec.ts'
+          --include='**/store/inventory/pop/services/pop-cart.service.spec.ts'
           --include='**/core/models/fiscal-status.model.spec.ts'
           --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
           --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'

@@ -79,6 +79,14 @@ export class PreviewWithholdingDto {
   year?: number;
 
   /**
+   * Fecha civil del documento ('YYYY-MM-DD'): fija la UVT y la versión de la
+   * tabla oficial (QUI-1208). Sin ella rige hoy.
+   */
+  @IsOptional()
+  @IsString()
+  on_date?: string;
+
+  /**
    * Sólo para `role='suffered'`: `products.product_type` de lo vendido en
    * este preview (`'physical' | 'service' | 'prepared'`, etc). Decide si la
    * retención se resuelve como bien o como servicio

@@ -85,6 +85,15 @@ const isCivilDate = (value: string): boolean => {
   );
 };
 
+const assertCivilDate = (value?: string): void => {
+  if (value && !isCivilDate(value)) {
+    throw new VendixHttpException(
+      ErrorCodes.OFFICIAL_FISCAL_INVALID,
+      'La fecha debe tener el formato AAAA-MM-DD.',
+    );
+  }
+};
+
 @Injectable()
 export class WithholdingTaxService {
   constructor(
@@ -105,12 +114,7 @@ export class WithholdingTaxService {
    * falta) si el concepto sigue la tabla oficial (QUI-1208), o `null`.
    */
   async findAllConcepts(on_date?: string) {
-    if (on_date && !isCivilDate(on_date)) {
-      throw new VendixHttpException(
-        ErrorCodes.OFFICIAL_FISCAL_INVALID,
-        'La fecha debe tener el formato AAAA-MM-DD.',
-      );
-    }
+    assertCivilDate(on_date);
     const concepts = await this.prisma.withholding_concepts.findMany({
       orderBy: { code: 'asc' },
     });
@@ -712,6 +716,7 @@ export class WithholdingTaxService {
     lines: WithholdingLine[];
     total_withholding: number;
   }> {
+    assertCivilDate(dto.on_date);
     const context = RequestContextService.getContext()!;
 
     // Fiscal gate (defense in depth): retefuente is an `accounting` subfeature.
@@ -738,6 +743,7 @@ export class WithholdingTaxService {
             base: dto.base,
             ivaAmount: dto.ivaAmount,
             year: dto.year,
+            on_date: dto.on_date || undefined,
           })
         : await this.withholdingFlow.resolveSufferedByOperation({
             organization_id: context.organization_id!,
@@ -762,6 +768,7 @@ export class WithholdingTaxService {
                     },
                   ],
             year: dto.year,
+            on_date: dto.on_date || undefined,
           });
 
     const total_withholding = resolution.lines.reduce(

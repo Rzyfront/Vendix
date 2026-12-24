@@ -229,6 +229,25 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
     expect(resolvePracticed.mock.calls[0][0]).not.toHaveProperty('items');
     expect(resolveSufferedByOperation).not.toHaveBeenCalled();
     expect(result.total_withholding).toBe(40);
+
+    // QUI-1208: con la fecha de la compra, rige lo de esa fecha y no lo de hoy.
+    await practicedService.previewWithholding({
+      role: 'practiced',
+      supplier_id: 4,
+      base: 1500,
+      on_date: '2026-12-30',
+    });
+    expect(resolvePracticed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ on_date: '2026-12-30' }),
+    );
+    await expect(
+      practicedService.previewWithholding({
+        role: 'practiced',
+        base: 1500,
+        on_date: '2027-02-30',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'OFFICIAL_FISCAL_INVALID' });
+    expect(resolvePracticed).toHaveBeenCalledTimes(2);
   });
 });
 

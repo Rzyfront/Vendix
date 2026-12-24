@@ -122,6 +122,8 @@ export interface PreviewWithholdingRequest {
   customer_id?: number;
   ivaAmount?: number;
   year?: number;
+  /** Fecha del documento ('YYYY-MM-DD'); sin ella rige hoy. */
+  on_date?: string;
   /**
    * QUI-576 — sólo `role='suffered'`: grupos por tipo de operación (bienes /
    * servicios), igual que el cobro del POS. Sin `items`, un solo grupo.
