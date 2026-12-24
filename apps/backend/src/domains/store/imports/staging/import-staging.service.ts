@@ -1001,6 +1001,13 @@ export class ImportStagingService {
     if (table.status === 'unsupported' && table.unsupported_kind === 'other') {
       throw invalid('Esta tabla no es de ningún módulo que se pueda importar. Queda guardada con tu archivo.');
     }
+    // Neither has rows to load: the next analysis would set them aside again.
+    if (table.unsupported_kind === 'hidden_sheet') {
+      throw invalid('Esta hoja está oculta en tu archivo y no se carga. Para importarla, muéstrala en Excel y vuelve a subir el archivo.');
+    }
+    if (table.status === 'skipped' && record(table.decided_by).ignored_reason === 'totals') {
+      throw invalid('Esta tabla solo trae filas de totales: no hay nada para cargar. Queda guardada con tu archivo.');
+    }
     // §18.3: history tells what already happened; it goes to no module, not even by hand.
     if (await this.view.isStockHistory(run, table)) {
       throw invalid(await this.view.stockHistoryMessage(run, table));

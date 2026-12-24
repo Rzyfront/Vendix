@@ -854,9 +854,9 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
   it('«Importar esta hoja»: una tabla ignorada recibe destino y vuelve al análisis', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { target_key: null, movement: null, status: 'skipped' });
-    w.db.rows('import_tables', { id: tableId })[0].decided_by = { ignored_reason: 'totals' };
+    w.db.rows('import_tables', { id: tableId })[0].decided_by = { ignored_reason: 'duplicate' };
     let view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
-    expect(view.tables[0].ignored_reason).toBe('totals');
+    expect(view.tables[0].ignored_reason).toBe('duplicate');
     await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision, target_key: 'products' }));
     const table = w.db.rows('import_tables', { id: tableId })[0];
     expect(table.status).toBe('pending');
@@ -865,6 +865,21 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(rowsOf(w, tableId)[0].data.sku).toBe('SKU-1');
     view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
     expect(view.tables[0].ignored_reason).toBeUndefined();
+  });
+
+  it.each([
+    ['una hoja oculta', { status: 'unsupported', unsupported_kind: 'hidden_sheet', decided_by: {} }, 'está oculta'],
+    ['una tabla de solo totales', { status: 'skipped', decided_by: { ignored_reason: 'totals' } }, 'solo trae filas de totales'],
+  ])('mover %s se rechaza y dice por qué', async (_what, set, text) => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [], { target_key: null, movement: null });
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], set);
+    const error: any = await asUser(AUTHOR, () =>
+      w.staging.moveTable(run.public_id, tableId, { revision: run.revision, target_key: 'products' }),
+    ).catch((e) => e);
+    expect(error).toBeInstanceOf(VendixHttpException);
+    expect(error.getResponse().message).toContain(text);
+    expect(w.db.rows('import_tables', { id: tableId })[0]).toMatchObject({ target_key: null, status: set.status });
   });
 
   it('excluir por código de error solo excluye esas filas y sube la revisión', async () => {
