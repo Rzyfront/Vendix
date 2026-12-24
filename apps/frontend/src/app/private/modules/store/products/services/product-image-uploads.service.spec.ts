@@ -45,27 +45,47 @@ describe('ProductImageUploads', () => {
     await finish(0, 'k1');
     expect(sent.length).toBe(3);
     const reference = uploads.references();
-    expect(reference(photo(1))).toBe('k1');
-    expect(reference('https://s3/guardada.webp')).toBe('https://s3/guardada.webp');
+    expect(reference(photo(1))).toEqual({ value: 'k1', missing: false, saved: false });
+    expect(reference('https://s3/guardada.webp')).toEqual({
+      value: 'https://s3/guardada.webp', missing: false, saved: true,
+    });
   });
 
-  it('si falla, guarda la foto completa; al reintentar, la clave', async () => {
+  it('si falla, nunca entrega la foto completa; al reintentar, la clave', async () => {
     uploads.track(photo(1));
     sent[0].error(new Error('sin internet'));
     await turn();
     expect(uploads.status(photo(1))).toBe('failed');
-    expect(uploads.references()(photo(1))).toBe(photo(1));
+    expect(uploads.isReady([photo(1)])).toBeTrue();
+    expect(uploads.references()(photo(1))).toEqual({ value: null, missing: true, saved: false });
 
     uploads.retry(photo(1));
     await finish(1, 'k1');
-    expect(uploads.references()(photo(1))).toBe('k1');
+    expect(uploads.references()(photo(1)).value).toBe('k1');
   });
 
-  it('la misma foto en producto y variante no comparte archivo', async () => {
+  it('si falla la que reemplaza a otra, entrega la que ya tenía', async () => {
+    const saved = 'https://s3/guardada.webp';
+    uploads.track(photo(1), photo(2));
+    await finish(0, 'k1');
+    sent[1].error(new Error('sin internet'));
+    await turn();
+    expect(uploads.references()(photo(2), [saved])).toEqual({ value: saved, missing: true, saved: true });
+    // Un ajuste anterior que sí subió es más reciente que la guardada.
+    expect(uploads.references()(photo(2), [photo(1), saved])).toEqual({ value: 'k1', missing: true, saved: false });
+  });
+
+  it('la misma foto en producto y variante sube una copia para cada uno', async () => {
     uploads.track(photo(1));
     await finish(0, 'k1');
+    const twice = [photo(1), photo(1)];
+    expect(uploads.isReady(twice)).toBeFalse();
+    const ready = uploads.settle(twice);
+    await finish(1, 'k2');
+    await ready;
     const reference = uploads.references();
-    expect([reference(photo(1)), reference(photo(1))]).toEqual(['k1', photo(1)]);
+    expect(twice.map((image) => reference(image).value)).toEqual(['k1', 'k2']);
+    expect(sent.length).toBe(2);
   });
 
   it('guardar espera solo las fotos que se van a guardar', async () => {
@@ -98,5 +118,74 @@ describe('ProductImageUploads', () => {
     expect(sendProduct).not.toHaveBeenCalled();
     await finish(0, 'k1');
     expect(sendProduct).toHaveBeenCalledTimes(1);
+  });
+
+  describe('lo que envía la página al guardar', () => {
+    const saved = 'https://s3/guardada.webp?firma=1';
+
+    /** La página real, sin montarla: solo sus fotos. */
+    const page = (fields: object) =>
+      Object.assign(Object.create(ProductCreatePageComponent.prototype), {
+        imageUploads: uploads,
+        replacedImages: [],
+        mainImageIndex: 0,
+        imageIds: [],
+        ...fields,
+      });
+
+    const fail = async (n: number) => {
+      sent[n].error(new Error('sin internet'));
+      await turn();
+    };
+
+    it('el producto va sin la foto nueva que falló y dice cuál faltó', async () => {
+      uploads.track(photo(1), photo(2));
+      await finish(0, 'k1');
+      await fail(1);
+      const missing: unknown[] = [];
+      const images = page({ imageUrls: [photo(1), photo(2)] }).photosPayload(uploads.references(), missing);
+      expect(images).toEqual([{ image_url: 'k1', is_main: true }]);
+      expect(missing).toEqual([{ label: 'foto 2', image: photo(2), is_main: false, replaces: undefined }]);
+    });
+
+    it('la que reemplaza a una guardada y falla no la pierde', async () => {
+      const form = page({ imageUrls: [saved], imageIds: [9] });
+      form.replaceImage(0, photo(1));
+      uploads.track(photo(1));
+      await fail(0);
+      const missing: { replaces?: string }[] = [];
+      expect(form.photosPayload(uploads.references(), missing)).toEqual([{ image_url: saved, is_main: true }]);
+      expect(missing[0].replaces).toBe(saved);
+    });
+
+    it('una variante conserva su foto si la nueva falla, y la cambia si sube', async () => {
+      const variant = { sku: 'ROJA', name: 'Camisa Roja', id: 7, image_url: saved, image_id: 31 };
+      const form = page({});
+      form.replaceVariantImage(variant, photo(1));
+      await fail(0);
+      const missing: unknown[] = [];
+      expect(form.variantPhotoPayload(variant, uploads.references(), missing)).toEqual({
+        image_id: 31, variant_image_url: undefined,
+      });
+      expect(missing).toEqual([
+        { label: 'foto de Camisa Roja', image: photo(1), variant: { id: 7, sku: 'ROJA', name: 'Camisa Roja' } },
+      ]);
+
+      uploads.retry(photo(1));
+      await finish(1, 'k1');
+      expect(form.variantPhotoPayload(variant, uploads.references(), [])).toEqual({
+        image_id: null, variant_image_url: 'k1',
+      });
+    });
+
+    it('sin cambios de foto, la variante se envía como siempre', () => {
+      const form = page({});
+      expect(form.variantPhotoPayload({ image_url: saved, image_id: 31 }, uploads.references(), [])).toEqual({
+        image_id: 31, variant_image_url: undefined,
+      });
+      expect(form.variantPhotoPayload({}, uploads.references(), [])).toEqual({
+        image_id: null, variant_image_url: null,
+      });
+    });
   });
 });

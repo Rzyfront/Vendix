@@ -1529,6 +1529,7 @@ jobs:
           --include='**/shared/services/image-upload.service.spec.ts'
           --include='**/shared/components/image-source-modal/image-source-modal.component.spec.ts'
           --include='**/store/products/services/product-image-uploads.service.spec.ts'
+          --include='**/store/products/services/product-missing-photos.service.spec.ts'
           --include='**/store/products/services/products.service.bulk-images.spec.ts'
           --include='**/store/products/utils/lighten-image-zip.spec.ts'
           --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'

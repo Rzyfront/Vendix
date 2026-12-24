@@ -369,6 +369,20 @@ export class ProductsService {
       );
   }
 
+  /** Pone una foto ya subida (clave) a una variante, sin tocar lo demás. */
+  setVariantImage(
+    productId: number,
+    variantId: number,
+    imageKey: string,
+  ): Observable<void> {
+    return this.http
+      .patch<void>(
+        `${this.apiUrl}/store/products/${productId}/variants/${variantId}/image`,
+        { image_url: imageKey },
+      )
+      .pipe(catchError(this.handleError));
+  }
+
   deleteProductImage(imageId: number): Observable<void> {
     return this.http
       .delete<void>(`${this.apiUrl}/store/products/images/${imageId}`)

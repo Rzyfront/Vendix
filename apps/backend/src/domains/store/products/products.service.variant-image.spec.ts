@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ProductsService } from './products.service';
 
 /**
@@ -435,5 +436,54 @@ describe('ProductsService — foto de variante ya subida desde el editor', () =>
     ]) {
       expect(service.isNewVariantImage(value, STORE_ID)).toBe(false);
     }
+  });
+});
+
+describe('ProductsService.setUploadedVariantImage — reintento de una foto que no subió', () => {
+  const key = `organizations/acme-1/stores/tienda-${STORE_ID}/products/2-roja.webp`;
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(STORE_ID);
+    jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(1);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('cambia solo esa variante, también si el producto está inactivo', async () => {
+    const { service, images, variants } = buildService({
+      productState: 'inactive',
+      images: [OLD],
+      variants: [
+        { id: 7, product_id: 10, image_id: 31 },
+        { id: 8, product_id: 10, image_id: null },
+      ],
+    });
+    await service.setUploadedVariantImage(10, 7, key);
+    expect(images.map((i) => i.image_url)).toEqual([key]);
+    expect(variants.map((v) => v.image_id)).toEqual([images[0].id, null]);
+  });
+
+  it('un producto archivado sigue sin admitir fotos', async () => {
+    const { service, images } = buildService({
+      productState: 'archived',
+      variants: [{ id: 7, product_id: 10, image_id: null }],
+    });
+    await expect(service.setUploadedVariantImage(10, 7, key)).rejects.toThrow();
+    expect(images).toEqual([]);
+  });
+
+  it('rechaza una foto de otra tienda, un enlace o una foto completa', async () => {
+    const { service, images } = buildService({
+      variants: [{ id: 7, product_id: 10, image_id: null }],
+    });
+    for (const value of [
+      key.replace(`tienda-${STORE_ID}`, 'otra-99'),
+      `https://b.s3.amazonaws.com/${key}`,
+      'data:image/png;base64,AAAA',
+    ]) {
+      await expect(service.setUploadedVariantImage(10, 7, value)).rejects.toMatchObject({
+        errorCode: 'UPLOAD_FORBIDDEN_001',
+      });
+    }
+    expect(images).toEqual([]);
   });
 });

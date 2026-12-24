@@ -6885,6 +6885,8 @@ export class ProductsService {
     altText?: string;
     clear?: boolean;
     keepPrevious?: boolean;
+    /** The product editor also saves images of inactive products. */
+    allowInactive?: boolean;
   }): Promise<{
     variant_id: number;
     image_id: number | null;
@@ -6940,7 +6942,11 @@ export class ProductsService {
 
         if (
           params.imageUrl !== undefined &&
-          scoped.products?.state !== ProductState.ACTIVE
+          scoped.products?.state !== ProductState.ACTIVE &&
+          !(
+            params.allowInactive &&
+            scoped.products?.state === ProductState.INACTIVE
+          )
         ) {
           // Same rule as addImage: only active products take new images.
           const stateLabel =
@@ -7063,6 +7069,32 @@ export class ProductsService {
     // Files go only after the commit: a rolled-back change keeps its image.
     this.deleteStoredImageFiles(fileToDelete, productStoreId);
     return result;
+  }
+
+  /**
+   * Foto de una variante que no subió al guardar el producto y se reintentó.
+   * Solo acepta la clave de una foto ya subida por esta tienda.
+   */
+  async setUploadedVariantImage(
+    productId: number,
+    variantId: number,
+    imageKey: string,
+  ) {
+    if (
+      !isStoreProductImageKey(
+        imageKey,
+        RequestContextService.getStoreId(),
+        RequestContextService.getOrganizationId(),
+      )
+    ) {
+      throw new VendixHttpException(ErrorCodes.UPLOAD_FORBIDDEN_001);
+    }
+    return this.setVariantImage({
+      productId,
+      variantId,
+      imageUrl: imageKey,
+      allowInactive: true,
+    });
   }
 
   /**

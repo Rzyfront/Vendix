@@ -93,7 +93,14 @@ import { TaxPrefill, withCreatedTax } from '../../utils/fiscal-category.util';
 import { AccountCodeSelectComponent } from '../../components/account-code-select.component';
 import { ProductImageSourceModalComponent } from '../../components/product-image-source-modal.component';
 import { ProductImageUploadStatusComponent } from '../../components/product-image-upload-status.component';
-import { ProductImageUploads } from '../../services/product-image-uploads.service';
+import {
+  PhotoReferences,
+  ProductImageUploads,
+} from '../../services/product-image-uploads.service';
+import {
+  MissingPhoto,
+  ProductMissingPhotos,
+} from '../../services/product-missing-photos.service';
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
@@ -249,6 +256,10 @@ interface GeneratedVariant {
   image_url?: string;
   image_file?: File;
   image_id?: number;
+  /** Fotos que tenía antes de la actual, de la más reciente a la más vieja. */
+  previous_images?: string[];
+  /** Fila de la foto guardada mientras `image_url` es una sin guardar. */
+  saved_image_id?: number;
   track_inventory_override?: boolean | null;
   /**
    * Subcuenta PUC propia de la variante. GANA sobre la del producto: la
@@ -696,6 +707,7 @@ export class ProductCreatePageComponent {
   private fb = inject(FormBuilder);
   /** Sube cada foto apenas se elige; al guardar solo viaja su clave. */
   private readonly imageUploads = inject(ProductImageUploads);
+  private readonly missingPhotos = inject(ProductMissingPhotos);
   private productsService = inject(ProductsService);
   private categoriesService = inject(CategoriesService);
   private brandsService = inject(BrandsService);
@@ -1828,6 +1840,8 @@ export class ProductCreatePageComponent {
 
   imageUrls: string[] = [];
   imageIds: (number | null)[] = []; // Parallel array: DB image ID (null for new/unsaved images)
+  /** Paralelo a `imageUrls`: fotos que reemplazó cada una, la más reciente primero. */
+  private replacedImages: (string[] | undefined)[] = [];
   activeImageIndex = 0;
   mainImageIndex = 0;
   readonly imageListVersion = signal(0);
@@ -3862,6 +3876,7 @@ export class ProductCreatePageComponent {
       this.imageUrls = [];
       this.imageIds = [];
     }
+    this.replacedImages = [];
 
     // F-007/F-008/F-022/F-024: la página avanzada es el tercer escritor y usa
     // la MISMA hidratación assignment-first que el modal (helper compartido,
@@ -4482,10 +4497,7 @@ export class ProductCreatePageComponent {
       this.pendingVariantCropSourceUrl.set(null);
       return;
     }
-    variant.image_url = newImageUrl;
-    this.imageUploads.track(variant.image_url);
-    variant.image_file = undefined;
-    variant.image_id = undefined;
+    this.replaceVariantImage(variant, newImageUrl);
     this.generatedVariants = [...this.generatedVariants];
     this.isVariantAiModalOpen.set(false);
     this.pendingVariantCropSourceUrl.set(null);
@@ -4503,10 +4515,7 @@ export class ProductCreatePageComponent {
       this.isVariantImageModalOpen.set(false);
       return;
     }
-    variant.image_url = images[0];
-    this.imageUploads.track(variant.image_url);
-    variant.image_file = undefined;
-    variant.image_id = undefined;
+    this.replaceVariantImage(variant, images[0]);
     this.generatedVariants = [...this.generatedVariants];
     // ⚠️ NO llamar markImagesTouched() aquí.
     // Las imágenes de variantes son independientes de las imágenes principales
@@ -4526,10 +4535,7 @@ export class ProductCreatePageComponent {
       this.isVariantImageEditModalOpen.set(false);
       return;
     }
-    variant.image_url = image;
-    this.imageUploads.track(variant.image_url);
-    variant.image_file = undefined;
-    variant.image_id = undefined;
+    this.replaceVariantImage(variant, image);
     this.generatedVariants = [...this.generatedVariants];
     // ⚠️ NO llamar markImagesTouched() aquí (ver onVariantImagesAdded).
     this.isVariantImageEditModalOpen.set(false);
@@ -4549,10 +4555,7 @@ export class ProductCreatePageComponent {
       this.pendingVariantCropSourceUrl.set(null);
       return;
     }
-    variant.image_url = newImageUrl;
-    this.imageUploads.track(variant.image_url);
-    variant.image_file = undefined;
-    variant.image_id = undefined;
+    this.replaceVariantImage(variant, newImageUrl);
     this.generatedVariants = [...this.generatedVariants];
     // ⚠️ NO llamar markImagesTouched() aquí (ver onVariantImagesAdded).
     this.isVariantAiModalOpen.set(false);
@@ -4579,15 +4582,24 @@ export class ProductCreatePageComponent {
     if (idx !== null && original) {
       const variant = this.generatedVariants[idx];
       if (variant) {
-        variant.image_url = original;
-        this.imageUploads.track(variant.image_url);
-        variant.image_file = undefined;
-        variant.image_id = undefined;
+        this.replaceVariantImage(variant, original);
         this.generatedVariants = [...this.generatedVariants];
         this.toastService.success('Imagen original agregada a la variante');
       }
     }
     this.pendingVariantCropSourceUrl.set(null);
+  }
+
+  /** Pone una foto nueva y recuerda la que tenía, por si la nueva no sube. */
+  private replaceVariantImage(variant: GeneratedVariant, image: string): void {
+    if (variant.image_url && variant.image_url !== image) {
+      variant.previous_images = [variant.image_url, ...(variant.previous_images ?? [])];
+    }
+    variant.saved_image_id = variant.image_id ?? variant.saved_image_id;
+    variant.image_url = image;
+    variant.image_file = undefined;
+    variant.image_id = undefined;
+    this.imageUploads.track(image);
   }
 
   trackByIndex(index: number): number {
@@ -4720,6 +4732,8 @@ export class ProductCreatePageComponent {
     this.generatedVariants[idx].image_url = undefined;
     this.generatedVariants[idx].image_file = undefined;
     this.generatedVariants[idx].image_id = undefined;
+    this.generatedVariants[idx].previous_images = undefined;
+    this.generatedVariants[idx].saved_image_id = undefined;
   }
 
   // ... (Copy basic handlers from Modal: ImageUrl, FileSelect, etc.) ...
@@ -5072,13 +5086,22 @@ export class ProductCreatePageComponent {
     }
   }
 
+  /** Cambia una foto y recuerda la que tenía, por si la nueva no sube. */
+  private replaceImage(index: number, dataUrl: string): void {
+    const current = this.imageUrls[index];
+    if (current !== dataUrl) {
+      this.replacedImages[index] = [current, ...(this.replacedImages[index] ?? [])];
+    }
+    this.imageUrls[index] = dataUrl;
+    this.imageIds[index] = null;
+    this.activeImageIndex = index;
+  }
+
   onImageEdited(dataUrl: string): void {
     const index = this.editingImageIndex();
     if (index === null || !this.imageUrls[index]) return;
 
-    this.imageUrls[index] = dataUrl;
-    this.imageIds[index] = null;
-    this.activeImageIndex = index;
+    this.replaceImage(index, dataUrl);
     this.markImagesTouched();
     this.toastService.success('Imagen ajustada correctamente');
   }
@@ -5105,9 +5128,7 @@ export class ProductCreatePageComponent {
   onAiImageReplace(dataUrl: string): void {
     const index = this.aiEnhanceImageIndex();
     if (index !== null && this.imageUrls[index]) {
-      this.imageUrls[index] = dataUrl;
-      this.imageIds[index] = null;
-      this.activeImageIndex = index;
+      this.replaceImage(index, dataUrl);
       this.markImagesTouched();
       this.toastService.success('Imagen reemplazada por la versión IA');
     } else {
@@ -5254,6 +5275,7 @@ export class ProductCreatePageComponent {
   removeImage(index: number): void {
     this.imageUrls.splice(index, 1);
     this.imageIds.splice(index, 1);
+    this.replacedImages.splice(index, 1);
     this.markImagesTouched();
 
     if (this.imageUrls.length === 0) {
@@ -6081,7 +6103,7 @@ export class ProductCreatePageComponent {
       ...this.imageUrls,
       ...(this.hasVariants ? this.generatedVariants.map((v) => v.image_url) : []),
     ];
-    if (this.imageUploads.isUploading(newImages)) {
+    if (!this.imageUploads.isReady(newImages)) {
       this.toastService.info('Terminando de subir las fotos…');
       void this.imageUploads
         .settle(newImages)
@@ -6095,17 +6117,60 @@ export class ProductCreatePageComponent {
     this.sendProduct(stockUomConversion);
   }
 
+  /** Fotos del producto. Las que no subieron se anotan en `missing`. */
+  private photosPayload(
+    imageReference: PhotoReferences,
+    missing: MissingPhoto[],
+  ): CreateProductImageDto[] {
+    return this.imageUrls.flatMap((image, index) => {
+      const reference = imageReference(image, this.replacedImages[index]);
+      const is_main = index === this.mainImageIndex;
+      if (reference.missing) {
+        missing.push({
+          label: `foto ${index + 1}`,
+          image,
+          is_main,
+          replaces: reference.value ?? undefined,
+        });
+      }
+      return reference.value === null ? [] : [{ image_url: reference.value, is_main }];
+    });
+  }
+
+  /** `variant_image_url`: null = quitar, clave = reemplazar, undefined = conservar. */
+  private variantPhotoPayload(
+    v: GeneratedVariant,
+    imageReference: PhotoReferences,
+    missing: MissingPhoto[],
+  ): {
+    image_id: number | null | undefined;
+    variant_image_url: string | null | undefined;
+  } {
+    if (!v.image_url) return { image_id: null, variant_image_url: null };
+    if (!v.image_url.startsWith('data:')) {
+      return { image_id: v.image_id, variant_image_url: undefined };
+    }
+    const reference = imageReference(v.image_url, v.previous_images);
+    if (reference.missing) {
+      missing.push({
+        label: `foto de ${v.name}`,
+        image: v.image_url,
+        variant: { id: v.id, sku: v.sku, name: v.name },
+      });
+    }
+    // No subió: la variante conserva la foto que tenía, si tenía.
+    return reference.value === null || reference.saved
+      ? { image_id: v.saved_image_id, variant_image_url: undefined }
+      : { image_id: null, variant_image_url: reference.value };
+  }
+
   private sendProduct(stockUomConversion?: 'convert'): void {
     const imageReference = this.imageUploads.references();
     const formValue = this.productForm.getRawValue();
 
     // Prepare Images
-    const images: CreateProductImageDto[] = this.imageUrls.map(
-      (url, index) => ({
-        image_url: imageReference(url),
-        is_main: index === this.mainImageIndex,
-      }),
-    );
+    const missingPhotos: MissingPhoto[] = [];
+    const images = this.photosPayload(imageReference, missingPhotos);
     const shouldSendImages = this.isEditMode()
       ? this.imagesTouched()
       : images.length > 0;
@@ -6344,26 +6409,6 @@ export class ProductCreatePageComponent {
     // When hasVariants is false, send empty array to delete all existing variants
     if (this.hasVariants) {
       productData.variants = this.generatedVariants.map((v) => {
-        const isNewImage = !!v.image_url && v.image_url.startsWith('data:');
-        const hasImage = !!v.image_url;
-        const variantImagePayload: {
-          image_id: number | null | undefined;
-          variant_image_url: string | null | undefined;
-        } = isNewImage
-          ? {
-              image_id: v.image_id ?? null,
-              variant_image_url: imageReference(v.image_url as string),
-            }
-          : !hasImage
-            ? {
-                image_id: null,
-                variant_image_url: null,
-              }
-            : {
-                image_id: v.image_id,
-                variant_image_url: undefined,
-              };
-
         return {
           id: v.id,
           sku: v.sku,
@@ -6380,7 +6425,7 @@ export class ProductCreatePageComponent {
           sale_price: Number(v.sale_price),
           stock_quantity: this.variantStockToSend(v, !!formValue.track_inventory),
           attributes: v.attributes,
-          ...variantImagePayload,
+          ...this.variantPhotoPayload(v, imageReference, missingPhotos),
           // null = heredar track_inventory del producto; true/false = override explícito
           track_inventory_override:
             v.track_inventory_override === undefined
@@ -6448,6 +6493,7 @@ export class ProductCreatePageComponent {
           !!savedProduct?.id;
 
         const navigateAfterSave = () => {
+          this.missingPhotos.notify(savedProduct?.id, missingPhotos);
           Promise.all([
             this.syncIntakeTemplateLink(savedProduct?.id, isServiceType),
             this.syncProductStations(savedProduct?.id, isServiceType),
@@ -6473,7 +6519,7 @@ export class ProductCreatePageComponent {
             this.toastService.warning(
               'Este producto se guardó, pero no se pudo marcar como insumo: el tipo de negocio de esta tienda no lo permite.',
             );
-          } else {
+          } else if (missingPhotos.length === 0) {
             this.toastService.success(
               this.isEditMode()
                 ? 'Producto actualizado correctamente'
