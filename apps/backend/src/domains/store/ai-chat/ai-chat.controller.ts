@@ -31,7 +31,9 @@ import {
   SaveFollowupDto,
   MuteFollowupsDto,
   SynthesizeChatSpeechDto,
+  TurnRefDto,
 } from './dto';
+import { SkipSubscriptionGate } from '../subscriptions/decorators/skip-subscription-gate.decorator';
 import { VexFollowupService } from './vex-followup.service';
 
 /**
@@ -101,9 +103,41 @@ export class AIChatController {
     );
   }
 
+  /** Turnos de Vex que siguen trabajando o terminaron sin que la persona los vea. */
+  @Get('turns')
+  async listTurns() {
+    const turns = await this.chatService.listTurns();
+    return this.responseService.success(turns, 'Turns retrieved');
+  }
+
+  /**
+   * «Detener»: salir de la ventana ya no detiene el turno, esto sí. Sin gate de
+   * suscripción a propósito: parar el gasto nunca puede quedar bloqueado.
+   */
+  @Post('conversations/:id/turn/stop')
+  @SkipSubscriptionGate()
+  async stopTurn(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: TurnRefDto,
+  ) {
+    const result = await this.chatService.stopTurn(id, dto.stream_id);
+    return this.responseService.success(result, 'Turn stopped');
+  }
+
+  /** La persona ya vio cómo terminó: el aviso se retira en todas partes. */
+  @Post('conversations/:id/turn/seen')
+  @SkipSubscriptionGate()
+  async markTurnSeen(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: TurnRefDto,
+  ) {
+    await this.chatService.markTurnSeen(id, dto.stream_id);
+    return this.responseService.success(null, 'Turn seen');
+  }
+
   @Get('conversations/:id')
   async getConversation(@Param('id', ParseIntPipe) id: number) {
-    const conversation = await this.chatService.getConversation(id);
+    const conversation = await this.chatService.getConversationWithTurn(id);
     return this.responseService.success(
       withoutMessageCost(conversation),
       'Conversation retrieved',
@@ -184,8 +218,9 @@ export class AIChatController {
     const requestContext = RequestContextService.getContext();
 
     return new Observable<MessageEvent>((subscriber) => {
-      // Disconnect cooperatively aborts work with H enabled (OFF: speech only).
-      // Always drain the producer so receipts/uncertain effects still persist.
+      // Disconnect only detaches this reader and silences the voice: the turn
+      // keeps working and is resumed with `after_sequence`. «Detener» is its
+      // own endpoint (`turn/stop`).
       const abort = new AbortController();
 
       // Keeps the connection alive through the quiet stretches of a turn.

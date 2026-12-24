@@ -9,6 +9,8 @@ export enum AuditAction {
   DELETE = 'DELETE',
   LOGIN = 'LOGIN',
   LOGOUT = 'LOGOUT',
+  /** QUI-1228: sesión de una persona cerrada por otra desde Seguridad. */
+  SESSION_CLOSED = 'SESSION_CLOSED',
   PASSWORD_CHANGE = 'PASSWORD_CHANGE',
   EMAIL_VERIFY = 'EMAIL_VERIFY',
   ONBOARDING_COMPLETE = 'ONBOARDING_COMPLETE',

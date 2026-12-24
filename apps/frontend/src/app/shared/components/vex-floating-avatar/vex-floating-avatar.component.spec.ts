@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 
@@ -24,6 +24,7 @@ import {
   nextVexFabCycleDelay,
   pickVexFabGreeting,
 } from './vex-floating-avatar.constants';
+import { VexTurnActivityService } from '../../../core/services/vex-turn-activity.service';
 import { VexPanelPresenceService } from './vex-panel-presence.service';
 
 @Component({ standalone: true, template: '' })
@@ -39,6 +40,7 @@ describe('VexFloatingAvatarComponent', () => {
   let host: HTMLElement;
   let random: jasmine.Spy;
   let hidden: boolean;
+  const target = signal('/admin/vex');
 
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -194,6 +196,7 @@ describe('VexFloatingAvatarComponent', () => {
           { path: 'admin/vex/:id', component: BlankPage },
           { path: '**', component: BlankPage },
         ]),
+        { provide: VexTurnActivityService, useValue: { target } },
       ],
     });
     router = TestBed.inject(Router);
@@ -386,6 +389,25 @@ describe('VexFloatingAvatarComponent', () => {
     expect(router.url).toBe('/admin/vex');
     expect(bubble()).toBeNull();
     expect(isHidden()).toBeTrue();
+  });
+
+  it('leads to the chat that waits for the person', async () => {
+    target.set('/admin/vex/c/7');
+    try {
+      await create();
+      expect(host.querySelector('a')!.getAttribute('href')).toBe(
+        '/admin/vex/c/7',
+      );
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="vex-fab-bubble-open"]')!
+        .click();
+      await flush();
+      expect(router.url).toBe('/admin/vex/c/7');
+    } finally {
+      target.set('/admin/vex');
+    }
   });
 
   it('hides on the Vex view (and its subroutes), never greets there, and comes back with a fresh wait', async () => {

@@ -3,7 +3,7 @@ import {
   provideZonelessChangeDetection,
 } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -160,6 +160,8 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
     };
     const chatStore = {
       continueBatchDecision: jasmine.createSpy('continueBatchDecision'),
+      decisionStarted: jasmine.createSpy('decisionStarted'),
+      decisionEnded: jasmine.createSpy('decisionEnded'),
     };
     TestBed.configureTestingModule({
       imports: [VexBatchCardComponent],
@@ -203,6 +205,17 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
     );
   });
 
+  it('mientras se aplica, el chat sabe que Vex sigue trabajando aunque se cierre', () => {
+    const { fixture, api, chatStore } = setup({});
+    const answer = new Subject<{ batch: VexWriteBatch; replayed: boolean }>();
+    api.approveBatch.and.returnValue(answer);
+    (fixture.componentInstance as any).approve();
+    expect(chatStore.decisionStarted).toHaveBeenCalledOnceWith('b-1');
+    fixture.destroy();
+    expect(chatStore.decisionEnded).not.toHaveBeenCalled();
+    expect(chatStore.continueBatchDecision).not.toHaveBeenCalled();
+  });
+
   it('al cancelar notifica a VexChatStore con decisión rejected', () => {
     const { fixture, chatStore } = setup({});
     (fixture.componentInstance as any).reject();
@@ -211,6 +224,24 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
       'rejected',
       445,
     );
+  });
+
+  it('si los datos cambiaron mientras esperaba, dice ese motivo y no que venció', () => {
+    const message = 'Los datos cambiaron mientras esto esperaba.';
+    const stale = {
+      ...batch([batchStep(1)], 'expired'),
+      summary: { applied: 0, failed: 0, unknown: 0, skipped: 0, message },
+    } as unknown as VexWriteBatch;
+    const { fixture, toast } = setup({
+      approveResult: { batch: stale, replayed: true },
+    });
+    (fixture.componentInstance as any).approve();
+    fixture.detectChanges();
+    expect(toast.warning).toHaveBeenCalledWith(message);
+    const shown = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(shown.split(message).length).toBe(2);
+    expect(shown).not.toContain(VEX_COPY.blocks.write_batch.expired);
+    expect(shown).not.toContain(VEX_COPY.blocks.write_batch.counts(0, 0, 0));
   });
 
   it('una tarjeta vencida o replayed informa y no reactiva la continuación', () => {
