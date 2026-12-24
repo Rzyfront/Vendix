@@ -77,11 +77,14 @@ import { isBookableService, productDetailCtaLabels } from '../../utils/service-b
 import { isOrderFlowRoute } from '../../utils/store-order-flow.util';
 import { StoreSeoService, productPageSeo } from '../../services/store-seo';
 import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-public-info.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-product-detail',
   standalone: true,
   imports: [
+    AppImageDirective,
     CommonModule,
     RouterModule,
     FormsModule,
@@ -135,7 +138,10 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                   (click)="openImageZoom()"
                 >
                   <img
-                    [src]="activeImageUrl() || p.image_url"
+                    [appImage]="activeImageUrl() || p.image_url"
+                    [imageSizes]="activeImageSizes()"
+                    [display]="imageDisplay.detail"
+                    [priority]="true"
                     [alt]="p.name"
                     class="main-image"
                   />
@@ -159,7 +165,12 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                         setActiveImage(img.image_url); $event.preventDefault()
                       "
                     >
-                      <img [src]="img.image_url" [alt]="p.name" />
+                      <img
+                        [appImage]="img.image_url"
+                        [imageSizes]="img.image_url_sizes"
+                        [display]="imageDisplay.thumb"
+                        [alt]="p.name"
+                      />
                     </button>
                   }
                 </div>
@@ -1942,6 +1953,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
   ],
 })
 export class ProductDetailComponent implements OnInit {
+  protected readonly imageDisplay = IMAGE_DISPLAY;
   /** Service duration in its unit: "45 min", "4 horas", "1 día". */
   protected durationLabel(p: { service_duration_minutes?: number | null; service_duration_unit?: string | null }): string | null {
     return formatDurationUnit(p.service_duration_minutes, p.service_duration_unit);
@@ -2079,6 +2091,9 @@ export class ProductDetailComponent implements OnInit {
   /** Last slug requested, used to retry after a generic load error. */
   private currentSlug: string | null = null;
   activeImageUrl = signal<string | null>(null);
+  readonly activeImageSizes = computed(() =>
+    productImageSizes(this.product(), this.activeImageUrl() || this.product()?.image_url),
+  );
   selectedVariantId = signal<number | null>(null);
   isDescriptionExpanded = signal(false);
 
@@ -2755,6 +2770,7 @@ export class ProductDetailComponent implements OnInit {
       final_price: p.final_price,
       is_on_sale: p.is_on_sale,
       image_url: p.image_url,
+      image_url_sizes: p.image_url_sizes,
       stock_quantity: p.stock_quantity,
       brand: p.brand,
       categories: p.categories,

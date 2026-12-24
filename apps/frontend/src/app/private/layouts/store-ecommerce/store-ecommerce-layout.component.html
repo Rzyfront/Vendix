@@ -10,7 +10,7 @@
       <!-- Mobile Logo -->
       <a routerLink="/" class="mobile-logo">
         @if (store_logo()) {
-        <img [src]="store_logo()" [alt]="store_name()" class="mobile-logo-img" />
+        <img [appImage]="store_logo()" [imageSizes]="store_logo_sizes()" [fixedWidth]="logoWidth" [eager]="true" [alt]="store_name()" class="mobile-logo-img" />
         } @else {
         <div class="mobile-logo-fallback">
           <app-icon name="shopping-bag" [size]="22"></app-icon>
@@ -22,7 +22,7 @@
         <!-- Logo (Desktop) -->
         <a routerLink="/" class="logo desktop-logo">
           @if (store_logo()) {
-          <img [src]="store_logo()" [alt]="store_name()" class="logo-img" />
+          <img [appImage]="store_logo()" [imageSizes]="store_logo_sizes()" [fixedWidth]="logoWidth" [eager]="true" [alt]="store_name()" class="logo-img" />
           } @else {
           <div class="logo-fallback">
             <app-icon name="shopping-bag" [size]="24" class="logo-icon"></app-icon>
@@ -759,7 +759,7 @@
           <li class="bill-panel__item">
             <div class="bill-panel__item-media">
               @if (item.image_url) {
-              <img [appThumbnail]="item.thumbnail_url" [full]="item.image_url" [alt]="item.name" loading="lazy" />
+              <img [appImage]="item.image_url" [imageSizes]="item.image_url_sizes" [thumbnail]="item.thumbnail_url" [display]="thumbDisplay" [alt]="item.name" />
               } @else {
               <div class="bill-panel__item-placeholder">
                 <app-icon name="utensils" [size]="20"></app-icon>

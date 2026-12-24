@@ -37,8 +37,10 @@ import { StoreSeoService } from '../../services/store-seo';
 import {
   SliderProfileLogo,
   resolveSliderProfileLogo,
+  resolveStorefrontLogoSizes,
   resolveStorefrontLogoUrl,
 } from '../../utils/slider-profile-logo.util';
+import { ImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
 interface HomeSectionConfig {
   enabled?: boolean;
@@ -185,12 +187,14 @@ export class HomeComponent implements OnInit {
   readonly show_slider = signal(false);
   /** QUI-1310: logo de la tienda (sin respaldo de Vendix) y su nombre. */
   readonly store_logo_url = signal<string | null>(null);
+  readonly store_logo_sizes = signal<ImageSizes | null>(null);
   readonly store_name = signal('');
   /** QUI-1310: logo como foto de perfil del slider (`null` = no se pinta). */
   readonly slider_profile_logo = computed<SliderProfileLogo | null>(() =>
     resolveSliderProfileLogo(
       this.slider_config()?.profile_logo,
       this.store_logo_url(),
+      this.store_logo_sizes(),
     ),
   );
   readonly slider_slides = computed<any[]>(() => {
@@ -348,6 +352,9 @@ export class HomeComponent implements OnInit {
               domainConfig,
               this.tenant_facade.getCurrentTenantConfig()?.branding,
             ),
+          );
+          this.store_logo_sizes.set(
+            resolveStorefrontLogoSizes(this.store_logo_url(), domainConfig),
           );
           this.store_name.set(this.tenant_facade.getCurrentStore()?.name ?? '');
           const inicio = ecommerceConfig.inicio || {};

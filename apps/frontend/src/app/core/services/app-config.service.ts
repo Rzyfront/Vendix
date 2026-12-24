@@ -408,6 +408,7 @@ export class AppConfigService {
       store_id: domainInfo.store_id,
       // NUEVO: customConfig ahora incluye datos desde store_settings
       store_logo_url: domainInfo.store_logo_url,
+      store_logo_url_sizes: domainInfo.store_logo_url_sizes,
       customConfig: {
         // NUEVO: Branding desde store_settings (prioridad) o config.branding (fallback)
         branding: {

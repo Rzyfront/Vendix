@@ -40,11 +40,14 @@ import {
   PromotionStackComponent,
   PromotionStackItem,
 } from '../../../../../shared/components/promotion-stack/promotion-stack.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-product-quick-view-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     RouterModule,
     FormsModule,
     ModalComponent,
@@ -82,7 +85,7 @@ import {
           <div class="quick-view-image-col">
             <div class="quick-view-image">
               @if (displayImageUrl()) {
-                <img [src]="displayImageUrl()" [alt]="prod.name" />
+                <img [appImage]="displayImageUrl()" [imageSizes]="displayImageSizes()" [display]="detailDisplay" [priority]="true" [alt]="prod.name" />
               } @else {
                 <div class="no-image">
                   <app-icon name="image" [size]="48" />
@@ -717,6 +720,7 @@ import {
   `],
 })
 export class ProductQuickViewModalComponent {
+  protected readonly detailDisplay = IMAGE_DISPLAY.detail;
   readonly isOpen = input<boolean>(false);
   readonly productSlug = input<string | null>(null);
   readonly closed = output<void>();
@@ -1019,6 +1023,10 @@ export class ProductQuickViewModalComponent {
     return p.image_url;
   });
 
+  readonly displayImageSizes = computed(() =>
+    productImageSizes(this.product(), this.displayImageUrl()),
+  );
+
   readonly truncatedDescription = computed(() => {
     const p = this.product();
     if (!p?.description) return '';
@@ -1039,6 +1047,7 @@ export class ProductQuickViewModalComponent {
       final_price: p.final_price,
       is_on_sale: p.is_on_sale,
       image_url: this.displayImageUrl(),
+      image_url_sizes: this.displayImageSizes(),
       stock_quantity: p.stock_quantity,
       brand: p.brand,
       categories: p.categories,

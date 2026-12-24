@@ -28,6 +28,7 @@ import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../../environments/environment';
 import { MesaUrlStrategy } from '../../../../core/routing/mesa-url.strategy';
 import { QrScanBehavior } from '../../../../core/models/store-settings.interface';
+import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
 
 /**
  * Shape persisted to localStorage `vendix_table_context` (memory of the last
@@ -264,6 +265,7 @@ export interface TableBillItem {
    * same contract as the catalog). Null/undefined → placeholder icon.
    */
   image_url?: string | null;
+  image_url_sizes?: ImageSizes | null;
   thumbnail_url?: string | null;
   /**
    * C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — impuesto de la línea

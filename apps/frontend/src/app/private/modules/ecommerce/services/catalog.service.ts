@@ -6,6 +6,7 @@ import { map, shareReplay, switchMap, tap } from 'rxjs/operators';
 import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../../environments/environment';
 import { quickFiltersEnabled } from '../utils/quick-filters.util';
+import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
 
 /**
  * Promotional descriptor returned by the catalog endpoints for product
@@ -150,7 +151,8 @@ export interface EcommerceProduct {
   /** Tax-inclusive regular price from the same server resolver as final_price. */
   regular_final_price?: number;
   image_url: string | null;
-  /** Miniatura; puede no existir: usar `ThumbnailImageDirective`. */
+  image_url_sizes?: ImageSizes | null;
+  /** Miniatura; puede no existir: mostrarla con `AppImageDirective`. */
   thumbnail_url?: string | null;
   weight?: number | null;
   pricing_type?: 'unit' | 'weight';
@@ -258,6 +260,7 @@ export interface ProductVariantDetail {
   effective_track_inventory: boolean;
   attributes: any;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
   is_on_sale: boolean;
   sale_price: number | null;
   service_duration_minutes?: number | null;
@@ -305,7 +308,7 @@ export interface PublicServicePlan {
 }
 
 export interface ProductDetail extends EcommerceProduct {
-  images: { id: number; image_url: string; is_main: boolean }[];
+  images: { id: number; image_url: string; image_url_sizes?: ImageSizes | null; is_main: boolean }[];
   variants: ProductVariantDetail[];
   reviews: {
     id: number;
@@ -336,6 +339,7 @@ export interface Category {
   slug: string;
   description: string | null;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
   is_featured?: boolean;
   /** Solo con `mark_products`: tiene productos visibles en la tienda. */
   has_products?: boolean;
@@ -346,6 +350,7 @@ export interface Brand {
   name: string;
   slug?: string;
   logo_url: string | null;
+  logo_url_sizes?: ImageSizes | null;
   is_featured?: boolean;
 }
 
@@ -445,6 +450,7 @@ export interface MenuItemProduct {
   has_variants: boolean;
   variant_count: number;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
 }
 
 export interface MenuItem {

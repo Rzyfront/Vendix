@@ -1,3 +1,5 @@
+import { ImageSizes, logoSizes } from '../../../../shared/utils/image-sizes.util';
+
 /**
  * QUI-1310 — logo de la tienda como "foto de perfil" del slider del inicio.
  * Una sola configuración para todo el bloque (`ecommerce.slider.profile_logo`),
@@ -8,20 +10,24 @@ export type SliderLogoPosition = 'left' | 'right';
 
 export interface SliderProfileLogo {
   url: string;
+  /** Tamaños livianos del logo, si existen. */
+  sizes?: ImageSizes | null;
   shape: SliderLogoShape;
   position: SliderLogoPosition;
 }
 
 interface LogoSource {
   logo_url?: string | null;
+  logo_url_sizes?: ImageSizes | null;
   logo?: { url?: string | null } | null;
 }
 
 /** Lo que se lee de la configuración pública del dominio (forma laxa). */
 export interface StorefrontLogoDomainConfig {
   store_logo_url?: string | null;
+  store_logo_url_sizes?: ImageSizes | null;
   customConfig?: {
-    ecommerce?: { inicio?: { logo_url?: string | null } | null } | null;
+    ecommerce?: { inicio?: LogoSource | null } | null;
     branding?: LogoSource | null;
   } | null;
 }
@@ -50,6 +56,19 @@ export function resolveStorefrontLogoUrl(
   return null;
 }
 
+/** Tamaños livianos del logo elegido, o `null`. Nunca los de otro logo. */
+export function resolveStorefrontLogoSizes(
+  url: string | null | undefined,
+  domainConfig: StorefrontLogoDomainConfig | null | undefined,
+): ImageSizes | null {
+  const custom = domainConfig?.customConfig;
+  return logoSizes(url, [
+    { url: domainConfig?.store_logo_url, sizes: domainConfig?.store_logo_url_sizes },
+    { url: custom?.ecommerce?.inicio?.logo_url, sizes: custom?.ecommerce?.inicio?.logo_url_sizes },
+    { url: custom?.branding?.logo_url, sizes: custom?.branding?.logo_url_sizes },
+  ]);
+}
+
 /**
  * Logo a pintar sobre el slider, o `null` si está apagado o no hay logo.
  * Valores desconocidos caen a circular / izquierda.
@@ -57,12 +76,14 @@ export function resolveStorefrontLogoUrl(
 export function resolveSliderProfileLogo(
   config: unknown,
   logoUrl: string | null | undefined,
+  sizes: ImageSizes | null = null,
 ): SliderProfileLogo | null {
   if (!config || typeof config !== 'object') return null;
   const raw = config as { enabled?: unknown; shape?: unknown; position?: unknown };
   if (raw.enabled !== true || !logoUrl) return null;
   return {
     url: logoUrl,
+    ...(sizes ? { sizes } : {}),
     shape: raw.shape === 'rounded' ? 'rounded' : 'circle',
     position: raw.position === 'right' ? 'right' : 'left',
   };

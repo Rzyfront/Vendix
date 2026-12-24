@@ -4,6 +4,7 @@ import { Observable } from 'rxjs';
 import { TenantConfig } from '../../../../core/models/tenant-config.interface';
 import { TenantFacade } from '../../../../core/store';
 import { environment } from '../../../../../environments/environment';
+import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
 
 export interface UserProfile {
   id: number;
@@ -144,7 +145,9 @@ export interface OrderDetail extends Order {
     unit_price_gross?: number | null;
     line_total_gross?: number | null;
     image_url: string | null;
+    image_url_sizes?: ImageSizes | null;
     variant_image_url?: string | null;
+    variant_image_url_sizes?: ImageSizes | null;
     thumbnail_url?: string | null;
     /** Mirrors `product_type_enum`; null when the product row was removed. */
     product_type?: 'physical' | 'service' | 'prepared' | null;

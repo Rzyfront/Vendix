@@ -118,6 +118,27 @@ describe('HeroBannerComponent — logo como foto de perfil (QUI-1310)', () => {
     expect(parseFloat(getComputedStyle(content).paddingBottom)).toBeGreaterThan(logoSize / 2);
   });
 
+  it('si solo falla el logo liviano, muestra el completo', async () => {
+    const sizes = { base: 'https://img.invalid/img/l/', widths: [160, 400], width: 400, height: 200 };
+    const el = await render({ url: 'https://cdn.test/logo.png', sizes, shape: 'circle', position: 'left' });
+    const img = () => logos(el)[0].querySelector('img')!;
+    expect(img().getAttribute('src')).toBe('https://img.invalid/img/l/400.webp');
+    img().dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(img().getAttribute('src')).toBe('https://cdn.test/logo.png');
+  });
+
+  it('el banner es una imagen prioritaria que llena el marco', async () => {
+    const el = await render(null);
+    const banner = el.querySelector<HTMLImageElement>('img.hero-background')!;
+    expect(banner.getAttribute('fetchpriority')).toBe('high');
+    expect(banner.getAttribute('loading')).toBe('eager');
+    expect(getComputedStyle(banner).objectFit).toBe('cover');
+    const [image, frame] = [banner, el.querySelector('.hero-banner')!].map((n) => n.getBoundingClientRect());
+    expect([image.width, image.height]).toEqual([frame.width, frame.height]);
+  });
+
   it('si la imagen del logo no carga, se oculta en vez de dejar un hueco', async () => {
     const el = await render({ url: 'https://cdn.test/roto.png', shape: 'circle', position: 'left' });
     logos(el)[0].querySelector('img')!.dispatchEvent(new Event('error'));

@@ -1,0 +1,137 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ImageSizes, coverDisplay, logoSizes, pickImageWidth, productImageSizes } from '../utils/image-sizes.util';
+import { AppImageDirective } from './app-image.directive';
+
+const px = (n: number) => `data:image/gif;base64,R0lGODlhAQABAAAAACw=#${n}`;
+const sizes = (base = 'https://img.invalid/img/a/'): ImageSizes => ({ base, widths: [160, 320, 480, 900], width: 900, height: 600 });
+
+@Component({
+  standalone: true,
+  imports: [AppImageDirective],
+  template: `<img [appImage]="full()" [thumbnail]="thumb()" [imageSizes]="light()" display="50vw" [fixedWidth]="fixed()" [priority]="priority()" alt="" />`,
+})
+class HostComponent {
+  readonly full = signal<string | null>(px(2));
+  readonly thumb = signal<string | null | undefined>(px(1));
+  readonly light = signal<ImageSizes | null | undefined>(null);
+  readonly fixed = signal<number | null>(null);
+  readonly priority = signal(false);
+}
+
+describe('AppImageDirective', () => {
+  let fixture: ComponentFixture<HostComponent>;
+  let host: HostComponent;
+  let img: HTMLImageElement;
+
+  beforeEach(() => {
+    fixture = TestBed.createComponent(HostComponent);
+    host = fixture.componentInstance;
+    fixture.detectChanges();
+    img = fixture.nativeElement.querySelector('img');
+  });
+
+  const attr = (name: string) => img.getAttribute(name);
+  const fail = () => {
+    img.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+  };
+
+  describe('sin tamaños livianos (como hoy)', () => {
+    it('usa la miniatura y no agrega tamaños ni medidas', () => {
+      expect(attr('src')).toBe(px(1));
+      for (const name of ['srcset', 'sizes', 'width', 'height']) expect(attr(name)).toBeNull();
+    });
+
+    it('sin miniatura, o si no carga, muestra la foto completa', () => {
+      host.thumb.set(undefined);
+      fixture.detectChanges();
+      expect(attr('src')).toBe(px(2));
+      host.thumb.set(px(3));
+      fixture.detectChanges();
+      expect(attr('src')).toBe(px(3));
+      fail();
+      expect(attr('src')).toBe(px(2));
+    });
+
+    it('si solo cambia la firma del enlace, no vuelve a pedir la que falló', () => {
+      host.thumb.set(`${px(1)}?X-Amz-Signature=a`);
+      fixture.detectChanges();
+      fail();
+      host.thumb.set(`${px(1)}?X-Amz-Signature=b`);
+      fixture.detectChanges();
+      expect(attr('src')).toBe(px(2));
+    });
+  });
+
+  describe('con tamaños livianos', () => {
+    beforeEach(() => {
+      host.light.set(sizes());
+      fixture.detectChanges();
+    });
+
+    it('ofrece todos los anchos y reserva el espacio', () => {
+      expect(attr('srcset')).toBe([160, 320, 480, 900].map((w) => `https://img.invalid/img/a/${w}.webp ${w}w`).join(', '));
+      expect(attr('sizes')).toBe('50vw');
+      expect([attr('width'), attr('height')]).toEqual(['900', '600']);
+    });
+
+    it('si no cargan pasa a la miniatura y luego a la completa', () => {
+      fail();
+      expect(attr('srcset')).toBeNull();
+      expect(attr('src')).toBe(px(1));
+      fail();
+      expect(attr('src')).toBe(px(2));
+      fail();
+      expect(attr('src')).toBe(px(2));
+    });
+
+    it('si cambia la foto, intenta con los tamaños nuevos', () => {
+      fail();
+      host.light.set(sizes('https://img.invalid/img/b/'));
+      fixture.detectChanges();
+      expect(attr('srcset')).toContain('/img/b/160.webp 160w');
+    });
+
+    it('con ancho fijo pide un solo archivo', () => {
+      host.fixed.set(300);
+      fixture.detectChanges();
+      expect(attr('srcset')).toBeNull();
+      expect(attr('src')).toBe('https://img.invalid/img/a/320.webp');
+    });
+  });
+
+  it('carga al acercarse, salvo la imagen principal', () => {
+    expect([attr('loading'), attr('fetchpriority')]).toEqual(['lazy', null]);
+    host.priority.set(true);
+    fixture.detectChanges();
+    expect([attr('loading'), attr('fetchpriority')]).toEqual(['eager', 'high']);
+  });
+});
+
+describe('utilidades de tamaños', () => {
+  it('elige el menor ancho suficiente o el mayor disponible', () => {
+    expect([100, 160, 200, 2000].map((w) => pickImageWidth(sizes(), w))).toEqual([160, 160, 320, 900]);
+  });
+
+  it('en un marco de alto fijo, una foto muy ancha pide según el alto', () => {
+    expect(coverDisplay(sizes(), [{ media: '(min-width: 768px)', height: 448 }, { height: 212 }]))
+      .toBe('(min-width: 768px) max(100vw, 672px), max(100vw, 318px)');
+  });
+
+  it('busca los tamaños de la foto activa en galería y variantes', () => {
+    const [main, variant] = [sizes(), sizes('https://img.invalid/img/v/')];
+    const product = { image_url: 'a', images: [{ image_url: 'a', image_url_sizes: main }], variants: [{ image_url: 'v', image_url_sizes: variant }] };
+    expect(productImageSizes(product, 'a')).toBe(main);
+    expect(productImageSizes(product, 'v')).toBe(variant);
+    expect(productImageSizes(product, 'z')).toBeNull();
+    expect(productImageSizes(null, 'a')).toBeNull();
+  });
+
+  it('nunca asigna a un logo los tamaños de otro', () => {
+    const own = sizes();
+    expect(logoSizes('b', [{ url: 'a', sizes: sizes() }, { url: 'b', sizes: own }])).toBe(own);
+    expect(logoSizes('c', [{ url: 'a', sizes: own }])).toBeNull();
+    expect(logoSizes(null, [{ url: null, sizes: own }])).toBeNull();
+  });
+});

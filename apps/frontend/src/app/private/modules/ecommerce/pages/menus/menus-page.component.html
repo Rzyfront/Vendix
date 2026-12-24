@@ -28,7 +28,7 @@
       <a class="back-link" [routerLink]="['/']">Volver al inicio</a>
     </div>
   } @else {
-    @for (menu of renderMenus(); track menu.id) {
+    @for (menu of renderMenus(); track menu.id; let firstMenu = $first) {
       <section class="menu-block">
         <div class="menu-block__title">
           <h2>{{ menu.name }}</h2>
@@ -44,7 +44,7 @@
           }
         </div>
 
-        @for (section of menu.visibleSections; track section.id) {
+        @for (section of menu.visibleSections; track section.id; let firstSection = $first) {
           <div class="section-block">
             <div class="section-block__head">
               <h3>{{ section.name }}</h3>
@@ -59,7 +59,7 @@
             </div>
 
             <div class="dishes-grid">
-              @for (item of section.visibleItems; track item.id) {
+              @for (item of section.visibleItems; track item.id; let dishIndex = $index) {
                 <!-- Tocar la tarjeta abre el detalle; agregar es solo el botón. -->
                 <article
                   class="dish-card"
@@ -81,9 +81,11 @@
                   <div class="dish-image">
                     @if (item.product?.image_url) {
                       <img
-                        [src]="item.product?.image_url"
+                        [appImage]="item.product?.image_url"
+                        [imageSizes]="item.product?.image_url_sizes"
+                        [display]="cardDisplay"
+                        [priority]="firstMenu && firstSection && dishIndex < 2"
                         [alt]="item.product?.name"
-                        loading="lazy"
                       />
                     } @else {
                       <div class="dish-image__placeholder">🍽️</div>

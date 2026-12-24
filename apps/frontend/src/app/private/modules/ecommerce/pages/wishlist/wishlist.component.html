@@ -25,7 +25,7 @@
           >
             <div class="item-image" (click)="goToProduct(item.product.slug)">
               @if (item.product.image_url) {
-                <img [src]="item.product.image_url" [alt]="item.product.name" />
+                <img [appImage]="item.product.image_url" [imageSizes]="item.product.image_url_sizes" [display]="thumbDisplay" [alt]="item.product.name" />
               } @else {
                 <div class="no-image">
                   <app-icon

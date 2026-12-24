@@ -21,6 +21,7 @@ import { StoreAvailabilityService } from '../../../../core/services/store-availa
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { forgetGuestContact } from '../utils/guest-contact-memory.util';
+import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
 
 export interface CartItem {
   id: number;
@@ -71,6 +72,7 @@ export interface CartItem {
     slug: string;
     sku: string;
     image_url: string | null;
+    image_url_sizes?: ImageSizes | null;
     thumbnail_url?: string | null;
     final_price: number;
     weight?: number;
@@ -645,6 +647,7 @@ export class CartService {
                       slug: product.slug,
                       sku: product.sku || '',
                       image_url: product.image_url,
+                      image_url_sizes: product.image_url_sizes ?? null,
                       thumbnail_url: product.thumbnail_url ?? null,
                       weight: product.weight || 0,
                       product_type: product.product_type,

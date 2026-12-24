@@ -10,15 +10,18 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-wishlist',
   standalone: true,
-  imports: [CommonModule, RouterModule, IconComponent, ButtonComponent, CurrencyPipe],
+  imports: [AppImageDirective, CommonModule, RouterModule, IconComponent, ButtonComponent, CurrencyPipe],
   templateUrl: './wishlist.component.html',
   styleUrls: ['./wishlist.component.scss'],
 })
 export class WishlistComponent implements OnInit {
+  protected readonly thumbDisplay = IMAGE_DISPLAY.thumb;
   readonly wishlist = signal<Wishlist | null>(null);
   readonly is_loading = signal(true);
   readonly removing_id = signal<number | null>(null);

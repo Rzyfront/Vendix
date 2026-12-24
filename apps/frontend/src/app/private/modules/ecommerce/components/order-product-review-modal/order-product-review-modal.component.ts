@@ -25,7 +25,8 @@ import {
   CreateOrderProductReviewDto,
   OrderReviewStatusItem,
 } from '../../models/order-review.model';
-import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 const minTrimmedLength = (c: AbstractControl): ValidationErrors | null =>
   ((c.value ?? '') as string).trim().length >= 10 ? null : { minTrimmed: true };
@@ -40,7 +41,7 @@ interface ProductReviewFormControls {
   selector: 'app-order-product-review-modal',
   standalone: true,
   imports: [
-    ThumbnailImageDirective,
+    AppImageDirective,
     ReactiveFormsModule,
     ModalComponent,
     ButtonComponent,
@@ -60,7 +61,7 @@ interface ProductReviewFormControls {
         <div class="prv-body">
           <div class="prv-product">
             @if (it.image_url) {
-              <img class="prv-thumb" [appThumbnail]="it.thumbnail_url" [full]="it.image_url" [alt]="it.product_name" />
+              <img class="prv-thumb" [appImage]="it.image_url" [imageSizes]="it.image_url_sizes" [thumbnail]="it.thumbnail_url" [display]="thumbDisplay" [alt]="it.product_name" />
             } @else {
               <span class="prv-thumb prv-thumb--empty"><app-icon name="image" [size]="20" /></span>
             }
@@ -181,6 +182,7 @@ interface ProductReviewFormControls {
   ],
 })
 export class OrderProductReviewModalComponent {
+  protected readonly thumbDisplay = IMAGE_DISPLAY.thumb;
   private readonly reviews = inject(OrderReviewsService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);

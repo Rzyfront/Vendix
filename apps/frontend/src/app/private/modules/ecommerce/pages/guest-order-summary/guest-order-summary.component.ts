@@ -54,7 +54,8 @@ import {
 } from '../../models/order-review.model';
 import { OrderExperienceReviewModalComponent } from '../../components/order-experience-review-modal/order-experience-review-modal.component';
 import { OrderProductReviewModalComponent } from '../../components/order-product-review-modal/order-product-review-modal.component';
-import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY, ImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
 // ============================================================================
 // PAYLOAD CONTRACT — enriched guest order summary endpoint
@@ -78,7 +79,9 @@ export interface GuestOrderItem {
   line_total_gross?: number;
   tax_amount_item?: number | null;
   image_url?: string | null;
+  image_url_sizes?: ImageSizes | null;
   variant_image_url?: string | null;
+  variant_image_url_sizes?: ImageSizes | null;
   thumbnail_url?: string | null;
   // Paso 3/8 (roku-shop-checkout): `kitchen_status` ya viene resuelto por el
   // backend con la regla in-flight (`kitchenStatusFor`); null = nunca disparado.
@@ -221,7 +224,7 @@ export interface GuestOrderSummary {
   selector: 'app-guest-order-summary',
   standalone: true,
   imports: [
-    ThumbnailImageDirective,
+    AppImageDirective,
     CommonModule,
     RouterModule,
     CurrencyPipe,
@@ -524,8 +527,10 @@ export interface GuestOrderSummary {
                   <div class="item-thumb">
                     @if (item.variant_image_url || item.image_url) {
                       <img
-                        [appThumbnail]="item.thumbnail_url"
-                        [full]="item.variant_image_url || item.image_url"
+                        [appImage]="item.variant_image_url || item.image_url"
+                        [imageSizes]="item.variant_image_url ? item.variant_image_url_sizes : item.image_url_sizes"
+                        [thumbnail]="item.thumbnail_url"
+                        [display]="thumbDisplay"
                         [alt]="item.product_name"
                       />
                     } @else {
@@ -804,7 +809,7 @@ export interface GuestOrderSummary {
                   @for (ri of reviewableItems(); track ri.product_id) {
                     <li class="review-item">
                       @if (ri.image_url) {
-                        <img class="review-thumb" [appThumbnail]="ri.thumbnail_url" [full]="ri.image_url" [alt]="ri.product_name" />
+                        <img class="review-thumb" [appImage]="ri.image_url" [imageSizes]="ri.image_url_sizes" [thumbnail]="ri.thumbnail_url" [display]="thumbDisplay" [alt]="ri.product_name" />
                       } @else {
                         <span class="review-thumb review-thumb--empty"><app-icon name="image" [size]="16" /></span>
                       }
@@ -2045,6 +2050,7 @@ export interface GuestOrderSummary {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class GuestOrderSummaryComponent implements OnInit {
+  protected readonly thumbDisplay = IMAGE_DISPLAY.thumb;
   private readonly route = inject(ActivatedRoute);
   private readonly checkoutService = inject(CheckoutService);
   private readonly accountService = inject(AccountService);
