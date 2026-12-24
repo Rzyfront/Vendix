@@ -14,6 +14,7 @@ import {
   finalize,
   retry,
   switchMap,
+  take,
 } from 'rxjs/operators';
 import { toObservable, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -67,6 +68,7 @@ import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cac
 import { PosSaleUnitService } from './pos-sale-unit.service';
 import { PosApiService } from './pos-api.service';
 import {
+  isPresentationLine,
   resolveLineUnits,
   resolvePromotionTierQuantity,
   WeighedAs,
@@ -108,6 +110,24 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
  */
 export const OPTIONS_ON_SAVED_ORDER_MESSAGE =
   'Este pedido ya está guardado: no se le pueden agregar productos con adiciones. Cóbralo o cancélalo y registra las adiciones en un pedido nuevo.';
+
+/**
+ * QUI-1224 — unidades por paquete de una línea guardada con presentación, o 1.
+ * Las líneas pesadas o con precio por N unidades también guardan
+ * `stock_units_consumed`, pero no cuentan paquetes.
+ */
+function savedPackSize(row: {
+  applied_price_tier_id?: unknown;
+  stock_units_consumed?: unknown;
+  quantity?: unknown;
+  weight?: unknown;
+  price_unit_quantity?: unknown;
+}): number {
+  if (row.applied_price_tier_id == null || Number(row.weight ?? 0) > 0) return 1;
+  if (Number(row.price_unit_quantity ?? 1) > 1) return 1;
+  const size = Number(row.stock_units_consumed ?? 0) / Number(row.quantity ?? 0);
+  return Number.isInteger(size) && size > 1 ? size : 1;
+}
 
 export interface PromotionTierProgress {
   promotion_id: number;
@@ -1003,12 +1023,42 @@ export class PosCartService {
     return this.hydrateOrderState(order, true);
   }
 
+  private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
+    return this.restorablePresentations(order).pipe(
+      switchMap((tierIds) => this.hydrateOrderLines(order, commit, tierIds)),
+    );
+  }
+
+  /**
+   * QUI-1224 — presentaciones guardadas en la orden que se pueden volver a
+   * enviar. El servidor rechaza la orden completa si una línea trae una lista
+   * desactivada o si quien edita no tiene permiso para aplicarla.
+   */
+  private restorablePresentations(order: any): Observable<ReadonlySet<number>> {
+    const none: ReadonlySet<number> = new Set<number>();
+    const rows: any[] = order?.order_items ?? [];
+    if (!rows.some((row) => savedPackSize(row) > 1)) return of(none);
+    const canApply =
+      this.authFacade.hasPermission('store:products:apply_pricing_tier') ||
+      this.authFacade.isOwner() ||
+      this.authFacade.hasAnyRole(['super_admin', 'SUPER_ADMIN']);
+    if (!canApply) return of(none);
+    return this.priceTierCache.getActiveTiers().pipe(
+      take(1),
+      map((tiers) => new Set(tiers.map((tier) => Number(tier.id)))),
+    );
+  }
+
   /**
    * Body of `loadFromOrder`. `commit: false` builds the state without
    * touching `cartState` (QUI-649: the station-booking adoption keeps the
    * local cart live until the order holds every line).
    */
-  private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
+  private hydrateOrderLines(
+    order: any,
+    commit: boolean,
+    presentationTierIds: ReadonlySet<number>,
+  ): Observable<CartState> {
     if (!order?.order_items || order.order_items.length === 0) {
       // Even on an empty order, persist the linked order metadata so the editor
       // can navigate back / stay in edit mode without losing context.
@@ -1062,7 +1112,7 @@ export class PosCartService {
       // pushing it to the cartState signal, which left it stale and the
       // editor's cart empty. Mirror the fallback-path tap so the signal picks
       // up the value before the observable completes.
-      const built = this.buildLoadedCartState(order, initialItems);
+      const built = this.buildLoadedCartState(order, initialItems, presentationTierIds);
       if (commit) this.cartState.set(built);
       return of(built);
     }
@@ -1100,7 +1150,7 @@ export class PosCartService {
           throw this.buildHydrationError(stillMissing);
         }
 
-        return this.buildLoadedCartState(order, resolved);
+        return this.buildLoadedCartState(order, resolved, presentationTierIds);
       }),
       tap((newState) => {
         if (commit) this.cartState.set(newState);
@@ -1172,6 +1222,7 @@ export class PosCartService {
   private buildLoadedCartState(
     order: any,
     resolved: Array<{ item: any; product: Product | null }>,
+    presentationTierIds: ReadonlySet<number>,
   ): CartState {
     const discounts = this.mapOrderPromotionsToDiscounts(order);
     // QUI-649 (r3 P1-1) — `order.bookings` also lists cancelled bookings
@@ -1206,7 +1257,7 @@ export class PosCartService {
       bookingRows,
     );
     const cartItems: CartItem[] = resolved.map(({ item, product }, index) => {
-      const cartItem = this.mapOrderItemToCartItem(item, product);
+      const cartItem = this.mapOrderItemToCartItem(item, product, presentationTierIds);
       let matchedBooking = lineBookings[index];
 
       if (!matchedBooking && (item.notes || item.description)) {
@@ -1480,7 +1531,11 @@ export class PosCartService {
    * denormalized fields seed a synthetic Product stub the cart already
    * understands.
    */
-  private mapOrderItemToCartItem(item: any, product: Product | null): CartItem {
+  private mapOrderItemToCartItem(
+    item: any,
+    product: Product | null,
+    presentationTierIds: ReadonlySet<number>,
+  ): CartItem {
     const unitPrice = Number(item.unit_price ?? 0);
     const quantity = Number(item.quantity ?? 0);
     const totalPrice = Number(item.total_price ?? unitPrice * quantity);
@@ -1543,8 +1598,35 @@ export class PosCartService {
       item.fulfillment_destination === 'production'
         ? { fulfillmentChoice: item.fulfillment_destination }
         : {}),
+      ...this.mapOrderItemPresentation(item, cartProduct, presentationTierIds),
       ...this.mapOrderItemOptions(item, quantity),
     } as CartItem;
+  }
+
+  /**
+   * QUI-1224 — la caja guardada vuelve como caja, para que una unidad suelta no
+   * se le sume. Su lista solo se repone si se puede volver a enviar.
+   */
+  private mapOrderItemPresentation(
+    item: any,
+    product: Product,
+    presentationTierIds: ReadonlySet<number>,
+  ): Partial<CartItem> {
+    const packSize = savedPackSize(item);
+    if (packSize <= 1) return {};
+    const tierId = Number(item.applied_price_tier_id);
+    const assigned: Array<{ price_tier_id: number }> | undefined = (
+      product as { product_price_tier_assignments?: Array<{ price_tier_id: number }> }
+    ).product_price_tier_assignments;
+    const canSend =
+      presentationTierIds.has(tierId) &&
+      (assigned == null || assigned.some((row) => Number(row.price_tier_id) === tierId));
+    return {
+      is_package_unit: true,
+      units_per_package: packSize,
+      applied_price_tier_name: item.applied_price_tier_name_snapshot ?? null,
+      ...(canSend ? { applied_price_tier_id: tierId } : {}),
+    };
   }
 
   /**
@@ -2271,6 +2353,10 @@ export class PosCartService {
           ).toFixed(2),
         ),
         product_variant_id: it.variant_id ?? null,
+        // QUI-1224 — sin esto el servidor guarda la caja como una unidad suelta.
+        ...(isPresentationLine(it) && it.applied_price_tier_id != null
+          ? { applied_price_tier_id: it.applied_price_tier_id }
+          : {}),
         variant_sku: it.variant_sku ?? null,
         variant_attributes: it.variant_attributes ?? null,
         // Hotfix G — the note travels in `notes`; it is no longer copied into
@@ -3614,7 +3700,8 @@ export class PosCartService {
     // otra vez suma ahí; la unidad suelta nunca suma a un paquete.
     const loose = (item: CartItem): boolean =>
       !this.pendingPresentations.has(item.id) &&
-      this.getRequiredStockPerUnit(item.product, !!item.is_package_unit, item.units_per_package) === 1;
+      !isPresentationLine(item) &&
+      !(currentState.linkedOrderId != null && this.costsMoreThanLoose(item, request));
     if (request.scannedPriceTierId == null) return mergeableItems.find(loose);
     const scannedTierId = Number(request.scannedPriceTierId);
     return (
@@ -3627,6 +3714,25 @@ export class PosCartService {
         ? mergeableItems.find((item) => loose(item) && item.isPriceOverridden !== true)
         : undefined)
     );
+  }
+
+  /**
+   * QUI-1224 — en una orden guardada, una línea que vale más que la unidad de
+   * hoy puede ser una caja cuya presentación ya no está guardada: la unidad
+   * suelta abre su propia línea. Con precio escrito se compara el de catálogo.
+   */
+  private costsMoreThanLoose(item: CartItem, request: AddToCartRequest): boolean {
+    const loosePrice = this.resolveCatalogFinalUnitPrice(
+      request.product,
+      request.variant,
+      this.resolveUnitPrice(request.product, request.variant),
+    );
+    const linePrice =
+      (item.isPriceOverridden === true
+        ? (item.originalFinalPrice ?? item.finalPrice)
+        : item.finalPrice) - (item.option_delta ?? 0);
+    // Menos de $1 es redondeo de impuestos, no otra presentación.
+    return linePrice > loosePrice && differsByAtLeastCents(linePrice, loosePrice, 100);
   }
 
   /**
@@ -3864,7 +3970,7 @@ export class PosCartService {
       const maxQuantity = this.getMaxSellableQuantity(
         item.product,
         variant,
-        !!item.is_package_unit,
+        this.stockUnitsPerQuantity(item) > 1,
         item.units_per_package ?? null,
       );
       if (request.quantity > maxQuantity) {
@@ -4299,12 +4405,7 @@ export class PosCartService {
       );
 
       // Cajas y unidades sueltas van en líneas distintas: el inventario se suma.
-      const unitsOf = (item: CartItem): number =>
-        this.getRequiredStockPerUnit(
-          item.product,
-          !!item.is_package_unit,
-          item.units_per_package ?? null,
-        );
+      const unitsOf = (item: CartItem): number => this.stockUnitsPerQuantity(item);
       const inCart = this.cartState().items.filter(
         (item) =>
           item.product.id === request.product.id &&
@@ -4387,13 +4488,24 @@ export class PosCartService {
         Number(candidate.variant_id ?? 0) === Number(item.variant_id ?? 0),
       )
       .reduce((sum, candidate) =>
-        sum + candidate.quantity * this.getRequiredStockPerUnit(
-          candidate.product,
-          !!candidate.is_package_unit,
-          candidate.units_per_package ?? null,
-        ), 0);
+        sum + candidate.quantity * this.stockUnitsPerQuantity(candidate), 0);
     if (requested <= available) return null;
     return { requested, available };
+  }
+
+  /**
+   * Unidades de inventario por cada cantidad de la línea, para los avisos del
+   * POS. En una orden guardada la caja ya tiene sus unidades apartadas y no
+   * están en lo disponible: contarlas otra vez bloquearía ventas que sí caben.
+   * Ahí decide el servidor, que descuenta lo apartado por la propia orden.
+   */
+  stockUnitsPerQuantity(item: CartItem): number {
+    if (this.cartState().linkedOrderId != null) return 1;
+    return this.getRequiredStockPerUnit(
+      item.product,
+      !!item.is_package_unit,
+      item.units_per_package ?? null,
+    );
   }
 
   /**
