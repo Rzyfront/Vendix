@@ -139,6 +139,10 @@ model users {
   push_subscriptions         push_subscriptions[]
   platform_push_subscriptions platform_push_subscriptions[]
   notification_deliveries    notification_deliveries[]
+  platform_whatsapp_links platform_whatsapp_links[]
+  platform_whatsapp_link_codes platform_whatsapp_link_codes[]
+  platform_whatsapp_consents platform_whatsapp_consents[]
+  platform_whatsapp_messages platform_whatsapp_messages[]
   created_tickets            support_tickets[]            @relation("ticket_creator")
   assigned_tickets           support_tickets[]            @relation("ticket_assigned")
   uploaded_attachments       support_attachments[]        @relation("attachment_uploaded_by")
@@ -1272,6 +1276,10 @@ model stores {
   notification_subscriptions  notification_subscriptions[]
   push_subscriptions          push_subscriptions[]
   notification_deliveries     notification_deliveries[]
+  platform_whatsapp_link_codes platform_whatsapp_link_codes[]
+  platform_whatsapp_messages platform_whatsapp_messages[]
+  platform_whatsapp_store_settings platform_whatsapp_store_settings?
+  platform_whatsapp_usage platform_whatsapp_usage[]
   scheduled_reminders         scheduled_reminders[]
   support_tickets             support_tickets[]
   invoices                    invoices[]
@@ -6184,6 +6192,9 @@ enum notification_type_enum {
   import_needs_review
   import_completed
   import_undo_expiring
+  /// QUI-1380 — la tienda llegó al tope mensual de avisos por el WhatsApp de
+  /// Vendix; siguen correo y campana.
+  vendix_whatsapp_limit_reached
 }
 
 model notifications {
@@ -6245,6 +6256,8 @@ model notification_subscriptions {
   in_app     Boolean                @default(true)
   email      Boolean                @default(false)
   whatsapp   Boolean                @default(false)
+  /// QUI-1380 — «Enviar siempre»: sale también en el horario sin mensajes.
+  whatsapp_always Boolean           @default(false)
   created_at DateTime               @default(now()) @db.Timestamp(6)
   stores     stores                 @relation(fields: [store_id], references: [id], onDelete: Cascade)
   users      users                  @relation(fields: [user_id], references: [id], onDelete: Cascade)
@@ -6292,6 +6305,8 @@ model platform_push_subscriptions {
 enum notification_channel_enum {
   push
   email
+  /// QUI-1380 — WhatsApp propio de Vendix. Nunca el de una tienda.
+  vendix_whatsapp
 }
 
 enum notification_delivery_status_enum {
@@ -6334,6 +6349,193 @@ model notification_deliveries {
   @@index([status, next_attempt_at])
   @@index([store_id, created_at(sort: Desc)])
   @@index([notification_id])
+}
+
+enum platform_whatsapp_link_status_enum {
+  active
+  closed
+}
+
+enum platform_whatsapp_code_status_enum {
+  issued
+  received
+  confirmed
+  cancelled
+}
+
+enum platform_whatsapp_consent_action_enum {
+  granted
+  revoked
+  restored
+}
+
+enum platform_whatsapp_message_direction_enum {
+  inbound
+  outbound
+}
+
+enum platform_whatsapp_message_status_enum {
+  received
+  sending
+  sent
+  delivered
+  read
+  failed
+}
+
+/// QUI-1380 — celular de una persona conectado al WhatsApp de Vendix. Un activo
+/// por usuario y uno por celular (índices únicos parciales en la migración
+/// 20270505090100). `users.phone` nunca prueba identidad: solo esta tabla.
+model platform_whatsapp_links {
+  id            Int                                @id @default(autoincrement())
+  user_id       Int?
+  /// E.164.
+  phone         String                             @db.VarChar(20)
+  /// Identificador de Meta de la persona, cuando llega.
+  meta_user_id  String?                            @db.VarChar(191)
+  status        platform_whatsapp_link_status_enum @default(active)
+  /// self | admin | chat | replaced | not_me | stale | user_inactive
+  closed_reason String?                            @db.VarChar(20)
+  closed_at     DateTime?                          @db.Timestamp(6)
+  closed_by     Int?
+  /// BAJA: sin avisos hasta que escriba ALTA o los reactive en Vendix.
+  opted_out_at  DateTime?                          @db.Timestamp(6)
+  quiet_enabled Boolean                            @default(false)
+  /// `HH:MM`, hora de la tienda de cada aviso.
+  quiet_start   String                             @default("21:00") @db.VarChar(5)
+  quiet_end     String                             @default("07:00") @db.VarChar(5)
+  last_used_at  DateTime                           @default(now()) @db.Timestamp(6)
+  created_at    DateTime                           @default(now()) @db.Timestamp(6)
+  updated_at    DateTime                           @default(now()) @updatedAt @db.Timestamp(6)
+
+  user     users?                       @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  messages platform_whatsapp_messages[]
+
+  @@index([user_id, status])
+  @@index([phone, status])
+  @@index([meta_user_id])
+}
+
+/// Códigos de vinculación: solo la huella (sha256), 10 minutos, un uso.
+model platform_whatsapp_link_codes {
+  id                    Int                                @id @default(autoincrement())
+  user_id               Int?
+  store_id              Int?
+  code_hash             String                             @unique @db.Char(64)
+  status                platform_whatsapp_code_status_enum @default(issued)
+  consent_version       String                             @db.VarChar(20)
+  received_phone        String?                            @db.VarChar(20)
+  received_meta_user_id String?                            @db.VarChar(191)
+  received_at           DateTime?                          @db.Timestamp(6)
+  expires_at            DateTime                           @db.Timestamp(6)
+  created_at            DateTime                           @default(now()) @db.Timestamp(6)
+  updated_at            DateTime                           @default(now()) @updatedAt @db.Timestamp(6)
+
+  user  users?  @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  store stores? @relation(fields: [store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([user_id, created_at(sort: Desc)])
+  @@index([received_phone, status])
+}
+
+/// Prueba del permiso, la baja y el alta (Ley 1581). Solo se agregan filas.
+model platform_whatsapp_consents {
+  id           Int                                   @id @default(autoincrement())
+  user_id      Int?
+  link_id      Int?
+  action       platform_whatsapp_consent_action_enum
+  /// vendix | whatsapp
+  medium       String                                @db.VarChar(20)
+  phone        String                                @db.VarChar(20)
+  text_version String?                               @db.VarChar(20)
+  text         String?                               @db.Text
+  created_at   DateTime                              @default(now()) @db.Timestamp(6)
+
+  user users? @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([user_id, created_at(sort: Desc)])
+}
+
+/// Registro de mensajes del canal: estado y costo, nunca el texto ni secretos.
+model platform_whatsapp_messages {
+  id                  Int                                      @id @default(autoincrement())
+  direction           platform_whatsapp_message_direction_enum
+  provider_message_id String?                                  @unique @db.VarChar(191)
+  /// Un envío por referencia (`notice:<entrega>`): repetir no reenvía.
+  reference           String?                                  @unique @db.VarChar(191)
+  link_id             Int?
+  user_id             Int?
+  store_id            Int?
+  /// Huella del celular que escribió; sirve para limitar intentos.
+  sender_key          String?                                  @db.Char(64)
+  kind                String                                   @db.VarChar(40)
+  template_name       String?                                  @db.VarChar(120)
+  status              platform_whatsapp_message_status_enum
+  category            String?                                  @db.VarChar(20)
+  /// Primer día del mes al que se cargó en `platform_whatsapp_usage`.
+  period_start        DateTime?                                @db.Date
+  cost                Decimal                                  @default(0) @db.Decimal(12, 6)
+  error               String?                                  @db.VarChar(500)
+  /// Botones: referencia opaca que vence y lleva a una pantalla con sesión.
+  link_token          String?                                  @unique @db.VarChar(64)
+  link_path           String?                                  @db.VarChar(255)
+  link_expires_at     DateTime?                                @db.Timestamp(6)
+  created_at          DateTime                                 @default(now()) @db.Timestamp(6)
+  updated_at          DateTime                                 @default(now()) @updatedAt @db.Timestamp(6)
+
+  link  platform_whatsapp_links? @relation(fields: [link_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  user  users?                   @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  store stores?                  @relation(fields: [store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([store_id, created_at(sort: Desc)])
+  @@index([sender_key, kind, created_at])
+  @@index([link_id])
+  @@index([user_id])
+}
+
+/// Interruptor de la tienda (apagado sin fila), bloqueo y tope de Vendix.
+model platform_whatsapp_store_settings {
+  store_id      Int      @id
+  enabled       Boolean  @default(false)
+  /// Lo apaga el súper administrador para esta tienda.
+  blocked       Boolean  @default(false)
+  /// Tope propio de mensajes al mes; null = el general.
+  monthly_limit Int?
+  updated_by    Int?
+  created_at    DateTime @default(now()) @db.Timestamp(6)
+  updated_at    DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+}
+
+/// Mensajes y costo por tienda y mes (mes de Bogotá).
+model platform_whatsapp_usage {
+  store_id          Int
+  period_start      DateTime  @db.Date
+  messages          Int       @default(0)
+  cost              Decimal   @default(0) @db.Decimal(12, 6)
+  limit_notified_at DateTime? @db.Timestamp(6)
+  updated_at        DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([store_id, period_start])
+}
+
+/// Estado en Meta de las plantillas del canal.
+model platform_whatsapp_templates {
+  id               Int      @id @default(autoincrement())
+  name             String   @db.VarChar(120)
+  language         String   @db.VarChar(10)
+  /// Estado y categoría tal como los reporta Meta (`APPROVED`, `UTILITY`).
+  status           String   @db.VarChar(30)
+  category         String   @db.VarChar(20)
+  rejection_reason String?  @db.VarChar(500)
+  meta_template_id String?  @db.VarChar(64)
+  created_at       DateTime @default(now()) @db.Timestamp(6)
+  updated_at       DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  @@unique([name, language])
 }
 
 enum scheduled_reminder_status_enum {

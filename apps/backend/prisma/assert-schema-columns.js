@@ -593,6 +593,8 @@ const REQUIRED_COLUMNS = [
   'crm_conversations.wa_user_id',
   'crm_conversations.contact_username',
   'store_users.whatsapp_username',
+  // QUI-1380 (20270505090100): la leen la bandeja de avisos y su preferencia.
+  'notification_subscriptions.whatsapp_always',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -655,6 +657,14 @@ const REQUIRED_TABLES = [
   'workflow_entry_claims',
   // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
   'ar_collection_activities',
+  // QUI-1380 — WhatsApp propio de Vendix (20270505090100).
+  'platform_whatsapp_links',
+  'platform_whatsapp_link_codes',
+  'platform_whatsapp_consents',
+  'platform_whatsapp_messages',
+  'platform_whatsapp_store_settings',
+  'platform_whatsapp_usage',
+  'platform_whatsapp_templates',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */
@@ -697,7 +707,9 @@ const REQUIRED_ENUM_VALUES = {
   product_type_enum: ['manufactured', 'semi_finished'],
   // CRM PR 6: aviso del tope de SMS (20261106100300) y reclamo de la fila
   // antes de enviar (20261106100400).
-  notification_type_enum: ['crm_sms_spend_limit_reached'],
+  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached'],
+  // QUI-1380 (20270505090000).
+  notification_channel_enum: ['vendix_whatsapp'],
   crm_message_status_enum: ['sending'],
   // Transferencias: recepción parcial y cierre con pérdida (20261215090000).
   transfer_status_enum: ['partially_received', 'closed_with_loss'],
@@ -710,6 +722,9 @@ const REQUIRED_INDEXES = [
   'refunds_ar_payment_id_key',
   // QUI-1258: sin el índice único, dos eventos simultáneos entran dos veces.
   'workflow_entry_claims_store_id_definition_id_entity_entity_key',
+  // QUI-1380: un celular activo por usuario y un usuario por celular.
+  'platform_whatsapp_links_active_user_key',
+  'platform_whatsapp_links_active_phone_key',
 ];
 const REQUIRED_FOREIGN_KEYS = [
   'refunds_ar_payment_id_fkey',
