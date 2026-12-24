@@ -1,0 +1,131 @@
+import { PublicImagesListener } from './public-images.jobs';
+import { IMAGE_SIZES_RECIPE } from './image-sizes';
+import { PublicImagesService } from './public-images.service';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const sharp: typeof import('sharp').default = require('sharp');
+
+const KEY = 'organizations/acme-1/stores/centro-94/products/pizza.webp';
+const RECEIPT = 'organizations/acme-1/stores/centro-94/receipts/pago.webp';
+
+function setup(env: Record<string, string> = { PUBLIC_IMAGES_BASE_URL: 'https://img.example.com', PUBLIC_IMAGES_STORES: '94' }) {
+  const rows = new Map<string, any>();
+  const uploads: string[] = [];
+  const events: string[] = [];
+  const prisma = {
+    public_image_sizes: {
+      findUnique: jest.fn(async ({ where }) => rows.get(where.source_key) ?? null),
+      findMany: jest.fn(async ({ where }) => [...rows.values()].filter((r) => where.source_key.in.includes(r.source_key))),
+      upsert: jest.fn(async ({ where, create, update }) => {
+        events.push('row');
+        rows.set(where.source_key, rows.has(where.source_key) ? { ...rows.get(where.source_key), ...update } : create);
+      }),
+      deleteMany: jest.fn(async ({ where }) => rows.delete(where.source_key)),
+    },
+  };
+  const s3 = {
+    downloadFile: jest.fn(async () => sharp({ create: { width: 900, height: 600, channels: 3, background: '#a33' } }).webp().toBuffer()),
+    uploadPublicImage: jest.fn(async (key: string) => { events.push('file'); uploads.push(key); }),
+    deleteFile: jest.fn(async (_key: string) => undefined),
+  };
+  const service = new PublicImagesService(prisma as any, s3 as any, { get: (k: string) => env[k] } as any);
+  return { service, prisma, s3, rows, uploads, events };
+}
+
+describe('PublicImagesService', () => {
+  it('crea los tamaños en la carpeta pública y anuncia la imagen al final', async () => {
+    const { service, uploads, rows, events } = setup();
+    const result = await service.generate(KEY);
+    expect(result.status).toBe('created');
+    const { hash } = rows.get(KEY);
+    expect(uploads).toEqual([160, 320, 480, 800, 900].map((w) => `public/img/${hash}/${w}.webp`));
+    expect(events[events.length - 1]).toBe('row');
+    expect(rows.get(KEY)).toMatchObject({ store_id: 94, recipe: IMAGE_SIZES_RECIPE, width: 900, height: 600 });
+  });
+
+  it('repetir no vuelve a convertir; la original nunca se borra ni se reescribe', async () => {
+    const { service, s3 } = setup();
+    await service.generate(KEY);
+    const written = s3.uploadPublicImage.mock.calls.length;
+    expect(await service.generate(KEY)).toEqual({ status: 'ready' });
+    expect(s3.uploadPublicImage).toHaveBeenCalledTimes(written);
+    expect(s3.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('un comprobante no se lee ni se publica', async () => {
+    const { service, s3 } = setup();
+    expect((await service.generate(RECEIPT, { usedByProduct: true })).status).toBe('skipped');
+    expect(s3.downloadFile).not.toHaveBeenCalled();
+    expect(s3.uploadPublicImage).not.toHaveBeenCalled();
+  });
+
+  it('si falla una subida no queda anunciada', async () => {
+    const { service, s3, rows } = setup();
+    s3.uploadPublicImage.mockRejectedValueOnce(new Error('red'));
+    await expect(service.generate(KEY)).rejects.toThrow('red');
+    expect(rows.size).toBe(0);
+  });
+
+  it('un archivo que ya no existe o está dañado se deja como está', async () => {
+    const { service, s3 } = setup();
+    s3.downloadFile.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'NoSuchKey' }));
+    expect((await service.generate(KEY)).status).toBe('skipped');
+    s3.downloadFile.mockResolvedValueOnce(Buffer.from('roto'));
+    expect((await service.generate(KEY)).status).toBe('skipped');
+  });
+
+  it('describe entrega el enlace por tamaño solo de tiendas encendidas', async () => {
+    const { service, rows } = setup();
+    await service.generate(KEY);
+    const other = KEY.replace('centro-94', 'norte-12');
+    await service.generate(other);
+    const found = await service.describe([KEY, other, RECEIPT]);
+    expect([...found.keys()]).toEqual([KEY]);
+    expect(found.get(KEY)).toEqual({
+      base: `https://img.example.com/img/${rows.get(KEY).hash}/`,
+      widths: rows.get(KEY).widths,
+      width: 900,
+      height: 600,
+    });
+  });
+
+  it('sin dominio configurado no consulta nada', async () => {
+    const { service, prisma } = setup({});
+    expect((await service.describe([KEY])).size).toBe(0);
+    expect(prisma.public_image_sizes.findMany).not.toHaveBeenCalled();
+  });
+
+  it('al borrar la original se quita su copia pública', async () => {
+    const { service, s3, rows } = setup();
+    await service.generate(KEY);
+    const { hash, widths } = rows.get(KEY);
+    await service.remove(KEY);
+    expect(rows.size).toBe(0);
+    expect(s3.deleteFile.mock.calls.map(([key]) => key)).toEqual(widths.map((w: number) => `public/img/${hash}/${w}.webp`));
+  });
+});
+
+describe('PublicImagesListener', () => {
+  const listener = (env?: Record<string, string>) => {
+    const { service } = setup(env);
+    const queue = { add: jest.fn().mockResolvedValue(undefined) };
+    return { queue, listener: new PublicImagesListener(queue as any, service) };
+  };
+
+  it('encola solo imágenes permitidas de tiendas encendidas', async () => {
+    const { queue, listener: on } = listener();
+    await on.onUploaded({ key: RECEIPT });
+    await on.onUploaded({ key: KEY.replace('centro-94', 'norte-12') });
+    expect(queue.add).not.toHaveBeenCalled();
+    await on.onUploaded({ key: KEY });
+    expect(queue.add).toHaveBeenCalledWith('build', { key: KEY }, expect.objectContaining({ attempts: 3 }));
+  });
+
+  it('apagado no encola, y un fallo de la cola no llega a quien sube', async () => {
+    const off = listener({});
+    await off.listener.onUploaded({ key: KEY });
+    expect(off.queue.add).not.toHaveBeenCalled();
+    const on = listener();
+    on.queue.add.mockRejectedValue(new Error('redis'));
+    await expect(on.listener.onUploaded({ key: KEY })).resolves.toBeUndefined();
+  });
+});

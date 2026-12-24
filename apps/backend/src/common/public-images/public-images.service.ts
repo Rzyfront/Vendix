@@ -1,0 +1,148 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { S3Service, isS3NotFoundError } from '../services/s3.service';
+import {
+  IMAGE_SIZES_RECIPE,
+  UnsupportedPublicImageError,
+  buildImageSizes,
+} from './image-sizes';
+import { PUBLIC_IMAGE_PREFIX, classifyPublicImage } from './public-image-policy';
+import { PublicImagesConfig, readPublicImagesConfig } from './public-images.config';
+
+/** Lo que recibe la pantalla: el enlace de cada tamaño es `base + ancho + .webp`. */
+export interface PublicImageSizes {
+  base: string;
+  widths: number[];
+  width: number;
+  height: number;
+}
+
+export type GenerateResult =
+  /** Tamaños creados. */
+  | { status: 'created'; source_bytes: number; sizes: { width: number; bytes: number }[] }
+  /** Ya estaban creados con la receta actual. */
+  | { status: 'ready' }
+  /** Fuera de la lista permitida, sin archivo o imposible de convertir. */
+  | { status: 'skipped'; reason: string };
+
+/**
+ * Copias públicas de las imágenes de la tienda: varios anchos en WebP, con la
+ * huella del contenido en el enlace. La imagen original no se toca y sigue
+ * privada; si no hay copia, la pantalla usa el enlace firmado de siempre.
+ */
+@Injectable()
+export class PublicImagesService {
+  private readonly logger = new Logger(PublicImagesService.name);
+  readonly config: PublicImagesConfig;
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly s3: S3Service,
+    config: ConfigService,
+  ) {
+    this.config = readPublicImagesConfig((name) => config.get<string>(name));
+  }
+
+  /** Tamaños disponibles por ruta de S3. Solo incluye las que tienen copia. */
+  async describe(keys: Iterable<string>): Promise<Map<string, PublicImageSizes>> {
+    const found = new Map<string, PublicImageSizes>();
+    const { base_url } = this.config;
+    if (!base_url) return found;
+    const wanted = [...new Set(keys)].filter((key) => {
+      const image = classifyPublicImage(key, { usedByProduct: true });
+      return image && this.config.allows(image.store_id);
+    });
+    if (wanted.length === 0) return found;
+    const rows = await this.prisma.public_image_sizes.findMany({
+      where: { source_key: { in: wanted } },
+      select: { source_key: true, hash: true, width: true, height: true, widths: true },
+    });
+    for (const row of rows) {
+      found.set(row.source_key, {
+        // CloudFront antepone `/public`: su origen no alcanza otra carpeta.
+        base: `${base_url}/img/${row.hash}/`,
+        widths: row.widths,
+        width: row.width,
+        height: row.height,
+      });
+    }
+    return found;
+  }
+
+  /** Crea los tamaños de una imagen. Repetirlo no duplica ni toca la original. */
+  async generate(
+    key: string,
+    options: { usedByProduct?: boolean; force?: boolean } = {},
+  ): Promise<GenerateResult> {
+    const image = classifyPublicImage(key, options);
+    if (!image) return { status: 'skipped', reason: 'fuera de la lista permitida' };
+    if (!options.force) {
+      const row = await this.prisma.public_image_sizes.findUnique({
+        where: { source_key: key },
+        select: { recipe: true },
+      });
+      if (row?.recipe === IMAGE_SIZES_RECIPE) return { status: 'ready' };
+    }
+
+    let source: Buffer;
+    try {
+      source = await this.s3.downloadFile(key);
+    } catch (error) {
+      if (isS3NotFoundError(error)) return { status: 'skipped', reason: 'el archivo ya no existe' };
+      throw error;
+    }
+
+    try {
+      const built = await buildImageSizes(key, source, image.kind);
+      for (const file of built.files) {
+        await this.s3.uploadPublicImage(
+          `${PUBLIC_IMAGE_PREFIX}${built.hash}/${file.width}.webp`,
+          file.buffer,
+        );
+      }
+      // La fila va al final: solo se anuncia lo que ya está completo.
+      const data = {
+        store_id: image.store_id,
+        recipe: IMAGE_SIZES_RECIPE,
+        hash: built.hash,
+        width: built.width,
+        height: built.height,
+        widths: built.files.map((file) => file.width),
+      };
+      await this.prisma.public_image_sizes.upsert({
+        where: { source_key: key },
+        create: { source_key: key, ...data },
+        update: data,
+      });
+      return {
+        status: 'created',
+        source_bytes: source.length,
+        sizes: built.files.map((file) => ({ width: file.width, bytes: file.buffer.length })),
+      };
+    } catch (error) {
+      if (error instanceof UnsupportedPublicImageError) {
+        return { status: 'skipped', reason: error.message };
+      }
+      throw error;
+    }
+  }
+
+  /** Quita la copia pública cuando se borra la imagen original. */
+  async remove(key: string): Promise<void> {
+    const row = await this.prisma.public_image_sizes.findUnique({
+      where: { source_key: key },
+      select: { hash: true, widths: true },
+    });
+    if (!row) return;
+    await this.prisma.public_image_sizes.deleteMany({ where: { source_key: key } });
+    const results = await Promise.allSettled(
+      row.widths.map((width) =>
+        this.s3.deleteFile(`${PUBLIC_IMAGE_PREFIX}${row.hash}/${width}.webp`),
+      ),
+    );
+    if (results.some((result) => result.status === 'rejected')) {
+      this.logger.warn(`Quedaron tamaños públicos sin borrar en ${row.hash}`);
+    }
+  }
+}

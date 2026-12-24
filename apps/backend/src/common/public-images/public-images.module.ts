@@ -1,0 +1,27 @@
+import { BullModule } from '@nestjs/bullmq';
+import { Global, Module } from '@nestjs/common';
+import { PrismaModule } from '../../prisma/prisma.module';
+import { S3Module } from '../services/s3.module';
+import { ImageSizesInterceptor } from './image-sizes.interceptor';
+import {
+  PUBLIC_IMAGE_QUEUE,
+  PublicImagesListener,
+  PublicImagesNightlyJob,
+  PublicImagesProcessor,
+} from './public-images.jobs';
+import { PublicImagesService } from './public-images.service';
+
+/** Global: los controladores de la tienda usan `ImageSizesInterceptor`. */
+@Global()
+@Module({
+  imports: [PrismaModule, S3Module, BullModule.registerQueue({ name: PUBLIC_IMAGE_QUEUE })],
+  providers: [
+    PublicImagesService,
+    ImageSizesInterceptor,
+    PublicImagesListener,
+    PublicImagesProcessor,
+    PublicImagesNightlyJob,
+  ],
+  exports: [PublicImagesService, ImageSizesInterceptor],
+})
+export class PublicImagesModule {}

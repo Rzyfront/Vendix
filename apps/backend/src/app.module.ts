@@ -54,6 +54,7 @@ import { DnsModule } from './common/services/dns/dns.module';
 import { CorsModule } from './common/cors/cors.module';
 import { BlocklistModule } from './common/services/blocklist/blocklist.module';
 import { RateLimitModule } from './common/services/rate-limit/rate-limit.module';
+import { PublicImagesModule } from './common/public-images/public-images.module';
 import { AiScanJobsModule } from './common/ai-scan-jobs';
 import { PlatformIncidentsModule } from './common/incidents/platform-incidents.module';
 import { PlatformAlertsModule } from './common/platform-alerts/platform-alerts.module';
@@ -188,6 +189,7 @@ function resolveThrottleSetting(
     BlocklistModule,
     RateLimitModule,
     AiScanJobsModule,
+    PublicImagesModule,
     PlatformIncidentsModule,
     PlatformAlertsModule,
   ],

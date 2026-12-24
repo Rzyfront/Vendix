@@ -1,5 +1,6 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   S3Client,
   PutObjectCommand,
@@ -36,6 +37,11 @@ import {
   isSafeS3Key,
 } from '../helpers/s3-url.helper';
 import { S3PathHelper } from '../helpers/s3-path.helper';
+
+/** Se emite al guardar una imagen optimizada: `{ key }`. */
+export const S3_IMAGE_UPLOADED = 's3.image.uploaded';
+/** Se emite al borrar un archivo: `{ key }`. */
+export const S3_FILE_DELETED = 's3.file.deleted';
 
 /**
  * `true` only when S3 says the object does not exist (`NoSuchKey` on GET,
@@ -91,6 +97,7 @@ export class S3Service {
   constructor(
     private readonly configService: ConfigService,
     private readonly s3PathHelper: S3PathHelper,
+    @Optional() private readonly events?: EventEmitter2,
   ) {
     const region = this.configService.get<string>('AWS_REGION') || 'us-east-1';
     const accessKeyId = this.configService.get<string>('AWS_ACCESS_KEY_ID');
@@ -143,6 +150,8 @@ export class S3Service {
         const metadata = await sharp(file).metadata();
         const isAlreadyOptimal =
           metadata.format === 'webp' &&
+          // Con EXIF se procesa: puede venir girada o traer la ubicación GPS.
+          !metadata.exif &&
           (metadata.width ?? 0) <= preset.maxWidth &&
           (metadata.height ?? 0) <= preset.maxHeight;
 
@@ -158,12 +167,15 @@ export class S3Service {
             );
           }
 
+          this.events?.emit(S3_IMAGE_UPLOADED, { key: mainKey });
           return { key: mainKey, thumbKey };
         }
       }
 
       // Optimize main image using context-specific preset
+      // `rotate()` aplica la orientación EXIF: las fotos de celular salen derechas.
       const optimizedMain = await sharp(file)
+        .rotate()
         .resize(preset.maxWidth, preset.maxHeight, {
           fit: preset.fit,
           withoutEnlargement: true,
@@ -182,6 +194,7 @@ export class S3Service {
         );
       }
 
+      this.events?.emit(S3_IMAGE_UPLOADED, { key: mainKey });
       return { key: mainKey, thumbKey };
     } catch (error) {
       this.logger.error(`Error processing/uploading image: ${error.message}`);
@@ -244,6 +257,26 @@ export class S3Service {
     }
   }
 
+  /**
+   * Guarda un tamaño público de una imagen (WebP). Solo acepta la carpeta que
+   * lee el dominio de imágenes; el nombre lleva la huella del contenido, por
+   * eso el navegador lo puede recordar un año.
+   */
+  async uploadPublicImage(key: string, body: Buffer): Promise<void> {
+    if (!key.startsWith('public/img/') || !isSafeS3Key(key)) {
+      throw new BadRequestException('Public images must live under public/img/');
+    }
+    await this.s3Client.send(
+      new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+        Body: body,
+        ContentType: 'image/webp',
+        CacheControl: 'public, max-age=31536000, immutable',
+      }),
+    );
+  }
+
   private async uploadToS3(
     file: Buffer,
     key: string,
@@ -273,6 +306,7 @@ export class S3Service {
     },
   ): Promise<string> {
     const optimizedThumb = await sharp(file)
+      .rotate()
       .resize(thumbPreset.width, thumbPreset.height, { fit: thumbPreset.fit })
       .webp({ quality: thumbPreset.quality })
       .toBuffer();
@@ -619,6 +653,7 @@ export class S3Service {
           ? `File version deleted successfully: ${key} (${versionId})`
           : `File deleted successfully: ${key}`,
       );
+      if (!versionId) this.events?.emit(S3_FILE_DELETED, { key });
     } catch (error) {
       this.logger.error(`Error deleting file from S3: ${error.message}`);
       throw error;

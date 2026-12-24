@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Header } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Header, UseInterceptors } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { Throttle } from '@nestjs/throttler';
 import { CatalogService } from './catalog.service';
 import { ServicePlanPublicService } from './service-plan-public.service';
@@ -7,6 +8,7 @@ import { PlanQuoteDto } from './dto/plan-quote.dto';
 import { Public } from '@common/decorators/public.decorator';
 
 @Controller('ecommerce/catalog')
+@UseInterceptors(ImageSizesInterceptor)
 export class CatalogController {
   constructor(
     private readonly catalog_service: CatalogService,

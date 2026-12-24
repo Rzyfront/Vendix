@@ -1,0 +1,220 @@
+import { extractS3KeyFromUrl } from '../helpers/s3-url.helper';
+import { buildImageSizes } from './image-sizes';
+import { classifyPublicImage } from './public-image-policy';
+import type { GenerateResult } from './public-images.service';
+
+/** Imagen que alguna pantalla pública usa hoy. */
+export interface PublicImageReference {
+  key: string;
+  used_by_product: boolean;
+}
+
+type StoreRow = { store_id: number | null };
+
+/** Parte de Prisma que usa el listado (la API y el comando pasan la suya). */
+export interface PublicImageReferenceDb {
+  product_images: {
+    findMany(args: object): Promise<{ id: number; image_url: string | null }[]>;
+  };
+  categories: { findMany(args: object): Promise<{ image_url: string | null }[]> };
+  brands: { findMany(args: object): Promise<{ logo_url: string | null }[]> };
+  stores: { findMany(args: object): Promise<{ logo_url: string | null }[]> };
+  store_settings: { findMany(args: object): Promise<{ settings: unknown }[]> };
+  lodging_unit_types: { findMany(args: object): Promise<{ images: string[] }[]> };
+  public_image_sizes: {
+    findMany(args: object): Promise<({ source_key: string; recipe: string } & StoreRow)[]>;
+  };
+}
+
+const PAGE = 1000;
+
+/** Banners y logo guardados en la configuración de la tienda en línea. */
+function settingsImages(settings: unknown): unknown[] {
+  const s = settings as {
+    branding?: { logo_url?: unknown };
+    ecommerce?: {
+      inicio?: { logo_url?: unknown };
+      slider?: { photos?: { url?: unknown }[] };
+    };
+  } | null;
+  const photos = s?.ecommerce?.slider?.photos;
+  return [
+    s?.branding?.logo_url,
+    s?.ecommerce?.inicio?.logo_url,
+    ...(Array.isArray(photos) ? photos.map((photo) => photo?.url) : []),
+  ];
+}
+
+/**
+ * Lista, sin repetir, las imágenes que muestran las pantallas públicas de esas
+ * tiendas (`null` = todas). Parte de la base y no de las carpetas de S3: así
+ * no se publica un archivo que nadie muestra.
+ */
+export async function listPublicImageReferences(
+  db: PublicImageReferenceDb,
+  bucket: string,
+  store_ids: number[] | null,
+): Promise<PublicImageReference[]> {
+  const found = new Map<string, boolean>();
+  const add = (value: unknown, used_by_product = false) => {
+    if (typeof value !== 'string') return;
+    const key = extractS3KeyFromUrl(value, bucket);
+    if (!key || /^(https?|data):/i.test(key)) return;
+    found.set(key, used_by_product || (found.get(key) ?? false));
+  };
+  const store = store_ids ? { store_id: { in: store_ids } } : {};
+
+  for (let last = 0; ; ) {
+    const rows = await db.product_images.findMany({
+      where: { id: { gt: last }, products: { is: store } },
+      select: { id: true, image_url: true },
+      orderBy: { id: 'asc' },
+      take: PAGE,
+    });
+    rows.forEach((row) => add(row.image_url, true));
+    if (rows.length < PAGE) break;
+    last = rows[rows.length - 1].id;
+  }
+  const [categories, brands, stores, settings, rooms] = [
+    await db.categories.findMany({ where: { ...store, image_url: { not: null } }, select: { image_url: true } }),
+    await db.brands.findMany({ where: { ...store, logo_url: { not: null } }, select: { logo_url: true } }),
+    await db.stores.findMany({
+      where: { ...(store_ids ? { id: { in: store_ids } } : {}), logo_url: { not: null } },
+      select: { logo_url: true },
+    }),
+    await db.store_settings.findMany({ where: store, select: { settings: true } }),
+    await db.lodging_unit_types.findMany({ where: store, select: { images: true } }),
+  ];
+  categories.forEach((row) => add(row.image_url));
+  brands.forEach((row) => add(row.logo_url));
+  stores.forEach((row) => add(row.logo_url));
+  settings.forEach((row) => settingsImages(row.settings).forEach((url) => add(url)));
+  rooms.forEach((row) => row.images.forEach((url) => add(url)));
+
+  return [...found].map(([key, used_by_product]) => ({ key, used_by_product }));
+}
+
+export interface BackfillOptions {
+  /** `null` = todas las tiendas. */
+  store_ids: number[] | null;
+  /** Sin esto solo se simula: no escribe nada. */
+  run: boolean;
+  /** Máximo de imágenes a convertir en esta corrida. */
+  limit?: number;
+  /** Descanso entre imágenes, para no frenar el servidor. */
+  pause_ms?: number;
+  /** Solo en simulación: cuántas pendientes se convierten en memoria para medir. */
+  sample?: number;
+}
+
+export interface BackfillReport {
+  simulated: boolean;
+  /** Imágenes distintas que usan las pantallas públicas. */
+  total: number;
+  /** Fuera de la lista permitida: siguen como hoy. */
+  not_allowed: number;
+  already_done: number;
+  pending: number;
+  converted: number;
+  skipped: { key: string; reason: string }[];
+  failed: { key: string; reason: string }[];
+  /** Peso de las originales convertidas o medidas. */
+  source_bytes: number;
+  /** Peso del tamaño de tarjeta (480 px o el mayor disponible). */
+  card_bytes: number;
+  /** Peso de todos los tamaños creados. */
+  stored_bytes: number;
+  measured: number;
+  stopped: boolean;
+}
+
+export interface BackfillDeps {
+  db: PublicImageReferenceDb;
+  bucket: string;
+  recipe: string;
+  generate(key: string, options: { usedByProduct: boolean }): Promise<GenerateResult>;
+  download(key: string): Promise<Buffer>;
+  log?(message: string): void;
+  /** `true` = terminar la imagen en curso y parar (se retoma repitiendo). */
+  shouldStop?(): boolean;
+}
+
+const cardBytes = (sizes: { width: number; bytes: number }[]) =>
+  (sizes.find((size) => size.width >= 480) ?? sizes[sizes.length - 1]).bytes;
+
+/**
+ * Convierte las imágenes actuales, una por una. Se puede cortar y repetir: lo
+ * ya hecho se salta. Nunca borra ni reemplaza la original.
+ */
+export async function backfillPublicImages(
+  deps: BackfillDeps,
+  options: BackfillOptions,
+): Promise<BackfillReport> {
+  const { db, log = () => undefined } = deps;
+  const references = await listPublicImageReferences(db, deps.bucket, options.store_ids);
+  const allowed = references.filter((ref) =>
+    classifyPublicImage(ref.key, { usedByProduct: ref.used_by_product }),
+  );
+  const done = new Set<string>();
+  for (let i = 0; i < allowed.length; i += PAGE) {
+    const rows = await db.public_image_sizes.findMany({
+      where: { source_key: { in: allowed.slice(i, i + PAGE).map((ref) => ref.key) } },
+      select: { source_key: true, recipe: true, store_id: true },
+    });
+    rows.filter((row) => row.recipe === deps.recipe).forEach((row) => done.add(row.source_key));
+  }
+  const pending = allowed.filter((ref) => !done.has(ref.key));
+
+  const report: BackfillReport = {
+    simulated: !options.run,
+    total: references.length,
+    not_allowed: references.length - allowed.length,
+    already_done: done.size,
+    pending: pending.length,
+    converted: 0,
+    skipped: [],
+    failed: [],
+    source_bytes: 0,
+    card_bytes: 0,
+    stored_bytes: 0,
+    measured: 0,
+    stopped: false,
+  };
+  const measure = (source_bytes: number, sizes: { width: number; bytes: number }[]) => {
+    report.measured += 1;
+    report.source_bytes += source_bytes;
+    report.card_bytes += cardBytes(sizes);
+    report.stored_bytes += sizes.reduce((sum, size) => sum + size.bytes, 0);
+  };
+  const max = options.run ? (options.limit ?? Infinity) : (options.sample ?? 0);
+
+  for (const ref of pending) {
+    if ((options.run ? report.converted : report.measured) >= max) break;
+    if (deps.shouldStop?.()) {
+      report.stopped = true;
+      break;
+    }
+    try {
+      if (options.run) {
+        const result = await deps.generate(ref.key, { usedByProduct: ref.used_by_product });
+        if (result.status === 'created') {
+          report.converted += 1;
+          measure(result.source_bytes, result.sizes);
+          if (report.converted % 50 === 0) log(`${report.converted} de ${pending.length} convertidas`);
+        } else if (result.status === 'skipped') {
+          report.skipped.push({ key: ref.key, reason: result.reason });
+        }
+      } else {
+        const image = classifyPublicImage(ref.key, { usedByProduct: ref.used_by_product })!;
+        const source = await deps.download(ref.key);
+        const built = await buildImageSizes(ref.key, source, image.kind);
+        measure(source.length, built.files.map((f) => ({ width: f.width, bytes: f.buffer.length })));
+      }
+    } catch (error) {
+      // Una imagen con problemas no detiene el lote: se sigue viendo como hoy.
+      report.failed.push({ key: ref.key, reason: (error as Error)?.message ?? String(error) });
+    }
+    if (options.pause_ms) await new Promise((resolve) => setTimeout(resolve, options.pause_ms));
+  }
+  return report;
+}
