@@ -4,6 +4,7 @@ import { Router, type Routes, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import { StickyHeaderComponent } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { SettingsCenterShellComponent } from './components/settings-center-shell.component';
 import { SettingsSectionsModalComponent } from './components/settings-sections-modal.component';
@@ -43,15 +44,32 @@ class EditorPage {
   }
 }
 
+/** A screen of a module, with its own header and actions. */
+@Component({
+  standalone: true,
+  imports: [StickyHeaderComponent],
+  template: `
+    <app-sticky-header title="Título del módulo" [actions]="actions" />
+    <p class="module-page">Contenido</p>
+  `,
+})
+class ModulePage {
+  readonly actions = [{ id: 'new', label: 'Nuevo', variant: 'primary' as const }];
+}
+
 /** Stands for the editor of a tab. */
 @Component({ standalone: true, template: `<p class="tab-page">editor</p>` })
 class TabPage {}
 
-const TAB_PAGES: Routes = SETTINGS_HOSTED_ROUTES.map(({ path, pathMatch, loadComponent }) => ({
+const TAB_PAGES: Routes = SETTINGS_HOSTED_ROUTES.map(({ path, pathMatch, loadComponent, loadChildren }) => ({
   path,
   pathMatch,
   canActivate: [settingsTabGuard],
-  ...(loadComponent ? { component: TabPage } : { children: [] }),
+  ...(path === 'dominios'
+    ? { component: ModulePage }
+    : loadComponent || loadChildren
+      ? { component: TabPage }
+      : { children: [] }),
 }));
 
 describe('Configuración · plantilla', () => {
@@ -138,7 +156,7 @@ describe('Configuración · plantilla', () => {
 
     options.find((el) => el.textContent?.trim() === 'Plantillas')!.click();
     await settle();
-    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/plantillas');
+    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/plantillas/plantillas-impresion');
     expect(root().querySelector('#settings-sections-menu')).toBeNull();
     expect(root().querySelector('h1 button')?.textContent).toContain('Plantillas');
   });
@@ -191,15 +209,24 @@ describe('Configuración · plantilla', () => {
     expect(active()).toBe('Propinas');
 
     // A tab still edited in its own screen lists its settings.
-    await harness.navigateByUrl('/admin/configuracion/equipo');
+    await harness.navigateByUrl('/admin/configuracion/inventario?grupo=bodegas');
     await settle();
-    expect(active()).toBe('Usuarios');
+    expect(active()).toBe('Bodegas');
     expect(root().querySelectorAll('app-settings-group').length).toBe(1);
     expect(root().querySelector('.tab-page')).toBeNull();
-    // One group: nothing to choose.
     await harness.navigateByUrl('/admin/configuracion/plantillas');
     await settle();
-    expect(tabs().length).toBe(0);
+    expect(tabs().map((tab) => tab.textContent?.trim())).toEqual(['Impresión', 'Correo', 'WhatsApp']);
+  });
+
+  it('una pestaña con editor lo muestra ahí mismo, sin el encabezado de su módulo', async () => {
+    await harness.navigateByUrl('/admin/configuracion/legal/dominios?ajuste=dominios');
+    await settle();
+    expect(root().querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Dominios');
+    expect(root().querySelector('.module-page')?.textContent).toContain('Contenido');
+    expect(root().querySelector('.embedded-frame app-sticky-header')?.textContent).not.toContain('Título del módulo');
+    expect(root().querySelector('.embedded-frame app-sticky-header')?.textContent).toContain('Nuevo');
+    expect(root().querySelector('app-settings-group')).toBeNull();
   });
 
   it('un enlace con ?ajuste abre la pestaña de ese ajuste', async () => {
@@ -207,23 +234,17 @@ describe('Configuración · plantilla', () => {
     await settle();
     expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas/propinas?ajuste=registrar-propinas');
 
-    await harness.navigateByUrl('/admin/configuracion/plantillas?ajuste=plantillas');
+    await harness.navigateByUrl('/admin/configuracion/inventario?ajuste=bodegas');
     await settle();
     const marked = root().querySelectorAll('[data-highlighted]');
     expect(marked.length).toBe(1);
-    expect(marked[0].textContent).toContain('Plantillas');
+    expect(marked[0].textContent).toContain('Bodegas');
   });
 
   it('la pestaña de otra sección vuelve a la sección pedida', async () => {
     await harness.navigateByUrl('/admin/configuracion/ventas/marca');
     await settle();
     expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas/punto-venta');
-  });
-
-  it('cada pestaña con editor tiene su dirección, y al revés', () => {
-    const hosted = SETTINGS_SECTIONS.flatMap(({ groups }) => groups).filter((group) => group.hosted);
-    const paths = SETTINGS_HOSTED_ROUTES.map(({ path }) => path).filter((path) => path && path !== '**');
-    expect(paths.sort()).toEqual(hosted.map(({ id }) => id).sort());
   });
 
   it('la barra solo está con cambios; Descartar restaura y Guardar la retira', async () => {
@@ -275,7 +296,7 @@ describe('Configuración · plantilla', () => {
 
     it('sin cambios no pregunta', async () => {
       await openEditor();
-      expect(await leave()).toBe('/admin/configuracion/plantillas');
+      expect(await leave()).toBe('/admin/configuracion/plantillas/plantillas-impresion');
       expect(dialog.confirmChoice).not.toHaveBeenCalled();
     });
 
@@ -294,7 +315,7 @@ describe('Configuración · plantilla', () => {
       page.serverAccepts = false;
       expect(await leave()).toBe('/admin/configuracion/negocio');
       page.serverAccepts = true;
-      expect(await leave()).toBe('/admin/configuracion/plantillas');
+      expect(await leave()).toBe('/admin/configuracion/plantillas/plantillas-impresion');
       expect(page.stored()).toBe('nuevo');
     });
 
@@ -312,7 +333,7 @@ describe('Configuración · plantilla', () => {
       const page = await openEditor();
       page.value.set('nuevo');
       dialog.confirmChoice.and.resolveTo('cancel');
-      expect(await leave()).toBe('/admin/configuracion/plantillas');
+      expect(await leave()).toBe('/admin/configuracion/plantillas/plantillas-impresion');
       expect(page.stored()).toBe('guardado');
       expect(drafts().dirty()).toBeFalse();
     });

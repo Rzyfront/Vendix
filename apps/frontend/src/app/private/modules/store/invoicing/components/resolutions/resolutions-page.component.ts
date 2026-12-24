@@ -16,7 +16,9 @@ import { RecycledNumbersListComponent } from './recycled-numbers-list.component'
 import { ResolutionCreateComponent } from './resolution-create/resolution-create.component';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 
+import { EMBEDDED_FRAME } from '../../../../../../shared/components/sticky-header/embedded-frame.token';
 import {
+  AlertBannerComponent,
   CardComponent,
   ConfirmationModalComponent,
   StatsComponent,
@@ -74,6 +76,7 @@ type ResolutionStatus =
   selector: 'vendix-resolutions-page',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     CardComponent,
     ConfirmationModalComponent,
     ResolutionArchiveModalComponent,
@@ -130,6 +133,13 @@ type ResolutionStatus =
           ></app-stats>
         }
       </div>
+
+      <!-- Dentro de «Impuestos y numeración» las cifras no se ven: queda solo la que pide actuar -->
+      @if (embedded && stats().expiringSoon; as expiring) {
+        <app-alert-banner class="mb-3" variant="warning" tone="token" icon="clock">
+          {{ expiring === 1 ? '1 resolución vence' : expiring + ' resoluciones vencen' }} en los próximos 30 días
+        </app-alert-banner>
+      }
 
       <!-- Numeración vigente: qué serie toma hoy el generador por documento -->
       <div class="mb-3">
@@ -226,6 +236,7 @@ export class ResolutionsPageComponent {
   private destroyRef = inject(DestroyRef);
   private dianApi = inject(DianConfigApiService);
   private invoicingService = inject(InvoicingService);
+  protected readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
 
   // State via toSignal (con initialValue obligatorio)
   readonly resolutions = toSignal(this.store.select(selectResolutions), {
