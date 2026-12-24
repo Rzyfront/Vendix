@@ -219,6 +219,44 @@ describe('create_recipes', () => {
     expect(recipes.map((r) => r.product_id)).toEqual([2]);
   });
 
+  it.each([
+    ['la merma de la receta', (r: any) => (r.waste_percent = 5)],
+    ['la preparación', (r: any) => (r.preparation_notes = 'Asar 5 min')],
+    ['la unidad de rendimiento', (r: any) => (r.yield_unit = 'plato')],
+    ['el estado', (r: any) => (r.is_active = false)],
+    ['la merma de un ingrediente', (r: any) => (r.items[0].waste_percent = 3)],
+    ['la merma absoluta', (r: any) => (r.items[0].waste_absolute = 10)],
+    ['la nota de un ingrediente', (r: any) => (r.items[0].notes = 'Picar')],
+  ])('deshacer conserva la receta si cambiaron %s', async (_name, edit) => {
+    const { signed } = await propose([burger, lemonade]);
+    const handlerOutput = await tool.handler(signed, ctx);
+    edit(recipes[0]);
+    const said = await tool.compensate.undo({
+      args: signed,
+      snapshot: {},
+      handlerOutput,
+      context: ctx,
+    });
+    expect(said).toBe(
+      '1 receta eliminada. Siguen: Hamburguesa (la editaron después).',
+    );
+    expect(recipes.map((r) => r.product_id)).toEqual([1]);
+  });
+
+  it('si no se pudo releer la receta al crearla, deshacer no la borra a ciegas', async () => {
+    const { signed } = await propose([burger, lemonade]);
+    service.findOne.mockRejectedValueOnce(new Error('sin conexión'));
+    const handlerOutput = await tool.handler(signed, ctx);
+    const said = await tool.compensate.undo({
+      args: signed,
+      snapshot: {},
+      handlerOutput,
+      context: ctx,
+    });
+    expect(said).toContain('Hamburguesa (no pude comprobar si la editaron)');
+    expect(recipes).toHaveLength(1);
+  });
+
   it('más de 100 ingredientes en total se rechaza', async () => {
     const { preview } = await propose([
       {

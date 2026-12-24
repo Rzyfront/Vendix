@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -81,7 +82,7 @@ type PlanResult =
   | { ok: true; plan: RecipePlan }
   | { ok: false; message: string; nextStep?: string };
 
-/** Lo que define la receta: se firma en la tarjeta y se compara al deshacer. */
+/** Lo que define la receta: se firma en la tarjeta y se compara al aprobar. */
 interface RecipeShape {
   label: string;
   yields: number;
@@ -109,6 +110,48 @@ const sameShape = (
       JSON.stringify(sorted(b.ingredients))
   );
 };
+
+/** Lo que la persona puede cambiar en una receta y en sus ingredientes. */
+const RECIPE_FIELDS = [
+  'product_variant_id',
+  'yield_quantity',
+  'yield_unit',
+  'waste_percent',
+  'preparation_notes',
+  'is_active',
+  'code',
+  'version',
+  'status',
+];
+const ITEM_FIELDS = [
+  'component_product_id',
+  'quantity',
+  'waste_percent',
+  'waste_mode',
+  'waste_absolute',
+  'is_optional',
+  'notes',
+];
+
+/**
+ * Huella de la receta recién creada: si al deshacer es otra, alguien la editó y
+ * se conserva.
+ */
+function fingerprint(recipe: Record<string, any>): string {
+  const pick = (row: Record<string, any>, fields: string[]) =>
+    fields.map((field) => String(row[field] ?? ''));
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        pick(recipe, RECIPE_FIELDS),
+        (recipe.items as any[])
+          .map((row) => JSON.stringify(pick(row, ITEM_FIELDS)))
+          .sort(),
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 12);
+}
 
 const normalizeUnit = (value: string) =>
   value
@@ -522,19 +565,23 @@ export function createBulkRecipeTools(
       );
     }
     const recipes: Array<Record<string, unknown>> = [];
+    const prints: Record<string, string> = {};
     for (const { id, line } of created) {
       recipes.push({
         recipe_id: id,
         plato: line.label,
         ...(await readBack(
           () => recipesService.findOne(id),
-          (saved) => ({
-            activa: saved.is_active,
-            ingredientes: saved.items.map(
-              (row) =>
-                `${row.component_product.name}: ${quantityText(Number(row.quantity))} ${row.component_product.stock_uom?.code ?? row.component_product.stock_unit ?? 'unidad'}`,
-            ),
-          }),
+          (saved) => {
+            prints[id] = fingerprint(saved);
+            return {
+              activa: saved.is_active,
+              ingredientes: saved.items.map(
+                (row) =>
+                  `${row.component_product.name}: ${quantityText(Number(row.quantity))} ${row.component_product.stock_uom?.code ?? row.component_product.stock_unit ?? 'unidad'}`,
+              ),
+            };
+          },
           'la pantalla de Recetas',
         )),
       });
@@ -542,6 +589,7 @@ export function createBulkRecipeTools(
     return JSON.stringify({
       // De primeros a propósito: `undo` los lee aunque la respuesta se recorte.
       recipe_ids: created.map(({ id }) => id),
+      huellas: prints,
       summary: [
         `${created.length} de ${plural(plan.lines.length, 'receta quedó creada', 'recetas quedaron creadas')}`,
         failed.length ? `${failed.length} fallaron y NO se crearon` : '',
@@ -680,21 +728,17 @@ export function createBulkRecipeTools(
       },
       compensate: {
         label: 'Eliminar las recetas creadas',
-        capture: async (args, context) => {
-          const resolved = await resolvePlan(args, context.store_id);
-          if (!resolved.ok) return null;
-          return Object.fromEntries(
-            resolved.plan.lines.map((line) => [line.key, shapeOf(line)]),
-          );
-        },
-        undo: async ({ snapshot, handlerOutput }) => {
-          const shapes = snapshot as Record<string, RecipeShape>;
+        capture: async () => ({ delete_created: true }),
+        undo: async ({ handlerOutput }) => {
           const ids = (
             /"recipe_ids":\[([\d,]+)\]/.exec(handlerOutput)?.[1] ?? ''
           )
             .split(',')
             .filter(Boolean)
             .map(Number);
+          const prints: Record<string, string> = JSON.parse(
+            /"huellas":(\{[^}]*\})/.exec(handlerOutput)?.[1] ?? '{}',
+          );
           let removed = 0;
           const kept: string[] = [];
           for (const id of ids) {
@@ -702,17 +746,12 @@ export function createBulkRecipeTools(
             try {
               const recipe = await recipesService.findOne(id);
               label = recipe.product?.name ?? label;
-              const created =
-                shapes[keyOf(recipe.product_id, recipe.product_variant_id)];
-              const now = {
-                yields: Number(recipe.yield_quantity),
-                ingredients: recipe.items.map((row): [number, number] => [
-                  row.component_product_id,
-                  Number(row.quantity),
-                ]),
-              };
-              if (!created || !sameShape(created, now)) {
-                kept.push(`${label} (la editaron después)`);
+              if (prints[id] !== fingerprint(recipe)) {
+                kept.push(
+                  prints[id]
+                    ? `${label} (la editaron después)`
+                    : `${label} (no pude comprobar si la editaron)`,
+                );
                 continue;
               }
               await recipesService.hardDelete(id);
