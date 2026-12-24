@@ -116,6 +116,12 @@ type LineFilter = 'pending' | 'matched' | 'all';
               <a class="font-semibold underline" [routerLink]="basePath">Ir a Bancos</a>
             </div>
           }
+          @for (notice of notices(); track notice) {
+            <div class="mt-3 flex items-start gap-2 bg-warning-light text-warning rounded-lg px-3 py-2 text-sm" role="status" data-testid="notice">
+              <app-icon name="alert-triangle" [size]="16" class="shrink-0 mt-0.5"></app-icon>
+              <span class="min-w-0">{{ notice }}</span>
+            </div>
+          }
         </div>
 
         <div class="md:hidden px-2 mt-2">
@@ -205,7 +211,8 @@ type LineFilter = 'pending' | 'matched' | 'all';
                     </span>
                     <span class="block text-xs text-text-secondary">
                       {{ item.date | date: 'dd/MM/yyyy' : 'UTC' }}
-                      @if (item.blocked_by) { · En otra conciliación abierta }
+                      @if (item.blocked_by === 'other_period_reversal') { · Anula un registro de otro periodo }
+                      @else if (item.blocked_by) { · En otra conciliación abierta }
                       @else if (!item.selectable) { · Anulado }
                     </span>
                   </span>
@@ -348,6 +355,21 @@ export class ReconciliationReviewComponent {
         return null;
     }
   });
+  /** Las cifras escritas del extracto no coinciden con lo importado. */
+  private readonly gapNotice = computed(() => {
+    const gap = this.review()?.statement_gap;
+    return gap
+      ? `El saldo inicial más los movimientos importados no da el saldo final del extracto: hay ${this.money(Math.abs(gap))} de diferencia. Revisa el saldo inicial o si falta importar algún movimiento.`
+      : null;
+  });
+  readonly notices = computed(() =>
+    [
+      this.gapNotice(),
+      this.review()?.books?.partial && !this.completed()
+        ? 'La organización u otra tienda tiene registros en esta cuenta contable que no se suman aquí. Si no cuadra, pídele al dueño que la concilie.'
+        : null,
+    ].filter((notice): notice is string => !!notice),
+  );
   readonly booksReady = computed(() => this.booksProblem() === null);
 
   readonly canMatch = computed(
@@ -462,7 +484,9 @@ export class ReconciliationReviewComponent {
   async complete(): Promise<void> {
     const confirmed = await this.dialog.confirm({
       title: 'Completar conciliación',
-      message: 'Al completarla no se podrá modificar.',
+      message: [this.gapNotice(), 'Al completarla no se podrá modificar.']
+        .filter(Boolean)
+        .join(' '),
       confirmText: 'Completar',
       cancelText: 'Cancelar',
     });

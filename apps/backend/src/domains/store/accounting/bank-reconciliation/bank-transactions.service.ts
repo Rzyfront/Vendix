@@ -348,7 +348,10 @@ export class BankTransactionsService {
       throw new VendixHttpException(ErrorCodes.BANK_ACCOUNT_ORG_MANAGED);
     }
     const column_mapping = raw_column_mapping
-      ? this.parseColumnMapping(raw_column_mapping)
+      ? this.withSavedOptions(
+          this.parseColumnMapping(raw_column_mapping),
+          account.column_mapping as unknown as ColumnMappingConfig | null,
+        )
       : ((account.column_mapping as unknown as ColumnMappingConfig | null) ??
         undefined);
 
@@ -447,6 +450,25 @@ export class BankTransactionsService {
       fresh.push({ ...tx, external_id });
     }
     return { result, fresh, repeated, column_mapping };
+  }
+
+  /**
+   * La pantalla solo elige columnas: lo demás que la cuenta ya tenía se
+   * conserva. Las filas por saltar, solo si el archivo es del mismo formato.
+   */
+  private withSavedOptions(
+    chosen: ColumnMappingConfig,
+    saved: ColumnMappingConfig | null,
+  ): ColumnMappingConfig {
+    if (!saved) return chosen;
+    const { external_id_column, counterparty_column, skip_rows } = saved;
+    return {
+      ...chosen,
+      ...(external_id_column && { external_id_column }),
+      ...(counterparty_column && { counterparty_column }),
+      ...(skip_rows &&
+        saved.date_column === chosen.date_column && { skip_rows }),
+    };
   }
 
   private parseColumnMapping(raw: string): ColumnMappingConfig {

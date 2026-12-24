@@ -575,7 +575,7 @@ export interface ReconciliationSupport {
   type: 'debit' | 'credit';
   required: boolean;
   selectable: boolean;
-  blocked_by?: 'other_reconciliation';
+  blocked_by?: 'other_reconciliation' | 'other_period_reversal';
 }
 
 export interface ReconciliationReviewLine extends BankTransaction {
@@ -595,6 +595,8 @@ export interface ReconciliationBooks {
   status: 'ok' | 'missing_ledger_account' | 'shared_ledger_account';
   balance: number | null;
   difference: number | null;
+  /** La organización tiene registros en esta cuenta que la tienda no ve. */
+  partial?: boolean;
 }
 
 export interface ReconciliationReview {
@@ -613,6 +615,8 @@ export interface ReconciliationReview {
   can_operate: boolean;
   can_complete: boolean;
   books: ReconciliationBooks | null;
+  /** Saldo final − (saldo inicial + movimientos importados). */
+  statement_gap?: number | null;
   matches: ReconciliationReviewMatch[];
   bank_transactions: ReconciliationReviewLine[];
   supports: ReconciliationSupport[];

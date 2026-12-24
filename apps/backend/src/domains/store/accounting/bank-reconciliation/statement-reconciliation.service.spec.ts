@@ -215,6 +215,159 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       );
     });
 
+    describe('un traslado entre dos bancos propios', () => {
+      beforeEach(() => {
+        world.account();
+        world.account({ id: 200, name: 'Davivienda', chart_account_id: 1120 });
+        world.reconciliation({ statement_balance: -100 });
+        world.reconciliation({
+          id: 2,
+          bank_account_id: 200,
+          statement_balance: 100,
+        });
+        world.line(1, '2026-11-10', 100, 'debit');
+        world.line(2, '2026-11-10', 100, 'credit', { bank_account_id: 200 });
+        const line = (account_id: number, debit: number, credit: number) => ({
+          account_id,
+          debit_amount: debit,
+          credit_amount: credit,
+        });
+        world.entry(7, '2026-11-10', 0, {
+          accounting_entry_lines: [line(1120, 100, 0), line(1110, 0, 100)],
+        });
+      });
+
+      it.each([
+        ['abierto', false],
+        ['completado', true],
+      ])('un solo asiento soporta la línea de cada uno: el primero %s', async (_, close) => {
+        await world.matching.autoMatch(1);
+        if (close) await world.reconciliations.complete(1);
+
+        expect(await findOne(2)).toMatchObject({
+          supports: [{ id: 7, amount: 100, type: 'credit', selectable: true }],
+        });
+        await expect(world.matching.autoMatch(2)).resolves.toMatchObject({
+          total_matched: 1,
+        });
+        await expect(world.reconciliations.complete(2)).resolves.toMatchObject({
+          status: 'completed',
+          book_balance: 100,
+          difference: 0,
+        });
+      });
+
+      it('se puede cruzar a mano en el segundo banco', async () => {
+        await world.matching.autoMatch(1);
+        await expect(
+          world.matching.manualMatch(2, {
+            bank_transaction_id: 2,
+            accounting_entry_id: 7,
+          }),
+        ).resolves.toMatchObject({ accounting_entry_id: 7 });
+      });
+
+      it('en el mismo banco sigue sirviendo una sola vez', async () => {
+        world.reconciliation({ id: 3, bank_account_id: 200 });
+        world.line(3, '2026-11-10', 100, 'credit', { bank_account_id: 200 });
+        await world.matching.autoMatch(2);
+        await expect(
+          world.matching.manualMatch(3, {
+            bank_transaction_id: 3,
+            accounting_entry_id: 7,
+          }),
+        ).rejects.toMatchObject(
+          code(ErrorCodes.BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE),
+        );
+      });
+    });
+
+    it('lo que explicó un banco ya cerrado no se reutiliza en el que heredó su cuenta contable', async () => {
+      world.account({ id: 200, status: 'closed' });
+      world.account();
+      world.reconciliation({ id: 2, bank_account_id: 200, status: 'completed' });
+      world.reconciliation();
+      world.entry(7, '2026-11-10', 100);
+      world.tables.bank_reconciliation_matches.push({
+        id: 1,
+        reconciliation_id: 2,
+        bank_transaction_id: 9,
+        accounting_entry_id: 7,
+      });
+      expect((await findOne()).supports).toEqual([]);
+    });
+
+    it('las cifras del extracto no cuadran entre sí: avisa y no guarda una diferencia falsa', async () => {
+      world.account();
+      world.entry(5, '2026-10-15', 50);
+      world.reconciliation({ statement_balance: 150 }); // saldo inicial en 0
+      world.line(1, '2026-11-10', 100);
+      world.entry(7, '2026-11-10', 100);
+      await world.matching.autoMatch(1);
+      expect(await findOne()).toMatchObject({
+        statement_gap: 50,
+        books: { difference: 0 },
+        can_complete: true,
+      });
+      await expect(world.reconciliations.complete(1)).resolves.toMatchObject({
+        difference: 0,
+        reconciled_balance: 150,
+        book_balance: 150,
+      });
+      expect(await findOne()).toMatchObject({
+        statement_gap: null,
+        summary: { difference: 0 },
+      });
+    });
+
+    it('la reversión de un asiento de otro mes se muestra y no se puede cruzar', async () => {
+      world.account();
+      world.reconciliation({ opening_balance: 100, statement_balance: 100 });
+      world.line(1, '2026-11-12', 100, 'debit');
+      world.entry(7, '2026-10-10', 100, { status: 'voided' });
+      world.entry(8, '2026-11-12', -100, {
+        source_type: 'reversal',
+        source_id: 7,
+      });
+      expect(await findOne()).toMatchObject({
+        books: { balance: 0, difference: 100 },
+        supports: [
+          {
+            id: 8,
+            type: 'debit',
+            selectable: false,
+            required: false,
+            blocked_by: 'other_period_reversal',
+          },
+        ],
+      });
+      await expect(world.matching.autoMatch(1)).resolves.toMatchObject({
+        total_matched: 0,
+      });
+      await expect(
+        world.matching.manualMatch(1, {
+          bank_transaction_id: 1,
+          accounting_entry_id: 8,
+        }),
+      ).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE),
+      );
+    });
+
+    it('anular algo que nunca pasó por el banco no impide completar', async () => {
+      world.account();
+      world.reconciliation();
+      world.entry(7, '2026-10-10', 100, { status: 'voided' });
+      world.entry(8, '2026-11-12', -100, {
+        source_type: 'reversal',
+        source_id: 7,
+      });
+      expect(await findOne()).toMatchObject({
+        books: { difference: 0 },
+        can_complete: true,
+      });
+    });
+
     it('deshacer un cruce lo deja pendiente y recalcula', async () => {
       world.account();
       world.reconciliation({ statement_balance: 100 });
@@ -335,6 +488,51 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       );
     });
 
+    describe('dos personas usan a la vez el mismo registro en bancos distintos', () => {
+      beforeEach(() => {
+        world.account({ id: 200, chart_account_id: null });
+        world.reconciliation({ statement_balance: -30 });
+        world.reconciliation({ id: 2, bank_account_id: 200 });
+        world.line(1, '2026-11-12', 30, 'debit');
+        world.expense(1, '2026-11-12', 30);
+        // La otra persona termina justo mientras se espera la fila del gasto.
+        world.prisma.$queryRaw = async (sql: TemplateStringsArray) => {
+          if (sql.join('').includes('FROM expenses')) {
+            world.tables.bank_reconciliation_matches.push({
+              id: 50,
+              reconciliation_id: 2,
+              bank_transaction_id: 9,
+              expense_id: 1,
+            });
+          }
+          return [];
+        };
+      });
+      const mine = () =>
+        world.tables.bank_reconciliation_matches.filter(
+          (row) => row.reconciliation_id === 1,
+        );
+
+      it('a mano: lo rechaza', async () => {
+        await expect(
+          world.matching.manualMatch(1, {
+            bank_transaction_id: 1,
+            expense_id: 1,
+          }),
+        ).rejects.toMatchObject(
+          code(ErrorCodes.BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE),
+        );
+        expect(mine()).toEqual([]);
+      });
+
+      it('automático: no lo cruza', async () => {
+        await expect(world.matching.autoMatch(1)).resolves.toMatchObject({
+          total_matched: 0,
+        });
+        expect(mine()).toEqual([]);
+      });
+    });
+
     it('no ofrece efectivo, ventas de otro banco, ni lo de la tienda hermana', async () => {
       world.reconciliation();
       const at = '2026-11-10T15:00:00.000Z';
@@ -371,13 +569,17 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       );
     });
 
-    it('bajo un solo NIT, el asiento de la tienda hermana no se ofrece ni se cruza', async () => {
+    it('bajo un solo NIT, a la tienda no se le ofrece el asiento de la hermana y se le avisa', async () => {
       world.fiscal_scope = 'ORGANIZATION';
+      as(cashier);
       world.account();
       world.reconciliation();
       world.line(1, '2026-11-10', 100);
       world.entry(7, '2026-11-10', 100, { store_id: SISTER_STORE });
-      expect((await findOne()).supports).toEqual([]);
+      expect(await findOne()).toMatchObject({
+        supports: [],
+        books: { balance: 0, partial: true },
+      });
       await expect(
         world.matching.manualMatch(1, {
           bank_transaction_id: 1,
@@ -456,15 +658,15 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       });
     });
 
-    it('la cuenta propia de otra tienda se concilia con los datos de esa tienda, no de la activa', async () => {
+    it('la cuenta propia de otra tienda: en libros, todo lo de su cuenta contable; en ventas y gastos, lo de esa tienda', async () => {
       world.fiscal_scope = 'ORGANIZATION';
       world.account({ store_id: SISTER_STORE });
       world.reconciliation();
       world.entry(7, '2026-11-10', 100);
       world.entry(8, '2026-11-11', 200, { store_id: SISTER_STORE });
       expect(await findOne()).toMatchObject({
-        supports: [{ id: 8 }],
-        books: { balance: 200 },
+        supports: [{ id: 7 }, { id: 8 }],
+        books: { balance: 300 },
       });
       world.accounting = false;
       world.expense(1, '2026-11-10', 30);
@@ -472,6 +674,55 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       expect((await findOne()).supports).toMatchObject([
         { kind: 'expense', id: 2 },
       ]);
+    });
+
+    describe('un solo NIT: asiento de la organización en la cuenta de una tienda', () => {
+      beforeEach(() => {
+        world.fiscal_scope = 'ORGANIZATION';
+        world.account();
+        world.reconciliation({ statement_balance: 100 });
+        world.line(1, '2026-11-10', 100);
+        world.entry(7, '2026-11-10', 100, { store_id: null });
+      });
+
+      it('el responsable lo suma, lo cruza y completa', async () => {
+        await world.matching.autoMatch(1);
+        const seen = await findOne();
+        expect(seen).toMatchObject({
+          books: { balance: 100, difference: 0 },
+          can_complete: true,
+        });
+        expect(seen.books).not.toHaveProperty('partial');
+      });
+
+      it('la tienda no lo ve, pero sabe que existe', async () => {
+        as(cashier);
+        expect(await findOne()).toMatchObject({
+          supports: [],
+          books: { balance: 0, difference: 100, partial: true },
+        });
+      });
+    });
+
+    it('un solo NIT: la tienda suma por la tienda de cada línea, como los reportes', async () => {
+      world.fiscal_scope = 'ORGANIZATION';
+      world.account();
+      world.reconciliation({ statement_balance: 60 });
+      const line = (store_id: number, debit_amount: number) => ({
+        account_id: 1110,
+        store_id,
+        debit_amount,
+        credit_amount: 0,
+      });
+      world.entry(7, '2026-11-10', 0, {
+        store_id: null,
+        accounting_entry_lines: [line(STORE, 60), line(SISTER_STORE, 40)],
+      });
+      as(cashier);
+      expect(await findOne()).toMatchObject({
+        supports: [{ id: 7, amount: 60 }],
+        books: { balance: 60, difference: 0, partial: true },
+      });
     });
 
     it('una cuenta de organización que solo usa esta tienda la opera su equipo', async () => {

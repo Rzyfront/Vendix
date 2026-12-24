@@ -18,10 +18,13 @@ export interface ReconciliationSupport {
   type: 'credit' | 'debit';
   /** Si queda sin cruzar, impide completar. */
   required: boolean;
-  /** Un asiento anulado explica la diferencia, pero no se puede cruzar. */
+  /** Un asiento anulado o reversado explica la diferencia, pero no se cruza. */
   selectable: boolean;
-  /** Cruzado en otra conciliación que sigue abierta. */
-  blocked_by?: 'other_reconciliation';
+  /**
+   * Cruzado en otra conciliación que sigue abierta, o reversión de un asiento
+   * de otro periodo.
+   */
+  blocked_by?: 'other_reconciliation' | 'other_period_reversal';
 }
 
 export interface StatementLine {

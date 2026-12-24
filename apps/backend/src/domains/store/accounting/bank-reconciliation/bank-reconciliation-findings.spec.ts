@@ -122,6 +122,25 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
       ).resolves.toMatchObject({ total_parsed: 2, new_transactions: 0 });
     });
 
+    it('H2 · elegir columnas conserva lo demás que la cuenta tenía', async () => {
+      const options = {
+        external_id_column: 'Documento',
+        counterparty_column: 'Tercero',
+      };
+      const account = world.account({
+        column_mapping: { ...mapping, ...options, reference_column: 'Ref' },
+      });
+      const load = () =>
+        imports().importStatement(100, CSV, 'e.csv', JSON.stringify(mapping));
+      await load();
+      expect(account.column_mapping).toEqual({ ...mapping, ...options });
+
+      // Las filas por saltar son del formato viejo: con otras columnas, sobran.
+      account.column_mapping = { ...mapping, date_column: 'Dia', skip_rows: 3 };
+      await expect(load()).resolves.toMatchObject({ total_parsed: 2 });
+      expect(account.column_mapping).toEqual(mapping);
+    });
+
     it('H13 · apagado: de dos QR iguales se pierde uno', async () => {
       world.enabled = false;
       world.account({ column_mapping: mapping });

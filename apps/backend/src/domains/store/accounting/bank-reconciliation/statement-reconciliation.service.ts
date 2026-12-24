@@ -9,14 +9,17 @@ import {
   bankAccountAvailableInStoreWhere,
   canViewAllOrganizationBankAccounts,
 } from '../../../../common/helpers/bank-account-availability.helper';
-import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import {
   DEFAULT_STORE_TIMEZONE,
   localDateString,
   resolveLocalDateRange,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
-import { REPORT_ENTRY_STATUSES } from '../reports/accounting-reports.service';
+import {
+  REPORT_ENTRY_STATUSES,
+  lineStoreOf,
+  storeLineWhere,
+} from '../reports/accounting-reports.service';
 import { BankAccountsService } from './bank-accounts.service';
 import {
   BankReconciliationAccessService,
@@ -129,6 +132,8 @@ interface Books {
   balance: number | null;
   /** Saldo del banco − saldo en libros. */
   difference: number | null;
+  /** Hay registros en esta cuenta contable que la tienda no ve ni suma. */
+  partial?: boolean;
 }
 
 interface ReconciliationState {
@@ -140,6 +145,8 @@ interface ReconciliationState {
   books: Books | null;
   reconciled_balance: number;
   difference: number;
+  /** Saldo final − (saldo inicial + movimientos importados). */
+  statement_gap: number;
   unmatched_bank: number;
   unmatched_support: number;
   can_complete: boolean;
@@ -263,6 +270,7 @@ export class StatementReconciliationService {
       can_operate: responsible,
       can_complete: responsible && state.can_complete,
       books,
+      statement_gap: responsible && !completed ? state.statement_gap : null,
       matches: state.matches.map((match) => ({
         ...match,
         confidence_score:
@@ -358,7 +366,17 @@ export class StatementReconciliationService {
         const lines: StatementLine[] = state.lines
           .filter((line) => !matched.has(line.id))
           .map((line) => this.toStatementLine(line));
-        const found = proposeMatches(lines, state.supports);
+        const proposed = proposeMatches(lines, state.supports);
+        const free = await this.claimSupports(
+          proposed.map((proposal) => proposal.support),
+          reconciliation,
+          policy,
+          state.basis,
+          tx,
+        );
+        const found = proposed.filter(({ support }) =>
+          free.has(supportKey(support.kind, support.id)),
+        );
         if (found.length > 0) {
           await tx.bank_reconciliation_matches.createMany({
             data: found.map((proposal) => ({
@@ -454,6 +472,18 @@ export class StatementReconciliationService {
             ErrorCodes.BANK_RECONCILIATION_AMOUNT_MISMATCH,
           );
         }
+        const free = await this.claimSupports(
+          [support],
+          reconciliation,
+          policy,
+          state.basis,
+          tx,
+        );
+        if (!free.has(supportKey(kind, support_id))) {
+          throw new VendixHttpException(
+            ErrorCodes.BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE,
+          );
+        }
 
         const match = await tx.bank_reconciliation_matches.create({
           data: {
@@ -538,8 +568,11 @@ export class StatementReconciliationService {
             completed_at: new Date(),
             closing_basis: state.basis,
             book_balance: state.books?.balance ?? null,
-            reconciled_balance: state.reconciled_balance,
-            difference: state.difference,
+            // Contra los libros, lo que cuadró es banco = libros: un saldo
+            // inicial mal escrito no deja guardada otra diferencia.
+            reconciled_balance:
+              state.books?.balance ?? state.reconciled_balance,
+            difference: state.books?.difference ?? state.difference,
           },
         });
       },
@@ -595,7 +628,8 @@ export class StatementReconciliationService {
 
   /**
    * Una acción a la vez por cuenta bancaria: el mismo registro no puede
-   * soportar dos líneas aunque dos personas crucen al tiempo.
+   * soportar dos líneas aunque dos personas crucen al tiempo. Lo que se
+   * ofrece en varios bancos se aparta además con `claimSupports`.
    */
   private async withLockedReconciliation<T>(
     id: number,
@@ -621,6 +655,39 @@ export class StatementReconciliationService {
         return action(reconciliation, policy, tx);
       },
       { timeout: 30_000 },
+    );
+  }
+
+  /**
+   * Una venta o un gasto sin cuenta se ofrece en varios bancos: bloquea la
+   * fila y vuelve a mirar, por si otra persona lo acaba de usar en otro banco.
+   * Devuelve los que siguen libres.
+   */
+  private async claimSupports(
+    supports: ReconciliationSupport[],
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    basis: ReconciliationBasis,
+    tx: Prisma.TransactionClient,
+  ): Promise<Set<string>> {
+    const ids = (kind: SupportKind) =>
+      supports.filter((item) => item.kind === kind).map((item) => item.id);
+    const payment_ids = ids('payment');
+    const expense_ids = ids('expense');
+    if (payment_ids.length > 0) {
+      await tx.$queryRaw`SELECT id FROM payments WHERE id IN (${Prisma.join(payment_ids)}) ORDER BY id FOR NO KEY UPDATE`;
+    }
+    if (expense_ids.length > 0) {
+      await tx.$queryRaw`SELECT id FROM expenses WHERE id IN (${Prisma.join(expense_ids)}) ORDER BY id FOR NO KEY UPDATE`;
+    }
+    const current =
+      payment_ids.length + expense_ids.length > 0
+        ? await this.loadSupports(reconciliation, policy, basis, tx)
+        : supports;
+    return new Set(
+      current
+        .filter((item) => item.selectable)
+        .map((item) => supportKey(item.kind, item.id)),
     );
   }
 
@@ -689,6 +756,12 @@ export class StatementReconciliationService {
     );
     const difference_cents =
       toCents(reconciliation.statement_balance) - reconciled_cents;
+    const statement_gap_cents = lines.reduce(
+      (left, line) =>
+        left - (line.type === 'credit' ? 1 : -1) * toCents(line.amount),
+      toCents(reconciliation.statement_balance) -
+        toCents(reconciliation.opening_balance),
+    );
     const unmatched_bank = lines.filter(
       (line) => !supported_line_ids.has(line.id),
     ).length;
@@ -707,6 +780,7 @@ export class StatementReconciliationService {
       books,
       reconciled_balance: reconciled_cents / 100,
       difference: difference_cents / 100,
+      statement_gap: statement_gap_cents / 100,
       unmatched_bank,
       unmatched_support,
       can_complete:
@@ -736,10 +810,25 @@ export class StatementReconciliationService {
 
     const ids = (kind: SupportKind) =>
       supports.filter((item) => item.kind === kind).map((item) => item.id);
+    const { bank_account_id, bank_account } = reconciliation;
     const used = await db.bank_reconciliation_matches.findMany({
       where: {
         OR: [
-          { accounting_entry_id: { in: ids('entry') } },
+          {
+            // Un traslado entre dos bancos propios es un solo asiento y
+            // soporta una línea en cada uno: solo cuenta lo usado en este.
+            accounting_entry_id: { in: ids('entry') },
+            reconciliation: {
+              OR: [
+                { bank_account_id },
+                {
+                  bank_account: {
+                    chart_account_id: bank_account.chart_account_id,
+                  },
+                },
+              ],
+            },
+          },
           { payment_id: { in: ids('payment') } },
           { expense_id: { in: ids('expense') } },
         ],
@@ -791,12 +880,16 @@ export class StatementReconciliationService {
     const account_id = reconciliation.bank_account.chart_account_id;
     if (!account_id) return [];
     const end = this.dayAfter(reconciliation.period_end);
+    const account_lines: Prisma.accounting_entry_linesWhereInput = {
+      account_id,
+      ...storeLineWhere(this.ledgerStoreId(reconciliation, policy)),
+    };
     const entries = await db.accounting_entries.findMany({
-      where: this.entriesWhere(reconciliation, policy, {
+      where: {
         status: { in: REPORT_ENTRY_STATUSES },
         entry_date: { gte: reconciliation.period_start, lt: end },
-        accounting_entry_lines: { some: { account_id } },
-      }),
+        accounting_entry_lines: { some: account_lines },
+      },
       select: {
         id: true,
         entry_number: true,
@@ -806,7 +899,7 @@ export class StatementReconciliationService {
         source_type: true,
         source_id: true,
         accounting_entry_lines: {
-          where: { account_id },
+          where: account_lines,
           select: { debit_amount: true, credit_amount: true },
         },
       },
@@ -832,8 +925,18 @@ export class StatementReconciliationService {
         : [],
     );
 
+    // La reversión de un asiento de otro periodo sí mueve el saldo de este: se
+    // muestra para explicar la diferencia, sin poder cruzarla.
+    const period_ids = new Set(entries.map((entry) => entry.id));
+
     return entries.flatMap((entry): ReconciliationSupport[] => {
-      if (entry.source_type === 'reversal' || reversed_ids.has(entry.id)) {
+      const is_reversal = entry.source_type === 'reversal';
+      if (
+        reversed_ids.has(entry.id) ||
+        (is_reversal &&
+          entry.source_id !== null &&
+          period_ids.has(entry.source_id))
+      ) {
         return [];
       }
       const cents = entry.accounting_entry_lines.reduce(
@@ -851,8 +954,9 @@ export class StatementReconciliationService {
           description: entry.description ?? '',
           amount: Math.abs(cents) / 100,
           type: cents > 0 ? 'credit' : 'debit',
-          required: true,
-          selectable: entry.status === 'posted',
+          required: !is_reversal,
+          selectable: entry.status === 'posted' && !is_reversal,
+          ...(is_reversal && { blocked_by: 'other_period_reversal' as const }),
         },
       ];
     });
@@ -1002,15 +1106,21 @@ export class StatementReconciliationService {
     return policy.can_manage_organization_accounts ? null : policy.store_id;
   }
 
-  /** Asientos de la entidad fiscal que explican esta cuenta. */
-  private entriesWhere(
+  /**
+   * Bajo un solo NIT, de qué tienda son las líneas contables que ve esta
+   * persona, con la misma regla de los reportes; `null` = todas las de la
+   * cuenta contable, que es solo de este banco (responsable de la
+   * organización, o NIT por tienda).
+   */
+  private ledgerStoreId(
     reconciliation: ReconciliationRow,
     policy: BankAccountPolicy,
-    where: Prisma.accounting_entriesWhereInput,
-  ): Prisma.accounting_entriesWhereInput {
-    return withStoreVisibility(where, 'accounting_entries', {
+  ): number | null {
+    return lineStoreOf({
       fiscal_scope: policy.fiscal_scope,
-      store_id: this.recordsStoreId(reconciliation, policy),
+      store_id: policy.can_manage_organization_accounts
+        ? null
+        : this.recordsStoreId(reconciliation, policy),
     });
   }
 
@@ -1045,22 +1155,52 @@ export class StatementReconciliationService {
       };
     }
     // Anulado + reversión, como en todos los reportes (C-02).
-    const { _sum } = await db.accounting_entry_lines.aggregate({
-      where: {
-        account_id: chart_account_id,
-        entry: this.entriesWhere(reconciliation, policy, {
-          organization_id,
-          status: { in: REPORT_ENTRY_STATUSES },
-          entry_date: { lt: this.dayAfter(reconciliation.period_end) },
-        }),
+    const all_lines: Prisma.accounting_entry_linesWhereInput = {
+      account_id: chart_account_id,
+      entry: {
+        organization_id,
+        status: { in: REPORT_ENTRY_STATUSES },
+        entry_date: { lt: this.dayAfter(reconciliation.period_end) },
       },
-      _sum: { debit_amount: true, credit_amount: true },
-    });
+    };
+    const ledger_store_id = this.ledgerStoreId(reconciliation, policy);
+    const [{ _sum }, hidden] = await Promise.all([
+      db.accounting_entry_lines.aggregate({
+        where: { AND: [all_lines, storeLineWhere(ledger_store_id)] },
+        _sum: { debit_amount: true, credit_amount: true },
+      }),
+      ledger_store_id === null
+        ? 0
+        : db.accounting_entry_lines.count({
+            // Sin `NOT`: en SQL una tienda vacía no cumple ni la regla ni su
+            // negación, y son justo los asientos de la organización.
+            where: {
+              AND: [
+                all_lines,
+                {
+                  OR: [
+                    { store_id: { not: ledger_store_id } },
+                    {
+                      store_id: null,
+                      entry: {
+                        OR: [
+                          { store_id: null },
+                          { store_id: { not: ledger_store_id } },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+    ]);
     const cents = toCents(_sum.debit_amount) - toCents(_sum.credit_amount);
     return {
       status: 'ok',
       balance: cents / 100,
       difference: (toCents(reconciliation.statement_balance) - cents) / 100,
+      ...(hidden > 0 && { partial: true }),
     };
   }
 

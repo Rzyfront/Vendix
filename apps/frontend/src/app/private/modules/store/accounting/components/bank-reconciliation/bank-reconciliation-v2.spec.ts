@@ -158,6 +158,18 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
     });
   });
 
+  it('una diferencia desconocida no sale como descuadre', () => {
+    setup();
+    const list = TestBed.createComponent(
+      ReconciliationListComponent,
+    ).componentInstance;
+    const classOf = (difference_to_explain: number | null) =>
+      list.differenceClass({ difference_to_explain } as never);
+    expect(classOf(null)).toBe('text-text-secondary');
+    expect(classOf(0)).toBe('text-success');
+    expect(classOf(5)).toBe('text-error');
+  });
+
   describe('H2 · columnas del extracto', () => {
     it('reconoce tildes, débito y crédito separados, fecha y miles', () => {
       expect(
@@ -367,6 +379,40 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       });
       expect(text()).toContain('no tiene cuenta contable asignada');
       expect(button('Cruce automático')?.disabled).toBeTrue();
+    });
+
+    it('avisa si las cifras del extracto no cuadran, también al completar', async () => {
+      const component = render({ can_complete: true, statement_gap: -50 });
+      expect(all('notice').length).toBe(1);
+      expect(text()).toContain('hay $50 de diferencia');
+      dialog.confirm.and.resolveTo(false);
+      await component.complete();
+      expect(dialog.confirm.calls.mostRecent().args[0].message).toContain(
+        'hay $50 de diferencia',
+      );
+    });
+
+    it('sin nada que advertir no muestra avisos', () => {
+      render({ statement_gap: 0 });
+      expect(all('notice').length).toBe(0);
+    });
+
+    it('avisa si la organización tiene registros que la tienda no ve', () => {
+      render({
+        books: { status: 'ok', balance: 70, difference: 30, partial: true },
+      });
+      expect(text()).toContain('pídele al dueño que la concilie');
+    });
+
+    it('la reversión de otro periodo se ve, pero no se elige', () => {
+      const [entry] = review().supports;
+      render({
+        supports: [
+          { ...entry, selectable: false, blocked_by: 'other_period_reversal' },
+        ],
+      });
+      expect(text()).toContain('Anula un registro de otro periodo');
+      expect((all('support')[0] as HTMLButtonElement).disabled).toBeTrue();
     });
 
     it('H16 · distingue automático y manual, y muestra 75 %', () => {

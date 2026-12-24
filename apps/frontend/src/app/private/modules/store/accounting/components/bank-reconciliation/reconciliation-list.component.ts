@@ -185,11 +185,7 @@ import {
                         </span>
                         <span
                           class="text-xs"
-                          [class]="
-                            differenceOf(rec) === 0
-                              ? 'text-success'
-                              : 'text-error'
-                          "
+                          [class]="differenceClass(rec)"
                         >
                           Dif:
                           {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: 0) }}
@@ -232,9 +228,7 @@ import {
                   </div>
                   <div
                     class="col-span-1 text-sm text-right font-semibold"
-                    [class]="
-                      differenceOf(rec) === 0 ? 'text-success' : 'text-error'
-                    "
+                    [class]="differenceClass(rec)"
                   >
                     {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: 0) }}
                   </div>
@@ -551,6 +545,13 @@ export class ReconciliationListComponent {
     return rec.difference_to_explain === undefined
       ? rec.difference
       : rec.difference_to_explain;
+  }
+
+  /** Una diferencia desconocida («—») no es un descuadre. */
+  differenceClass(rec: BankReconciliation): string {
+    const difference = this.differenceOf(rec);
+    if (difference === null) return 'text-text-secondary';
+    return difference === 0 ? 'text-success' : 'text-error';
   }
 
   getStatusLabel(status: string): string {

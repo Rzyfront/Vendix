@@ -218,6 +218,9 @@ export class BankReconciliationWorld {
           }),
         _count: () => ({ matches: 0 }),
       },
+      accounting_entries: {
+        accounting_entry_lines: (row) => this.linesOf(row),
+      },
       bank_transactions: {
         bank_reconciliation_matches: (row) =>
           this.where('bank_reconciliation_matches', {
@@ -235,6 +238,17 @@ export class BankReconciliationWorld {
         expense: (row) => this.byId('expenses', row.expense_id),
       },
     };
+
+  /** Líneas de un asiento, con su tienda y su encabezado. */
+  private linesOf(entry: Row): Row[] {
+    return entry.accounting_entry_lines.map((line: Row) => {
+      const copy = { store_id: null, ...line };
+      return Object.defineProperty(copy, 'entry', {
+        enumerable: false,
+        get: () => this.view('accounting_entries', entry),
+      });
+    });
+  }
 
   /** Copia con relaciones perezosas: no se expanden al copiar la fila. */
   private view(table: string, row: Row): Row {
@@ -283,6 +297,18 @@ export class BankReconciliationWorld {
   }
 
   private model(table: string, scope: () => Row) {
+    // Una lista pedida con su propio `where` llega filtrada, como en Prisma.
+    const project = (row: Row, args: Row) => {
+      const fields = { ...args.select, ...args.include };
+      for (const [name, value] of Object.entries<any>(fields)) {
+        if (!value?.where) continue;
+        const items = row[name].filter((item: Row) =>
+          matchesWhere(item, value.where),
+        );
+        Object.defineProperty(row, name, { value: items });
+      }
+      return row;
+    };
     const read = (where?: Row) =>
       this.where(table, { AND: [where ?? {}, scope()] });
     const raw = (id: number) =>
@@ -294,7 +320,7 @@ export class BankReconciliationWorld {
     return {
       findMany: async (args: Row = {}) => {
         this.assertFields(table, args);
-        return read(args.where);
+        return read(args.where).map((row) => project(row, args));
       },
       findFirst: async ({ where, orderBy, ...args }: Row = {}) => {
         this.assertFields(table, args);
@@ -351,13 +377,14 @@ export class BankReconciliationWorld {
       client[table] = this.model(table, scopes[table] ?? (() => ({})));
       unscoped[table] = this.model(table, () => ({}));
     }
+    const entryLines = (where: Row): Row[] =>
+      this.where('accounting_entries', scopes.accounting_entries())
+        .flatMap((entry) => entry.accounting_entry_lines)
+        .filter((line: Row) => matchesWhere(line, where));
     client.accounting_entry_lines = {
+      count: async ({ where }: Row) => entryLines(where).length,
       aggregate: async ({ where }: Row) => {
-        const lines = this.where('accounting_entries', {
-          AND: [where.entry, scopes.accounting_entries()],
-        })
-          .flatMap((entry) => entry.accounting_entry_lines)
-          .filter((item: Row) => item.account_id === where.account_id);
+        const lines = entryLines(where);
         const sum = (key: string) =>
           lines.reduce(
             (total: Prisma.Decimal, item: Row) => total.plus(item[key]),
