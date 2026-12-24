@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS } from '../classify/cascade/target-labels';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
@@ -28,10 +29,10 @@ import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
 import {
   answerFormat,
-  applyStructural,
   autoMapColumns,
   columnEntry,
   compileLayout,
+  fileCells,
   isStructuralOp,
   layoutRow,
   readColumnMap,
@@ -279,6 +280,14 @@ export class ImportStagingService {
     if (!Number.isInteger(count) || count < 1 || count > STAGING_ADD_ROWS_MAX) {
       throw invalid(`Puedes agregar entre 1 y ${STAGING_ADD_ROWS_MAX} filas a la vez.`);
     }
+    // The analysis resumes after the last row number: a row added before those of
+    // the file would take their place.
+    if (!table.is_manual && !table.table_key.startsWith('ai-') && (await this.repo.maxRowNumber(this.access.tenantOf(run), run.id, tableId)) === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'Esta tabla todavía no tiene las filas del archivo: vuelve a analizar y después agrega las tuyas.',
+      );
+    }
     const columns = await this.view.columnsOf(run, table);
     const width = Math.max(1, columns.filter((c) => c.column_index !== null).length + compileLayout(readLayoutOps(table.layout_ops)).merges.length);
     return this.access.edit(run, body.revision, async (bumped) => {
@@ -335,6 +344,7 @@ export class ImportStagingService {
       await this.saveColumns(run.id, tableId, next);
       const card = await this.decisions.find(run.id, tableId, 'column', column);
       if (card) await this.decisions.choose(run.id, card.id, field ?? IMPORT_IGNORE_COLUMN);
+      await this.refreshNotices(run, tableId);
       await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
@@ -787,6 +797,7 @@ export class ImportStagingService {
             return { ...c, movement: undefined, field: null, decided_by: 'user' };
           });
           await this.saveColumns(run.id, table.id, next);
+          await this.refreshNotices(run, table.id);
           await this.validation.revalidateTable(bumped, table.id);
         } else if (card.kind === 'format' && column !== null && /^\d+$/.test(column)) {
           // Same outcome as `PATCH …/layout`: the answer changes how the column is read.
@@ -800,6 +811,7 @@ export class ImportStagingService {
           const columns = await this.view.columnsOf(bumped, { ...table, layout_ops: ops });
           const split = ops.some((op) => op.op === 'split' && op.col === Number(column));
           await this.saveColumns(run.id, table.id, columns.filter((c) => split || c.split_of !== Number(column)));
+          await this.refreshNotices(run, table.id);
           await this.validation.revalidateTable(bumped, table.id);
         } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
           // Same outcome as `PATCH …/relation` with `to_target: null`.
@@ -878,8 +890,8 @@ export class ImportStagingService {
       let parts = 2;
       await this.forEachRow(runId, tableId, async (rows) => {
         for (const row of rows) {
-          const base = applyStructural(readRaw(row.raw).cells, layout);
-          parts = Math.max(parts, splitPartsOf(base[split.col] ?? '', split.separator));
+          const said = fileCells(readRaw(row.raw), layout);
+          parts = Math.max(parts, splitPartsOf(said[split.col] ?? '', split.separator));
         }
       });
       split.parts = parts;
@@ -1028,7 +1040,8 @@ export class ImportStagingService {
   /**
    * Notices of a table whose module or columns changed by hand: the supplier
    * column of a products table is not loaded (§18.4.1), whoever decided it is
-   * a products table. The rest stay as the analysis left them.
+   * a products table; a format is no longer doubtful once every question
+   * about it is answered. The rest stay as the analysis left them.
    */
   private async noticesOf(
     runId: number,
@@ -1039,8 +1052,12 @@ export class ImportStagingService {
   ): Promise<unknown[]> {
     const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
     const stored = record(table.decided_by).notices;
-    const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter((n) => record(n).key !== key);
-    const refs = target === 'products' ? columns.filter((c) => !c.field && isSupplierDataHeader(c.header)).map((c) => c.ref) : [];
+    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format');
+    const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
+    const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
+      (n) => record(n).key !== key && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
+    );
+    const refs = target && isImportTargetKey(target) && isProductTarget(target) ? columns.filter((c) => !c.field && isSupplierDataHeader(c.header)).map((c) => c.ref) : [];
     if (!refs.length) return rest;
     let found = false;
     await this.forEachRow(runId, table.id, async (rows) => {
@@ -1050,6 +1067,17 @@ export class ImportStagingService {
       });
     });
     return found ? [...rest, { key }] : rest;
+  }
+
+  /** The notices of a table after the person answered something about its columns. */
+  private async refreshNotices(run: StagingRunRecord, tableId: bigint): Promise<void> {
+    const table = await this.view.table(run.id, tableId);
+    const columns = await this.view.columnsOf(run, table);
+    const notices = await this.noticesOf(run.id, table, table.target_key, columns, compileLayout(readLayoutOps(table.layout_ops)));
+    await this.prisma.import_tables.updateMany({
+      where: { id: tableId, run_id: run.id },
+      data: { decided_by: json({ ...record(table.decided_by), notices }) },
+    });
   }
 
   /** Adds a source to `context.pending_analysis_sources` (compare-and-set on the edit's revision; keeps the lease). */

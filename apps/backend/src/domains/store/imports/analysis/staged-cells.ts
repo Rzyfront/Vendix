@@ -1,10 +1,11 @@
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
+import { onlyDigits } from '@common/utils/nit.util';
 import type {
   NormalizedCell,
   NormalizedColumn,
   NormalizedRow,
 } from '../normalize/normalize.types';
-import { cellText } from '../normalize/value-parsers';
+import { cellText, parseQuantityCell } from '../normalize/value-parsers';
 import { canonicalNumberText } from '../staging/staging-layout';
 
 /**
@@ -46,16 +47,18 @@ function dateText(raw: string, iso: string, column: NormalizedColumn): string {
 
 export function stagedCellText(cell: NormalizedCell | undefined, column: NormalizedColumn): string {
   if (!cell) return '';
-  // Unread, or a unit of its own («500 g» in a column of kg): as it came.
-  if (cell.issue || cell.unit) return cell.raw;
+  // Unread, or with its unit («500 g»): as it came. Only the field it goes
+  // to knows if that unit is its own (`rowData`).
+  if (cell.issue || (column.semantic === 'quantity' && parseQuantityCell(cell.raw)?.unit)) return cell.raw;
   const { value, raw } = cell;
   if (value === null) return raw;
   if (typeof value === 'number') return numberText(raw, value, column);
   if (typeof value === 'boolean') return raw;
   if (column.semantic === 'date') return dateText(raw, value, column);
-  // The written DV is what tells a NIT from another document.
-  if (cell.document?.provided_dv) return `${value}-${cell.document.provided_dv}`;
-  return value;
+  // The DV written in the cell is what tells a NIT from another document. One
+  // from its own column stays there: glued to a cédula it is another number.
+  const dv = cell.document?.provided_dv;
+  return dv && onlyDigits(raw).endsWith(`${onlyDigits(value)}${dv}`) ? `${value}-${dv}` : value;
 }
 
 /** One text per column, in the order of `column_index`. */

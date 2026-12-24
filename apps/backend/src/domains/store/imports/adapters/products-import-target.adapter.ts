@@ -158,6 +158,7 @@ interface ProductFieldDef {
   required?: boolean;
   max_length?: number;
   examples?: string[];
+  unit?: string;
   description?: string;
 }
 
@@ -181,7 +182,7 @@ const PRODUCT_FIELD_DEFS: readonly ProductFieldDef[] = [
   { key: 'is_on_sale', label: 'En oferta', type: 'boolean' },
   { key: 'sale_price', label: 'Precio de oferta', type: 'money' },
   { key: 'tax_category_names', label: 'Impuestos', type: 'reference', description: 'Varios separados por coma; deben existir en la tienda.' },
-  { key: 'weight', label: 'Peso', type: 'number' },
+  { key: 'weight', label: 'Peso', type: 'number', unit: 'kg' },
   { key: 'parent_sku', label: 'SKU padre', type: 'string', max_length: 100, description: 'Convierte la fila en variante del producto con ese SKU.' },
   { key: 'row_type', label: 'Tipo de fila', type: 'string' },
   { key: 'variant_size', label: 'Talla', type: 'string' },

@@ -26,15 +26,16 @@ import {
 import {
   compileLayout,
   entryRef,
+  fieldReadings,
   layoutRow,
   matchKeyOf,
-  numericFields,
   readColumnMap,
   readLayoutOps,
   readRaw,
   rowData,
-  writtenFigures,
+  writtenTexts,
   type CompiledLayout,
+  type FieldReading,
 } from './staging-layout';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
@@ -66,8 +67,8 @@ interface TableValidationContext {
   table: StagingTableRecord;
   layout: CompiledLayout;
   columns: { ref: string; field: string }[];
-  /** Fields of the target that hold a figure (`rowData`). */
-  numeric: ReadonlySet<string>;
+  /** What each field of the target expects of its cell (`rowData`). */
+  fields: ReadonlyMap<string, FieldReading>;
   handler: ValidatingHandler | null;
   lookup: ImportLookupSpec | null;
   decisions: Partial<Record<ImportDecisionKind, string>>;
@@ -250,7 +251,7 @@ export class ImportStagingValidationService {
       table,
       layout: compileLayout(readLayoutOps(table.layout_ops)),
       columns,
-      numeric: numericFields(handler?.fields ?? []),
+      fields: fieldReadings(handler?.fields ?? []),
       handler,
       lookup: !ignored && target ? (IMPORT_LOOKUPS[target] ?? null) : null,
       decisions: await this.decisions.resolvedOf(run.id, tableId),
@@ -304,7 +305,7 @@ export class ImportStagingValidationService {
     const wasDropped = !!raw.layout_dropped;
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
-    const data = rowData(values, ctx.columns, ctx.numeric, writtenFigures(raw, ctx.layout));
+    const data = rowData(values, ctx.columns, ctx.fields, writtenTexts(raw, ctx.layout));
     const match_key = ctx.handler ? matchKeyOf(data, ctx.handler.matchKeys) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };

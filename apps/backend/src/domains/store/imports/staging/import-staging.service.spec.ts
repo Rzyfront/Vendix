@@ -57,7 +57,7 @@ const products = fakeHandler({
   fields: [
     field('sku', 'SKU', true, ['sku', 'codigo', 'referencia']),
     field('name', 'Nombre', true, ['nombre', 'producto', 'nombre del producto']),
-    field('price', 'Precio', false, ['precio']),
+    { ...field('price', 'Precio', false, ['precio']), type: 'money' },
     field('category', 'Categoría', false, ['categoria']),
     field('quantity', 'Cantidad', false, ['cantidad', 'stock']),
     field('supplier', 'Proveedor', false, ['proveedor']),
