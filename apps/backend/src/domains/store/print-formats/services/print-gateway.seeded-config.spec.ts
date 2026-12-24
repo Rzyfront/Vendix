@@ -68,7 +68,7 @@ describe('PrintGatewayService.resolveEffectiveConfig — seeded factory row', ()
 
   it('Vendix Print: a 58 mm printer gets the 80 mm template at its own width', async () => {
     const { service, module } = await build(null);
-    const fetchDocumentData = jest.fn().mockResolvedValue({});
+    const fetchDocumentData = jest.fn().mockResolvedValue({ items: [] });
     (module.get(DocumentDataProviderRegistry).getProvider as jest.Mock).mockReturnValue({ fetchDocumentData });
     const compose = module.get(PrintLayoutComposerService).compose as jest.Mock;
     const widthOf = async (roll?: number) => {
