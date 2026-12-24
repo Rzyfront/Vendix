@@ -92,6 +92,8 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/store/settings/email-template-library/email-template-library.service.ts': 'template test send by hand',
   'domains/store/template-flows/email-template.sender.ts': 'low-level sender; its callers ask the customer flow',
   'domains/store/workflows/connectors/connectors.service.ts': 'workflow connector configured by the store',
+  'vendix-whatsapp/links/vendix-whatsapp-links.service.ts':
+    'mandatory account security email (a phone was linked or unlinked, QUI-1380): no store can turn it off',
   'domains/store/workflows/engine/actions/connectors.actions.ts': 'workflow action configured by the store',
   'domains/store/workflows/tracking/workflow-tracking-links.service.ts': 'workflow tracking link configured by the store',
   'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts': 'platform (Vendix) fiscal delivery, not a store notice',

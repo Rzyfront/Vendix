@@ -212,6 +212,30 @@ describe('MetaCloudMessagingProvider', () => {
     ]);
   });
 
+  it('sends the payload of a quick reply button of a template (QUI-1380)', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.1' }] }));
+    await createProvider().send(
+      message({
+        body: undefined,
+        template: {
+          name: 'aviso',
+          language: 'es',
+          variables: [],
+          buttons: [{ index: 0, sub_type: 'quick_reply', value: 'BAJA' }],
+        },
+      }),
+      channel,
+    );
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body).template.components).toEqual([
+      {
+        type: 'button',
+        sub_type: 'quick_reply',
+        index: '0',
+        parameters: [{ type: 'payload', payload: 'BAJA' }],
+      },
+    ]);
+  });
+
   it('QUI-1132 · P2-3 · manda el vencimiento de la oferta por tiempo limitado con su cupón', async () => {
     fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.O' }] }));
 

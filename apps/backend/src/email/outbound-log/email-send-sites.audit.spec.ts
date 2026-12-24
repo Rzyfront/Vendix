@@ -200,6 +200,7 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'jobs/payment-confirmed-email.job.ts', member: '*', calls: 1, reason: 'Pago de suscripción de Vendix' },
   { file: 'common/incidents/platform-incident.service.ts', member: '*', calls: 1, reason: 'Incidentes de la plataforma' },
   { file: 'email/email.controller.ts', member: '*', calls: 4, reason: 'Diagnóstico de plantillas del sistema' },
+  { file: 'vendix-whatsapp/links/vendix-whatsapp-links.service.ts', member: 'mail', calls: 1, reason: 'Seguridad de la cuenta: celular conectado o desconectado del personal (QUI-1380)' },
   { file: 'test/test.controller.ts', member: '*', calls: 3, reason: 'Endpoints de diagnóstico' },
 ];
 
