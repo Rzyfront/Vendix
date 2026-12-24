@@ -65,6 +65,27 @@ function build(input: { amount: number; order?: Record<string, any>; abono?: num
   };
 }
 
+describe('Pago en línea de lo que falta en una venta de contado (QUI-1360)', () => {
+  const kept = { id: 70, order_id: 12, state: 'partially_refunded', amount: 60000, withheld_amount: 0 };
+  const voided = { id: 71, order_id: 12, state: 'cancelled', amount: 40000, withheld_amount: 0 };
+  const sale = {
+    state: 'processing', payment_form: '1', grand_total: 50000, total_paid: 10000, remaining_balance: 40000,
+    refunds: [{
+      state: 'completed', amount: 50000,
+      refund_items: [{ refund_amount: 50000, tax_amount: 0, order_items: { cancelled_at: new Date() } }],
+    }],
+  };
+
+  it.each([[40000, 1], [30000, 0]])(
+    '60.000 con 50.000 devueltos sin entregar y 40.000 anulados: %d en línea confirma solo si salda',
+    async (amount, times) => {
+      const h = build({ amount, abono: 0, order: sale, others: [kept, voided] });
+      await h.approve();
+      expect(h.confirm).toHaveBeenCalledTimes(times);
+    },
+  );
+});
+
 describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)', () => {
   it('cuenta de 100.000 con 40.000 abonados: pagar 60.000 la deja en cero', async () => {
     const h = build({ amount: 60000 });

@@ -623,7 +623,7 @@ export class RefundFlowService {
   private assertPreDeliveryRefundFullyPaid(order: {
     grand_total: Prisma.Decimal | number | string | null;
     payments?: ReadonlyArray<{ state: string; amount?: unknown; withheld_amount?: unknown }>;
-    refunds?: ReadonlyArray<{ state: string; amount?: unknown }>;
+    refunds?: ReadonlyArray<{ state: string; amount?: unknown; refund_items?: unknown }>;
   }): void {
     const paid = isOrderFullyPaid({
       grand_total: order.grand_total,
@@ -635,6 +635,7 @@ export class RefundFlowService {
       refunds: (order.refunds ?? []).map((r) => ({
         state: r.state,
         amount: (r.amount ?? 0) as Prisma.Decimal,
+        refund_items: r.refund_items,
       })),
     } as any);
     if (!paid) {
@@ -1568,7 +1569,12 @@ export class RefundFlowService {
             store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
           },
         },
-        refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
+        refunds: {
+          select: {
+            state: true, amount: true, payment_id: true, refund_method: true,
+            refund_items: REFUND_ITEMS_NET_SELECT,
+          },
+        },
         order_items: { where: { cancelled_at: null }, select: { id: true, delivered_at: true } },
       },
     });
@@ -1660,7 +1666,9 @@ export class RefundFlowService {
             },
           },
         },
-        refunds: { select: { state: true, amount: true, refund_method: true } },
+        refunds: {
+          select: { state: true, amount: true, refund_method: true, refund_items: REFUND_ITEMS_NET_SELECT },
+        },
       },
     });
 
@@ -1937,7 +1945,12 @@ export class RefundFlowService {
             payments: {
               select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
             },
-            refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
+            refunds: {
+              select: {
+                state: true, amount: true, payment_id: true, refund_method: true,
+                refund_items: REFUND_ITEMS_NET_SELECT,
+              },
+            },
           },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {

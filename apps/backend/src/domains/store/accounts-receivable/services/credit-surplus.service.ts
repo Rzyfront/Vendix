@@ -77,8 +77,8 @@ export class CreditSurplusService {
   /** Devuelve al cliente todo lo que falta por conciliar, en efectivo o por transferencia. */
   async returnToCustomer(payment_id: number, dto: ReturnSurplusDto, user_id: number) {
     const { orders: order } = await this.findPayment(payment_id);
-    // Mismo requisito que cualquier dinero que entra o sale de la tienda.
-    await this.sessions.assertSessionForSales(user_id);
+    // La transferencia no sale de la caja: como en un reembolso, no la exige.
+    if (dto.method === 'cash') await this.sessions.assertSessionForSales(user_id);
     return this.resolve(payment_id, order, [], user_id, async (tx, _payment, pending) => {
       if (toCents(dto.amount) !== toCents(pending)) {
         throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_CHANGED_001, undefined, {

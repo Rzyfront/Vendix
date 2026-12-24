@@ -208,7 +208,7 @@ import {
   AuditService,
   AuditResource,
 } from '@common/audit/audit.service';
-import { REFUND_ITEMS_NET_SELECT } from '../shared/refund-cancelled-lines.util';
+import { COMPLETED_REFUNDS_NET_SELECT, REFUND_ITEMS_NET_SELECT } from '../shared/refund-cancelled-lines.util';
 import {
   RefundFlowService,
   type CancellationLegRefundResult,
@@ -1035,7 +1035,7 @@ export class OrderFlowService {
   }
 
   /**
-   * QUI-1360 — `getOrder` for the pre-flight of `payOrder`, with the refunds whose
+   * QUI-1360 — `getOrder` for the pre-flight of `payOrder` and `fastTrackOrder`, with the refunds whose
    * line left the order before being delivered: they already lowered the total, so
    * that money does not pay the rest. Same exclusion `payOrder` does under its claim.
    */
@@ -1678,6 +1678,7 @@ export class OrderFlowService {
         payments: {
           select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
         },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
         order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
         stores: { select: { organization_id: true } },
       },
@@ -4561,7 +4562,11 @@ export class OrderFlowService {
         const otherManualPending = order.payments.some(
           (payment) => payment.id !== pendingPayment.id && isManualConfirmationPending(payment),
         );
-        const unpaid = getUnpaidBalanceForFinish(order);
+        const refunds = await tx.refunds.findMany({
+          ...COMPLETED_REFUNDS_NET_SELECT,
+          where: { ...COMPLETED_REFUNDS_NET_SELECT.where, order_id: orderId },
+        });
+        const unpaid = getUnpaidBalanceForFinish({ ...order, refunds });
         if (otherManualPending || Number(pendingPayment.amount) < unpaid - 0.01) {
           throw new VendixHttpException(ErrorCodes.PAYVAL_PARTIAL_PAYMENT, undefined, {
             remaining_balance: Math.round(unpaid * 100) / 100,
@@ -12764,6 +12769,7 @@ export class OrderFlowService {
           remaining_balance: true,
           payment_form: true,
           payments: { select: { state: true, amount: true, withheld_amount: true } },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
           state: true,
           order_items: {
             select: { cancelled_at: true, quantity: true, refunded_qty: true },
@@ -14392,7 +14398,7 @@ export class OrderFlowService {
    * recoverable because every intermediate state is valid in the state machine.
    */
   async fastTrackOrder(orderId: number, dto: FastTrackOrderDto) {
-    const order = await this.getOrder(orderId);
+    const order = await this.getOrderForPayment(orderId);
 
     const terminalStates: OrderState[] = ['finished', 'cancelled', 'refunded'];
     if (terminalStates.includes(order.state as OrderState)) {

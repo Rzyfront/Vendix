@@ -47,7 +47,8 @@ import {
 } from '../../tables/gateway-table-payment.event';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
-import { getSettledOrderAmount } from './payment-validator.service';
+import { getSettledOrderAmount, isOrderFullyPaid } from './payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
@@ -55,7 +56,6 @@ import {
   withCreditReceivable,
 } from '../utils/order-balance-sync.util';
 import { bookEmptiedOrderPayment } from '../utils/emptied-order-payment.util';
-import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 import {
   knownWompiTransactionId,
   lacksGatewayTransactionId,
@@ -931,15 +931,16 @@ export class WebhookHandlerService {
   }
 
   private async isOrderFullyPaid(tx: Prisma.TransactionClient, orderId: number): Promise<boolean> {
-    const row = await tx.orders.findUnique({ where: { id: orderId }, include: { payments: true } });
+    const row = await tx.orders.findUnique({
+      where: { id: orderId },
+      include: { payments: true, refunds: COMPLETED_REFUNDS_NET_SELECT },
+    });
     if (!row || row.active_financial_split_id) return false;
     const order = await withCreditReceivable(tx, row);
     // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
     if (tracksCreditDebt(order)) return creditOrderBalanceDue(order, order.payments) <= 0.01;
-    const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
-      // QUI-576 — lo SALDADO (neto + retención sufrida).
-      .reduce((total, p) => total.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
-    return paid.greaterThanOrEqualTo(order.grand_total);
+    // Same rule as «Pagar»: a partly refunded charge still pays what it kept.
+    return isOrderFullyPaid(order);
   }
 
   /**

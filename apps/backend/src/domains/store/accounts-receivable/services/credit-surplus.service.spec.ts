@@ -167,8 +167,9 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
     expect(h.events()).toHaveLength(1);
   });
 
-  it('por transferencia no toca el cajón', async () => {
+  it('por transferencia no toca el cajón ni pide tener la caja abierta', async () => {
     const h = build();
+    h.sessions.assertSessionForSales.mockRejectedValue(new Error('Abre tu caja'));
     await h.service.returnToCustomer(77, { amount: 20000, method: 'bank_transfer', reference: ' T-1 ' }, 33);
     expect(h.db().movements).toEqual([]);
     expect(h.events()[0].resolution).toMatchObject({ method: 'bank_transfer', reference: 'T-1' });
