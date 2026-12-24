@@ -74,4 +74,9 @@ const neutral = fs.readFileSync(path.join(root, 'dist/vendix/browser/index.html'
 assert.doesNotMatch(neutral, /<app-vendix-landing[\s>]/i, 'Shared production root must remain neutral');
 assert.doesNotMatch(neutral, /application\/ld\+json/i, 'Shared shell (also served to tenants) carries no Vendix JSON-LD');
 assert.doesNotMatch(neutral, /data-marketing-prerender/i, 'Shared shell never selects the commercial entry');
-console.log('Marketing HTML (home + ' + PAGES.length + ' pages) is indexable; home is hydratable (marker, ngh, plans in ng-state) with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');
+// SEO-TECH-04 (resto): la shell compartida es neutra (la reciben todas las tiendas): ni título ni OG de Vendix.
+assert.match(neutral, /<title>Tienda en línea<\/title>/, 'Shared shell has a neutral title');
+assert.doesNotMatch(neutral, /<meta[^>]+(property="og:|name="twitter:|name="description")/i, 'Shared shell carries no description, Open Graph or Twitter');
+const guidePages = PAGES.filter((p) => p.startsWith('guias/'));
+assert.ok(guidePages.length >= 1, 'Published guides are prerendered (SEO-TECH-04)');
+console.log('Marketing HTML (home + ' + PAGES.length + ' pages, ' + guidePages.length + ' guides) is indexable; home is hydratable (marker, ngh, plans in ng-state) with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');
