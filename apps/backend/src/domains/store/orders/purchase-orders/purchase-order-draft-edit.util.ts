@@ -111,6 +111,9 @@ export interface DraftTaxRow {
   tax_rate?: unknown;
   fixed_amount_per_unit?: unknown;
   tax_amount?: unknown;
+  /** Base sobre la que se calculó; con `base_mode` «net» es el neto de la línea. */
+  taxable_amount?: unknown;
+  base_mode?: string | null;
   is_inclusive?: boolean | null;
 }
 
@@ -189,6 +192,27 @@ export function retaxLine<T extends DraftTaxRow>(
           : [{ ...t, tax_rate: rate, tax_rate_id: null, tax_name: null }],
     ),
   };
+}
+
+/**
+ * Neto de toda la línea. `unit_price_net` está redondeado a 4 decimales y, por
+ * muchas unidades, se corre centavos: el exacto quedó como base del impuesto.
+ */
+export function savedLineNetTotal(line: any): number {
+  const quantity = Number(line.quantity_ordered ?? 0);
+  const approx = Number(line.unit_price_net ?? line.unit_cost ?? 0) * quantity;
+  const row = ((line.purchase_order_item_taxes ?? []) as DraftTaxRow[]).find(
+    (t) => t.taxable_amount != null && (isFixed(t) || (t.base_mode ?? 'net') === 'net'),
+  );
+  const exact = Number(row?.taxable_amount ?? NaN);
+  return Math.abs(exact - approx) <= roundingSlack(quantity)
+    ? exact
+    : Math.round(approx * 100) / 100;
+}
+
+/** Lo máximo que se corre una línea por guardar su unitario a 4 decimales. */
+export function roundingSlack(quantity: number): number {
+  return quantity * 0.00005 + 0.01;
 }
 
 export interface SavedLinePricing {

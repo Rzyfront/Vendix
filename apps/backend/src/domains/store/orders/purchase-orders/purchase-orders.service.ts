@@ -37,6 +37,8 @@ import {
   matchDraftLines,
   repriceLine,
   retaxLine,
+  roundingSlack,
+  savedLineNetTotal,
   savedLinePricing,
   savedLineSnapshot,
   savedLineTaxes,
@@ -4066,6 +4068,13 @@ export class PurchaseOrdersService {
       }
       for (const write of writes) {
         if (write.kind === 'remove') continue;
+        if (write.kind === 'notes') {
+          await tx.purchase_order_items.update({
+            where: { id: write.line_id },
+            data: { notes: write.notes },
+          });
+          continue;
+        }
         const taxes = write.taxes.length ? { create: write.taxes } : undefined;
         if (write.kind === 'update') {
           await tx.purchase_order_items.update({
@@ -4102,6 +4111,7 @@ export class PurchaseOrdersService {
     const db = this.prisma as any;
     type DraftWrite =
       | { kind: 'remove'; line_id: number }
+      | { kind: 'notes'; line_id: number; notes: string }
       | { kind: 'update'; line_id: number; data: Record<string, unknown>; taxes: any[] }
       | { kind: 'add'; data: Record<string, unknown>; taxes: any[] };
 
@@ -4239,12 +4249,12 @@ export class PurchaseOrdersService {
     /** Neto e impuesto de las líneas como quedarán, para rehacer los totales. */
     const resulting = new Map<
       number | string,
-      { net_unit: number; quantity: number; tax: number }
+      { net: number; quantity: number; tax: number }
     >(
       existing.map((l) => [
         l.id as number,
         {
-          net_unit: Number(l.unit_price_net ?? l.unit_cost ?? 0),
+          net: savedLineNetTotal(l),
           quantity: Number(l.quantity_ordered ?? 0),
           tax: Number(l.tax_amount ?? 0),
         },
@@ -4257,7 +4267,10 @@ export class PurchaseOrdersService {
       if (m.kind === 'existing') {
         const line = m.line;
         const oldQty = Number(line.quantity_ordered ?? 0);
-        const oldNet = Number(line.unit_price_net ?? line.unit_cost ?? 0);
+        const unitNet =
+          oldQty > 0
+            ? savedLineNetTotal(line) / oldQty
+            : Number(line.unit_price_net ?? line.unit_cost ?? 0);
         const change: DraftLineChange = {
           kind: 'update',
           line_id: line.id,
@@ -4293,6 +4306,17 @@ export class PurchaseOrdersService {
           plan.skipped.push({ item: change.name, reason: 'ya está así en la orden' });
           continue;
         }
+        if (quantity === oldQty && !retaxed.changed && !price.changed) {
+          // Solo la nota: ni costo ni impuestos se recalculan, así el impuesto
+          // impreso por el proveedor se queda como llegó.
+          writes.push({ kind: 'notes', line_id: line.id, notes: m.input.notes as string });
+          plan.lines.push({
+            ...change,
+            before: { ...change.before!, notes: line.notes ?? null },
+            after: { ...change.before!, notes: m.input.notes },
+          });
+          continue;
+        }
         // Los impuestos no nombrados se conservan. Los porcentuales se vuelven a
         // calcular sobre el nuevo neto; los fijos por unidad que solo guardan el
         // valor impreso de la línea escalan con la cantidad.
@@ -4301,7 +4325,7 @@ export class PurchaseOrdersService {
         const restated = price.changed || retaxed.changed;
         const derived = this.resolveLineTaxes(
           {
-            unit_price: price.changed ? price.unit_price : oldNet,
+            unit_price: price.changed ? price.unit_price : unitNet,
             quantity,
             prices_include_tax: false,
             discount_percentage: price.changed ? price.discount_percentage : undefined,
@@ -4384,7 +4408,7 @@ export class PurchaseOrdersService {
           },
         });
         resulting.set(line.id, {
-          net_unit: derived.unit_price_net,
+          net: derived.net_total,
           quantity,
           tax: derived.tax_amount,
         });
@@ -4474,7 +4498,7 @@ export class PurchaseOrdersService {
         },
       });
       resulting.set(`new:${writes.length - 1}`, {
-        net_unit: derived.unit_price_net,
+        net: derived.net_total,
         quantity: wanted.quantity,
         tax: derived.tax_amount,
       });
@@ -4491,10 +4515,11 @@ export class PurchaseOrdersService {
       return stop('La orden quedaría sin productos. Si ya no la necesitas, cancélala.');
     }
 
-    if (plan.lines.length > 0) {
+    // Una nota no mueve dinero: ni el flete ni los totales se rehacen.
+    if (writes.some((w) => w.kind !== 'notes')) {
       const keys = [...resulting.keys()];
       const lines = [...resulting.values()];
-      const netPerLine = lines.map((l) => l.net_unit * l.quantity);
+      const netPerLine = lines.map((l) => l.net);
       const shippingCost = Number(order.shipping_cost ?? 0);
       // Las porciones de flete anteriores pertenecían a otro lote de líneas.
       const freight = this.resolveFreightAllocation({
@@ -4513,7 +4538,21 @@ export class PurchaseOrdersService {
           if (write.kind === 'add') write.data.allocated_shipping_amount = share;
         }
       });
-      const subtotal = round2(netPerLine.reduce((s, v) => s + v, 0));
+      // Centavos que el total ya traía por líneas que solo guardan el unitario
+      // redondeado: se conservan, o editar otra línea movería el total.
+      const rounding =
+        plan.total_before -
+        existing.reduce(
+          (s, l) => s + savedLineNetTotal(l) + Number(l.tax_amount ?? 0),
+          shippingCost,
+        );
+      const slack = existing.reduce(
+        (s, l) => s + roundingSlack(Number(l.quantity_ordered ?? 0)),
+        0,
+      );
+      const subtotal = round2(
+        netPerLine.reduce((s, v) => s + v, 0) + (Math.abs(rounding) <= slack ? rounding : 0),
+      );
       const tax = round2(lines.reduce((s, l) => s + l.tax, 0));
       data.subtotal_amount = subtotal;
       data.tax_amount = tax;

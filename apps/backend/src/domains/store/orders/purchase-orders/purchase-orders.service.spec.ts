@@ -922,6 +922,65 @@ describe('PurchaseOrdersService.receive()', () => {
         });
       });
 
+      it('cambiar solo la nota conserva el IVA impreso por el proveedor y no toca dinero', async () => {
+        // 10 × $1.000 con IVA 19 %: la factura traía $1.850, no $1.900.
+        const printed = { ...IVA19, tax_amount: 1850, amount_override: 1850, taxable_amount: 10000 };
+        const { tx } = setup(taxed([printed]));
+        const plan = await service.applyDraftEdit(PO_ID, {
+          items: [{ product_id: 9, quantity: 10, tax_rate: 19, notes: 'fría' }],
+        });
+        expect(plan.total_after).toBe(11850);
+        expect(plan.lines[0].after).toMatchObject({ taxes: ['IVA 19 %'], notes: 'fría' });
+        expect(tx.purchase_order_item_taxes.deleteMany).not.toHaveBeenCalled();
+        expect(tx.purchase_order_items.update.mock.calls).toEqual([
+          [{ where: { id: 1 }, data: { notes: 'fría' } }],
+        ]);
+        expect(tx.purchase_orders.update).toHaveBeenCalledWith({ where: { id: PO_ID }, data: {} });
+      });
+
+      describe('centavos: 1.000 × $1.000 con IVA incluido vale $1.000.000', () => {
+        // Neto exacto $840.336,13; el unitario guardado (840,3361) da $840.336,10.
+        const big = (over: Record<string, unknown> = {}) => ({
+          total_amount: 1010000,
+          purchase_order_items: [
+            {
+              ...line(1, 9, 'Arroz', 1000, 840.3361),
+              tax_amount: 159663.87,
+              tax_rate: 19,
+              tax_type: 'iva',
+              purchase_order_item_taxes: [
+                { ...IVA19, is_inclusive: true, tax_amount: 159663.87, taxable_amount: 840336.13, ...over },
+              ],
+            },
+            line(2, 10, 'Sal', 5, 2000),
+          ],
+        });
+
+        it.each([
+          ['con el neto exacto guardado', {}],
+          ['sin él', { taxable_amount: null }],
+        ])('editar otra línea solo suma su diferencia: %s', async (_name, over) => {
+          setup(big(over), 1010000);
+          const plan = await service.planDraftEdit(PO_ID, {
+            items: [{ product_id: 10, quantity: 6 }],
+          });
+          expect(plan.problem).toBeNull();
+          expect(plan.total_after).toBe(1012000);
+        });
+
+        it('quitar la otra línea o duplicar esta no deja centavos sueltos', async () => {
+          setup(big());
+          const removed = await service.planDraftEdit(PO_ID, {
+            items: [{ product_id: 10, quantity: 0 }],
+          });
+          expect(removed.total_after).toBe(1000000);
+          const doubled = await service.planDraftEdit(PO_ID, {
+            items: [{ product_id: 9, quantity: 2000 }],
+          });
+          expect(doubled.total_after).toBeCloseTo(2010000, 1);
+        });
+      });
+
       it('cambiar solo la nota se ve en el antes y después', async () => {
         setup();
         const plan = await service.planDraftEdit(PO_ID, {
