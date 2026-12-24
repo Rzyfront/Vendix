@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
@@ -15,10 +16,12 @@ import { VexiActivityService } from '../../vexi/vexi-activity.service';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import { WriteBatchService, writeBatchArgsHash } from './write-batch.service';
 import {
+  VEX_BATCH_DECIDED_EVENT,
   WRITE_BATCH_COMPENSATION_OUTPUT_MAX,
   WRITE_BATCH_REVALIDATE_AFTER_MS,
   summarizeWriteBatch,
   writeBatchOperationId,
+  type VexBatchDecidedEvent,
   type WriteBatchStatus,
   type WriteBatchStepRecord,
   type WriteBatchSummary,
@@ -100,7 +103,18 @@ export class WriteBatchExecutorService {
     private readonly activity: VexiActivityService,
     private readonly audit: AuditService,
     private readonly access: SubscriptionAccessService,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
+
+  /** Only the call that won the claim announces it: one decision, one turn. */
+  private announceDecision(batchId: string, conversationId: unknown): void {
+    if (!conversationId) return;
+    const event: VexBatchDecidedEvent = {
+      batch_id: batchId,
+      conversation_id: Number(conversationId),
+    };
+    this.events?.emit(VEX_BATCH_DECIDED_EVENT, event);
+  }
 
   async approve(input: {
     batchId: string;
@@ -146,6 +160,8 @@ export class WriteBatchExecutorService {
         replayed: true,
       };
     }
+
+    this.announceDecision(input.batchId, row.conversation_id);
 
     const selected = new Set(
       (input.stepIds ?? []).filter((id) => typeof id === 'string'),
@@ -340,6 +356,8 @@ export class WriteBatchExecutorService {
         version: { increment: 1 },
       },
     });
+    if (claim.count > 0)
+      this.announceDecision(input.batchId, row.conversation_id);
     return {
       batch: await this.batches.getView(input.batchId, input.userId),
       replayed: claim.count === 0,

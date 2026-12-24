@@ -265,3 +265,15 @@ export function summarizeWriteBatch(
     message,
   };
 }
+
+/**
+ * The person approved (emitted when the run starts) or cancelled a card. The
+ * chat listens to continue the turn; an event because `AIChatModule` imports
+ * `VexModule` and a direct call would close the cycle.
+ */
+export const VEX_BATCH_DECIDED_EVENT = 'ai.vex.batch_decided';
+
+export interface VexBatchDecidedEvent {
+  batch_id: string;
+  conversation_id: number;
+}

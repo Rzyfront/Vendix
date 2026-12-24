@@ -30,6 +30,7 @@ class FakeRedis {
     for (const key of keys) {
       this.values.delete(key);
       this.lists.delete(key);
+      this.sorted.delete(key);
     }
     return keys.length;
   }
@@ -45,7 +46,16 @@ class FakeRedis {
   async lrange(key: string, start: number) {
     return (this.lists.get(key) ?? []).slice(start);
   }
-  async zadd(key: string, score: number, member: string) {
+  async zscore(key: string, member: string) {
+    const score = this.sorted.get(key)?.get(member);
+    return score === undefined ? null : String(score);
+  }
+  async zcount(key: string, min: number) {
+    return [...(this.sorted.get(key)?.values() ?? [])].filter((s) => s >= min)
+      .length;
+  }
+  async zadd(key: string, ...args: Array<string | number>) {
+    const [score, member] = args.slice(-2) as [number, string];
     const set = this.sorted.get(key) ?? new Map<string, number>();
     set.set(member, score);
     this.sorted.set(key, set);
@@ -75,11 +85,12 @@ class FakeRedis {
       if (owner === args[0]) this.values.delete(key);
       return 1;
     }
-    const mayTake =
-      !owner ||
-      owner === args[0] ||
-      (script.includes('"exists"') && this.values.has(`${args[2]}${owner}`));
-    if (!mayTake) return 0;
+    if (owner && owner !== args[0]) {
+      const stopped =
+        script.includes('"exists"') && this.values.has(`${args[2]}${owner}`);
+      if (!stopped) return 0;
+      if (args[3] !== '1') return 2;
+    }
     this.values.set(key, args[0]);
     return 1;
   }
@@ -191,6 +202,49 @@ describe('ChatTurnJournalService', () => {
     await next.finish();
   });
 
+  it('a stopped turn that is still closing is not taken for dead', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    const first = journal.open(scope, 'a');
+    await first.begin();
+    first.trackExecutor(() => ({ objective_id: 'o', lease_generation: 4 }));
+    await new Promise((resolve) => setImmediate(resolve));
+    await journal.markStop(7, 'a');
+    const next = journal.open(scope, 'b');
+    let began = false;
+    const beginning = next.begin().then((value) => (began = value));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(began).toBe(false);
+    // It saves what it had and frees the conversation: nobody is fenced.
+    await first.finish();
+    await beginning;
+    expect(began).toBe(true);
+    expect(next.orphan).toBeUndefined();
+    await next.finish();
+  });
+
+  it('a stopped turn that never closes is fenced, so the next message works', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    const first = journal.open(scope, 'a');
+    await first.begin();
+    first.trackExecutor(() => ({ objective_id: 'o', lease_generation: 4 }));
+    await new Promise((resolve) => setImmediate(resolve));
+    await journal.markStop(7, 'a');
+    jest.useFakeTimers();
+    try {
+      const next = journal.open(scope, 'b');
+      const beginning = next.begin();
+      await jest.advanceTimersByTimeAsync(9_000);
+      expect(await beginning).toBe(true);
+      expect(next.orphan).toEqual({ objective_id: 'o', lease_generation: 4 });
+      await next.finish();
+      await first.finish();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('hides the turn from any other person or store and forgets a deleted thread', async () => {
     const redis = new FakeRedis();
     const journal = redisOf(redis);
@@ -255,6 +309,8 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       return { content: 'x', tools_used: [], total_tokens: 1 };
     });
     const user = { state: 'active', locked_until: null as Date | null };
+    const batches: Array<Record<string, any>> = [];
+    const thread = { metadata: null as Record<string, unknown> | null };
     const releaseDeadExecutor = jest.fn().mockResolvedValue(true);
     const start = () => {
       const intents = {
@@ -267,6 +323,16 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
           JSON.parse((await redis.getdel(`intent:${id}`)) ?? 'null'),
         isPending: async (id: string) =>
           (await redis.exists(`intent:${id}`)) === 1,
+        claimBatchContinuation: async (_: number, id: string, by: string) => {
+          if (await redis.exists(`claim:${id}`)) return false;
+          await redis.set(`claim:${id}`, by);
+          return true;
+        },
+        isBatchContinuationClaimed: async (_: number, id: string) =>
+          (await redis.exists(`claim:${id}`)) === 1,
+        releaseBatchContinuation: async (_: number, id: string) => {
+          await redis.del(`claim:${id}`);
+        },
         claimTurn: jest.fn(),
         isCurrentTurn: jest.fn().mockResolvedValue(true),
       };
@@ -280,11 +346,18 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
             title: 'Ventas',
             status: 'active',
             app_key: null,
-            metadata: null,
+            metadata: thread.metadata,
             messages: [...messages],
           })),
           findMany: jest.fn(async () => [{ id: 7, title: 'Ventas' }]),
           update: jest.fn().mockResolvedValue({}),
+        },
+        ai_agent_write_batches: {
+          findFirst: jest.fn(
+            async ({ where }: { where: { id: string } }) =>
+              batches.find((batch) => batch.id === where.id) ?? null,
+          ),
+          findMany: jest.fn(async () => [...batches]),
         },
         ai_messages: {
           create: jest.fn(async ({ data }: { data: object }) => {
@@ -322,6 +395,7 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
           getActive: jest.fn().mockResolvedValue(null),
           get: jest.fn().mockResolvedValue(null),
           createHook: jest.fn(),
+          markCurrentChangeStep: jest.fn().mockResolvedValue(undefined),
         },
       ];
       const service = new (AIChatService as unknown as new (
@@ -334,9 +408,38 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       jest
         .spyOn(service as never, 'durableTurnArgs')
         .mockResolvedValue({ messages: [], plan: {} } as never);
+      jest
+        .spyOn(service as never, 'assertVexTurnAccess')
+        .mockResolvedValue(undefined as never);
+      jest
+        .spyOn(service as never, 'buildVexVariables')
+        .mockResolvedValue({} as never);
       return service;
     };
-    return { redis, messages, release, agent, user, start, releaseDeadExecutor };
+    /** A Vex thread whose card was just approved and is being applied. */
+    const approveCard = (id = 'b1') => {
+      thread.metadata = { agent_key: 'vex' };
+      const batch: Record<string, any> = {
+        id,
+        goal: 'Subir precios',
+        status: 'executing',
+        steps: [],
+        summary: null,
+        finished_at: null,
+      };
+      batches.push(batch);
+      return batch;
+    };
+    return {
+      redis,
+      messages,
+      release,
+      agent,
+      user,
+      start,
+      releaseDeadExecutor,
+      approveCard,
+    };
   }
   const inContext = <T>(run: () => Promise<T>) =>
     RequestContextService.run({ ...context }, run);
@@ -551,5 +654,128 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  describe('approving a card and leaving', () => {
+    const decided = { batch_id: 'b1', conversation_id: 7 };
+    const finish = (batch: Record<string, any>, status = 'applied') =>
+      Object.assign(batch, { status, finished_at: new Date() });
+    beforeEach(() =>
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] }),
+    );
+    afterEach(() => jest.useRealTimers());
+
+    it.each(['applied', 'rejected'])(
+      'Vex goes on alone once the card is %s, once, and it is announced',
+      async (status) => {
+        const world = processes();
+        const blue = world.start();
+        const green = world.start();
+        await inContext(async () => {
+          const batch = world.approveCard();
+          await blue.onVexBatchDecided(decided);
+          // Still applying: the panel already shows Vex at work, everywhere.
+          await jest.advanceTimersByTimeAsync(40_000);
+          expect(world.agent).not.toHaveBeenCalled();
+          expect(await green.listTurns()).toMatchObject([
+            { conversation_id: 7, status: 'running' },
+          ]);
+          finish(batch, status);
+          await jest.advanceTimersByTimeAsync(9_000);
+          expect(world.agent).toHaveBeenCalledTimes(1);
+          expect(await green.listTurns()).toMatchObject([
+            { status: 'running' },
+          ]);
+          world.release();
+          await jest.advanceTimersByTimeAsync(20_000);
+          expect(world.agent).toHaveBeenCalledTimes(1);
+          expect(world.messages).toHaveLength(1);
+          expect(world.messages[0].metadata.continuation_batch_id).toBe('b1');
+          expect(await green.listTurns()).toMatchObject([{ status: 'done' }]);
+        });
+      },
+    );
+
+    it('waits for the turn that was already running', async () => {
+      const world = processes();
+      const blue = world.start();
+      await inContext(async () => {
+        const batch = world.approveCard();
+        await openAndLeave(blue, await ask(blue));
+        await blue.onVexBatchDecided(decided);
+        finish(batch);
+        await jest.advanceTimersByTimeAsync(20_000);
+        expect(world.agent).toHaveBeenCalledTimes(1);
+        world.release();
+        await jest.advanceTimersByTimeAsync(10_000);
+        expect(world.agent).toHaveBeenCalledTimes(2);
+        expect(await blue.listTurns()).toMatchObject([{ status: 'done' }]);
+      });
+    });
+
+    it('steps back when the browser is there and starts it, from any process', async () => {
+      const world = processes();
+      const blue = world.start();
+      const green = world.start();
+      await inContext(async () => {
+        const batch = world.approveCard();
+        await blue.onVexBatchDecided(decided);
+        finish(batch);
+        const id = await green.createStreamIntent(7, {
+          continuation: 'approved',
+          batch_id: 'b1',
+        } as never);
+        await openAndLeave(green, id);
+        world.release();
+        await jest.advanceTimersByTimeAsync(20_000);
+        expect(world.agent).toHaveBeenCalledTimes(1);
+        expect(world.messages).toHaveLength(1);
+      });
+    });
+
+    it('two cards decided together get their turns one after the other', async () => {
+      const world = processes();
+      const blue = world.start();
+      world.release();
+      await inContext(async () => {
+        finish(world.approveCard('b1'));
+        finish(world.approveCard('b2'));
+        await blue.onVexBatchDecided(decided);
+        await blue.onVexBatchDecided({ ...decided, batch_id: 'b2' });
+        await jest.advanceTimersByTimeAsync(30_000);
+        expect(
+          world.messages.map((row) => row.metadata.continuation_batch_id).sort(),
+        ).toEqual(['b1', 'b2']);
+      });
+    });
+
+    it('«Detener» while it applies calls the continuation off', async () => {
+      const world = processes();
+      const blue = world.start();
+      const green = world.start();
+      await inContext(async () => {
+        const batch = world.approveCard();
+        await blue.onVexBatchDecided(decided);
+        await green.stopTurn(7);
+        finish(batch);
+        await jest.advanceTimersByTimeAsync(20_000);
+        expect(world.agent).not.toHaveBeenCalled();
+        expect(await blue.listTurns()).toEqual([]);
+      });
+    });
+
+    it('does not go on for someone who lost access meanwhile', async () => {
+      const world = processes();
+      const blue = world.start();
+      await inContext(async () => {
+        const batch = world.approveCard();
+        await blue.onVexBatchDecided(decided);
+        world.user.state = 'suspended';
+        finish(batch);
+        await jest.advanceTimersByTimeAsync(20_000);
+        expect(world.agent).not.toHaveBeenCalled();
+        expect(await blue.listTurns()).toEqual([]);
+      });
+    });
   });
 });

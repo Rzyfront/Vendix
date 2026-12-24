@@ -3,7 +3,7 @@ import {
   provideZonelessChangeDetection,
 } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -160,6 +160,8 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
     };
     const chatStore = {
       continueBatchDecision: jasmine.createSpy('continueBatchDecision'),
+      decisionStarted: jasmine.createSpy('decisionStarted'),
+      decisionEnded: jasmine.createSpy('decisionEnded'),
     };
     TestBed.configureTestingModule({
       imports: [VexBatchCardComponent],
@@ -201,6 +203,17 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
       'approved',
       445,
     );
+  });
+
+  it('mientras se aplica, el chat sabe que Vex sigue trabajando aunque se cierre', () => {
+    const { fixture, api, chatStore } = setup({});
+    const answer = new Subject<{ batch: VexWriteBatch; replayed: boolean }>();
+    api.approveBatch.and.returnValue(answer);
+    (fixture.componentInstance as any).approve();
+    expect(chatStore.decisionStarted).toHaveBeenCalledOnceWith('b-1');
+    fixture.destroy();
+    expect(chatStore.decisionEnded).not.toHaveBeenCalled();
+    expect(chatStore.continueBatchDecision).not.toHaveBeenCalled();
   });
 
   it('al cancelar notifica a VexChatStore con decisión rejected', () => {

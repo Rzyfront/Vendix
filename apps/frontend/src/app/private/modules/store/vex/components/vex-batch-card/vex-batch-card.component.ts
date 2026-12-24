@@ -455,12 +455,13 @@ export class VexBatchCardComponent {
     const id = this.batch_id();
     if (this.busy() || !id) return;
     this.busy.set(true);
+    this.chatStore?.decisionStarted(id);
     this.api
       .rejectBatch(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ batch, replayed }) => {
-          this.busy.set(false);
+          this.finish();
           this.apply(batch);
           if (replayed) {
             this.informReplayed(batch);
@@ -469,7 +470,7 @@ export class VexBatchCardComponent {
           this.notifyDecision(batch);
         },
         error: (error: unknown) => {
-          this.busy.set(false);
+          this.finish();
           this.toast.error(
             parseApiError(error).userMessage,
             this.copy.reject_failed,
@@ -560,12 +561,16 @@ export class VexBatchCardComponent {
     if (batch.status === 'proposed' && (first || this.selected().size === 0)) {
       this.selected.set(new Set(batch.steps.map((s) => s.step_id)));
     }
-    if (TERMINAL_BATCH.includes(batch.status)) this.stop_polling.next();
+    if (TERMINAL_BATCH.includes(batch.status)) {
+      this.stop_polling.next();
+      this.chatStore?.decisionEnded(batch.id);
+    }
   }
 
   private finish(): void {
     this.stop_polling.next();
     this.busy.set(false);
+    this.chatStore?.decisionEnded(this.batch_id());
   }
 
   private refresh(): void {
@@ -594,6 +599,7 @@ export class VexBatchCardComponent {
   private startPolling(): void {
     this.stop_polling.next();
     const id = this.batch_id();
+    this.chatStore?.decisionStarted(id);
     timer(POLL_MS, POLL_MS)
       .pipe(
         exhaustMap(() => this.api.getBatch(id)),

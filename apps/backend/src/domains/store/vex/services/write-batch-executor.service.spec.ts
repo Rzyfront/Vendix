@@ -165,6 +165,7 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
         : jest.fn().mockResolvedValue(undefined),
     } as any;
     const access = { consumeAIQuota: jest.fn().mockResolvedValue(undefined) } as any;
+    const events = { emit: jest.fn() } as any;
     const service = new WriteBatchExecutorService(
       prisma,
       batches,
@@ -174,9 +175,11 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       activity,
       audit,
       access,
+      events,
     );
     return {
       service,
+      events,
       updateMany,
       batches,
       executeTool,
@@ -207,6 +210,33 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
   };
   const statuses = (h: ReturnType<typeof build>) =>
     finalWrite(h).data.steps.map((s: any) => s.status);
+
+  describe('the chat goes on after the decision', () => {
+    const announced = [
+      ['ai.vex.batch_decided', { batch_id: 'b1', conversation_id: 9 }],
+    ];
+
+    it('announces an approval once, before the first change runs', async () => {
+      const h = build();
+      h.executeTool.mockImplementation(async () => {
+        expect(h.events.emit.mock.calls).toEqual(announced);
+        return '{"summary":"Listo"}';
+      });
+      await approve(h);
+      expect(h.executeTool).toHaveBeenCalledTimes(3);
+      expect(h.events.emit.mock.calls).toEqual(announced);
+    });
+
+    it('announces a cancellation, and nothing for a repeated click', async () => {
+      const h = build();
+      await run(() => h.service.reject({ batchId: 'b1', userId: USER }));
+      expect(h.events.emit.mock.calls).toEqual(announced);
+      const late = build({ claimCount: 0 });
+      await approve(late);
+      await run(() => late.service.reject({ batchId: 'b1', userId: USER }));
+      expect(late.events.emit).not.toHaveBeenCalled();
+    });
+  });
 
   describe('a card that waited while the person was away', () => {
     const OLD = new Date(Date.now() - 5 * 60 * 60 * 1000);

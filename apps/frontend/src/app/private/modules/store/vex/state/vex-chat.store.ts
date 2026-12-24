@@ -91,7 +91,13 @@ const BATCH_RECHECK_MAX_MS = 330_000;
  */
 const RECOVER_DELAYS_MS: readonly number[] = [0, 1000, 2000, 4000, 8000, 15000];
 const RECOVER_MAX_ATTEMPTS = 24;
+/**
+ * A turn whose stream never opened starts on its own a few seconds later:
+ * until then, not knowing it yet does not mean it was lost.
+ */
+const RECOVER_UNKNOWN_MS = 10_000;
 const TURN_BUSY_CODE = 'AI_CHAT_008';
+const TURN_INTERRUPTED_CODE = 'AI_CHAT_009';
 
 type BatchDecision = 'approved' | 'rejected';
 
@@ -440,7 +446,9 @@ export class VexChatStore {
   private stopping: Promise<void> | null = null;
   /** Generations ended by «Detener», not by leaving: their intent dies too. */
   private readonly stopped_generations = new Set<number>();
-  private recover_attempts = { stream_id: '', count: 0 };
+  private recover_attempts = { stream_id: '', count: 0, since: 0 };
+  /** Write-batch cards being applied or cancelled, with their conversation. */
+  private readonly deciding = new Map<string, number>();
   private cancel_recover: (() => void) | null = null;
   private stream_generation = 0;
   private destroyed = false;
@@ -955,6 +963,7 @@ export class VexChatStore {
     text: string,
     receipt: VoiceConsentReceipt,
   ): void {
+    if (this.destroyed) return;
     const mode = this.panelVoice.mode();
     if (receipt.audio_base64 && mode !== 'device') {
       this.panelVoice.resetActiveSource();
@@ -1203,10 +1212,44 @@ export class VexChatStore {
   private watchFromOutside(): void {
     const numeric = this.live_turn?.numeric ?? this.activeNumericId();
     if (numeric === null || !Number.isFinite(numeric)) return;
-    if (!this.turnInFlight()) return;
+    // A decision counts too: Vex goes on with the rest once it is applied.
+    let deciding = this._busy_plan_id() !== null;
+    for (const [batch_id, conversation] of this.deciding) {
+      if (conversation !== numeric) continue;
+      deciding = true;
+      this.deciding.delete(batch_id);
+    }
+    if (!deciding && !this.turnInFlight()) return;
     // Its thread is read again on return: this copy stays behind.
     this.loaded_ids.delete(String(numeric));
     this.activity.watch(numeric);
+  }
+
+  /** The person closed Vex or is looking at another chat. */
+  private isAway(conversation_id: string): boolean {
+    return this.destroyed || this._active_id() !== conversation_id;
+  }
+
+  /**
+   * The decision finished applying with nobody in front: asks for the turn
+   * that follows without opening it (the server runs it alone), with no voice,
+   * and follows it from outside like any other.
+   */
+  private continueFromOutside(
+    numeric: number,
+    conversation_id: string,
+    continuation: 'approved' | 'rejected' | 'resume',
+  ): void {
+    this.loaded_ids.delete(conversation_id);
+    void firstValueFrom(
+      this.api.createStreamIntent(numeric, '', {
+        continuation,
+        skipUserMessage: true,
+      }),
+    )
+      // Refused: another turn already works there, and that one is followed.
+      .catch(() => undefined)
+      .then(() => this.activity.watch(numeric));
   }
 
   /**
@@ -1913,13 +1956,28 @@ export class VexChatStore {
     conversation_id: string,
     message_id: string,
   ): void {
-    if (!this.stream_sub || this.stream_sub.closed) {
+    if (
+      this.isAway(conversation_id) ||
+      !this.stream_sub ||
+      this.stream_sub.closed
+    ) {
       this.openStream(numeric, conversation_id, message_id, {
         continuation: 'approved',
         skipUserMessage: true,
         speak: this._voice_mode(),
       });
     }
+  }
+
+  /** The card sent its decision: leaving now is leaving Vex at work. */
+  decisionStarted(batch_id: string): void {
+    const numeric = this.activeNumericId();
+    if (numeric !== null && Number.isFinite(numeric))
+      this.deciding.set(batch_id, numeric);
+  }
+
+  decisionEnded(batch_id: string): void {
+    this.deciding.delete(batch_id);
   }
 
   /**
@@ -2247,6 +2305,8 @@ export class VexChatStore {
     row: VexBackendConversation,
     wait_in_flight = true,
   ): void {
+    // Read for a window that is already closed: nothing opens from here.
+    if (this.destroyed) return;
     const pointer = objectivePointer(row.metadata);
     if (pointer) this.refreshObjective(pointer);
     // A message that never left stays in the thread, with its retry.
@@ -2373,7 +2433,10 @@ export class VexChatStore {
     )
       return;
     const can_retry = !turn.continuation && rows.at(-1)?.role === 'user';
-    if (!can_retry && turn.seen) return;
+    // Without a question to repeat, the offer is to go on. It stays until there
+    // is a new turn: seen or not, that work is still unfinished.
+    const can_continue = turn.continuation === true;
+    if (!can_retry && !can_continue && turn.seen) return;
     const message = buildMessage('agent', '', new Date());
     this.insertBeforeUnsent(conversation_id, message);
     this.applyChunk(conversation_id, message.id, {
@@ -2382,7 +2445,10 @@ export class VexChatStore {
       error_code: turn.error_code,
     });
     if (!can_retry)
-      this.patchMessage(conversation_id, message.id, { can_retry: false });
+      this.patchMessage(conversation_id, message.id, {
+        can_retry: false,
+        can_continue,
+      });
   }
 
   /** The outcome is on screen. In a hidden tab it waits until it is looked at. */
@@ -2391,7 +2457,7 @@ export class VexChatStore {
     numeric: number,
     stream_id: string | null,
   ): void {
-    if (this._active_id() !== conversation_id) return;
+    if (this.isAway(conversation_id)) return;
     if (document.visibilityState === 'visible') {
       this.activity.markSeen(numeric, stream_id);
       return;
@@ -2399,7 +2465,7 @@ export class VexChatStore {
     document.addEventListener(
       'visibilitychange',
       () => {
-        if (!this.destroyed) this.acknowledge(conversation_id, numeric, stream_id);
+        this.acknowledge(conversation_id, numeric, stream_id);
       },
       { once: true },
     );
@@ -2418,12 +2484,20 @@ export class VexChatStore {
     reason: string,
   ): void {
     if (this.recover_attempts.stream_id !== stream_id)
-      this.recover_attempts = { stream_id, count: 0 };
+      this.recover_attempts = { stream_id, count: 0, since: Date.now() };
     const attempt = this.recover_attempts.count++;
     const generation = this.stream_generation;
     const current = () => generation === this.stream_generation;
     const fail = () =>
       this.failMessage(conversation_id, message_id, reason, false, true);
+    const again = () =>
+      this.recoverTurn(
+        numeric,
+        conversation_id,
+        message_id,
+        stream_id,
+        reason,
+      );
     if (attempt >= RECOVER_MAX_ATTEMPTS) {
       fail();
       return;
@@ -2441,7 +2515,9 @@ export class VexChatStore {
               isPersistedStreamReply(m, stream_id),
             );
           if (!known) {
-            fail();
+            if (Date.now() - this.recover_attempts.since < RECOVER_UNKNOWN_MS)
+              again();
+            else fail();
             return;
           }
           this.closeStream();
@@ -2453,14 +2529,7 @@ export class VexChatStore {
           if (!current()) return;
           const status = (error as { status?: number } | null)?.status ?? 0;
           if (status >= 400 && status < 500) fail();
-          else
-            this.recoverTurn(
-              numeric,
-              conversation_id,
-              message_id,
-              stream_id,
-              reason,
-            );
+          else again();
         },
       );
     };
@@ -2750,10 +2819,14 @@ export class VexChatStore {
   continuePending(message_id: string): void {
     if (this._is_agent_typing()) return;
     const conversation = this.active_conversation();
-    if (!conversation?.messages.some((m) => m.id === message_id)) return;
-    this.patchMessage(conversation.id, message_id, {
-      pending_continuation: false,
-    });
+    const message = conversation?.messages.find((m) => m.id === message_id);
+    if (!conversation || !message) return;
+    // The notice of a cut turn is not an answer: the new turn replaces it.
+    if (message.can_continue) this.removeMessage(conversation.id, message_id);
+    else
+      this.patchMessage(conversation.id, message_id, {
+        pending_continuation: false,
+      });
     this.sendMessage(VEX_COPY.thread.pending_prompt);
   }
 
@@ -2958,6 +3031,10 @@ export class VexChatStore {
       speak?: boolean;
     },
   ): void {
+    if (this.isAway(conversation_id)) {
+      this.continueFromOutside(numeric, conversation_id, options.continuation);
+      return;
+    }
     this.closeStream();
     const generation = this.stream_generation;
     const speak = options.speak === true;
@@ -3155,6 +3232,16 @@ export class VexChatStore {
             this.acknowledge(conversation_id, numeric, stream_id);
           }
           this.applyChunk(conversation_id, target, chunk);
+          // There is no question to repeat in a continuation: it goes on.
+          if (
+            continuation?.message_id === message_id &&
+            chunk.type === 'error' &&
+            chunk.error_code === TURN_INTERRUPTED_CODE
+          )
+            this.patchMessage(conversation_id, target, {
+              can_retry: false,
+              can_continue: true,
+            });
           if (chunk.type === 'done') {
             const finalText = this.findMessageContent(conversation_id, target);
             if (voiceComplete && liveAudioSegments.length > 0 && finalText) {
