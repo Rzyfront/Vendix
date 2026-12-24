@@ -19,7 +19,9 @@
 #   ./apply-spa-rewrite.sh publish        publica DEVELOPMENT → LIVE con --if-match del ETag probado en prepare.
 #                                         Si DEVELOPMENT cambió desde las pruebas, no publica. No toca la distribución.
 #   ./apply-spa-rewrite.sh verify-pages   confirma que LIVE es CODE, espera la propagación y exige varias pasadas
-#                                         seguidas con MARKETING_PAGES en 200 y la ruta inexistente en 404
+#                                         seguidas con MARKETING_PAGES y las guías publicadas
+#                                         (prerender-routes.marketing.txt) en 200, y la ruta y la guía
+#                                         inexistentes en 404
 #                                         (solo el PoP del runner, sobre VERIFY_HOST=vendix.online). Con
 #                                         VERIFY_STORE_HOST también una tienda: rutas de la app en 200 y la
 #                                         inexistente en 404 si STORE_UNKNOWN_404 está encendido (SEO-TECH-03).
@@ -37,6 +39,7 @@ FN_NAME="vendix-spa-rewrite"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 CODE_FROM_ENV="${CODE:-}"
 CODE="${CODE:-$DIR/spa-rewrite.js}"
+PRERENDER_ROUTES="$DIR/../../apps/frontend/prerender-routes.marketing.txt"
 WORK="$DIR/.work"
 mkdir -p "$WORK"
 STATE_DIR="${STATE_DIR:-$WORK}"
@@ -87,12 +90,35 @@ console.log(Object.keys(pages).filter((p)=>pages[p]&&p!=="/index.html").join("\n
   printf '%s\n' "$pages"
 }
 
+# Objetos de S3 de los que depende el código $1 en vendix.online: la portada, las shells y el HTML
+# propio de cada ruta de prerender-routes.marketing.txt. Sale del handler real, sin repetir reglas.
+function_objects() {
+  node -e 'const fs=require("fs");
+const handler=new Function(fs.readFileSync(process.argv[1],"utf8")+"\n;return handler;")();
+const at=(uri)=>handler({request:{method:"GET",uri,querystring:{},headers:{host:{value:"vendix.online"}},cookies:{}}}).uri;
+const routes=fs.readFileSync(process.argv[2],"utf8").split("\n").map((l)=>l.trim()).filter(Boolean);
+console.log([...new Set(["/legal/terminos","/auth/login",...routes].map(at).concat("/noindex/index.html"))].join("\n"));' "$1" "$PRERENDER_ROUTES"
+}
+
+# Guías publicadas que el código $1 sirve con su propio HTML. Vacío si $1 es anterior a esa regla
+# (el ensayo corre con el código LIVE).
+published_guides() {
+  function_objects "$1" | sed -n 's#^/marketing\(/guias/.*\)/index\.html$#\1#p'
+}
+
 # Confirma que LIVE es CODE, espera VERIFY_INITIAL_SLEEP s y exige VERIFY_PASSES pasadas limpias seguidas
 # (cada VERIFY_SLEEP s) antes de VERIFY_DEADLINE s. Una sola pasada podría ver la función LIVE anterior.
 verify_pages() {
   local host="${VERIFY_HOST:-vendix.online}" initial="${VERIFY_INITIAL_SLEEP:-60}" pause="${VERIFY_SLEEP:-30}"
-  local need="${VERIFY_PASSES:-3}" deadline="${VERIFY_DEADLINE:-600}" pages i=0 passes=0 start bad code p
+  local need="${VERIFY_PASSES:-3}" deadline="${VERIFY_DEADLINE:-600}" pages guides missing i=0 passes=0 start bad code p
   pages=$(marketing_pages "$CODE")
+  # Las guías no están en MARKETING_PAGES (van por prefijo): sin esto, si todas dieran 404 el deploy pasaría.
+  guides=$(published_guides "$CODE") || { echo "✘ No pude leer las guías publicadas de $PRERENDER_ROUTES." >&2; return 1; }
+  missing="/ruta-que-no-existe-seo-smoke"
+  if [ -n "$guides" ]; then
+    pages="$pages"$'\n'"$guides"
+    missing="$missing /guias/no-existe-seo-smoke"
+  fi
   local store_unknown=200
   grep -q '^var STORE_UNKNOWN_404 = true;' "$CODE" && store_unknown=404
   local STORE_VERIFY_PAGES="${STORE_VERIFY_PAGES:-/ /catalog /cart /checkout /account /auth/login}"
@@ -115,8 +141,10 @@ verify_pages() {
       code=$(http_code "https://$host$p")
       [ "$code" = "200" ] || bad="$bad $p=$code"
     done <<< "$pages"
-    code=$(http_code "https://$host/ruta-que-no-existe-seo-smoke")
-    [ "$code" = "404" ] || bad="$bad /ruta-que-no-existe-seo-smoke=$code(esperado 404)"
+    for p in $missing; do
+      code=$(http_code "https://$host$p")
+      [ "$code" = "404" ] || bad="$bad $p=$code(esperado 404)"
+    done
     # SEO-TECH-03: con VERIFY_STORE_HOST también se vigila una tienda real: sus rutas de la app en 200 y,
     # si el código publicado tiene STORE_UNKNOWN_404 encendido, la ruta inexistente en 404 (si no, en 200).
     if [ -n "${VERIFY_STORE_HOST:-}" ]; then
@@ -131,7 +159,7 @@ verify_pages() {
       passes=$((passes + 1))
       echo "  Intento $i: OK ($passes/$need pasadas limpias seguidas)."
       if [ "$passes" -ge "$need" ]; then
-        echo "✔ Todas las páginas comerciales en 200 y la ruta inexistente en 404 ($need pasadas seguidas)."
+        echo "✔ Todas las páginas comerciales y las guías en 200, y lo inexistente en 404 ($need pasadas seguidas)."
         return 0
       fi
     else
@@ -198,9 +226,9 @@ r=o.get("response")
 print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o["request"]["uri"])')
     if [ "$got" = "$expected" ]; then echo "  OK   $host$uri -> $got"; else echo "  FAIL $host$uri -> $got (esperado $expected)"; fail=1; fi
   done <<'CASES'
-/legal/privacidad /index.html
-/legal/terminos /index.html
-/admin/ventas /noindex/index.html
+/legal/privacidad /marketing/shell.html
+/legal/terminos /marketing/shell.html
+/admin/ventas /marketing/shell-noindex.html
 /productos/aceite-1.5l /index.html
 /catalog/aceite-1.5l /index.html
 /products/aceite-1.5l /index.html
@@ -223,15 +251,20 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 / /index.html www.tienda.vendix.online
 /.well-known/acme-challenge/x /.well-known/acme-challenge/x www.mesura.beauty
 /ruta-que-no-existe-seo-smoke /ruta-que-no-existe-seo-smoke
-/auth/login /noindex/index.html
-/pqr/consultar/T-123 /noindex/index.html
-/super-admin/dashboard /noindex/index.html
+/auth/login /marketing/shell-noindex.html
+/pqr/consultar/T-123 /marketing/shell-noindex.html
+/super-admin/dashboard /marketing/shell-noindex.html
+/guias/cierre-de-caja /marketing/guias/cierre-de-caja/index.html
+/guias/no-existe /marketing/guias/no-existe/index.html
+/guias/cierre-de-caja/ /marketing/shell.html
+/guias/cierre-de-caja /guias/cierre-de-caja tienda-demo.vendix.online
+/legal/terminos /index.html tienda-demo.vendix.online
 /ruta-que-no-existe-seo-smoke /ruta-que-no-existe-seo-smoke tienda-demo.vendix.online
 /cart /noindex/index.html tienda-demo.vendix.online
 /checkout /noindex/index.html mesura.beauty
 /pedido/0b6f5c1e-2d3a-4e5f-8a9b-1c2d3e4f5a6b /noindex/index.html tienda-demo.vendix.online
 /catalog /index.html tienda-demo.vendix.online
-/ayuda /noindex/index.html
+/ayuda /marketing/shell-noindex.html
 CASES
   return $fail
 }
@@ -252,8 +285,9 @@ case "${1:-test}" in
     [ -f "$BASELINE" ] || { echo "✘ Falta la línea base. Corre primero: $0 baseline"; exit 1; }
     run_tests >/dev/null || { echo "✘ Las pruebas no pasan; corre 'test' primero."; exit 1; }
     # SEO-TECH-02/04: la función apunta a objetos que sube el deploy del frontend. Si no existen,
-    # / o las rutas noindex responderían error: primero el deploy, después la función.
-    for obj in /marketing/index.html /noindex/index.html; do
+    # la portada, las guías, los legales o las rutas noindex responderían error: primero el deploy, después la función.
+    objects=$(function_objects "$CODE")
+    for obj in $objects; do
       code=$(http_code "https://vendix.online$obj")
       [ "$code" = "200" ] || { echo "✘ https://vendix.online$obj responde $code. Despliega el frontend antes de aplicar la función."; exit 1; }
     done
