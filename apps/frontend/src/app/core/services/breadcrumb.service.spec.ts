@@ -168,11 +168,11 @@ describe('BreadcrumbService', () => {
       expect(crumb.parent?.label).toBe('Configuración');
     });
 
-    it('resolves /admin/settings/imports/new → "Configuración / Importador" (T0.2)', () => {
+    it('resolves /admin/settings/imports/new → "Configuración / Importación inteligente" (u5-05)', () => {
       const url = '/admin/settings/imports/new';
       routerEvents$.next(new NavigationEnd(1, url, url));
       const crumb = service.breadcrumb();
-      expect(crumb.current.label).toBe('Importador');
+      expect(crumb.current.label).toBe('Importación inteligente');
       expect(crumb.parent?.label).toBe('Configuración');
     });
 

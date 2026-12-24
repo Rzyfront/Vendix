@@ -23,6 +23,7 @@ import {
   StepsLineComponent,
   type StepsLineItem,
 } from '../../../../../../../../shared/components/steps-line/steps-line.component';
+import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import type { ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
 import { IMPORT_COMMON_COPY, IMPORT_FAILURE_COPY } from '../../../constants/copy/common';
 import { IMPORTS_HISTORY_ROUTE } from '../../../constants/import-return';
@@ -180,6 +181,7 @@ export class RunShellComponent {
   readonly store = inject(ImportRunStore);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
 
@@ -308,7 +310,11 @@ export class RunShellComponent {
 
   async discard(): Promise<void> {
     this.confirmOpen.set(false);
-    await this.store.discard();
+    const analyzing = this.screen().screen === 'analyze';
+    if (!(await this.store.discard()) || !analyzing) return;
+    // Cancelled while analyzing: back to an empty «Subir» with the same hint, not to the closure.
+    this.toast.info(this.copy.closureCancelledTitle);
+    await this.store.goToNew();
   }
 
   private focusHeading(): void {

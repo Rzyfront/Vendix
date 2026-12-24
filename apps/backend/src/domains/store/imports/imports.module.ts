@@ -63,6 +63,8 @@ import {
 import { ImportRunTransitionHooks } from './runs/import-run-hooks';
 import { ImportRunOutcomesService } from './runs/import-run-outcomes.service';
 import { ImportRunControlService } from './runs/import-run-control.service';
+import { ImportHistoryController } from './history/import-history.controller';
+import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
 
@@ -102,6 +104,8 @@ import { ImportReportsService } from './reports/import-reports.service';
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
  * - u6-01: the kept original (`archive/`): copied before «Importar», then
  *   downloaded or deleted by `ImportSourceArchiveController`.
+ * - u5-05: the one history of the store (`history/`): imports plus the
+ *   legacy loads, read-only.
  * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
  *   loads the «Cantidad» of a Products table. Products, customers, suppliers
  *   and members register from `BulkImportModule`, which owns their writers.
@@ -129,7 +133,15 @@ import { ImportReportsService } from './reports/import-reports.service';
       { name: IMPORT_APPLY_QUEUE },
     ),
   ],
-  controllers: [ImportsController, ImportReportsController, ImportAiController, ImportSourceArchiveController],
+  // `ImportHistoryController` goes first: `GET store/imports/history` must win
+  // over `GET store/imports/:public_id` (Express resolves in order).
+  controllers: [
+    ImportHistoryController,
+    ImportsController,
+    ImportReportsController,
+    ImportAiController,
+    ImportSourceArchiveController,
+  ],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
@@ -164,6 +176,7 @@ import { ImportReportsService } from './reports/import-reports.service';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ImportHistoryService,
     InventoryAdjustmentsImportTargetsRegistrar,
   ],
   exports: [
