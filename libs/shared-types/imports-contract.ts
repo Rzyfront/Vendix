@@ -565,6 +565,10 @@ export const IMPORT_PERMISSIONS = {
   read: 'store:imports:read',
   /** Undo (plus the target «Deshacer» column). */
   revert: 'store:imports:revert',
+  /** Download the kept original file (D21, §18.2): owner and admin. */
+  archive_read: 'store:imports:archive:read',
+  /** Delete the kept original file (D21, §18.2): owner only. */
+  archive_delete: 'store:imports:archive:delete',
 } as const;
 
 export type ImportPermission =

@@ -11,6 +11,26 @@
  */
 
 /**
+ * Importador universal (u6-00b, 23-dic-2026): ningún rol operativo entra. Los
+ * decididos son owner (los cinco), admin (sin `archive:delete`) y manager (use,
+ * read y revert); el gerente sin `archive:*` es una exclusión decidida (D21), no
+ * algo pendiente. `customer` no es personal de la tienda: no se le ofrece.
+ */
+const IMPORTS_PENDING_DECISION: readonly string[] = [
+  // Carga masiva: crea miles de productos, clientes, proveedores y existencias
+  // (con sus asientos) en una sola confirmación.
+  'store:imports:use',
+  // Datos personales: filas, historial y documentos que subieron otras personas.
+  'store:imports:read',
+  // Escritura masiva: deshace de una vez todo lo que cargó una importación.
+  'store:imports:revert',
+  // Datos personales en masa: descarga el archivo completo del sistema anterior.
+  'store:imports:archive:read',
+  // Irreversible: elimina la única copia del archivo original.
+  'store:imports:archive:delete',
+];
+
+/**
  * «Para decidir»: permisos que un rol base NO recibe todavía porque tocan
  * dinero, precio, configuración, fiscal, datos personales o porque la «lectura»
  * escribe o exporta. Clave = rol de sistema; un comentario encima de cada
@@ -26,6 +46,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'invoicing:write',
     'store:price-tiers:read',
     'store:layaway:create',
+    ...IMPORTS_PENDING_DECISION,
   ],
   supervisor: [
     'store:pos:access',
@@ -35,6 +56,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:analytics:read',
     // Abre los métodos de pago, el listado de pagos y las cuentas bancarias.
     'store:settings:read',
+    ...IMPORTS_PENDING_DECISION,
   ],
   employee: [
     'store:pos:access',
@@ -45,6 +67,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:customers:create',
     // Abre los métodos de pago, el listado de pagos y las cuentas bancarias.
     'store:settings:read',
+    ...IMPORTS_PENDING_DECISION,
   ],
   waiter: [
     'store:kds_sessions:create',
@@ -56,11 +79,13 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // Exporta un XLSX de hasta 10.000 reservas con teléfono y abre los
     // formularios de recolección con datos personales.
     'store:reservations:read',
+    ...IMPORTS_PENDING_DECISION,
   ],
   receptionist: [
     'store:coupons:validate',
     'store:price-tiers:read',
     'store:settings:read',
+    ...IMPORTS_PENDING_DECISION,
   ],
   fiscal_supervisor: [
     'invoicing:write',
@@ -99,6 +124,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'withholding:read',
     // Exporta la bitácora fiscal de Vex (store/vex-fiscal-log/export).
     'store:accounting:reports:read',
+    ...IMPORTS_PENDING_DECISION,
   ],
   // C5 (Parte C): rol `accountant` (Contador). Lo que NO recibe a propósito
   // (la lista completa de grupos excluidos está en ACCOUNTANT_PERMISSIONS, seed).
@@ -149,7 +175,14 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // DELETE adjustments/:adj_id). Mismo criterio que los borrados de arriba
     // y efecto sobre otras tiendas: queda para Rafael.
     'store:accounting:consolidation:write',
+    ...IMPORTS_PENDING_DECISION,
   ],
+  kitchen: [...IMPORTS_PENDING_DECISION],
+  housekeeper: [...IMPORTS_PENDING_DECISION],
+  carrier: [...IMPORTS_PENDING_DECISION],
+  plant_manager: [...IMPORTS_PENDING_DECISION],
+  production_planner: [...IMPORTS_PENDING_DECISION],
+  production_operator: [...IMPORTS_PENDING_DECISION],
 };
 
 /**
