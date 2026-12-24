@@ -138,6 +138,8 @@ export class ImportRowCountError extends Error {
 const EMPTY_FILE_MESSAGE = 'No encontramos una tabla con datos en este archivo.';
 /** Characters of the file the format signatures of R look at. */
 const HEAD_TEXT_CHARS = 4_096;
+/** First rows of a hidden sheet without a header that go through the payroll signatures. */
+const HIDDEN_SAMPLE_ROWS = 10;
 /** Workbook inside a ZIP, by the locator of its tables («libro.xlsx · Hoja1»). */
 const ZIP_WORKBOOK = /\.(xlsx|xlsm|xls|ods) · /i;
 const HEAD_TEXT_FORMATS: readonly string[] = ['xml', 'text', 'bank'];
@@ -291,8 +293,12 @@ export class ImportTableAnalysisService {
         for (const row of batch.rows) {
           if (!entry.count++) entry.first = row.row_number;
           entry.last = row.row_number;
-          // A hidden sheet is only counted.
-          if (part.hidden) continue;
+          // A hidden sheet is only counted; its first rows are looked at once, in
+          // memory, when it turns out to have no header.
+          if (part.hidden) {
+            if (entry.sample.length < HIDDEN_SAMPLE_ROWS) entry.sample.push(row);
+            continue;
+          }
           let first = false;
           row.cells.forEach((cell, i) => {
             if (cell.raw === '' || entry.seen.has(i)) return;
@@ -338,7 +344,7 @@ export class ImportTableAnalysisService {
           locator: table.locator,
           ...(isWorkbook(source, part.locator) ? { sheet_name: sheetNameOf(part.locator) } : {}),
           columns: table.columns,
-          sample: entry.sample,
+          sample: part.hidden && table.header_source !== 'positional' ? [] : entry.sample,
           rows: entry.count,
           last_row_number: entry.last,
           row_ledger,

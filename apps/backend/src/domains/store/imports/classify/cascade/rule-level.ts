@@ -304,6 +304,37 @@ function bestDeferred(
   return hinted && enabled.score - hinted.score < RULE_MIN_MARGIN ? hinted.key : null;
 }
 
+/** Names of a sheet that tell a list of suppliers from one of customers: both are a name and a NIT. */
+const PARTY_SHEET_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
+  suppliers: /\b(proveedor|proveedores|suppliers?|vendors?)\b/,
+  customers: /\b(clientes?|customers?)\b/,
+};
+
+/** Fields only one of the two parties identifies itself with. The rest («Contacto», «Notas») says nothing about which one it is. */
+const PARTY_OWN_FIELDS: Partial<Record<ImportTargetKey, string>> = { suppliers: 'code', customers: 'last_name' };
+
+/**
+ * Customers or suppliers: both are a name and a NIT, and suppliers know more
+ * optional columns, so the score alone does not tell them apart. The name of
+ * the sheet or a header that names one («Nombre cliente») does; without them,
+ * a field only one of the two has. `undefined`: it is not that doubt, the
+ * score decides. `null`: nothing tells them apart, or the name says one and
+ * the columns are not of it: the person is asked.
+ */
+function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: readonly string[]): RuleCandidate | null | undefined {
+  if (!PARTY_SHEET_NAMES[best.key]) return undefined;
+  const rival = live.find((c) => c.key !== best.key && PARTY_SHEET_NAMES[c.key]);
+  if (!rival) return undefined;
+  // Another module explains it as well: that tie is not about the party.
+  if (live.some((c) => !PARTY_SHEET_NAMES[c.key] && isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN)) return undefined;
+  const named = [best, rival].filter((c) => names.some((name) => PARTY_SHEET_NAMES[c.key]!.test(headerKey(name))));
+  if (named.length === 1) return isStrongCandidate(named[0]) ? named[0] : null;
+  if (!isStrongCandidate(best) || !isStrongCandidate(rival)) return undefined;
+  const own = PARTY_OWN_FIELDS[best.key]!;
+  const identified = named.length === 0 && [...best.columns.values()].includes(own) && best.score - rival.score >= RULE_MIN_MARGIN;
+  return identified ? best : null;
+}
+
 /** How sure the headers, the name and the sampled cells of a table are about it being history. */
 function historyOf(input: CascadeTableInput): HistoryEvidence | null {
   const columns = input.table?.columns ?? [];
@@ -489,18 +520,24 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     };
   }
 
-  const [best, second] = candidates.filter((c) => !isDemoted(c));
+  const live = candidates.filter((c) => !isDemoted(c));
+  const [best, second] = live;
   if (!best) return { ...empty, candidates } as RuleOutcome;
+  const tied = candidates.filter((c) => isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
+  const party = partyOf(best, live, [tableName(input), ...headers]);
   const strong = isStrongCandidate;
   let winner: RuleCandidate | null = null;
   let decidedBy: 'rule' | 'context' | null = null;
-  if (strong(best) && (!second || best.score - second.score >= RULE_MIN_MARGIN)) {
+  if (party) {
+    winner = party;
+    decidedBy = 'rule';
+  } else if (party === undefined && strong(best) && (!second || best.score - second.score >= RULE_MIN_MARGIN)) {
     winner = best;
     decidedBy = 'rule';
   } else if (options.contextHint) {
-    // Tie: the hint breaks it among the targets that score like the best one.
-    const tied = candidates.filter((c) => strong(c) && best.score - c.score < RULE_MIN_MARGIN);
-    const hinted = tied.find((c) => c.key === options.contextHint);
+    // Tie: the hint breaks it among the targets that score like the best one,
+    // or between the two parties.
+    const hinted = (party === null ? live.filter((c) => strong(c) && PARTY_SHEET_NAMES[c.key]) : tied).find((c) => c.key === options.contextHint);
     if (hinted) {
       winner = hinted;
       decidedBy = 'context';

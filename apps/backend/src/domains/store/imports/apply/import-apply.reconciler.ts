@@ -20,7 +20,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportApplyLockService } from './import-apply-lock.service';
 import { ImportApplyTransactions } from './import-apply.ports';
-import { ImportApplyRepository } from './import-apply.repository';
+import { ImportApplyRepository, LOAD_END_TX } from './import-apply.repository';
 import {
   isImportApprovalRequiredError,
   type ImportApplyHandler,
@@ -348,7 +348,7 @@ export class ImportApplyReconciler {
       if (!move) return { outcome: null };
       if (to === 'ready') await renewImportDraftLife(db, run, now);
       return { outcome: to, move };
-    }, IMPORT_LIMITS.tx.applyPage);
+    }, LOAD_END_TX);
     if (decided.outcome === 'busy') return 'alive';
     if (!decided.outcome || !decided.move) return null;
     // Committed: hooks (bell, `import.run.finished`, cancel key) and, in the

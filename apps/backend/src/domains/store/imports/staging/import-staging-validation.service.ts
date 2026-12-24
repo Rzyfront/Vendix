@@ -330,6 +330,7 @@ export class ImportStagingValidationService {
   private async contextOf(run: StagingRunRecord, tableId: bigint): Promise<TableValidationContext> {
     const table = (await this.prisma.import_tables.findFirst({
       where: { id: tableId, run_id: run.id },
+      omit: { row_ledger: true },
     })) as StagingTableRecord | null;
     if (!table) throw new Error(`import_tables ${tableId} not found in run ${run.id}`);
     const ignored = STAGING_IGNORED_TABLE_STATUSES.includes(table.status);
@@ -539,6 +540,7 @@ export class ImportStagingValidationService {
   private async homonymTables(run: StagingRunRecord, source_id: number): Promise<StagingTableRecord[]> {
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, source_id },
+      omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     return tables.filter((table) => !isStagingTableReplaced(table) && !!this.existingOf(table)?.homonymOf);

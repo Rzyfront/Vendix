@@ -956,3 +956,28 @@ export function hasPayrollHeaders(headers: readonly string[]): boolean {
     STAFF_SIGNS.filter((names) => set.has(...names)).length >= 2
   );
 }
+
+/** A sheet called like this is of the people who work in the store. */
+const STAFF_SHEET = [
+  'nomina', 'nominas', 'payroll', 'salario', 'salarios', 'sueldo', 'sueldos', 'personal', 'staff',
+  ...STAFF_SIGNS[0], 'empleada', 'empleadas', 'colaboradores', 'employees',
+];
+const PERSON_DOCUMENT = ['cedula', 'documento', 'identificacion', 'document number', 'id number'];
+
+/**
+ * {@link hasPayrollHeaders} for a hidden sheet, which nobody sees: its name
+ * counts too, and one sign is enough next to a person's document («Nombre |
+ * Cédula | Cargo») or when no header was found (`rows` is then the text of the
+ * first ones: «Empleado | 1 | 2 | 3»). In doubt the permission is asked for.
+ */
+export function hiddenSheetMayBePayroll(input: {
+  headers: readonly string[];
+  sheet?: string;
+  rows?: readonly (readonly string[])[];
+}): boolean {
+  if (input.sheet && (new HeaderSet([input.sheet]).has(...STAFF_SHEET) || hasPayrollHeaders([input.sheet]))) return true;
+  const signed = (texts: readonly string[], set = new HeaderSet(texts)) => STAFF_SIGNS.some((names) => set.has(...names));
+  if (hasPayrollHeaders(input.headers)) return true;
+  if (signed(input.headers) && new HeaderSet(input.headers).has(...PERSON_DOCUMENT)) return true;
+  return (input.rows ?? []).some((texts) => hasPayrollHeaders(texts) || signed(texts));
+}

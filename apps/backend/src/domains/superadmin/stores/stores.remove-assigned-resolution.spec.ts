@@ -16,6 +16,7 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
       import_run_effects: ['deleteMany'],
       import_run_items: ['deleteMany'],
       import_reverts: ['deleteMany'],
+      import_row_outcomes: ['deleteMany'],
       import_staging_rows: ['deleteMany'],
       import_decisions: ['deleteMany'],
       import_tables: ['deleteMany'],
@@ -105,7 +106,7 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
     // r7 H9 · a batch: atomic and without an interactive-transaction timeout.
     const [batch, options] = prisma.$transaction.mock.calls[0];
     expect(Array.isArray(batch)).toBe(true);
-    expect(batch).toHaveLength(14);
+    expect(batch).toHaveLength(15);
     expect(options).toBeUndefined();
   });
 

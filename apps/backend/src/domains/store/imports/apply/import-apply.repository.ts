@@ -21,6 +21,7 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { clearRowOutcomes, settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
@@ -208,6 +209,22 @@ export interface ImportRunMoveTo {
   needs_input_reason?: NeedsInputReason | null;
   failure_code?: ImportRunFailureCode | null;
   error_detail?: Record<string, unknown> | null;
+}
+
+/** Moves that end a load with its count, and the ones that end it as if it had not started. */
+const LOAD_ENDS: readonly ImportRunStatus[] = ['completed', 'partial', 'failed'];
+const LOAD_DROPS: readonly ImportRunStatus[] = ['ready', 'cancelled', 'expired'];
+
+/**
+ * Budget of the move with its count: a hidden sheet has no row cap and gets a
+ * result per row (about 10 to 14 s per million, also right after the
+ * migration, when the table has no statistics). Under `heartbeatStaleMs`.
+ * Every caller of `casMove` that ends a load uses it.
+ */
+export const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
+
+interface TransactionStarter {
+  $transaction<R>(fn: (tx: ImportApplyDb) => Promise<R>, options: { maxWait?: number; timeout?: number }): Promise<R>;
 }
 
 @Injectable()
@@ -544,14 +561,19 @@ export class ImportApplyRepository {
         importScopedSql`SELECT COUNT(*)::int AS n FROM "import_staging_rows" r
           WHERE r."run_id" = ${runId} AND r."table_id" = ${t.id} AND ${tenantSql(store(storeId), 'r')}
             AND r."excluded" = false AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[])
-            AND (r."id" <= ${last} OR r."group_key" IN (
-              SELECT p."group_key" FROM "import_staging_rows" p
-              WHERE p."run_id" = ${runId} AND p."table_id" = ${t.id} AND ${tenantSql(store(storeId), 'p')}
-                AND p."id" <= ${last} AND p."group_key" IS NOT NULL))`,
+            AND ${this.passedRows(storeId, runId, t.id, last)}`,
       );
       passed += found?.n ?? 0;
     }
     return passed;
+  }
+
+  /** `r` is of a group that starts at or before `last`: a page already wrote or left it out. */
+  private passedRows(storeId: number, runId: number, tableId: bigint, last: bigint): Prisma.Sql {
+    return Prisma.sql`(r."id" <= ${last} OR COALESCE(r."group_key" IN (
+      SELECT p."group_key" FROM "import_staging_rows" p
+      WHERE p."run_id" = ${runId} AND p."table_id" = ${tableId} AND ${tenantSql(store(storeId), 'p')}
+        AND p."id" <= ${last} AND p."group_key" IS NOT NULL), false))`;
   }
 
   /** Of `storeIds`, those of the run's organization (an organization run never leaves it). */
@@ -779,12 +801,16 @@ export class ImportApplyRepository {
     );
   }
 
-  /** Marks every loadable row of a table with one error (a table that cannot load). */
+  /**
+   * Marks the loadable rows of a table that are still ahead of its cursor with
+   * one error (a table that cannot load). The rows of its committed pages are
+   * already in the store: they keep their result and are never retried.
+   */
   async markTableRowsError(
     db: ImportApplyDb,
     storeId: number,
     runId: number,
-    tableId: bigint,
+    table: { id: bigint; last_row_id: string | null },
     error: ImportApplyRowError,
   ): Promise<number> {
     const issue = {
@@ -796,10 +822,11 @@ export class ImportApplyRepository {
     };
     return importScopedExecuteRaw(
       db,
-      importScopedSql`UPDATE "import_staging_rows"
-        SET "status" = 'error', "errors" = COALESCE("errors", '[]'::jsonb) || ${jsonb([issue])}
-        WHERE "run_id" = ${runId} AND "table_id" = ${tableId} AND "excluded" = false
-          AND "status" IN ('valid', 'warning') AND ${tenantSql(store(storeId))}`,
+      importScopedSql`UPDATE "import_staging_rows" AS r
+        SET "status" = 'error', "errors" = COALESCE(r."errors", '[]'::jsonb) || ${jsonb([issue])}
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${table.id} AND r."excluded" = false
+          AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[]) AND ${tenantSql(store(storeId), 'r')}
+          ${table.last_row_id ? Prisma.sql`AND NOT ${this.passedRows(storeId, runId, table.id, BigInt(table.last_row_id))}` : Prisma.empty}`,
     );
   }
 
@@ -857,6 +884,22 @@ export class ImportApplyRepository {
     );
     if (pages > 0) return pages;
     return Number((await db.import_run_items.findFirst({ where, select: { id: true } })) !== null);
+  }
+
+  /** Some row failed while loading, or a table did: the run did not just find everything there. */
+  async hasLoadErrors(db: ImportApplyDb, storeId: number, runId: number): Promise<boolean> {
+    const failed = await db.import_tables.findFirst({
+      where: tenantWhere(store(storeId), { run_id: runId, status: 'failed' }),
+      select: { id: true },
+    });
+    if (failed) return true;
+    const [row] = await importScopedQueryRaw<{ id: string }[]>(
+      db,
+      importScopedSql`SELECT "id"::text AS id FROM "import_staging_rows"
+        WHERE "run_id" = ${runId} AND ${tenantSql(store(storeId))} AND "status" = 'error'
+          AND "errors" @> '[{"stage": "apply", "severity": "error"}]'::jsonb LIMIT 1`,
+    );
+    return row !== undefined;
   }
 
   /** `queued → applying` by THIS job only (entrance barrier, §3.2). */
@@ -950,7 +993,13 @@ export class ImportApplyRepository {
     to: ImportRunMoveTo,
     now: Date,
   ): Promise<boolean> {
-    const move = await this.casMove(db, run, from, to, now);
+    // The count of the rows is written with the move (§18.1). `db` may
+    // already be a transaction (a spec, a caller that opened one).
+    const inTx = (fn: (tx: ImportApplyDb) => Promise<ImportRunMove | null>): Promise<ImportRunMove | null> =>
+      '$transaction' in db && typeof db.$transaction === 'function'
+        ? (db as unknown as TransactionStarter).$transaction(fn, LOAD_END_TX)
+        : fn(db);
+    const move = await inTx((tx) => this.casMove(tx, run, from, to, now));
     if (!move) return false;
     await this.afterMove(move);
     return true;
@@ -960,7 +1009,10 @@ export class ImportApplyRepository {
    * The compare-and-set of `moveRun` WITHOUT its post-move hooks: for a
    * caller that moves inside its own transaction (the reconciler holds the
    * run row) and fires `afterMove` once it committed — the hooks read and
-   * lock the row from another connection.
+   * lock the row from another connection. `db` must be a transaction: the
+   * result of every row and `import_runs.tally` are written with the move
+   * that ends the load, and a load that goes back or is discarded with
+   * nothing written leaves none (§18.1, §18.2).
    */
   async casMove(
     db: ImportApplyDb,
@@ -1003,6 +1055,8 @@ export class ImportApplyRepository {
       },
     });
     if (moved.count === 0) return null;
+    if (LOAD_ENDS.includes(to.status)) await settleRowOutcomes(db, run);
+    else if (LOAD_DROPS.includes(to.status)) await clearRowOutcomes(db, run);
     return {
       run_id: run.id,
       store_id: run.store_id,

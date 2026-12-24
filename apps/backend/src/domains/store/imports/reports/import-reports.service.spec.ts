@@ -22,10 +22,12 @@ type Row = Record<string, any>;
 
 /** Equality, `in` and `gt` filters; select, ascending orderBy and take: what the service uses. */
 function delegate(rows: Row[]) {
-  const matches = (row: Row, where: Row = {}) =>
+  const matches = (row: Row, where: Row = {}): boolean =>
     Object.entries(where).every(([key, cond]) => {
+      if (key === 'OR') return cond.some((either: Row) => matches(row, either));
       if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
         if ('in' in cond && !cond.in.some((v: unknown) => String(v) === String(row[key]))) return false;
+        if ('array_contains' in cond) return cond.array_contains.every((want: Row) => (row[key] ?? []).some((have: Row) => have.code === want.code));
         if ('gt' in cond && !(BigInt(row[key]) > BigInt(cond.gt))) return false;
         return true;
       }
@@ -345,6 +347,27 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
       expect(row[2]).toEqual(expect.any(String));
       expect(row[5]).toMatch(/^IMPORT_/);
     }
+  });
+
+  it('un producto creado sin su inventario también va, con su motivo (u6-21)', async () => {
+    const created = (id: bigint, row_number: number, errors: Row[]): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${row_number}`, row_number, status: 'applied', excluded: false, data: { sku: `A-${row_number}` }, errors,
+    });
+    const { service } = setup({
+      staging: [
+        created(21n, 7, [{ field: 'stock_quantity', code: 'stock_not_loaded', reason: 'variants_without_quantity', message: 'Creado; inventario sin cargar: tiene variantes', severity: 'warning' }]),
+        created(22n, 8, [{ field: 'sku', code: 'derived_key', message: 'Se usó el código de barras', severity: 'warning' }]),
+      ],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error');
+    expect(rows).toHaveLength(2);
+    expect([rows[1][2], rows[1][6], rows[1][7], rows[1][9]]).toEqual([
+      '90:s1:7',
+      'variants_without_quantity',
+      'Creado; inventario sin cargar: tiene variantes',
+      'Creado sin inventario',
+    ]);
   });
 
   it('sin store:customers:read omite los errores de clientes', async () => {

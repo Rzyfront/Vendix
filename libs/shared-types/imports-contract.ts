@@ -1802,10 +1802,53 @@ export interface ImportExistingMatch {
 /** Count of one table: `received` = sum of `outcomes` (§18.1). */
 export interface ImportTableTally {
   table_id: string;
-  received: number;
-  outcomes: Record<ImportRowOutcome, number>;
+  source_id: number;
+  /** `null`: analysed before its rows were counted; it has to be analysed again. */
+  received: number | null;
+  outcomes: Record<ImportRowOutcome, number> | null;
   /** Created without the stock the file brought; outside the sum. */
   created_without_stock: number;
+  /** Only the rows a retry took from its parent. */
+  retry?: true;
+}
+
+/** One table of the count, as the screen shows it. */
+export interface ImportTableTallyView extends ImportTableTally {
+  file_name: string;
+  /** Name of the sheet (or place) in the file. */
+  locator: string;
+  /** Module it loads into, or why it does not load («Hoja oculta»). */
+  label: string;
+  /** Why some products were created without their stock. */
+  stock_reasons: { code: string; count: number; text: string }[];
+  /** Present when the table has no count. */
+  notice?: string;
+}
+
+/** Count of a run (§18.1), the same a month later. */
+export interface ImportRunTallyView {
+  tables: ImportTableTallyView[];
+  /** Sum of the tables that were counted. */
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number };
+  /** Tables that say nothing until they are analysed again. */
+  uncounted_tables: number;
+}
+
+/** «3 reintentadas en la importación #N»: the other run of a retry. Their counts are never added. */
+export interface ImportRetryLink {
+  public_id: string;
+  number: number;
+  rows: number;
+  text: string;
+}
+
+export interface ImportRunCountView {
+  /** `null` until the load ends. */
+  tally: ImportRunTallyView | null;
+  /** Run whose rows this one retries. */
+  retry_of: ImportRetryLink | null;
+  /** Runs that retried rows of this one. */
+  retries: ImportRetryLink[];
 }
 
 /** A non-blocking notice of a table: copy key and its parameters (§14.9). */
@@ -1870,7 +1913,8 @@ export interface ImportSplitView {
   blocked_by_part?: 1;
 }
 
-export interface ImportRunView {
+/** The count (`tally`, `retry_of`, `retries`) comes in `GET store/imports/:public_id`. */
+export interface ImportRunView extends Partial<ImportRunCountView> {
   public_id: string;
   /** «Importación #123»: per-store sequence (`import_runs.number`). */
   number: number;

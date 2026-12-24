@@ -15,8 +15,6 @@ import type { ApplyCtx, ImportValidateScope } from '../contracts/import-target-h
 
 /** `import_staging_rows.matched_by` of a customer of another store of the organization. */
 export const IMPORT_MATCHED_OTHER_STORE = 'other_store';
-/** `import_staging_rows.existing_choice`: the only choice of B1. */
-export const IMPORT_EXISTING_KEEP = 'keep';
 
 export type ImportMatchedBy = ImportExistingMatchBy | typeof IMPORT_MATCHED_OTHER_STORE;
 

@@ -140,7 +140,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
   });
 
   it('sin permiso, 403; el administrador descarga y no elimina', async () => {
-    const { run, source, key } = await loaded();
+    const { run, source, key } = await loaded([{ target_key: 'products' }]);
     who.permissions = ['store:imports:use', 'store:imports:read'];
     expect((await get(run, source)).status).toBe(403);
     who.permissions = ADMIN;
@@ -182,7 +182,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     const STAFF_EN = [['Full name', 'Document number', 'Position', 'Salary', 'Hire date'], ['Ana Ruiz', '1020304050', 'Cashier', '1800000', '2024-02-01']];
 
     /** The real cascade and its real persistence: the row a download finds is the one the analysis writes. */
-    async function analyze(run: any, source: any, sheets: string[][][], hidden?: number) {
+    async function analyze(run: any, source: any, sheets: string[][][], hidden?: number, hiddenName?: string) {
       const cascade = new ImportCascadeService(
         new RegistryCascadeTargetCatalog(),
         {} as any,
@@ -194,7 +194,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       );
       const tables = sheets.map((rows, i) => {
         const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: `s${i}`, locator: `Hoja${i}`, rows });
-        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
+        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: i === hidden && hiddenName ? hiddenName : `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
       });
       const { store_id, organization_id, id: run_id, public_id: run_public_id, user_id } = run;
       await cascade.run({ store_id, organization_id, run_id, run_public_id, user_id, revision: 1, attempt: 1, tables });
@@ -247,6 +247,43 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       const [, hidden] = await analyze(run, source, [PRODUCTS, rows], 1);
       expect(hidden).toMatchObject({ unsupported_kind: 'hidden_sheet', is_payroll: false });
       expect(await status(run, source)).toBe(200);
+    });
+
+    // Neither gives its header away: nobody sees that sheet, so in doubt the permission is asked for.
+    it.each([
+      ['días numerados sin encabezado', 'Hoja1', [['Empleado', '1', '2', '3', '4', '5', 'Salario'], ['Ana Ruiz', '1', '1', '1', '1', '1', '1800000']]],
+      ['Nombre, Cédula y Cargo', 'Hoja1', [['Nombre', 'Cédula', 'Cargo'], ['Ana Ruiz', '1020304050', 'Cajera']]],
+      ['nada que lo diga, salvo el nombre de la hoja', 'Nómina enero', [['Ana Ruiz', '1800000'], ['Luis Díaz', '1500000']]],
+    ])('una hoja oculta con %s: 403 sin permiso de nómina; con él, 200', async (_what, name, rows) => {
+      const { run, source } = await loaded();
+      const [, hidden] = await analyze(run, source, [PRODUCTS, rows], 1, name);
+      expect(hidden).toMatchObject({ unsupported_kind: 'hidden_sheet', is_payroll: true, column_map: [] });
+      // Not one value of the sheet is stored.
+      expect(JSON.stringify(hidden, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(/Ana|1800000|1020304050/);
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it('una hoja oculta de productos: 200 con archive:read', async () => {
+      const { run, source } = await loaded();
+      const [, hidden] = await analyze(run, source, [PRODUCTS, PRODUCTS], 1, 'Productos viejos');
+      expect(hidden).toMatchObject({ unsupported_kind: 'hidden_sheet', is_payroll: false });
+      expect(await status(run, source)).toBe(200);
+    });
+
+    it('guardado sin ninguna tabla leída: no se sabe qué trae, así que 403 sin permiso de nómina', async () => {
+      const { run, source } = await loaded();
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(w.audit.log).not.toHaveBeenCalled();
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it('una tabla escrita a mano no dice qué trae el archivo: se sigue pidiendo el permiso', async () => {
+      const { run, source } = await loaded();
+      table(run, source, { target_key: 'products', table_key: 'm1', is_manual: true });
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
     it('en un reintento se miran las tablas de todo el archivo, no solo las suyas', async () => {

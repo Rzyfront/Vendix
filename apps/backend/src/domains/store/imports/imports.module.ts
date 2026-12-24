@@ -67,6 +67,8 @@ import {
 import { ImportRunTransitionHooks } from './runs/import-run-hooks';
 import { ImportRunOutcomesService } from './runs/import-run-outcomes.service';
 import { ImportRunControlService } from './runs/import-run-control.service';
+import { ImportRowOutcomesController } from './outcomes/import-row-outcomes.controller';
+import { ImportRowOutcomesService } from './outcomes/import-row-outcomes.service';
 import { ImportHistoryController } from './history/import-history.controller';
 import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
@@ -106,6 +108,8 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u6-21: the result of every row and the count of a run (`outcomes/`),
+ *   written by the load and never purged with the staging.
  * - u6-01: the kept original (`archive/`): copied before «Importar», then
  *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u5-05: the one history of the store (`history/`): imports plus the
@@ -145,6 +149,7 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportReportsController,
     ImportAiController,
     ImportSourceArchiveController,
+    ImportRowOutcomesController,
   ],
   providers: [
     ImportTargetRegistry,
@@ -182,6 +187,7 @@ import { ImportReportsService } from './reports/import-reports.service';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ImportRowOutcomesService,
     ImportHistoryService,
     InventoryAdjustmentsImportTargetsRegistrar,
   ],

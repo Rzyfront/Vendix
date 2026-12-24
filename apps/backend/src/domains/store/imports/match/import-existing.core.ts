@@ -301,6 +301,7 @@ export function decideProductGroup(group: ProductGroupInput): ImportExistingVerd
   const matches = new Map(group.rows.map((row) => [row.id, matchByKeys(row.keys)]));
   const head = group.rows[0];
   const headMatch = matches.get(head.id);
+  const conflict = [...matches.values()].includes('conflict');
   const found = [...matches.values()].filter((m): m is { key: ExistingKey; record: ExistingCandidate } => !!m && m !== 'conflict');
   const owner = group.parent
     ? { key: { by: 'sku' as const, field: 'parent_sku', value: group.parent.sku }, record: group.parent.record }
@@ -310,7 +311,7 @@ export function decideProductGroup(group: ProductGroupInput): ImportExistingVerd
         ? found[0]
         : null;
 
-  if (!owner && found.length === 0 && ![...matches.values()].includes('conflict')) {
+  if (!owner && found.length === 0 && !conflict) {
     const verdict = decideRow({ noun: 'producto', keys: head.keys, name: group.name, homonyms: group.homonyms });
     if (!verdict) return out;
     // A repeated name leaves the whole product out; the notice is of its row.
@@ -335,7 +336,8 @@ export function decideProductGroup(group: ProductGroupInput): ImportExistingVerd
     } else if (owner) {
       const through = group.parent ? 'parent' : owner === headMatch ? 'product_row' : 'variant_row';
       out.set(row.id, existingVerdict(owner.key, owner.record, through));
-    } else if (found.length > 0 || headMatch === 'conflict') {
+    } else if (found.length > 0 || conflict) {
+      // Also when only a variant has the two keys: the product is not created without it.
       out.set(row.id, conflictVerdict('sku', 'Las filas de este producto son de registros distintos. Corrige sus códigos.'));
     }
   }

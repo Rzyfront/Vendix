@@ -31,6 +31,12 @@ const RELEASE_LOCK = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis
 /** §14 «Archivo no guardado». */
 export const IMPORT_ARCHIVE_FAILED_TEXT = 'No pudimos guardar tu archivo, así que no cargamos nada. Intenta de nuevo.';
 const FILE_GONE_TEXT = 'El archivo de esta importación ya no está disponible. Súbelo de nuevo; no cargamos nada.';
+/** The copy of the parent of a retry was lost: trying again changes nothing. */
+export const IMPORT_INHERITED_COPY_GONE_TEXT =
+  'La copia del archivo original de la importación de origen ya no está, así que no cargamos nada. ' +
+  'Pide al dueño de la tienda que entre a la importación de origen y elimine su archivo original; después podrás cargar estas filas, sin copia.';
+/** One alert per import and lost copy, however many times it is tried. */
+const GONE_ALERT_TTL_SECONDS = 30 * 24 * 60 * 60;
 const COPYING_TEXT = 'Ya estamos guardando tu archivo para cargarlo. Espera un momento.';
 
 const DELETED_TEXT = 'El archivo original ya se eliminó.';
@@ -52,13 +58,14 @@ export const IMPORT_ORIGINAL_AUDIT_ACTIONS = {
 
 /** What the person must know about the original of a run they just confirmed. */
 export interface ImportArchiveNotice {
-  code: 'original_deleted' | 'original_unavailable';
+  code: 'original_deleted' | 'original_unavailable' | 'upload_incomplete';
   message: string;
 }
 
 const NOTICES: Readonly<Record<ImportArchiveNotice['code'], string>> = {
   original_deleted: 'El archivo original ya se eliminó. Puedes cargar estas filas, pero no quedará copia.',
   original_unavailable: 'La importación de origen no guardó su archivo original. Puedes cargar estas filas, pero no quedará copia.',
+  upload_incomplete: 'Un archivo no terminó de subir: no se guardó ni se cargó. Si lo necesitas, súbelo en otra importación.',
 };
 
 /** The run being confirmed (`ready`). */
@@ -104,6 +111,9 @@ const SOURCE_SELECT = {
 
 /** The working copy in `imports/` is not there any more: only a new upload helps. */
 class ImportWorkingCopyGoneError extends Error {}
+
+/** S3 answered that the copy this retry holds from its parent is not there (or is another file). */
+class ImportInheritedCopyGoneError extends Error {}
 
 /**
  * The original of an import, kept (D21, §18.2, u6-01).
@@ -268,19 +278,24 @@ export class ImportSourceArchiveService {
     });
     const tables = (await this.prisma.import_tables.findMany({
       where: { store_id: run.store_id, source_id: { in: holders.map((h) => h.id) } },
-      select: { id: true, target_key: true, deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true },
-    })) as (ImportArchiveTable & { id: bigint })[];
+      select: { id: true, source_id: true, target_key: true, deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true, is_manual: true },
+    })) as (ImportArchiveTable & { id: bigint; source_id: number; is_manual: boolean })[];
     // Every card, obsolete too: a new analysis replaces them and never deletes them.
     const cards = (await this.prisma.import_decisions.findMany({
       where: { store_id: run.store_id, kind: 'target', table_id: { in: tables.map((t) => t.id) } },
       select: { suggested: true, chosen: true },
     })) as ImportArchiveTargetCard[];
     const granted = ctx.permissions ?? [];
-    const missing = importArchivePayrollPermissions(tables, cards).filter((permission) => !granted.includes(permission));
+    // Kept without reading a table (an unreadable file saved with others): what it holds is unknown.
+    // A table the person wrote by hand says nothing about the file.
+    const unread = holders.some((holder) => !tables.some((table) => table.source_id === holder.id && !table.is_manual));
+    const missing = importArchivePayrollPermissions(tables, cards, { unread }).filter((permission) => !granted.includes(permission));
     if (missing.length === 0) return;
     throw new VendixHttpException(
       ErrorCodes.SYS_FORBIDDEN_001,
-      'Este archivo tiene datos de empleados o de nómina. Para descargarlo necesitas permiso para ver Nómina.',
+      unread
+        ? 'No leímos las tablas de este archivo y puede traer datos de empleados o de nómina. Para descargarlo necesitas permiso para ver Nómina.'
+        : 'Este archivo tiene datos de empleados o de nómina. Para descargarlo necesitas permiso para ver Nómina.',
       { missing_permissions: missing.map((permission) => ({ permission })) },
     );
   }
@@ -367,11 +382,15 @@ export class ImportSourceArchiveService {
   private async secureSource(run: ImportArchiveRun, source: ArchiveSource): Promise<ImportArchiveNotice['code'] | null> {
     // The owner already deleted it from the import it came from.
     if (source.archive_deleted_at) return 'original_deleted';
+    // An upload that never arrived or never passed its check (u6-21a): the
+    // analysis read nothing of it, whatever is in S3 now. Copying it could only
+    // fail, or keep a file whose payroll nobody looked for.
+    if (source.storage_status === 'pending_upload') return 'upload_incomplete';
     // The parent's copy (§13.5): nothing is copied, it only has to be there.
     if (source.archive_key && !run.split_group_id && !ownsImportArchiveKey(run, source.archive_key)) {
       const head = await this.s3.headObjectMeta(source.archive_key);
       if (!head || head.contentLength !== Number(source.size_bytes)) {
-        throw new Error(`inherited copy ${source.archive_key} of source ${source.id} is missing`);
+        throw new ImportInheritedCopyGoneError(`inherited copy ${source.archive_key} of source ${source.id} is missing`);
       }
       return null;
     }
@@ -381,10 +400,6 @@ export class ImportSourceArchiveService {
       if (run.parent_run_id != null && source.delete_reason === null) return 'original_unavailable';
       throw new ImportWorkingCopyGoneError(`source ${source.id} has no file left in imports/`);
     }
-    // An upload that never passed its check (u6-21a): the analysis said so on
-    // the file and read nothing of it, whatever is in S3 now. Copying it could
-    // only fail, or keep a file whose payroll nobody looked for.
-    if (source.storage_status === 'pending_upload') return null;
     await this.copy(run, source, source.s3_key);
     return null;
   }
@@ -504,6 +519,27 @@ export class ImportSourceArchiveService {
     }
     const message = (error as Error)?.message ?? String(error);
     this.logger.error(`Import run ${run.public_id} not confirmed, its files could not be kept: ${message}`);
+    const inherited = error instanceof ImportInheritedCopyGoneError;
+    if (!inherited || (await this.firstGoneAlert(run))) this.alertNotKept(run, message);
+    if (inherited) {
+      return new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_INHERITED_COPY_GONE_TEXT, {
+        reason: 'inherited_original_gone',
+      });
+    }
+    return error instanceof ImportWorkingCopyGoneError
+      ? new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, FILE_GONE_TEXT, { reason: 'original_gone' })
+      : new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, IMPORT_ARCHIVE_FAILED_TEXT);
+  }
+
+  /** Whether this import has not alerted yet that its parent's copy is gone. In doubt it alerts. */
+  private async firstGoneAlert(run: ImportArchiveRun): Promise<boolean> {
+    return this.redis
+      .set(`import:archive:gone:${run.public_id}`, '1', 'EX', GONE_ALERT_TTL_SECONDS, 'NX')
+      .then((set) => set === 'OK')
+      .catch(() => true);
+  }
+
+  private alertNotKept(run: ImportArchiveRun, message: string): void {
     this.alerts?.capture({
       source: 'http',
       process: 'POST /store/imports/:public_id/confirm · copia del archivo original',
@@ -521,8 +557,5 @@ export class ImportSourceArchiveService {
         origin: 'http:importador/confirm',
       },
     });
-    return error instanceof ImportWorkingCopyGoneError
-      ? new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, FILE_GONE_TEXT, { reason: 'original_gone' })
-      : new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, IMPORT_ARCHIVE_FAILED_TEXT);
   }
 }

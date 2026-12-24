@@ -1527,6 +1527,23 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await review(a, only)).toMatchObject({ confirm_mode: 'save_only' });
   });
 
+  it('u6-21 · una hoja oculta que puede ser de nómina queda marcada aunque no tenga encabezado, sin guardar ningún valor', async () => {
+    const days = [['Empleado', 1, 2, 3, 4, 5, 'Salario'], ['Ana Ruiz', 1, 1, 1, 1, 1, 1_800_000], ['Luis Díaz', 1, 1, 0, 1, 1, 1_500_000]];
+    const staff = [['Nombre', 'Cédula', 'Cargo'], ['Ana Ruiz', 1020304050, 'Cajera'], ['Luis Díaz', 1020304051, 'Bodega']];
+    const old = [['Nombre', 'SKU', 'Precio'], ['Té viejo', 'V-1', 5000], ['Café viejo', 'V-2', 6000]];
+    const run = await analyzed(a, {
+      'libro.xlsx': withHidden({ Productos: [PRODUCT_HEADERS, ...products(3, 9_150)], Turnos: days, Lista: staff, Viejos: old }, 'Turnos', 'Lista', 'Viejos'),
+    });
+    const tables = await tablesOf(run);
+    expect(tables.filter((t) => t.unsupported_kind === 'hidden_sheet').map((t) => [t.locator, t.is_payroll])).toEqual([
+      ['Turnos', true],
+      ['Lista', true],
+      ['Viejos', false],
+    ]);
+    const hidden = tables.filter((t) => t.unsupported_kind === 'hidden_sheet');
+    expect(JSON.stringify(hidden, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(/Ana|Ruiz|1020304050|1800000/);
+  });
+
   it('u6-21a · una hoja oculta de más de 100.000 filas se cuenta entera y no frena lo visible', async () => {
     const run = await analyzed(a, {
       'libro.xlsx': withHidden({ Costos: COSTS(120_000), Productos: [PRODUCT_HEADERS, ...products(3, 9_100)] }, 'Costos'),

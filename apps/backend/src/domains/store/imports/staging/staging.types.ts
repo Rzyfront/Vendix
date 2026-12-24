@@ -217,6 +217,8 @@ export interface StagingRunRecord {
   split_part: number | null;
   /** «Reintentar filas con error»: the run whose rows this one retries. */
   parent_run_id?: number | null;
+  /** Count per table and total, written when the load ends (§18.1, u6-21). */
+  tally?: unknown;
   stage_progress: unknown;
   /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
   error_detail?: unknown;

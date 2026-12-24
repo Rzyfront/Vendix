@@ -141,6 +141,12 @@ describe('decideProductGroup', () => {
     expect(kinds(decideProductGroup({ ...none, rows: [row(1, key('sku', 'P', record(1))), row(2, key('sku', 'B', record(2)))] }))).toEqual({ 1: 'skip', 2: 'error' });
   });
 
+  it('only a variant matches and its two keys are of two products: the whole group is an error, never the product without it', () => {
+    const crossed = row(2, key('sku', 'A', record(1)), key('barcode', '7', record(2)));
+    expect(kinds(decideProductGroup({ ...none, rows: [row(1, key('sku', 'NEW')), crossed, row(3, key('sku', 'NEW-L'))] }))).toEqual({ 1: 'error', 2: 'error', 3: 'error' });
+    expect(kinds(decideProductGroup({ ...none, rows: [row(1), crossed] }))).toEqual({ 1: 'error', 2: 'error' });
+  });
+
   it('nothing matches: nothing to say; same name without a key: the whole product is possible', () => {
     expect(decideProductGroup({ ...none, rows: [row(1, key('sku', 'A')), row(2, key('sku', 'B'))] }).size).toBe(0);
     const out = decideProductGroup({ rows: [row(1), row(2)], name: { field: 'name', value: 'Camisa' }, homonyms: [record(4)] });

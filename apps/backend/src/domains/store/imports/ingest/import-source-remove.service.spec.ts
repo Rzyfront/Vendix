@@ -12,6 +12,7 @@ import {
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
 import { SavepointTransactions } from '../apply/import-apply.fakes-spec';
+import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { importLoadRowLimit, importRowLimit, IMPORT_ROW_LIMIT_OPTIONS } from '../extract/tabular/tabular-limits';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
@@ -98,7 +99,8 @@ function build() {
   const { prisma, statements } = transactionalPrisma(db);
   const { s3, bucket } = bucketOf();
   const audit = { log: jest.fn(async () => undefined) };
-  const service = new ImportSourceRemoveService(prisma, s3, audit as any);
+  const alerts = { capture: jest.fn() };
+  const service = new ImportSourceRemoveService(prisma, s3, audit as any, alerts as any);
   const access = new ImportRunAccessService(prisma);
 
   // The screen: the real view and the real «Analizar».
@@ -111,7 +113,7 @@ function build() {
   const view = new ImportRunViewService(prisma, repo as any, registry, decisions, access, new ImportPlanCapabilitiesService(pool as any) as any);
   const queue = { add: jest.fn(async () => undefined) };
   const lifecycle = new ImportRunLifecycleService(prisma, queue as any, access, view, decisions, {} as any, {} as any, {} as any);
-  return { db, prisma, statements, s3, bucket, audit, service, access, view, lifecycle, queue };
+  return { db, prisma, statements, s3, bucket, audit, alerts, service, access, view, lifecycle, queue };
 }
 type World = ReturnType<typeof build>;
 
@@ -576,10 +578,30 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
       expect(w.audit.log).not.toHaveBeenCalled();
     });
 
-    it('nunca toca imports-archive/ ni una clave fuera de la tienda', async () => {
+    it('subir otra vez el mismo contenido mientras se quita: se van las versiones que había, no la nueva', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const one = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      w.bucket.seed(one.s3_key, Buffer.from('versión vieja'));
+      const old = w.bucket.versionsOf(one.s3_key).map((v) => v.versionId);
+      const { count } = w.prisma.import_sources;
+      w.prisma.import_sources.count = async (args: any) => {
+        // The browser sends the same bytes again; its row does not exist yet.
+        w.bucket.seed(one.s3_key, Buffer.from('subida nueva'));
+        return count(args);
+      };
+      await remove(w, run, one.id);
+      const left = w.bucket.versionsOf(one.s3_key);
+      expect(old).toHaveLength(2);
+      expect(left.map((v) => String(v.body))).toEqual(['subida nueva']);
+      expect(w.bucket.liveKeys()).toContain(one.s3_key);
+    });
+
+    it('nunca toca la copia heredada de imports-archive/ ni una clave fuera de la tienda', async () => {
       const w = build();
       const run = seedRun(w, { status: 'ready' });
-      const archive_key = `imports-archive/10/1/${run.public_id}/7`;
+      const archive_key = `imports-archive/10/1/${randomUUID()}/7`;
       const outside = `imports/10/2/${run.public_id}/${SHA.third}`;
       w.bucket.seed(archive_key, Buffer.from('kept'));
       const kept = seedSource(w, run, SHA.big, { archive_key });
@@ -589,7 +611,107 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
       await remove(w, run, kept.id);
       await remove(w, run, odd.id);
       expect(w.bucket.liveKeys()).toEqual(expect.arrayContaining([archive_key, outside]));
+      expect(w.alerts.capture).not.toHaveBeenCalled();
     });
+  });
+
+  describe('la copia de una confirmación que no prosperó (imports-archive/)', () => {
+    const withCopy = () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const stays = seedSource(w, run, SHA.small);
+      const gone = seedSource(w, run, SHA.big);
+      const archive_key = importSourceArchiveKey(run as any, gone.id);
+      gone.archive_key = archive_key;
+      w.db.rows('import_sources', { id: gone.id })[0].archive_key = archive_key;
+      w.bucket.seed(archive_key, Buffer.from('primer intento'));
+      w.bucket.seed(archive_key, Buffer.from('segundo intento'));
+      // S3 lists by prefix: the copy of another file whose id starts the same.
+      w.bucket.seed(`${archive_key}9`, Buffer.from('de otro archivo'));
+      return { w, run, stays, gone, archive_key };
+    };
+
+    it('se borra con todas sus versiones, y solo esa', async () => {
+      const { w, run, gone, archive_key } = withCopy();
+      await remove(w, run, gone.id);
+      expect(w.bucket.versionsOf(archive_key)).toEqual([]);
+      expect(w.bucket.liveKeys()).toContain(`${archive_key}9`);
+      expect(w.alerts.capture).not.toHaveBeenCalled();
+    });
+
+    it('la que usa otra parte de «Dividir» se queda', async () => {
+      const { w, run, gone, archive_key } = withCopy();
+      seedSource(w, seedRun(w), SHA.big, { archive_key });
+      await remove(w, run, gone.id);
+      expect(w.bucket.versionsOf(archive_key)).toHaveLength(2);
+    });
+
+    it('S3 caído: el archivo sigue quitado y sale una alerta con la clave', async () => {
+      const { w, run, stays, gone, archive_key } = withCopy();
+      jest.spyOn(w.s3, 'listObjectVersions').mockRejectedValue(new Error('S3 down'));
+      expect(await remove(w, run, gone.id)).toEqual({ revision: 4 });
+      expect(sourceIds(w, run)).toEqual([stays.id]);
+      expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+      expect(w.alerts.capture).toHaveBeenCalledWith(
+        expect.objectContaining({
+          errorType: 'IMPORT_SOURCE_ARCHIVE_ORPHAN',
+          storeId: 1,
+          details: { run_id: run.id, source_id: gone.id, archive_key },
+        }),
+      );
+    });
+  });
+
+  describe('una subida que no terminó (pending_upload)', () => {
+    it('no es un archivo legible: quitar el único guardado → 409; quitar la incompleta sí se puede', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const good = seedSource(w, run, SHA.big);
+      const half = seedSource(w, run, SHA.small, { storage_status: 'pending_upload' });
+      seedTable(w, good, 2);
+      const error = await refused(remove(w, run, good.id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      expect(JSON.stringify(error.getResponse())).toContain('único archivo que pudimos leer');
+      await remove(w, run, half.id);
+      expect(sourceIds(w, run)).toEqual([good.id]);
+    });
+
+    it('no obliga a otro análisis: lo que queda se puede seguir', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const gone = seedSource(w, run, SHA.big);
+      const stays = seedSource(w, run, SHA.small);
+      seedSource(w, run, SHA.third, { storage_status: 'pending_upload' });
+      seedTable(w, gone, 1);
+      seedTable(w, stays, 1);
+      await remove(w, run, gone.id);
+      expect(runOf(w, run).context.pending_analysis_sources).toEqual([]);
+    });
+  });
+
+  it('quitar el original después de subir su corrección se lleva sus filas del aviso del máximo', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: importLoadRowLimit(12_000) } });
+    const original = seedSource(w, run, SHA.big, { row_count_estimate: 12_000 });
+    seedTable(w, original, 0, { status: 'pending' });
+    const card = seedLimitCard(w, run);
+    // Uploaded after the notice: nobody counted it.
+    const corrected = seedSource(w, run, SHA.small, { origin_ref: `replaces_source:${original.id}` });
+    runOf(w, run).context = { pending_analysis_sources: [corrected.id] };
+    await remove(w, run, original.id);
+    expect(runOf(w, run)).toMatchObject({ status: 'ready', error_detail: {}, context: { pending_analysis_sources: [corrected.id] } });
+    expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('obsolete');
+  });
+
+  it('la pantalla marca «falta analizar» solo en el archivo guardado que espera', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'ready' });
+    const read = seedSource(w, run, SHA.big);
+    const waits = seedSource(w, run, SHA.small);
+    const half = seedSource(w, run, SHA.third, { storage_status: 'pending_upload' });
+    seedTable(w, read, 1);
+    runOf(w, run).context = { pending_analysis_sources: [waits.id, half.id] };
+    const status = Object.fromEntries((await screen(w, run)).sources.map((s) => [s.source_id, s.status]));
+    expect(status).toEqual({ [read.id]: 'stored', [waits.id]: 'pending_analysis', [half.id]: 'pending_upload' });
   });
 });
 

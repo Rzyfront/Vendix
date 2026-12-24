@@ -18,6 +18,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
       import_run_effects: ['deleteMany'],
       import_run_items: ['deleteMany'],
       import_reverts: ['deleteMany'],
+      import_row_outcomes: ['deleteMany'],
       import_staging_rows: ['deleteMany'],
       import_decisions: ['deleteMany'],
       import_tables: ['deleteMany'],
@@ -114,7 +115,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     // interactive transaction, so a store with years of data deletes as before.
     const [batch, options] = outer.$transaction.mock.calls[0];
     expect(Array.isArray(batch)).toBe(true);
-    expect(batch).toHaveLength(15);
+    expect(batch).toHaveLength(16);
     expect(options).toBeUndefined();
     expect(prisma.template_versions.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
     expect(prisma.login_attempts.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });

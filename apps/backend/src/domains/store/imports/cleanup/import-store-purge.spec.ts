@@ -72,6 +72,7 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     'import_run_effects',
     'import_run_items',
     'import_reverts',
+    'import_row_outcomes',
     'import_staging_rows',
     'import_decisions',
     'import_tables',
@@ -157,6 +158,7 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     await db.import_staging_rows.create({
       data: { ...of, table_id: table.id, row_ref: '2', row_number: 2, action: 'create', status: 'applied' },
     });
+    await db.import_row_outcomes.create({ data: { ...of, source_id: source.id, table_key: 's1', row_number: 2, outcome: 'created' } });
     const revert = await db.import_reverts.create({ data: { ...of, user_id: s.user_id, scope: 'all' } });
     const item = await db.import_run_items.create({
       data: { ...of, table_id: table.id, entity: 'product', action: 'created', revert_id: revert.id },

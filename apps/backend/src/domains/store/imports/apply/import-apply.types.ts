@@ -442,6 +442,12 @@ export const IMPORT_APPLY_TABLE_FAILED: ImportApplyRowError = {
   message: 'No se pudo cargar esta tabla.',
 };
 
+/** Rows the module gave no answer for: they were not written (`IMPORT_OUTCOME_CODES.notWritten`). */
+export const IMPORT_APPLY_NOT_WRITTEN: ImportApplyRowError = {
+  code: 'not_written',
+  message: 'La fila no se cargó. Vuelve a intentarlo.',
+};
+
 /** Rows whose own product row has an error: without it they have no parent. */
 export const IMPORT_APPLY_HEAD_REJECTED: ImportApplyRowError = {
   code: 'IMPORT_ROW_INVALID',

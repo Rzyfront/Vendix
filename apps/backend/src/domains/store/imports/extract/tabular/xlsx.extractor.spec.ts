@@ -10,7 +10,7 @@ import {
   ImportRowLimitError,
 } from './tabular-limits';
 import type { TabularExtractWarning } from './tabular-extract.types';
-import { TabularWorkerOutcome, runTabularWorker, threadBytes } from './tabular-worker';
+import { TabularWorkerOutcome, runTabularWorker, runTabularWorkerToEnd, threadBytes } from './tabular-worker';
 import { XlsxWorkerExtractor } from './xlsx.extractor';
 import {
   buildHandZip,
@@ -434,6 +434,79 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     const chunks = await collect(new XlsxWorkerExtractor().extract(input(zip.toBuffer()), ctx));
     expect(rowsOf(chunks)).toEqual([['sku', 'precio'], ['A', '1'], ['B', '2'], ['C', '3']]);
     expect(chunks.at(-1)!.value_rows).toBe(4);
+  });
+
+  describe('a visible sheet that goes on past the read window after a blank row (u6-21)', () => {
+    const WINDOW = 10;
+    /** `rows` of one visible sheet; a `null` row is there with its format and no value. */
+    const bookOf = (rows: ((string | number)[] | null)[]) => {
+      const sheet = XLSX.utils.aoa_to_sheet(rows.map((r) => r ?? []));
+      rows.forEach((r, i) => {
+        if (!r) sheet[`A${i + 1}`] = { t: 'z', s: { numFmt: '0.00' } } as never;
+      });
+      sheet['!ref'] = `A1:B${rows.length}`;
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, sheet, 'Datos');
+      return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', cellStyles: true, sheetStubs: true } as never) as Buffer;
+    };
+    const job = (bytes: Buffer) => ({ bytes, semaphore: new ImportParseSemaphore(1), options: { sheetRows: WINDOW, maxRows: 100 } });
+    const read = (bytes: Buffer) => collect(runTabularWorker({ mode: 'xlsx_extract', ...job(bytes) }));
+    const count = async (bytes: Buffer) => (await runTabularWorkerToEnd({ mode: 'xlsx_count', ...job(bytes) })).payload;
+    const data = (n: number) => Array.from({ length: n }, (_, i) => [`A${i}`, i]);
+    // Row 10, the last of the window, is blank; row 11 has a value.
+    const CUT = [['sku', 'precio'], ...data(8), null, ['tarde', 1]];
+    const BLANK = [['sku', 'precio'], ...data(8), ...Array.from({ length: 30 }, () => null)];
+
+    it.each([
+      ['right after', CUT],
+      ['far below, with several blank rows on the edge', [['sku', 'precio'], ...data(5), ...Array.from({ length: 40 }, () => null), ['tarde', 1]]],
+    ])('has data %s: row cap, reading it and counting it', async (_where, rows) => {
+      const bytes = bookOf(rows);
+      const error = await read(bytes).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ImportRowLimitError);
+      expect((error as ImportRowLimitError).atLeast).toBe(true);
+      expect(await count(bytes)).toMatchObject({ truncated: true });
+    });
+
+    it('with a declared size that is not true it is found too', async () => {
+      const zip = new AdmZip(bookOf(CUT));
+      const part = 'xl/worksheets/sheet1.xml';
+      zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<dimension[^>]*>/, '<dimension ref="A1:B2"/>')));
+      await expect(read(zip.toBuffer())).rejects.toBeInstanceOf(ImportRowLimitError);
+    });
+
+    it('with page breaks after the rows and a declared size that is not true it is found too', async () => {
+      // The blank rows are not written: only the number of the last row tells it goes on.
+      const zip = new AdmZip(bookOf([['sku', 'precio'], ...data(5), ...Array.from({ length: 40 }, () => []), ['tarde', 1]]));
+      const part = 'xl/worksheets/sheet1.xml';
+      const xml = zip.readAsText(part).replace(/<dimension[^>]*>/, '<dimension ref="A1:B2"/>');
+      zip.updateFile(part, Buffer.from(xml.replace('</sheetData>', '</sheetData><rowBreaks count="1" manualBreakCount="1"><brk id="4" max="16383" man="1"/></rowBreaks>')));
+      await expect(read(zip.toBuffer())).rejects.toBeInstanceOf(ImportRowLimitError);
+    });
+
+    it('next to a long hidden sheet: the short visible ones are read whole, and a cut one is found', async () => {
+      const short = [['sku', 'precio'], ...data(3)];
+      const book = (last: (string | number)[][]) =>
+        buildXlsx({ Costos: [['c'], ...data(40)], Uno: short, Dos: short, Tres: last } as never);
+      const hide = (bytes: Buffer) => {
+        const wb = XLSX.read(bytes);
+        wb.Workbook = { Sheets: wb.SheetNames.map((_, i) => ({ Hidden: i === 0 ? 1 : 0 })) } as never;
+        return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      };
+      const chunks = await read(hide(book(short)));
+      const visible = chunks.filter((c) => !c.hidden).map((c) => [c.locator, c.rows.length]);
+      expect(visible).toEqual([['Uno', 4], ['Dos', 4], ['Tres', 4]]);
+      const cut = [['sku', 'precio'], ...data(5), ...Array.from({ length: 20 }, () => []), ['tarde', 1]];
+      const error = await read(hide(book(cut))).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ImportRowLimitError);
+      expect(await count(hide(book(cut)))).toMatchObject({ truncated: true });
+    });
+
+    it('has only blank rows with format: it is read', async () => {
+      const bytes = bookOf(BLANK);
+      expect(rowsOf(await read(bytes)).filter((r) => r.some(Boolean))).toHaveLength(9);
+      expect(await count(bytes)).toMatchObject({ truncated: false, rows: 8 });
+    });
   });
 
   describe('a hidden sheet longer than the read window (u6-21a)', () => {

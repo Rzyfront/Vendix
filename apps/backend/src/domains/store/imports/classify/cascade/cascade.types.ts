@@ -39,6 +39,7 @@ export interface CascadeTableInput {
   /**
    * Normalized table (stage 3). `null` for pages without legible text,
    * photos and free text without delimiters: mandatory L work (§3.3).
+   * A hidden sheet only brings rows (the first ones) when it has no header.
    */
   table: Pick<NormalizedTable, 'columns' | 'rows'> | null;
   /** Sheet name, used by source profiles only (never sent to K). */

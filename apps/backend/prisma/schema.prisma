@@ -2978,6 +2978,9 @@ model import_runs {
   vex_row_reservation       Json?
   // Aviso D-1 `import_undo_expiring` ya enviado (u3-13): una sola vez.
   undo_expiring_notified_at DateTime?            @db.Timestamptz(6)
+  // Recuento por tabla y total (§18.1, u6-21): { tables: [...], total }, solo
+  // ids y cifras. Se guarda al salir de `applying` y al continuar. No se purga.
+  tally                     Json?
   created_at                DateTime             @default(now()) @db.Timestamptz(6)
   updated_at                DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
   store                     stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -2992,6 +2995,7 @@ model import_runs {
   items                     import_run_items[]
   effects                   import_run_effects[]
   reverts                   import_reverts[]
+  row_outcomes              import_row_outcomes[]
 
   // Destino de la FK compuesta de las hijas.
   @@unique([id, store_id])
@@ -3053,6 +3057,7 @@ model import_sources {
   updated_at              DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
   run                     import_runs     @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   tables                  import_tables[]
+  row_outcomes            import_row_outcomes[]
 
   @@unique([id, run_id])
   @@index([run_id])
@@ -3241,6 +3246,37 @@ model import_run_items {
   @@index([run_id, table_id])
   @@index([run_id, revert_status])
   @@map("import_run_items")
+}
+
+// Qué pasó con cada fila que trajo el archivo (§18.1, u6-21): una por fila
+// recibida. Sin nombres, documentos ni valores, así que D15 no la purga.
+// `entity_id` va sin FK, como en import_run_items.
+model import_row_outcomes {
+  id              BigInt         @id @default(autoincrement())
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  source_id       Int
+  table_key       String         @db.VarChar(64)
+  // Fila física del archivo, 1 = la primera.
+  row_number      Int
+  // created | updated | unchanged | existing | excluded | error | pending |
+  // out_of_scope | discarded
+  outcome         String         @db.VarChar(12)
+  // Código del motivo (duplicate_in_file, stock_not_loaded, blank…), nunca un texto.
+  failure_code    String?        @db.VarChar(64)
+  // Dato que coincidió con un registro (import_staging_rows.matched_by).
+  matched_by      String?        @db.VarChar(16)
+  entity          String?        @db.VarChar(40)
+  entity_id       Int?
+  created_at      DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  source          import_sources @relation(fields: [source_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([run_id, source_id, table_key, row_number])
+  @@index([store_id, run_id, outcome])
+  @@map("import_row_outcomes")
 }
 
 // Sin FK a tablas de negocio, a propósito (§4.2 regla 5): la integridad se

@@ -12,6 +12,7 @@ import {
   type ImportTargetKey,
   type MovementKind,
 } from '../../contracts/imports-contract';
+import { hasExistingHooks } from '../../match/import-existing.types';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 
 /**
@@ -101,8 +102,23 @@ export function fieldsFromBulkProfile(profile: EntityColumnProfile): FieldSpec[]
   }));
 }
 
-function requiredGroupsOf(fields: readonly FieldSpec[]): string[][] {
-  return fields.filter((field) => field.required).map((field) => [field.key]);
+/** A value any document, code or barcode field takes. */
+const PROBE_VALUE = '900123456';
+
+/**
+ * One group per required field, with the fields its adapter takes the key
+ * from when the file does not bring it (R21-4: the NIT of a supplier for its
+ * code). The adapter is asked (`deriveKeys`): there is no second list.
+ */
+function requiredGroupsOf(handler: object, fields: readonly FieldSpec[]): string[][] {
+  const hooks = hasExistingHooks(handler) ? handler : null;
+  return fields
+    .filter((field) => field.required)
+    .map(({ key }) => {
+      if (!hooks?.derivedFields.includes(key)) return [key];
+      const sources = fields.filter((f) => f.key !== key && !!hooks.deriveKeys({ [f.key]: PROBE_VALUE }).data[key]);
+      return [key, ...sources.map((f) => f.key)];
+    });
 }
 
 function isTargetKey(value: unknown): value is ImportTargetKey {
@@ -130,7 +146,7 @@ export class RegistryCascadeTargetCatalog extends CascadeTargetCatalog {
       specs.set(handler.key, {
         key: handler.key,
         fields,
-        required_groups: requiredGroupsOf(fields),
+        required_groups: requiredGroupsOf(handler, fields),
         movements: [...handler.movements],
         impact: (movement) =>
           typeof impactOf === 'function'
