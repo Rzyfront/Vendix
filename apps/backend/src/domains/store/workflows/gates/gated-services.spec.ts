@@ -62,6 +62,7 @@ describe('governed domain services (P1.3)', () => {
   it('purchase order approve (hold): 409 before the transaction, with supplier, total and products', async () => {
     const prisma = {
       purchase_orders: {
+        findUnique: jest.fn().mockResolvedValue({ status: 'draft', purchase_order_items: [] }),
         findFirst: jest.fn().mockResolvedValue({
           id: 55,
           order_number: 'OC-0055',
@@ -100,6 +101,7 @@ describe('governed domain services (P1.3)', () => {
   it('purchase order approve with no governing flow does not ask the gate', async () => {
     mockGoverned.mockResolvedValue(false);
     const prisma = {
+      purchase_orders: { findUnique: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn().mockRejectedValue(new Error('reached the write')),
     };
     const svc = bare(PurchaseOrdersService, { prisma });
