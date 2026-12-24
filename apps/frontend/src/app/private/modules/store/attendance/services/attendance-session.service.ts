@@ -1,0 +1,449 @@
+import { DOCUMENT } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
+
+import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import {
+  type GeoFix,
+  GeolocationError,
+  type GeolocationErrorReason,
+  GeolocationService,
+} from '../../../ecommerce/services/geolocation.service';
+import { judge } from '../attendance-format';
+import type { AttendanceConsent, AttendanceStatus, MarkKind, PositionBody } from '../attendance.models';
+import { AttendanceApiService } from './attendance-api.service';
+
+/** Cada cuánto se mira si la persona ya llegó, con la app a la vista. */
+const ARRIVAL_CHECK_MS = 3 * 60_000;
+/** Con una lectura imprecisa se insiste antes, pocas veces. */
+const IMPRECISE_CHECK_MS = 20_000;
+/** Hay un cobro o un formulario a medias: se vuelve a mirar en un momento. */
+const WORK_CHECK_MS = 3_000;
+/** Una ubicación más nueva se usa tal cual al tocar «Marcar». */
+const FRESH_FIX_MS = 60_000;
+const STALE_STATUS_MS = 60_000;
+const RETRY_STATUS_MS = 5 * 60_000;
+const MAX_TIMER_MS = 6 * 3_600_000;
+/** Lecturas imprecisas seguidas antes de sugerir el teléfono. */
+const IMPRECISE_LIMIT = 3;
+
+export type MarkView =
+  | 'loading'
+  | 'error'
+  | 'consent'
+  | 'help'
+  | 'mark'
+  | 'marked'
+  | 'done'
+  | 'closed';
+
+/** Lo que se arregla en el equipo o el navegador, no reintentando. */
+const NEEDS_HELP: readonly GeolocationErrorReason[] = [
+  'permission_denied',
+  'position_unavailable',
+  'unsupported',
+  'insecure_context',
+];
+
+export function positionBody(fix: GeoFix): PositionBody {
+  return {
+    latitude: fix.lat,
+    longitude: fix.lng,
+    accuracy_m: fix.accuracy_m,
+    age_ms: Math.max(0, Date.now() - fix.timestamp),
+    client_time: new Date().toISOString(),
+  };
+}
+
+/**
+ * QUI-1375 · La asistencia de quien tiene la sesión abierta: si debe marcar,
+ * cuándo ofrecer la ventana y la marca misma.
+ *
+ * Solo se enciende con la función activa en la tienda (`start`). La ubicación
+ * se lee de a una vez, con la app a la vista, y sin que la persona toque nada
+ * solo mientras le falte la entrada y ya haya aceptado el aviso.
+ */
+@Injectable({ providedIn: 'root' })
+export class AttendanceSessionService {
+  private readonly api = inject(AttendanceApiService);
+  private readonly geo = inject(GeolocationService);
+  private readonly work = inject(UnsavedWorkService);
+  private readonly doc = inject(DOCUMENT);
+
+  readonly status = signal<AttendanceStatus | null>(null);
+  readonly failed = signal(false);
+  readonly consent = signal<AttendanceConsent | null>(null);
+  readonly isOpen = signal(false);
+  readonly locating = signal(false);
+  readonly sending = signal(false);
+  readonly fix = signal<GeoFix | null>(null);
+  readonly problem = signal<GeolocationErrorReason | null>(null);
+  /** Por qué no se pudo marcar, en palabras del servidor. */
+  readonly message = signal<string | null>(null);
+  readonly marked = signal<{ kind: MarkKind; already: boolean } | null>(null);
+  private readonly imprecise = signal(0);
+
+  /** Varias lecturas imprecisas: un computador sin GPS no va a mejorar. */
+  readonly suggestPhone = computed(() => this.imprecise() >= IMPRECISE_LIMIT);
+
+  readonly kind = computed<MarkKind | null>(() => {
+    const state = this.status()?.state;
+    return state === 'can_check_in' ? 'check_in' : state === 'can_check_out' ? 'check_out' : null;
+  });
+
+  readonly position = computed(() => {
+    const fix = this.fix();
+    const place = this.status()?.place;
+    return fix && place ? judge(fix, place) : null;
+  });
+
+  readonly view = computed<MarkView>(() => {
+    if (this.marked()) return 'marked';
+    const status = this.status();
+    if (!status) return this.failed() ? 'error' : 'loading';
+    if (status.state === 'done') return 'done';
+    if (!this.kind()) return 'closed';
+    if (status.needs_consent) return 'consent';
+    const problem = this.problem();
+    return problem && NEEDS_HELP.includes(problem) ? 'help' : 'mark';
+  });
+
+  /** Hay algo que hacer o que decir hoy: el acceso de la cabecera. */
+  readonly hasAccess = computed(() => {
+    const status = this.status();
+    return (
+      !!status &&
+      (!!this.kind() ||
+        status.state === 'done' ||
+        (status.state === 'closed' && status.closed_reason === 'too_late'))
+    );
+  });
+
+  /** Diferencia con el reloj del servidor, para mostrar su hora. */
+  private clockOffset = 0;
+  private statusAt = 0;
+  /** Cambia al apagar o cambiar de tienda: lo que llegue tarde se descarta. */
+  private run = 0;
+  private active = false;
+  /** Cerró la ventana estando en el lugar: se le vuelve a ofrecer si sale y llega. */
+  private dismissed = false;
+  /** Ya se le pidió o explicó la ubicación en esta jornada. */
+  private asked = false;
+  private located = false;
+  private timers: Partial<Record<'status' | 'arrival' | 'work', ReturnType<typeof setTimeout>>> = {};
+
+  /** Hora del servidor. */
+  now(): number {
+    return Date.now() + this.clockOffset;
+  }
+
+  start(): void {
+    this.stop();
+    this.active = true;
+    this.doc.addEventListener('visibilitychange', this.onVisible);
+    void this.refresh();
+  }
+
+  stop(): void {
+    this.run++;
+    this.active = false;
+    this.doc.removeEventListener('visibilitychange', this.onVisible);
+    this.clear('status', 'arrival', 'work');
+    this.isOpen.set(false);
+    this.locating.set(false);
+    this.sending.set(false);
+    this.status.set(null);
+    this.consent.set(null);
+    this.failed.set(false);
+    this.newDay();
+  }
+
+  async refresh(): Promise<void> {
+    const run = this.run;
+    try {
+      const status = await firstValueFrom(this.api.status());
+      if (run !== this.run) return;
+      this.apply(status);
+    } catch {
+      if (run !== this.run) return;
+      this.failed.set(true);
+      this.after('status', RETRY_STATUS_MS, () => this.refresh());
+      return;
+    }
+    await this.consider();
+  }
+
+  /** Desde el acceso de la cabecera o porque la persona ya está en el lugar. */
+  open(): void {
+    this.clear('arrival', 'work');
+    this.marked.set(null);
+    this.message.set(null);
+    this.isOpen.set(true);
+    if (!this.status()) {
+      this.failed.set(false);
+      void this.refresh();
+      return;
+    }
+    if (this.status()?.needs_consent) void this.loadConsent();
+    else void this.preview();
+  }
+
+  close(): void {
+    if (!this.isOpen()) return;
+    this.isOpen.set(false);
+    this.marked.set(null);
+    this.message.set(null);
+    if (this.kind() !== 'check_in') return;
+    // Lejos del local no la descartó: se le ofrece al llegar.
+    this.dismissed = this.position()?.verdict !== 'out_of_range';
+    this.asked = true;
+    if (this.located) this.after('arrival', ARRIVAL_CHECK_MS, () => this.consider());
+  }
+
+  async loadConsent(): Promise<void> {
+    const run = this.run;
+    this.message.set(null);
+    try {
+      const consent = await firstValueFrom(this.api.consent());
+      if (run === this.run) this.consent.set(consent);
+    } catch (error) {
+      if (run === this.run) this.message.set(errorText(error));
+    }
+  }
+
+  async acceptConsent(): Promise<void> {
+    const consent = this.consent();
+    if (!consent || this.sending()) return;
+    const run = this.run;
+    this.sending.set(true);
+    this.message.set(null);
+    try {
+      await firstValueFrom(this.api.acceptConsent(consent.version));
+      if (run !== this.run) return;
+      this.status.update((status) => status && { ...status, needs_consent: false });
+      void this.preview();
+    } catch (error) {
+      if (run !== this.run) return;
+      const text = errorText(error);
+      // El aviso pudo cambiar mientras lo leía.
+      await this.loadConsent();
+      this.message.set(text);
+    } finally {
+      if (run === this.run) this.sending.set(false);
+    }
+  }
+
+  /** «Ya la activé». */
+  async retryLocation(): Promise<void> {
+    this.message.set(null);
+    await this.locate();
+  }
+
+  /** Un toque: ubicación y marca. Repetirlo no crea otra: el servidor devuelve la que hay. */
+  async mark(): Promise<void> {
+    const kind = this.kind();
+    if (!kind || this.sending()) return;
+    const run = this.run;
+    this.sending.set(true);
+    this.message.set(null);
+    try {
+      const fix = this.freshFix() ?? (await this.locate());
+      if (!fix || run !== this.run) return;
+      const { already_marked, status } = await firstValueFrom(this.api.mark(kind, positionBody(fix)));
+      if (run !== this.run) return;
+      this.apply(status);
+      this.imprecise.set(0);
+      this.marked.set({ kind, already: already_marked });
+    } catch (error) {
+      if (run === this.run) await this.onMarkError(error, kind);
+    } finally {
+      if (run === this.run) this.sending.set(false);
+    }
+  }
+
+  private async onMarkError(error: unknown, kind: MarkKind): Promise<void> {
+    const text = errorText(error);
+    const code = parseApiError(error).errorCode;
+    if (code === 'ATTENDANCE_LOW_ACCURACY_001') {
+      this.fix.set(null);
+      this.imprecise.update((count) => count + 1);
+      this.message.set(text);
+      return;
+    }
+    if (code === 'ATTENDANCE_OUT_OF_RANGE_001') {
+      // La lectura se conserva para mostrar la distancia; al tocar se toma otra.
+      this.expireFix();
+      this.message.set(text);
+      return;
+    }
+    // Sin respuesta la marca pudo quedar guardada: manda lo que diga el servidor.
+    const run = this.run;
+    try {
+      const status = await firstValueFrom(this.api.status());
+      if (run !== this.run) return;
+      this.apply(status);
+      const saved = kind === 'check_in' ? status.record?.check_in_at : status.record?.check_out_at;
+      if (saved) {
+        this.marked.set({ kind, already: false });
+        return;
+      }
+    } catch {
+      if (run !== this.run) return;
+    }
+    this.message.set(text);
+  }
+
+  private apply(status: AttendanceStatus): void {
+    const previous = this.status()?.workday?.work_date;
+    if (previous && previous !== status.workday?.work_date) this.newDay();
+    this.status.set(status);
+    this.failed.set(false);
+    this.statusAt = Date.now();
+    this.clockOffset = Date.parse(status.server_time) - this.statusAt;
+    this.clear('status');
+    if (status.next_change_at) {
+      const wait = Date.parse(status.next_change_at) - Date.parse(status.server_time) + 1_000;
+      this.after('status', Math.min(Math.max(wait, 5_000), MAX_TIMER_MS), () => this.refresh());
+    }
+  }
+
+  private newDay(): void {
+    this.dismissed = false;
+    this.asked = false;
+    this.located = false;
+    this.fix.set(null);
+    this.problem.set(null);
+    this.message.set(null);
+    this.marked.set(null);
+    this.imprecise.set(0);
+  }
+
+  /** Decide si ofrecer la ventana. Nunca en segundo plano ni con la entrada ya marcada. */
+  private async consider(): Promise<void> {
+    this.clear('arrival');
+    const status = this.status();
+    if (!this.active || status?.state !== 'can_check_in' || this.isOpen() || this.doc.hidden) return;
+    if (status.needs_consent) {
+      // Sin aceptar el aviso no se consulta la ubicación, ni siquiera para saber si llegó.
+      if (!this.dismissed) this.offer();
+      return;
+    }
+    if (!(await this.canLocateSilently())) {
+      if (!this.dismissed && !this.asked) this.offer();
+      return;
+    }
+    const run = this.run;
+    await this.locate();
+    if (run !== this.run || this.isOpen() || this.kind() !== 'check_in') return;
+    const verdict = this.position()?.verdict;
+    if (verdict === 'in_range' && !this.dismissed) {
+      this.offer();
+      return;
+    }
+    if (verdict === 'out_of_range') this.dismissed = false;
+    const problem = this.problem();
+    if (problem && NEEDS_HELP.includes(problem) && !this.dismissed && !this.asked) {
+      this.offer();
+      return;
+    }
+    const insist = verdict === 'low_accuracy' && this.imprecise() < IMPRECISE_LIMIT;
+    this.after('arrival', insist ? IMPRECISE_CHECK_MS : ARRIVAL_CHECK_MS, () => this.consider());
+  }
+
+  /** Espera a que termine el cobro o el formulario que haya a medias. */
+  private offer(): void {
+    if (!this.active || this.isOpen() || this.kind() !== 'check_in' || this.doc.hidden) return;
+    if (this.work.hasWork()) {
+      this.after('work', WORK_CHECK_MS, () => this.offer());
+      return;
+    }
+    this.asked = true;
+    this.open();
+  }
+
+  /** Al abrir, dice de una vez si está en el rango. Para la salida se espera al toque. */
+  private async preview(): Promise<void> {
+    if (this.kind() !== 'check_in' || this.freshFix()) return;
+    if (await this.canLocateSilently()) await this.locate();
+  }
+
+  /** Sin que el navegador le pregunte nada a la persona. */
+  private async canLocateSilently(): Promise<boolean> {
+    const run = this.run;
+    const permission = await this.geo.getPermissionState();
+    if (run !== this.run) return false;
+    if (permission === 'denied') this.problem.set('permission_denied');
+    if (permission === 'unsupported') this.problem.set('unsupported');
+    if (permission === 'granted' && this.problem() === 'permission_denied') this.problem.set(null);
+    return permission === 'granted' || (permission === 'prompt' && this.located);
+  }
+
+  private async locate(): Promise<GeoFix | null> {
+    const run = this.run;
+    this.locating.set(true);
+    try {
+      const reading = await this.geo.getPreciseFix({ targetAccuracyM: 30 });
+      if (run !== this.run) return null;
+      // Se pidió una lectura de hace máximo 30 s; una hora muy distinta es del
+      // reloj del GPS, no de una ubicación vieja.
+      const now = Date.now();
+      const fix =
+        Math.abs(now - reading.timestamp) > FRESH_FIX_MS ? { ...reading, timestamp: now } : reading;
+      this.fix.set(fix);
+      this.problem.set(null);
+      this.located = true;
+      const verdict = this.position()?.verdict;
+      this.imprecise.update((count) => (verdict === 'low_accuracy' ? count + 1 : 0));
+      return fix;
+    } catch (error) {
+      if (run !== this.run) return null;
+      const reason = error instanceof GeolocationError ? error.reason : 'position_unavailable';
+      this.fix.set(null);
+      this.problem.set(reason);
+      if (reason === 'timeout') this.imprecise.update((count) => count + 1);
+      return null;
+    } finally {
+      if (run === this.run) this.locating.set(false);
+    }
+  }
+
+  private freshFix(): GeoFix | null {
+    const fix = this.fix();
+    const fresh = fix && Date.now() - fix.timestamp < FRESH_FIX_MS;
+    return fresh && this.position()?.verdict === 'in_range' ? fix : null;
+  }
+
+  private expireFix(): void {
+    this.fix.update((fix) => fix && { ...fix, timestamp: 0 });
+  }
+
+  private readonly onVisible = (): void => {
+    if (this.doc.hidden) {
+      this.clear('arrival', 'work');
+      return;
+    }
+    if (Date.now() - this.statusAt > STALE_STATUS_MS) void this.refresh();
+    else void this.consider();
+  };
+
+  private after(name: keyof typeof this.timers, ms: number, run: () => unknown): void {
+    this.clear(name);
+    this.timers[name] = setTimeout(() => void run(), ms);
+  }
+
+  private clear(...names: (keyof typeof this.timers)[]): void {
+    for (const name of names) {
+      clearTimeout(this.timers[name]);
+      delete this.timers[name];
+    }
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof HttpErrorResponse && error.status === 0
+    ? 'Sin conexión. Intenta de nuevo.'
+    : parseApiError(error).userMessage;
+}
+

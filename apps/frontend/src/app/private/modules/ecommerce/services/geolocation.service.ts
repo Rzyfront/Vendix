@@ -6,6 +6,30 @@ export interface GeoCoords {
   lng: number;
 }
 
+/** A reading with its error and its moment, for whoever has to judge it. */
+export interface GeoFix extends GeoCoords {
+  accuracy_m: number;
+  /** Epoch ms of the reading, by the device clock. */
+  timestamp: number;
+}
+
+const toCoords = ({ coords }: GeolocationPosition): GeoCoords => ({
+  lat: coords.latitude,
+  lng: coords.longitude,
+});
+
+const toFix = (position: GeolocationPosition): GeoFix => ({
+  ...toCoords(position),
+  accuracy_m: position.coords.accuracy,
+  timestamp: position.timestamp,
+});
+
+interface PreciseOptions {
+  maxWaitMs?: number;
+  targetAccuracyM?: number;
+  firstFixTimeoutMs?: number;
+}
+
 /** Typed reason so callers can branch (e.g. silent fallback vs. toast). */
 export type GeolocationErrorReason =
   | 'unsupported'
@@ -133,16 +157,24 @@ export class GeolocationService {
    * Rejects only if no fix arrives at all (`timeout` / `permission_denied` /
    * `position_unavailable`).
    */
-  getPrecisePosition(opts?: {
-    maxWaitMs?: number;
-    targetAccuracyM?: number;
-    firstFixTimeoutMs?: number;
-  }): Promise<GeoCoords> {
+  getPrecisePosition(opts?: PreciseOptions): Promise<GeoCoords> {
+    return this.refine(toCoords, opts);
+  }
+
+  /** Same reading as {@link getPrecisePosition}, with its accuracy and time. */
+  getPreciseFix(opts?: PreciseOptions): Promise<GeoFix> {
+    return this.refine(toFix, opts);
+  }
+
+  private refine<T>(
+    read: (position: GeolocationPosition) => T,
+    opts?: PreciseOptions,
+  ): Promise<T> {
     const maxWaitMs = opts?.maxWaitMs ?? 2500;
     const firstFixTimeoutMs = opts?.firstFixTimeoutMs ?? 15000;
     const targetAccuracyM = opts?.targetAccuracyM ?? 50;
 
-    return new Promise<GeoCoords>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       if (!this.isSupported()) {
         reject(
           new GeolocationError(
@@ -182,10 +214,7 @@ export class GeolocationService {
           }
         }
         if (best) {
-          resolve({
-            lat: best.coords.latitude,
-            lng: best.coords.longitude,
-          });
+          resolve(read(best));
         } else {
           reject(new GeolocationError('timeout', 'No se obtuvo ubicación.'));
         }

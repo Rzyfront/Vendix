@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { AddressMapPickerComponent } from './address-map-picker.component';
+import { AddressMapPickerComponent, circleRing } from './address-map-picker.component';
 
 describe('AddressMapPickerComponent', () => {
   it('clears the old pin when the address center is cleared', () => {
@@ -182,5 +182,49 @@ describe('AddressMapPickerComponent', () => {
       expect(mapReady).toHaveBeenCalledTimes(1);
       fixture.destroy();
     });
+  });
+});
+
+describe('AddressMapPickerComponent · rango (QUI-1375)', () => {
+  it('el círculo queda cerrado y a la distancia pedida', () => {
+    const ring = circleRing({ lat: 4.6, lng: -74.08 }, 500);
+    expect(ring[0]).toEqual(ring[ring.length - 1]);
+    const north = Math.max(...ring.map(([, lat]) => lat));
+    expect((north - 4.6) * 111_320).toBeCloseTo(500, 0);
+  });
+
+  it('dibuja el rango, lo actualiza y sin rango no agrega nada', () => {
+    TestBed.configureTestingModule({ imports: [AddressMapPickerComponent] });
+    const fixture = TestBed.createComponent(AddressMapPickerComponent);
+    const component = fixture.componentInstance;
+    spyOn(component, 'ngAfterViewInit').and.stub();
+    fixture.componentRef.setInput('center', { lat: 4.6, lng: -74.08 });
+    fixture.detectChanges();
+    const source = { setData: jasmine.createSpy('setData') };
+    let added = false;
+    const map = {
+      getSource: () => (added ? source : undefined),
+      addSource: jasmine.createSpy('addSource').and.callFake(() => (added = true)),
+      addLayer: jasmine.createSpy('addLayer'),
+      fitBounds: jasmine.createSpy('fitBounds'),
+      flyTo: () => undefined,
+      remove: () => undefined,
+    };
+    const internals = component as unknown as { map: typeof map; mapLoaded: boolean; drawRadius(): void };
+    internals.map = map;
+    internals.mapLoaded = true;
+    internals.drawRadius();
+    expect(map.addSource).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('radiusM', 200);
+    fixture.detectChanges();
+    expect(map.addSource).toHaveBeenCalledTimes(1);
+    expect(map.fitBounds).toHaveBeenCalledTimes(1);
+
+    fixture.componentRef.setInput('radiusM', 400);
+    fixture.detectChanges();
+    expect(map.addSource).toHaveBeenCalledTimes(1);
+    expect(source.setData).toHaveBeenCalledTimes(1);
+    fixture.destroy();
   });
 });

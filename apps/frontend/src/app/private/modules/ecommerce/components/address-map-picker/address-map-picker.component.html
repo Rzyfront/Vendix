@@ -17,7 +17,9 @@
         <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
         <circle cx="12" cy="10" r="3" />
       </svg>
-      @if (hasPoint()) {
+      @if (hint(); as text) {
+        <span>{{ text }}</span>
+      } @else if (hasPoint()) {
         <span>Puedes mover el pin para ajustar el punto de entrega. Tu dirección escrita no cambia.</span>
       } @else {
         <span>El mapa es solo una referencia. Escribe tu dirección real: es la que usaremos para la entrega.</span>
@@ -61,7 +63,7 @@
           <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
           <circle cx="12" cy="10" r="3" />
         </svg>
-        <span>No pudimos mostrar el mapa. Usa tu ubicación para ubicar la entrega.</span>
+        <span>{{ failedText() }}</span>
         <button
           type="button"
           class="amp-error-btn"
