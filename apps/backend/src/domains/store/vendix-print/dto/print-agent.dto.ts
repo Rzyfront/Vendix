@@ -16,7 +16,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
-/** Lo que envía la app Vendix Print. Contrato: `apps/backend/docs/vendix-print.md`. */
+/** Lo que envía la app Vendix Print. Contrato: `apps/print/SERVIDOR.md`. */
 export class PairPrintAgentDto {
   @IsString()
   @MaxLength(20)

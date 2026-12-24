@@ -1,0 +1,65 @@
+# Vendix Print · servidor
+
+Impresión directa por área y caja con la app de Windows (`apps/print`). Código: `apps/backend/src/domains/store/vendix-print`.
+Sin equipos vinculados o sin reglas no interviene: todo se imprime con el cuadro del navegador, como siempre.
+
+## Cómo viaja una impresión
+
+1. Una pantalla de Vendix pide `POST /api/store/vendix-print/jobs`.
+2. El servidor aplica las reglas, arma el documento con la plantilla de la tienda y lo deja en la cola.
+3. La app, avisada por su conexión en vivo, lo reclama, avisa que empieza, imprime y confirma.
+
+La respuesta del paso 1 trae `jobs` (salen directo) y `browser_documents` (sin destino: la pantalla los imprime como
+siempre con `print-formats/render`; aceptan el mismo id).
+
+## Reglas de destino
+
+- Comanda: la impresora de su estación; si no tiene, la regla general de comandas.
+- Ticket y factura POS: la impresora de la caja que cobra; si no tiene, la regla general.
+- Cocina física: solo con al menos una regla por estación, una hoja por área (`<comanda>:station:<estación>`). El área
+  sale del producto. La automática va a las áreas con platos en esa ronda; la manual, a todas las de la orden.
+- Corrección de comanda: la impresora donde quedó la original, aunque alguien la haya movido.
+
+## Estados
+
+| Estado | Qué significa |
+| --- | --- |
+| `pending` | En cola. |
+| `sent` | La app lo reservó (60 s para empezar, 3 min para imprimir). |
+| `printed` | Confirmado. El documento se borra del servidor. |
+| `failed` | La impresora falló, se desactivó o su equipo se desvinculó. Espera «Reintentar» o «Usar otra». |
+| `needs_review` | `unconfirmed`: se cortó entre imprimir y confirmar. `stale`: pasó 30 min sin salir. Pregunta, nunca reimprime solo. |
+| `cancelled` | Descartado por una persona, o sin resolver durante 7 días. |
+
+## Contrato con la app (`/api/print-agent/v1`)
+
+Todo por HTTPS saliente desde el PC. Salvo `pair`, cada petición lleva `Authorization: Bearer vdxp_…`. Las respuestas
+vienen en `data`. Un `401` significa «desvinculado»: borrar el token y pedir un código nuevo.
+
+| Ruta | Cuerpo | Respuesta |
+| --- | --- | --- |
+| `POST /pair` | `code`, `installation_id` (16 a 64 letras, números o guiones; fijo por instalación), `name`, `app_version?`, `os_version?` | `token` (una sola vez), `agent_id`, `name`, `store_name`, `heartbeat_seconds` |
+| `GET /stream` | — | SSE con `{type}`: `jobs`, `config`, `ping` (25 s), `revoked` |
+| `POST /heartbeat` | `app_version?`, `os_version?` | `heartbeat_seconds` |
+| `GET /printers` | — | Impresoras como están en Vendix |
+| `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
+| `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `copies`, `title`, `html`, `layout`, `created_at` |
+| `POST /jobs/:id/start` | `claim_id` | `can_print` |
+| `POST /jobs/:id/result` | `claim_id`, `result` (`printed`, `failed`, `unknown`), `error_code?`, `error_message?` | `accepted`, `status` |
+
+Obligaciones de la app para no perder ni repetir:
+
+1. Guardar en disco el trabajo antes de llamar a `start`, e imprimir solo con `can_print: true`.
+2. Guardar en disco el resultado antes de enviarlo y reenviarlo hasta recibir respuesta.
+3. Tras reiniciar no volver a llamar a `start` por un trabajo ya empezado: enviar `printed` si terminó o `unknown` si no se sabe.
+4. No reintentar una impresión fallida por su cuenta: lo decide una persona en Vendix.
+5. Reclamar al recibir `jobs`, al reconectar y cada 60 s por si se perdió un aviso.
+
+`v1` no cambia de forma incompatible: no todos los equipos se actualizan el mismo día.
+
+## Seguridad
+
+- El token se guarda como SHA-256 y es de un equipo y una tienda; no abre ninguna otra ruta de Vendix.
+- El código de vinculación tiene 8 caracteres, dura 10 minutos y sirve una vez. Hay límite de intentos por conexión.
+- Cada consulta va filtrada por tienda, y la base impide unir filas de tiendas distintas (FKs compuestas con `store_id`).
+- Los permisos son `store:vendix_print:read`, `:manage` (dueño, administrador, gerente) y `:print` (roles que ya imprimen).

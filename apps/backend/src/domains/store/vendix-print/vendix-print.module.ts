@@ -17,7 +17,7 @@ import { VendixPrintController } from './vendix-print.controller';
 /**
  * Vendix Print: impresión directa por área y caja con la app de Windows
  * (`apps/print`). Sin equipos vinculados ni reglas no hace nada: todo se
- * imprime como siempre. Contrato con la app: `apps/backend/docs/vendix-print.md`.
+ * imprime como siempre. Contrato con la app: `apps/print/SERVIDOR.md`.
  */
 @Module({
   imports: [ResponseModule, NotificationsModule, PrintFormatsModule],
