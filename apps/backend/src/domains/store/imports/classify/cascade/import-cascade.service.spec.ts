@@ -1069,12 +1069,12 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
     expect(table(result, 's1').format_ops).toEqual([{ op: 'date_order', column: 'Fecha compra', column_index: 3, order: 'dmy' }]);
   });
 
-  it('tope 0 → 0 llamadas, format_ops vacío y la columna queda «Formato dudoso»', async () => {
+  it('tope 0 → 0 llamadas, la columna queda «Formato dudoso» y sus fechas con el orden por defecto', async () => {
     const h = harness({ paused: true });
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', DATES)] });
     const t = table(result, 's1');
     expect(h.http).not.toHaveBeenCalled();
-    expect(t.format_ops).toEqual([]);
+    expect(t.format_ops).toEqual([{ op: 'date_order', column: 'Fecha compra', column_index: 3, order: 'dmy' }]);
     expect(t.doubtful_columns).toEqual(['Fecha compra']);
     expect(t.decisions).toContainEqual(
       expect.objectContaining({ kind: 'format', column: 'Fecha compra', status: 'open', suggested: null }),
@@ -1134,48 +1134,43 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
   });
 });
 
-describe('ImportCascadeService · columna Proveedor en productos', () => {
-  it('deriva la tabla Proveedores (emparejar por NIT o nombre, o crear) y avisa el vínculo posterior', async () => {
+describe('ImportCascadeService · columna Proveedor en productos (§18.4.1)', () => {
+  const notices = (t: CascadeTableResult) => t.notices.map((n) => n.key);
+
+  it.each([
+    ['con NIT', ['Proveedor', 'NIT proveedor'], ['Granos SAS', '900123456']],
+    ['sin NIT', ['Proveedor'], ['Granos SAS']],
+  ])('%s: ninguna tabla de proveedores, la columna queda sin mapear y sin tarjeta, y la tabla lo avisa', async (_name, headers, cells) => {
     const h = harness({ paused: true });
     const rows = [
-      ['Nombre', 'Sku', 'Precio', 'Proveedor', 'NIT proveedor'],
-      ['Arroz', 'A1', '3000', 'Granos SAS', '900123456'],
-      ['Frijol', 'F1', '5000', 'Granos SAS', '900123456'],
+      ['Nombre', 'Sku', 'Precio', ...headers],
+      ['Arroz', 'A1', '3000', ...cells],
+      ['Frijol', 'F1', '5000', ...cells],
     ];
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
-    expect(result.tables.map((t) => [t.table_id, t.target.key])).toEqual([
-      ['s1', 'products'],
-      ['s1~suppliers', 'suppliers'],
-    ]);
+    expect(result.tables.map((t) => [t.table_id, t.target.key])).toEqual([['s1', 'products']]);
     const products = table(result, 's1');
-    expect(products.column_map.slice(3).map((c) => [c.column, c.field, c.decided_by])).toEqual([
-      ['Proveedor', null, 'rule'],
-      ['NIT proveedor', null, 'rule'],
-    ]);
-    expect(products.notices.map((n) => n.key)).toContain(IMPORT_CASCADE_NOTICES.productSupplierLinkLater);
+    expect(products.column_map.slice(3).map((c) => [c.column, c.field, c.decided_by])).toEqual(
+      headers.map((header) => [header, null, 'rule']),
+    );
     expect(products.decisions).toEqual([]);
-    const derived = table(result, 's1~suppliers');
-    expect(derived.derived).toEqual({
-      from_table_id: 's1',
-      from_columns: ['NIT proveedor', 'Proveedor'],
-      match_by: ['tax_id', 'name'],
-      on_missing: 'create',
-    });
-    expect(derived.column_map.map((c) => [c.column, c.field])).toEqual([
-      ['NIT proveedor', 'tax_id'],
-      ['Proveedor', 'name'],
-    ]);
-    expect(derived.notices).toEqual([{ key: IMPORT_CASCADE_NOTICES.productSupplierLinkLater }]);
+    expect(notices(products)).toEqual([IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded]);
+    expect(IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded).toBe('imports.notice.supplier_column_not_loaded');
   });
-});
 
-describe('ImportCascadeService · proveedor solo con NIT', () => {
-  it('sin columna de nombre no se deriva Proveedores (exige nombre) y la columna queda para elegir', async () => {
+  it('una columna Proveedor vacía no avisa nada', async () => {
+    const h = harness({ paused: true });
+    const rows = [['Nombre', 'Sku', 'Precio', 'Proveedor'], ['Arroz', 'A1', '3000', ''], ['Frijol', 'F1', '5000', '']];
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    expect(notices(table(result, 's1'))).toEqual([]);
+  });
+
+  it('solo con el NIT la columna queda para elegir', async () => {
     const h = harness({ paused: true });
     const rows = [['Nombre', 'Sku', 'Precio', 'NIT proveedor'], ['Arroz', 'A1', '3000', '900123456'], ['Frijol', 'F1', '5000', '900123456']];
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
     expect(result.tables.map((t) => t.table_id)).toEqual(['s1']);
-    expect(table(result, 's1').notices.map((n) => n.key)).not.toContain(IMPORT_CASCADE_NOTICES.productSupplierLinkLater);
+    expect(table(result, 's1').decisions).toEqual([expect.objectContaining({ kind: 'column', status: 'open' })]);
   });
 });
 

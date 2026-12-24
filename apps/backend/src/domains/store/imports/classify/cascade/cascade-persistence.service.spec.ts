@@ -424,24 +424,10 @@ describe('ImportCascadePersistenceService', () => {
     expect(prisma.tables[0].layout_ops).toEqual([{ op: 'split', col: 1, separator: ';', suggested_by: 'rule' }]);
   });
 
-  it('la tabla derivada guarda el import_tables.id de su tabla de origen', async () => {
-    const prisma = memoryPrisma();
-    const service = new ImportCascadePersistenceService(prisma);
-    const derived = tableResult({
-      table_id: 's1~suppliers',
-      table_key: 's1.suppliers',
-      derived: { from_table_id: 's1', from_columns: ['Proveedor'], match_by: ['name'], on_missing: 'create' },
-      decisions: [],
-    });
-    const ids = await service.persist(RUN, run([tableResult(), derived]));
-    const row = prisma.tables.find((t: any) => t.table_key === 's1.suppliers');
-    expect(row.decided_by.derived).toMatchObject({ from_table_id: ids.get('s1')!.toString(), match_by: ['name'] });
-    expect(JSON.stringify(row.decided_by)).not.toContain('Proveedor');
-  });
-
   it('una tabla que el nuevo análisis ya no encuentra queda skipped y sus decisiones obsoletas', async () => {
     const prisma = memoryPrisma();
     const service = new ImportCascadePersistenceService(prisma);
+    // A run analysed before §18.4.1 may still hold the derived suppliers table.
     const derived = tableResult({ table_id: 's1~suppliers', table_key: 's1.suppliers' });
     await service.persist(RUN, run([tableResult(), derived]));
     await service.persist(RUN, run([tableResult()]));
@@ -449,6 +435,71 @@ describe('ImportCascadePersistenceService', () => {
     expect(stale.status).toBe('skipped');
     expect(prisma.decisions.filter((d: any) => d.table_id === stale.id && d.status !== 'obsolete')).toEqual([]);
     expect(prisma.tables.find((t: any) => t.table_key === 's1').status).toBe('pending');
+  });
+
+  it('lo que la persona ajustó sin tarjeta (módulo, movimiento, campos) sigue igual al volver a analizar', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    const plain = tableResult({
+      target: { key: 'products', decided_by: 'rule', confidence: 1 },
+      movement: { kind: 'upsert', decided_by: 'rule', confidence: null, alternatives: ['create', 'update'] },
+      column_map: [
+        { column_index: 0, column: 'SKU', field: 'sku', confidence: 1, decided_by: 'rule' },
+        { column_index: 1, column: 'Detalle', field: 'name', confidence: 0.95, decided_by: 'rule' },
+        { column_index: 2, column: 'Nombre', field: null, confidence: 1, decided_by: 'rule' },
+        { column_index: 3, column: 'Nota', field: 'description', confidence: 0.95, decided_by: 'rule' },
+      ],
+      decisions: [],
+    });
+    await service.persist(RUN, run([plain]));
+    // Columnas: «Nombre» is the name, «Nota» is not imported; the menu: «Crear».
+    Object.assign(prisma.tables[0], {
+      movement: 'create',
+      decided_by: { ...prisma.tables[0].decided_by, movement: { kind: 'create', decided_by: 'user' } },
+      column_map: [
+        { column_index: 0, header: 'SKU', field: 'sku', decided_by: 'rule' },
+        { column_index: 1, header: 'Detalle', field: null, decided_by: 'user' },
+        { column_index: 2, header: 'Nombre', field: 'name', decided_by: 'user' },
+        { column_index: 3, header: 'Nota', field: null, decided_by: 'user' },
+      ],
+    });
+    await service.persist(RUN, run([plain]));
+    expect(prisma.tables[0].movement).toBe('create');
+    expect(prisma.tables[0].decided_by.movement).toEqual({ kind: 'create', decided_by: 'user' });
+    expect(prisma.tables[0].column_map.map((c: any) => [c.header, c.field])).toEqual([
+      ['SKU', 'sku'],
+      ['Detalle', null],
+      ['Nombre', 'name'],
+      ['Nota', null],
+    ]);
+  });
+
+  it('una columna sin responder no cuenta como «No importar»: la caché nueva la puede resolver', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    await service.persist(RUN, run([tableResult()]));
+    const solved = tableResult({ decisions: [] });
+    solved.column_map = solved.column_map.map((c) => (c.column === 'Raro' ? { ...c, field: 'notes', confidence: 1, decided_by: 'cache' } : c));
+    await service.persist(RUN, run([solved]));
+    expect(prisma.tables[0].column_map[2]).toMatchObject({ header: 'Raro', field: 'notes', decided_by: 'cache' });
+  });
+
+  it('una tabla que la persona dejó por fuera sigue por fuera; «Importar esta hoja» manda el módulo elegido', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    await service.persist(RUN, run([tableResult(), tableResult({ table_id: 's2', table_key: 's2', decisions: [] })]));
+    Object.assign(prisma.tables[0], { status: 'skipped', decided_by: { target: { key: null, decided_by: 'user' } } });
+    Object.assign(prisma.tables[1], { target_key: 'products', decided_by: { target: { key: 'products', decided_by: 'user' } } });
+    expect(
+      await service.personTargets(RUN, [
+        { source_id: 1, table_key: 's1' },
+        { source_id: 1, table_key: 's2' },
+      ]),
+    ).toEqual({ '1|s2': 'products' });
+    await service.persist(RUN, run([tableResult(), tableResult({ table_id: 's2', table_key: 's2', decisions: [] })]));
+    expect(prisma.tables[0]).toMatchObject({ status: 'skipped', decided_by: { target: { key: null, decided_by: 'user' } } });
+    expect(prisma.decisions.filter((d: any) => d.table_id === prisma.tables[0].id && d.status === 'open')).toEqual([]);
+    expect(prisma.tables[1].status).toBe('pending');
   });
 
   it('de punta a punta: la persona pasa una hoja de Productos a Inventario y «Reintentar análisis» abre el movimiento de alto impacto', async () => {

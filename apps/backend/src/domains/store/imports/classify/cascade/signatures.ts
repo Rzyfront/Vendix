@@ -206,7 +206,7 @@ export function headerSignature(headers: readonly string[]): SignatureKind | nul
   return null;
 }
 
-/** Headers that name the supplier of a product (derived suppliers table, §5.3.1). */
+/** Headers that name the supplier of a product (never loaded from a products table, §18.4.1). */
 export const SUPPLIER_NAME_HEADERS = ['proveedor', 'nombre proveedor', 'proveedor nombre', 'supplier', 'vendor'];
 export const SUPPLIER_DOCUMENT_HEADERS = ['nit proveedor', 'proveedor nit', 'documento proveedor', 'supplier tax id'];
 

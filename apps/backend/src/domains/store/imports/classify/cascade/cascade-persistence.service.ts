@@ -23,6 +23,9 @@ import type { MovementKind } from '../../contracts/imports-contract';
  *   reads it first (`personTargets`) and classifies the table for it, so its
  *   movement card, columns and formats belong to that target. Choices made
  *   under another target (movement or column) are not carried over.
+ * - What the person did WITHOUT a card also survives: «Importar esta hoja» /
+ *   «Cambiar» (`decided_by.target.decided_by = 'user'`), a table they left out
+ *   (stays `skipped`), the movement and the fields set in Columnas.
  * - Tables of the same sources that the new analysis no longer finds become
  *   `skipped` and their decisions `obsolete` (never loaded, never shown).
  * - `classifier_payload` keeps the masked payload that went out (§3.4 rule
@@ -33,7 +36,7 @@ import type { MovementKind } from '../../contracts/imports-contract';
  *
  * JSON shapes (read by u2-04 / u5-03):
  * - `column_map`: `{ column_index, header, field, confidence, decided_by, split_of? }[]`.
- * - `decided_by`: `{ target, movement, notices, cache_hit?, derived?, deferred?, classifier_payload_sha256? }`.
+ * - `decided_by`: `{ target, movement, notices, cache_hit?, deferred?, classifier_payload_sha256? }`.
  * - `import_decisions.suggested`: `{ value, column_index, split_of?, target_key,
  *   confidence, details }` (`value: null` and `suggested_by: null` = «Elige
  *   tú»); `chosen`: `{ value }`. Never a header nor a value: the table lives
@@ -148,6 +151,31 @@ function chosenValue(value: unknown): string | null {
     : null;
 }
 
+/** The table as it was before this analysis: what the person set there. */
+interface PreviousTable {
+  id: bigint;
+  status: string;
+  target_key: string | null;
+  movement: string | null;
+  column_map: unknown;
+  decided_by: unknown;
+  layout_ops: unknown;
+}
+
+function decider(decidedBy: unknown, part: 'target' | 'movement'): { key?: unknown; kind?: unknown; decided_by?: unknown } {
+  const value = isRecord(decidedBy) ? decidedBy[part] : undefined;
+  return isRecord(value) ? value : {};
+}
+
+/** The person answered «No importar» for the whole table. */
+function leftOutByPerson(previous: PreviousTable | null): boolean {
+  if (previous?.status !== 'skipped') return false;
+  const target = decider(previous.decided_by, 'target');
+  // The cascade also writes `key: null` + `user` (nobody recognised it), with
+  // its `confidence`; the person's «No importar» carries none.
+  return target.decided_by === 'user' && (target.key ?? null) === null && !('confidence' in target);
+}
+
 @Injectable()
 export class ImportCascadePersistenceService {
   private readonly logger = new Logger(ImportCascadePersistenceService.name);
@@ -161,10 +189,14 @@ export class ImportCascadePersistenceService {
   async persist(run: CascadePersistRun, result: CascadeRunResult): Promise<Map<string, bigint>> {
     const ids = new Map<string, bigint>();
     for (const table of result.tables) {
-      const id = await this.upsertTable(run, table, ids);
+      const { id, previous } = await this.upsertTable(run, table);
       ids.set(table.table_id, id);
-      const kept = await this.replaceDecisions(run, id, table);
-      if (kept.length) await this.followPerson(run, id, table, kept);
+      const { kept, asked } = await this.replaceDecisions(run, id, table);
+      const uncarded = this.uncardedChoices(table, previous, kept, asked);
+      if (uncarded.length) await this.answerCards(run, id, uncarded);
+      const choices = [...kept, ...uncarded];
+      if (choices.length) await this.followPerson(run, id, table, choices);
+      if (leftOutByPerson(previous)) await this.keepLeftOut(run, id, previous!);
       if (table.classifier_payload_sha256) await this.auditPayload(run, id, table);
     }
     await this.skipStaleTables(run, result, ids);
@@ -173,7 +205,8 @@ export class ImportCascadePersistenceService {
 
   /**
    * Targets the person chose in Revisar for tables of this run (live
-   * `target` cards resolved by `user`), by `cascadeTableRef`. Read before a
+   * `target` cards resolved by `user`, or the table itself when it had no
+   * card: «Importar esta hoja»), by `cascadeTableRef`. Read before a
    * re-analysis so the cascade classifies each table for that target.
    */
   async personTargets(
@@ -184,13 +217,18 @@ export class ImportCascadePersistenceService {
     if (!sources.length) return {};
     const rows = await this.prisma.import_tables.findMany({
       where: { run_id: run.run_id, store_id: run.store_id, source_id: { in: sources } },
-      select: { id: true, source_id: true, table_key: true },
+      select: { id: true, source_id: true, table_key: true, target_key: true, decided_by: true },
     });
     const wanted = new Set(tables.map((t) => cascadeTableRef(t.source_id, t.table_key)));
     const refById = new Map<bigint, string>();
-    for (const row of rows as { id: bigint; source_id: number; table_key: string }[]) {
+    const out: Record<string, string> = {};
+    for (const row of rows as (Pick<PreviousTable, 'id' | 'target_key' | 'decided_by'> & { source_id: number; table_key: string })[]) {
       const ref = cascadeTableRef(row.source_id, row.table_key);
-      if (wanted.has(ref)) refById.set(row.id, ref);
+      if (!wanted.has(ref)) continue;
+      refById.set(row.id, ref);
+      // A table left out keeps its old `target_key`, with `key: null` in `decided_by`.
+      const target = decider(row.decided_by, 'target');
+      if (row.target_key && target.decided_by === 'user' && target.key === row.target_key) out[ref] = row.target_key;
     }
     if (!refById.size) return {};
     const decisions = await this.prisma.import_decisions.findMany({
@@ -204,7 +242,6 @@ export class ImportCascadePersistenceService {
       },
       select: { table_id: true, chosen: true },
     });
-    const out: Record<string, string> = {};
     for (const d of decisions as { table_id: bigint; chosen: unknown }[]) {
       const ref = refById.get(d.table_id);
       const value = chosenValue(d.chosen);
@@ -245,6 +282,76 @@ export class ImportCascadePersistenceService {
     this.logger.warn(`IMPORT_CASCADE_K_COUNTER_LOST run=${run.run_public_id} calls=${calls}`);
   }
 
+  /**
+   * Movement and fields the person set in Columnas or in the table's menu,
+   * which leave no card: `decided_by: 'user'` on the table. Only while the
+   * table keeps its target. A column without field and `user` is also what an
+   * unanswered column looks like, so it counts as «No importar» only when no
+   * card asked about it.
+   */
+  private uncardedChoices(
+    table: CascadeTableResult,
+    previous: PreviousTable | null,
+    kept: readonly KeptChoice[],
+    asked: ReadonlySet<string>,
+  ): KeptChoice[] {
+    if (!previous || !table.target.key || previous.target_key !== table.target.key) return [];
+    const done = new Set(kept.map((c) => decisionKey(c.kind, c.column)));
+    const out: KeptChoice[] = [];
+    const add = (kind: string, column: string, value: string) => {
+      const key = decisionKey(kind, column);
+      if (!done.has(key)) out.push({ kind, column, value });
+    };
+    const movements: string[] = [table.movement.kind, ...table.movement.alternatives].filter((m): m is MovementKind => !!m);
+    if (
+      previous.movement &&
+      movements.includes(previous.movement) &&
+      decider(previous.decided_by, 'movement').decided_by === 'user'
+    ) {
+      add('movement', '', previous.movement);
+    }
+    const refs = new Set(table.column_map.map((c) => columnRef(c.column_index, c.split_of)));
+    for (const entry of Array.isArray(previous.column_map) ? previous.column_map : []) {
+      if (!isRecord(entry) || entry.decided_by !== 'user') continue;
+      const ref = columnRef(entry.column_index as number | null, entry.split_of as number | undefined);
+      if (!ref || !refs.has(ref)) continue;
+      if (typeof entry.field === 'string') add('column', ref, entry.field);
+      else if (!asked.has(decisionKey('column', ref)) && !asked.has(decisionKey('column_movement', ref))) {
+        add('column', ref, IMPORT_IGNORE_COLUMN);
+      }
+    }
+    return out;
+  }
+
+  /** Cards this analysis opened about something the person had already set. */
+  private async answerCards(run: CascadePersistRun, tableId: bigint, choices: readonly KeptChoice[]): Promise<void> {
+    const values = new Map(choices.map((c) => [decisionKey(c.kind, c.column), c.value]));
+    const open = await this.prisma.import_decisions.findMany({
+      where: { run_id: run.run_id, store_id: run.store_id, table_id: tableId, status: 'open' },
+      select: { id: true, kind: true, suggested: true },
+    });
+    for (const card of open as { id: bigint; kind: string; suggested: unknown }[]) {
+      const value = values.get(decisionKey(card.kind, suggestedColumnRef(card.suggested)));
+      if (value === undefined) continue;
+      await this.prisma.import_decisions.updateMany({
+        where: { id: card.id, run_id: run.run_id, store_id: run.store_id },
+        data: { status: 'resolved', chosen: json({ value }), chosen_by: 'user', chosen_at: new Date() },
+      });
+    }
+  }
+
+  /** A table the person left out stays out, with its cards closed. */
+  private async keepLeftOut(run: CascadePersistRun, tableId: bigint, previous: PreviousTable): Promise<void> {
+    await this.prisma.import_tables.updateMany({
+      where: { id: tableId, run_id: run.run_id, store_id: run.store_id },
+      data: { status: 'skipped', decided_by: json(previous.decided_by) },
+    });
+    await this.prisma.import_decisions.updateMany({
+      where: { table_id: tableId, run_id: run.run_id, store_id: run.store_id, status: 'open' },
+      data: { status: 'obsolete' },
+    });
+  }
+
   /** The table follows the movement / columns the person chose (carried over by `replaceDecisions`). */
   private async followPerson(
     run: CascadePersistRun,
@@ -254,8 +361,12 @@ export class ImportCascadePersistenceService {
   ): Promise<void> {
     const data: Record<string, unknown> = {};
     const movement = kept.find((c) => c.kind === 'movement');
-    if (movement && movement.value !== table.movement.kind) data.movement = movement.value;
+    if (movement) {
+      data.movement = movement.value;
+      data.decided_by = json({ ...this.decidedBy(table), movement: { kind: movement.value, decided_by: 'user' } });
+    }
     const columns = new Map(kept.filter((c) => c.kind === 'column' && c.column).map((c) => [c.column, c.value]));
+    const taken = new Set([...columns.values()].filter((field) => field !== IMPORT_IGNORE_COLUMN));
     // Stock column inside a non-inventory table (§5.3.2 b): the chosen movement
     // lives in `column_map[col].movement`; «No es stock» leaves it unmapped.
     const stock = new Map(kept.filter((c) => c.kind === 'column_movement' && c.column).map((c) => [c.column, c.value]));
@@ -271,6 +382,9 @@ export class ImportCascadePersistenceService {
               confidence: null,
               decided_by: 'user',
             };
+          } else if (entry.field && taken.has(entry.field)) {
+            // A field goes to one column: the person gave it to another one.
+            entry = { ...entry, field: null, confidence: null, decided_by: 'user' };
           }
           if (stock.has(ref)) {
             const value = stock.get(ref)!;
@@ -347,7 +461,20 @@ export class ImportCascadePersistenceService {
     return [...manual, ...suggested];
   }
 
-  private tableData(table: CascadeTableResult, existingLayout: unknown, ids: ReadonlyMap<string, bigint>) {
+  private decidedBy(table: CascadeTableResult) {
+    return {
+      target: table.target,
+      movement: table.movement,
+      notices: table.notices,
+      ...(table.cache_hit ? { cache_hit: table.cache_hit } : {}),
+      ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, route: table.deferred.route } } : {}),
+      ...(table.classifier_payload_sha256
+        ? { classifier_payload_sha256: table.classifier_payload_sha256 }
+        : {}),
+    };
+  }
+
+  private tableData(table: CascadeTableResult, existingLayout: unknown) {
     const layout = this.layoutOps(table, existingLayout);
     return {
       locator: table.locator.slice(0, 120),
@@ -355,28 +482,7 @@ export class ImportCascadePersistenceService {
       movement: table.movement.kind,
       source_system: table.source_system?.slice(0, 32) ?? null,
       column_map: json(this.columnMap(table)),
-      decided_by: json({
-        target: table.target,
-        movement: table.movement,
-        notices: table.notices,
-        ...(table.cache_hit ? { cache_hit: table.cache_hit } : {}),
-        ...(table.derived
-          ? {
-              derived: {
-                // `import_tables.id` of the parent (persisted first), as text.
-                from_table_id: ids.get(table.derived.from_table_id)?.toString() ?? null,
-                match_by: table.derived.match_by,
-                on_missing: table.derived.on_missing,
-                // Column indexes, never headers (no personal data in decided_by).
-                from_columns: table.column_map.map((c) => c.column_index),
-              },
-            }
-          : {}),
-        ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, route: table.deferred.route } } : {}),
-        ...(table.classifier_payload_sha256
-          ? { classifier_payload_sha256: table.classifier_payload_sha256 }
-          : {}),
-      }),
+      decided_by: json(this.decidedBy(table)),
       confidence:
         table.target.confidence === null || table.target.confidence === undefined
           ? null
@@ -384,6 +490,7 @@ export class ImportCascadePersistenceService {
       status: TABLE_STATUS[table.status],
       deferred_kind: table.deferred_kind ?? null,
       unsupported_kind: table.unsupported_kind ?? null,
+      layout: 'grid',
       layout_ops: layout.length ? json(layout) : Prisma.DbNull,
       classifier_payload: table.classifier_payload ? json(table.classifier_payload) : Prisma.DbNull,
     };
@@ -398,28 +505,40 @@ export class ImportCascadePersistenceService {
   private async upsertTable(
     run: CascadePersistRun,
     table: CascadeTableResult,
-    ids: ReadonlyMap<string, bigint>,
-  ): Promise<bigint> {
+  ): Promise<{ id: bigint; previous: PreviousTable | null }> {
     const where = {
       run_id: run.run_id,
       store_id: run.store_id,
       source_id: table.source_id,
       table_key: table.table_key,
     };
-    const find = () =>
-      this.prisma.import_tables.findFirst({ where, select: { id: true, layout_ops: true } });
+    const find = async (): Promise<PreviousTable | null> => {
+      const row = (await this.prisma.import_tables.findFirst({
+        where,
+        select: {
+          id: true,
+          status: true,
+          target_key: true,
+          movement: true,
+          column_map: true,
+          decided_by: true,
+          layout_ops: true,
+        },
+      })) as PreviousTable | null;
+      return row ? { ...row } : null;
+    };
     const existing = await find();
     if (existing) {
       await this.prisma.import_tables.updateMany({
         where: { id: existing.id, run_id: run.run_id, store_id: run.store_id },
-        data: this.tableData(table, existing.layout_ops, ids),
+        data: this.tableData(table, existing.layout_ops),
       });
-      return existing.id;
+      return { id: existing.id, previous: existing };
     }
     try {
       const created = await this.prisma.import_tables.create({
         data: {
-          ...this.tableData(table, null, ids),
+          ...this.tableData(table, null),
           run_id: run.run_id,
           store_id: run.store_id,
           organization_id: run.organization_id,
@@ -428,7 +547,7 @@ export class ImportCascadePersistenceService {
         },
         select: { id: true },
       });
-      return created.id;
+      return { id: created.id, previous: null };
     } catch (err) {
       // A concurrent attempt created it: same row, update it.
       if ((err as { code?: string })?.code !== 'P2002') throw err;
@@ -436,9 +555,9 @@ export class ImportCascadePersistenceService {
       if (!row) throw err;
       await this.prisma.import_tables.updateMany({
         where: { id: row.id, run_id: run.run_id, store_id: run.store_id },
-        data: this.tableData(table, row.layout_ops, ids),
+        data: this.tableData(table, row.layout_ops),
       });
-      return row.id;
+      return { id: row.id, previous: row };
     }
   }
 
@@ -446,13 +565,13 @@ export class ImportCascadePersistenceService {
    * Replaces the decisions of a table and returns the person's choices that
    * were kept: on the matching new card, or carried over as their own card
    * when the new analysis has none for it (target / movement, or a column
-   * the table still has).
+   * the table still has) — and the cards the table had (`asked`).
    */
   private async replaceDecisions(
     run: CascadePersistRun,
     tableId: bigint,
     table: CascadeTableResult,
-  ): Promise<KeptChoice[]> {
+  ): Promise<{ kept: KeptChoice[]; asked: Set<string> }> {
     const drafts = table.decisions;
     const columnRefs = new Set(table.column_map.map((c) => columnRef(c.column_index, c.split_of)));
     const outcome = tableOutcome(table);
@@ -546,7 +665,8 @@ export class ImportCascadePersistenceService {
         });
       }
       if (data.length) await tx.import_decisions.createMany({ data });
-      return kept;
+      const asked = new Set(previous.map((d) => decisionKey(d.kind, suggestedColumnRef(d.suggested))));
+      return { kept, asked };
     });
   }
 

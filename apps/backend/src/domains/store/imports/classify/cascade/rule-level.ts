@@ -129,11 +129,11 @@ function score(
   columns: readonly NormalizedColumn[],
   rows: readonly NormalizedRow[],
 ): RuleCandidate {
-  // Supplier columns of a products table derive the suppliers table: they
-  // are explained, not unmapped (§5.3.1).
+  // Supplier columns of a products table are not loaded, but they are known
+  // (§18.4.1): they never lower the coverage of the target.
   const headers0 = columns.map((c) => c.header);
   const supplierName = findHeader(headers0, SUPPLIER_NAME_HEADERS);
-  const derivedOut =
+  const supplierOut =
     spec.key === 'products' && supplierName >= 0
       ? new Set(
           [supplierName, findHeader(headers0, SUPPLIER_DOCUMENT_HEADERS)]
@@ -141,7 +141,7 @@ function score(
             .map((i) => columns[i].index),
         )
       : new Set<number>();
-  const withData = columns.filter((c) => hasData(c.index, rows) && !derivedOut.has(c.index));
+  const withData = columns.filter((c) => hasData(c.index, rows) && !supplierOut.has(c.index));
   const headers = withData.map((c) => c.header);
   const byHeader = new Map(withData.map((c) => [c.header, c.index]));
   const synonyms = synonymsOf(spec);
