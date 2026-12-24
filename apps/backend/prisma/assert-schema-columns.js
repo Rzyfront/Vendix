@@ -39,7 +39,7 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
-  // --- Vendix Print (20270425090000) ---
+  // --- Vendix Print (20270427090000) ---
   // Cada impresión consulta las reglas: sin la migración da 500.
   'print_routes.printer_id',
   'print_jobs.dedupe_key',

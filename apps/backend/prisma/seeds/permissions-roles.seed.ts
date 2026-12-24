@@ -3613,7 +3613,7 @@ export async function seedPermissionsAndRoles(
 
     // Vendix Print: configurar es de dueño/admin/gerente; `print` lo llevan los
     // roles que ya imprimen; ticket y factura piden además poder abrirlos, así que
-    // cocina solo maneja comandas (migración 20270425091000_vendix_print_permissions).
+    // cocina solo maneja comandas (migración 20270427091000_vendix_print_permissions).
     {
       name: 'store:vendix_print:read',
       description: 'Ver equipos, impresoras y reglas de Vendix Print',

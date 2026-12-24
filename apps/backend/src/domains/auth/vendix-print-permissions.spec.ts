@@ -14,7 +14,7 @@ const PRINTS = ['supervisor', 'cashier', 'employee', 'waiter', 'kitchen', 'recep
 const NEVER = ['customer', 'carrier', 'housekeeper', 'accountant', 'fiscal_supervisor'];
 const MIGRATION = resolve(
   __dirname,
-  '../../../prisma/migrations/20270425091000_vendix_print_permissions/migration.sql',
+  '../../../prisma/migrations/20270427091000_vendix_print_permissions/migration.sql',
 );
 
 describe('permisos de Vendix Print', () => {
