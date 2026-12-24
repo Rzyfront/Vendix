@@ -995,7 +995,7 @@ export class ImportSourceDisposalService implements OnModuleInit {
       severity: 'critical',
       title:
         what === 'original'
-          ? 'El importador no logra borrar el archivo original de una importación'
+          ? 'El importador no logra borrar la copia de trabajo del archivo de una importación'
           : what === 'chat_attachment'
             ? 'El importador no logra borrar el adjunto del chat de una importación'
             : 'El importador no logra decidir qué hacer con el adjunto del chat de una importación',
@@ -1006,7 +1006,7 @@ export class ImportSourceDisposalService implements OnModuleInit {
       groupKey: 'import-source-delete-failed',
       context: {
         module: 'Importador',
-        action: 'borrar el archivo original de la importación (D5)',
+        action: 'borrar la copia de trabajo del archivo de la importación (el original conservado no se toca, D21)',
         origin: 'cron:import-retention-sweep',
       },
     });

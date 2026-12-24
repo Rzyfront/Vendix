@@ -53,6 +53,21 @@ export function storeImportsCleanup(client: ImportTablesClient, store_id: number
 }
 
 /**
+ * Whether the deleted store ever imported: some query of its
+ * `storeImportsCleanup` took a row. Every file in S3 has a row that names it
+ * (`archive_key` is written before the copy), so without rows there is
+ * nothing to look for, and a store that never imported does not depend on
+ * the S3 policy of `imports-archive/`.
+ */
+export function storeHadImports(
+  cleanup: readonly unknown[],
+  batch: readonly unknown[],
+  results: readonly unknown[],
+): boolean {
+  return cleanup.some((query) => (results[batch.indexOf(query)] as { count?: number } | undefined)?.count !== 0);
+}
+
+/**
  * Every file of a store that no longer exists: its kept originals
  * (`imports-archive/`) and the working copies of the last days (`imports/`),
  * with all their versions. Call it AFTER the commit. Never throws: the store

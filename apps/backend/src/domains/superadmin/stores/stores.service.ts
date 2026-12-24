@@ -13,7 +13,7 @@ import {
   releaseArchivedResolutions,
 } from '../../store/invoicing/utils/store-resolution-guard.util';
 import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../../store/templates/core/store-deletion.util';
-import { purgeStoreImportFiles, storeImportsCleanup } from '../../store/imports/cleanup/import-store-purge';
+import { purgeStoreImportFiles, storeHadImports, storeImportsCleanup } from '../../store/imports/cleanup/import-store-purge';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { Prisma, type stores } from '@prisma/client';
 import slugify from 'slugify';
@@ -625,18 +625,20 @@ export class StoresService {
 
     // QUI-1199 · one batch transaction with the delete: if it
     // fails nothing prepared is lost, and no interactive-transaction timeout.
-    const deleted = await client.$transaction([
+    const imports = storeImportsCleanup(client, id);
+    const batch = [
       // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
       releaseArchivedResolutions(client, id),
       // D99 · its template versions and private print templates.
       ...storeTemplatesCleanup(client, id),
       // D21 · its imports (every FK of theirs is RESTRICT).
-      ...storeImportsCleanup(client, id),
+      ...imports,
       client.stores.delete({ where: { id } }),
-    ]);
+    ];
+    const deleted = await client.$transaction(batch);
     const store = deleted[deleted.length - 1] as stores;
     // The files only once the store is gone: if the delete fails, they stay.
-    await purgeStoreImportFiles(this.s3Service, store, this.alerts);
+    if (storeHadImports(imports, batch, deleted)) await purgeStoreImportFiles(this.s3Service, store, this.alerts);
     return store;
   }
 

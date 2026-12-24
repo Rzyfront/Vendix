@@ -25,7 +25,7 @@ import {
   releaseArchivedResolutions,
 } from '../invoicing/utils/store-resolution-guard.util';
 import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../templates/core/store-deletion.util';
-import { purgeStoreImportFiles, storeImportsCleanup } from '../imports/cleanup/import-store-purge';
+import { purgeStoreImportFiles, storeHadImports, storeImportsCleanup } from '../imports/cleanup/import-store-purge';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { Prisma, type stores } from '@prisma/client';
 import {
@@ -373,20 +373,22 @@ export class StoresService {
     // QUI-1199 · una transacción por lotes: si `stores.delete`
     // falla por otra FK RESTRICT, nada de lo preparado se pierde, y sin el
     // tope de una transacción interactiva (una tienda grande borra como antes).
-    const deleted = await client.$transaction([
+    const imports = storeImportsCleanup(client, id);
+    const batch = [
       // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
       releaseArchivedResolutions(client, id),
       // D99 · sus versiones de plantilla y sus plantillas privadas de impresión.
       ...storeTemplatesCleanup(client, id),
       // D21 · sus importaciones (todas sus FKs son RESTRICT).
-      ...storeImportsCleanup(client, id),
+      ...imports,
       // Eliminar registros relacionados que podrían causar violación de FK
       client.login_attempts.deleteMany({ where: { store_id: id } }),
       client.stores.delete({ where: { id } }),
-    ]);
+    ];
+    const deleted = await client.$transaction(batch);
     const store = deleted[deleted.length - 1] as stores;
     // Los archivos, solo cuando la tienda ya no existe: si el borrado falla, siguen.
-    await purgeStoreImportFiles(this.s3Service, store, this.alerts);
+    if (storeHadImports(imports, batch, deleted)) await purgeStoreImportFiles(this.s3Service, store, this.alerts);
     return store;
   }
 

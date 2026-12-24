@@ -253,6 +253,22 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     },
   );
 
+  it.each(['tienda', 'superadmin'] as const)(
+    'desde %s: una tienda que nunca importó no consulta S3 ni levanta la alerta',
+    async (from) => {
+      const env = services();
+      const a = await newStore();
+      env.hooks.before = () => {
+        throw new Error('AccessDenied');
+      };
+
+      await expect(env.remove[from](a)).resolves.toMatchObject({ id: a.store_id });
+
+      expect(await db.stores.count({ where: { id: a.store_id } })).toBe(0);
+      expect(env.alerts.capture).not.toHaveBeenCalled();
+    },
+  );
+
   it('S3 caído después del borrado: la tienda se elimina igual y la alerta dice qué prefijos quedaron', async () => {
     const env = services();
     const a = await importedStore(env.bucket);
