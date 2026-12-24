@@ -111,7 +111,7 @@ published_guides() {
 verify_pages() {
   local host="${VERIFY_HOST:-vendix.online}" initial="${VERIFY_INITIAL_SLEEP:-60}" pause="${VERIFY_SLEEP:-30}"
   local need="${VERIFY_PASSES:-3}" deadline="${VERIFY_DEADLINE:-600}" pages guides missing i=0 passes=0 start bad code p
-  pages=$(marketing_pages "$CODE")
+  pages=$(marketing_pages "$CODE") || return 1
   # Las guías no están en MARKETING_PAGES (van por prefijo): sin esto, si todas dieran 404 el deploy pasaría.
   guides=$(published_guides "$CODE") || { echo "✘ No pude leer las guías publicadas de $PRERENDER_ROUTES." >&2; return 1; }
   missing="/ruta-que-no-existe-seo-smoke"
