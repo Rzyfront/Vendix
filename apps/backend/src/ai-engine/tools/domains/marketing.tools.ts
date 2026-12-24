@@ -7,6 +7,7 @@ import { PromotionsService } from '../../../domains/store/promotions/promotions.
 import { CreatePromotionDto } from '../../../domains/store/promotions/dto/create-promotion.dto';
 import { CouponsService } from '../../../domains/store/coupons/coupons.service';
 import { readBack } from './read-back';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia marketing de Vex (paso 8 del plan vex-agent).
@@ -46,11 +47,6 @@ const PROMO_TYPES = ['percentage', 'fixed_amount'] as const;
 const PROMO_SCOPES = ['order', 'product', 'category'] as const;
 const COUPON_DISCOUNT_TYPES = ['PERCENTAGE', 'FIXED_AMOUNT'] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -65,7 +61,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'marketing'));
     }
   };
 
@@ -389,7 +385,7 @@ export function createMarketingTools(
         } catch (error: any) {
           return previewError(
             `Nueva promoción — ${dto.name}`,
-            `No se pudo revisar la promoción: ${describeError(error)}.`,
+            `No se pudo revisar la promoción: ${toolErrorMessage(error)}.`,
           );
         }
         const problem = promotionTargetsProblem(dto, resolved);
@@ -510,7 +506,7 @@ export function createMarketingTools(
         } catch (error: any) {
           return previewError(
             `Promoción #${id}`,
-            `No se pudo leer la promoción: ${describeError(error)}.`,
+            `No se pudo leer la promoción: ${toolErrorMessage(error)}.`,
           );
         }
         if (!promotion) {

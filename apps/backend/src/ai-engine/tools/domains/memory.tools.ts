@@ -2,7 +2,6 @@ import {
   RegisteredTool,
   ToolExecutionContext,
 } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { UserRole } from '../../../domains/auth/enums/user-role.enum';
 import {
   AgentMemoryService,
@@ -14,6 +13,7 @@ import {
   LEARNING_FORMAT_KEY,
   LEARNING_FORMAT_VALUES_TEXT,
 } from '../../memory/learning-format';
+import { toolErrorMessage } from '../tool-error-guide';
 
 export interface MemoryToolDeps {
   memoryService: AgentMemoryService;
@@ -27,16 +27,6 @@ function guidedError(error: string, nextStep?: string): string {
     error,
     ...(nextStep ? { next_step: nextStep } : {}),
   });
-}
-
-function describeError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  return error instanceof Error ? error.message : 'Error desconocido';
 }
 
 /** The actor is always the conversation's user in its store; never a tool argument. */
@@ -167,7 +157,7 @@ export function createMemoryTools(deps: MemoryToolDeps): RegisteredTool[] {
           });
         } catch (error) {
           return guidedError(
-            `No pude guardar el recuerdo: ${describeError(error)}`,
+            `No pude guardar el recuerdo: ${toolErrorMessage(error)}`,
             'Si la memoria está llena, reemplaza o fusiona recuerdos existentes (forget) y vuelve a intentar. No guardes secretos.',
           );
         }
@@ -207,7 +197,7 @@ export function createMemoryTools(deps: MemoryToolDeps): RegisteredTool[] {
           });
         } catch (error) {
           return guidedError(
-            `No pude borrar el recuerdo: ${describeError(error)}`,
+            `No pude borrar el recuerdo: ${toolErrorMessage(error)}`,
           );
         }
       },

@@ -1,8 +1,6 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { LocationsService } from '../../../domains/store/inventory/locations/locations.service';
 import { StockTransfersService } from '../../../domains/store/orders/stock-transfers/stock-transfers.service';
 import { CreateTransferDto } from '../../../domains/store/orders/stock-transfers/dto/create-transfer.dto';
@@ -15,6 +13,7 @@ import {
   stockControlResult,
 } from './stock-control.helper';
 import { transferLineKey } from '../../../domains/store/orders/stock-transfers/transfer-item-rules';
+import { describeToolError } from '../tool-error-guide';
 
 /**
  * Transferencias multi-producto para Vexi/Vex (P4 de «transferencias
@@ -119,35 +118,6 @@ function cleanText(value: unknown, max: number): string | undefined {
   return trimmed ? trimmed.slice(0, max) : undefined;
 }
 
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'No se pudo completar la operación.' };
-}
-
 /**
  * El servicio responde en inglés y con vocabulario de sistema (alcance, cross-store).
  * La persona ve la frase en español; el texto original queda como guía para el modelo.
@@ -157,7 +127,7 @@ function humanizeServiceError(error: unknown): {
   message: string;
   detail?: string;
 } {
-  const info = describeError(error);
+  const info = describeToolError(error);
   const raw = info.message ?? '';
   const known: Array<[RegExp, string]> = [
     [
@@ -484,7 +454,7 @@ export function createInventoryTransferTools(
           }
           return JSON.stringify({ resultados: results });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Verifica las bodegas con get_inventory_locations.',

@@ -7,6 +7,7 @@ import {
 } from '../interfaces/tool.interface';
 import { ExpensesService } from '../../../domains/store/expenses/expenses.service';
 import { ExpenseFlowService } from '../../../domains/store/expenses/expense-flow/expense-flow.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia expenses de Vex (paso 8 del plan vex-agent).
@@ -41,11 +42,6 @@ const EXPENSE_STATES = [
   'refunded',
 ] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -60,7 +56,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'expenses'));
     }
   };
 
@@ -482,7 +478,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           return {
             resumen: `Solicitud de aprobación enviada: ${expenseLabel(expense)} sigue pendiente hasta que la aprueben.`,
             expense_id: id,
-            detalle: describeError(error),
+            detalle: toolErrorMessage(error),
             nota: 'No la pidas otra vez.',
             ...(await readBack(
               () => deps.expensesService.findOne(id),

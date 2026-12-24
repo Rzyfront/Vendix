@@ -1,8 +1,6 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { readBack } from './read-back';
 import { PaymentsService } from '../../../domains/store/payments/payments.service';
 import { StorePaymentMethodsService } from '../../../domains/store/payments/services/store-payment-methods.service';
@@ -11,6 +9,7 @@ import {
   CreatePaymentDto,
   RefundPaymentDto,
 } from '../../../domains/store/payments/dto/create-payment.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface PaymentToolDeps {
   paymentsService: PaymentsService;
@@ -56,35 +55,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -227,7 +197,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             reembolsable: !['refunded', 'failed'].includes(status.status),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo leer el pago ${paymentId}: ${info.message}`,
             next_step:
@@ -439,7 +409,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             domain: 'payments',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Cobro POS', info.message);
         }
       },
@@ -546,7 +516,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             `mode "${mode}" inválido. Usa existing_order o new_order.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Verifica el saldo de la orden, el stock disponible y que el medio siga habilitado antes de reintentar.',
@@ -651,7 +621,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             domain: 'payments',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError(
             `Reembolso de pago ${paymentId}`,
             info.message,
@@ -727,7 +697,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             )),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             info.code === 'PAY_REFUND_USE_ORDER_FLOW'

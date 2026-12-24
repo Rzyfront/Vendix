@@ -134,16 +134,19 @@ export function writeBatchArgsHash(
 }
 
 /**
- * Heuristic: how many records a step reaches. A write tool that acts on many
- * records takes them as an id array (`product_ids`, `ids`, ...), so the step
- * reaches the length of the LARGEST such array; anything else touches one.
+ * How many records a step reaches: the length of its LARGEST list of records.
+ * A write tool that acts on many takes them as ids (`product_ids`, `ids`) or as
+ * rows (`items`, the stock count of 100 products); anything else touches one.
  * It is a ceiling check for D1 (500 records per batch), not an audit: a tool
  * that batches by another shape counts as 1 and is bounded by the 25 steps.
  */
 export function estimateAffectedRecords(args: Record<string, unknown>): number {
   let largest = 0;
   for (const [key, value] of Object.entries(args ?? {})) {
-    if ((key === 'ids' || key.endsWith('_ids')) && Array.isArray(value)) {
+    if (
+      (key === 'ids' || key === 'items' || key.endsWith('_ids')) &&
+      Array.isArray(value)
+    ) {
       largest = Math.max(largest, value.length);
     }
   }

@@ -1,8 +1,6 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { ReservationsService } from '../../../domains/store/reservations/reservations.service';
 import { AvailabilityService } from '../../../domains/store/reservations/availability.service';
 import { CreateBookingDto } from '../../../domains/store/reservations/dto/create-booking.dto';
@@ -34,6 +32,7 @@ import {
   isDateOnlyBooking,
 } from '../../../domains/store/reservations/service-plans/service-plan-pricing.util';
 import { toMinutes } from '../../../common/utils/schedule-window.util';
+import { toolErrorMessage } from '../tool-error-guide';
 
 export interface ReservationsToolDeps {
   reservationsService: ReservationsService;
@@ -281,22 +280,6 @@ function toValidatedDto<T extends object>(
   };
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return response;
-    const raw = response?.message;
-    return Array.isArray(raw) ? raw.join('; ') : String(raw ?? error.message);
-  }
-  return (error as any)?.message ?? 'error desconocido';
-}
-
 function bookingCustomerName(booking: any): string {
   const customer = booking?.customer;
   if (customer) {
@@ -399,7 +382,7 @@ export function createReservationsTools(
       try {
         product = await productsService.findOne(dto.product_id);
       } catch (error: any) {
-        return { ok: false, message: `No se pudo leer el servicio: ${describeError(error)}` };
+        return { ok: false, message: `No se pudo leer el servicio: ${toolErrorMessage(error)}` };
       }
     }
     // P2-2: misma regla única que el servicio (`isDateOnlyBooking`): solo un
@@ -542,7 +525,7 @@ export function createReservationsTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudieron listar las reservas: ${describeError(error)}`,
+            error: `No se pudieron listar las reservas: ${toolErrorMessage(error)}`,
           });
         }
       },
@@ -619,7 +602,7 @@ export function createReservationsTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se encontró la reserva ${bookingId} en esta tienda: ${describeError(error)}`,
+            error: `No se encontró la reserva ${bookingId} en esta tienda: ${toolErrorMessage(error)}`,
             next_step: 'Lista las reservas con list_bookings para obtener un booking_id válido.',
           });
         }
@@ -806,7 +789,7 @@ export function createReservationsTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo consultar la disponibilidad: ${describeError(error)}`,
+            error: `No se pudo consultar la disponibilidad: ${toolErrorMessage(error)}`,
           });
         }
       },
@@ -960,7 +943,7 @@ export function createReservationsTools(
             status: 'error',
             target: `Nueva reserva ${date}`,
             changes: [],
-            message: describeError(error),
+            message: toolErrorMessage(error),
           };
         }
         const timing = await resolveBookingTiming(dto);
@@ -990,7 +973,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Nueva reserva',
             changes: [],
-            message: `No se pudo verificar la disponibilidad: ${describeError(error)}`,
+            message: `No se pudo verificar la disponibilidad: ${toolErrorMessage(error)}`,
           };
         }
         if (!free) {
@@ -1178,7 +1161,7 @@ export function createReservationsTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo crear la reserva: ${describeError(error)}`,
+            error: `No se pudo crear la reserva: ${toolErrorMessage(error)}`,
             next_step:
               'Verifica disponibilidad con check_booking_availability y reintenta.',
           });
@@ -1261,7 +1244,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Mover reserva',
             changes: [],
-            message: `No se encontró la reserva ${bookingId} en esta tienda: ${describeError(error)}`,
+            message: `No se encontró la reserva ${bookingId} en esta tienda: ${toolErrorMessage(error)}`,
           };
         }
         const currentResponsible =
@@ -1292,7 +1275,7 @@ export function createReservationsTools(
               status: 'error',
               target: `Reserva ${booking.booking_number ?? `#${booking.id}`}: ${bookingSubject(booking)}`,
               changes: [],
-              message: `No se pudo leer el proveedor ${providerId}: ${describeError(error)}`,
+              message: `No se pudo leer el proveedor ${providerId}: ${toolErrorMessage(error)}`,
             };
           }
           const offers = (provider?.services ?? []).some(
@@ -1412,7 +1395,7 @@ export function createReservationsTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo mover la reserva: ${describeError(error)}`,
+            error: `No se pudo mover la reserva: ${toolErrorMessage(error)}`,
             next_step:
               'Lee la reserva con get_booking: cada transición parte de un estado válido.',
           });
@@ -1524,7 +1507,7 @@ export function createReservationsTools(
               status: 'error',
               target: 'Reprogramar reserva',
               changes: [],
-              message: `No se encontró la reserva ${bookingId} en esta tienda: ${describeError(error)}`,
+              message: `No se encontró la reserva ${bookingId} en esta tienda: ${toolErrorMessage(error)}`,
             };
           }
           if (
@@ -1549,7 +1532,7 @@ export function createReservationsTools(
               status: 'error',
               target: `Reprogramar ${bookingSubject(booking)}`,
               changes: [],
-              message: describeError(error),
+              message: toolErrorMessage(error),
             };
           }
           try {
@@ -1566,7 +1549,7 @@ export function createReservationsTools(
               status: 'error',
               target: `Reprogramar ${bookingSubject(booking)}`,
               changes: [],
-              message: `No se pudo verificar la disponibilidad: ${describeError(error)}`,
+              message: `No se pudo verificar la disponibilidad: ${toolErrorMessage(error)}`,
             };
           }
           if (!free) {
@@ -1642,7 +1625,7 @@ export function createReservationsTools(
             status: 'error',
             target: 'Decidir solicitud de reagenda',
             changes: [],
-            message: `No se pudo leer la solicitud ${requestId}: ${describeError(error)}`,
+            message: `No se pudo leer la solicitud ${requestId}: ${toolErrorMessage(error)}`,
           };
         }
         if (!request) {
@@ -1809,7 +1792,7 @@ export function createReservationsTools(
             });
           } catch (error: any) {
             return JSON.stringify({
-              error: `No se pudo reprogramar: ${describeError(error)}`,
+              error: `No se pudo reprogramar: ${toolErrorMessage(error)}`,
               next_step:
                 'Lee la reserva con get_booking y verifica el slot con check_booking_availability.',
             });
@@ -1901,7 +1884,7 @@ export function createReservationsTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo decidir la solicitud: ${describeError(error)}`,
+            error: `No se pudo decidir la solicitud: ${toolErrorMessage(error)}`,
             next_step: 'Verifica que la solicitud siga pendiente y reintenta.',
           });
         }
@@ -2032,7 +2015,7 @@ export function createReservationsTools(
               status: 'error',
               target: 'Configurar proveedores',
               changes: [],
-              message: `No se encontró el proveedor ${providerId} en esta tienda: ${describeError(error)}`,
+              message: `No se encontró el proveedor ${providerId} en esta tienda: ${toolErrorMessage(error)}`,
             };
           }
         };
@@ -2650,7 +2633,7 @@ export function createReservationsTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo aplicar el cambio: ${describeError(error)}`,
+            error: `No se pudo aplicar el cambio: ${toolErrorMessage(error)}`,
             next_step: 'Verifica los ids (proveedor, servicio, excepción) y reintenta.',
           });
         }

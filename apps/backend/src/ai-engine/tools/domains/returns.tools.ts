@@ -1,4 +1,3 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -6,7 +5,6 @@ import {
   return_order_type_enum,
 } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { ReturnOrdersService } from '../../../domains/store/orders/return-orders/return-orders.service';
 import { CreateReturnOrderDto } from '../../../domains/store/orders/return-orders/dto/create-return-order.dto';
 import { UpdateReturnOrderDto } from '../../../domains/store/orders/return-orders/dto/update-return-order.dto';
@@ -18,6 +16,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
+import { describeToolError } from '../tool-error-guide';
 
 export interface ReturnToolDeps {
   returnOrdersService: ReturnOrdersService;
@@ -101,35 +100,6 @@ function toValidatedDto<T extends object>(
   };
 }
 
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
-}
-
 function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) return null;
@@ -187,7 +157,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
       const order = await returnOrdersService.findOne(returnId);
       return { ok: true, order };
     } catch (error) {
-      const info = describeError(error);
+      const info = describeToolError(error);
       return {
         ok: false,
         preview: previewError(
@@ -547,7 +517,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             domain: 'returns',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Devolución', info.message);
         }
       },
@@ -733,7 +703,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa create, update, process, cancel o delete.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === CUSTOMER_RETURN_CODE) {
             return toolError(
               CUSTOMER_RETURN_MESSAGE,

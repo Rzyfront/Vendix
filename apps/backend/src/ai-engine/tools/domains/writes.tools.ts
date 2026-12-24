@@ -879,9 +879,9 @@ export function createProductWriteTools(
             note: 'El precio se aplicó sobre el valor vigente en el momento de confirmar.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo cambiar el precio${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo cambiar el precio: ${message}`,
           );
         }
       },
@@ -1196,9 +1196,9 @@ export function createProductWriteTools(
               'Si el producto lleva impuestos, variantes o tarifas por empaque, configúralos en el módulo de productos. Para ajustar existencias más adelante usa adjust_stock.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo crear el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo crear el producto: ${message}`,
           );
         }
       },
@@ -1766,9 +1766,9 @@ export function createCustomerWriteTools(
             },
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo guardar el cliente${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo guardar el cliente: ${message}`,
           );
         }
       },
@@ -2174,9 +2174,9 @@ export function createOrderWriteTools(
             note: STATE_EFFECTS[transition.to],
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo cambiar el estado de la orden${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo cambiar el estado de la orden: ${message}`,
             'Consulta get_order para ver en qué estado quedó realmente.',
           );
         }
@@ -2311,9 +2311,9 @@ export function createOrderWriteTools(
               'Usa get_dispatch_status para ver cómo quedó el cumplimiento de la orden. La asignación a una ruta de reparto se hace desde el módulo de despachos.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo crear la remisión${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo crear la remisión: ${message}`,
             'Consulta get_dispatch_status para ver el estado real del despacho de esa orden.',
           );
         }

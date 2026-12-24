@@ -474,10 +474,10 @@ export function createCrmCustomerTools(
           domain: CRM_TOOL_DOMAIN,
         };
       } catch (error) {
-        const { code, message } = describeError(error);
+        const { message } = describeError(error);
         return crmPreviewError(
           target,
-          `No se pudo preparar la asignación${code ? ` (${code})` : ''}: ${message}`,
+          `No se pudo preparar la asignación: ${message}`,
         );
       }
     },

@@ -1,4 +1,3 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -7,7 +6,6 @@ import {
   vehicle_type_enum,
 } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { computeCashCollected } from '../../../domains/store/analytics/analytics-metrics.contract';
 import { readBack } from './read-back';
 import { DispatchRoutesService } from '../../../domains/store/dispatch-routes/dispatch-routes.service';
@@ -27,6 +25,7 @@ import { UpdateDispatchRouteDto } from '../../../domains/store/dispatch-routes/d
 import { AddStopsDto } from '../../../domains/store/dispatch-routes/dto/add-stops.dto';
 import { CreateVehicleDto } from '../../../domains/store/dispatch-routes/dto/create-vehicle.dto';
 import { UpdateVehicleDto } from '../../../domains/store/dispatch-routes/dto/update-vehicle.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface DispatchToolDeps {
   dispatchRoutesService: DispatchRoutesService;
@@ -98,35 +97,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -233,7 +203,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       const route = await dispatchRoutesService.findOne(routeId);
       return { ok: true, route };
     } catch (error) {
-      const info = describeError(error);
+      const info = describeToolError(error);
       return {
         ok: false,
         preview: previewError(
@@ -456,7 +426,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo leer las planillas: ${info.message}`,
             next_step:
@@ -672,7 +642,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             domain: 'dispatch',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Planilla', info.message);
         }
       },
@@ -823,7 +793,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${ROUTE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude gestionar la planilla: ${info.message}`,
             'Lee la planilla con list_dispatch_routes para ver su estado actual y reintenta.',
@@ -1267,7 +1237,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return previewError(subject, `action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError(
             `Planilla #${routeId}`,
             `No se pudo proyectar la transición: ${info.message}`,
@@ -1525,7 +1495,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return toolError(`action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No se pudo ejecutar ${action} sobre la planilla ${routeId}: ${info.message}`,
             'Re-lee la planilla con list_dispatch_routes + route_id y ajusta la propuesta a su estado actual.',
@@ -1815,7 +1785,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               try {
                 note = await dispatchNotesService.findOne(noteId);
               } catch (error) {
-                const info = describeError(error);
+                const info = describeToolError(error);
                 return previewError(
                   `Remisión #${noteId}`,
                   info.message ||
@@ -1893,7 +1863,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return previewError('Remisión', `action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError(
             'Remisión',
             `No se pudo proyectar la operación: ${info.message}`,
@@ -2035,7 +2005,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return toolError(`action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No se pudo ejecutar ${action}: ${info.message}`,
             'Verifica los IDs y el estado borrador de la remisión antes de reintentar.',
@@ -2118,7 +2088,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           }
           return JSON.stringify(payload);
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude leer el mapa: ${info.message}`,
             'Verifica el route_id con list_dispatch_routes.',
@@ -2226,7 +2196,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             ...(stats ? { stats } : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude leer las remisiones: ${info.message}`,
             'Verifica el dispatch_note_id con list_dispatch_notes sin filtros.',
@@ -2396,7 +2366,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             domain: 'dispatch',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Flota', info.message);
         }
       },
@@ -2496,7 +2466,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${VEHICLE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude gestionar el vehículo: ${info.message}`,
             'Si está en una planilla no cerrada, desactívalo con update(is_active=false) en vez de retirarlo.',

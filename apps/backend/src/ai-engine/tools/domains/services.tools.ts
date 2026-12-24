@@ -1,8 +1,7 @@
-import { ConflictException, HttpException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   CreateProductDto,
@@ -35,6 +34,7 @@ import {
   parseDurationAmount,
   shouldDerivePlanDays,
 } from '../../../common/utils/service-rules.util';
+import { toolErrorMessage } from '../tool-error-guide';
 
 /**
  * Configuración de servicios reservables y del modo Plan de varios días desde
@@ -169,22 +169,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${collect(errors).join('; ') || 'revisa los campos enviados'}.`,
   };
-}
-
-function describeError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return response;
-    const raw = response?.message;
-    return Array.isArray(raw) ? raw.join('; ') : String(raw ?? error.message);
-  }
-  return (error as { message?: string })?.message ?? 'error desconocido';
 }
 
 const has = (value: unknown) => value !== undefined && value !== null;
@@ -773,7 +757,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         result.asignados.push(providerId);
       } catch (error) {
         if (error instanceof ConflictException) result.ya_asignados.push(providerId);
-        else result.fallidos.push({ provider_id: providerId, error: describeError(error) });
+        else result.fallidos.push({ provider_id: providerId, error: toolErrorMessage(error) });
       }
     }
     return result;
@@ -918,7 +902,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
               try {
                 creados.push(await servicePlansService.createDeparture(productId, dto));
               } catch (error) {
-                fallidos.push({ fecha: dto.departure_date, error: describeError(error) });
+                fallidos.push({ fecha: dto.departure_date, error: toolErrorMessage(error) });
               }
             }
             return {
@@ -1175,7 +1159,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
             } catch (error) {
               fallidas.push({
                 operacion: op.kind === 'create' ? `crear "${op.dto.title}"` : `${op.kind === 'update' ? 'editar' : 'eliminar'} #${op.id}`,
-                error: describeError(error),
+                error: toolErrorMessage(error),
               });
             }
           }
@@ -1283,7 +1267,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           }
         } catch (error) {
           return toolError(
-            `No se pudo ${write.action === 'create' ? 'crear' : 'editar'} el servicio: ${describeError(error)}`,
+            `No se pudo ${write.action === 'create' ? 'crear' : 'editar'} el servicio: ${toolErrorMessage(error)}`,
           );
         }
         if (!productId) {
@@ -1388,7 +1372,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           return JSON.stringify(await resolved.value.apply());
         } catch (error) {
           return toolError(
-            `No se pudo aplicar el cambio al plan: ${describeError(error)}`,
+            `No se pudo aplicar el cambio al plan: ${toolErrorMessage(error)}`,
             'Lee el plan con get_service_plan, corrige y vuelve a proponer.',
           );
         }
@@ -1434,7 +1418,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
               : { nota: 'Este servicio no está en modo Plan: actívalo con manage_service_plan set_plan o manage_service con plan.' }),
           });
         } catch (error) {
-          return toolError(`No se pudo leer el plan: ${describeError(error)}`, 'Verifica el product_id con find_product.');
+          return toolError(`No se pudo leer el plan: ${toolErrorMessage(error)}`, 'Verifica el product_id con find_product.');
         }
       },
     },

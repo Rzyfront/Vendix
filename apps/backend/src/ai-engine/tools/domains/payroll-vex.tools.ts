@@ -27,6 +27,7 @@ import {
   PAYROLL_REPORTS,
   PayrollReportKind,
 } from '../../../common/reports/payroll-report.shared';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * FV3 · TV3 (R1, R10 · RV1.1) — Vex en nómina, dentro de la tienda.
@@ -207,11 +208,6 @@ const EMPTY_FISCAL_PROFILE: Record<string, unknown> = {
 
 // ─── Utilidades ─────────────────────────────────────────────────────────
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -223,7 +219,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'payroll'));
     }
   };
 
@@ -600,7 +596,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
         message:
           code === 'PAYROLL_CALC_001'
             ? `No hay empleados activos en esta tienda con ingreso hasta el ${period_end}: no hay a quién liquidar en ese periodo.`
-            : `No pude calcular la vista previa: ${describeError(error)}`,
+            : `No pude calcular la vista previa: ${toolErrorMessage(error)}`,
       };
     }
 

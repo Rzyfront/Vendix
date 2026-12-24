@@ -1,7 +1,5 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { VendixHttpException } from '../../../common/errors';
 import {
   STOCK_CONTROL_ON_EFFECT,
   managesInventory,
@@ -19,6 +17,7 @@ import {
   CreateProductVariantDto,
   UpdateProductVariantDto,
 } from '../../../domains/store/products/dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface VariantToolDeps {
   productsService: ProductsService;
@@ -92,36 +91,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-/** Traduce una excepción del dominio a texto que el modelo pueda narrar. */
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -1004,9 +973,9 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               'Si la variante lleva stock en varias bodegas, muévelo con create_stock_transfer.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeToolError(error);
           return toolError(
-            `No se pudo crear la variante${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo crear la variante: ${message}`,
           );
         }
       },
@@ -1146,9 +1115,9 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeToolError(error);
           return toolError(
-            `No se pudo editar la variante${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo editar la variante: ${message}`,
           );
         }
       },
@@ -1220,9 +1189,9 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { code, message } = describeToolError(error);
           return toolError(
-            `No se pudo eliminar la variante${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo eliminar la variante: ${message}`,
             code === 'PROD_VARIANT_HAS_STOCK_001'
               ? 'Ajusta su stock a 0 con adjust_stock y vuelve a intentarlo.'
               : undefined,

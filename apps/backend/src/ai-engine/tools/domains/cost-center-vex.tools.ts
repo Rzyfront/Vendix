@@ -29,6 +29,7 @@ import {
   PAYROLL_COST_CENTER_REPORT,
   costCenterTotals,
 } from '../../../common/reports/payroll-report.shared';
+import { toolFailure } from '../tool-error-guide';
 
 /**
  * FV6 · TV6 (R1, R12 · RV1.1) + fix1 (P-FV6.1 = A) — Vex y el centro de
@@ -86,11 +87,6 @@ function money(value: unknown): string {
   return Number.isFinite(n) ? moneyFormat.format(n) : '(vacío)';
 }
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (args: Record<string, any>, context: ToolExecutionContext) => Promise<Record<string, any>>,
@@ -99,7 +95,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'payroll'));
     }
   };
 

@@ -26,6 +26,7 @@ import {
   DEFAULT_STORE_TIMEZONE,
   localDateString,
 } from '../../../common/utils/store-timezone.util';
+import { toolFailure } from '../tool-error-guide';
 
 /**
  * FV4 · TV4 (R1, R14 · RV1.1) — Vex en cartera.
@@ -119,11 +120,6 @@ const SCOPE_NOTE =
 const DELIVERY_NOTE =
   'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -138,7 +134,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, DOMAIN));
     }
   };
 

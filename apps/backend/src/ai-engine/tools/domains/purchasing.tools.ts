@@ -1,4 +1,3 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { purchase_order_status_enum } from '@prisma/client';
@@ -27,6 +26,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
+import { describeToolError } from '../tool-error-guide';
 
 export interface PurchasingToolDeps {
   purchaseOrdersService: PurchaseOrdersService;
@@ -76,35 +76,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 /** El flujo de la tienda retuvo la operación y dejó la solicitud enviada. */
@@ -325,7 +296,7 @@ export function createPurchasingTools(
       const order = await purchaseOrdersService.findOne(purchaseOrderId);
       return { ok: true, order };
     } catch (error) {
-      const info = describeError(error);
+      const info = describeToolError(error);
       return {
         ok: false,
         preview: previewError(
@@ -351,7 +322,7 @@ export function createPurchasingTools(
       return JSON.stringify({
         resumen: `Solicitud de aprobación enviada: la OC ${order.order_number ?? purchaseOrderId} sigue en borrador hasta que la aprueben.${withReception ? ' No se recibió mercancía.' : ''}`,
         purchase_order_id: purchaseOrderId,
-        detalle: describeError(error).message,
+        detalle: describeToolError(error).message,
         nota: 'No la pidas otra vez.',
         ...(await readBack(
           () => purchaseOrdersService.findOne(purchaseOrderId),
@@ -453,7 +424,7 @@ export function createPurchasingTools(
             ordenes: rows,
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo listar las órdenes de compra: ${info.message}`,
           });
@@ -531,7 +502,7 @@ export function createPurchasingTools(
             ...(withCosts ? { resumen_costos: costSummary } : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo leer la orden de compra ${purchaseOrderId}: ${info.message}`,
             next_step:
@@ -815,7 +786,7 @@ export function createPurchasingTools(
             domain: 'purchasing',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Orden de compra', info.message);
         }
       },
@@ -947,7 +918,7 @@ export function createPurchasingTools(
             `action "${action}" inválida. Usa create, update o cancel.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Lee la orden con get_purchase_order para ver su estado actual antes de reintentar.',
@@ -1163,7 +1134,7 @@ export function createPurchasingTools(
             domain: 'purchasing',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Orden de compra', info.message);
         }
       },
@@ -1285,7 +1256,7 @@ export function createPurchasingTools(
                 ...stockControlResult(control),
               });
             } catch (error) {
-              const info = describeError(error);
+              const info = describeToolError(error);
               // PO_VARIANT_001 se propaga con su código: el modelo ofrece el
               // escape hatch (cancelar la OC y recrearla con variante).
               if (info.code === 'PO_VARIANT_001') {
@@ -1303,7 +1274,7 @@ export function createPurchasingTools(
             `action "${action}" inválida. Usa approve, receive o approve_and_receive.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Lee la orden con get_purchase_order para ver su estado y recepciones actuales.',
@@ -1465,7 +1436,7 @@ export function createPurchasingTools(
             domain: 'purchasing',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Pago de orden de compra', info.message);
         }
       },
@@ -1551,7 +1522,7 @@ export function createPurchasingTools(
             ...saved,
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (isApprovalPending(error)) {
             return JSON.stringify({
               resumen: `Solicitud de aprobación enviada: el pago de $${checked.dto.amount} no está registrado todavía. Se registra solo cuando la aprueben.`,

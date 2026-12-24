@@ -16,6 +16,7 @@ import {
   yearNotEndedMessage,
   type FiscalCloseType,
 } from '../../../domains/fiscal-operations/services/fiscal-period.util';
+import { toolFailure } from '../tool-error-guide';
 
 /**
  * FV7 · TV7 (R1, R3, R13 · RV1.1) — Vex en el cierre de año, dentro de la
@@ -116,11 +117,6 @@ export const NO_CLOSING_ENTRY_NOTE =
 
 // ─── Utilidades ─────────────────────────────────────────────────────────
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -135,7 +131,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'fiscal'));
     }
   };
 

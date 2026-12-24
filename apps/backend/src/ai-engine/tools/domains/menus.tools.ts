@@ -1,7 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { RecipesService } from '../../../domains/store/recipes/recipes.service';
 import { CreateRecipeDto } from '../../../domains/store/recipes/dto/create-recipe.dto';
 import { UpdateRecipeDto } from '../../../domains/store/recipes/dto/update-recipe.dto';
@@ -39,6 +38,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
+import { describeToolError } from '../tool-error-guide';
 
 export interface RecipeToolDeps {
   recipesService: RecipesService;
@@ -107,19 +107,6 @@ function noStore(what: string): string {
   return guidedError(
     `Sin tienda en contexto: ${what} siempre vive dentro de una tienda.`,
   );
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -499,7 +486,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             domain: 'menus',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Receta', info.message);
         }
       },
@@ -733,7 +720,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${RECIPE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'RECIPE_CYCLE_DETECTED') {
             return guidedError(
               `RECIPE_CYCLE_DETECTED: ${info.message || 'ese insumo cierra un ciclo de sub-recetas y no se puede agregar.'}`,
@@ -1079,7 +1066,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             domain: 'menus',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Carta', info.message);
         }
       },
@@ -1290,7 +1277,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${MENU_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar la carta: ${info.message}`,
             'Verifica la carta y la sección en el módulo de menús y reintenta.',
@@ -1364,7 +1351,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               'Para mover un plato de cuadrante ajusta su precio, su receta (manage_recipe) o su visibilidad en carta (manage_menu).',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude analizar la carta: ${info.message}`,
             'Verifica el rango de fechas (YYYY-MM-DD) y que la tienda tenga ventas en el período.',
@@ -1613,7 +1600,7 @@ export function createProductionTools(
             domain: 'menus',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Producción', info.message);
         }
       },
@@ -1743,7 +1730,7 @@ export function createProductionTools(
             `action "${action}" inválida. Usa ${PRODUCTION_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'PRODUCTION_ORDER_INVALID_STATE') {
             return guidedError(
               `La orden cambió de estado: ${info.message}`,

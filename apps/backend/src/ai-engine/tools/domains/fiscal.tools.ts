@@ -21,6 +21,7 @@ import {
   MarkFiscalSubmittedDto,
 } from '../../../domains/fiscal-operations/dto/fiscal-operations.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia fiscal de Vexi (fiscal-ops): 7 reads + 7 writes.
@@ -228,11 +229,6 @@ const isoDate = (value: unknown) => {
   return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
 };
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -247,7 +243,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'fiscal'));
     }
   };
 
@@ -871,7 +867,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'Las obligaciones no se generaron. Verifica el periodo y las responsabilidades del NIT.',
           };
@@ -1033,7 +1029,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El borrador no se creó. Verifica el periodo y que la obligación exista con list_fiscal_obligations (F-16).',
           };
@@ -1142,7 +1138,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El borrador no se recalculó. Revisa su estado con get_declaration_draft (F-18).',
           };
@@ -1270,7 +1266,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El borrador no se aprobó. Revisa su estado con get_declaration_draft (F-18).',
           };
@@ -1425,7 +1421,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'La declaración no se marcó como presentada. Si exige evidencia adjunta, súbela desde el módulo fiscal.',
           };
@@ -1616,7 +1612,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'Los checks no se evaluaron. Revisa la sesión con list_close_sessions (F-23).',
           };
@@ -1743,7 +1739,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'La sesión no se cerró. Si la re-validación en caliente encontró fallos bloqueantes, resuélvelos y repite run_close_checks (F-24).',
           };

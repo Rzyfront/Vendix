@@ -1,13 +1,12 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { supplier_category_enum, supplier_state_enum } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { SuppliersService } from '../../../domains/store/inventory/suppliers/suppliers.service';
 import { SupplierQueryDto } from '../../../domains/store/inventory/suppliers/dto/supplier-query.dto';
 import { CreateInventorySupplierDto } from '../../../domains/store/inventory/suppliers/dto/create-supplier.dto';
 import { UpdateSupplierDto } from '../../../domains/store/inventory/suppliers/dto/update-supplier.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface SupplierToolDeps {
   suppliersService: SuppliersService;
@@ -57,35 +56,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -425,7 +395,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo leer el proveedor ${supplierId}: ${info.message}`,
             next_step:
@@ -671,7 +641,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             domain: 'suppliers',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Proveedor', info.message);
         }
       },
@@ -755,7 +725,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
                 state: archived.state,
               });
             } catch (error) {
-              const info = describeError(error);
+              const info = describeToolError(error);
               if (info.code === 'SUPPLIER_ARCHIVE_HAS_OPEN_DOCUMENTS') {
                 return toolError(
                   `No se puede archivar: aparecieron documentos abiertos después del preview. ${info.message}`,
@@ -794,7 +764,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa create, update, set_state o delete.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Lee el proveedor con get_supplier para ver su estado actual.',

@@ -17,6 +17,7 @@ import type {
   JournalImportMeta,
 } from '../../../domains/store/bulk-import/handlers/journal-entries-bulk-import.handler';
 import type { S3Service } from '../../../common/services/s3.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * FV8 · TV8 (R6, R11 · RV0.8, RV1.1) — Vex: importación general fiscal.
@@ -144,11 +145,6 @@ function cleanString(value: unknown): string | undefined {
 
 function kindArg(value: unknown): FiscalImportKind {
   return value === 'opening_balances' ? 'opening_balances' : 'journal_entries';
-}
-
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
 }
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -336,7 +332,7 @@ export function createFiscalImportVexTools(
             note: 'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). Cuando la persona suba el archivo lleno, revísalo con prepare_fiscal_import.',
           });
         } catch (error: any) {
-          return JSON.stringify({ error: describeError(error) });
+          return JSON.stringify(toolFailure(error, 'accounting'));
         }
       },
     },
@@ -485,7 +481,7 @@ export function createFiscalImportVexTools(
               : 'Nada se escribió y no se puede importar todavía: nunca se importa a medias. Muestra fila por fila qué falla y por qué, sin inventar datos, y pide corregir el archivo para revisarlo de nuevo.',
           });
         } catch (error: any) {
-          return JSON.stringify({ prepared: false, error: describeError(error) });
+          return JSON.stringify({ prepared: false, error: toolErrorMessage(error) });
         }
       },
     },
@@ -520,7 +516,7 @@ export function createFiscalImportVexTools(
             status: 'error',
             target: 'Importación fiscal',
             changes: [],
-            message: describeError(error),
+            message: toolErrorMessage(error),
             domain: 'accounting',
           };
         }
@@ -595,7 +591,7 @@ export function createFiscalImportVexTools(
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se importó nada: ${describeError(error)}`,
+            error: `No se importó nada: ${toolErrorMessage(error)}`,
           });
         }
       },

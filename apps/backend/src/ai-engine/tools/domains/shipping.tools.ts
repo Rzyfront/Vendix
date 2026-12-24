@@ -1,9 +1,7 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { shipping_rate_type_enum } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import {
   AddressDTO,
   CartItemDTO,
@@ -22,6 +20,7 @@ import {
   UpdateRateDto,
   UpdateZoneDto,
 } from '../../../domains/store/shipping/dto/store-shipping-zones.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface ShippingToolDeps {
   shippingCalculatorService: ShippingCalculatorService;
@@ -81,35 +80,6 @@ function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) return null;
   return parsed;
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function compactOption(o: any) {
@@ -480,7 +450,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             ...(geocoding ? { geocodificacion: geocoding } : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo cotizar el envío: ${info.message}`,
             next_step:
@@ -666,7 +636,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             domain: 'shipping',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Método de envío', info.message);
         }
       },
@@ -805,7 +775,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${METHOD_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar el método: ${info.message}`,
             'Lee los métodos con list_shipping_config para ver el estado actual y reintenta.',
@@ -1080,7 +1050,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             domain: 'shipping',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Zonas y tarifas', info.message);
         }
       },
@@ -1240,7 +1210,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${RATE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar zonas/tarifas: ${info.message}`,
             'Lee la configuración con list_shipping_config para ver el estado actual y reintenta.',
@@ -1551,7 +1521,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               'Para cotizar usa quote_shipping; para mutar usa manage_shipping_method / manage_shipping_rates.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No pude leer la configuración: ${info.message}`,
             next_step:

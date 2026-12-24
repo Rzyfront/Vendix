@@ -8,6 +8,7 @@ import { StoreRolesService } from '../../../domains/store/roles/store-roles.serv
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia settings-admin de Vexi (pasos 7+12, track B). 6 reads P0
@@ -98,11 +99,6 @@ const isFiscalArea = (value: unknown): value is FiscalArea =>
   typeof value === 'string' &&
   (FISCAL_AREAS as readonly string[]).includes(value);
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -117,7 +113,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'settings-admin'));
     }
   };
 
@@ -585,7 +581,7 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             'Identidad fiscal',
-            `No se pudo leer la identidad actual: ${describeError(error)}.`,
+            `No se pudo leer la identidad actual: ${toolErrorMessage(error)}.`,
             'settings-admin',
           );
         }
@@ -678,7 +674,7 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             'Activación fiscal',
-            `No se pudo leer el estado fiscal: ${describeError(error)}.`,
+            `No se pudo leer el estado fiscal: ${toolErrorMessage(error)}.`,
             'settings-admin',
           );
         }
@@ -849,7 +845,7 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             'Asignar permisos',
-            `No se pudo leer el rol o sus permisos: ${describeError(error)}.`,
+            `No se pudo leer el rol o sus permisos: ${toolErrorMessage(error)}.`,
             'settings-admin',
           );
         }
@@ -975,7 +971,7 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             `Rol ${name}`,
-            `No se pudo verificar colisión de nombre: ${describeError(error)}.`,
+            `No se pudo verificar colisión de nombre: ${toolErrorMessage(error)}.`,
             'settings-admin',
           );
         }

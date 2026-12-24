@@ -23,6 +23,7 @@ import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { CreateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/create-account.dto';
 import { UpdateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/update-account.dto';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia contable de Vexi: 11 reads + 10 writes (F-2..F-13).
@@ -338,11 +339,6 @@ function idLabel(key: string, store: string, document: string): string {
 const ENTRY_FAILURE_NOT_FOUND_MESSAGE =
   ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.devMessage;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 /**
  * El bucle del agente le entrega el resultado de la herramienta al modelo tal
  * cual. Un throw se convierte en un error opaco; un `{error}` explicativo el
@@ -363,7 +359,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'accounting'));
     }
   };
 
@@ -1857,7 +1853,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El asiento no se creó. Verifica que el periodo siga abierto y las cuentas existan (get_journal_entry no aplica: el asiento no existe todavía).',
           };
@@ -1954,7 +1950,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El asiento no se posteó. Si el periodo se cerró entre la propuesta y la aprobación, mueve el asiento a un periodo abierto.',
           };
@@ -2073,7 +2069,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El asiento no se anuló. Revisa su estado con get_journal_entry (F-1).',
           };
@@ -2188,7 +2184,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El periodo no se creó. Si otro usuario creó un periodo solapado entre la propuesta y la aprobación, revisa list_fiscal_periods.',
           };
@@ -2311,7 +2307,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El periodo no se cerró. Si entraron borradores entre la propuesta y la aprobación, postealos o elimínalos primero.',
           };
@@ -2474,7 +2470,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'La cuenta no se creó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
           };
@@ -2685,7 +2681,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'La cuenta no se actualizó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
           };
@@ -2860,7 +2856,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El mapeo no se actualizó. Verifica la clave con list_account_mappings (F-9).',
           };
@@ -2969,7 +2965,7 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step:
               'El reset no se aplicó. Verifica el estado con list_account_mappings (F-9).',
           };
@@ -3110,7 +3106,7 @@ export function createAccountingTools(
         } catch (error: any) {
           return {
             error: sanitizeFailureMessage(
-              describeError(error),
+              toolErrorMessage(error),
               failure.store_id != null
                 ? store_names.get(failure.store_id)
                 : null,

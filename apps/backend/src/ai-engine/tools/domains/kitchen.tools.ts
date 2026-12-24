@@ -14,6 +14,7 @@ import {
   FireOrderItemsDto,
   ResendOrderItemsDto,
 } from '../../../domains/store/kitchen-fire/dto/fire-order-items.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface KitchenToolDeps {
   kitchenFireService: KitchenFireService;
@@ -52,19 +53,6 @@ function noStore(what: string): string {
   return guidedError(
     `Sin tienda en contexto: ${what} siempre vive dentro de una tienda.`,
   );
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -170,7 +158,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           { allowIngredientOveruse },
         );
       } catch (error) {
-        const info = describeError(error);
+        const info = describeToolError(error);
         if (info.code === 'INV_STOCK_INSUFFICIENT_LINES') {
           const details = (
             error as VendixHttpException
@@ -330,7 +318,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               'Pasa order_id, order_item_ids y este preview_hash tal cual a fire_kitchen_order para pedir la confirmación.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude simular el envío: ${info.message}`,
             'Verifica que la orden exista y tenga renglones preparados pendientes.',
@@ -440,7 +428,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             domain: 'kitchen',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Envío a cocina', info.message);
         }
       },
@@ -508,7 +496,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude enviar a cocina: ${info.message}`,
             'Repite preview_kitchen_fire para ver el estado actual y reintenta.',
@@ -613,7 +601,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             domain: 'kitchen',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Reenvío a cocina', info.message);
         }
       },
@@ -682,7 +670,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             cancelled_ticket_ids: resent.cancelledTicketIds,
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude reenviar a cocina: ${info.message}`,
             'Repite list_kitchen_tickets para ver el estado actual y reintenta.',
@@ -802,7 +790,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               : 'No hay tickets con ese filtro.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'KITCHEN_TICKET_NOT_FOUND') {
             return guidedError(
               `El ticket #${args.ticket_id} no existe en esta tienda.`,
@@ -942,7 +930,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             domain: 'kitchen',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'KITCHEN_TICKET_NOT_FOUND') {
             return previewError(
               'Transición de ticket',
@@ -1000,7 +988,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             )),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'KITCHEN_TICKET_NOT_FOUND') {
             return guidedError(
               `El ticket #${ticketId} no existe en esta tienda.`,

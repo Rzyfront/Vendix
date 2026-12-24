@@ -3,6 +3,7 @@ import { agentDeadlineContext } from '../tasks/agent-deadline';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AIToolDefinition } from '../interfaces/ai-provider.interface';
+import { toolNextStep, withToolNextStep } from './tool-error-guide';
 import {
   APPROVED_STATE_ARG,
   DEFAULT_TOOL_VERSION,
@@ -676,6 +677,8 @@ export class AIToolRegistry {
     const context = {
       write: tool?.requiresConfirmation === true,
       evidenceRef: options?.evidenceRef,
+      domain: tool?.domain,
+      closedCatalog: hasClosedToolCatalog(options?.agentKey),
     };
     try {
       const raw = await this.executeToolRaw(name, args, options, () => {
@@ -740,7 +743,7 @@ export class AIToolRegistry {
     if (tool.clientSide) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_003,
-        `Tool "${name}" is a client-side UI command and cannot be executed on the server. It must be dispatched by the browser.`,
+        `"${name}" es una acción de la pantalla: solo funciona con Vendix abierto en el navegador.`,
       );
     }
 
@@ -766,7 +769,7 @@ export class AIToolRegistry {
     if (toolAccessProblem(tool)) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_004,
-        `Tool "${name}" declares no access rule`,
+        `La herramienta "${name}" no tiene regla de acceso y no se puede usar.`,
       );
     }
     // Check permissions — use granular permissions if available, fall back to roles
@@ -779,7 +782,7 @@ export class AIToolRegistry {
       if (!hasPermission) {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_004,
-          `Insufficient permissions for tool "${name}"`,
+          `Tu usuario no tiene permiso para usar "${name}".`,
         );
       }
     }
@@ -840,7 +843,7 @@ export class AIToolRegistry {
     if (!tool.handler) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_003,
-        `Tool "${name}" has no handler registered`,
+        `La herramienta "${name}" no está disponible en este momento.`,
       );
     }
 
@@ -865,9 +868,14 @@ export class AIToolRegistry {
       }
       // Only reached after the confirmation token was redeemed: a confirmed
       // in-process write that returned without failure IS applied.
-      return tool.requiresConfirmation && tool.effectTransport !== 'http'
-        ? (markInProcessWriteApplied(result) as string)
-        : result;
+      if (tool.requiresConfirmation && tool.effectTransport !== 'http')
+        return withToolNextStep(
+          markInProcessWriteApplied(result) as string,
+          tool,
+        );
+      return hasClosedToolCatalog(options?.agentKey)
+        ? result
+        : withToolNextStep(result, tool);
     } catch (error: any) {
       if (onHandlerStart) throw error;
       if (error instanceof VendixHttpException) throw error;
@@ -878,7 +886,7 @@ export class AIToolRegistry {
       this.logger.error(`Tool "${name}" execution failed: ${message}`);
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_003,
-        `Tool "${name}" failed: ${message}`,
+        `No se pudo completar "${name}": ${message}`,
       );
     }
   }
@@ -917,8 +925,13 @@ export class AIToolRegistry {
       if (preview?.status === 'error') {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_005,
-          preview.message ?? `Tool "${name}" cannot be applied`,
-          { tool: name, preview } as any,
+          preview.message ?? 'Este cambio no se puede aplicar.',
+          {
+            tool: name,
+            preview,
+            // Which tool or screen resolves it, for the refusal the model reads.
+            next_step: toolNextStep(preview.errorCode, tool.domain),
+          } as any,
         );
       }
 

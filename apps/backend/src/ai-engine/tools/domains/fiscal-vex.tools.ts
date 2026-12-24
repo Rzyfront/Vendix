@@ -26,6 +26,7 @@ import { CreateWithholdingConceptDto } from '../../../domains/store/withholding-
 import { UpdateWithholdingConceptDto } from '../../../domains/store/withholding-tax/dto/update-withholding-concept.dto';
 import { fiscalObligationLabel } from '../../../domains/fiscal-operations/services/fiscal-calendar-labels.util';
 import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * FV1 · TV1 (R1, R5, R10 · RV1.1, RV0.7) — Vex en obligaciones, impuestos y
@@ -170,11 +171,6 @@ const APPLIES_TO_LABELS: Record<string, string> = {
   other: 'Otros',
 };
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -189,7 +185,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'fiscal'));
     }
   };
 
@@ -927,7 +923,7 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
             obligation: plan.label,
             error:
               'Se guardó la evidencia, pero la obligación no quedó pagada. Revisa su estado en Obligaciones fiscales antes de reintentar.',
-            detail: describeError(error),
+            detail: toolErrorMessage(error),
           };
         }
       }),

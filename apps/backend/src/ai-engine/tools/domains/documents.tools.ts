@@ -17,6 +17,7 @@ import type {
   AgentAttachmentRow,
   VexiAttachmentsService,
 } from '../../../domains/store/vexi/vexi-attachments.service';
+import { toolErrorMessage } from '../tool-error-guide';
 
 /**
  * Document family of Vex (T44, odd/tasks/vex-agente-avanzado.md §3.5):
@@ -96,11 +97,6 @@ export interface DocumentToolDeps {
     RecordAttachmentsService,
     'findRecordForAgent' | 'saveAttachmentToRecordForAgent'
   >;
-}
-
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -351,7 +347,7 @@ export function createDocumentTools(deps: DocumentToolDeps): RegisteredTool[] {
         } catch (error: any) {
           // The service already discarded the S3 objects whose rows did not commit.
           return JSON.stringify({
-            error: describeError(error),
+            error: toolErrorMessage(error),
             next_step: 'No se guardó nada. Vuelve a intentarlo o avisa a soporte.',
           });
         }

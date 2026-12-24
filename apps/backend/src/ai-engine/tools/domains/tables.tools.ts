@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { TablesService } from '../../../domains/store/tables/tables.service';
 import { TableSessionsService } from '../../../domains/store/tables/table-sessions.service';
 import { SplitOrderService } from '../../../domains/store/tables/split-order.service';
@@ -23,6 +22,7 @@ import {
 import { EcommerceTablesService } from '../../../domains/ecommerce/tables/ecommerce-tables.service';
 import { RequestBillDto } from '../../../domains/ecommerce/tables/dto/request-bill.dto';
 import { RequestSplitDto } from '../../../domains/ecommerce/tables/dto/request-split.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface TablesToolDeps {
   tablesService: TablesService;
@@ -49,19 +49,6 @@ function noStore(what: string): string {
   return guidedError(
     `Sin tienda en contexto: ${what} siempre vive dentro de una tienda.`,
   );
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -250,7 +237,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             })),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude leer las mesas: ${info.message}`,
             'Verifica el table_id con list_tables sin filtros.',
@@ -421,7 +408,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Mesas', info.message);
         }
       },
@@ -512,7 +499,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa create, update o remove.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar la mesa: ${info.message}`,
             'Lee la mesa con list_tables para ver su estado actual y reintenta.',
@@ -712,7 +699,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Sesión de mesa', info.message);
         }
       },
@@ -829,7 +816,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa open, add-items o close.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'TABLE_SESSION_CLOSED') {
             return guidedError(
               'La sesión ya está cerrada: no acepta más movimientos.',
@@ -963,7 +950,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('División de cuenta', info.message);
         }
       },
@@ -1027,7 +1014,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           );
           return JSON.stringify(splitSummary(orderId, result));
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude dividir la cuenta: ${info.message}`,
             'La cuenta pudo cambiar tras la confirmación: revisa la orden y pide la división de nuevo.',
@@ -1208,7 +1195,7 @@ export function createComensalTools(
               'Para registrar una solicitud del comensal (mesero, cuenta, división) usa manage_comensal_request con este mismo token. El cobro lo hace el personal, nunca el agente.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'TABLE_NOT_FOUND') {
             return guidedError(
               'Ese token no corresponde a ninguna mesa de esta tienda.',
@@ -1329,7 +1316,7 @@ export function createComensalTools(
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Solicitud del comensal', info.message);
         }
       },
@@ -1391,7 +1378,7 @@ export function createComensalTools(
             `action "${action}" inválida. Usa call-waiter, request-bill o request-split.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude registrar la solicitud: ${info.message}`,
             'Repite get_table_bill para ver si la sesión sigue abierta y reintenta.',

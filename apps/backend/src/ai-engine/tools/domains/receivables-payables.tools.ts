@@ -5,6 +5,7 @@ import {
 } from '../interfaces/tool.interface';
 import { AccountsReceivableService } from '../../../domains/store/accounts-receivable/accounts-receivable.service';
 import { AccountsPayableService } from '../../../domains/store/accounts-payable/accounts-payable.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia receivables-payables de Vex (paso 8 del plan vex-agent).
@@ -36,11 +37,6 @@ const PERM_AP_PAYMENT = 'store:accounts_payable:payment';
 const AR_STATUSES = ['open', 'partial', 'overdue', 'paid', 'written_off'] as const;
 const PAYABLE_FINAL = ['paid', 'written_off'] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -55,7 +51,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'receivables-payables'));
     }
   };
 
@@ -263,7 +259,7 @@ export function createReceivablesPayablesTools(
         } catch (error: any) {
           return previewError(
             `CxC #${id}`,
-            `No se pudo leer la cuenta: ${describeError(error)}.`,
+            `No se pudo leer la cuenta: ${toolErrorMessage(error)}.`,
           );
         }
         if (!ar) {
@@ -526,7 +522,7 @@ export function createReceivablesPayablesTools(
         } catch (error: any) {
           return previewError(
             `CxP #${id}`,
-            `No se pudo leer la cuenta: ${describeError(error)}.`,
+            `No se pudo leer la cuenta: ${toolErrorMessage(error)}.`,
           );
         }
         if (!ap) {

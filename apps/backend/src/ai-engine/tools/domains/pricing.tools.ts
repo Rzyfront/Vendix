@@ -854,10 +854,10 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           }
         }
       } catch (error) {
-        const { code, message } = describeWriteError(error);
+        const { message } = describeWriteError(error);
         return writeFailure(
           tierLabel,
-          `No se pudo calcular el cambio${code ? ` (${code})` : ''}: ${message}`,
+          `No se pudo calcular el cambio: ${message}`,
         );
       }
     }
@@ -1128,9 +1128,9 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo aplicar la tarifa${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo aplicar la tarifa: ${message}`,
           );
         }
       },
@@ -1273,9 +1273,9 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
 
           return writeToolError(`action "${change.action}" inválida.`);
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo gestionar la tarifa${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo gestionar la tarifa: ${message}`,
           );
         }
       },
@@ -1407,9 +1407,9 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo guardar el precio por tarifa${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo guardar el precio por tarifa: ${message}`,
           );
         }
       },

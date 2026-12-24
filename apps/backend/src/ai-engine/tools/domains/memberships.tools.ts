@@ -6,6 +6,7 @@ import {
 import { MembershipsService } from '../../../domains/store/memberships/memberships.service';
 import { MembershipAccessService } from '../../../domains/store/membership-access/membership-access.service';
 import { MembershipPlansService } from '../../../domains/store/membership-plans/membership-plans.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia memberships de Vex (paso 8 del plan vex-agent).
@@ -47,11 +48,6 @@ const MEMBERSHIP_STATUSES = [
 ] as const;
 const CREDENTIAL_TYPES = ['qr', 'pin', 'external_ref'] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -66,7 +62,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'memberships'));
     }
   };
 
@@ -271,7 +267,7 @@ export function createMembershipTools(
         } catch (error: any) {
           return previewError(
             'Vender membresía',
-            `No se pudo leer el plan #${plan_id}: ${describeError(error)}.`,
+            `No se pudo leer el plan #${plan_id}: ${toolErrorMessage(error)}.`,
           );
         }
         return {

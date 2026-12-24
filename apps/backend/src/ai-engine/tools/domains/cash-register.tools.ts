@@ -16,6 +16,7 @@ import {
   moneyTolerance,
   readDiscrepancyAck,
 } from '../discrepancy-signal';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia cash-register de Vex (paso 8 del plan vex-agent).
@@ -86,23 +87,6 @@ const MAX_OUTFLOWS = 50;
 const SESSION_STATUSES = ['open', 'closed', 'suspended'] as const;
 const MOVEMENT_TYPES = ['cash_in', 'cash_out'] as const;
 
-/** Los textos de estos códigos están en inglés y la persona los lee en la tarjeta. */
-const CASH_ERROR_TEXT: Record<string, string> = {
-  CASH_MOVEMENT_FOREIGN_SESSION_001:
-    'Esa caja la abrió otra persona: solo puedes registrar movimientos en tu propia caja.',
-  CASH_MOVEMENT_NOTES_REQUIRED_001:
-    'Un egreso exige el motivo: pregúntalo y pásalo en notes.',
-  CASH_MOVEMENT_AMOUNT_INVALID_001:
-    'El monto debe ser mayor que cero, con máximo 2 decimales y dentro del tope permitido.',
-};
-
-function describeError(error: any): string {
-  const known = CASH_ERROR_TEXT[error?.errorCode];
-  if (known) return known;
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -117,7 +101,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'cash-register'));
     }
   };
 
@@ -500,7 +484,7 @@ export function createCashRegisterTools(
           // 403 de cash-summary, sin cifras parciales.
           if (error?.errorCode === 'CASH_SESSION_BLIND_CLOSE_001') {
             return {
-              error: describeError(error),
+              error: toolErrorMessage(error),
               next_step: BLIND_CLOSE_REPORT_NEXT_STEP,
             };
           }
@@ -1081,7 +1065,7 @@ export function createCashRegisterTools(
             ...(notes ? { notes } : {}),
           });
         } catch (error: any) {
-          return previewError(sessionLabel(session), describeError(error));
+          return previewError(sessionLabel(session), toolErrorMessage(error));
         }
         const kind = args.type === 'cash_in' ? 'Ingreso' : 'Egreso';
         return {

@@ -16,6 +16,7 @@ import { buildReportBuffer } from '../../../common/reports/report-builder';
 import type { ReportColumn } from '../../../common/reports/report-column.types';
 import { buildReportFilename } from '../../../common/reports/report-response.util';
 import { DEFAULT_STORE_TIMEZONE } from '../../../common/utils/store-timezone.util';
+import { toolFailure } from '../tool-error-guide';
 
 /**
  * FV2 · TV2 (R1 · RV1.1) — Vex en asientos, trazabilidad y libros auxiliares.
@@ -63,11 +64,6 @@ const MAX_LEDGER_LINES = 200;
 
 const DOCUMENT_TYPES = Object.keys(SOURCE_DOCUMENT_TYPES);
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -82,7 +78,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'accounting'));
     }
   };
 

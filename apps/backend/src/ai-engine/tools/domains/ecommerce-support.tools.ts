@@ -1,12 +1,11 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { CartService } from '../../../domains/ecommerce/cart/cart.service';
 import { CartSummaryDto } from '../../../domains/ecommerce/cart/dto/cart.dto';
 import { CheckoutService } from '../../../domains/ecommerce/checkout/checkout.service';
 import { CouponPreviewDto } from '../../../domains/ecommerce/checkout/dto/checkout.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface EcommerceSupportToolDeps {
   cartService: CartService;
@@ -20,35 +19,6 @@ const SHIPPING_TYPES = [
   'custom',
   'third_party_provider',
 ] as const;
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
-}
 
 function toValidatedDto<T extends object>(
   DtoClass: new () => T,
@@ -171,7 +141,7 @@ export function createEcommerceSupportTools(
             nota: 'Diagnóstico merchant sobre un snapshot: no tocó ningún carrito persistido. Precios CON impuesto, igual que la vista del carrito.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo cotizar el carrito: ${info.message}`,
             next_step:
@@ -287,7 +257,7 @@ export function createEcommerceSupportTools(
             nota: 'Diagnóstico merchant: lista opciones sin crear órdenes ni pagos.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudieron leer las opciones de checkout: ${info.message}`,
             next_step:

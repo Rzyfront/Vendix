@@ -36,6 +36,7 @@ import {
   BLOCKED_FORMAT_NOTICE,
   isBlockedLegacyFormat,
 } from '../../../domains/store/exogenous/exogenous-generator.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * FV5 · TV5 (R1 · RV1.1) — Vex en formatos y exógena, sobre los servicios de
@@ -118,11 +119,6 @@ const FIX_KIND_LABELS: Record<string, string> = {
 const DELIVERY_NOTE =
   'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste.';
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -137,7 +133,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, DOMAIN));
     }
   };
 
@@ -717,7 +713,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
             domain: DOMAIN,
           };
         } catch (error) {
-          return previewError(target, describeError(error));
+          return previewError(target, toolErrorMessage(error));
         }
       },
       handler: guard(async (args, context) => {
@@ -748,7 +744,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
             return {
               applied: true,
               partial: true,
-              error: `Las cuentas del concepto ${plan.concept_plan.concept_code} sí quedaron guardadas, pero el tope de cuantías menores no cambió: ${describeError(error)}`,
+              error: `Las cuentas del concepto ${plan.concept_plan.concept_code} sí quedaron guardadas, pero el tope de cuantías menores no cambió: ${toolErrorMessage(error)}`,
               config_version: version,
               minor_amount_basis: MINOR_AMOUNT_BASIS_LABELS[plan.current_basis],
             };

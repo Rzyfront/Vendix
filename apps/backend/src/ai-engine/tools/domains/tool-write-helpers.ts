@@ -1,7 +1,5 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { VendixHttpException } from '../../../common/errors';
 
 /**
  * Write-tool helpers shared by `writes.tools.ts` and the CRM family
@@ -39,41 +37,8 @@ export function toValidatedDto<T extends object>(
   };
 }
 
-/**
- * Traduce una excepción del dominio a texto que el modelo pueda narrar.
- * Mismo criterio que `ProductsBulkEditService.extractErrorInfo`.
- */
-export function describeError(error: unknown): {
-  code?: string;
-  message: string;
-} {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
-}
+/** Spanish text and code of a domain exception, from the shared error guide. */
+export { describeToolError as describeError } from '../tool-error-guide';
 
 export function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);

@@ -1,3 +1,4 @@
+import { toolErrorMessage, toolNextStep } from './tool-error-guide';
 import {
   ToolExecutionReceipt,
   ToolExecutionResult,
@@ -9,6 +10,10 @@ export interface ToolResultContext {
   clientSide?: boolean;
   evidenceRef?: string;
   handlerStarted?: boolean;
+  /** Area of the tool, for the way out of an error without its own. */
+  domain?: string;
+  /** Public agents: never name internal tools in the way out. */
+  closedCatalog?: boolean;
   truncated?: boolean;
 }
 
@@ -185,9 +190,12 @@ export function normalizeToolResult(
     typeof outer.version === 'string';
   const data = envelope && 'data' in outer! ? outer!.data : value;
   const body = object(data);
-  const candidate = body ?? outer;
   const typed =
     outer?.schema_version === '1' && typeof outer.status === 'string';
+  // An already classified failure is read from its own envelope: its `data` is
+  // only the explanation, and reading it again would lose status and next step.
+  const typedFailure = typed && outer!.status !== 'ok';
+  const candidate = typedFailure ? outer : (body ?? outer);
   const states: ToolExecutionStatus[] = [
     'ok',
     'recoverable_error',
@@ -198,7 +206,7 @@ export function normalizeToolResult(
   ];
   const failure = isProtocolFailure(outer)
     ? outer
-    : isProtocolFailure(body)
+    : !typedFailure && isProtocolFailure(body)
       ? body
       : null;
   let status: ToolExecutionStatus =
@@ -370,13 +378,19 @@ export function normalizeToolException(
     (!status || status >= 500 || status === 408 || status === 504);
   const normalized = result(
     uncertain ? 'unknown_effect' : classify(code, status),
-    null,
+    { error: toolErrorMessage(error) },
     context,
     status === 404 ? 'NOT_FOUND' : status === 400 ? 'INVALID_ARGS' : code,
   );
   if (status === 404)
     normalized.next_action =
       'No encontré ese registro. Indica otro identificador o confirma si deseas crear uno mediante una propuesta.';
+  // An uncertain write keeps "verify, do not repeat"; everything else says
+  // which tool or screen resolves it.
+  if (!uncertain && !context.closedCatalog) {
+    const next = toolNextStep(code, context.domain);
+    if (next) normalized.next_action = next;
+  }
   return normalized;
 }
 

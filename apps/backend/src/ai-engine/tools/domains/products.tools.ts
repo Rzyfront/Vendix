@@ -2474,9 +2474,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo editar el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo editar el producto: ${message}`,
           );
         }
       },
@@ -2552,9 +2552,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo desactivar el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo desactivar el producto: ${message}`,
           );
         }
       },
@@ -2837,12 +2837,12 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 confirm_stock_write_off: true,
               });
             } catch (error) {
-              const { code, message } = describeWriteError(error);
+              const { message } = describeWriteError(error);
               const pending = batch.value.length - deleted.length - 1;
               return JSON.stringify({
                 error:
                   `Se eliminaron ${deleted.length} de ${batch.value.length} productos; ` +
-                  `falló ${archive.label}${code ? ` (${code})` : ''}: ${message}. ` +
+                  `falló ${archive.label}: ${message}. ` +
                   `Los ${pending} restantes no se tocaron.`,
                 next_step:
                   'Cuéntale a la persona exactamente cuáles se eliminaron y cuál falló; para los restantes repite preview_archive_product con product_ids.',
@@ -2897,9 +2897,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo eliminar el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo eliminar el producto: ${message}`,
           );
         }
       },
@@ -3064,9 +3064,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo gestionar la imagen${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo gestionar la imagen: ${message}`,
           );
         }
       },
@@ -3216,9 +3216,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudieron asignar las promociones${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudieron asignar las promociones: ${message}`,
           );
         }
       },
@@ -3302,9 +3302,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               'El QR quedó guardado en la ficha del producto, listo para mostrar o imprimir.',
           });
         } catch (error) {
-          const { code, message } = describeWriteError(error);
+          const { message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo generar el enlace de compra${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo generar el enlace de compra: ${message}`,
           );
         }
       },

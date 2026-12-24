@@ -1,5 +1,5 @@
-import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { HttpException } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
@@ -10,6 +10,7 @@ import {
   MAX_ASSIGN_PRODUCT_IDS,
 } from '../../../domains/store/categories/dto';
 import { AssignProductsDto as AssignBrandProductsDto } from '../../../domains/store/brands/dto';
+import { describeToolError } from '../tool-error-guide';
 
 /**
  * Tools de taxonomía del catálogo (categorías y marcas): dos lecturas y dos
@@ -125,17 +126,8 @@ function describeError(error: unknown): { code?: string; message: string } {
     if (code === 'BRAND_FIND_001') {
       return { code, message: 'La marca ya no existe o está archivada.' };
     }
-
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return { ...(code && { code }), message };
   }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
+  return describeToolError(error);
 }
 
 /** Valida como lo haría el ValidationPipe global: las tools llaman al servicio directo. */

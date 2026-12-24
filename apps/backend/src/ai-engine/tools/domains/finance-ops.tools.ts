@@ -9,6 +9,7 @@ import { ReconciliationService } from '../../../domains/store/accounting/bank-re
 import { ReconciliationMatchingService } from '../../../domains/store/accounting/bank-reconciliation/reconciliation-matching.service';
 import { ConsolidationService } from '../../../domains/store/accounting/consolidation/consolidation.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 /**
  * Familia finance-ops de Vexi (paso 12, track B). 4 reads (`readOnly: true`)
@@ -53,11 +54,6 @@ const CONSOLIDATION_STATUSES = [
   'cancelled',
 ] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -72,7 +68,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'finance-ops'));
     }
   };
 
@@ -225,7 +221,7 @@ export function createFinanceOpsTools(
         } catch (error: any) {
           return previewError(
             `Depreciación ${year}-${String(month).padStart(2, '0')}`,
-            `No se pudo leer los activos activos: ${describeError(error)}.`,
+            `No se pudo leer los activos activos: ${toolErrorMessage(error)}.`,
             'finance-ops',
           );
         }
@@ -393,7 +389,7 @@ export function createFinanceOpsTools(
         } catch (error: any) {
           return previewError(
             `Conciliación #${reconciliation_id}`,
-            `No se pudo leer la conciliación: ${describeError(error)}.`,
+            `No se pudo leer la conciliación: ${toolErrorMessage(error)}.`,
             'finance-ops',
           );
         }

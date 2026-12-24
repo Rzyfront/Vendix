@@ -2,7 +2,6 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { notification_type_enum } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { NotificationsService } from '../../../domains/store/notifications/notifications.service';
 import { NotificationsPushService } from '../../../domains/store/notifications/notifications-push.service';
 import { UpdateSubscriptionDto } from '../../../domains/store/notifications/dto/update-subscription.dto';
@@ -10,6 +9,7 @@ import {
   PushSubscriptionDto,
   PushUnsubscribeDto,
 } from '../../../domains/store/notifications/dto/push-subscription.dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface NotificationToolDeps {
   notificationsService: NotificationsService;
@@ -46,19 +46,6 @@ function noContext(what: string): string | null {
   return guidedError(
     `Sin usuario y tienda en contexto: ${what} siempre vive dentro de una tienda y un usuario.`,
   );
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -199,7 +186,7 @@ export function createNotificationTools(
               : 'Sin notificaciones con ese filtro.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude leer las notificaciones: ${info.message}`,
             'Verifica el filtro de tipo contra notification_type_enum.',
@@ -430,7 +417,7 @@ export function createNotificationTools(
             domain: 'notifications',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Notificaciones', info.message);
         }
       },
@@ -535,7 +522,7 @@ export function createNotificationTools(
             `action "${action}" inválida. Usa ${MANAGE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar notificaciones: ${info.message}`,
             'Lee con list_notifications para ver el estado actual y reintenta.',

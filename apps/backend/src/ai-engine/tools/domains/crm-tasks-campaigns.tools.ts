@@ -139,8 +139,8 @@ function compactCampaign(campaign: CampaignView) {
 
 /** Readable refusal text for a preview card (keeps the domain error code). */
 function failureText(action: string, error: unknown): string {
-  const { code, message } = describeError(error);
-  return `No se pudo ${action}${code ? ` (${code})` : ''}: ${message}`;
+  const { message } = describeError(error);
+  return `No se pudo ${action}: ${message}`;
 }
 
 function nextStepForRefusal(): string {

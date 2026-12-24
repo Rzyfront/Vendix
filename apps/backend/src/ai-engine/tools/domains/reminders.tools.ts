@@ -5,7 +5,6 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import {
   ReminderActor,
   ReminderView,
@@ -17,6 +16,7 @@ import {
   RemindersQueryDto,
   UpdateReminderDto,
 } from '../../../domains/store/reminders/dto/reminders.dto';
+import { toolErrorMessage } from '../tool-error-guide';
 
 export interface ReminderToolDeps {
   remindersService: RemindersService;
@@ -64,17 +64,6 @@ const LINK_PROPERTIES = {
 
 function guidedError(error: string, nextStep?: string): string {
   return JSON.stringify({ error, ...(nextStep ? { next_step: nextStep } : {}) });
-}
-
-function describeError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof Error) return error.message;
-  return 'Error desconocido';
 }
 
 /**
@@ -207,7 +196,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
             display: result.items.map(displayLine),
           });
         } catch (error) {
-          return guidedError(`No pude leer la bitácora: ${describeError(error)}`);
+          return guidedError(`No pude leer la bitácora: ${toolErrorMessage(error)}`);
         }
       },
     },
@@ -244,7 +233,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           });
         } catch (error) {
           return guidedError(
-            `No pude crear el recordatorio: ${describeError(error)}`,
+            `No pude crear el recordatorio: ${toolErrorMessage(error)}`,
             'Revisa remind_at (YYYY-MM-DDTHH:mm) y que el dato vinculado exista en la tienda.',
           );
         }
@@ -284,7 +273,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           return JSON.stringify({ updated: compact(updated), display: displayLine(updated) });
         } catch (error) {
           return guidedError(
-            `No pude editar el recordatorio: ${describeError(error)}`,
+            `No pude editar el recordatorio: ${toolErrorMessage(error)}`,
             'Confirma el reminder_id con list_reminders.',
           );
         }
@@ -320,7 +309,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           return JSON.stringify({ updated: compact(updated), display: displayLine(updated) });
         } catch (error) {
           return guidedError(
-            `No pude actualizar el recordatorio: ${describeError(error)}`,
+            `No pude actualizar el recordatorio: ${toolErrorMessage(error)}`,
             'Confirma el reminder_id con list_reminders.',
           );
         }
@@ -374,7 +363,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
             domain: 'reminders',
           };
         } catch (error) {
-          return fail(`No encontré ese recordatorio en tu bitácora: ${describeError(error)}`);
+          return fail(`No encontré ese recordatorio en tu bitácora: ${toolErrorMessage(error)}`);
         }
       },
       handler: async (args, context) => {
@@ -386,7 +375,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           const removed = await remindersService.remove(actor, id);
           return JSON.stringify({ deleted: removed, display: `🗑️ Eliminado: ${removed.title}` });
         } catch (error) {
-          return guidedError(`No pude eliminar el recordatorio: ${describeError(error)}`);
+          return guidedError(`No pude eliminar el recordatorio: ${toolErrorMessage(error)}`);
         }
       },
     },

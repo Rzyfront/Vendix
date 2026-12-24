@@ -559,7 +559,9 @@ export function createInventoryWriteTools(
         `No se puede proponer el ajuste: ${plan.aside
           .slice(0, 20)
           .map((row) => row.message)
-          .join(' ')}`,
+          .join(' ')}${
+          plan.aside.length > 20 ? ` Y ${plan.aside.length - 20} más.` : ''
+        }`,
         'Resuelve TODAS estas dudas con la persona en un solo mensaje y vuelve a llamar una vez con la lista completa.',
       );
     }
@@ -787,7 +789,9 @@ export function createInventoryWriteTools(
         `No se incluyen (${plan.aside.length}): ${plan.aside
           .slice(0, 20)
           .map((row) => row.message)
-          .join(' ')}`,
+          .join(' ')}${
+          plan.aside.length > 20 ? ` Y ${plan.aside.length - 20} más.` : ''
+        }`,
       );
     }
     return warnings;
@@ -1055,9 +1059,9 @@ export function createInventoryWriteTools(
           }
           return await applyPlan(plan, args, ack.reason, context.signal);
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo registrar el ajuste${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo registrar el ajuste: ${message}`,
             'Verifica con get_stock_levels que la bodega y la variante sean las correctas.',
           );
         }
@@ -1096,7 +1100,7 @@ export function createInventoryWriteTools(
         const { code, message } = describeError(error);
         (code === 'WORKFLOW_APPROVAL_PENDING' ? pending : failed).push({
           label: line.label,
-          message: `${message}${code ? ` (${code})` : ''}`,
+          message,
         });
       }
     }

@@ -1,8 +1,7 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { ErrorCodes } from '../../../common/errors';
 import {
   OrdersService,
   SORTABLE_COLUMNS,
@@ -54,6 +53,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
+import { describeToolError } from '../tool-error-guide';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
 export const BLIND_CLOSE_STATUS_MESSAGE =
@@ -195,27 +195,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-/** Traduce una excepción del dominio a texto narrable (doctrina `{error, next_step}`). */
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    return {
-      message: Array.isArray(raw) ? raw.join('; ') : String(raw ?? error.message),
-    };
-  }
-  return { message: (error as any)?.message ?? 'error desconocido' };
 }
 
 function isStockShortage(code?: string): boolean {
@@ -1282,7 +1261,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target,
             changes: [],
-            message: `No se pudo validar el stock: ${describeError(error).message}`,
+            message: `No se pudo validar el stock: ${describeToolError(error).message}`,
           };
         }
         if (short.length) {
@@ -1405,7 +1384,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               'La orden quedó creada con stock reservado. Usa pay_order para cobrarla.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (isStockShortage(info.code)) {
             const fresh = await stockValidatorService
               .findInsufficientLines(toStockLines(normalized), {
@@ -1534,7 +1513,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Editar renglones',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if (order.state !== 'created' && order.state !== 'draft') {
@@ -1556,7 +1535,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: `Orden ${order.order_number} de ${customerName(order)}`,
             changes: [],
-            message: `No se pudo validar el stock: ${describeError(error).message}`,
+            message: `No se pudo validar el stock: ${describeToolError(error).message}`,
           };
         }
         if (short.length) {
@@ -1645,7 +1624,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             nota: 'La lista de renglones se reemplazó completa y las reservas de stock se ajustaron.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (isStockShortage(info.code)) {
             const fresh = await stockValidatorService
               .findInsufficientLines(toStockLines(normalized), {
@@ -1762,7 +1741,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Cobrar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if ((TERMINAL_ORDER_STATES as readonly string[]).includes(order.state)) {
@@ -1867,7 +1846,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 : 'La orden quedó totalmente pagada. Usa ship_order para despacharla si es a domicilio.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (isStockShortage(info.code)) {
             return JSON.stringify({
               error: `El cobro se bloqueó por falta de stock: ${info.message}.`,
@@ -1971,7 +1950,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Despachar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if (order.state !== 'processing') {
@@ -2065,7 +2044,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             nota: 'La orden quedó despachada y sus reservas de stock se consumieron.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo despachar la orden: ${info.message}`,
             next_step:
@@ -2147,7 +2126,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Cancelar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if (order.state === 'cancelled' || order.state === 'refunded') {
@@ -2230,7 +2209,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             nota: 'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo cancelar la orden: ${info.message}`,
             next_step:
@@ -2425,7 +2404,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               'Pasa techo_preview tal cual a refund_order junto con el método elegido y el motivo. Si cambian los renglones, vuelve a llamar este preview.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo previsualizar el reembolso: ${info.message}`,
             next_step:
@@ -2649,7 +2628,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Reembolsar orden',
             changes: [],
-            message: `No se pudo cotizar el reembolso: ${describeError(error).message}`,
+            message: `No se pudo cotizar el reembolso: ${describeToolError(error).message}`,
           };
         }
         const freshCeiling = num(calc.max_refundable);
@@ -2888,7 +2867,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             }),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo reembolsar: ${info.message}`,
             next_step:
@@ -2992,7 +2971,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Entregar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         const subject = `orden ${order.order_number} de ${customerName(order)}`;
@@ -3214,7 +3193,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             nota: 'La recepción quedó confirmada y la orden se cerró.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo entregar: ${info.message}`,
             next_step:
@@ -3304,7 +3283,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             eventos: compact,
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo leer el historial de la orden ${orderId}: ${info.message}`,
             next_step: 'Verifica el order_id con find_order y reintenta.',
@@ -3379,7 +3358,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Transición masiva de órdenes',
             changes: [],
-            message: `No se pudo previsualizar el lote: ${describeError(error).message}`,
+            message: `No se pudo previsualizar el lote: ${describeToolError(error).message}`,
           };
         }
         const items = (dryRun.items ?? []) as Array<{
@@ -3507,7 +3486,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 : 'Lote aplicado. Audita cualquier orden con get_order_timeline.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo aplicar el lote: ${info.message}`,
             next_step: 'Vuelve a proponer el lote para previsualizarlo de nuevo.',
