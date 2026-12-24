@@ -564,6 +564,11 @@ export interface StoreSettings {
    * app móvil) nunca reenvíe el slug. No se persiste en el JSON.
    */
   store_slug?: string;
+  /**
+   * QUI-1375 — proyección de sólo lectura de `stores.attendance_enabled`. No se
+   * persiste en el JSON; se cambia en `PUT /store/attendance/settings`.
+   */
+  attendance?: { enabled: boolean };
 
   // NUEVAS SECCIONES - Única fuente de verdad
   branding: BrandingSettings;

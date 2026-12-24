@@ -21,6 +21,7 @@ import {
 } from '../../../common/utils/store-timezone.util';
 import {
   CUSTOMER_ROLE_NAME,
+  storeStaffWhere,
   vendixUserWhere,
   withVendixActor,
 } from '../../../common/utils/vendix-user.util';
@@ -398,29 +399,8 @@ export class StoreSecurityService {
   /** Personal de la tienda, para el filtro de la auditoría. */
   async people(actor: SecurityActor) {
     const { storeId, organizationId } = await this.scopeOf(actor);
-    const staff = { roles: { name: { not: CUSTOMER_ROLE_NAME } } };
     const users = await this.prisma.users.findMany({
-      where: {
-        organization_id: organizationId,
-        OR: [
-          { user_roles: { some: { store_id: storeId, ...staff } } },
-          {
-            store_users: { some: { store_id: storeId } },
-            user_roles: { some: { store_id: null, ...staff } },
-          },
-          {
-            user_roles: {
-              some: {
-                store_id: null,
-                roles: { name: { in: ['owner', 'admin'] } },
-              },
-            },
-          },
-        ],
-        NOT: {
-          user_roles: { some: { roles: { name: SUPER_ADMIN_ROLE } } },
-        },
-      },
+      where: storeStaffWhere(storeId, organizationId),
       orderBy: [{ first_name: 'asc' }, { last_name: 'asc' }],
       take: PEOPLE_LIMIT,
       select: PERSON_SELECT,

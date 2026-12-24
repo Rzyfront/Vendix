@@ -1,3 +1,5 @@
+import { ConflictException } from '@nestjs/common';
+import { buildPlanCharge } from '../../../domains/store/membership-plans/utils/plan-charge.util';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { APPROVED_STATE_ARG, RegisteredTool } from '../interfaces/tool.interface';
 import { throughJsonb } from '../../../testing/through-jsonb';
@@ -489,6 +491,129 @@ describe('planes de membresía: el precio es lo que se cobra', () => {
   it('si no toca el precio ni el servicio, no avisa', async () => {
     const card = await preview(save(), { id: 1, duration_days: 31 });
     expect(card.message ?? '').not.toContain(NOTICE);
+  });
+});
+
+describe('planes de membresía con impuesto', () => {
+  const setup = (plan: Record<string, unknown> = {}) => {
+    const row: any = {
+      id: 1,
+      name: 'Mensual',
+      code: 'M',
+      price: 100000,
+      is_active: true,
+      tax_category_id: null,
+      tax_is_inclusive: false,
+      ...plan,
+    };
+    const service = {
+      findAll: async () => ({ data: [{ ...row }], meta: { total: 1 } }),
+      // Como el servicio: un impuesto nuevo sin modo toma la regla de la tienda.
+      update: jest.fn(async (_id: number, dto: any) => {
+        const isNew = dto.tax_category_id && dto.tax_category_id !== row.tax_category_id;
+        const mode = dto.tax_is_inclusive ?? (isNew ? true : row.tax_is_inclusive);
+        return Object.assign(row, dto, { tax_is_inclusive: mode });
+      }),
+      taxNames: async () =>
+        new Map([
+          [7, 'IVA 19%'],
+          [8, 'INC 8%'],
+        ]),
+      assertTaxAssignable: jest.fn(async () => undefined),
+      defaultInclusive: async () => true,
+      productTaxes: async () => [{ id: 9, name: 'IVA 5%' }],
+      chargeFor: async (p: any) =>
+        buildPlanCharge(Number(p.price), {
+          tax_rate_id: 5,
+          name: 'IVA 19%',
+          rate: 0.19,
+          tax_type: 'iva' as never,
+          is_inclusive: p.tax_is_inclusive,
+        }),
+    };
+    const save = pick(
+      createMembershipPlanListTools({
+        membershipPlansService: service as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_membership_plans',
+    );
+    return { row, service, save };
+  };
+
+  it('le pone el impuesto con la regla de la tienda, y deshacer lo quita', async () => {
+    const { row, save } = setup();
+    const { card, undo } = await apply(save, { id: 1, tax_category_id: 7 });
+    expect(card.changes).toEqual([
+      expect.objectContaining({ from: 'vacío', to: 'IVA 19%' }),
+      expect.objectContaining({ from: 'no', to: 'sí' }),
+    ]);
+    expect(card.message).toContain('se cobra $84.033,62 + IVA 19% $15.966,38 = $100.000');
+    expect(card.message).not.toContain('sin sumar impuesto');
+    expect(row).toMatchObject({ tax_category_id: 7, tax_is_inclusive: true });
+    await undo();
+    expect(row).toMatchObject({ tax_category_id: null, tax_is_inclusive: false });
+  });
+
+  // La tienda lo tiene «incluido» y el plan «agregado»: deshacer no puede cambiar lo que cobra.
+  it.each([
+    ['quitar', { tax_category_id: null }],
+    ['cambiar', { tax_category_id: 8 }],
+    ['cambiar sin tocar el modo', { tax_category_id: 8, tax_is_inclusive: false }],
+  ])('%s el impuesto y deshacer devuelve el modo del plan', async (_case, change) => {
+    const { row, save } = setup({ tax_category_id: 7, tax_is_inclusive: false });
+    const { undo } = await apply(save, { id: 1, ...change });
+    expect(row.tax_category_id).toBe(change.tax_category_id);
+    await undo();
+    expect(row).toMatchObject({ tax_category_id: 7, tax_is_inclusive: false });
+  });
+
+  it('no deshace si después alguien cambió el modo', async () => {
+    const { row, save } = setup({ tax_category_id: 7, tax_is_inclusive: false });
+    const { undo } = await apply(save, { id: 1, tax_category_id: 8, tax_is_inclusive: false });
+    row.tax_is_inclusive = true;
+    await expect(undo()).rejects.toThrow('se volvió a cambiar después');
+    expect(row).toMatchObject({ tax_category_id: 8, tax_is_inclusive: true });
+  });
+
+  it('respeta «agregado» aunque la tienda lo tenga incluido', async () => {
+    const { row, save } = setup();
+    const { card } = await apply(save, { id: 1, tax_category_id: 7, tax_is_inclusive: false });
+    expect(card.message).toContain('se cobra $100.000 + IVA 19% $19.000 = $119.000');
+    expect(row).toMatchObject({ tax_category_id: 7, tax_is_inclusive: false });
+  });
+
+  it('al cambiar el precio de un plan con impuesto dice el total nuevo', async () => {
+    const { save } = setup({ tax_category_id: 7 });
+    const card = await preview(save, { id: 1, price: 200000 });
+    expect(card.message).toContain('se cobra $200.000 + IVA 19% $38.000 = $238.000');
+  });
+
+  it('avisa cuando el servicio lleva otro impuesto', async () => {
+    const { save } = setup({ product_id: 1 });
+    const card = await preview(save, { id: 1, tax_category_id: 7 });
+    expect(card.message).toContain('el servicio lleva IVA 5%, pero manda el impuesto del plan');
+  });
+
+  it('al quitar el impuesto vuelve el aviso de siempre', async () => {
+    const { save } = setup({ tax_category_id: 7 });
+    const card = await preview(save, { id: 1, tax_category_id: null });
+    expect(card.message).toContain('se cobra este valor, sin sumar impuesto');
+  });
+
+  it('un impuesto que la tienda no puede cobrar se aparta con su razón', async () => {
+    const { save, service } = setup();
+    service.assertTaxAssignable.mockRejectedValue(new ConflictException('No eres responsable de IVA.'));
+    const card = await preview(save, { id: 1, tax_category_id: 7 });
+    expect(card.status).toBe('error');
+    expect(card.message).toContain('No eres responsable de IVA');
+  });
+
+  it('no deja marcar «incluido» sin impuesto', async () => {
+    const { save } = setup();
+    const card = await preview(save, { id: 1, tax_is_inclusive: true });
+    expect(card.message).toContain('falta decir qué impuesto lleva');
   });
 });
 

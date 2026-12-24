@@ -1,4 +1,12 @@
-import { ChangeDetectionStrategy, Component, input, model, output } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+  model,
+  output,
+  viewChild,
+} from '@angular/core';
 
 import { ModalComponent, type ModalSize } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
@@ -160,6 +168,12 @@ export class PaymentModalComponent {
   readonly requestCustomer = output<void>();
   readonly walletLookup = output<{ id: number | string }>();
   readonly closed = output<void>();
+
+  private readonly collectorRef = viewChild(PaymentCollectorComponent);
+  /** Lo que se va a cobrar ahora, también si el monto se escribió a mano. */
+  readonly chargeTotal = computed(
+    () => this.collectorRef()?.effectiveTotal() ?? this.amount(),
+  );
 
   close(): void {
     this.open.set(false);
