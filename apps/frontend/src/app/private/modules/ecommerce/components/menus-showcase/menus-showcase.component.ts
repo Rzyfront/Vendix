@@ -172,6 +172,7 @@ export const LOADING_SKELETON_CARDS = 8;
                   [appImage]="dish.product?.image_url"
                   [imageSizes]="dish.product?.image_url_sizes"
                   [display]="cardDisplay"
+                  [coverRatio]="1"
                   [alt]="dish.product?.name"
                 />
               } @else {

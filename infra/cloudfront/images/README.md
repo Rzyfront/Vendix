@@ -116,7 +116,7 @@ node dist/src/scripts/images/build-public-images.js --all --run --limit=2000
 
 Repite hasta que diga 0 convertidas. Luego usa `PUBLIC_IMAGES_STORES=all` y reinicia. Desde ahí, cada foto nueva se convierte al subirla y un repaso nocturno (2:30 a. m. en Colombia) recoge lo pendiente de las tiendas encendidas.
 
-El mismo repaso borra las copias de fotos que ya nadie usa (por ejemplo, un banner cambiado), un día después de creadas o más. CloudFront puede seguir mostrando una copia borrada a quien tenga el enlace, mientras dure su caché. Si una foto debe salir ya, después de borrarla invalida `/img/<huella>/*`.
+El mismo repaso borra las copias de fotos que ya nadie usa (por ejemplo, un banner cambiado), un día después de creadas o más. Si S3 no deja borrar una copia, queda anotada y el repaso lo reintenta. CloudFront puede seguir mostrando una copia borrada a quien tenga el enlace, mientras dure su caché. Si una foto debe salir ya, después de borrarla invalida `/img/<huella>/*`.
 
 ## Costo
 

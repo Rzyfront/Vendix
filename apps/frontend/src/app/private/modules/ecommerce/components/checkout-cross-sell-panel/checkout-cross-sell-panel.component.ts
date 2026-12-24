@@ -81,6 +81,7 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
                   [appImage]="product.image_url"
                   [imageSizes]="product.image_url_sizes"
                   [display]="cardDisplay"
+                  [coverRatio]="5 / 4"
                   [alt]="product.name"
                   class="cs-media__img"
                 />

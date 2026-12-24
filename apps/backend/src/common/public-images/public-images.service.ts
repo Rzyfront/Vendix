@@ -28,6 +28,9 @@ export type GenerateResult =
   /** Fuera de la lista permitida, sin archivo o imposible de convertir. */
   | { status: 'skipped'; reason: string };
 
+/** Clave de un borrado pendiente: la carpeta pública, que nunca es una original. */
+const pendingRemovalKey = (hash: string) => `${PUBLIC_IMAGE_PREFIX}${hash}/`;
+
 /**
  * Copias públicas de las imágenes de la tienda: varios anchos en WebP, con la
  * huella del contenido en el enlace. La imagen original no se toca y sigue
@@ -103,6 +106,10 @@ export class PublicImagesService {
 
     try {
       const built = await buildImageSizes(key, source, image.kind);
+      // Si esta misma foto tenía un borrado pendiente, ya no se debe borrar.
+      await this.prisma.public_image_sizes.deleteMany({
+        where: { source_key: pendingRemovalKey(built.hash) },
+      });
       for (const file of built.files) {
         await this.s3.uploadPublicImage(
           `${PUBLIC_IMAGE_PREFIX}${built.hash}/${file.width}.webp`,
@@ -176,6 +183,26 @@ export class PublicImagesService {
     await this.deleteSizes(row);
   }
 
+  /**
+   * Anota los archivos que S3 no dejó borrar. La anotación no es de ninguna foto
+   * en uso, así que el repaso nocturno la toma como copia sin uso y reintenta.
+   */
+  private async keepForRetry(row: { hash: string; widths: number[] }): Promise<void> {
+    const source_key = pendingRemovalKey(row.hash);
+    const data = {
+      recipe: IMAGE_SIZES_RECIPE,
+      hash: row.hash,
+      width: 0,
+      height: 0,
+      widths: row.widths,
+    };
+    await this.prisma.public_image_sizes.upsert({
+      where: { source_key },
+      create: { source_key, ...data },
+      update: data,
+    });
+  }
+
   private async deleteSizes(row: { hash: string; widths: number[] }): Promise<void> {
     const results = await Promise.allSettled(
       row.widths.map((width) =>
@@ -184,6 +211,7 @@ export class PublicImagesService {
     );
     if (results.some((result) => result.status === 'rejected')) {
       this.logger.warn(`Quedaron tamaños públicos sin borrar en ${row.hash}`);
+      await this.keepForRetry(row);
     }
   }
 }

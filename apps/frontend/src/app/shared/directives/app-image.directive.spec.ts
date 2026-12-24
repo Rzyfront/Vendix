@@ -1,6 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ImageSizes, coverDisplay, logoSizes, pickImageWidth, productImageSizes } from '../utils/image-sizes.util';
+import { IMAGE_DISPLAY, ImageSizes, coverDisplay, coverWidth, logoSizes, pickImageWidth, productImageSizes } from '../utils/image-sizes.util';
 import { AppImageDirective } from './app-image.directive';
 
 const px = (n: number) => `data:image/gif;base64,R0lGODlhAQABAAAAACw=#${n}`;
@@ -9,7 +9,7 @@ const sizes = (base = 'https://img.invalid/img/a/'): ImageSizes => ({ base, widt
 @Component({
   standalone: true,
   imports: [AppImageDirective],
-  template: `<img [appImage]="full()" [thumbnail]="thumb()" [imageSizes]="light()" display="50vw" [fixedWidth]="fixed()" [priority]="priority()" alt="" />`,
+  template: `<img [appImage]="full()" [thumbnail]="thumb()" [imageSizes]="light()" display="50vw" [coverRatio]="frame()" [fixedWidth]="fixed()" [priority]="priority()" alt="" />`,
 })
 class HostComponent {
   readonly full = signal<string | null>(px(2));
@@ -17,6 +17,7 @@ class HostComponent {
   readonly light = signal<ImageSizes | null | undefined>(null);
   readonly fixed = signal<number | null>(null);
   readonly priority = signal(false);
+  readonly frame = signal<number | null>(null);
 }
 
 describe('AppImageDirective', () => {
@@ -93,6 +94,12 @@ describe('AppImageDirective', () => {
       expect(attr('srcset')).toContain('/img/b/160.webp 160w');
     });
 
+    it('en un marco que recorta, una foto horizontal pide un archivo más ancho', () => {
+      host.frame.set(1);
+      fixture.detectChanges();
+      expect(attr('sizes')).toBe('75vw');
+    });
+
     it('con ancho fijo pide un solo archivo', () => {
       host.fixed.set(300);
       fixture.detectChanges();
@@ -117,6 +124,24 @@ describe('utilidades de tamaños', () => {
   it('en un marco de alto fijo, una foto muy ancha pide según el alto', () => {
     expect(coverDisplay(sizes(), [{ media: '(min-width: 768px)', height: 448 }, { height: 212 }]))
       .toBe('(min-width: 768px) max(100vw, 672px), max(100vw, 318px)');
+  });
+
+  describe('foto en un marco cuadrado que recorta', () => {
+    const photo = (width: number, height: number): ImageSizes => ({ ...sizes(), width, height });
+
+    it('16:9: agranda cada ancho y no toca las condiciones de pantalla', () => {
+      expect(coverWidth(IMAGE_DISPLAY.card, photo(1600, 900), 1)).toBe(
+        '(max-width: 767px) and (min-resolution: 2.5dppx) 64vw, (max-width: 767px) 82vw, (max-width: 1099px) 57vw, 534px',
+      );
+      expect(coverWidth(IMAGE_DISPLAY.thumb, photo(1600, 900), 1)).toBe('200px');
+    });
+
+    it('cuadrada, vertical, sin medidas o más angosta que el marco: queda igual', () => {
+      for (const image of [photo(900, 900), photo(600, 900), photo(900, 0), null]) {
+        expect(coverWidth(IMAGE_DISPLAY.card, image, 1)).toBe(IMAGE_DISPLAY.card);
+      }
+      expect(coverWidth('40vw', photo(1000, 900), 5 / 4)).toBe('40vw');
+    });
   });
 
   it('busca los tamaños de la foto activa en galería y variantes', () => {

@@ -78,7 +78,7 @@ import { isOrderFlowRoute } from '../../utils/store-order-flow.util';
 import { StoreSeoService, productPageSeo } from '../../services/store-seo';
 import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-public-info.component';
 import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
-import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/image-sizes.util';
+import { IMAGE_DISPLAY, coverWidth, productImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-product-detail',
@@ -140,7 +140,7 @@ import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/im
                   <img
                     [appImage]="activeImageUrl() || p.image_url"
                     [imageSizes]="activeImageSizes()"
-                    [display]="imageDisplay.detail"
+                    [display]="mainImageDisplay()"
                     [priority]="true"
                     [alt]="p.name"
                     class="main-image"
@@ -2093,6 +2093,10 @@ export class ProductDetailComponent implements OnInit {
   activeImageUrl = signal<string | null>(null);
   readonly activeImageSizes = computed(() =>
     productImageSizes(this.product(), this.activeImageUrl() || this.product()?.image_url),
+  );
+  /** En celular la foto llena un cuadrado y se recorta; en computador se ve entera. */
+  protected readonly mainImageDisplay = computed(
+    () => `${coverWidth('(max-width: 768px) 94vw', this.activeImageSizes(), 1)}, ${IMAGE_DISPLAY.detail}`,
   );
   selectedVariantId = signal<number | null>(null);
   isDescriptionExpanded = signal(false);

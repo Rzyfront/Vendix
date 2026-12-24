@@ -1,5 +1,5 @@
 import { Directive, computed, input, signal } from '@angular/core';
-import { ImageSizes, imageSizeUrl, pickImageWidth } from '../utils/image-sizes.util';
+import { ImageSizes, coverWidth, imageSizeUrl, pickImageWidth } from '../utils/image-sizes.util';
 
 /** La firma del enlace cambia en cada respuesta; la foto es la misma. */
 const withoutSignature = (url: string) => url.split('?')[0];
@@ -16,6 +16,7 @@ const withoutSignature = (url: string) => url.split('?')[0];
  *
  * El `<img>` debe tener ancho y alto por CSS. Si el ancho es automático (logos)
  * usa `fixedWidth`: con `display`, el tamaño en pantalla cambiaría.
+ * Si el marco recorta (`object-fit: cover`), indica su proporción en `coverRatio`.
  */
 @Directive({
   selector: 'img[appImage]',
@@ -26,7 +27,7 @@ const withoutSignature = (url: string) => url.split('?')[0];
     '[attr.fetchpriority]': "priority() ? 'high' : null",
     '[attr.width]': 'light()?.width ?? null',
     '[attr.height]': 'light()?.height ?? null',
-    '[attr.sizes]': 'srcset() ? display() : null',
+    '[attr.sizes]': 'srcset() ? shownWidth() : null',
     '[attr.srcset]': 'srcset()',
     '[attr.src]': 'src()',
     decoding: 'async',
@@ -44,6 +45,11 @@ export class AppImageDirective {
   readonly thumbnail = input<string | null | undefined>(null);
   /** Cuánto ocupa en pantalla: valor del atributo `sizes`. */
   readonly display = input<string>('100vw');
+  /**
+   * Ancho ÷ alto del marco si recorta la foto (`object-fit: cover`). Sin esto,
+   * una foto horizontal baja un archivo chico y se ve borrosa.
+   */
+  readonly coverRatio = input<number | null>(null);
   /** Pide un solo archivo de al menos este ancho, en vez de dejar elegir. */
   readonly fixedWidth = input<number | null>(null);
   /** La imagen principal de la página: se pide primero. */
@@ -63,6 +69,11 @@ export class AppImageDirective {
     const sizes = this.light();
     if (!sizes || this.fixedWidth()) return null;
     return sizes.widths.map((width) => `${imageSizeUrl(sizes, width)} ${width}w`).join(', ');
+  });
+
+  protected readonly shownWidth = computed(() => {
+    const ratio = this.coverRatio();
+    return ratio ? coverWidth(this.display(), this.light(), ratio) : this.display();
   });
 
   private readonly smallThumbnail = computed(() => {

@@ -49,6 +49,26 @@ export function coverDisplay(
     .join(', ');
 }
 
+/**
+ * `display` para un marco que recorta (`object-fit: cover`) y mide `frameRatio`
+ * (ancho ÷ alto). Una foto más ancha que el marco lo llena por el alto: sus
+ * lados quedan fuera y necesita un archivo más ancho para verse igual de nítida.
+ */
+export function coverWidth(
+  display: string,
+  sizes: ImageSizes | null | undefined,
+  frameRatio: number,
+): string {
+  const ratio = sizes && sizes.height > 0 ? sizes.width / sizes.height : 0;
+  const scale = ratio / frameRatio;
+  if (scale <= 1) return display;
+  // Solo los anchos: las medidas de `(max-width: …)` van seguidas de `)`.
+  return display.replace(
+    /(\d+(?:\.\d+)?)(vw|px)(?=\s*(?:,|$))/g,
+    (_match, value: string, unit: string) => `${Math.ceil(Number(value) * scale)}${unit}`,
+  );
+}
+
 interface WithImage {
   image_url?: string | null;
   image_url_sizes?: ImageSizes | null;

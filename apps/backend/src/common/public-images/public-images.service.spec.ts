@@ -130,6 +130,46 @@ describe('PublicImagesService', () => {
     expect(rows.size).toBe(0);
     expect(s3.deleteFile.mock.calls.map(([key]) => key)).toEqual(widths.map((w: number) => `public/img/${hash}/${w}.webp`));
   });
+
+  describe('si S3 no deja borrar la copia', () => {
+    const pending = (hash: string) => `public/img/${hash}/`;
+
+    it('al borrar la foto queda anotada y el repaso nocturno la reintenta', async () => {
+      const { service, s3, rows } = setup();
+      await service.generate(KEY);
+      const { hash, widths } = rows.get(KEY);
+      s3.deleteFile.mockRejectedValueOnce(new Error('S3'));
+      await service.remove(KEY);
+      expect([...rows.keys()]).toEqual([pending(hash)]);
+      expect((await service.describe([KEY, pending(hash)])).size).toBe(0);
+
+      // Vuelve a fallar: sigue anotada. Cuando S3 responde, no queda nada.
+      s3.deleteFile.mockRejectedValueOnce(new Error('S3'));
+      await service.remove(pending(hash));
+      expect([...rows.keys()]).toEqual([pending(hash)]);
+      s3.deleteFile.mockClear();
+      await service.remove(pending(hash));
+      expect(s3.deleteFile.mock.calls.map(([key]) => key)).toEqual(widths.map((w: number) => `public/img/${hash}/${w}.webp`));
+      expect(rows.size).toBe(0);
+    });
+
+    it('al reemplazar la foto se anuncia la nueva y la vieja queda anotada', async () => {
+      const { service, s3, rows } = setup();
+      await service.generate(KEY);
+      const old = rows.get(KEY).hash;
+      const other = await sharp({ create: { width: 300, height: 300, channels: 3, background: '#3a3' } }).webp().toBuffer();
+      s3.downloadFile.mockResolvedValueOnce(other);
+      s3.deleteFile.mockRejectedValueOnce(new Error('S3'));
+      expect((await service.generate(KEY, { force: true })).status).toBe('created');
+      expect(rows.get(KEY).hash).not.toBe(old);
+      expect(rows.has(pending(old))).toBe(true);
+
+      // Si vuelve la primera foto, su copia está en uso: se cancela el borrado.
+      await service.generate(KEY, { force: true });
+      expect(rows.get(KEY).hash).toBe(old);
+      expect(rows.has(pending(old))).toBe(false);
+    });
+  });
 });
 
 describe('PublicImagesListener', () => {

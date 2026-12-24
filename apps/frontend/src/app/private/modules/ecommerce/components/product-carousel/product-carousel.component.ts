@@ -40,7 +40,7 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
             <div class="carousel-item" (click)="onQuickView(product)">
               <div class="product-mini-card">
                 <div class="image-wrapper">
-                  <img [appImage]="product.image_url" [imageSizes]="product.image_url_sizes" [display]="cardDisplay" [alt]="product.name" />
+                  <img [appImage]="product.image_url" [imageSizes]="product.image_url_sizes" [display]="cardDisplay" [coverRatio]="1" [alt]="product.name" />
                   @if (product.is_on_sale) {
                     <span class="sale-badge">Oferta</span>
                   }

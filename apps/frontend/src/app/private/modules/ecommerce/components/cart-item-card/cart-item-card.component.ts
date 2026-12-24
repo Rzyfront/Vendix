@@ -93,6 +93,7 @@ type CartWithTierLadder = Cart & {
             [appImage]="item().product.image_url"
             [imageSizes]="item().product.image_url_sizes"
             [display]="thumbDisplay"
+            [coverRatio]="1"
             [alt]="item().product.name"
           />
         } @else {
