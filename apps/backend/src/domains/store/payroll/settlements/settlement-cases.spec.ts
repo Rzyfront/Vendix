@@ -444,6 +444,14 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
 
     const half = fired_after_two_years(months(1, 6, 2_000_000));
     expect(half.detail.warnings[0]).toContain('Solo 150 de los 330 días');
+    expect(half.detail.warnings[0]).toContain('si hubo un aumento reciente');
+
+    // El integral no paga cesantías ni prima: un aumento no las rebaja.
+    const integral = settle('2024-07-01', '2026-06-30', 25_000_000, {
+      salary_type: 'integral',
+    });
+    expect(integral.detail.warnings[0]).toContain('Solo 0 de los 330 días');
+    expect(integral.detail.warnings[0]).not.toContain('aumento reciente');
   });
 
   it('22e. sin aviso si solo falta la nómina del mes de retiro o no hay meses anteriores', () => {
@@ -637,6 +645,46 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
       ).toBe(expected);
     },
   );
+
+  it('29. ingreso alto por comisiones: avisa de retención y solidaridad sin cambiar valores', () => {
+    const notice = 'No se descuentan retención en la fuente';
+    const with_commission = (commissions: number) =>
+      settle('2024-07-01', '2026-06-30', 3_000_000, {
+        termination_reason: 'without_just_cause',
+        salary_history: [
+          ...Array.from({ length: 6 }, (_, i) =>
+            month(2025, i + 6, 3_000_000, { commissions }),
+          ),
+          ...months(1, 6, 3_000_000, { commissions }),
+        ],
+      });
+    const high = with_commission(12_000_000);
+    expect(high.indemnification).toBe(25_000_000); // 15.000.000 ÷ 30 × 50 días
+    expect(high.total_deductions).toBe(0);
+    expect(high.detail.warnings.join(' ')).toContain(notice);
+
+    // Tope: 4 × 1.750.905 = 7.003.620
+    expect(with_commission(4_003_619).detail.warnings.join(' ')).not.toContain(
+      notice,
+    );
+    expect(with_commission(4_003_620).detail.warnings.join(' ')).toContain(
+      notice,
+    );
+  });
+
+  it('29b. comisiones altas solo en el semestre: también avisa', () => {
+    // Año: 3.000.000 + 3.900.000 = 6.900.000; semestre: 10.800.000
+    const calc = settle('2024-07-01', '2026-06-30', 3_000_000, {
+      salary_history: [
+        ...Array.from({ length: 6 }, (_, i) => month(2025, i + 6, 3_000_000)),
+        ...months(1, 6, 3_000_000, { commissions: 7_800_000 }),
+      ],
+    });
+    expect(calc.detail.indemnification_base).toBe(6_900_000);
+    expect(calc.detail.warnings.join(' ')).toContain(
+      'No se descuentan retención en la fuente',
+    );
+  });
 
   it('año sin decreto cargado: usa la última cifra oficial y lo advierte', () => {
     const calc = settle('2027-01-01', '2027-03-31', SMMLV);

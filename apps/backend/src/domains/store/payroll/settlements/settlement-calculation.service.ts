@@ -209,8 +209,12 @@ export class SettlementCalculationService {
         termination_date,
       );
       if (coverage.covered_days < coverage.window_days) {
+        // Integral salary has no cesantías or prima for a raise to lower.
+        const raise_note = is_integral
+          ? ''
+          : ' También se supuso el salario actual: si hubo un aumento reciente, las cesantías o la prima pueden ser menores.';
         warnings.push(
-          `Solo ${num(coverage.covered_days)} de los ${num(coverage.window_days)} días del último año anteriores al mes de retiro tienen nómina aprobada en Vendix. En los demás se supuso que no hubo comisiones, horas extra ni otros pagos variables: si los hubo, el valor real puede ser mayor.`,
+          `Solo ${num(coverage.covered_days)} de los ${num(coverage.window_days)} días del último año anteriores al mes de retiro tienen nómina aprobada en Vendix. En los demás se supuso que no hubo comisiones, horas extra ni otros pagos variables: si los hubo, el valor real puede ser mayor.${raise_note}`,
         );
       }
     }
@@ -469,9 +473,18 @@ export class SettlementCalculationService {
         'Contrato de aprendizaje: las prestaciones corresponden a la fase práctica o a la formación dual, no a la fase lectiva (Ley 2466 de 2025 art. 21). Confirma la fase con tu contador.',
       );
     }
-    if (base_salary * integral_factor >= legal.minimum_wage * FSP_MIN_SMMLV) {
+    // Commissions and overtime count too, not only the fixed salary.
+    const highest_monthly_income = Math.max(
+      indemnification_base,
+      severance_salary.amount,
+      bonus_salary.amount,
+    );
+    if (
+      highest_monthly_income * integral_factor >=
+      legal.minimum_wage * FSP_MIN_SMMLV
+    ) {
       warnings.push(
-        'No se descuentan retención en la fuente ni fondo de solidaridad pensional: por el nivel del salario pueden aplicar. Pide a tu contador que los calcule.',
+        'No se descuentan retención en la fuente ni fondo de solidaridad pensional: por el nivel de ingresos pueden aplicar. Pide a tu contador que los calcule.',
       );
     }
 
