@@ -724,6 +724,13 @@ export interface PayrollAccrualItem {
   provisions: any | null;
 }
 
+/** El consecutivo del asiento lo tomó otro asiento guardado al mismo tiempo. */
+const isEntryNumberTaken = (error: unknown): boolean =>
+  (error as { code?: string } | null)?.code === 'P2002' &&
+  /entity_number_uidx|entry_number/.test(
+    `${(error as Error).message} ${JSON.stringify((error as { meta?: unknown }).meta ?? '')}`,
+  );
+
 /**
  * AutoEntryService - Hub for automatic journal entry creation.
  *
@@ -734,13 +741,6 @@ export interface PayrollAccrualItem {
  * Account codes are resolved via AccountMappingService which supports
  * store-level overrides, organization-level mappings, and PUC defaults.
  */
-/** El consecutivo del asiento lo tomó otro asiento guardado al mismo tiempo. */
-const isEntryNumberTaken = (error: unknown): boolean =>
-  (error as { code?: string } | null)?.code === 'P2002' &&
-  /entity_number_uidx|entry_number/.test(
-    `${(error as Error).message} ${JSON.stringify((error as { meta?: unknown }).meta ?? '')}`,
-  );
-
 @Injectable()
 export class AutoEntryService {
   private readonly logger = new Logger(AutoEntryService.name);

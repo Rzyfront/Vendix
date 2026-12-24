@@ -34,12 +34,13 @@
 | `return_dispatch_note_id` | QUI-1127. FK → `dispatch_notes` (`ON DELETE SET NULL`): la devolución `customer_return` generada |
 | `is_extra_route` | Parada fuera de lo planeado |
 | `is_prepaid` | Derivado de `dispatch_note.invoice.payment_date IS NOT NULL`; excluido de `total_to_collect` y del cuadre |
-| `collected_amount` | Efectivo cobrado |
+| `collected_amount` | Dinero cobrado, por cualquier medio |
 | `anticipo_amount` | Reservado, hoy 0 |
-| `change_amount` | Vueltas (refund `source_type='dispatch_route_change'`) |
+| `change_amount` | Vueltas; informativo, no genera devolución |
 | `withholding_amount` / `withholding_breakdown` | `{retefuente?, reteiva?, reteica?}`; la suma = `withholding_amount` |
 | `credit_amount` | Siempre 0; enviarlo en el settle → 400 (`forbidNonWhitelisted`) |
-| `payment_method` | `cash` (default), `transfer`, `card` |
+| `payment_method` | `cash` (default), `transfer`, `card`, `mixed` |
+| `payment_breakdown` | QUI-1376. JSONB `{cash?, transfer?, card?}` solo con `mixed`; suma `collected_amount`. NULL = un solo medio |
 | `settled_at` / `released_at` | Timestamps |
 
 ## Otros
