@@ -201,7 +201,14 @@ describe('product-taxes.tools (QUI-1209)', () => {
     };
     const snapshot = await tool.compensate!.capture(args, {} as any);
     const handlerOutput = await tool.handler!(args, {} as any);
-    expect(JSON.parse(handlerOutput).data.applied).toBe(1);
+    expect(JSON.parse(handlerOutput)).toMatchObject({
+      data: { applied: 1 },
+      verificado: true,
+      quedo: {
+        comprobados: 1,
+        ejemplos: [{ product_id: 1, impuesto: expect.stringContaining('Exento') }],
+      },
+    });
     expect(stateOf(store.products[0]).assignments[0].tax_category_id).toBe(EXENTO.id);
     expect(store.products.slice(1).map(stateOf)).toEqual(before.slice(1));
 
@@ -212,6 +219,27 @@ describe('product-taxes.tools (QUI-1209)', () => {
       context: {},
     } as any);
     expect(store.products.map(stateOf)).toEqual(before);
+  });
+
+  it('si no puede releer el impuesto lo dice, sin invitar a repetir', async () => {
+    const { run, tools, store } = setup(mixed());
+    const { data } = await run('review_product_taxes');
+    const args = data.batch_steps[0].arguments;
+    const { approvedState } = await tools
+      .get('assign_product_taxes')!
+      .preview!(args, {} as any);
+    const load = store.review.loadProducts.bind(store.review);
+    jest.spyOn(store.review, 'loadProducts').mockImplementation(async (...query) => {
+      if (store.update.mock.calls.length) throw new Error('timeout');
+      return load(...query);
+    });
+    const out = await run('assign_product_taxes', {
+      ...args,
+      [APPROVED_STATE_ARG]: approvedState,
+    });
+    expect(out.error).toBeUndefined();
+    expect(out).toMatchObject({ data: { applied: 1 }, verificado: false });
+    expect(out.nota).toMatch(/No lo repitas/);
   });
 
   it('un producto que cambió después de la tarjeta no se toca', async () => {

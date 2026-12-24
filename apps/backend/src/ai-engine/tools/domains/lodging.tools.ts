@@ -708,6 +708,11 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             plan.to_send.map((a) => a.reservation_id),
           );
           const day = formatShortDate(plan.arrival_date);
+          // Quien ya tenía un envío registrado no prueba que saliera este.
+          const resent = new Set(
+            plan.to_send.filter((a) => a.reminder_sent).map((a) => a.reservation_number),
+          );
+          const provable = sent.filter((n) => !resent.has(n));
           return JSON.stringify({
             arrival_date: plan.arrival_date,
             sent: sent.length,
@@ -722,14 +727,18 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
             // El servicio guarda cada envío: se relee ese registro.
             ...(sent.length
               ? await readBack(
-                  () => deps.guestMessages.precheckinArrivals(plan.arrival_date),
+                  async () =>
+                    provable.length
+                      ? deps.guestMessages.precheckinArrivals(plan.arrival_date)
+                      : null,
                   ({ arrivals }) => {
                     const recorded = arrivals
-                      .filter((a) => a.reminder_sent && sent.includes(a.reservation_number))
+                      .filter((a) => a.reminder_sent && provable.includes(a.reservation_number))
                       .map((a) => a.reservation_number);
                     return {
                       envios_registrados: recorded.length,
-                      sin_registro: sent.filter((n) => !recorded.includes(n)),
+                      sin_registro: provable.filter((n) => !recorded.includes(n)),
+                      reenvios_sin_comprobar: sent.filter((n) => resent.has(n)),
                     };
                   },
                   'la pantalla de Reservas',

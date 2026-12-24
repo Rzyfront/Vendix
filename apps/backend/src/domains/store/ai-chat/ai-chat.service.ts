@@ -162,6 +162,7 @@ import {
   DecidedBatchRecord,
   PENDING_BATCH_CONTINUATION_WINDOW_MS,
   PendingBatchContinuation,
+  appliedReadBackNote,
   buildBatchContextNote,
   buildBatchContinuationGoal,
   findUnnarratedDecidedBatch,
@@ -2270,7 +2271,10 @@ export class AIChatService {
             continuationBatch
               ? buildBatchContinuationGoal(continuationBatch)
               : intent.continuation
-                ? CONTINUATION_GOALS[intent.continuation]
+                ? CONTINUATION_GOALS[intent.continuation] +
+                  (intent.continuation === 'approved'
+                    ? appliedReadBackNote(conversation.messages)
+                    : '')
                 : intent.content,
             agentKey,
             conversationId,

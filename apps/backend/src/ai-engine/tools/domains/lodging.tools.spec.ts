@@ -613,6 +613,26 @@ describe('send_lodging_precheckin (H9.4)', () => {
     expect(result.applied).toBeUndefined();
   });
 
+  it('QUI-1371: a resend is never confirmed by the log of the earlier email', async () => {
+    const { precheckin, guestMessages } = setup();
+    guestMessages.precheckinArrivals.mockResolvedValue(
+      arrivals({
+        arrivals: arrivals().arrivals.map((a) => ({ ...a, reminder_sent: a.reservation_id === 32 })),
+      }),
+    );
+    guestMessages.sendPrecheckinNow.mockResolvedValue({ sent: ['RES-0032'], failed: ['RES-0031'] });
+    const onlyResent = JSON.parse((await precheckin.handler!({}, CTX)) as string);
+    expect(onlyResent).toMatchObject({ sent: 1, verificado: false });
+
+    guestMessages.sendPrecheckinNow.mockResolvedValue({ sent: ['RES-0031', 'RES-0032'], failed: [] });
+    const mixed = JSON.parse((await precheckin.handler!({}, CTX)) as string);
+    expect(mixed.quedo).toEqual({
+      envios_registrados: 0,
+      sin_registro: ['RES-0031'],
+      reenvios_sin_comprobar: ['RES-0032'],
+    });
+  });
+
   it('records nothing applied when no email went out', async () => {
     const { precheckin, guestMessages } = setup();
     guestMessages.sendPrecheckinNow.mockResolvedValue({ sent: [], failed: ['RES-0031', 'RES-0032'] });

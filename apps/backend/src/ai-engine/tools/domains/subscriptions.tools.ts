@@ -855,6 +855,7 @@ export function createSubscriptionTools(
                 redirectUrl: validated.dto.returnUrl,
               },
             );
+          const saved = await invoiceNow(store.storeId, gate.invoice.id);
           return JSON.stringify({
             widget,
             invoice: {
@@ -864,7 +865,11 @@ export function createSubscriptionTools(
             },
             next_step:
               'Completa el pago en el navegador con el widget devuelto.',
-            ...(await invoiceNow(store.storeId, gate.invoice.id)),
+            ...saved,
+            // Aquí no se cobró nada: solo se preparó el formulario.
+            ...(!saved.verificado && {
+              nota: 'El pago quedó preparado, pero no pude volver a leer la factura. No lo repitas: si ya se pagó, compruébalo con get_subscription_invoice.',
+            }),
           });
         } catch (error) {
           return writeToolError(

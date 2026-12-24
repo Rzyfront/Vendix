@@ -1428,3 +1428,56 @@ describe('workflows_complete_task', () => {
     expect(names(['store:workflows:task'])).toContain('workflows_complete_task');
   });
 });
+
+describe('QUI-1371: las escrituras responden lo que quedó guardado', () => {
+  type Setup = ReturnType<typeof build>;
+  const FLOW = { id: 42, name: 'nombre-leido', status: 'draft', has_draft: true };
+  const cases: Array<
+    [string, object, (s: Setup) => jest.Mock, unknown[], unknown, object]
+  > = [
+    [
+      'workflows_draft_from_description',
+      { name: 'Compras', definition: clone(WORKFLOW_EXAMPLE_PURCHASE_APPROVAL) },
+      (s) => s.definitions.get,
+      [],
+      FLOW,
+      { nombre: 'nombre-leido', estado: 'draft' },
+    ],
+    [
+      'workflows_start_instance',
+      { definition_key: 'compras', title: 'Compra', data: { monto: 5 } },
+      (s) => s.instances.get,
+      [],
+      { reference: 'FLU-000077', title: 'titulo-leido', status: 'active' },
+      { referencia: 'FLU-000077', titulo: 'titulo-leido' },
+    ],
+    [
+      'workflows_complete_task',
+      { task_id: 31, outcome: 'approve' },
+      (s) => s.instances.get,
+      [taskDetail()],
+      taskDetail({ status: 'completed', stage: { key: 'fin', name: 'etapa-leida' } }),
+      { estado: 'completed', etapa: 'etapa-leida' },
+    ],
+  ];
+
+  it.each(cases)('%s', async (name, args, reader, before, saved, quedo) => {
+    const s = build();
+    const read = reader(s);
+    for (const value of before) read.mockResolvedValueOnce(value);
+    read.mockResolvedValue(saved);
+    const out = await call(s.tool(name), args);
+    expect(out).toMatchObject({ verificado: true, quedo });
+  });
+
+  it.each(cases)('%s: si no puede releer lo dice', async (name, args, reader, before) => {
+    const s = build();
+    const read = reader(s);
+    for (const value of before) read.mockResolvedValueOnce(value);
+    read.mockRejectedValue(new Error('timeout'));
+    const out = await call(s.tool(name), args);
+    expect(out.error).toBeUndefined();
+    expect(out.verificado).toBe(false);
+    expect(out.nota).toMatch(/No lo repitas/);
+  });
+});

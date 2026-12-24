@@ -150,6 +150,8 @@ export interface WriteBatchStepRecord {
   operation_id?: string;
   /** Human one-liner of what happened (never raw tool output). */
   result_summary?: string;
+  /** What the tool read back after writing, bounded. For the model only. */
+  result_readback?: string;
   /** Human error line (never a stack trace). */
   error?: string;
   /** Opaque state `compensate.capture` returned before the step ran. */
@@ -198,6 +200,7 @@ export interface WriteBatchView {
       WriteBatchStepRecord,
       | 'compensation_snapshot'
       | 'compensation_output'
+      | 'result_readback'
       | 'args_hash'
       | 'preview_hash'
     > & { can_undo: boolean }
