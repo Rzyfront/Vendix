@@ -63,6 +63,7 @@ import {
   type ImportMatchFilter,
   type ImportMatchIssue,
 } from '../match/import-existing.types';
+import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
@@ -109,6 +110,8 @@ export type StagingTableView = ImportTableView & {
   columns: StagingTableColumnSummary[];
   /** Rows that repeat a record and are not loaded (§18.4.1); inside `counts.skip`. */
   existing: ImportExistingCounts;
+  /** Only an electronic document (XML): it is registered in Received documents, not loaded (u3-18). */
+  received_document?: ReceivedXmlView;
 };
 
 export interface ImportExistingCounts {
@@ -331,7 +334,7 @@ export class ImportRunViewService {
     };
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
-      return { ...view, ...documentLinesDeliveryView(view, run, viewer) };
+      return { ...view, ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer) };
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
