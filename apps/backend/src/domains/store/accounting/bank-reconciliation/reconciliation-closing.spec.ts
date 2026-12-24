@@ -1871,7 +1871,9 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       world.line(1, '2026-11-05', 1_000, 'debit', {
         description: 'CGO SERV 900123456',
       });
-      world.line(2, '2026-11-06', 1_500, 'debit', { description: 'ZZZ' });
+      world.line(2, '2026-11-06', 1_500, 'debit', {
+        description: 'COBRO JUAN PEREZ',
+      });
       world.line(3, '2026-11-06', 500, 'debit', {
         description: 'PAGO A PEDRO',
       });
@@ -1894,9 +1896,16 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         recognized: 1,
       });
       const sent = JSON.stringify(world.ai_calls[0].messages);
-      expect(sent).toContain('ZZZ');
-      for (const hidden of ['900123456', 'PEDRO', '1000', '1500']) {
-        expect(sent).not.toContain(hidden);
+      expect(sent).toContain('cobro [oculto] [oculto]');
+      for (const hidden of [
+        '900123456',
+        'pedro',
+        'juan',
+        'perez',
+        '1000',
+        '1500',
+      ]) {
+        expect(sent.toLowerCase()).not.toContain(hidden);
       }
     });
 

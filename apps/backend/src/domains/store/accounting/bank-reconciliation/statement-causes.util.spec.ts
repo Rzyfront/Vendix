@@ -5,6 +5,7 @@ import {
   explainLines,
   isAcquirer,
   namesBankCost,
+  withoutNames,
 } from './statement-causes.util';
 import {
   ReconciliationSupport,
@@ -370,5 +371,24 @@ describe('explainLines', () => {
         expect(result.causes.get(1)?.kind).toBe('unknown');
       }
     });
+  });
+});
+
+describe('withoutNames · lo que se le muestra a la IA', () => {
+  it.each([
+    ['PAGO JUAN PEREZ', 'pago [oculto] [oculto]'],
+    ['COMISION JUAN PEREZ', 'comision [oculto] [oculto]'],
+    ['INTERESES CREDITO PEDRO GOMEZ', 'intereses credito [oculto] [oculto]'],
+    ['ABONO PEDRO MORA', 'abono [oculto] [oculto]'],
+    ['CARGO JULIO', 'cargo [oculto]'],
+    ['CGO SERV 900123456', 'cgo serv [oculto]'],
+    ['Intereses de mora 12', 'intereses de mora 12'],
+  ])('%s → %s', (description, shown) => {
+    expect(withoutNames(description)).toBe(shown);
+  });
+
+  it('sin ninguna palabra del banco no hay qué preguntar', () => {
+    expect(withoutNames('JUAN PEREZ')).toBeNull();
+    expect(withoutNames('')).toBeNull();
   });
 });

@@ -122,6 +122,26 @@ const cardWords = `(?: (?:${BANK_WORDS}|${MONTHS}|visa|master ?card|amex|clasica
 /** Lo que sigue a «intereses crédito»: la clase de crédito o un número. */
 const loanWords = `(?: (?:${BANK_WORDS}|${MONTHS}|mora|moratorios|sobregiro|prestamo|cartera|obligacion|rotativo|comercial|consumo|hipotecario|libranza|vencid[ao]s?|n|no|nro|num|ref))*$`;
 
+/** Lo demás que se le puede mostrar a la IA: tampoco nombra a nadie. */
+const SAFE_WORD = new RegExp(
+  `^(?:${BANK_WORDS}|cargos?|cgo|descuentos?|dcto|db|nd|nc|notas?|reversion|reverso|devolucion|dev|ajustes?|abonos?|abn|cobros|comis(?:ion(?:es)?)?|com|costos?|gastos?|interes(?:es)?|int|rendimientos?|iva|ica|gmf|4x1000|4x|mil|gravamen|impuestos?|impto|imp|retenciones|retencion|ret|rte|rete|reteiva|reteica|retefuente|fte|fuente|sobregiro|prestamos?|cartera|obligacion|rotativo|comercial|consumo|hipotecario|libranza|vencid[ao]s?|serv|seguros?|polizas?|estudio|avaluo|mantenimiento|administracion|suscripcion|renovacion|plan|paquete|token|sms|mensajes?|alertas?|visa|mastercard|master|card|amex|tarj|deb|cred|nro|num|no|ref|valor|vr|total|saldo|tasa|usuario|clave|remesas?|talonarios?|fax|papeleria|correspondencia|garantia|fng|leasing|factoring|canje|sobre)$`,
+);
+/** Son términos del banco, pero también apellidos o nombres. */
+const ALSO_A_NAME = /^(?:mora|fuente|oro|plata|popular|bogota)$/;
+
+/**
+ * La descripción sin nada que pueda ser el nombre de alguien: solo quedan las
+ * palabras que usa un banco. `null` si no queda ninguna.
+ */
+export function withoutNames(description: string): string | null {
+  const words = normalize(description).split(' ');
+  const safe = (word: string) =>
+    SAFE_WORD.test(word) && !/\d{5}/.test(word) && !ALSO_A_NAME.test(word);
+  const alone = words.every((word) => safe(word) || ALSO_A_NAME.test(word));
+  const shown = words.map((word) => (alone || safe(word) ? word : '[oculto]'));
+  return shown.some((word) => /^[a-z]{3}/.test(word)) ? shown.join(' ') : null;
+}
+
 const RULES: Array<{
   concept: BankConcept;
   text: RegExp;
