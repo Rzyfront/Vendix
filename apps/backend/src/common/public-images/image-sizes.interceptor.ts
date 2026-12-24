@@ -6,8 +6,6 @@ import {
   NestInterceptor,
 } from '@nestjs/common';
 import { Observable, from, mergeMap } from 'rxjs';
-import { extractS3KeyFromUrl } from '../helpers/s3-url.helper';
-import { S3Service } from '../services/s3.service';
 import { PublicImageSizes, PublicImagesService } from './public-images.service';
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
@@ -28,10 +26,9 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
 export class ImageSizesInterceptor implements NestInterceptor {
   private readonly logger = new Logger(ImageSizesInterceptor.name);
 
-  constructor(
-    private readonly images: PublicImagesService,
-    private readonly s3: S3Service,
-  ) {}
+  // Nest lo crea dentro del módulo de cada controlador: solo puede depender de
+  // lo que exporta `PublicImagesModule`, que es global.
+  constructor(private readonly images: PublicImagesService) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const isStream = Reflect.getMetadata('__sse__', context.getHandler()) === true;
@@ -60,8 +57,8 @@ export class ImageSizesInterceptor implements NestInterceptor {
       for (const value of Object.values(node)) {
         if (typeof value === 'string') {
           if (!value.startsWith('https://') || !value.includes('.amazonaws.com/')) continue;
-          const key = extractS3KeyFromUrl(value, this.s3.getBucketName());
-          if (key && key !== value) keys.set(value, key);
+          const key = this.images.keyOf(value);
+          if (key) keys.set(value, key);
         } else {
           this.collect(value, keys);
         }

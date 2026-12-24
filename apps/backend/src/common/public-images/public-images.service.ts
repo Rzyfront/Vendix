@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { extractS3KeyFromUrl } from '../helpers/s3-url.helper';
 import { S3Service, isS3NotFoundError } from '../services/s3.service';
 import {
   IMAGE_SIZES_RECIPE,
@@ -42,6 +43,12 @@ export class PublicImagesService {
     config: ConfigService,
   ) {
     this.config = readPublicImagesConfig((name) => config.get<string>(name));
+  }
+
+  /** Ruta de S3 de un enlace a nuestro bucket; `null` si es de otro sitio. */
+  keyOf(url: string): string | null {
+    const key = extractS3KeyFromUrl(url, this.s3.getBucketName());
+    return key && key !== url ? key : null;
   }
 
   /** Tamaños disponibles por ruta de S3. Solo incluye las que tienen copia. */

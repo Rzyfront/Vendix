@@ -1,13 +1,15 @@
 import { lastValueFrom, of } from 'rxjs';
 import { ImageSizesInterceptor } from './image-sizes.interceptor';
+import { PublicImagesService } from './public-images.service';
 
 const BUCKET = 'test-bucket';
 const signed = (key: string) => `https://${BUCKET}.s3.us-east-1.amazonaws.com/${key}?X-Amz-Signature=abc`;
 const SIZES = { base: 'https://img.example.com/img/h/', widths: [160, 480], width: 1200, height: 800 };
 
 function run(body: unknown, { base_url = 'https://img.example.com' as string | null, describe: found = new Map([['p/a.webp', SIZES]]), sse = false, fails = false } = {}) {
-  const images = { config: { base_url }, describe: jest.fn(async (keys: Iterable<string>) => { [...keys]; if (fails) throw new Error('base caída'); return found; }) };
-  const interceptor = new ImageSizesInterceptor(images as any, { getBucketName: () => BUCKET } as any);
+  const s3 = { getBucketName: () => BUCKET };
+  const images = { config: { base_url }, s3, keyOf: PublicImagesService.prototype.keyOf, describe: jest.fn(async (keys: Iterable<string>) => { [...keys]; if (fails) throw new Error('base caída'); return found; }) };
+  const interceptor = new ImageSizesInterceptor(images as any);
   const handler = () => undefined;
   if (sse) Reflect.defineMetadata('__sse__', true, handler);
   return {
