@@ -1570,7 +1570,7 @@ export class MenuFilterService {
           visible: false,
           blockedBy: 'store_panel_ui',
           detail:
-            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración > Mesas > Cocina.',
+            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración → Industria → Cocina.',
           fixPath: '/admin/settings/general/mesas',
         };
       }
@@ -1683,7 +1683,7 @@ export class MenuFilterService {
         blockedBy: 'permission',
         detail: this.appsCatalogEnabled()
           ? 'Necesitas el permiso de lectura de Apps para ver el catálogo de aplicaciones.'
-          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración > General > Negocio.',
+          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración → Equipo y acceso → Módulo Apps.',
         fixPath: null,
       };
     }

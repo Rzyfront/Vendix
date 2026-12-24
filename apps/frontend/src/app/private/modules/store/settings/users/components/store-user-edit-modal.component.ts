@@ -324,7 +324,7 @@ interface RoleScopeGroup {
                         No hay roles disponibles
                       </p>
                       <p class="text-xs text-text-secondary mt-1">
-                        Crea roles desde Configuración → Roles
+                        Crea roles desde Configuración → Equipo y acceso → Roles
                       </p>
                     </div>
                   }
