@@ -624,7 +624,7 @@ export class PosSettingsForm implements OnInit {
         `${sessions.length} ${plural}` +
         `${names.length ? ` en ${names.join(', ')}` : ''}. ` +
         `Ciérralas con su conteo antes de apagar el módulo.`,
-      confirmText: 'Ir a Caja Registradora',
+      confirmText: 'Ir a Cajas',
       cancelText: 'Entendido',
     });
 

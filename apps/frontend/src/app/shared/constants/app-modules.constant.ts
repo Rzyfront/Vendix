@@ -955,8 +955,10 @@ export const APP_MODULES: {
         },
         {
           key: 'settings_cash_registers',
-          label: 'Caja Registradora',
-          description: 'Gesti\u00f3n de cajas, sesiones y movimientos',
+          // En el menú vive en Finanzas (QUI-1228); aquí sigue bajo
+          // Configuración porque apagarla también la cierra.
+          label: 'Cajas',
+          description: 'Cajas, sesiones y cierres',
         },
       ],
     },
