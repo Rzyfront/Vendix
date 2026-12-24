@@ -1093,7 +1093,7 @@ export function createReceivablesVexTools(
           ...(await readBack(
             () =>
               deps.customersService.findOne(
-                context.store_id,
+                context.store_id!,
                 plan.customer_id,
               ) as Promise<any>,
             (saved) =>
