@@ -3,6 +3,10 @@
 jest.mock('../../notifications/notifications.module', () => ({
   NotificationsModule: class NotificationsModule {},
 }));
+// The stock writer and its queues: the analysis never writes stock (u6-25).
+jest.mock('../../inventory/adjustments/inventory-adjustments.module', () => ({
+  InventoryAdjustmentsModule: class InventoryAdjustmentsModule {},
+}));
 
 import * as fs from 'fs';
 import * as path from 'path';
@@ -362,7 +366,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     )!;
     app = await Test.createTestingModule({
       imports: [OutsideModule, ImportsModule],
-      // `BulkImportModule` registers these; products joins it in u6-25.
+      // `BulkImportModule` registers these.
       providers: [
         PartyImportTargetsRegistrar,
         ProductsImportTargetsRegistrar,

@@ -42,6 +42,8 @@ import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
+import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
+import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
@@ -96,6 +98,9 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
+ *   loads the «Cantidad» of a Products table. Products, customers, suppliers
+ *   and members register from `BulkImportModule`, which owns their writers.
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -110,6 +115,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     AiIngestModule,
     ImportIngestModule,
     ImportAiModule,
+    // Writer of the stock target (`InventoryAdjustmentsService`).
+    InventoryAdjustmentsModule,
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
@@ -151,6 +158,7 @@ import { ImportReportsService } from './reports/import-reports.service';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    InventoryAdjustmentsImportTargetsRegistrar,
   ],
   exports: [
     ImportTargetRegistry,

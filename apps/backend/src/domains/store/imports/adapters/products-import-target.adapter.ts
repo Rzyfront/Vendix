@@ -9,6 +9,7 @@ import {
   type ParsedProductNode,
   type ProductTreeParsers,
   type ProductTreeRawRow,
+  type ProductTreeTableFacts,
   type StoreProductRef,
 } from '../../bulk-import/handlers/product-tree.util';
 import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
@@ -366,6 +367,8 @@ export interface ProductsPreviewGroup {
    * several sources repeats sheet row numbers.
    */
   variant_row_ids: number[];
+  /** Some variant row has an error: the product loads without it, and it still has variants. */
+  missing_variants?: boolean;
 }
 
 /** Variants of `group` that the staging row `rowId` declared. */
@@ -437,6 +440,22 @@ const hasVariantSignals = (data: Record<string, unknown>): boolean =>
   filled(data, 'row_type') ||
   VARIANT_AXIS_FIELDS.some((f) => filled(data, f)) ||
   VARIANT_ATTR_INDEXES.some((n) => filled(data, `attr_name_${n}`) && filled(data, `attr_value_${n}`));
+
+/** `group` with only the rows in `ids`; `null` when its product row is not one of them. */
+function onlyRows(group: ProductsPreviewGroup, ids: ReadonlySet<number>): ProductsPreviewGroup | null {
+  const row_ids = group.row_ids.filter((id) => ids.has(id));
+  if (row_ids.length === group.row_ids.length) return group;
+  if (row_ids.length === 0 || (!group.node.store_parent_id && !ids.has(group.head_row_id))) return null;
+  const kept = group.variant_row_ids.map((id) => ids.has(id));
+  return {
+    ...group,
+    head_row_id: ids.has(group.head_row_id) ? group.head_row_id : row_ids[0],
+    row_ids,
+    variant_row_ids: group.variant_row_ids.filter((_, i) => kept[i]),
+    node: { ...group.node, variants: group.node.variants.filter((_, i) => kept[i]) },
+    missing_variants: kept.includes(false),
+  };
+}
 
 /** Status and action derived from the issues (the base rule). */
 function settle(validation: ImportRowValidation): ImportRowValidation {
@@ -683,6 +702,7 @@ function buildGroups(
   tableRows: readonly TableRow[],
   storeProducts: ReadonlyMap<string, StoreProductRef>,
   parsers: ProductTreeParsers,
+  table: ProductTreeTableFacts = {},
 ): { groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> } {
   const ordered = [...tableRows].sort(
     (a, b) => sourceOf(a.row_ref) - sourceOf(b.row_ref) || a.row_number - b.row_number || a.id - b.id,
@@ -692,7 +712,7 @@ function buildGroups(
     byPosition.set(i + 1, row);
     return { row_number: i + 1, mapped: toMapped(row.data) };
   });
-  const { nodes } = buildProductTree(raw, storeProducts, parsers);
+  const { nodes } = buildProductTree(raw, storeProducts, parsers, table);
   const groups: ProductsPreviewGroup[] = [];
   const roles = new Map<number, TreeRole>();
   for (const node of nodes) {
@@ -1503,8 +1523,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     if (loadable.length === 0) return [];
     const movement = await this.tableMovement(ctx.tx, ctx, stagingRows);
     if (!movement || movement === 'price_update') return [];
-    const tableRows = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
-    const { roles } = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers);
+    const { roles } = await this.pageTree(loadable, ctx);
     // Head rows of the products the page writes: the only rows whose
     // category, brand and taxes reach the writer (payloadOf).
     const productHeads = loadable.filter((row) => roles.get(row.id)?.kind === 'product');
@@ -1685,9 +1704,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     }
 
     if (loadable.length > 0 && movement) {
-      const tableRows = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
-      const storeParents = await this.storeParentsIn(tx, storeId, tableRows);
-      const { groups, roles } = buildGroups(tableRows, storeParents, this.parsers);
+      const { groups, roles } = await this.pageTree(loadable, ctx);
       for (const row of loadable) {
         const role = roles.get(row.id);
         if (role?.kind === 'orphan') {
@@ -2173,6 +2190,85 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     );
     const movement = found?.movement ?? null;
     return movement && (this.movements as readonly string[]).includes(movement) ? (movement as MovementKind) : null;
+  }
+
+  /**
+   * The products `loadable` makes, with the shape {@link previewTree} gave
+   * them over the whole table. The tree reads more than the rows it writes:
+   * one `parent_sku` anywhere in the table changes how every row is grouped,
+   * a name repeated in another group makes its size a variant, and a row with
+   * an error still counts as a variant of its product. All of it is read from
+   * the staging rows, so a resumed page builds the same tree.
+   */
+  private async pageTree(
+    loadable: readonly ImportStagingRow[],
+    ctx: ApplyCtx,
+  ): Promise<{ groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> }> {
+    const storeId = ctx.snapshot.store_id;
+    const ids = new Set(loadable.map((row) => row.id));
+    const own: TableRow[] = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
+    const keys = [...new Set(loadable.flatMap((row) => row.group_key ?? []))];
+    // The table of the page, in its run and store, without what the preview left out.
+    const store: ImportTenantScope = { store_id: storeId };
+    const inTable = Prisma.sql`s."run_id" = (SELECT r."id" FROM "import_runs" r
+          WHERE r."public_id" = ${ctx.run_public_id}::uuid AND ${tenantSql(store, 'r')})
+        AND s."table_id" = ${BigInt(loadable[0].table_id)} AND s."excluded" = false
+        AND s."status" <> 'excluded' AND s."action" <> 'skip'`;
+    const siblings =
+      keys.length === 0
+        ? []
+        : (
+            await rows<{ id: bigint | number; row_number: number; row_ref: string; data: Record<string, unknown> | null }>(
+              ctx.tx,
+              importScopedSql`SELECT s."id", s."row_number", s."row_ref", s."data" FROM "import_staging_rows" s
+                WHERE ${tenantSql(store, 's')} AND ${inTable} AND s."status" = 'error' AND s."group_key" = ANY(${keys}::text[])`,
+            )
+          )
+            .map((row) => ({ id: Number(row.id), row_number: Number(row.row_number), row_ref: row.row_ref, data: row.data ?? {} }))
+            .filter((row) => !ids.has(row.id));
+    const tableRows = [...own, ...siblings];
+    // Only rows that look like variants are read differently.
+    const [found] = tableRows.some((row) => hasVariantSignals(row.data))
+      ? await rows<{ yes: boolean }>(
+          ctx.tx,
+          importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_staging_rows" s
+            WHERE ${tenantSql(store, 's')} AND ${inTable} AND coalesce(btrim(s."data" ->> 'parent_sku'), '') <> '') AS yes`,
+        )
+      : [];
+    const has_parent_sku = found?.yes === true;
+    // With `parent_sku` in the table names group nothing.
+    const repeated_names = has_parent_sku ? undefined : await this.namesRepeatedElsewhere(ctx.tx, store, inTable, tableRows);
+    const tree = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers, { has_parent_sku, repeated_names });
+    return { roles: tree.roles, groups: tree.groups.flatMap((group) => onlyRows(group, ids) ?? []) };
+  }
+
+  /**
+   * Names (`headerKey`) of variant-looking rows that appear once in
+   * `tableRows` and again in some other row of the table.
+   */
+  private async namesRepeatedElsewhere(
+    tx: Db,
+    store: ImportTenantScope,
+    inTable: Prisma.Sql,
+    tableRows: readonly TableRow[],
+  ): Promise<Set<string>> {
+    const nameOf = (row: TableRow): string => headerKey(toMapped(row.data).name ?? '');
+    const counts = new Map<string, number>();
+    for (const row of tableRows) counts.set(nameOf(row), (counts.get(nameOf(row)) ?? 0) + 1);
+    const alone = new Set(tableRows.filter((row) => hasVariantSignals(row.data)).map(nameOf).filter((key) => key && counts.get(key) === 1));
+    if (alone.size === 0) return new Set();
+    // SQL narrows by the letters and digits alone; `headerKey` decides.
+    const found = await rows<{ name: string; total: bigint | number }>(
+      tx,
+      importScopedSql`SELECT s."data" ->> 'name' AS name, count(*) AS total FROM "import_staging_rows" s
+        WHERE ${tenantSql(store, 's')} AND ${inTable}
+          AND regexp_replace(lower(normalize(s."data" ->> 'name', NFD)), '[^a-z0-9]', '', 'g')
+            = ANY(${[...alone].map((key) => key.replace(/ /g, ''))}::text[])
+        GROUP BY 1`,
+    );
+    const totals = new Map<string, number>();
+    for (const { name, total } of found) totals.set(headerKey(name), (totals.get(headerKey(name)) ?? 0) + Number(total));
+    return new Set([...alone].filter((key) => (totals.get(key) ?? 0) >= 2));
   }
 
   private async storeParentsIn(tx: Db, storeId: number, tableRows: TableRow[]): Promise<Map<string, StoreProductRef>> {
@@ -2684,7 +2780,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       const stockSku =
         rowVariants.length === 1
           ? rowVariants[0].sku
-          : group.node.variants.length === 0 && rowId === head.id && !group.node.store_parent_id
+          : group.node.variants.length === 0 && !group.missing_variants && rowId === head.id && !group.node.store_parent_id
             ? text(afterProduct?.sku)
             : null;
       const main = items[0];

@@ -135,6 +135,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
   let registry: ImportTargetRegistry;
   let runner: ImportApplyRunner;
   let permissions: FixedPermissions;
+  const signals = new ManualSignals();
   let a: SpecStore;
   let b: SpecStore;
   let c: SpecStore;
@@ -348,7 +349,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       registry,
       new PrismaImportApplyTransactions(prisma),
       permissions,
-      new ManualSignals(),
+      signals,
       new SystemImportApplyClock(),
     );
   });
@@ -537,19 +538,36 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     ).toBe(sisterState);
   });
 
-  it('a page of 100 new customers never leaves one without its item: rows out of time stay retryable', async () => {
+  /** Rows of each page the writer received, in order. */
+  const spyPages = (target: ImportTargetKey, onPage?: (n: number) => void) => {
+    const handler = registry.require(target) as unknown as ImportTargetHandler;
+    const apply = handler.applyPage.bind(handler);
+    const pages: number[][] = [];
+    const spy = jest.spyOn(handler, 'applyPage').mockImplementation((rows, ctx) => {
+      pages.push(rows.map((r) => r.row_number));
+      onPage?.(pages.length);
+      return apply(rows, ctx);
+    });
+    return { pages, spy };
+  };
+  const consecutive = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+
+  it('100 new customers in one load: 100 created with their 100 items, in pages of 25, none out of time', async () => {
     const rows = customers(100);
+    const { pages, spy } = spyPages('customers');
     const job = await load(a, [{ target: 'customers', rows }]);
+    spy.mockRestore();
 
     const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
     expect(run.status).toBe('completed');
+    expect(pages.map((page) => page.length)).toEqual([25, 25, 25, 25]);
+    expect(pages.flat()).toEqual(consecutive(100));
+    const staged = await rowsOf(job);
+    expect(JSON.stringify(staged)).not.toContain(PARTY_PAGE_TIME_CODE);
+    expect(staged.every((r) => r.status === 'valid')).toBe(true);
     const items = await itemsOf(job);
-    const failed = (await rowsOf(job)).filter((r) => r.status === 'error');
-    expect(items.length).toBeGreaterThanOrEqual(10);
-    expect(items.length + failed.length).toBe(100);
-    expect(
-      failed.every((r) => JSON.stringify(r.errors).includes(PARTY_PAGE_TIME_CODE)),
-    ).toBe(true);
+    expect(items).toHaveLength(100);
+    expect(new Set(items.map((i) => i.entity_id)).size).toBe(100);
     expect(
       await db().users.count({
         where: {
@@ -557,7 +575,26 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
           document_number: { in: rows.map((r) => String(r.document_number)) },
         },
       }),
-    ).toBe(items.length);
+    ).toBe(100);
+  });
+
+  it('a cut between two pages of 25: the load resumes without skipping nor repeating a customer', async () => {
+    const rows = customers(60);
+    const job = await createRun(a, [{ target: 'customers', rows }]);
+    const { pages, spy } = spyPages('customers', () => (signals.shutdown = true));
+    expect(await inStore(a, () => runner.execute(job, JOB))).toBe('chained');
+    expect(await itemsOf(job)).toHaveLength(25);
+
+    spy.mockRestore();
+    signals.shutdown = false;
+    const resumed = spyPages('customers');
+    expect(await inStore(a, () => runner.execute(job, JOB))).toBe('completed');
+    resumed.spy.mockRestore();
+    expect([...pages, ...resumed.pages].map((page) => page.length)).toEqual([25, 25, 10]);
+    expect([...pages, ...resumed.pages].flat()).toEqual(consecutive(60));
+    const items = await itemsOf(job);
+    expect(new Set(items.map((i) => i.entity_id)).size).toBe(60);
+    expect(items).toHaveLength(60);
   });
 
   it('12 members of one new plan (two writer calls) share a single plan', async () => {

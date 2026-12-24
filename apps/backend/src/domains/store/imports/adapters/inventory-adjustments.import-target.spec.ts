@@ -183,7 +183,14 @@ interface World {
   load(
     movement: MovementKind,
     rows: Record<string, unknown>[],
-    options?: { appliedAt?: Date; statuses?: ImportStagingRow['status'][] },
+    options?: {
+      appliedAt?: Date;
+      statuses?: ImportStagingRow['status'][];
+      /** Target of the table the rows come from (default: stock). */
+      target?: string;
+      /** `ctx.options.movement`, as the runner hands it over. */
+      handed?: MovementKind | null;
+    },
   ): Promise<{ results: InventoryApplyRowResult[]; items: ImportRunItem[] }>;
   revert(items: ImportRunItem[], revertPublicId?: string): ReturnType<InventoryAdjustmentsImportTarget['revert']>;
   newRevert(): Promise<string>;
@@ -227,6 +234,7 @@ async function world(
   const costing = new CostingService(prisma, prisma, operatingScope as never);
   const emitter = new EventEmitter2();
   jest.spyOn(emitter, 'emit');
+  jest.spyOn(emitter, 'emitAsync');
   const stockLevels = new StockLevelManager(
     prisma,
     new InventoryTransactionsService(prisma),
@@ -313,7 +321,7 @@ async function world(
       })) as number,
     load: async (movement, rows, opts = {}) => {
       await tx.$executeRaw(
-        Prisma.sql`UPDATE import_tables SET movement = ${movement}, target_key = 'inventory_adjustments'
+        Prisma.sql`UPDATE import_tables SET movement = ${movement}, target_key = ${opts.target ?? 'inventory_adjustments'}
           WHERE id = ${run.table_id} AND store_id = ${store.store_id}`,
       );
       const staging: ImportStagingRow[] = rows.map((data, i) => ({
@@ -343,6 +351,7 @@ async function world(
             permissions: [],
             request_id: `import-${run.public_id}`,
           },
+          ...('handed' in opts ? { options: { movement: opts.handed } } : {}),
         }),
       );
       // Persist items and effects as the runner (u2-05) does.
@@ -481,7 +490,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         ]),
       );
       // Nothing announced before the commit.
-      expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+      expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
     });
   });
 
@@ -512,7 +521,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       };
       await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 1 });
       await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 0 });
-      const adjusted = (w.emitter.emit as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
+      const adjusted = (w.emitter.emitAsync as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
       expect(adjusted).toHaveLength(1);
       // Same cost_amount, quantity_change, type and store as the original emission.
       expect(adjusted[0][1]).toEqual({
@@ -547,7 +556,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         Prisma.sql`UPDATE import_run_effects SET ref_status = 'emit_pending' WHERE item_id = ${items[0].id} AND kind = 'accounting_entry'`,
       );
       await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 1 });
-      const adjusted = (w.emitter.emit as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
+      const adjusted = (w.emitter.emitAsync as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
       expect(adjusted).toHaveLength(2);
       // Byte-identical payload: the listener books `source_type = inventory.adjusted`
       // with `source_id = adjustment_id`, and auto-entry dedups on that pair.
@@ -582,7 +591,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
           user_id: w.store.user_id,
         }),
       );
-      expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+      expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
     });
   });
 
@@ -627,6 +636,34 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         ['error', 'negative_stock'],
       ]);
       expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(2);
+    });
+  });
+
+  it('rows a Products table derives use the movement the runner hands over, never the one of that table', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [derivedSku, ownSku] = [`SKU-${uid()}`, `SKU-${uid()}`];
+      const derivedId = await w.product({ sku: derivedSku });
+      const ownId = await w.product({ sku: ownSku });
+      await w.stock(ownId, 5, 10);
+      const initial = await w.load('create' as MovementKind, [{ sku: derivedSku, quantity: 7 }], {
+        target: 'products',
+        handed: 'initial_stock',
+      });
+      expect(initial.results).toEqual([expect.objectContaining({ status: 'created', movement: 'initial_stock' })]);
+      expect(num((await stockOf(w, derivedId)).quantity_on_hand)).toBe(7);
+
+      // Fail closed without it, even when the products table carries one of stock.
+      for (const handed of [undefined, null, 'create' as MovementKind]) {
+        const closed = await w.load('stock_count', [{ sku: ownSku, quantity: 9 }], { target: 'products', handed });
+        expect(closed.results[0].error?.code).toBe('invalid_movement');
+      }
+      expect(num((await stockOf(w, ownId)).quantity_on_hand)).toBe(5);
+
+      // A stock table keeps reading its own, whatever the context says.
+      const own = await w.load('stock_count', [{ sku: ownSku, quantity: 3 }], { handed: 'stock_adjustment' });
+      expect(own.results).toEqual([expect.objectContaining({ status: 'created', movement: 'stock_count' })]);
+      expect(num((await stockOf(w, ownId)).quantity_on_hand)).toBe(3);
     });
   });
 
@@ -682,7 +719,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
           user_id: w.store.user_id,
         }),
       );
-      (w.emitter.emit as jest.Mock).mockClear();
+      (w.emitter.emitAsync as jest.Mock).mockClear();
       const revertId = await w.newRevert();
       const [outcome] = await w.revert(items, revertId);
 
@@ -726,7 +763,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       // The run's layer went down by the loaded quantity.
       expect((await layersOf(w, productId)).map((l) => num(l.quantity_remaining))).toEqual([0]);
       // No accounting event for the compensation (no 5295 line).
-      expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+      expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
       // Effects compensated; a second undo is already_reverted.
       const effects = await effectsOf(w, items[0].id);
       expect(effects.filter((e) => e.kind !== 'accounting_entry').every((e) => e.compensated_by_ref_id === outcome.compensation?.ref_id)).toBe(true);
@@ -1450,11 +1487,11 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         expect(request.mock.calls[0][1]).toEqual({ retry_by_requester: true });
 
         await decide(w, (await gatesOf(w, productId))[0].id, 'approved');
-        (w.emitter.emit as jest.Mock).mockClear();
+        (w.emitter.emitAsync as jest.Mock).mockClear();
         const [outcome] = await w.revert(items, revertId);
         expect(outcome.status).toBe('reverted');
         expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(0);
-        expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+        expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
       });
     });
   });

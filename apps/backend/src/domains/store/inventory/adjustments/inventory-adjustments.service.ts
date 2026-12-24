@@ -778,23 +778,53 @@ export class InventoryAdjustmentsService {
     userId: number | null,
   ): void {
     try {
-      const cost_amount = Math.abs(Number(result.cost_amount || 0));
-      if (cost_amount > 0) {
-        this.eventEmitter.emit('inventory.adjusted', {
-          adjustment_id: result.adjustment.id,
-          organization_id: organizationId,
-          store_id: result.adjustment.inventory_locations?.store_id,
-          adjustment_type: result.adjustment_type,
-          quantity_change: result.quantity_change,
-          cost_amount,
-          user_id: userId,
-        });
-      }
+      const event = this.adjustedEvent(result, organizationId, userId);
+      if (event) this.eventEmitter.emit('inventory.adjusted', event);
     } catch (error) {
       this.logger.error(
         `Failed to emit inventory.adjusted for adjustment #${result.adjustment.id}: ${error.message}`,
       );
     }
+  }
+
+  /**
+   * Igual que {@link emitInventoryAdjusted}, pero espera a que terminen los
+   * listeners (el asiento). Para quien emite muchos ajustes seguidos: el motor
+   * numera con «último + 1», así que asientos simultáneos de la misma entidad
+   * chocan en `accounting_entries_entity_number_uidx`.
+   */
+  async emitInventoryAdjustedAndWait(
+    result: AdjustmentTransactionResult,
+    organizationId: number,
+    userId: number | null,
+  ): Promise<void> {
+    try {
+      const event = this.adjustedEvent(result, organizationId, userId);
+      if (event) await this.eventEmitter.emitAsync('inventory.adjusted', event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to emit inventory.adjusted for adjustment #${result.adjustment.id}: ${error.message}`,
+      );
+    }
+  }
+
+  /** Payload de `inventory.adjusted`; `null` si el ajuste no tiene costo. */
+  private adjustedEvent(
+    result: AdjustmentTransactionResult,
+    organizationId: number,
+    userId: number | null,
+  ) {
+    const cost_amount = Math.abs(Number(result.cost_amount || 0));
+    if (!(cost_amount > 0)) return null;
+    return {
+      adjustment_id: result.adjustment.id,
+      organization_id: organizationId,
+      store_id: result.adjustment.inventory_locations?.store_id,
+      adjustment_type: result.adjustment_type,
+      quantity_change: result.quantity_change,
+      cost_amount,
+      user_id: userId,
+    };
   }
 
   /**

@@ -92,6 +92,13 @@ const WRITER_CHUNK = 10;
  */
 const WRITER_BUDGET_MS = 8_000;
 
+/**
+ * Customers and members create a user with a password hash per row: 100 do
+ * not fit in the writer budget of one page. 25 take about 5.6 s of the 8 s
+ * (measured on a laptop); a slower server leaves the rest retryable.
+ */
+const PERSON_ROWS_PER_PAGE = 25;
+
 type RowResults = Map<number, PartyApplyRowResult[]>;
 
 type PageOptions = Pick<ImportValidateScope, 'decisions'> & {
@@ -152,6 +159,7 @@ export abstract class PartyImportTarget<
   readonly revertPermission: readonly string[] | null;
   readonly atomicity = 'page' as const;
   readonly undo = 'best_effort' as const;
+  readonly maxRowsPerPage?: number;
   protected readonly logger: Logger;
   protected readonly writerBudgetMs: number = WRITER_BUDGET_MS;
 
@@ -579,6 +587,8 @@ function pageOptions(ctx: ApplyCtx): PageOptions {
 
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
 export class CustomersImportTarget extends PartyImportTarget<CustomersImportTargetAdapter> {
+  override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
+
   protected async write(
     rows: ImportStagingRow[],
     options: PageOptions,
@@ -703,6 +713,8 @@ export class SuppliersImportTarget extends PartyImportTarget<SuppliersImportTarg
 
 /** Members (writer `MemberBulkScannerService.commitRoster`). */
 export class MembershipsImportTarget extends PartyImportTarget<MembershipsImportTargetAdapter> {
+  override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
+
   protected async write(
     rows: ImportStagingRow[],
     options: PageOptions,
