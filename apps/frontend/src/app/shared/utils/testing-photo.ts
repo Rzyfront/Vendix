@@ -15,7 +15,9 @@ export async function photoFile(
   if (transparent) {
     // Ruido en el lado visible: un PNG de bloques planos ya pesa casi nada.
     const side = ctx.getImageData(width / 2, 0, width / 2, height);
-    for (let i = 0; i < side.data.length; i += 4) side.data[i] = (i * 31) % 255;
+    for (let i = 0; i < side.data.length; i++) {
+      if (i % 4 !== 3) side.data[i] = Math.random() * 255;
+    }
     ctx.putImageData(side, width / 2, 0);
   }
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.95));
