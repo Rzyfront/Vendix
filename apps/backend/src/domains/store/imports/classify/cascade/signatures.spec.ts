@@ -1,9 +1,16 @@
 import { decisionStatus } from './decision-rule';
-import { decisiveHeaderSignature, formatSignature, headerSignature } from './signatures';
+import { decisiveHeaderSignature, formatSignature, headerSignature, isSupplierDataHeader } from './signatures';
 
 /** u2-02 · R signatures (§3.3) and the confidence × impact rule. */
 
 describe('firmas del nivel R', () => {
+  it('columnas del proveedor de un producto, con cualquier redacción (§18.4.1)', () => {
+    const supplier = ['Proveedor', 'PROVEEDORES', 'Nombre del proveedor', 'Razón social proveedor', 'NIT proveedor', 'N.I.T. del Proveedor', 'Código proveedor', 'Supplier name'];
+    expect(supplier.filter((h) => !isSupplierDataHeader(h))).toEqual([]);
+    const other = ['Costo proveedor', 'Referencia del proveedor', 'Precio proveedor', 'Marca / Proveedor', 'Código de barras proveedor', 'EAN proveedor', 'Categoría proveedor', 'Nombre', 'Vendedor', 'NIT'];
+    expect(other.filter(isSupplierDataHeader)).toEqual([]);
+  });
+
   it('formatos estándar: OFX, MT940 y UBL por su contenido', () => {
     expect(formatSignature('text', 'OFXHEADER:100\nDATA:OFXSGML')).toMatchObject({ kind: 'bank_statement', via: 'format' });
     expect(formatSignature('text', '<OFX><SIGNONMSGSRSV1>')).toMatchObject({ kind: 'bank_statement' });

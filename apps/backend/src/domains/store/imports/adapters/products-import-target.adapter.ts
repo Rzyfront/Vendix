@@ -158,8 +158,8 @@ interface ProductFieldDef {
   required?: boolean;
   max_length?: number;
   examples?: string[];
+  unit?: string;
   description?: string;
-  extra_synonyms?: string[];
 }
 
 /**
@@ -182,8 +182,7 @@ const PRODUCT_FIELD_DEFS: readonly ProductFieldDef[] = [
   { key: 'is_on_sale', label: 'En oferta', type: 'boolean' },
   { key: 'sale_price', label: 'Precio de oferta', type: 'money' },
   { key: 'tax_category_names', label: 'Impuestos', type: 'reference', description: 'Varios separados por coma; deben existir en la tienda.' },
-  { key: 'weight', label: 'Peso', type: 'number' },
-  { key: 'supplier_name', label: 'Proveedor', type: 'reference', max_length: 255, extra_synonyms: ['proveedor', 'proveedores', 'supplier', 'vendor'] },
+  { key: 'weight', label: 'Peso', type: 'number', unit: 'kg' },
   { key: 'parent_sku', label: 'SKU padre', type: 'string', max_length: 100, description: 'Convierte la fila en variante del producto con ese SKU.' },
   { key: 'row_type', label: 'Tipo de fila', type: 'string' },
   { key: 'variant_size', label: 'Talla', type: 'string' },
@@ -199,29 +198,24 @@ const PRODUCT_FIELD_DEFS: readonly ProductFieldDef[] = [
 ];
 
 export const PRODUCTS_IMPORT_FIELDS: readonly FieldSpec[] = PRODUCT_FIELD_DEFS.map(
-  ({ extra_synonyms, required, ...def }) => ({
+  ({ required, ...def }) => ({
     ...def,
     required: required ?? false,
-    synonyms: [
-      ...new Set([
-        ...((BULK_ENTITY_PROFILES.products.synonyms as Record<string, string[]>)[def.key] ?? []),
-        ...(extra_synonyms ?? []),
-      ]),
-    ],
+    synonyms: [...((BULK_ENTITY_PROFILES.products.synonyms as Record<string, string[]>)[def.key] ?? [])],
   }),
 );
 
 /**
  * References of a product row (§2.2, §4.3). Categories and brands are created
  * after the preview shows «Se creará…» (`ask_create`); taxes must exist. The
- * supplier column forms the derived `suppliers` table (u2-04 / u3-04); the
- * product–supplier link itself arrives later (e2-07).
+ * supplier is not a field of this target: its column is not loaded nor
+ * creates suppliers (§18.4.1) and the table says so in
+ * `supplier_column_not_loaded`. The product–supplier link brings it (e2-07).
  */
 export const PRODUCTS_IMPORT_RELATIONS: readonly RelationSpec[] = [
   { field: 'category_names', target: 'categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'ask_create' },
   { field: 'brand_name', target: 'brands', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
   { field: 'tax_category_names', target: 'tax_categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'error' },
-  { field: 'supplier_name', target: 'suppliers', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
 ];
 
 /** Movements of the products target (u0-03 catalogue). */
@@ -899,11 +893,6 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
             issues: [...validation.issues.filter((i) => i.code !== 'not_found_for_update'), ...extra],
           });
         }
-      }
-      if (filled(row.data, 'supplier_name')) {
-        extra.push(
-          issue('supplier_name', 'supplier_link_pending', 'El vínculo producto–proveedor llega en una próxima entrega.', 'warning'),
-        );
       }
       if (scope.movement === 'price_update') {
         if (validation.existing_id == null) {

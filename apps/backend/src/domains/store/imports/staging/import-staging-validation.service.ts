@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   isImportTargetKey,
+  type FieldSpec,
   type ImportDecisionKind,
   type ImportRowIssue,
   type ImportRowValidation,
@@ -25,13 +26,16 @@ import {
 import {
   compileLayout,
   entryRef,
+  fieldReadings,
   layoutRow,
   matchKeyOf,
   readColumnMap,
   readLayoutOps,
   readRaw,
   rowData,
+  writtenTexts,
   type CompiledLayout,
+  type FieldReading,
 } from './staging-layout';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
@@ -45,6 +49,7 @@ import {
 /** Minimal handler surface the validation needs (registry entries, F0 or v2). */
 interface ValidatingHandler {
   matchKeys: readonly (readonly string[])[];
+  fields?: readonly FieldSpec[];
   validateRows(
     rows: ImportStagingRow[],
     scope: {
@@ -62,11 +67,15 @@ interface TableValidationContext {
   table: StagingTableRecord;
   layout: CompiledLayout;
   columns: { ref: string; field: string }[];
+  /** What each field of the target expects of its cell (`rowData`). */
+  fields: ReadonlyMap<string, FieldReading>;
   handler: ValidatingHandler | null;
   lookup: ImportLookupSpec | null;
   decisions: Partial<Record<ImportDecisionKind, string>>;
   /** Resolver hits of this pass, by row id (`null` = looked up, no record). */
   hits: Map<number, ImportLookupHit | null>;
+  /** Stops a long pass between pages (`revalidateTable`). */
+  checkpoint?: () => Promise<void>;
 }
 
 const PAGE = IMPORT_LIMITS.validatePageSize;
@@ -128,9 +137,13 @@ export class ImportStagingValidationService {
     private readonly decisions: ImportStagingDecisionsService,
   ) {}
 
-  /** Whole table: after the analysis, a mapping or layout change, a move. */
-  async revalidateTable(run: StagingRunRecord, tableId: bigint): Promise<void> {
-    const ctx = await this.contextOf(run, tableId);
+  /**
+   * Whole table: after the analysis, a mapping or layout change, a move.
+   * `checkpoint` (analysis only) runs before each page and stops the work by
+   * throwing; running it again starts the table over.
+   */
+  async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
+    const ctx = { ...(await this.contextOf(run, tableId)), checkpoint };
 
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
@@ -238,6 +251,7 @@ export class ImportStagingValidationService {
       table,
       layout: compileLayout(readLayoutOps(table.layout_ops)),
       columns,
+      fields: fieldReadings(handler?.fields ?? []),
       handler,
       lookup: !ignored && target ? (IMPORT_LOOKUPS[target] ?? null) : null,
       decisions: await this.decisions.resolvedOf(run.id, tableId),
@@ -261,6 +275,7 @@ export class ImportStagingValidationService {
         take: PAGE,
       })) as StagingRowRecord[];
       if (rows.length === 0) return;
+      await ctx.checkpoint?.();
       await fn(rows);
       cursor = rows[rows.length - 1].id;
       if (rows.length < PAGE) return;
@@ -290,7 +305,7 @@ export class ImportStagingValidationService {
     const wasDropped = !!raw.layout_dropped;
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
-    const data = rowData(values, ctx.columns);
+    const data = rowData(values, ctx.columns, ctx.fields, writtenTexts(raw, ctx.layout));
     const match_key = ctx.handler ? matchKeyOf(data, ctx.handler.matchKeys) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };

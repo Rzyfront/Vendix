@@ -19,12 +19,11 @@ import type {
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
-  SUPPLIER_DOCUMENT_HEADERS,
-  SUPPLIER_NAME_HEADERS,
-  findHeader,
   formatSignature,
   decisiveHeaderSignature,
   headerSignature,
+  isSupplierDataHeader,
+  mentionsSupplier,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
 import { IMPORT_TARGET_SIGNAL_FIELDS, IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
@@ -124,27 +123,28 @@ function synonymsOf(spec: CascadeTargetSpec): Record<string, string[]> {
   return out;
 }
 
+/** Products and the targets that specialize it: their supplier columns are not loaded (§18.4.1). */
+export function isProductTarget(key: ImportTargetKey): boolean {
+  return key === 'products' || IMPORT_TARGET_SPECIALIZES[key] === 'products';
+}
+
 function score(
   spec: CascadeTargetSpec,
   columns: readonly NormalizedColumn[],
   rows: readonly NormalizedRow[],
 ): RuleCandidate {
-  // Supplier columns of a products table derive the suppliers table: they
-  // are explained, not unmapped (§5.3.1).
-  const headers0 = columns.map((c) => c.header);
-  const supplierName = findHeader(headers0, SUPPLIER_NAME_HEADERS);
-  const derivedOut =
-    spec.key === 'products' && supplierName >= 0
-      ? new Set(
-          [supplierName, findHeader(headers0, SUPPLIER_DOCUMENT_HEADERS)]
-            .filter((i) => i >= 0)
-            .map((i) => columns[i].index),
-        )
-      : new Set<number>();
-  const withData = columns.filter((c) => hasData(c.index, rows) && !derivedOut.has(c.index));
-  const headers = withData.map((c) => c.header);
+  // Supplier columns of a products table are not loaded, but they are known
+  // (§18.4.1): they never lower the coverage of the target.
+  const ofProducts = isProductTarget(spec.key);
+  const withData = columns.filter((c) => hasData(c.index, rows) && !(ofProducts && isSupplierDataHeader(c.header)));
   const byHeader = new Map(withData.map((c) => [c.header, c.index]));
   const synonyms = synonymsOf(spec);
+  const names = new Set(Object.values(synonyms).flatMap((list) => list.map((s) => headerKey(s))));
+  // «Precio proveedor» holds the word «precio» but it is not the sale price:
+  // next to a supplier word only a whole known name maps; the rest is asked.
+  const headers = withData
+    .map((c) => c.header)
+    .filter((h) => !ofProducts || !mentionsSupplier(h) || names.has(headerKey(h)));
   const mapping = mapColumnsBySynonyms(headers, synonyms);
   const mapped = new Map<number, string>();
   const exact = new Set<number>();
@@ -174,11 +174,12 @@ function isStrongCandidate(c: RuleCandidate): boolean {
 
 /** Every column of the table equals a field label or key of the target. */
 function isVendixTemplate(spec: CascadeTargetSpec, columns: readonly NormalizedColumn[]): boolean {
-  if (columns.length === 0) return false;
+  const own = isProductTarget(spec.key) ? columns.filter((c) => !isSupplierDataHeader(c.header)) : columns;
+  if (own.length === 0) return false;
   const labels = new Set(
     spec.fields.flatMap((f) => [headerKey(f.label), headerKey(f.key.replace(/_/g, ' '))]),
   );
-  return columns.every((c) => labels.has(headerKey(c.header)));
+  return own.every((c) => labels.has(headerKey(c.header)));
 }
 
 function profileFormatOps(

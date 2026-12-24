@@ -1,0 +1,712 @@
+import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { S3Service } from '@common/services/s3.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile-catalog';
+import type { CascadeTableInput } from '../classify/cascade/cascade.types';
+import { ImportSourceProfileRegistry } from '../classify/cascade/source-profiles';
+import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import type { RawTableChunk } from '../contracts/imports-contract';
+import {
+  IMPORT_FREE_TEXT_HEADER,
+  ImportExtractError,
+  ImportRowLimitError,
+  type ImportRowLimit,
+} from '../extract/tabular/tabular-limits';
+import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
+import type { ImportSourceVerification } from '../extract/tabular/tabular-source-verifier';
+import type {
+  NormalizeDeclaredColumn,
+  NormalizedColumn,
+  NormalizedRow,
+  NormalizedRowBatch,
+  NormalizedTable,
+} from '../normalize/normalize.types';
+import {
+  NORMALIZER_DEFAULT_LOCALE,
+  NORMALIZER_SAMPLE_ROWS,
+  TableNormalizer,
+  type TableNormalizerSession,
+} from '../normalize/table-normalizer';
+import { toImportRunContext } from '../runs/import-run.view';
+import type { ImportAnalysisStageKey } from '../runs/import-run-state';
+import type { StagingExtractedRow } from '../staging/import-staging-writer.service';
+import { STAGING_REPLACED_BY_KEY, isStagingTableReplaced, type StagingRunRecord } from '../staging/staging.types';
+import type { FastLaneSourceRow } from './analysis-sources';
+import { ImportAnalysisCancelledError } from './import-analysis-pipeline';
+import {
+  ImportCascadePort,
+  ImportDecisionCardsPort,
+  ImportStagingWriterPort,
+} from './import-analysis.ports';
+import { stagedRow } from './staged-cells';
+
+type Semantics = Record<string, NormalizeDeclaredColumn>;
+
+/** Visible stages of the run (the pipeline's `StageWalker`). */
+export interface AnalysisStages {
+  /** Throws on timeout or once the run left `analyzing`. */
+  checkpoint(): Promise<void>;
+  start(key: ImportAnalysisStageKey, total: number): Promise<void>;
+  advance(by: number): Promise<void>;
+  done(): Promise<void>;
+}
+
+/** One readable file with columns, already verified (E0). */
+export interface TabularSource {
+  row: FastLaneSourceRow;
+  verification: ImportSourceVerification;
+  /** Files of the run this one corrects, the nearest first. */
+  replaces: number[];
+  /** Column types its source-system profile declares, by table of the file. */
+  semantics: Map<string, Semantics>;
+}
+
+export interface SourceProblem {
+  source_id: number;
+  code: string;
+  message: string;
+}
+
+export interface TableAnalysisResult {
+  /** Files that turned out unreadable or without data while reading them. */
+  problems: SourceProblem[];
+  /** `false`: the store's staging is full; the card is open and nothing was written. */
+  fits: boolean;
+  /** The reading found more rows than a run admits; nothing was written. */
+  row_limit?: ImportRowLimit;
+}
+
+/** What the first reading keeps of a table: its columns and a sample, never the rows. */
+interface TableLayout {
+  source: TabularSource;
+  /** Key of the normalizer (`s1.t2`), to find its rows again. */
+  normalized_key: string;
+  /** Key in `import_tables` and in the row refs (`s1-t2`). */
+  table_key: string;
+  locator: string;
+  sheet_name?: string;
+  columns: NormalizedColumn[];
+  sample: NormalizedRow[];
+  rows: number;
+  last_row_number: number;
+}
+
+/** A table that goes to the staging. */
+interface StagedTable extends TableLayout {
+  id: bigint;
+}
+
+interface NormalizedPart {
+  /** Table of the extractor the rows come from. */
+  raw_key: string;
+  locator: string;
+  batches: NormalizedRowBatch[];
+  /** Only once the raw table ended. */
+  tables?: NormalizedTable[];
+  /** `RawTableChunk.native_decimals` of the raw table. */
+  native?: number[];
+}
+
+const EMPTY_FILE_MESSAGE = 'No encontramos una tabla con datos en este archivo.';
+/** Characters of the file the format signatures of R look at. */
+const HEAD_TEXT_CHARS = 4_096;
+/** Workbook inside a ZIP, by the locator of its tables («libro.xlsx · Hoja1»). */
+const ZIP_WORKBOOK = /\.(xlsx|xlsm|xls|ods) · /i;
+const HEAD_TEXT_FORMATS: readonly string[] = ['xml', 'text', 'bank'];
+
+/**
+ * Stages 3–7 of the fast lane (§3.1, §18.4) for the files with columns
+ * (Excel, CSV, JSON, XML, Word, bank statements, ZIP), without AI:
+ *
+ * 1. Reads each file by chunks and normalizes it, keeping only the columns
+ *    and a sample of every table (`classifying`).
+ * 2. Classifies ALL the tables together and persists tables, mapping and
+ *    cards (`ImportCascadeService`, `ai_disabled`).
+ * 3. Reserves the staging of the store and reads each file again, writing
+ *    its rows in chunks of ≤ 1.000 (`relating`). The job thread never holds a
+ *    whole table (§12.2).
+ * 4. Validates every table, or reconciles it with the one it corrects
+ *    (`validating`).
+ *
+ * Idempotent (§13.4): tables are upserted by `(run, source, table_key)` and
+ * the rows resume after the last one written, so a killed worker that starts
+ * again leaves the same rows. Tables «más adelante» and unsupported data are
+ * registered by the cascade and get no rows.
+ */
+@Injectable()
+export class ImportTableAnalysisService {
+  private readonly extractors = new TabularExtractorRegistry();
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly s3: S3Service,
+    private readonly profiles: ImportSourceProfileRegistry,
+    private readonly cascade: ImportCascadePort,
+    private readonly staging: ImportStagingWriterPort,
+    private readonly cards: ImportDecisionCardsPort,
+  ) {}
+
+  async analyze(
+    run: StagingRunRecord,
+    sources: readonly TabularSource[],
+    stages: AnalysisStages,
+    signal: AbortSignal,
+  ): Promise<TableAnalysisResult> {
+    const problems: SourceProblem[] = [];
+
+    // ── Stage 3 and 4: columns, then the cascade over every table at once ──
+    await stages.start('classifying', sources.length);
+    const layouts: TableLayout[] = [];
+    const heads = new Map<number, string>();
+    for (const source of sources) {
+      await stages.checkpoint();
+      try {
+        const { tables, head } = await this.readLayouts(run, source, stages, signal);
+        layouts.push(...tables);
+        if (head) heads.set(source.row.id, head);
+        if (!tables.length) {
+          problems.push({ source_id: source.row.id, code: 'file_unreadable', message: EMPTY_FILE_MESSAGE });
+        }
+      } catch (error) {
+        if (error instanceof ImportRowLimitError) {
+          return { problems, fits: true, row_limit: error.row_limit };
+        }
+        if (!(error instanceof ImportExtractError) || error.reason === 'cancelled') throw error;
+        problems.push({ source_id: source.row.id, code: error.code, message: error.message });
+      }
+      await stages.advance(1);
+    }
+    await stages.checkpoint();
+    const replaced = await this.pairReplaced(run, sources, layouts);
+    const staged = layouts.length ? await this.classify(run, layouts, heads, replaced) : [];
+    await stages.done();
+
+    // ── Stage 5: the rows ──
+    // Counted by rows: one large file must not look stuck.
+    await stages.start('relating', staged.reduce((sum, t) => sum + t.rows, 0));
+    if (staged.length && !(await this.reserve(run, sources, staged))) {
+      await stages.done();
+      return { problems, fits: false };
+    }
+    for (const source of sources) {
+      const tables = staged.filter((t) => t.source === source);
+      if (!tables.length) continue;
+      await this.writeSource(run, source, tables, stages, signal);
+    }
+    await stages.done();
+
+    // ── Stages 6 and 7 ──
+    await stages.start('validating', staged.reduce((sum, t) => sum + t.rows, 0));
+    for (const source of sources) {
+      await this.prepareSource(
+        run,
+        source,
+        staged.filter((t) => t.source === source),
+        replaced,
+        stages,
+      );
+    }
+    await stages.done();
+    return { problems, fits: true };
+  }
+
+  // ─── Reading ──────────────────────────────────────────────────────────────
+
+  private async readLayouts(
+    run: StagingRunRecord,
+    source: TabularSource,
+    stages: AnalysisStages,
+    signal: AbortSignal,
+  ): Promise<{ tables: TableLayout[]; head: string | null }> {
+    const buffer = await this.download(source);
+    let read = await this.collectLayouts(run, source, buffer, stages, signal);
+    // The declared types of a profile come from the headers of the first
+    // chunk; a table that starts later is read once more with its own.
+    if (read.redeclared) read = await this.collectLayouts(run, source, buffer, stages, signal);
+    const head = HEAD_TEXT_FORMATS.includes(source.verification.format ?? '')
+      ? buffer
+          .subarray(0, HEAD_TEXT_CHARS * 4)
+          .toString('utf8')
+          .slice(0, HEAD_TEXT_CHARS)
+      : null;
+    return { tables: read.tables, head };
+  }
+
+  private async collectLayouts(
+    run: StagingRunRecord,
+    source: TabularSource,
+    buffer: Buffer,
+    stages: AnalysisStages,
+    signal: AbortSignal,
+  ): Promise<{ tables: TableLayout[]; redeclared: boolean }> {
+    const found = new Map<string, { sample: NormalizedRow[]; seen: Set<number>; rows: number; last: number }>();
+    const tables: TableLayout[] = [];
+    let redeclared = false;
+    for await (const part of this.normalized(run, source, buffer, signal)) {
+      await stages.checkpoint();
+      for (const batch of part.batches) {
+        const entry = found.get(batch.table_key) ?? { sample: [], seen: new Set<number>(), rows: 0, last: 0 };
+        found.set(batch.table_key, entry);
+        for (const row of batch.rows) {
+          entry.rows++;
+          entry.last = row.row_number;
+          let first = false;
+          row.cells.forEach((cell, i) => {
+            if (cell.raw === '' || entry.seen.has(i)) return;
+            entry.seen.add(i);
+            first = true;
+          });
+          // Past the sample, only the first row with data of a column that
+          // looked empty: the cascade must not take it for an empty one.
+          if (first || entry.sample.length < NORMALIZER_SAMPLE_ROWS) entry.sample.push(row);
+        }
+      }
+      if (!part.tables) continue;
+      const semantics = this.semanticsOf(
+        source,
+        part.locator,
+        part.tables.map((t) => t.columns),
+        part.native,
+      );
+      if (this.declare(source, part.raw_key, semantics)) redeclared = true;
+      for (const table of part.tables) {
+        const entry = found.get(table.table_key);
+        if (!entry || !table.columns.length) continue;
+        tables.push({
+          source,
+          normalized_key: table.table_key,
+          table_key: table.table_key.replace(/\./g, '-'),
+          locator: table.locator,
+          ...(isWorkbook(source, part.locator) ? { sheet_name: sheetNameOf(part.locator) } : {}),
+          columns: table.columns,
+          sample: entry.sample,
+          rows: entry.rows,
+          last_row_number: entry.last,
+        });
+      }
+    }
+    return { tables, redeclared };
+  }
+
+  /**
+   * The file chunk by chunk, normalized. Both readings go through here with
+   * the same options, so they give the same rows with the same numbers.
+   */
+  private async *normalized(
+    run: StagingRunRecord,
+    source: TabularSource,
+    buffer: Buffer,
+    signal: AbortSignal,
+  ): AsyncGenerator<NormalizedPart> {
+    const detected = source.verification.detected;
+    if (!detected) return;
+    const meta = {
+      source_id: source.row.id,
+      file_name: source.row.file_name,
+      mime: detected.mime,
+      format: detected.format,
+      size_bytes: buffer.length,
+    };
+    const extractor = this.extractors.pick(meta);
+    if (!extractor) return;
+    const normalizer = new TableNormalizer({
+      locale: NORMALIZER_DEFAULT_LOCALE,
+      today: new Date(run.created_at).toISOString().slice(0, 10),
+    });
+    const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[] }>();
+    for await (const chunk of extractor.extract(
+      { ...meta, buffer },
+      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal },
+    )) {
+      // Free text inside a Word or a ZIP: only the AI lane reads it.
+      if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
+      let open = sessions.get(chunk.table_key);
+      if (!open) {
+        if (!source.semantics.has(chunk.table_key)) {
+          this.declare(source, chunk.table_key, this.probe(normalizer, source, chunk));
+        }
+        open = {
+          locator: chunk.locator,
+          native: chunk.native_decimals,
+          session: normalizer.session(sessionMeta(source, chunk, source.semantics.get(chunk.table_key))),
+        };
+        sessions.set(chunk.table_key, open);
+      }
+      const batches = open.session.push(chunk.rows, chunk.first_row_number, chunk.headers);
+      if (!chunk.done) {
+        yield { raw_key: chunk.table_key, locator: chunk.locator, batches };
+        continue;
+      }
+      const end = open.session.finish();
+      sessions.delete(chunk.table_key);
+      yield {
+        raw_key: chunk.table_key,
+        locator: chunk.locator,
+        batches: [...batches, ...end.batches],
+        tables: end.tables,
+        native: open.native,
+      };
+    }
+    for (const [raw_key, { session, locator, native }] of sessions) {
+      const end = session.finish();
+      yield { raw_key, locator, batches: end.batches, tables: end.tables, native };
+    }
+  }
+
+  /** Types the source-system profile declares for the headers of a first chunk. */
+  private probe(normalizer: TableNormalizer, source: TabularSource, chunk: RawTableChunk): Semantics {
+    const session = normalizer.session(sessionMeta(source, chunk));
+    session.push(chunk.rows, chunk.first_row_number, chunk.headers);
+    return this.semanticsOf(
+      source,
+      chunk.locator,
+      session.finish().tables.map((t) => t.columns),
+      chunk.native_decimals,
+    );
+  }
+
+  private semanticsOf(
+    source: TabularSource,
+    locator: string,
+    tables: readonly (readonly NormalizedColumn[])[],
+    native: readonly number[] = [],
+  ): Semantics {
+    const sheet = isWorkbook(source, locator) ? sheetNameOf(locator) : undefined;
+    const out = Object.assign(
+      {},
+      ...tables.map((columns) =>
+        sourceProfileColumnSemantics(
+          this.profiles,
+          columns.map((c) => c.header),
+          sheet,
+        ),
+      ),
+    ) as Semantics;
+    // The profile declares how its system WRITES figures; these are numbers.
+    for (const column of tables.flat()) {
+      const declared = out[column.header_key];
+      if (declared?.decimal_separator && native.includes(column.source_index)) {
+        out[column.header_key] = { ...declared, decimal_separator: '.' };
+      }
+    }
+    return out;
+  }
+
+  /** Remembers the declared types of a table; `true` when it learned something new. */
+  private declare(source: TabularSource, rawKey: string, semantics: Semantics): boolean {
+    const known = source.semantics.get(rawKey) ?? {};
+    const fresh = Object.keys(semantics).some((header) => !(header in known));
+    source.semantics.set(rawKey, { ...semantics, ...known });
+    return fresh;
+  }
+
+  private async download(source: TabularSource): Promise<Buffer> {
+    return this.s3.downloadFile(source.row.s3_key as string);
+  }
+
+  // ─── Classification ───────────────────────────────────────────────────────
+
+  /** Runs the cascade and returns the tables whose rows go to the staging. */
+  private async classify(
+    run: StagingRunRecord,
+    layouts: readonly TableLayout[],
+    heads: ReadonlyMap<number, string>,
+    replaced: ReplacedTables,
+  ): Promise<StagedTable[]> {
+    const tables: CascadeTableInput[] = layouts.map((t) => ({
+      table_id: refOf(t),
+      source_id: t.source.row.id,
+      table_key: t.table_key,
+      locator: t.locator,
+      // The files of a ZIP are read as tables.
+      format: !t.source.verification.format || t.source.verification.format === 'zip'
+        ? 'sheet'
+        : t.source.verification.format,
+      table: { columns: t.columns, rows: t.sample },
+      ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
+      ...(heads.has(t.source.row.id) ? { head_text: heads.get(t.source.row.id) } : {}),
+      ...correctsOf(t, replaced.twins.get(refOf(t))),
+    }));
+    const result = await this.cascade.run({
+      run_id: run.id,
+      run_public_id: run.public_id,
+      revision: run.revision,
+      attempt: 1,
+      store_id: run.store_id,
+      organization_id: run.organization_id,
+      user_id: run.user_id,
+      context_hint: toImportRunContext(run.context)?.module ?? null,
+      // u6-00 replaces it with the scope of the store.
+      ai_disabled: true,
+      tables,
+    });
+    // «Más adelante», unsupported and what the person left out get no rows.
+    const ids = [...result.table_ids.values()];
+    const pending = (await this.prisma.import_tables.findMany({
+      where: { id: { in: ids }, run_id: run.id, status: 'pending' },
+      select: { id: true },
+    })) as { id: bigint }[];
+    const live = new Set(pending.map((t) => t.id.toString()));
+    return layouts.flatMap((layout) => {
+      const id = result.table_ids.get(refOf(layout));
+      return id !== undefined && live.has(id.toString()) ? [{ ...layout, id }] : [];
+    });
+  }
+
+  // ─── Staging ──────────────────────────────────────────────────────────────
+
+  /** Room in the store's staging for this run with the rows about to be written. */
+  private async reserve(
+    run: StagingRunRecord,
+    sources: readonly TabularSource[],
+    staged: readonly StagedTable[],
+  ): Promise<boolean> {
+    // The other files of this run already hold their rows; what is read now
+    // and what it replaces does not count twice.
+    const mine = sources.flatMap((s) => [s.row.id, ...s.replaces]);
+    const held = await this.prisma.import_staging_rows.count({
+      where: { run_id: run.id, table: { is: { source_id: { notIn: mine } } } },
+    });
+    const fresh = staged.reduce((sum, t) => sum + t.rows, 0);
+    // The writer moves the run by itself when it is not in review yet; here
+    // the lane does it at the end, with its progress and its notice.
+    const outcome = await this.staging.reserveCapacity(
+      { ...run, status: 'needs_input', needs_input_reason: 'decisions' },
+      held + fresh,
+    );
+    return outcome.fits;
+  }
+
+  /** Second reading: the rows of each table, resuming after the last one written. */
+  private async writeSource(
+    run: StagingRunRecord,
+    source: TabularSource,
+    tables: readonly StagedTable[],
+    stages: AnalysisStages,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const open = new Map<string, { table: StagedTable; from: number; before: number; buffer: StagingExtractedRow[] }>();
+    for (const table of tables) {
+      const id = await this.staging.ensureTable(run, {
+        source_id: source.row.id,
+        table_key: table.table_key,
+        locator: table.locator.slice(0, 120),
+        layout: 'grid',
+      });
+      if (id === null) throw new ImportAnalysisCancelledError();
+      const from = await this.staging.resumeFrom(run, id);
+      if (from < table.last_row_number) open.set(table.normalized_key, { table, from, before: 0, buffer: [] });
+      else await stages.advance(table.rows);
+    }
+    if (!open.size) return;
+
+    const flush = async (entry: { table: StagedTable; before: number; buffer: StagingExtractedRow[] }) => {
+      if (!entry.buffer.length) return;
+      await stages.checkpoint();
+      const { id, table_key } = entry.table;
+      await this.staging.writeRows(run, { id, source_id: source.row.id, table_key }, entry.buffer);
+      // The rows a killed attempt had written count as done too.
+      await stages.advance(entry.before + entry.buffer.length);
+      entry.before = 0;
+      entry.buffer = [];
+    };
+    const buffer = await this.download(source);
+    for await (const part of this.normalized(run, source, buffer, signal)) {
+      for (const batch of part.batches) {
+        const entry = open.get(batch.table_key);
+        if (!entry) continue;
+        for (const row of batch.rows) {
+          if (row.row_number <= entry.from) {
+            entry.before++;
+            continue;
+          }
+          entry.buffer.push({ row_number: row.row_number, ...stagedRow(row, entry.table.columns) });
+          if (entry.buffer.length >= IMPORT_LIMITS.stagingWriteChunkRows) await flush(entry);
+        }
+      }
+    }
+    for (const entry of open.values()) await flush(entry);
+  }
+
+  // ─── Validation and corrected files ───────────────────────────────────────
+
+  private async prepareSource(
+    run: StagingRunRecord,
+    source: TabularSource,
+    tables: readonly StagedTable[],
+    replaced: ReplacedTables,
+    stages: AnalysisStages,
+  ): Promise<void> {
+    const left = new Map((replaced.old.get(source.row.id) ?? []).map((t) => [t.id.toString(), t]));
+    const checkpoint = () => stages.checkpoint();
+    for (const table of tables) {
+      await checkpoint();
+      const twins = replaced.twins.get(refOf(table)) ?? [];
+      for (const twin of twins) {
+        await this.staging.reconcileCorrectedTable(run, twin.id, table.id, checkpoint);
+        left.delete(twin.id.toString());
+      }
+      if (!twins.length) await this.staging.prepareTable(run, table.id, checkpoint);
+      await stages.advance(table.rows);
+    }
+    // Sheets the corrected file no longer has leave the run with the old file.
+    for (const table of left.values()) await this.retire(run, table, tables[0]?.id ?? null);
+  }
+
+  /**
+   * The live tables of the files each readable source corrects, and which
+   * table of the new file takes the place of each one. What the person wrote
+   * by hand is not part of the old file: it stays.
+   */
+  private async pairReplaced(
+    run: StagingRunRecord,
+    sources: readonly TabularSource[],
+    layouts: readonly TableLayout[],
+  ): Promise<ReplacedTables> {
+    const out: ReplacedTables = { old: new Map(), twins: new Map() };
+    for (const source of sources) {
+      const fresh = layouts.filter((t) => t.source === source);
+      if (!source.replaces.length || !fresh.length) continue;
+      const rows = (await this.prisma.import_tables.findMany({
+        where: { run_id: run.id, source_id: { in: [source.row.id, ...source.replaces] }, is_manual: false },
+        select: { id: true, source_id: true, table_key: true, locator: true, column_map: true, decided_by: true },
+        orderBy: { id: 'asc' },
+      })) as ReplacedTable[];
+      const keyOf = new Map(
+        rows.filter((t) => t.source_id === source.row.id).map((t) => [t.id.toString(), t.table_key]),
+      );
+      const old = rows.filter((t) => t.source_id !== source.row.id);
+      out.old.set(source.row.id, old.filter((t) => !isStagingTableReplaced(t)));
+      // The nearest correction first.
+      for (const id of source.replaces) {
+        const before = old.filter((t) => t.source_id === id);
+        // A killed worker had already moved some tables: those pairs are taken.
+        const taken = new Set(before.map((t) => keyOf.get(replacedBy(t) ?? '')));
+        const pairs = pairTables(
+          fresh.filter((t) => !taken.has(t.table_key)),
+          before.filter((t) => !isStagingTableReplaced(t)),
+        );
+        for (const [table, twin] of pairs) out.twins.set(refOf(table), [...(out.twins.get(refOf(table)) ?? []), twin]);
+      }
+    }
+    return out;
+  }
+
+  private async retire(run: StagingRunRecord, table: ReplacedTable, by: bigint | null): Promise<void> {
+    await this.prisma.import_staging_rows.deleteMany({ where: { run_id: run.id, table_id: table.id } });
+    await this.prisma.import_tables.updateMany({
+      where: { id: table.id, run_id: run.id },
+      data: {
+        status: 'skipped',
+        decided_by: {
+          ...(table.decided_by && typeof table.decided_by === 'object' ? table.decided_by : {}),
+          [STAGING_REPLACED_BY_KEY]: by === null ? 'none' : by.toString(),
+        } as Prisma.InputJsonValue,
+      },
+    });
+    await this.cards.obsoleteTable(run.id, table.id);
+  }
+}
+
+interface ReplacedTable {
+  id: bigint;
+  source_id: number;
+  table_key: string;
+  locator: string | null;
+  column_map: unknown;
+  decided_by: unknown;
+}
+
+interface ReplacedTables {
+  /** Live tables of the files a source corrects, by id of that source. */
+  old: Map<number, ReplacedTable[]>;
+  /** Tables each new table takes the place of (`refOf`), the nearest correction first. */
+  twins: Map<string, ReplacedTable[]>;
+}
+
+const refOf = (t: TableLayout): string => `${t.source.row.id}:${t.table_key}`;
+
+function replacedBy(table: ReplacedTable): string | null {
+  const value = (table.decided_by as Record<string, unknown> | null)?.[STAGING_REPLACED_BY_KEY];
+  return typeof value === 'string' ? value : null;
+}
+
+/** Header keys of a stored table, in column order (the parts of a split are not columns of the file). */
+function oldHeaders(table: ReplacedTable): string[] {
+  return (Array.isArray(table.column_map) ? (table.column_map as Record<string, unknown>[]) : [])
+    .filter((c) => typeof c?.column_index === 'number')
+    .map((c) => headerKey(String(c.header ?? '')));
+}
+
+const newHeaders = (table: TableLayout): string[] => table.columns.map((c) => c.header_key);
+
+/**
+ * Which table of the corrected file is each old one. The position in the
+ * file (`table_key`) comes last: a sheet added in front moves all the others.
+ */
+function pairTables(
+  fresh: readonly TableLayout[],
+  old: readonly ReplacedTable[],
+): [TableLayout, ReplacedTable][] {
+  const sameHeaders = (n: TableLayout, o: ReplacedTable) => newHeaders(n).join('|') === oldHeaders(o).join('|');
+  const sameSheet = (n: TableLayout, o: ReplacedTable) => n.sheet_name !== undefined && n.locator.slice(0, 120) === o.locator;
+  const rules: ((n: TableLayout, o: ReplacedTable) => boolean)[] = [
+    (n, o) => sameSheet(n, o) && sameHeaders(n, o),
+    sameHeaders,
+    sameSheet,
+    (n, o) => n.table_key === o.table_key,
+  ];
+  const pairs: [TableLayout, ReplacedTable][] = [];
+  const free = { fresh: [...fresh], old: [...old] };
+  for (const rule of rules) {
+    for (const table of [...free.fresh]) {
+      const twin = free.old.find((o) => rule(table, o));
+      if (!twin) continue;
+      pairs.push([table, twin]);
+      free.fresh.splice(free.fresh.indexOf(table), 1);
+      free.old.splice(free.old.indexOf(twin), 1);
+    }
+  }
+  return pairs;
+}
+
+/**
+ * The table whose choices the new one starts from: its nearest twin, only
+ * when they share at least half of their columns. Another list under the same
+ * sheet name or position gets its own reading.
+ */
+function correctsOf(table: TableLayout, twins: readonly ReplacedTable[] = []): Pick<CascadeTableInput, 'corrects'> {
+  const headers = new Set(newHeaders(table));
+  const twin = twins.find((t) => {
+    const before = new Set(oldHeaders(t));
+    const shared = [...before].filter((h) => headers.has(h)).length;
+    return shared > 0 && shared * 2 >= Math.min(before.size, headers.size);
+  });
+  return twin ? { corrects: twin.id } : {};
+}
+
+/** Spreadsheets, also inside a ZIP: SheetJS renders their cells in en-US. */
+function isWorkbook(source: TabularSource, locator: string): boolean {
+  const { detected } = source.verification;
+  if (detected?.detected_class === 'zip') return ZIP_WORKBOOK.test(locator);
+  return detected?.detected_class === 'sheet' && detected.sheetFormat !== 'csv';
+}
+
+/** Name of the sheet: a ZIP prefixes it with its file («libro.xlsx · Hoja1»). */
+function sheetNameOf(locator: string): string {
+  return locator.replace(/^.*?\.(?:xlsx|xlsm|xls|ods) · /i, '');
+}
+
+function sessionMeta(source: TabularSource, chunk: RawTableChunk, semantics?: Semantics) {
+  const workbook = isWorkbook(source, chunk.locator);
+  return {
+    table_key: chunk.table_key,
+    locator: chunk.locator,
+    ...(chunk.headers ? { headers: chunk.headers } : {}),
+    ...(chunk.merges?.length ? { merges: chunk.merges } : {}),
+    ...(workbook ? { text_rendering: 'sheetjs' as const } : {}),
+    ...(semantics && Object.keys(semantics).length ? { column_semantics: semantics } : {}),
+  };
+}

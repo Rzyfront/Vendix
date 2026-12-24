@@ -47,6 +47,12 @@ export interface CascadeTableInput {
    * the format signatures of R only. Never stored nor sent to K.
    */
   head_text?: string;
+  /**
+   * Table of the file this one corrects (`import_tables.id`): what the
+   * person decided there (module, movement, columns, «No importar») is their
+   * answer here too.
+   */
+  corrects?: bigint;
 }
 
 /** One run handed to the cascade. */
@@ -188,18 +194,6 @@ export interface CascadeCacheHit {
   remembered_at: string;
 }
 
-/** A table derived from a column of another one (Proveedor → suppliers). */
-export interface CascadeDerivation {
-  /** `table_id` of the table the column belongs to. */
-  from_table_id: string;
-  /** Header of the column(s) whose distinct values form the table. */
-  from_columns: string[];
-  /** Fields of the derived target matched against existing records, in order. */
-  match_by: string[];
-  /** What happens to a value without a match. */
-  on_missing: 'create';
-}
-
 /**
  * One column of `column_map` (§4: `{column_index, header, field, confidence,
  * decided_by}`). `column_index: null` for the second column of an accepted
@@ -227,7 +221,10 @@ export interface CascadeTableResult {
   source_system?: string;
   /** One entry per column, in column order (`field: null` = ignored / open). */
   column_map: CascadeColumnDecision[];
-  /** Resolved `format` answers, applied deterministically by u2-04. */
+  /**
+   * Resolved `format` answers, applied deterministically by u2-04, plus the
+   * order a still doubtful date column was read with.
+   */
   format_ops: CascadeFormatOp[];
   /** Columns flagged «Formato dudoso» that no level resolved. */
   doubtful_columns: string[];
@@ -237,8 +234,9 @@ export interface CascadeTableResult {
   unsupported_kind?: ImportUnsupportedKind;
   decisions: CascadeDecisionDraft[];
   notices: CascadeNotice[];
+  /** Columns with data the `supplier_column_not_loaded` notice is about. */
+  supplier_columns?: number[];
   cache_hit?: CascadeCacheHit;
-  derived?: CascadeDerivation;
   /** The masked payload sent to K for this table, if any (D8, §3.4 rule 12). */
   classifier_payload: ClassifierPayload | null;
   classifier_payload_sha256: string | null;

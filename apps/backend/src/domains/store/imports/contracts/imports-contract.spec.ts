@@ -533,13 +533,14 @@ describe('imports contracts v2 · catálogos (§5)', () => {
     expect(IMPORT_UNSUPPORTED_KINDS).toContain('payroll_history');
     const contract = read(SHARED_FILES[0].canonical);
     expect(contract.match(/export const IMPORT_UNSUPPORTED_KINDS\b/g)).toHaveLength(1);
-    // No other file of the importer redefines the list.
+    // No other file of the importer redefines the list (a rule that answers
+    // with one of its kinds, `kind: 'payroll_history'`, is a use of it).
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
         if (statSync(path).isDirectory()) walk(path);
-        else if (path.endsWith('.ts') && !path.includes('/contracts/') && readFileSync(path, 'utf8').includes("'payroll_history'")) offenders.push(path);
+        else if (path.endsWith('.ts') && !path.includes('/contracts/') && /(?<!\bkind: )'payroll_history'/.test(readFileSync(path, 'utf8'))) offenders.push(path);
       }
     };
     walk(join(__dirname, '..'));
@@ -995,5 +996,9 @@ describe('imports contracts v2 · formas (§3.5, §14.12)', () => {
     ))
       chunks.push(chunk);
     expect(chunks).toHaveLength(1);
+    // u6-24: the merged ranges are optional, an extractor without them still fits.
+    expect(chunks[0].merges).toBeUndefined();
+    const merged: RawTableChunk = { ...chunks[0], merges: [{ first_row: 2, last_row: 4, first_col: 0, last_col: 0 }] };
+    expect(merged.merges).toHaveLength(1);
   });
 });

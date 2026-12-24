@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_LIMITS,
@@ -23,8 +24,25 @@ import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository, type StagingInsertRow } from './import-staging.repository';
-import { readRaw } from './staging-layout';
-import { STAGING_REPLACED_BY_KEY, type StagingRowDoubt, type StagingRowRecord, type StagingRunRecord, type StagingTableRecord } from './staging.types';
+import {
+  columnsByHeader,
+  compileLayout,
+  fileCells,
+  movedRef,
+  readColumnMap,
+  readLayoutOps,
+  readRaw,
+  type CompiledLayout,
+} from './staging-layout';
+import {
+  STAGING_REPLACED_BY_KEY,
+  type StagingRaw,
+  type StagingRowDoubt,
+  type StagingRowRecord,
+  type StagingRowUpdate,
+  type StagingRunRecord,
+  type StagingTableRecord,
+} from './staging.types';
 
 /** Statuses in which the analysis may still write staging rows. */
 const WRITABLE: readonly ImportRunStatus[] = ['analyzing'];
@@ -36,11 +54,43 @@ export function stagingRowRef(sourceId: number, tableKey: string, rowNumber: num
     : importSheetRowRef(sourceId, tableKey, rowNumber);
 }
 
+/** What the person did to a row of the replaced table, in the columns of the new one. */
+interface CarriedRow {
+  edits: Record<string, string>;
+  edited: boolean;
+  excluded: boolean;
+}
+
+/**
+ * Columns the corrected table shares with the one it replaces, old position →
+ * new one. `null` when they share less than half: it is another list, and its
+ * rows have nothing to do with the old ones.
+ */
+function sharedColumns(
+  oldTable: StagingTableRecord,
+  newTable: StagingTableRecord,
+  widths: { before: number; after: number },
+): Map<number, number> | null {
+  const entries = (table: StagingTableRecord) =>
+    readColumnMap(table.column_map).filter((c) => typeof c.column_index === 'number');
+  const [before, after] = [entries(oldTable), entries(newTable)];
+  const at = columnsByHeader(
+    before,
+    after.map((c) => ({ index: c.column_index as number, header_key: headerKey(String(c.header ?? '')) })),
+  );
+  // Columns neither map names stay in their place.
+  const named = new Set([...before, ...after].map((c) => c.column_index));
+  for (let i = 0; i < Math.min(widths.before, widths.after); i++) if (!named.has(i)) at.set(i, i);
+  return at.size > 0 && at.size * 2 >= Math.min(widths.before, widths.after) ? at : null;
+}
+
 /** One extracted row handed to the writer. */
 export interface StagingExtractedRow {
   /** 1-based, stable across retries (the idempotency key with the table). */
   row_number: number;
   cells: string[];
+  /** Text of the file where `cells` holds a reading of it (`StagingRaw.file`). */
+  file?: Record<string, string>;
   page?: number;
   row_in_page?: number;
   confidence?: number | null;
@@ -138,6 +188,7 @@ export class ImportStagingWriterService {
           group_key: row_ref,
           raw: {
             cells: r.cells.map((c) => (c == null ? '' : String(c))),
+            ...(r.file ? { file: r.file } : {}),
             ...(r.doubt ? { doubt: { code: r.doubt.code, message: r.doubt.message } } : {}),
           },
           extraction_confidence: r.confidence ?? null,
@@ -155,8 +206,8 @@ export class ImportStagingWriterService {
    * `suggested_by`, applied here like the manual ones —, resolves relations by batches,
    * finds in-file duplicates in SQL and validates in pages of 500.
    */
-  async prepareTable(run: StagingRunRecord, tableId: bigint): Promise<void> {
-    await this.validation.revalidateTable(run, tableId);
+  async prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
+    await this.validation.revalidateTable(run, tableId, checkpoint);
   }
 
   /**
@@ -190,11 +241,16 @@ export class ImportStagingWriterService {
   /**
    * A corrected file uploaded to the same run (§7.6): its rows replace the
    * old table's. Rows that did not change keep the person's edits and
-   * exclusions (matched by `match_key`, else by `row_number`); the old table
+   * exclusions, and the rows they added by hand come along; the old table
    * leaves the run (`skipped`, `decided_by.replaced_by`, rows deleted) and the
-   * preview no longer serves it.
+   * preview no longer serves it. Safe to run again after a killed worker.
    */
-  async reconcileCorrectedTable(run: StagingRunRecord, oldTableId: bigint, newTableId: bigint): Promise<number> {
+  async reconcileCorrectedTable(
+    run: StagingRunRecord,
+    oldTableId: bigint,
+    newTableId: bigint,
+    checkpoint?: () => Promise<void>,
+  ): Promise<number> {
     const [oldTable, newTable] = (await Promise.all([
       this.prisma.import_tables.findFirst({ where: { id: oldTableId, run_id: run.id } }),
       this.prisma.import_tables.findFirst({ where: { id: newTableId, run_id: run.id } }),
@@ -202,73 +258,25 @@ export class ImportStagingWriterService {
     if (!oldTable || !newTable) return 0;
     // Same mapping as the table it replaces, unless the analysis decided one.
     if (!Array.isArray(newTable.column_map) || newTable.column_map.length === 0) {
+      const inherited = {
+        target_key: oldTable.target_key,
+        movement: oldTable.movement,
+        column_map: oldTable.column_map ?? [],
+        layout_ops: oldTable.layout_ops ?? null,
+      };
+      Object.assign(newTable, inherited);
       await this.prisma.import_tables.updateMany({
         where: { id: newTableId, run_id: run.id },
         data: {
-          target_key: oldTable.target_key,
-          movement: oldTable.movement,
-          column_map: (oldTable.column_map ?? []) as Prisma.InputJsonValue,
-          layout_ops: (oldTable.layout_ops ?? Prisma.DbNull) as Prisma.InputJsonValue,
+          ...inherited,
+          column_map: inherited.column_map as Prisma.InputJsonValue,
+          layout_ops: (inherited.layout_ops ?? Prisma.DbNull) as Prisma.InputJsonValue,
         },
       });
     }
-    await this.validation.revalidateTable(run, newTableId);
+    const kept = await this.carryRows(run, oldTable, newTable);
+    await this.validation.revalidateTable(run, newTableId, checkpoint);
 
-    const keyOf = (r: StagingRowRecord) => r.match_key ?? `#${r.row_number}`;
-    const carried = new Map<string, StagingRowRecord>();
-    let cursor: bigint | null = null;
-    for (;;) {
-      const page = (await this.prisma.import_staging_rows.findMany({
-        where: {
-          run_id: run.id,
-          table_id: oldTableId,
-          OR: [{ edited: true }, { excluded: true }],
-          ...(cursor !== null ? { id: { gt: cursor } } : {}),
-        },
-        orderBy: { id: 'asc' },
-        take: IMPORT_LIMITS.validatePageSize,
-      })) as StagingRowRecord[];
-      for (const r of page) carried.set(keyOf(r), r);
-      if (page.length < IMPORT_LIMITS.validatePageSize) break;
-      cursor = page[page.length - 1].id;
-    }
-
-    let kept = 0;
-    if (carried.size) {
-      const touched: bigint[] = [];
-      cursor = null;
-      for (;;) {
-        const page = (await this.prisma.import_staging_rows.findMany({
-          where: { run_id: run.id, table_id: newTableId, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
-          orderBy: { id: 'asc' },
-          take: IMPORT_LIMITS.validatePageSize,
-        })) as StagingRowRecord[];
-        for (const r of page) {
-          const old = carried.get(keyOf(r));
-          if (!old) continue;
-          const oldRaw = readRaw(old.raw);
-          const newRaw = readRaw(r.raw);
-          // A row the corrected file changed starts over.
-          if (JSON.stringify(oldRaw.cells) !== JSON.stringify(newRaw.cells)) continue;
-          await this.prisma.import_staging_rows.updateMany({
-            where: { id: r.id, run_id: run.id },
-            data: {
-              raw: { ...newRaw, edits: oldRaw.edits ?? {} } as unknown as Prisma.InputJsonValue,
-              edited: old.edited,
-              excluded: old.excluded,
-              ...(old.excluded ? { status: 'excluded' } : {}),
-            },
-          });
-          touched.push(r.id);
-          kept++;
-        }
-        if (page.length < IMPORT_LIMITS.validatePageSize) break;
-        cursor = page[page.length - 1].id;
-      }
-      for (let i = 0; i < touched.length; i += IMPORT_LIMITS.validatePageSize) {
-        await this.validation.revalidateRows(run, newTableId, touched.slice(i, i + IMPORT_LIMITS.validatePageSize));
-      }
-    }
     // The old table leaves the run: its rows go (they would weigh twice in the
     // store budget and in the row cap) and it stays only as a trace.
     await this.prisma.import_staging_rows.deleteMany({ where: { run_id: run.id, table_id: oldTableId } });
@@ -284,6 +292,156 @@ export class ImportStagingWriterService {
     });
     await this.decisions.obsoleteTable(run.id, oldTableId);
     return kept;
+  }
+
+  /**
+   * Takes what the person did to the rows of `oldTable` to the same rows of
+   * `newTable`. Two rows are the same when the file says the same in every
+   * column both versions have, found by header: never by the text the staging
+   * reads (one more row can change how a whole column is read) nor by
+   * `match_key` (it already includes the edits). Equal rows pair in order.
+   */
+  private async carryRows(run: StagingRunRecord, oldTable: StagingTableRecord, newTable: StagingTableRecord): Promise<number> {
+    const tenant = this.access.tenantOf(run);
+    const before = { layout: compileLayout(readLayoutOps(oldTable.layout_ops)), where: { run_id: run.id, table_id: oldTable.id } };
+    const after = { layout: compileLayout(readLayoutOps(newTable.layout_ops)), where: { run_id: run.id, table_id: newTable.id } };
+    const width = await this.repo.maxWidth(tenant, run.id, newTable.id);
+    const at = sharedColumns(oldTable, newTable, {
+      before: (await this.repo.maxWidth(tenant, run.id, oldTable.id)) - before.layout.merges.length,
+      after: width - after.layout.merges.length,
+    });
+    if (!at) return 0;
+    const pairs = [...at];
+    /** Shared content of a row; `null` for a row added by hand (the file says nothing in it). */
+    const contentOf = (raw: StagingRaw, layout: CompiledLayout, columns: readonly number[]): string | null => {
+      const cells = fileCells(raw, layout);
+      return cells.every((c) => c === '') ? null : JSON.stringify(columns.map((i) => cells[i] ?? ''));
+    };
+    const oldContent = (raw: StagingRaw) => contentOf(raw, before.layout, pairs.map(([from]) => from));
+    const newContent = (raw: StagingRaw) => contentOf(raw, after.layout, pairs.map(([, to]) => to));
+    const carriedOf = (row: StagingRowRecord, raw: StagingRaw): CarriedRow | null => {
+      const edits: Record<string, string> = {};
+      for (const [ref, value] of Object.entries(raw.edits ?? {})) {
+        const next = movedRef(ref, at);
+        if (next !== null) edits[next] = value;
+      }
+      const edited = Object.keys(edits).length > 0;
+      // A row a layout op removed was not left out by the person.
+      const excluded = row.excluded && !raw.layout_dropped;
+      return edited || excluded ? { edits, edited, excluded } : null;
+    };
+
+    // Only the contents worth following stay in memory.
+    const contents = new Set<string>();
+    const added = new Map<string, CarriedRow>();
+    await this.eachPage({ ...before.where, OR: [{ edited: true }, { excluded: true }] }, (rows) => {
+      for (const row of rows) {
+        const raw = readRaw(row.raw);
+        const carried = carriedOf(row, raw);
+        if (!carried) continue;
+        const content = oldContent(raw);
+        if (content !== null) contents.add(content);
+        else if (carried.edited) added.set(row.row_ref, carried);
+      }
+    });
+    if (!contents.size && !added.size) return 0;
+
+    const seen = new Map<string, number>();
+    /** Content plus its turn among the equal rows. */
+    const turnOf = (content: string | null): string | null => {
+      if (content === null || !contents.has(content)) return null;
+      const turn = (seen.get(content) ?? 0) + 1;
+      seen.set(content, turn);
+      return `${turn}|${content}`;
+    };
+    const carriedRows = new Map<string, CarriedRow>();
+    if (contents.size) {
+      await this.eachPage(before.where, (rows) => {
+        for (const row of rows) {
+          const raw = readRaw(row.raw);
+          const turn = turnOf(oldContent(raw));
+          const carried = turn === null ? null : carriedOf(row, raw);
+          if (turn !== null && carried) carriedRows.set(turn, carried);
+        }
+      });
+      seen.clear();
+    }
+
+    let kept = 0;
+    let last = 0;
+    /** Rows by hand a killed attempt had already brought. */
+    const brought = new Set<string>();
+    await this.eachPage(after.where, async (rows) => {
+      const matched: { row: StagingRowRecord; raw: StagingRaw; carried: CarriedRow }[] = [];
+      for (const row of rows) {
+        last = row.row_number;
+        const raw = readRaw(row.raw);
+        if (raw.added_from !== undefined) brought.add(raw.added_from);
+        const turn = turnOf(newContent(raw));
+        const carried = turn === null ? undefined : carriedRows.get(turn);
+        if (carried) matched.push({ row, raw, carried });
+      }
+      await this.repo.updateRows(
+        tenant,
+        run.id,
+        matched.map(
+          ({ row, raw, carried }): StagingRowUpdate => ({
+            id: row.id,
+            raw: { ...raw, edits: carried.edits },
+            excluded: carried.excluded,
+            ...(carried.excluded ? { status: 'excluded' as const } : {}),
+          }),
+        ),
+      );
+      await this.markEdited(run, matched.filter((m) => m.carried.edited).map((m) => m.row.id));
+      kept += matched.length;
+    });
+
+    const pending = [...added].filter(([ref]) => !brought.has(ref));
+    for (let i = 0; i < pending.length; i += IMPORT_LIMITS.validatePageSize) {
+      const chunk = pending.slice(i, i + IMPORT_LIMITS.validatePageSize).map(([added_from, carried]): StagingInsertRow => {
+        const row_number = ++last;
+        const row_ref = stagingRowRef(newTable.source_id, newTable.table_key, row_number);
+        const cells = Array<string>(Math.max(1, width)).fill('');
+        return { row_ref, row_number, group_key: row_ref, raw: { cells, edits: carried.edits, added_from } };
+      });
+      await this.repo.insertChunk(tenant, run.id, newTable.id, chunk, WRITABLE);
+    }
+    if (added.size) {
+      await this.eachPage(after.where, async (rows) => {
+        const mine = rows.flatMap((row) => {
+          const carried = added.get(readRaw(row.raw).added_from ?? '');
+          return carried ? [{ row, carried }] : [];
+        });
+        const excluded = mine.filter((m) => m.carried.excluded);
+        await this.repo.updateRows(tenant, run.id, excluded.map((m) => ({ id: m.row.id, excluded: true, status: 'excluded' as const })));
+        await this.markEdited(run, mine.map((m) => m.row.id));
+      });
+    }
+    return kept + added.size;
+  }
+
+  private async markEdited(run: StagingRunRecord, ids: bigint[]): Promise<void> {
+    if (!ids.length) return;
+    await this.prisma.import_staging_rows.updateMany({ where: { run_id: run.id, id: { in: ids } }, data: { edited: true } });
+  }
+
+  /** The rows of `where`, by pages, in the order of the file. */
+  private async eachPage(
+    where: Prisma.import_staging_rowsWhereInput,
+    fn: (rows: StagingRowRecord[]) => void | Promise<void>,
+  ): Promise<void> {
+    let last = 0;
+    for (;;) {
+      const page = (await this.prisma.import_staging_rows.findMany({
+        where: { ...where, row_number: { gt: last } },
+        orderBy: { row_number: 'asc' },
+        take: IMPORT_LIMITS.validatePageSize,
+      })) as StagingRowRecord[];
+      if (page.length) await fn(page);
+      if (page.length < IMPORT_LIMITS.validatePageSize) return;
+      last = page[page.length - 1].row_number;
+    }
   }
 
   /** `analyzing` / review → `needs_input(decisions)` (compare-and-set). */

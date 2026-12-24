@@ -45,10 +45,11 @@ import {
   VENDIX_TEMPLATE_SYSTEM,
   defaultMovement,
   forcedTargetRule,
+  isProductTarget,
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { SUPPLIER_DOCUMENT_HEADERS, SUPPLIER_NAME_HEADERS, findHeader } from './signatures';
+import { isSupplierDataHeader } from './signatures';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
@@ -95,7 +96,7 @@ interface ColumnState {
   field: string | null;
   decided_by: Decider;
   confidence: number | null;
-  /** Pre-decided outside the target (derived supplier columns, empty columns). */
+  /** Pre-decided outside the target (supplier columns of products, empty columns). */
   fixed?: boolean;
 }
 
@@ -127,7 +128,8 @@ interface WorkTable {
   forced?: CascadeTableResult['status'];
   forcedKind?: string;
   payload: ReturnType<typeof buildClassifierPayload> | null;
-  supplierColumns: { name: number; document: number };
+  /** Indexes of the columns that name a supplier (§18.4.1). */
+  supplierColumns: number[];
 }
 
 function hasData(index: number, rows: readonly NormalizedRow[]): boolean {
@@ -201,6 +203,8 @@ export class ImportCascadeService {
       organization_id: input.organization_id,
       user_id: input.user_id,
     };
+    // A corrected file starts from what the person decided in the old one.
+    if (this.persistence) await this.persistence.inheritCorrected(ref, input.tables);
     // A re-analysis classifies the tables whose target the person already
     // chose for THAT target (movement, columns, format), never another one.
     let effective = input;
@@ -242,7 +246,8 @@ export class ImportCascadeService {
         store_id: input.store_id,
         organization_id: input.organization_id,
         headers: table.headers,
-        format: table.format,
+        // The files inside a ZIP are looked up as the sheets they are.
+        format: table.format === 'zip' ? 'sheet' : table.format,
         target_key: table.target_key,
         movement: table.movement,
         columns,
@@ -390,8 +395,7 @@ export class ImportCascadeService {
     // ── Assemble (U for what is left) ──
     for (const w of work) {
       const index = results.findIndex((r) => r.table_id === w.input.table_id);
-      const assembled = this.assemble(results[index], w, input, specs);
-      results.splice(index, 1, ...assembled);
+      results[index] = this.assemble(results[index], w, input, specs);
     }
 
     return { tables: results, k, ...(kStopped ? { k_stopped: kStopped } : {}) };
@@ -456,13 +460,7 @@ export class ImportCascadeService {
       if (!dataColumns.includes(column.index))
         state.set(column.index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
     }
-    const headers = columns.map((c) => c.header);
-    // `findHeader` returns the array position; the column keeps its own index.
-    const indexAt = (position: number) => (position >= 0 ? columns[position].index : -1);
-    const supplierColumns = {
-      name: indexAt(findHeader(headers, SUPPLIER_NAME_HEADERS)),
-      document: indexAt(findHeader(headers, SUPPLIER_DOCUMENT_HEADERS)),
-    };
+    const supplierColumns = columns.filter((c) => isSupplierDataHeader(c.header)).map((c) => c.index);
     const w: WorkTable = {
       input,
       columns,
@@ -516,11 +514,12 @@ export class ImportCascadeService {
     w.target = target;
     w.targetBy = by;
     w.targetConfidence = confidence;
-    // Supplier columns of a products table derive the suppliers table
-    // (§5.3.1); suppliers need a name, so a lone «NIT proveedor» does not.
-    if (target === 'products' && w.supplierColumns.name >= 0 && specs.some((s) => s.key === 'suppliers')) {
-      for (const index of [w.supplierColumns.name, w.supplierColumns.document]) {
-        if (index >= 0) w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
+    // §18.4.1: the supplier of a product is not loaded from its column (no
+    // suppliers table is derived from it). The columns stay unmapped, without
+    // a card, and the table says how to load suppliers.
+    if (isProductTarget(target)) {
+      for (const index of w.supplierColumns) {
+        w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
       }
     }
   }
@@ -698,7 +697,7 @@ export class ImportCascadeService {
     w: WorkTable,
     input: CascadeRunInput,
     specs: readonly CascadeTargetSpec[],
-  ): CascadeTableResult[] {
+  ): CascadeTableResult {
     const result: CascadeTableResult = { ...base, decisions: [], notices: [] };
     if (w.payload) {
       result.classifier_payload = w.payload;
@@ -722,7 +721,7 @@ export class ImportCascadeService {
           const out = this.deferredResult(result, kind, entry, 'classifier');
           out.target.confidence = confidence;
           out.decisions = [this.kindCard(specs, value, 'classifier', confidence)];
-          return [out];
+          return out;
         }
         if (entry) kindSuggestion = { value, confidence };
       }
@@ -732,7 +731,7 @@ export class ImportCascadeService {
           const out = this.unsupportedResult(result, kind, 'classifier');
           out.target.confidence = confidence;
           out.decisions = [this.kindCard(specs, value, 'classifier', confidence)];
-          return [out];
+          return out;
         }
         if (isImportUnsupportedKind(kind)) kindSuggestion = { value, confidence };
       }
@@ -1024,6 +1023,15 @@ export class ImportCascadeService {
       result.doubtful_columns.push(doubt.header);
     }
 
+    // A date column nobody ordered is staged in the order it was read with;
+    // that order travels as a suggestion, so its dates are always ISO in the
+    // preview and whoever knows better only changes the order (§7.7).
+    for (const doubt of w.doubts) {
+      if (doubt.kind !== 'date_order' || formatOps.some((op) => op.column_index === doubt.index)) continue;
+      const order = w.columns.find((c) => c.index === doubt.index)?.date_order;
+      if (order) formatOps.push({ op: 'date_order', column: doubt.header, column_index: doubt.index, order });
+    }
+
     result.column_map = columnMap;
     result.format_ops = formatOps;
 
@@ -1051,14 +1059,13 @@ export class ImportCascadeService {
     }
     if (result.doubtful_columns.length) notices.push({ key: IMPORT_CASCADE_NOTICES.doubtfulFormat });
 
-    const out: CascadeTableResult[] = [result];
-    const derived = this.derivedSuppliers(result, w, specs);
-    if (derived) {
-      notices.push({ key: IMPORT_CASCADE_NOTICES.productSupplierLinkLater });
-      out.push(derived);
+    const suppliers = w.target && isProductTarget(w.target) ? w.supplierColumns.filter((index) => w.dataColumns.includes(index)) : [];
+    if (suppliers.length) {
+      notices.push({ key: IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded });
+      result.supplier_columns = suppliers;
     }
     result.notices = notices;
-    return out;
+    return result;
   }
 
   /** The second column of an accepted split, mapped by the target's synonyms. */
@@ -1126,58 +1133,5 @@ export class ImportCascadeService {
         chosen_by: null,
       });
     }
-  }
-
-  /**
-   * A products table with a «Proveedor» column derives a suppliers table:
-   * its distinct values are matched by NIT or name, or created (§5.3.1). The
-   * product–supplier link itself arrives later (e2-07).
-   */
-  private derivedSuppliers(
-    parent: CascadeTableResult,
-    w: WorkTable,
-    specs: readonly CascadeTargetSpec[],
-  ): CascadeTableResult | null {
-    if (parent.target.key !== 'products') return null;
-    const suppliers = specs.find((s) => s.key === 'suppliers');
-    if (!suppliers) return null;
-    const { name, document } = w.supplierColumns;
-    // `suppliers` requires a name: without it nothing could be created.
-    if (name < 0) return null;
-    const fields = new Set(suppliers.fields.map((f) => f.key));
-    const nameField = fields.has('name') ? 'name' : null;
-    if (!nameField) return null;
-    const documentField = ['tax_id', 'document_number'].find((f) => fields.has(f)) ?? null;
-    const headerOf = (index: number) => w.columns.find((c) => c.index === index)!.header;
-    const columnMap: CascadeColumnDecision[] = [];
-    const matchBy: string[] = [];
-    const fromColumns: string[] = [];
-    if (document >= 0 && documentField) {
-      columnMap.push({ column_index: document, column: headerOf(document), field: documentField, confidence: 1, decided_by: 'rule' });
-      matchBy.push(documentField);
-      fromColumns.push(headerOf(document));
-    }
-    {
-      columnMap.push({ column_index: name, column: headerOf(name), field: nameField, confidence: 1, decided_by: 'rule' });
-      matchBy.push(nameField);
-      fromColumns.push(headerOf(name));
-    }
-    const movement = defaultMovement(suppliers) ?? null;
-    return {
-      ...emptyResult(w.input),
-      table_id: `${parent.table_id}~suppliers`,
-      table_key: `${parent.table_key}.suppliers`.slice(0, 64),
-      target: { key: 'suppliers', decided_by: 'rule', confidence: 1 },
-      movement: {
-        kind: movement,
-        decided_by: movement ? 'rule' : null,
-        confidence: null,
-        alternatives: suppliers.movements.filter((m) => m !== movement),
-      },
-      column_map: columnMap,
-      derived: { from_table_id: parent.table_id, from_columns: fromColumns, match_by: matchBy, on_missing: 'create' },
-      notices: [{ key: IMPORT_CASCADE_NOTICES.productSupplierLinkLater }],
-      required_groups: suppliers.required_groups.map((g) => [...g]),
-    };
   }
 }

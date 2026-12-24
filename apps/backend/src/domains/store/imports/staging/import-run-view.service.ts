@@ -40,6 +40,7 @@ import {
   type ImportSourceErrorCode,
   type ImportSourceView,
   type ImportTableCounts,
+  type ImportTableNotice,
   type ImportTableView,
   type ImportTargetKey,
   type MovementKind,
@@ -56,13 +57,16 @@ import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTe
 import { importProgressSummary, importRunAiTokens } from '../progress/import-progress.event';
 import {
   applyStructural,
+  cellForField,
   compileLayout,
   entryRef,
+  fieldReadings,
   layoutRow,
   readColumnMap,
   readLayoutOps,
   readRaw,
   tableColumns,
+  writtenTexts,
   type StagingColumn,
 } from './staging-layout';
 import {
@@ -418,12 +422,15 @@ export class ImportRunViewService {
       take: 50,
     })) as StagingRowRecord[];
     const samples = new Map<string, string[]>();
+    const readings = fieldReadings(this.fieldsOf(table));
     for (const row of sampleRows) {
-      const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+      const raw = readRaw(row.raw);
+      const values = layoutRow(row.row_ref, raw, layout);
       if (!values) continue;
+      const written = writtenTexts(raw, layout);
       for (const column of columns) {
         const list = samples.get(column.ref) ?? [];
-        const v = values[column.ref];
+        const v = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
         if (v && list.length < 3) list.push(v);
         samples.set(column.ref, list);
       }
@@ -640,6 +647,7 @@ export class ImportRunViewService {
     const decidedBy = record(table.decided_by);
     const ignored = decidedBy.ignored_reason;
     const header = this.documentHeaderView(table);
+    const notices = (Array.isArray(decidedBy.notices) ? decidedBy.notices : []) as ImportTableNotice[];
     return {
       table_id: table.id.toString(),
       source_id: table.source_id,
@@ -670,6 +678,7 @@ export class ImportRunViewService {
         excluded: 0,
       },
       columns: this.tableColumnsSummary(table),
+      ...(notices.length ? { notices } : {}),
     };
   }
 
@@ -1003,6 +1012,8 @@ export class ImportRunViewService {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const raw = readRaw(row.raw);
     const values = layoutRow(row.row_ref, raw, layout) ?? {};
+    const written = writtenTexts(raw, layout);
+    const readings = fieldReadings(this.fieldsOf(table));
     const issues = Array.isArray(row.errors) ? [...(row.errors as ImportRowIssue[])] : [];
     // The extractor's doubt (AI page still cut, value not recovered, §7.2)
     // lives in `raw` because revalidation rebuilds `errors`.
@@ -1012,7 +1023,8 @@ export class ImportRunViewService {
     const prior = row.existing_id !== null ? matches.before.get(row.existing_id) : undefined;
     const reactivated = record(raw.before);
     const cells: StagingRowCell[] = columns.map((column) => {
-      const value = values[column.ref] ?? '';
+      // As it will be loaded: a code that looks like a date shows the code.
+      const value = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
       const error = column.field ? issues.find((i) => i.field === column.field && i.severity === 'error') : undefined;
       const was = column.field && prior ? prior[column.field] : undefined;
       return {

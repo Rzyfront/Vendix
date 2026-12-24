@@ -1155,6 +1155,14 @@ export interface RawTable {
   confidence: number;
 }
 
+/** A merged range of a sheet: 1-based source rows, 0-based columns, inclusive. */
+export interface RawTableMergedRange {
+  first_row: number;
+  last_row: number;
+  first_col: number;
+  last_col: number;
+}
+
 /** One chunk of an extractor (≤ 1.000 rows), written to staging one by one. */
 export interface RawTableChunk {
   /** Opaque: `s<n>` per sheet, `p<n>` per page, `ai-…` for L tables. */
@@ -1164,6 +1172,16 @@ export interface RawTableChunk {
   rows: unknown[][];
   first_row_number: number;
   done: boolean;
+  /**
+   * Merged ranges of the WHOLE table (spreadsheets), only in its first chunk:
+   * the normalizer needs them before the first row.
+   */
+  merges?: RawTableMergedRange[];
+  /**
+   * 0-based columns whose «d.ddd» figures are all numbers of the workbook
+   * («1.250» is 1.25 there, never 1250), only in the first chunk.
+   */
+  native_decimals?: number[];
 }
 
 export interface ImportColumnDecision {
@@ -1232,6 +1250,8 @@ export interface FieldSpec {
   /** Allowed values when `type === 'enum'`. */
   enum_values?: string[];
   max_length?: number;
+  /** Unit its figure is kept in («kg»): a cell in another unit is not converted in silence. */
+  unit?: string;
   description?: string;
 }
 
@@ -1671,6 +1691,12 @@ export interface ImportDocumentHeaderField {
   required: boolean;
 }
 
+/** A non-blocking notice of a table: copy key and its parameters (§14.9). */
+export interface ImportTableNotice {
+  key: string;
+  params?: Record<string, string>;
+}
+
 export interface ImportTableView {
   table_id: string;
   source_id: number;
@@ -1695,6 +1721,8 @@ export interface ImportTableView {
   /** Built by the server. */
   handoff_url?: string;
   counts: ImportTableCounts;
+  /** What the analysis wants to say about the table without asking (`imports.notice.*`). */
+  notices?: ImportTableNotice[];
 }
 
 export interface ImportRelationView {

@@ -131,8 +131,8 @@ export const IMPORT_IGNORE_COLUMN_LABEL = 'No importar esta columna';
 export const IMPORT_CASCADE_NOTICES = {
   /** «Este archivo trae Clientes» (entered from another module, D11). */
   contextMismatch: 'imports.notice.file_brings_target',
-  /** «El vínculo producto–proveedor llega en una entrega posterior» (e2-07). */
-  productSupplierLinkLater: 'imports.notice.product_supplier_link_later',
+  /** «Para crear proveedores, sube una hoja con su NIT o código» (§18.4.1). */
+  supplierColumnNotLoaded: 'imports.notice.supplier_column_not_loaded',
   /** «Detectado: exportación de Siigo · Productos» (D19). */
   sourceSystemDetected: 'imports.notice.source_system_detected',
   /** «Recordado de tu importación del 4 dic». */

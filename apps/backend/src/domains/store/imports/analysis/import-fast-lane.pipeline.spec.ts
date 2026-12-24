@@ -44,12 +44,41 @@ const source = (id: number, file_name: string, mime: string | null, buffer: Buff
 
 function harness(
   sources: Row[],
-  opts: { planEnabled?: boolean; pages?: string[]; classifyError?: Error } = {},
+  opts: {
+    planEnabled?: boolean;
+    pages?: string[];
+    classifyError?: Error;
+    run?: Row;
+    tables?: Row[];
+    stagedRows?: number;
+    blocking?: number;
+    analysed?: Row;
+  } = {},
 ) {
   const store = () => RequestContextService.getContext()?.store_id;
   const updates: Row[] = [];
   const wheres: Row[] = [];
+  const run = {
+    id: 1,
+    public_id: 'p',
+    store_id: 7,
+    organization_id: 3,
+    user_id: 42,
+    revision: 2,
+    status: 'analyzing',
+    context: {},
+    error_detail: null,
+    created_at: new Date('2027-03-20T12:00:00Z'),
+    ...opts.run,
+  };
   const prisma = {
+    import_runs: { findFirst: jest.fn(async () => (run.status === 'analyzing' ? run : null)) },
+    import_tables: {
+      findMany: jest.fn(async ({ where }: Row) =>
+        (opts.tables ?? []).filter((t) => where.source_id.in.includes(t.source_id)),
+      ),
+    },
+    import_staging_rows: { count: jest.fn(async () => opts.stagedRows ?? 0) },
     import_sources: {
       findMany: jest.fn(async ({ where }: Row) =>
         sources
@@ -106,11 +135,27 @@ function harness(
   };
   const plan = new ImportPlanCapabilitiesService(pool as unknown as AiPoolService);
   jest.spyOn(plan, 'forStore');
+  const tables = {
+    // Walks its three stages like `ImportTableAnalysisService`.
+    analyze: jest.fn(async (_run: unknown, _sources: unknown, stages: any, _signal: unknown) => {
+      for (const key of ['classifying', 'relating', 'validating']) {
+        await stages.start(key, 0);
+        await stages.done();
+      }
+      return { problems: [], fits: true, ...opts.analysed };
+    }),
+  };
+  const cards = {
+    blockingOpen: jest.fn(async () => opts.blocking ?? 0),
+    ensure: jest.fn(async () => ({})),
+  };
   const pipeline = new ImportFastLanePipeline(
     prisma as any,
     s3 as any,
     pages as any,
     plan as any,
+    tables as any,
+    cards as any,
   );
   const reports: Row[][] = [];
   const ctx = (over: Partial<ImportAnalysisContext> = {}): ImportAnalysisContext => ({
@@ -128,7 +173,10 @@ function harness(
     RequestContextService.runIsolated({ store_id: 7, organization_id: 3, user_id: 42 } as never, () =>
       pipeline.analyze(ctx(over)),
     );
-  return { analyze, updates, wheres, s3, pages, plan, pool, reports };
+  /** Files handed to stages 3–7: `[id, replaced ids]`. */
+  const analysed = () =>
+    (((tables.analyze.mock.calls as unknown[][])[0]?.[1] ?? []) as Row[]).map((s) => [s.row.id, s.replaces]);
+  return { analyze, updates, wheres, s3, pages, plan, pool, reports, tables, cards, analysed };
 }
 
 describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
@@ -337,5 +385,140 @@ describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
     expect(h.wheres).toEqual([
       { id: 33, run: { is: { status: 'analyzing', revision: 2 } } },
     ]);
+  });
+});
+
+/**
+ * u6-24 · §3.1 etapas 2–7: como dueño que agrega o corrige un archivo, quiero
+ * que solo se analice ese y que la revisión me diga qué falta por decidir.
+ */
+describe('ImportFastLanePipeline · qué archivos analiza y cómo termina (u6-24)', () => {
+  const csv = (id: number, extra: Row = {}) => ({ ...source(id, `f${id}.csv`, 'text/csv', CSV), ...extra });
+  const covered = { lane: 'fast', format_class: 'sheet', row_count_estimate: 2 };
+  const downloads = (h: ReturnType<typeof harness>) => h.s3.downloadFile.mock.calls.map(([key]) => key);
+
+  it('con una tarjeta que bloquea termina en needs_input/decisions; sin ninguna, en ready', async () => {
+    expect(await harness([csv(1)], { blocking: 2 }).analyze()).toMatchObject({
+      status: 'needs_input',
+      needs_input_reason: 'decisions',
+    });
+    const after = harness([csv(1)], { blocking: 1 });
+    expect(await after.analyze({ phase: 'after_ai' })).toMatchObject({ needs_input_reason: 'decisions' });
+    expect(await harness([csv(1)]).analyze()).toMatchObject({ status: 'ready' });
+  });
+
+  it('el PDF, la foto y el texto libre no pasan por las tablas; el Excel del mismo run sí, aunque falte la IA', async () => {
+    const h = harness([
+      source(31, 'escaneo.pdf', 'application/pdf', PDF_SCAN),
+      source(34, 'foto.png', 'image/png', PNG),
+      source(35, 'nota.txt', 'text/plain', FREE_TEXT),
+      csv(33),
+    ]);
+    expect(await h.analyze()).toMatchObject({ needs_input_reason: 'ai_consent' });
+    expect(h.analysed()).toEqual([[33, []]]);
+  });
+
+  it('archivo agregado: solo se lee ese, y lo que falló antes en los otros sigue dicho', async () => {
+    const old = { source_id: 3, code: 'file_unreadable', message: 'dañado' };
+    const h = harness([csv(1, covered), csv(2), csv(3)], {
+      run: { context: { analysis_sources: [2] }, error_detail: { sources: [old], row_limit: { rows: 1 } } },
+      tables: [{ source_id: 1, status: 'pending', row_count: 2 }],
+    });
+    expect(await h.analyze()).toMatchObject({ status: 'ready', error_detail: { sources: [old] } });
+    expect(downloads(h)).toEqual(['imports/3/7/run/2']);
+    expect(h.analysed()).toEqual([[2, []]]);
+  });
+
+  it('un archivo que no alcanzó a guardar sus filas se analiza con el agregado', async () => {
+    const h = harness([csv(1, covered), csv(2)], {
+      run: { context: { analysis_sources: [2] } },
+      tables: [{ source_id: 1, status: 'pending', row_count: 0 }],
+    });
+    await h.analyze();
+    expect(h.analysed()).toEqual([[1, []], [2, []]]);
+  });
+
+  it('las páginas que esperaban la IA siguen esperándola al agregar un Excel', async () => {
+    const pdf = { ...source(1, 'e.pdf', 'application/pdf', PDF_SCAN), lane: 'ai', format_class: 'pdf', pages_pending: [2, 3] };
+    const h = harness([pdf, csv(2)], { run: { context: { analysis_sources: [2] } } });
+    expect(await h.analyze()).toMatchObject({
+      needs_input_reason: 'ai_consent',
+      ai_work: [{ source_id: 1, kind: 'pdf_image_pages', pages: [2, 3] }],
+    });
+    expect(downloads(h)).toEqual(['imports/3/7/run/2']);
+  });
+
+  it('versión corregida: la reemplazada no se vuelve a leer, salvo que la nueva sea ilegible', async () => {
+    const fixed = csv(2, { origin_ref: 'replaces_source:1' });
+    const h = harness([csv(1), fixed, csv(3, { origin_ref: 'replaces_source:2' })]);
+    await h.analyze();
+    expect(h.analysed()).toEqual([[3, [2, 1]]]);
+
+    const broken = harness([csv(1), { ...source(2, 'x.bin', null, GARBAGE), origin_ref: 'replaces_source:1' }]);
+    expect(await broken.analyze()).toMatchObject({ error_detail: { sources: [{ source_id: 2 }] } });
+    expect(broken.analysed()).toEqual([[1, []]]);
+  });
+
+  describe('la versión corregida no se pudo leer (con analysis_sources, como la manda el botón)', () => {
+    const broken = (id: number, replaces: number) => ({ ...source(id, 'x.bin', null, GARBAGE), origin_ref: `replaces_source:${replaces}` });
+    const staged = [{ source_id: 1, status: 'pending', row_count: 2 }];
+
+    it('sigue la anterior, sin releerla ni tocar sus tablas, y se dice cuál falló', async () => {
+      const h = harness([csv(1, covered), broken(2, 1)], { run: { context: { analysis_sources: [2] } }, tables: staged });
+      expect(await h.analyze()).toMatchObject({ status: 'ready', error_detail: { sources: [{ source_id: 2 }] } });
+      expect(downloads(h)).toEqual(['imports/3/7/run/2']);
+      expect(h.analysed()).toEqual([]);
+    });
+
+    it('si la anterior tampoco se leía, vale la que ella corregía', async () => {
+      const old = { source_id: 2, code: 'file_unreadable', message: 'dañado' };
+      const h = harness([csv(1, covered), broken(2, 1), broken(3, 2)], {
+        run: { context: { analysis_sources: [3] }, error_detail: { sources: [old] } },
+        tables: staged,
+      });
+      expect(await h.analyze()).toMatchObject({ status: 'ready' });
+      expect(downloads(h)).toEqual(['imports/3/7/run/3']);
+    });
+
+    it('solo con encabezados cuenta igual: si la anterior no se había leído, se lee', async () => {
+      const problem = { source_id: 2, code: 'file_unreadable', message: 'sin datos' };
+      const h = harness([csv(1), csv(2, { origin_ref: 'replaces_source:1' })]);
+      const walk = h.tables.analyze.getMockImplementation()!;
+      h.tables.analyze.mockImplementationOnce(async (...args) => ({ ...(await walk(...args)), problems: [problem] }) as never);
+      expect(await h.analyze()).toMatchObject({ status: 'ready', error_detail: { sources: [problem] } });
+      expect(h.tables.analyze.mock.calls.map(([, s]) => (s as Row[]).map((x) => x.row.id))).toEqual([[2], [1]]);
+    });
+  });
+
+  it('ningún archivo trae datos: nunca un «Listo» vacío', async () => {
+    const problems = [{ source_id: 1, code: 'file_unreadable', message: 'sin datos' }];
+    await expect(harness([csv(1)], { analysed: { problems } }).analyze()).rejects.toMatchObject({
+      name: 'ImportAnalysisUnreadableError',
+      userMessage: 'sin datos',
+    });
+  });
+
+  it('el tope de filas cuenta los archivos que ya estaban y abre su tarjeta: no se confirma sin el agregado', async () => {
+    const h = harness([csv(1, { ...covered, row_count_estimate: 50_000 }), csv(2)], {
+      run: { context: { analysis_sources: [2] } },
+      tables: [{ source_id: 1, status: 'pending', row_count: 50_000 }],
+      stagedRows: 50_000,
+    });
+    expect(await h.analyze()).toMatchObject({
+      status: 'needs_input',
+      needs_input_reason: 'decisions',
+      error_detail: { row_limit: { rows: 50_002 } },
+    });
+    expect(h.tables.analyze).not.toHaveBeenCalled();
+    expect(h.cards.ensure).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 1 }),
+      expect.objectContaining({ kind: 'row_limit', impact: 'high' }),
+    );
+  });
+
+  it('un run que ya no está en análisis no lee nada', async () => {
+    const h = harness([csv(1)], { run: { status: 'cancelled' } });
+    await expect(h.analyze()).rejects.toMatchObject({ name: 'ImportAnalysisCancelledError' });
+    expect(h.s3.downloadFile).not.toHaveBeenCalled();
   });
 });

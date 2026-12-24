@@ -387,6 +387,65 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     ]);
   });
 
+  it.each(['xlsx', 'xls'] as const)('%s: long numbers keep every digit, and the formats of a cell stay as they are seen', async (type) => {
+    const buffer = buildXlsx(
+      {
+        Hoja1: [
+          ['barras', 'sku', 'valor', 'ceros', 'peso', 'fecha', 'cientifico', 'corto'],
+          [7701234567890, 12345678901234, 123456789.12, 42, 0.125, 46085, 7701234567891, 0.1 + 0.2],
+          [-770123456789, 'SKU-7.70123E+12', 0.00000012, 7, 1.25, 46360, 1500, 12.5],
+        ],
+      },
+      type,
+      { formats: { D2: '00000', D3: '00000', E2: '0.000', E3: '0.000', F2: 'm/d/yy', F3: 'm/d/yy', G2: '0.00E+00', G3: '0.00E+00' } },
+    );
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer, `lista.${type}`), ctx));
+    expect(rowsOf(chunks).slice(1)).toEqual([
+      ['7701234567890', '12345678901234', '123456789.12', '00042', '0.125', '3/4/26', '7701234567891', '0.3'],
+      ['-770123456789', 'SKU-7.70123E+12', '0.00000012', '00007', '1.250', '12/4/26', '1500', '12.5'],
+    ]);
+    expect(chunks[0].native_decimals).toEqual([4]);
+  });
+
+  it('says which «d.ddd» figures are numbers of the workbook (u6-24)', async () => {
+    const buffer = buildXlsx(
+      { Hoja1: [['Peso', 'Precio', 'Mixta', 'Pintada'], [1.25, '5.000', 1.25, 1250], [2.5, '45.900', '5.000', 2500]] },
+      'xlsx',
+      { formats: { A2: '0.000', A3: '0.000', C2: '0.000', D2: '0"."000', D3: '0"."000' } },
+    );
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    // A typed «5.000», alone or mixed, and a dot painted by the format stay in doubt.
+    expect(chunks[0].native_decimals).toEqual([0]);
+  });
+
+  it('hands the merged ranges of each sheet in its first chunk only (u6-24)', async () => {
+    const wb = XLSX.utils.book_new();
+    const long = [['Categoría', 'Producto'], ...Array.from({ length: 1_500 }, (_, i) => [i ? '' : 'Granos', `P${i}`])];
+    const merged = XLSX.utils.aoa_to_sheet(long);
+    merged['!merges'] = [XLSX.utils.decode_range('A2:A4'), XLSX.utils.decode_range('B10:B1501')];
+    XLSX.utils.book_append_sheet(wb, merged, 'Hoja1');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['A', 'B'], ['1', '2']]), 'Hoja2');
+    const shifted = XLSX.utils.aoa_to_sheet([['Marca', 'Ref'], ['Acme', 'R1'], ['', 'R2']], { origin: 'C3' } as never);
+    shifted['!merges'] = [XLSX.utils.decode_range('C4:C5')];
+    XLSX.utils.book_append_sheet(wb, shifted, 'Hoja3');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    expect(chunks.map((c) => [c.table_key, c.first_row_number, c.merges])).toEqual([
+      [
+        's1',
+        1,
+        [
+          { first_row: 2, last_row: 4, first_col: 0, last_col: 0 },
+          { first_row: 10, last_row: 1_501, first_col: 1, last_col: 1 },
+        ],
+      ],
+      ['s1', 1_001, undefined],
+      ['s2', 1, undefined],
+      ['s3', 1, [{ first_row: 4, last_row: 5, first_col: 2, last_col: 2 }]],
+    ]);
+  });
+
   it('reads xls (BIFF) and ods exports the same way (D19)', async () => {
     const aoa = [['NIT', 'Razón social'], ['900123456', 'Cliente Uno']];
     for (const [bookType, name] of [

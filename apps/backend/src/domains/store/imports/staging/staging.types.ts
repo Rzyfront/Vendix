@@ -30,6 +30,15 @@ export interface StagingRowDoubt {
 
 export interface StagingRaw {
   cells: string[];
+  /**
+   * What the file says in the cells whose `cells` text is a reading of it
+   * («3/4/90» kept as `1990-04-03`), by column index. That reading depends on
+   * the WHOLE column, so one more row can change it: rows of two versions of a
+   * file are compared by this text, and a decimal separator applies to it.
+   */
+  file?: Record<string, string>;
+  /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
+  added_from?: string;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   layout_dropped?: boolean;

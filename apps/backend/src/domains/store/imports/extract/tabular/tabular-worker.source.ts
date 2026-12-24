@@ -166,7 +166,7 @@ function failOnBomb() {
 
 function readWorkbook(XLSX, sheetRows) {
   try {
-    return XLSX.read(bytes, { type: 'buffer', dense: true, sheetRows });
+    return XLSX.read(bytes, { type: 'buffer', dense: true, sheetRows, cellNF: true });
   } catch (e) {
     return null;
   }
@@ -276,6 +276,76 @@ function countHiddenSheets(XLSX, wb) {
   return { rows, truncated };
 }
 
+/**
+ * Merged ranges as the contract carries them: 1-based sheet rows and 0-based
+ * columns of the emitted rows (which start at range.s.c), cut to what is read.
+ */
+function mergesOf(ws, range) {
+  const out = [];
+  for (const m of ws['!merges'] || []) {
+    const first_row = Math.max(m.s.r, range.s.r);
+    const last_row = Math.min(m.e.r, range.e.r);
+    const last_col = Math.min(m.e.c, range.e.c);
+    // A range anchored outside the read window has no value to repeat.
+    if (m.s.r < range.s.r || m.s.c < range.s.c || first_row > last_row || m.s.c > last_col) continue;
+    out.push({ first_row: first_row + 1, last_row: last_row + 1, first_col: m.s.c - range.s.c, last_col: last_col - range.s.c });
+  }
+  return out;
+}
+
+/**
+ * All the digits of a number the workbook shows cut: General renders at most
+ * 11 characters («7.70123E+12» for a barcode, «123456789.1» for 123456789.12)
+ * and so does any scientific format. The other formats of a cell (date,
+ * money, percent, zeros on the left) are what the person sees: null.
+ */
+const SCIENTIFIC = /^[-+(]*\d+(\.\d*)?E[-+]?\d+\)*$/i;
+function wholeNumberText(cell) {
+  if (!cell || cell.t !== 'n' || typeof cell.v !== 'number' || !Number.isFinite(cell.v)) return null;
+  const plain = cell.z === 'General' || cell.z === '@';
+  if (!plain && !SCIENTIFIC.test(String(cell.w == null ? '' : cell.w).trim())) return null;
+  if (Number.isInteger(cell.v)) return Math.abs(cell.v) < 1e21 ? BigInt(cell.v).toString() : null;
+  // 15 digits, the precision of a spreadsheet: 0.1 + 0.2 is 0.3.
+  const text = String(Number(cell.v.toPrecision(15)));
+  return /e/i.test(text) ? Number(text).toFixed(20).replace(/0+$/, '') : text;
+}
+function showWholeNumbers(XLSX, ws, range, from, to) {
+  const data = ws['!data'];
+  for (let r = from; r <= to; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
+      const text = wholeNumberText(cell);
+      if (text !== null) cell.w = text;
+    }
+  }
+}
+
+/**
+ * Columns whose only «d.ddd» figures are numbers of the workbook: «1.250» is
+ * 1.25 there, whatever separator the system that wrote it uses. A typed
+ * «5.000» in the same column leaves the doubt.
+ */
+const THREE_DECIMALS = /^[1-9]\d{0,2}\.\d{3}$/;
+function nativeDecimalsOf(XLSX, ws, range) {
+  const data = ws['!data'];
+  const found = new Set();
+  const typed = new Set();
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
+      if (!cell || cell.v == null) continue;
+      const shown = String(cell.w == null ? cell.v : cell.w);
+      if (shown.length > 16) continue;
+      const figure = shown.replace(/[^\d.,]/g, '');
+      if (!THREE_DECIMALS.test(figure)) continue;
+      // The value tells a real decimal from a format that paints a dot.
+      const native = cell.t === 'n' && Math.abs(Math.abs(cell.v) - Number(figure)) < 0.00051;
+      (native ? found : typed).add(c - range.s.c);
+    }
+  }
+  return [...found].filter((c) => !typed.has(c));
+}
+
 async function xlsxExtract() {
   if (failOnBomb()) return;
   const XLSX = require(paths.xlsx);
@@ -288,15 +358,21 @@ async function xlsxExtract() {
     const range = rangeOf(XLSX, s.ws, s.name);
     if (!range) continue;
     if (countSheet(XLSX, s.ws, range).n === 0) continue;
+    const merges = mergesOf(s.ws, range);
+    const native = nativeDecimalsOf(XLSX, s.ws, range);
     for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
       const end = Math.min(r + CHUNK - 1, range.e.r);
+      showWholeNumbers(XLSX, s.ws, range, r, end);
       const rows = XLSX.utils.sheet_to_json(s.ws, {
         header: 1, raw: false, defval: '', blankrows: true,
         range: { s: { r, c: range.s.c }, e: { r: end, c: range.e.c } },
       });
       // A blank row keeps its number as [].
       for (let i = 0; i < rows.length; i++) if (isBlankRow(rows[i])) rows[i] = [];
-      await emit({ table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: end >= range.e.r });
+      const chunk = { table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: end >= range.e.r };
+      if (r === range.s.r && merges.length) chunk.merges = merges;
+      if (r === range.s.r && native.length) chunk.native_decimals = native;
+      await emit(chunk);
     }
   }
   done({ tables: counted.tables, rows: counted.total });
