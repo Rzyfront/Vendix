@@ -258,6 +258,21 @@ function explainError(error: any): string {
   return INTERNAL_FAILURE;
 }
 
+/** Same reading for a refused HTTP response, without its status or raw body. */
+export function httpErrorMessage(status: number, rawBody: string): string {
+  let body: any = null;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    // Not JSON (a proxy page, plain text): nothing in it is for the person.
+  }
+  return toolErrorMessage({
+    status,
+    errorCode: body?.error_code,
+    response: body ?? undefined,
+  });
+}
+
 /** Code and Spanish text of a caught error, for tools that build their own body. */
 export function describeToolError(error: unknown): {
   code?: string;

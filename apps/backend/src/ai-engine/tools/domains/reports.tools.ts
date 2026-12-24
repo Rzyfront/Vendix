@@ -4,7 +4,7 @@ import { RegisteredTool } from '../interfaces/tool.interface';
 import { S3Service } from '../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { internalApiBase, internalAuthHeaders } from '../bridge/internal-http';
-import { toolErrorMessage } from '../tool-error-guide';
+import { httpErrorMessage, toolErrorMessage } from '../tool-error-guide';
 
 export interface ReportToolDeps {
   s3: S3Service;
@@ -148,10 +148,12 @@ export function createReportTools({ s3 }: ReportToolDeps): RegisteredTool[] {
           });
 
           if (!response.ok) {
-            const detail = await response.text();
+            const reason = httpErrorMessage(
+              response.status,
+              await response.text(),
+            );
             return JSON.stringify({
-              error: `El reporte de ${target.label} devolvió ${response.status}.`,
-              detail: detail.slice(0, 400),
+              error: `No se pudo generar el reporte de ${target.label}: ${reason}`,
               note:
                 response.status === 403
                   ? 'La persona no tiene permiso para ver ese reporte. Explícaselo en vez de reintentar.'

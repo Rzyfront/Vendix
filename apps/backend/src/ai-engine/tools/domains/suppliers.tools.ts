@@ -166,7 +166,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: la búsqueda de proveedores está de una tienda u organización.',
+              'Sin tienda ni organización en contexto: la búsqueda de proveedores es de una tienda u organización.',
             next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }
@@ -274,7 +274,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: el resumen de proveedor está de una tienda u organización.',
+              'Sin tienda ni organización en contexto: el resumen de proveedor es de una tienda u organización.',
             next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }
@@ -372,7 +372,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: el detalle de proveedor está de una tienda u organización.',
+              'Sin tienda ni organización en contexto: el detalle de proveedor es de una tienda u organización.',
             next_step: 'Entra a tu tienda u organización y pídelo desde ahí.',
           });
         }

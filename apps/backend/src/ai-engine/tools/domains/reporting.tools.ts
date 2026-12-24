@@ -5,7 +5,7 @@ import { S3Service } from '../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { DEFAULT_STORE_TIMEZONE } from '@common/utils/store-timezone.util';
 import { internalApiBase, internalAuthHeaders } from '../bridge/internal-http';
-import { toolErrorMessage } from '../tool-error-guide';
+import { httpErrorMessage, toolErrorMessage } from '../tool-error-guide';
 
 export interface ReportingToolDeps {
   s3: S3Service;
@@ -679,10 +679,10 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           if (!response.ok) {
             detail ??= await response.text();
             return guidedError(
-              `El reporte de ${entry.label} devolvió ${response.status}.`,
+              `No se pudo generar el reporte de ${entry.label}: ${httpErrorMessage(response.status, detail)}`,
               response.status === 403
                 ? 'La persona no tiene permiso para ver ese reporte. Explícaselo en vez de reintentar.'
-                : `Revisa el rango de fechas y vuelve a intentarlo una sola vez. Detalle: ${detail.slice(0, 200)}`,
+                : 'Revisa el rango de fechas y vuelve a intentarlo una sola vez.',
             );
           }
 
@@ -856,10 +856,10 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           if (!response.ok) {
             const detail = await response.text();
             return guidedError(
-              `El reporte de ${entry.label} devolvió ${response.status}.`,
+              `No se pudo generar el reporte de ${entry.label}: ${httpErrorMessage(response.status, detail)}`,
               response.status === 403
                 ? 'La persona no tiene permiso para ver ese reporte. Explícaselo en vez de reintentar.'
-                : `Revisa el rango de fechas y vuelve a intentarlo una sola vez. Detalle: ${detail.slice(0, 200)}`,
+                : 'Revisa el rango de fechas y vuelve a intentarlo una sola vez.',
             );
           }
 

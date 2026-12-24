@@ -1,6 +1,7 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../common/errors';
 import {
+  httpErrorMessage,
   isReadableSpanish,
   toolErrorMessage,
   toolFailure,
@@ -17,6 +18,18 @@ describe('tool-error-guide', () => {
     expect(failure.error_code).toBe('CASH_SESSION_REQUIRED_001');
     expect(failure.next_step).toContain('¿La abro con qué base?');
     expect(failure.next_step).toContain('open_cash_session');
+  });
+
+  it('a refused HTTP response never shows its status or raw body', () => {
+    expect(httpErrorMessage(502, '<html>Bad Gateway nginx</html>')).toBe(
+      'No se pudo completar por un fallo interno.',
+    );
+    expect(httpErrorMessage(403, '{"message":"Forbidden"}')).toBe(
+      'Tu usuario no tiene permiso para esta acción.',
+    );
+    expect(
+      httpErrorMessage(400, '{"message":"El rango no puede pasar de un año."}'),
+    ).toBe('El rango no puede pasar de un año.');
   });
 
   it('keeps the Spanish detail the service wrote', () => {

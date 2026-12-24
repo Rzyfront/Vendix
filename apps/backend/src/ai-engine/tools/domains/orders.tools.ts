@@ -53,7 +53,12 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
-import { describeToolError, toolNextStep } from '../tool-error-guide';
+import {
+  describeToolError,
+  toolFailure,
+  toolNextStep,
+} from '../tool-error-guide';
+import { findCashSessionBlock } from './tool-write-helpers';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
 export const BLIND_CLOSE_STATUS_MESSAGE =
@@ -195,6 +200,17 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
+}
+
+/** What a charge, a dispatch, a cancellation or a refund leaves on the order. */
+function orderFootprint(order: any): string {
+  return JSON.stringify([
+    order?.state,
+    num(order?.grand_total),
+    order?.shipping_method_id ?? null,
+    (order?.payments ?? []).map((p: any) => [p.id, p.state, num(p.amount)]),
+    (order?.refunds ?? []).map((r: any) => [r.state, num(r.amount)]),
+  ]);
 }
 
 function isStockShortage(code?: string): boolean {
@@ -406,6 +422,25 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
     ordersBulkService,
     adjustmentsService,
   } = deps;
+
+  /**
+   * A code tells Vex "nothing was applied", so it needs two proofs: the service
+   * refused (4xx) and the order, read again, is as it was before the call.
+   * `payOrder` or a refund can also refuse after writing part of it; without
+   * the code the write stays unknown and Vex checks instead of repeating it.
+   */
+  async function refusalCode(
+    error: unknown,
+    orderId: number,
+    before: string | undefined,
+  ): Promise<{ error_code?: string }> {
+    const { error_code } = toolFailure(error, 'orders');
+    if (!error_code) return {};
+    // The service was never called.
+    if (before === undefined) return { error_code };
+    const after = await ordersService.findOne(orderId).catch(() => null);
+    return after && orderFootprint(after) === before ? { error_code } : {};
+  }
 
   /**
    * Renglones que el reembolso devolvería al inventario (o daría de baja) y no
@@ -1764,21 +1799,22 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message: `La orden está en estado '${order.state}': ya no acepta cobros. Revisa sus pagos con get_order.`,
           };
         }
-        let cashWarning: string | null = null;
-        try {
-          const active = await sessionsService.getActiveSession(
-            context.user_id,
-          );
-          if (!active) {
-            cashWarning =
-              'El usuario no tiene turno de caja abierto a su nombre; si la tienda exige caja para cobrar, habrá que abrir caja primero (ver get_cash_session_status).';
-          }
-        } catch {
-          cashWarning = null;
+        const cashBlock = await findCashSessionBlock(
+          sessionsService,
+          context.user_id,
+        );
+        if (cashBlock) {
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            ...cashBlock,
+            domain: 'orders',
+          };
         }
         const balance = num(order.remaining_balance);
         return {
-          status: cashWarning ? 'warning' : 'ok',
+          status: 'ok',
           target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
           changes: [
             {
@@ -1797,7 +1833,6 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               to: `Método #${validated.dto.store_payment_method_id} (${validated.dto.payment_type})`,
             },
           ],
-          ...(cashWarning ? { message: cashWarning } : {}),
           domain: 'orders',
         };
       },
@@ -1831,6 +1866,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Corrige los campos indicados y vuelve a proponer el cobro.',
           });
         }
+        let before: string | undefined;
         try {
           const fresh: any = await ordersService.findOne(orderId);
           if (
@@ -1838,9 +1874,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ) {
             return JSON.stringify({
               error: `La orden cambió a estado '${fresh.state}' y ya no acepta cobros.`,
-              next_step: 'Lee la orden con get_order para ver su estado actual.',
+              error_code: ErrorCodes.ORD_STATUS_001.code,
+              next_step:
+                'Lee la orden con get_order para ver su estado actual.',
             });
           }
+          before = orderFootprint(fresh);
           await orderFlowService.payOrder(orderId, validated.dto);
           const paid: any = await ordersService.findOne(orderId);
           return JSON.stringify({
@@ -1859,15 +1898,18 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           if (isStockShortage(info.code)) {
             return JSON.stringify({
               error: `El cobro se bloqueó por falta de stock: ${info.message}.`,
+              ...refusal,
               next_step:
                 'Revisa el disponible con check_stock_availability; el cobro exige stock salvo sobreventa explícita en ajustes.',
             });
           }
           return JSON.stringify({
             error: `No se pudo cobrar la orden: ${info.message}`,
+            ...refusal,
             next_step:
               toolNextStep(info.code) ??
               'Comprueba primero con get_order si quedó algún pago y la caja con get_cash_session_status antes de proponer otro cobro. Si falta el método de envío, la persona lo asigna en la orden.',
@@ -2038,14 +2080,18 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Corrige los campos indicados y vuelve a proponer el despacho.',
           });
         }
+        let before: string | undefined;
         try {
           const fresh: any = await ordersService.findOne(orderId);
           if (fresh.state !== 'processing') {
             return JSON.stringify({
               error: `La orden cambió a estado '${fresh.state}': solo se despacha desde 'processing'.`,
-              next_step: 'Lee la orden con get_order para ver su estado actual.',
+              error_code: ErrorCodes.ORD_STATUS_001.code,
+              next_step:
+                'Lee la orden con get_order para ver su estado actual.',
             });
           }
+          before = orderFootprint(fresh);
           await orderFlowService.shipOrder(orderId, validated.dto);
           const shipped: any = await ordersService.findOne(orderId);
           return JSON.stringify({
@@ -2058,9 +2104,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           return JSON.stringify({
             error: `No se pudo despachar la orden: ${info.message}`,
+            ...refusal,
             next_step:
+              toolNextStep(info.code) ??
               'Verifica con get_order y get_dispatch_status (estado, método de envío, cocina lista) antes de proponer otro despacho.',
           });
         }
@@ -2203,15 +2252,22 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Indica un motivo de al menos 3 caracteres y reintenta.',
           });
         }
+        let before: string | undefined;
         try {
           const fresh: any = await ordersService.findOne(orderId);
           if (fresh.state === 'cancelled' || fresh.state === 'refunded') {
             return JSON.stringify({
               error: `La orden ya está en estado '${fresh.state}': no hay nada que cancelar.`,
-              next_step: 'Lee la orden con get_order para ver su estado actual.',
+              error_code: ErrorCodes.ORD_STATUS_001.code,
+              next_step:
+                'Lee la orden con get_order para ver su estado actual.',
             });
           }
-          const cancelled: any = await orderFlowService.cancelOrder(orderId, validated.dto);
+          before = orderFootprint(fresh);
+          const cancelled: any = await orderFlowService.cancelOrder(
+            orderId,
+            validated.dto,
+          );
           // Lo que no salió como se esperaba (p. ej. la pasarela no devolvió el dinero).
           const avisos: string[] = Array.isArray(cancelled?.warnings) ? cancelled.warnings : [];
           return JSON.stringify({
@@ -2223,9 +2279,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           return JSON.stringify({
             error: `No se pudo cancelar la orden: ${info.message}`,
+            ...refusal,
             next_step:
+              toolNextStep(info.code) ??
               'Lee la orden con get_order: puede haber cambiado de estado o tener una factura que bloquea la cancelación.',
           });
         }
@@ -2835,6 +2894,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Corrige los campos indicados y vuelve a proponer el reembolso.',
           });
         }
+        let before: string | undefined;
         try {
           const [order, calc] = await Promise.all([
             ordersService.findOne(orderId),
@@ -2846,6 +2906,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ) {
             return JSON.stringify({
               error: `El techo se movió desde tu preview (viste ${ceilingSeen}, ahora es ${freshCeiling}).`,
+              error_code: 'INVALID_ARGS',
               next_step:
                 'Vuelve a llamar preview_refund con los renglones finales y usa su techo_preview.',
             });
@@ -2854,8 +2915,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             order,
             String(args.refund_method),
           );
-          if (methodError) return JSON.stringify(methodError);
+          if (methodError)
+            return JSON.stringify({
+              ...methodError,
+              error_code: 'INVALID_ARGS',
+            });
           const control = await refundControl(order, (calc as any).items);
+          before = orderFootprint(order);
           const created: any = await refundFlowService.createRefund(
             orderId,
             validated.dto,
@@ -2881,12 +2947,15 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           return JSON.stringify({
             error: `No se pudo reembolsar: ${info.message}`,
+            ...refusal,
             next_step:
               info.code === ErrorCodes.REFUND_PAYMENT_VOIDED_001.code
                 ? VOIDED_PAYMENT_NEXT_STEP
-                : 'Mira con get_order si la devolución quedó registrada; si no, cotízala otra vez con preview_refund.',
+                : (toolNextStep(info.code) ??
+                  'Mira con get_order si la devolución quedó registrada; si no, cotízala otra vez con preview_refund.'),
           });
         }
       },

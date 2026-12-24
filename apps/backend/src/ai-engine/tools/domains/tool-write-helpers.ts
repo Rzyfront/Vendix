@@ -1,5 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
+import { toolFailure } from '../tool-error-guide';
 
 /**
  * Write-tool helpers shared by `writes.tools.ts` and the CRM family
@@ -39,6 +40,27 @@ export function toValidatedDto<T extends object>(
 
 /** Spanish text and code of a domain exception, from the shared error guide. */
 export { describeToolError as describeError } from '../tool-error-guide';
+
+/**
+ * Same rule as the charge itself (`assertSessionForSales`), read before the
+ * card: a store that asks for an open register gets the question about opening
+ * it instead of an approval that is going to be refused. A failure to read it
+ * blocks nothing; the charge checks it again.
+ */
+export async function findCashSessionBlock(
+  sessions: { assertSessionForSales(userId?: number): Promise<void> },
+  userId?: number,
+): Promise<{ message: string; errorCode: string } | null> {
+  try {
+    await sessions.assertSessionForSales(userId);
+    return null;
+  } catch (error) {
+    const failure = toolFailure(error, 'cash-register');
+    return failure.error_code
+      ? { message: failure.error, errorCode: failure.error_code }
+      : null;
+  }
+}
 
 export function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);

@@ -917,6 +917,9 @@ jobs:
           src/ai-engine/tools/domains/writes.tools.spec.ts
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/domains/stock-control.helper.spec.ts
+          src/ai-engine/tools/domains/orders.tools.spec.ts
+          src/ai-engine/tools/domains/payments.tools.spec.ts
+          src/ai-engine/tools/domains/reporting.tools.spec.ts
           src/ai-engine/tools/tool-sheets.spec.ts
           src/ai-engine/tools/tool-error-guide.spec.ts
           src/ai-engine/tools/tool-page.spec.ts

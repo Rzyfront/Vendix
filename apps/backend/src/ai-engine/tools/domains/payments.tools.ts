@@ -9,11 +9,18 @@ import {
   CreatePaymentDto,
   RefundPaymentDto,
 } from '../../../domains/store/payments/dto/create-payment.dto';
-import { describeToolError, toolNextStep } from '../tool-error-guide';
+import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
+import {
+  describeToolError,
+  toolFailure,
+  toolNextStep,
+} from '../tool-error-guide';
+import { findCashSessionBlock } from './tool-write-helpers';
 
 export interface PaymentToolDeps {
   paymentsService: PaymentsService;
   storePaymentMethodsService: StorePaymentMethodsService;
+  sessionsService: Pick<SessionsService, 'assertSessionForSales'>;
 }
 
 function toolError(
@@ -87,7 +94,7 @@ function toPositiveInt(value: unknown): number | null {
  * la tienda); la tool lo reconstruye desde el contexto del turno.
  */
 export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
-  const { paymentsService, storePaymentMethodsService } = deps;
+  const { paymentsService, storePaymentMethodsService, sessionsService } = deps;
 
   const buildUser = (context: Record<string, any>) => ({
     id: context.user_id,
@@ -334,6 +341,17 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             );
           }
 
+          const cashBlock = await findCashSessionBlock(
+            sessionsService,
+            context.user_id,
+          );
+          if (cashBlock) {
+            return {
+              ...previewError(`Cobro POS vía ${methodName}`, cashBlock.message),
+              errorCode: cashBlock.errorCode,
+            };
+          }
+
           if (mode === 'existing_order') {
             const orderId = toPositiveInt(args.order_id);
             if (!orderId) {
@@ -539,11 +557,17 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           );
         } catch (error) {
           const info = describeToolError(error);
+          // A code says "nothing was applied". Not after a system failure, nor
+          // when new_order may have created the order before the payment was
+          // refused (PAY_*): Vex checks instead of charging again.
+          const refused = toolFailure(error, 'payments').error_code;
+          const orderMayExist =
+            mode === 'new_order' && !!refused?.startsWith('PAY_');
           return toolError(
             info.message,
             toolNextStep(info.code) ??
               'Verifica con get_order el saldo de la orden, las existencias y que el medio siga habilitado antes de volver a cobrar.',
-            info.code,
+            orderMayExist ? undefined : refused,
           );
         }
       },
