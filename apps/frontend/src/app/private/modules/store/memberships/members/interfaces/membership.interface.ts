@@ -6,6 +6,8 @@
  * `/store/memberships`.
  */
 
+import type { PlanTaxBreakdown } from '../../plans/interfaces';
+
 export type GymMembershipStatus =
   | 'active'
   | 'expired'
@@ -22,6 +24,8 @@ export interface GymMembershipPlanRef {
   price: number | string;
   currency: string;
   duration_days: number;
+  /** Solo si el plan lleva impuesto. */
+  tax_breakdown?: PlanTaxBreakdown | null;
 }
 
 /** Customer snapshot attached to a membership by the backend `attachRelations`. */

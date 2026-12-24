@@ -3,6 +3,15 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
+import { resolveCatalogInclusiveDefault } from '../products/dto/bulk-edit-products.dto';
+import {
+  buildPlanCharge,
+  toPlanTaxBreakdown,
+  type PlanCharge,
+  type PlanTaxBreakdown,
+  type PlanTaxFields,
+} from './utils/plan-charge.util';
 import {
   CreateMembershipPlanDto,
   UpdateMembershipPlanDto,
@@ -13,7 +22,7 @@ import {
  * MembershipPlansService
  *
  * Store-scoped CRUD for membership plans (`membership_plans`). A plan is a
- * dynamic tariff: price (base value, without tax), billing period
+ * dynamic tariff: price, optional tax (`tax_category_id`), billing period
  * (`duration_days`), optional feature flags, and an optional backing catalog
  * product used at renewal/checkout.
  *
@@ -30,7 +39,10 @@ import {
  */
 @Injectable()
 export class MembershipPlansService {
-  constructor(private prisma: StorePrismaService) {}
+  constructor(
+    private prisma: StorePrismaService,
+    private readonly shippingTax: ShippingTaxService,
+  ) {}
 
   // ------------------------------------------------------------------ Helpers
 
@@ -115,6 +127,79 @@ export class MembershipPlansService {
     };
   }
 
+  // ------------------------------------------------------------------ Tax
+
+  /**
+   * Lo que se cobra por un plan con impuesto: precio, impuesto y total. `null`
+   * cuando no lleva impuesto (o ya no se puede cobrar): se cobra `price`.
+   *
+   * `amount` es un total escrito a mano: se cobra ese total y el impuesto sale
+   * de adentro. Igual al total del plan no cambia nada.
+   */
+  async chargeFor(
+    plan: PlanTaxFields,
+    amount?: number | null,
+  ): Promise<PlanCharge | null> {
+    if (!plan.tax_category_id) return null;
+    const [row] = await this.shippingTax.taxRowsForCategory(null, {
+      tax_category_id: plan.tax_category_id,
+      tax_is_inclusive: plan.tax_is_inclusive ?? false,
+      store_id: this.requireStoreId(),
+    });
+    return row ? buildPlanCharge(Number(plan.price ?? 0), row, amount) : null;
+  }
+
+  /** Agrega `tax_breakdown` a los planes con impuesto; los demás quedan igual. */
+  async withTax<T extends PlanTaxFields>(
+    plans: T[],
+  ): Promise<Array<T & { tax_breakdown?: PlanTaxBreakdown | null }>> {
+    return Promise.all(
+      plans.map(async (plan) =>
+        plan.tax_category_id
+          ? { ...plan, tax_breakdown: toPlanTaxBreakdown(await this.chargeFor(plan)) }
+          : plan,
+      ),
+    );
+  }
+
+  /** Impuestos propios del servicio de respaldo, para avisar si son otros. */
+  async productTaxes(
+    product_id: number,
+  ): Promise<Array<{ id: number; name: string }>> {
+    const rows = await this.prisma
+      .withoutScope()
+      .product_tax_assignments.findMany({
+        where: { product_id, products: { store_id: this.requireStoreId() } },
+        select: { tax_categories: { select: { id: true, name: true } } },
+      });
+    return rows.map((row) => row.tax_categories).filter(Boolean);
+  }
+
+  /** Nombres de los impuestos de la tienda (o los que comparte su organización). */
+  async taxNames(ids: number[]): Promise<Map<number, string>> {
+    const { categories } = await this.shippingTax.getRateTaxOptions();
+    return new Map(
+      categories.filter(({ id }) => ids.includes(id)).map(({ id, name }) => [id, name]),
+    );
+  }
+
+  /** Falla con la razón si el impuesto no se puede usar en un plan. */
+  assertTaxAssignable(tax_category_id: number): Promise<void> {
+    return this.shippingTax.assertCategoryAssignable(
+      tax_category_id,
+      'membership_plan',
+    );
+  }
+
+  /** La regla de la tienda para ese impuesto: ¿el precio ya lo trae? */
+  async defaultInclusive(tax_category_id: number): Promise<boolean> {
+    const category = await this.prisma.withoutScope().tax_categories.findFirst({
+      where: { id: tax_category_id },
+      select: { is_inclusive: true, tax_rates: { select: { is_inclusive: true } } },
+    });
+    return category ? resolveCatalogInclusiveDefault(category) : false;
+  }
+
   // ------------------------------------------------------------------ CRUD
 
   async create(dto: CreateMembershipPlanDto) {
@@ -137,6 +222,10 @@ export class MembershipPlansService {
       await this.assertProductInStore(dto.product_id, storeId);
     }
 
+    const tax_is_inclusive = dto.tax_category_id
+      ? await this.resolveTaxMode(dto.tax_category_id, dto.tax_is_inclusive)
+      : false;
+
     try {
       return await this.membershipPlans.create({
         data: {
@@ -149,6 +238,8 @@ export class MembershipPlansService {
           duration_days: dto.duration_days ?? 30,
           features: this.buildFeatures(dto),
           product_id: dto.product_id ?? null,
+          tax_category_id: dto.tax_category_id ?? null,
+          tax_is_inclusive,
           is_active: dto.is_active ?? true,
           sort_order: dto.sort_order ?? 0,
         },
@@ -194,7 +285,7 @@ export class MembershipPlansService {
     ]);
 
     return {
-      data: data.map((plan) => this.unfoldCaps(plan)),
+      data: (await this.withTax(data)).map((plan) => this.unfoldCaps(plan)),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -210,7 +301,11 @@ export class MembershipPlansService {
         'Plan de membresía no encontrado',
       );
     }
-    return this.unfoldCaps(plan);
+    const [[taxed], product_taxes] = await Promise.all([
+      this.withTax([plan]),
+      plan.product_id != null ? this.productTaxes(plan.product_id) : [],
+    ]);
+    return { ...this.unfoldCaps(taxed), product_taxes };
   }
 
   async update(id: number, dto: UpdateMembershipPlanDto) {
@@ -235,6 +330,17 @@ export class MembershipPlansService {
       await this.assertProductInStore(dto.product_id, storeId);
     }
 
+    // Solo se valida un impuesto NUEVO: el que el plan ya tenía no impide editar
+    // lo demás. Sin modo explícito, el impuesto nuevo trae la regla de la tienda.
+    const newTax =
+      dto.tax_category_id != null &&
+      dto.tax_category_id !== existing.tax_category_id
+        ? dto.tax_category_id
+        : null;
+    const taxMode = newTax
+      ? await this.resolveTaxMode(newTax, dto.tax_is_inclusive)
+      : dto.tax_is_inclusive;
+
     // Per-period caps + free-form features all live in the `features` Json.
     // Recompute only when any of them is provided, merging onto the existing
     // blob so a partial update never clobbers unrelated feature keys.
@@ -247,7 +353,7 @@ export class MembershipPlansService {
       ? this.buildFeatures(dto, existing.features)
       : undefined;
 
-    const data: Prisma.membership_plansUpdateInput = {
+    const data: Prisma.membership_plansUncheckedUpdateManyInput = {
       ...(dto.code !== undefined && { code: dto.code }),
       ...(dto.name !== undefined && { name: dto.name }),
       ...(dto.description !== undefined && { description: dto.description }),
@@ -258,6 +364,10 @@ export class MembershipPlansService {
       }),
       ...(featuresUpdate !== undefined && { features: featuresUpdate }),
       ...(dto.product_id !== undefined && { product_id: dto.product_id }),
+      ...(dto.tax_category_id !== undefined && {
+        tax_category_id: dto.tax_category_id,
+      }),
+      ...(taxMode != null && { tax_is_inclusive: taxMode }),
       ...(dto.is_active !== undefined && { is_active: dto.is_active }),
       ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
     };
@@ -296,6 +406,14 @@ export class MembershipPlansService {
   }
 
   // ------------------------------------------------------------------ Internals
+
+  private async resolveTaxMode(
+    tax_category_id: number,
+    asked?: boolean | null,
+  ): Promise<boolean> {
+    await this.assertTaxAssignable(tax_category_id);
+    return asked ?? this.defaultInclusive(tax_category_id);
+  }
 
   private async assertProductInStore(productId: number, storeId: number) {
     const product = await this.prisma.withoutScope().products.findFirst({
