@@ -317,6 +317,10 @@ export class DefaultPanelUIService {
         fiscal_evidence: true,
         fiscal_history: true,
         fiscal_rules: true,
+        // Herramientas → Vendix Print. Decisiones de plan:
+        // default_visible_for_privileged_users=true (la usa quien configura la
+        // tienda, en cualquier industria); show_new_badge=yes (módulo nuevo).
+        tools_vendix_print: true,
         help: true,
         help_support: true,
         help_center: true,

@@ -364,6 +364,9 @@ export function getDefaultStoreSettings(): StoreSettings {
         settings_imports: true,
         settings_fiscal_management: true,
 
+        // Herramientas
+        tools_vendix_print: true,
+
         // Ayuda
         help: true,
         help_support: true,

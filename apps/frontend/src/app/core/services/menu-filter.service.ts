@@ -141,6 +141,9 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   // QUI-1199 (D4): Configuración → Plantillas, opt-out. Each tab also keeps
   // the verdict of the entry it replaces (`openTemplatesChannels`).
   TEMPLATES_PANEL_KEY,
+  // Herramientas → Vendix Print, opt-out: un panel guardado antes de la clave la
+  // muestra a quien tenga el permiso (`ADMINISTRATION_PERMISSION_ROUTES`).
+  'tools_vendix_print',
 ];
 
 /**
@@ -177,6 +180,8 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
   // QUI-1197: módulo Pagos; su API exige `store:payments:view`.
   '/admin/payments': ['store:payments:view'],
+  // Vendix Print: equipos, impresoras y reglas. Quien solo imprime no la ve.
+  '/admin/tools/vendix-print': ['store:vendix_print:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -533,6 +538,9 @@ export class MenuFilterService {
     Dominios: ['domains', 'settings_domains'],
     'Métodos de Envío': 'settings_shipping',
     'Documentos Legales': 'settings_legal_documents',
+
+    // Herramientas
+    'Vendix Print': 'tools_vendix_print',
 
     // Ayuda (padre + submódulos)
     Ayuda: 'help',
@@ -2248,6 +2256,14 @@ export class MenuFilterService {
 
   private firstVisibleRoute(items: MenuItem[]): string | null {
     for (const item of items) {
+      // Vendix Print encendida solo por defecto no es página de llegada: un panel
+      // con todo apagado sigue terminando en «sin acceso».
+      if (
+        item.panelUiKey === 'tools_vendix_print' &&
+        !this.authFacade.isModuleVisible(item.panelUiKey)
+      ) {
+        continue;
+      }
       if (
         item.fiscalReadFallback &&
         (!this.matchesFiscalScope(item, this.authFacade.fiscalScope()) ||

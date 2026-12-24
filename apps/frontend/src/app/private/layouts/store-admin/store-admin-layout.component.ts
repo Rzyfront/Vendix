@@ -40,6 +40,9 @@ import { WeeklyReportStoriesComponent } from '../../modules/store/weekly-report/
 import { WeeklyReportSnapshot } from '../../modules/store/weekly-report/interfaces/weekly-report.interface';
 import { WeeklyReportService } from '../../modules/store/weekly-report/services/weekly-report.service';
 import { PqrAdminService } from '../../modules/store/pqr/services/pqr-admin.service';
+import { PrintIssuesNoticeComponent } from '../../../shared/components/print-issues/print-issues-notice.component';
+import { VendixPrintLiveService } from '../../../shared/services/vendix-print/vendix-print-live.service';
+import { VENDIX_PRINT_PERMISSIONS } from '../../../shared/services/vendix-print/vendix-print.models';
 import { ArrivalBannerComponent } from '../components/arrival-banner/arrival-banner.component';
 import { applyAppsMenu } from './apps-menu.util';
 import { SubscriptionFacade } from '../../../core/store/subscription/subscription.facade';
@@ -69,6 +72,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
     WeeklyReportBannerComponent,
     WeeklyReportStoriesComponent,
     ArrivalBannerComponent,
+    PrintIssuesNoticeComponent,
     VexFloatingAvatarComponent,
     PullToRefreshDirective,
   ],
@@ -207,6 +211,9 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
 
         <!-- Customer arrival banner (booking check-in alerts) -->
         <app-arrival-banner />
+
+        <!-- Vendix Print: impresiones que no salieron (solo con equipos vinculados) -->
+        <app-print-issues-notice />
 
         <!-- Weekly Report banner (Tu Semana en Vendix) -->
         @if (currentStoreId()) {
@@ -589,6 +596,17 @@ export class StoreAdminLayoutComponent {
     });
     // Tear down the EventSource explicitly when the shell is destroyed.
     this.destroyRef.onDestroy(() => this.ambientAccess.disconnect());
+
+    // ─── Vendix Print: avisos de falla para quien puede imprimir ───────────
+    const vendixPrint = inject(VendixPrintLiveService);
+    const printStoreId = computed(() =>
+      this.authFacade.hasPermission(VENDIX_PRINT_PERMISSIONS.PRINT) ? this.currentStoreId() : null,
+    );
+    effect(() => {
+      const storeId = printStoreId();
+      untracked(() => (storeId ? vendixPrint.start() : vendixPrint.stop()));
+    });
+    this.destroyRef.onDestroy(() => vendixPrint.stop());
 
     // ─── Weekly Report: fetch inicial cuando el store está disponible ───
     // Se ejecuta desde el layout (no desde el banner) para garantizar que
