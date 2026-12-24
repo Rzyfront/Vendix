@@ -58,4 +58,35 @@ describe('OrderDetailsPageComponent — orden vaciada con factura emitida (QUI-1
     self.openItemsEditModal();
     expect(self.showItemsEditModal()).toBeFalse();
   });
+
+  describe('venta a crédito sin productos (QUI-1341)', () => {
+    const REPLACE = { code: 'replace_credit_sale', label_key: 'ORD_ACTION_REPLACE_CREDIT_SALE', enabled: true };
+    const BLOCKED_EDIT = { ...EDIT, enabled: false, reason: 'ORD_EMPTIED_CREDIT_001' };
+    const credit = (replace: Record<string, unknown> = REPLACE, permissions = ['store:orders:order_flow:create']) =>
+      Object.assign(
+        page({ payment_form: '2', active_sales_invoice: null, available_actions: [BLOCKED_EDIT, replace, CANCEL] }),
+        {
+          authFacade: { userPermissions: () => permissions, userRoles: () => ['cashier'] },
+          router: jasmine.createSpyObj('Router', ['navigate']),
+        },
+      );
+
+    it('ofrece «Hacer venta nueva para este cliente» en vez de «Modificar» y abre el POS', () => {
+      const self = credit();
+      expect(buttonIds(self)).toEqual(['replace-credit-sale', 'cancel']);
+      self.executeAction('replace-credit-sale');
+      expect(self.router.navigate).toHaveBeenCalledWith(['/admin/pos'], { queryParams: { replaceOrder: 5 } });
+    });
+
+    it('con factura vigente el botón sigue visible, apagado y con su motivo', () => {
+      const self = credit({ ...REPLACE, enabled: false, reason: 'ORD_INVOICED_LOCKED_001' });
+      const button = self.orderButtons(self.order())[0];
+      expect(button).toEqual(jasmine.objectContaining({ id: 'replace-credit-sale', enabled: false }));
+      expect(self.actionDisabledReason(button)).toContain('factura');
+    });
+
+    it('sin permiso para cancelar órdenes no se ofrece', () => {
+      expect(buttonIds(credit(REPLACE, []))).toEqual(['cancel']);
+    });
+  });
 });

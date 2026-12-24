@@ -123,6 +123,7 @@ export type { EntregaChoice };
  */
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { PosSaleReplacementService } from '../../services/pos-sale-replacement.service';
 import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosSellerCodeFieldComponent } from '../pos-seller-code-field/pos-seller-code-field.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
@@ -260,6 +261,7 @@ export class PosCheckoutShellComponent {
   private readonly paymentService = inject(PosPaymentService);
   private readonly scheduledOrders = inject(PosScheduledOrderService);
   private readonly sellerCode = inject(PosSellerCodeService);
+  private readonly saleReplacement = inject(PosSaleReplacementService);
   private readonly integration = inject(PosRestaurantIntegrationService);
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   // CP-POS-MODAL-SCOPE-001 / Phase A.2 — orderService for PUT /editor
@@ -757,6 +759,10 @@ export class PosCheckoutShellComponent {
     () =>
       this.editingOrderId() ??
       this.cartState()?.linkedOrderId ??
+      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza.
+      (this.saleReplacement.matches(this.cartState())
+        ? (this.saleReplacement.active()?.id ?? null)
+        : null) ??
       (this.checkoutSessionId() != null
         ? (this.integration.currentTableSession()?.order_id ?? null)
         : null),
@@ -764,7 +770,7 @@ export class PosCheckoutShellComponent {
   /** Una cuenta de mesa abierta por el comensal no tiene vendedor: se pide el código. */
   readonly askSellerWithoutOwner = computed<boolean>(
     () =>
-      this.checkoutSessionId() != null &&
+      (this.checkoutSessionId() != null || this.saleReplacement.matches(this.cartState())) &&
       this.editingOrderId() == null &&
       this.cartState()?.linkedOrderId == null,
   );
@@ -3952,6 +3958,12 @@ export class PosCheckoutShellComponent {
 
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
+
+    // QUI-1341 — un borrador no confirma la venta que cancela la anterior.
+    if (this.saleReplacement.matches(state)) {
+      this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_SALE_001']);
+      return;
+    }
 
     // A station schedule whose deposit quote was never read: read it again, then save (or say why not).
     if (state.linkedOrderId == null && linesMissingStationCharge(state).length > 0) {

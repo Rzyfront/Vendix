@@ -38,6 +38,15 @@ export function canModifyEmptiedOrder(
   );
 }
 
+/** QUI-1341 — venta a crédito sin productos que otra venta puede reemplazar. */
+export function canReplaceEmptiedCredit(
+  order: Pick<Order, 'available_actions'> | null | undefined,
+): boolean {
+  return (order?.available_actions ?? []).some(
+    (a) => a.code === 'replace_credit_sale' && a.enabled,
+  );
+}
+
 const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
 
 /**

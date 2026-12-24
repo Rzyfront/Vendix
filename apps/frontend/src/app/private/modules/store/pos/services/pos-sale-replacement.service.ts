@@ -1,0 +1,70 @@
+import { Injectable, computed, inject, signal } from '@angular/core';
+
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import type { CartState } from '../models/cart.model';
+import type { CreditSaleReplacement } from '../utils/credit-sale-replacement.util';
+
+/** Lo que responde el cobro sobre la venta que reemplazó. */
+export interface ReplacedOrderResult {
+  id: number;
+  order_number: string;
+  cancelled: boolean;
+  warnings?: string[];
+}
+
+/**
+ * QUI-1341 · Venta a crédito sin productos que la venta en curso reemplaza. Un
+ * solo estado para el POS: lo muestran el aviso y el paso Cobro, y lo lee el
+ * envío al servidor, que es quien cancela la anterior al confirmar la nueva.
+ */
+@Injectable({ providedIn: 'root' })
+export class PosSaleReplacementService {
+  private readonly toast = inject(ToastService);
+
+  private readonly current = signal<CreditSaleReplacement | null>(null);
+  readonly active = this.current.asReadonly();
+  readonly creditTerms = computed(() => this.current()?.terms ?? null);
+
+  start(replacement: CreditSaleReplacement): void {
+    this.current.set(replacement);
+  }
+
+  clear(): void {
+    this.current.set(null);
+  }
+
+  /** Solo vale para una venta nueva de ese mismo cliente. */
+  matches(cart: Pick<CartState, 'customer' | 'linkedOrderId'> | null | undefined): boolean {
+    const replacement = this.current();
+    return (
+      replacement !== null &&
+      cart?.linkedOrderId == null &&
+      Number(cart?.customer?.id) === replacement.customer_id
+    );
+  }
+
+  /** Lo que viaja con la venta; vacío si no reemplaza a ninguna. */
+  payload(
+    cart: Pick<CartState, 'customer' | 'linkedOrderId'>,
+  ): { replaces_order_id?: number } {
+    return this.matches(cart) ? { replaces_order_id: this.current()!.id } : {};
+  }
+
+  /** Con la venta nueva guardada: cuenta qué pasó con la anterior. */
+  finish(result: ReplacedOrderResult | null | undefined): void {
+    if (!result) return;
+    this.clear();
+    if (!result.cancelled) {
+      this.toast.warning(
+        `La venta quedó guardada, pero la orden ${result.order_number} no se pudo cancelar. Ábrela y usa «Cancelar Orden» para anular su deuda.`,
+        undefined,
+        12_000,
+      );
+      return;
+    }
+    this.toast.success(`Orden ${result.order_number} cancelada`, undefined, 4_000);
+    for (const warning of result.warnings ?? []) {
+      this.toast.warning(warning, undefined, 12_000);
+    }
+  }
+}
