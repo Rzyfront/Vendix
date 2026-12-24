@@ -7,7 +7,6 @@ import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile
 import type { CascadeTableInput } from '../classify/cascade/cascade.types';
 import { ImportSourceProfileRegistry } from '../classify/cascade/source-profiles';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../contracts/import-decisions';
-import type { RawTableChunk } from '../contracts/imports-contract';
 import {
   IMPORT_FREE_TEXT_HEADER,
   ImportExtractError,
@@ -16,6 +15,7 @@ import {
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
+import type { TabularChunk } from '../extract/tabular/tabular-extract.types';
 import type { ImportSourceVerification } from '../extract/tabular/tabular-source-verifier';
 import type {
   NormalizeDeclaredColumn,
@@ -24,6 +24,7 @@ import type {
   NormalizedRowBatch,
   NormalizedTable,
 } from '../normalize/normalize.types';
+import { isWholeLedger, rowLedgerOf, rowsWithValueOf, type ImportRowLedger } from '../normalize/row-ledger';
 import {
   NORMALIZER_DEFAULT_LOCALE,
   NORMALIZER_SAMPLE_ROWS,
@@ -40,8 +41,9 @@ import {
   type StagingRunRecord,
 } from '../staging/staging.types';
 import type { FastLaneSourceRow } from './analysis-sources';
-import { ImportAnalysisCancelledError } from './import-analysis-pipeline';
+import { ImportAnalysisCancelledError, readingStorage } from './import-analysis-pipeline';
 import {
+  ImportAnalysisAlertPort,
   ImportCascadePort,
   ImportDecisionCardsPort,
   ImportStagingWriterPort,
@@ -97,6 +99,9 @@ interface TableLayout {
   sample: NormalizedRow[];
   rows: number;
   last_row_number: number;
+  row_ledger: ImportRowLedger;
+  /** Only registered: a hidden sheet, or one whose every row was discarded. */
+  set_aside?: CascadeTableInput['set_aside'];
 }
 
 /** A table that goes to the staging. */
@@ -115,6 +120,19 @@ interface NormalizedPart {
   tables?: NormalizedTable[];
   /** `RawTableChunk.native_decimals` of the raw table. */
   native?: number[];
+  hidden?: true;
+  /** `TabularChunk.value_rows` of the raw table, once it ended. */
+  value_rows?: number;
+}
+
+/** The analysis lost or repeated a row: nothing is shown, never a count that is not true (§18.1). */
+export class ImportRowCountError extends Error {
+  constructor(readonly table: { source_id: number; table_key: string; read: number | null; accounted: number }) {
+    super(
+      `IMPORT_ANALYSIS_ROW_COUNT: source ${table.source_id} table ${table.table_key} read ${table.read ?? '?'} rows with a value and accounted for ${table.accounted}`,
+    );
+    this.name = 'ImportRowCountError';
+  }
 }
 
 const EMPTY_FILE_MESSAGE = 'No encontramos una tabla con datos en este archivo.';
@@ -140,8 +158,12 @@ const HEAD_TEXT_FORMATS: readonly string[] = ['xml', 'text', 'bank'];
  *
  * Idempotent (§13.4): tables are upserted by `(run, source, table_key)` and
  * the rows resume after the last one written, so a killed worker that starts
- * again leaves the same rows. Tables «más adelante» and unsupported data are
- * registered by the cascade and get no rows.
+ * again leaves the same rows. Tables «más adelante», unsupported data and
+ * hidden sheets are registered by the cascade and get no rows.
+ *
+ * Every table keeps its `row_ledger` (§18.1): what the file brought and what
+ * was discarded. The reader counts its rows apart; if they are not the ones
+ * accounted for here, the analysis fails and the platform is told (u6-21a).
  */
 @Injectable()
 export class ImportTableAnalysisService {
@@ -154,6 +176,7 @@ export class ImportTableAnalysisService {
     private readonly cascade: ImportCascadePort,
     private readonly staging: ImportStagingWriterPort,
     private readonly cards: ImportDecisionCardsPort,
+    private readonly alerts: ImportAnalysisAlertPort,
   ) {}
 
   async analyze(
@@ -172,12 +195,16 @@ export class ImportTableAnalysisService {
       await stages.checkpoint();
       try {
         const { tables, head } = await this.readLayouts(run, source, stages, signal);
-        layouts.push(...tables);
-        if (head) heads.set(source.row.id, head);
-        if (!tables.length) {
+        // Only hidden sheets: the file is kept with them, but it corrects no other.
+        const hidden = tables.some((t) => t.set_aside === 'hidden_sheet') && !source.replaces.length;
+        if (hidden || tables.some((t) => !t.set_aside)) {
+          layouts.push(...tables);
+          if (head) heads.set(source.row.id, head);
+        } else {
           problems.push({ source_id: source.row.id, code: 'file_unreadable', message: EMPTY_FILE_MESSAGE });
         }
       } catch (error) {
+        if (error instanceof ImportRowCountError) this.alertRowCount(run, error);
         if (error instanceof ImportRowLimitError) {
           return { problems, fits: true, row_limit: error.row_limit };
         }
@@ -252,17 +279,19 @@ export class ImportTableAnalysisService {
     stages: AnalysisStages,
     signal: AbortSignal,
   ): Promise<{ tables: TableLayout[]; redeclared: boolean }> {
-    const found = new Map<string, { sample: NormalizedRow[]; seen: Set<number>; rows: number; last: number }>();
+    const found = new Map<string, FoundRows>();
     const tables: TableLayout[] = [];
     let redeclared = false;
     for await (const part of this.normalized(run, source, buffer, signal)) {
       await stages.checkpoint();
       for (const batch of part.batches) {
-        const entry = found.get(batch.table_key) ?? { sample: [], seen: new Set<number>(), rows: 0, last: 0 };
+        const entry = found.get(batch.table_key) ?? noRows();
         found.set(batch.table_key, entry);
         for (const row of batch.rows) {
-          entry.rows++;
+          if (!entry.count++) entry.first = row.row_number;
           entry.last = row.row_number;
+          // A hidden sheet is only counted.
+          if (part.hidden) continue;
           let first = false;
           row.cells.forEach((cell, i) => {
             if (cell.raw === '' || entry.seen.has(i)) return;
@@ -275,16 +304,32 @@ export class ImportTableAnalysisService {
         }
       }
       if (!part.tables) continue;
-      const semantics = this.semanticsOf(
-        source,
-        part.locator,
-        part.tables.map((t) => t.columns),
-        part.native,
-      );
-      if (this.declare(source, part.raw_key, semantics)) redeclared = true;
-      for (const table of part.tables) {
-        const entry = found.get(table.table_key);
-        if (!entry || !table.columns.length) continue;
+      if (!part.hidden) {
+        const semantics = this.semanticsOf(
+          source,
+          part.locator,
+          part.tables.map((t) => t.columns),
+          part.native,
+        );
+        if (this.declare(source, part.raw_key, semantics)) redeclared = true;
+      }
+      const read = part.tables.map((table) => {
+        const entry = found.get(table.table_key) ?? noRows();
+        return { table, entry, row_ledger: rowLedgerOf(table, entry) };
+      });
+      const accounted = read.reduce((sum, r) => sum + rowsWithValueOf(r.table, r.entry), 0);
+      if (accounted !== part.value_rows || !read.every((r) => isWholeLedger(r.row_ledger))) {
+        throw new ImportRowCountError({
+          source_id: source.row.id,
+          table_key: part.raw_key,
+          read: part.value_rows ?? null,
+          accounted,
+        });
+      }
+      for (const { table, entry, row_ledger } of read) {
+        // Only its header: there is nothing in it.
+        if (!row_ledger.received) continue;
+        const set_aside: TableLayout['set_aside'] = part.hidden ? 'hidden_sheet' : entry.count === 0 ? 'totals' : undefined;
         tables.push({
           source,
           normalized_key: table.table_key,
@@ -293,8 +338,10 @@ export class ImportTableAnalysisService {
           ...(isWorkbook(source, part.locator) ? { sheet_name: sheetNameOf(part.locator) } : {}),
           columns: table.columns,
           sample: entry.sample,
-          rows: entry.rows,
+          rows: entry.count,
           last_row_number: entry.last,
+          row_ledger,
+          ...(set_aside ? { set_aside } : {}),
         });
       }
     }
@@ -326,7 +373,7 @@ export class ImportTableAnalysisService {
       locale: NORMALIZER_DEFAULT_LOCALE,
       today: new Date(run.created_at).toISOString().slice(0, 10),
     });
-    const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[] }>();
+    const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[]; hidden?: true }>();
     for await (const chunk of extractor.extract(
       { ...meta, buffer },
       { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal },
@@ -335,19 +382,20 @@ export class ImportTableAnalysisService {
       if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
       let open = sessions.get(chunk.table_key);
       if (!open) {
-        if (!source.semantics.has(chunk.table_key)) {
+        if (!chunk.hidden && !source.semantics.has(chunk.table_key)) {
           this.declare(source, chunk.table_key, this.probe(normalizer, source, chunk));
         }
         open = {
           locator: chunk.locator,
           native: chunk.native_decimals,
+          hidden: chunk.hidden,
           session: normalizer.session(sessionMeta(source, chunk, source.semantics.get(chunk.table_key))),
         };
         sessions.set(chunk.table_key, open);
       }
       const batches = open.session.push(chunk.rows, chunk.first_row_number, chunk.headers);
       if (!chunk.done) {
-        yield { raw_key: chunk.table_key, locator: chunk.locator, batches };
+        yield { raw_key: chunk.table_key, locator: chunk.locator, batches, hidden: open.hidden };
         continue;
       }
       const end = open.session.finish();
@@ -358,16 +406,18 @@ export class ImportTableAnalysisService {
         batches: [...batches, ...end.batches],
         tables: end.tables,
         native: open.native,
+        hidden: open.hidden,
+        value_rows: chunk.value_rows,
       };
     }
-    for (const [raw_key, { session, locator, native }] of sessions) {
+    for (const [raw_key, { session, locator, native, hidden }] of sessions) {
       const end = session.finish();
-      yield { raw_key, locator, batches: end.batches, tables: end.tables, native };
+      yield { raw_key, locator, batches: end.batches, tables: end.tables, native, hidden };
     }
   }
 
   /** Types the source-system profile declares for the headers of a first chunk. */
-  private probe(normalizer: TableNormalizer, source: TabularSource, chunk: RawTableChunk): Semantics {
+  private probe(normalizer: TableNormalizer, source: TabularSource, chunk: TabularChunk): Semantics {
     const session = normalizer.session(sessionMeta(source, chunk));
     session.push(chunk.rows, chunk.first_row_number, chunk.headers);
     return this.semanticsOf(
@@ -414,7 +464,23 @@ export class ImportTableAnalysisService {
   }
 
   private async download(source: TabularSource): Promise<Buffer> {
-    return this.s3.downloadFile(source.row.s3_key as string);
+    return readingStorage(() => this.s3.downloadFile(source.row.s3_key as string));
+  }
+
+  private alertRowCount(run: StagingRunRecord, error: ImportRowCountError): void {
+    this.alerts.capture({
+      source: 'job',
+      process: 'import-analyze · recuento de filas',
+      errorType: 'IMPORT_ANALYSIS_ROW_COUNT',
+      severity: 'critical',
+      title: 'El importador perdió filas al leer un archivo',
+      message: error.message,
+      details: { run_id: run.id, ...error.table },
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      groupKey: 'import-analysis-row-count',
+      context: { module: 'Importador', action: 'recuento de filas del análisis (D21)', origin: 'job:importador/analisis' },
+    });
   }
 
   // ─── Classification ───────────────────────────────────────────────────────
@@ -436,6 +502,8 @@ export class ImportTableAnalysisService {
         ? 'sheet'
         : t.source.verification.format,
       table: { columns: t.columns, rows: t.sample },
+      row_ledger: t.row_ledger,
+      ...(t.set_aside ? { set_aside: t.set_aside } : {}),
       ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
       ...(heads.has(t.source.row.id) ? { head_text: heads.get(t.source.row.id) } : {}),
       ...correctsOf(t, replaced.twins.get(refOf(t))),
@@ -604,7 +672,7 @@ export class ImportTableAnalysisService {
   ): Promise<ReplacedTables> {
     const out: ReplacedTables = { old: new Map(), twins: new Map() };
     for (const source of sources) {
-      const fresh = layouts.filter((t) => t.source === source);
+      const fresh = layouts.filter((t) => t.source === source && !t.set_aside);
       if (!source.replaces.length || !fresh.length) continue;
       const rows = (await this.prisma.import_tables.findMany({
         where: { run_id: run.id, source_id: { in: [source.row.id, ...source.replaces] }, is_manual: false },
@@ -646,6 +714,18 @@ export class ImportTableAnalysisService {
     await this.cards.obsoleteTable(run.id, table.id);
   }
 }
+
+/** Rows of a table that reached the analysis, with the ones it samples. */
+interface FoundRows {
+  count: number;
+  first: number;
+  last: number;
+  sample: NormalizedRow[];
+  /** Columns that already showed a value. */
+  seen: Set<number>;
+}
+
+const noRows = (): FoundRows => ({ count: 0, first: 0, last: 0, sample: [], seen: new Set() });
 
 interface ReplacedTable {
   id: bigint;
@@ -737,7 +817,7 @@ function sheetNameOf(locator: string): string {
   return locator.replace(/^.*?\.(?:xlsx|xlsm|xls|ods) · /i, '');
 }
 
-function sessionMeta(source: TabularSource, chunk: RawTableChunk, semantics?: Semantics) {
+function sessionMeta(source: TabularSource, chunk: TabularChunk, semantics?: Semantics) {
   const workbook = isWorkbook(source, chunk.locator);
   return {
     table_key: chunk.table_key,

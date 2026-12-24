@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
+import { VendixHttpException } from '@common/errors';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { detectedFormatRefusal } from '../common/import-scope';
@@ -38,10 +39,11 @@ import {
   ImportAnalysisCancelledError,
   ImportAnalysisPipeline,
   ImportAnalysisUnreadableError,
+  readingStorage,
   type ImportAnalysisContext,
   type ImportAnalysisResult,
 } from './import-analysis-pipeline';
-import { ImportDecisionCardsPort } from './import-analysis.ports';
+import { ImportDecisionCardsPort, ImportStoredSourcePort } from './import-analysis.ports';
 import { ImportTableAnalysisService, type AnalysisStages, type SourceProblem } from './import-table-analysis.service';
 
 /** What E0–E2 learned of one source (persisted on `import_sources`). */
@@ -58,6 +60,7 @@ const ALL_UNREADABLE_MESSAGE =
   'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y súbelos en Excel, CSV o texto con columnas.';
 const PDF_UNREADABLE_MESSAGE =
   'No pudimos abrir este PDF. Revisa que no esté dañado ni protegido con contraseña.';
+const UPLOAD_GONE_MESSAGE = 'Este archivo ya no está guardado. Súbelo de nuevo.';
 const NO_SOURCES_MESSAGE =
   'No encontramos archivos guardados para analizar. Vuelve a subirlos.';
 
@@ -87,10 +90,13 @@ function pdfLimitMessage(error: unknown): string | null {
 }
 
 /**
- * Fast lane (`import-analyze`, §3.2): E0–E2 of every stored source WITHOUT AI
+ * Fast lane (`import-analyze`, §3.2): E0–E2 of every source WITHOUT AI
  * and without rendering, then the lane decision of §7.2 «Regla de
  * consentimiento».
  *
+ * - A file over 5 MB went straight to S3 and is still `pending_upload` (u6-21a):
+ *   its size, encryption and sha256 are checked first and it becomes `stored`.
+ *   One that did not arrive, or is another one, is a problem of that file.
  * - E0 · `verifyImportSource` (u1-04): class by bytes, cheap row count in
  *   the parse thread and the C4 fingerprint. Persists `format_class`,
  *   `row_count_estimate` and `content_fingerprint`.
@@ -131,6 +137,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     private readonly plan: ImportPlanCapabilitiesService,
     private readonly tables: ImportTableAnalysisService,
     private readonly cards: ImportDecisionCardsPort,
+    private readonly uploads: ImportStoredSourcePort,
   ) {
     super();
   }
@@ -304,7 +311,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     isStaged: (source: FastLaneSourceRow) => boolean;
   }> {
     const all = (await this.prisma.import_sources.findMany({
-      where: { run_id: run.id, storage_status: 'stored' },
+      where: { run_id: run.id, storage_status: { in: ['stored', 'pending_upload'] } },
       orderBy: { id: 'asc' },
       select: {
         id: true,
@@ -312,6 +319,8 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
         file_name: true,
         mime: true,
         size_bytes: true,
+        sha256: true,
+        storage_status: true,
         origin_ref: true,
         format_class: true,
         lane: true,
@@ -443,6 +452,47 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     }
   }
 
+  /**
+   * Checks a file the browser sent straight to S3 and leaves it `stored` with
+   * its version (its encryption is part of the check). Answers why it cannot
+   * be read, or `null`. The write is a compare-and-set, so a retried job finds
+   * it `stored` and does not check it again.
+   */
+  private async confirmUpload(
+    run: ImportAnalysisContext['run'],
+    source: FastLaneSourceRow,
+    s3_key: string,
+  ): Promise<string | null> {
+    let version: string | null;
+    try {
+      const verified = await readingStorage(() =>
+        this.uploads.verifyStoredSource(
+          { organization_id: run.organization_id, store_id: run.store_id, public_id: run.public_id },
+          { s3_key, sha256: source.sha256 ?? '', size_bytes: Number(source.size_bytes) },
+        ),
+      );
+      version = verified.s3_version_id;
+    } catch (error) {
+      if (error instanceof VendixHttpException) return error.message;
+      throw error;
+    }
+    const stored = await this.prisma.import_sources.updateMany({
+      where: {
+        id: source.id,
+        storage_status: 'pending_upload',
+        run: { is: { status: 'analyzing', revision: run.revision } },
+      },
+      data: { storage_status: 'stored', s3_version_id: version },
+    });
+    if (stored.count > 0) return null;
+    // Another attempt of this job did it, or the run or its file are gone.
+    const now = await this.prisma.import_sources.findFirst({
+      where: { id: source.id, run_id: run.id },
+      select: { storage_status: true },
+    });
+    return now?.storage_status === 'stored' ? null : UPLOAD_GONE_MESSAGE;
+  }
+
   /** E0 + E1 of one source; the buffer is dropped before the next source. */
   private async readSource(
     run: ImportAnalysisContext['run'],
@@ -452,7 +502,12 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     if (!source.s3_key) {
       return this.unreadable(source, 'file_unreadable', ALL_UNREADABLE_MESSAGE);
     }
-    const buffer = await this.s3.downloadFile(source.s3_key);
+    const key = source.s3_key;
+    if (source.storage_status === 'pending_upload') {
+      const refusal = await this.confirmUpload(run, source, key);
+      if (refusal) return this.unreadable(source, 'file_unreadable', refusal);
+    }
+    const buffer = await readingStorage(() => this.s3.downloadFile(key));
     const verification = await verifyImportSource(
       { buffer, file_name: source.file_name, mime: source.mime },
       { signal },

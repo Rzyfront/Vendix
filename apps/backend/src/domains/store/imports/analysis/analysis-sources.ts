@@ -9,6 +9,9 @@ export interface FastLaneSourceRow {
   file_name: string;
   mime: string | null;
   size_bytes: bigint | number;
+  sha256?: string;
+  /** `stored`, or `pending_upload` while nobody checked what the browser sent to S3. */
+  storage_status?: string;
   origin_ref?: string | null;
   format_class?: string | null;
   lane?: string | null;

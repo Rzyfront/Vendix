@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { VendixHttpException } from '@common/errors';
+import { isS3NotFoundError } from '@common/services/s3.service';
 import type { StageProgress } from '../contracts/imports-contract';
 import type { ImportRunRow } from '../runs/import-run.view';
 import type { ImportAiWork } from './ai-estimate.port';
@@ -66,6 +68,24 @@ export class ImportAnalysisUnreadableError extends Error {
   constructor(readonly userMessage: string) {
     super('IMPORT_ANALYSIS_FILE_UNREADABLE');
     this.name = 'ImportAnalysisUnreadableError';
+  }
+}
+
+/** S3 did not answer: the job runs again later and no file is marked as bad (u6-21a). */
+export class ImportAnalysisStorageError extends Error {
+  constructor(cause: unknown) {
+    super(`IMPORT_ANALYSIS_STORAGE: ${(cause as Error)?.message ?? String(cause)}`);
+    this.name = 'ImportAnalysisStorageError';
+  }
+}
+
+/** Reads from S3 telling «it did not answer» from «the file is not there or is another one». */
+export async function readingStorage<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof VendixHttpException || isS3NotFoundError(error)) throw error;
+    throw new ImportAnalysisStorageError(error);
   }
 }
 

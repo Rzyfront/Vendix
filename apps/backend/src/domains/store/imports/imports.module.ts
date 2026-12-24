@@ -19,9 +19,11 @@ import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
 import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
 import { ImportTableAnalysisService } from './analysis/import-table-analysis.service';
 import {
+  ImportAnalysisAlertPort,
   ImportCascadePort,
   ImportDecisionCardsPort,
   ImportStagingWriterPort,
+  ImportStoredSourcePort,
 } from './analysis/import-analysis.ports';
 import { ImportCascadeService } from './classify/cascade/import-cascade.service';
 import { IMPORT_CASCADE_PROVIDERS } from './classify/cascade/import-cascade.providers';
@@ -46,7 +48,9 @@ import { ImportTargetRegistry } from './registry/import-target-registry';
 import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
 import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
 import { ImportCleanupModule } from './cleanup/import-cleanup.module';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
+import { ImportIngestService } from './ingest/import-ingest.service';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
 import { ImportApplyLockService } from './apply/import-apply-lock.service';
@@ -159,6 +163,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     { provide: ImportCascadePort, useExisting: ImportCascadeService },
     { provide: ImportStagingWriterPort, useExisting: ImportStagingWriterService },
     { provide: ImportDecisionCardsPort, useExisting: ImportStagingDecisionsService },
+    { provide: ImportStoredSourcePort, useExisting: ImportIngestService },
+    { provide: ImportAnalysisAlertPort, useExisting: PlatformAlertService },
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },

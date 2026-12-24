@@ -22,7 +22,7 @@ import { Prisma } from '@prisma/client';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { AiEstimatePort, NoImportAiEstimate } from './ai-estimate.port';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
-import { ImportAnalysisUnreadableError } from './import-analysis-pipeline';
+import { ImportAnalysisStorageError, ImportAnalysisUnreadableError } from './import-analysis-pipeline';
 import { ImportFastLanePipeline } from './import-fast-lane.pipeline';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 
@@ -100,10 +100,16 @@ const runRow = (over: Row = {}): Row => ({
   ...over,
 });
 
-const fakeJob = (data: ImportAnalyzeJobData) => ({
-  data,
-  moveToDelayed: jest.fn(async () => undefined),
-});
+const fakeJob = (data: ImportAnalyzeJobData) => {
+  const job = {
+    data,
+    moveToDelayed: jest.fn(async () => undefined),
+    updateData: jest.fn(async (next: ImportAnalyzeJobData) => {
+      job.data = next;
+    }),
+  };
+  return job;
+};
 
 class ScriptedPipeline extends ImportAnalysisPipeline {
   constructor(
@@ -400,6 +406,39 @@ describe('ImportAnalyzeProcessor', () => {
     });
   });
 
+  /** u6-21a · R6: a passing failure of S3 is not the fault of the file. */
+  describe('S3 no responde', () => {
+    const down = () =>
+      new ScriptedPipeline(async () => {
+        throw new ImportAnalysisStorageError(new Error('ECONNRESET'));
+      });
+
+    it('el job se repite más tarde, el run sigue en análisis y su cupo queda libre; al volver S3 termina', async () => {
+      const job = fakeJob(snapshot());
+      const before = Date.now();
+      await expect(processorWith(down()).process(job as any, 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(job.moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'tok');
+      const [[at]] = job.moveToDelayed.mock.calls as unknown as [[number]];
+      expect(at).toBeGreaterThanOrEqual(before + 20_000);
+      expect(job.data.storage_retries).toBe(1);
+      expect(runs[0].status).toBe('analyzing');
+      expect(runs[0].failure_code ?? null).toBeNull();
+      expect(limits.releaseAnalysisSlot).toHaveBeenCalledTimes(1);
+
+      expect(await processorWith(new ImportAnalysisStubPipeline()).process(job as any, 'tok')).toEqual({ outcome: 'analyzed' });
+      expect(runs[0].status).toBe('ready');
+    });
+
+    it('si tras 3 reintentos sigue caído, el run falla y lo ve el monitor', async () => {
+      const job = fakeJob(snapshot());
+      const processor = processorWith(down());
+      for (let i = 0; i < 3; i++) await expect(processor.process(job as any, 't')).rejects.toBeInstanceOf(DelayedError);
+      await expect(processor.process(job as any, 't')).rejects.toBeInstanceOf(UnrecoverableError);
+      expect(job.moveToDelayed).toHaveBeenCalledTimes(3);
+      expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+    });
+  });
+
   /**
    * u2-03 · §3.2, §7.2 «Regla de consentimiento» (S19, S20).
    * Como dueño que sube un PDF escaneado, quiero que el análisis se detenga a
@@ -479,6 +518,7 @@ describe('ImportAnalyzeProcessor', () => {
         new ImportPlanCapabilitiesService(pool as unknown as AiPoolService),
         { analyze: jest.fn(async () => ({ problems: [], fits: true })) } as any,
         { blockingOpen: jest.fn(async () => 0) } as any,
+        { verifyStoredSource: jest.fn() } as any,
       );
       return { pipeline, pool };
     };

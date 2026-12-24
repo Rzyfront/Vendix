@@ -50,6 +50,35 @@ export abstract class ImportStagingWriterPort {
   ): Promise<number>;
 }
 
+/** Check of an upload that went straight to S3 (> 5 MB, §11.2) → `ImportIngestService`. */
+export abstract class ImportStoredSourcePort {
+  /**
+   * Throws `VendixHttpException` when the file did not arrive or is not the
+   * announced one; any other error is S3 not answering.
+   */
+  abstract verifyStoredSource(
+    target: { organization_id: number; store_id: number; public_id: string },
+    input: { s3_key: string; sha256: string; size_bytes?: number },
+  ): Promise<{ s3_version_id: string | null }>;
+}
+
+/** Alert to the platform team → `PlatformAlertService`. Never throws; ids and figures, never a value of the file. */
+export abstract class ImportAnalysisAlertPort {
+  abstract capture(event: {
+    source: 'job';
+    process: string;
+    errorType: string;
+    severity: 'critical';
+    title: string;
+    message: string;
+    details: Record<string, unknown>;
+    storeId: number;
+    organizationId: number;
+    groupKey: string;
+    context: { module: string; action: string; origin: string };
+  }): void;
+}
+
 /** Decision cards of the run → `ImportStagingDecisionsService`. */
 export abstract class ImportDecisionCardsPort {
   abstract blockingOpen(runId: number): Promise<number>;
