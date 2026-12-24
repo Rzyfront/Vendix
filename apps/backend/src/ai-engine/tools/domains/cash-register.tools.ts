@@ -18,6 +18,7 @@ import {
 } from '../discrepancy-signal';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
+import { withReadMany } from '../read-many';
 
 /**
  * Familia cash-register de Vex (paso 8 del plan vex-agent).
@@ -368,7 +369,7 @@ export function createCashRegisterTools(
     return null;
   }
 
-  return [
+  return withReadMany([
     // ─── get_active_cash_session (READ) ──────────────────────────
     {
       name: 'get_active_cash_session',
@@ -1241,5 +1242,5 @@ export function createCashRegisterTools(
         };
       }),
     },
-  ];
+  ]);
 }

@@ -266,9 +266,11 @@ describe('orders.tools · contrato T4', () => {
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
       expect(byName.get('find_order')!.parameters.required).toEqual(['query']);
       expect(byName.get('list_orders')!.parameters.required ?? []).toEqual([]);
-      expect(byName.get('get_order')!.parameters.required).toEqual([
-        'order_id',
-      ]);
+      // Uno (order_id) o varios (order_ids): el handler exige que llegue alguno.
+      expect(byName.get('get_order')!.parameters.required).toEqual([]);
+      expect(
+        Object.keys(byName.get('get_order')!.parameters.properties),
+      ).toEqual(expect.arrayContaining(['order_id', 'order_ids']));
       expect(
         byName.get('get_cash_session_status')!.parameters.required ?? [],
       ).toEqual([]);
@@ -330,9 +332,11 @@ describe('orders.tools · contrato T4', () => {
       expect(
         byName.get('deliver_order_items')!.parameters.properties.action.enum,
       ).toEqual(['deliver', 'deliver_item', 'confirm_delivery']);
-      expect(byName.get('get_order_timeline')!.parameters.required).toEqual([
-        'order_id',
-      ]);
+      // Uno (order_id) o varios (order_ids): el handler exige que llegue alguno.
+      expect(byName.get('get_order_timeline')!.parameters.required).toEqual([]);
+      expect(
+        Object.keys(byName.get('get_order_timeline')!.parameters.properties),
+      ).toEqual(expect.arrayContaining(['order_id', 'order_ids']));
       expect(byName.get('bulk_transition_orders')!.parameters.required).toEqual(
         ['order_ids', 'target_state'],
       );

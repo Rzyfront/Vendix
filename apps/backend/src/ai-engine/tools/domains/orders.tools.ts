@@ -59,6 +59,7 @@ import {
   toolNextStep,
 } from '../tool-error-guide';
 import { findCashSessionBlock } from './tool-write-helpers';
+import { withReadMany } from '../read-many';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
 export const BLIND_CLOSE_STATUS_MESSAGE =
@@ -471,7 +472,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       error: `Sin tienda en contexto: ${what} está acotado por tienda.`,
     });
 
-  return [
+  return withReadMany([
     // ─── find_order ──────────────────────────────────────────────────
     {
       name: 'find_order',
@@ -3577,5 +3578,5 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         }
       },
     },
-  ];
+  ]);
 }

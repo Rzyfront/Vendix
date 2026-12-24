@@ -248,6 +248,18 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(payload.shipping_address_snapshot).toEqual(shipping.shippingAddress);
   });
 
+  it('QUI-1312: «para llevar» marca cada línea del borrador solo cuando se pide', () => {
+    const line = (id: string) => ({
+      id: `line-${id}`, itemType: 'product', product: { id, name: 'Hamburguesa' },
+      quantity: 1, unitPrice: 500, finalPrice: 500, totalPrice: 500, taxAmount: 0,
+    });
+    const state = { ...cart(null), items: [line('77'), line('78')] } as unknown as CartState;
+    const marks = (takeaway?: boolean) =>
+      service.buildDraftPayload(state, 1, undefined, null, takeaway)['items'].map((item: any) => item.is_takeaway);
+    expect(marks(true)).toEqual([true, true]);
+    expect(marks()).toEqual([undefined, undefined]);
+  });
+
   it('routes a serialized adopted takeaway through POS tx with exact serial selection', async () => {
     const serializedCart = {
       ...cart(41),

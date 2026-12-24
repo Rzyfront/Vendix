@@ -37,6 +37,7 @@ import {
   variantLabel,
   parseAttributes,
 } from '../_adapters/product.adapter';
+import { withReadMany } from '../read-many';
 
 export interface ProductToolDeps {
   productsService: ProductsService;
@@ -1478,7 +1479,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     };
   }
 
-  return [
+  return withReadMany([
     // ─── Tool 1: find_product ────────────────────────────────────────
     {
       name: 'find_product',
@@ -3311,5 +3312,5 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         }
       },
     },
-  ];
+  ]);
 }

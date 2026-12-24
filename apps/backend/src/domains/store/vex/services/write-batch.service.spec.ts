@@ -163,6 +163,30 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       ]);
     });
 
+    it('previews three steps at a time and keeps their order', async () => {
+      let active = 0;
+      let peak = 0;
+      const previewForConsent = jest.fn(async (_name: string, args: any) => {
+        peak = Math.max(peak, ++active);
+        for (let i = 0; i < 4 - (args.customer_id % 4); i++)
+          await new Promise((resolve) => setImmediate(resolve));
+        active--;
+        return {
+          preview: { status: 'ok', target: `c${args.customer_id}`, changes: [], domain: 'x' },
+        };
+      });
+      const h = build(threeTools(), { previewForConsent });
+      const steps = Array.from({ length: 8 }, (_, i) => ({
+        tool: 'tag_customer',
+        arguments: { customer_id: i },
+        label: `Etiquetar ${i}`,
+      }));
+      await run(() => h.service.propose({ conversationId: 9, goal: 'x', steps }));
+      expect(peak).toBe(3);
+      const saved = h.createMany.mock.calls[0][0].data[0].steps;
+      expect(saved.map((s: any) => s.arguments.customer_id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    });
+
     it('splits 26 steps into 25 + 1 parts sharing one group_id', async () => {
       const h = build(threeTools());
       const steps = Array.from({ length: 26 }, (_, i) => ({
@@ -214,8 +238,8 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       expect(res.explanation).toContain('paso 2: Ajustar');
       expect(h.createMany).not.toHaveBeenCalled();
       expect(h.blocks.create).not.toHaveBeenCalled();
-      // Step 1 was previewed; step 3 never was (the loop stops at the first refusal).
-      expect(h.previewForConsent).toHaveBeenCalledTimes(1);
+      // Its neighbours may be previewed beside it; the denied step never is.
+      expect(h.previewForConsent.mock.calls.map(([tool]) => tool)).not.toContain('adjust_stock');
       expect(h.previewForConsent).toHaveBeenCalledWith('update_product_price', { product_id: 1 });
     });
 

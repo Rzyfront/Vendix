@@ -220,6 +220,12 @@ describe('PosProductService — editor de pedidos sin planes', () => {
     return params;
   }
 
+  it('QUI-1312: pide solo los productos indicados; sin ellos no manda el filtro', () => {
+    expect(paramsOf({ ids: [4, 9] }).get('ids')).toBe('4,9');
+    expect(paramsOf({ ids: [] }).has('ids')).toBeFalse();
+    expect(paramsOf({}).has('ids')).toBeFalse();
+  });
+
   it('editando un pedido pide exclude_plans=true', () => {
     expect(paramsOf({ exclude_plans: true }).get('exclude_plans')).toBe('true');
   });

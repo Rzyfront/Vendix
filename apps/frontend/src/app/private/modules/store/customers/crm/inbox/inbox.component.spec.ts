@@ -431,6 +431,7 @@ describe('InboxComponent customer of the conversation', () => {
     (fixture.nativeElement as HTMLElement).querySelector('app-crm-conversation-thread') as HTMLElement & {
       conversation: CrmConversation;
       canCreateCustomer: boolean;
+      canCreateOrder: boolean;
     };
 
   it('«Crear cliente» needs the permissions to create customers and to manage the inbox', async () => {
@@ -451,6 +452,16 @@ describe('InboxComponent customer of the conversation', () => {
   it('the owner always has it', async () => {
     await setup([], true);
     expect(thread().canCreateCustomer).toBeTrue();
+  });
+
+  it('QUI-1312: «Crear orden» needs the inbox, the POS and creating orders', async () => {
+    await setup(['store:crm_inbox:manage', 'store:pos:access', 'store:orders:create']);
+    expect(thread().canCreateOrder).toBeTrue();
+  });
+
+  it('QUI-1312: without one of those permissions the action is not offered', async () => {
+    await setup(['store:crm_inbox:manage', 'store:orders:create']);
+    expect(thread().canCreateOrder).toBeFalse();
   });
 
   it('a linked chat changes in the thread and in its row, and keeps its preview', async () => {

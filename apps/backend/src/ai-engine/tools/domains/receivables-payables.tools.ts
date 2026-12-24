@@ -7,6 +7,7 @@ import { AccountsReceivableService } from '../../../domains/store/accounts-recei
 import { AccountsPayableService } from '../../../domains/store/accounts-payable/accounts-payable.service';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
+import { withReadMany } from '../read-many';
 
 /**
  * Familia receivables-payables de Vex (paso 8 del plan vex-agent).
@@ -202,7 +203,7 @@ function withoutBankData(ap: Record<string, any>): Record<string, any> {
 export function createReceivablesPayablesTools(
   deps: ReceivablesPayablesToolDeps,
 ): RegisteredTool[] {
-  return [
+  return withReadMany([
     // ─── list_receivables (READ) ─────────────────────────────────
     {
       name: 'list_receivables',
@@ -755,5 +756,5 @@ export function createReceivablesPayablesTools(
         };
       }),
     },
-  ];
+  ]);
 }

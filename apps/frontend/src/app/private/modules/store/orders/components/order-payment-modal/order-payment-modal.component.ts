@@ -117,6 +117,11 @@ export class OrderPaymentModalComponent {
    * saldo parcial sin pago pendiente).
    */
   readonly pendingPayment = input<OrderPendingPaymentPreset | null>(null);
+  /**
+   * QUI-1312 — método que el cliente acordó en el chat del que nació la orden:
+   * llega elegido (el cajero lo cambia si quiere). `null` = como siempre.
+   */
+  readonly agreedMethodId = input<number | null>(null);
   readonly remainingBalance = input<number>(0);
   /**
    * QUI-1169: what the customer already paid (anticipo, abonos) with its method,
@@ -236,7 +241,8 @@ export class OrderPaymentModalComponent {
     // resolver los métodos mientras nada está elegido; nunca pisa la
     // elección explícita del operador.
     effect(() => {
-      if (!this.manualPaymentPending()) return;
+      const agreed = this.agreedMethodId();
+      if (!this.manualPaymentPending() && (agreed == null || this.isCreditOrder())) return;
       const collector = this.collector();
       const methods = this.collectorMethods();
       if (!collector || methods.length === 0 || collector.selectedMethod()) return;
@@ -253,6 +259,12 @@ export class OrderPaymentModalComponent {
           });
           return;
         }
+        const said = agreed == null ? null : methods.find((m) => m.id === String(agreed)) ?? null;
+        if (said) {
+          collector.selectMethod(said, { advance: false });
+          return;
+        }
+        if (!this.manualPaymentPending()) return;
         const pick = methods.find((m) => m.type === PaymentMethodType.CASH) ?? null;
         if (pick) collector.selectMethod(pick, { advance: false });
       });

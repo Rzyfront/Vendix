@@ -10,7 +10,7 @@ import { CustomersService } from '../../../services/customers.service';
 import { translateCustomerError } from '../../../utils/customer-error.translator';
 import { CrmContactMatch, CrmConversation } from '../crm-inbox.interface';
 import { CrmInboxService } from '../crm-inbox.service';
-import { contactNoun, contactPrefill } from '../crm-inbox.utils';
+import { contactNoun, contactPrefill, newCustomerAddress } from '../crm-inbox.utils';
 import { ContactMatchModalComponent } from './contact-match-modal.component';
 
 const ALREADY_LINKED = 'CRM_INBOX_006';
@@ -266,20 +266,7 @@ export class ConversationCustomerComponent {
   private async saveAddress(customerId: number, address: AddressPayload): Promise<void> {
     try {
       await firstValueFrom(
-        this.customers.createCustomerAddress({
-          address_line_1: address.address_line1 ?? '',
-          address_line_2: address.address_line2 ?? undefined,
-          city: address.city ?? '',
-          state: address.state_province ?? '',
-          country: address.country_code ?? '',
-          postal_code: address.postal_code ?? undefined,
-          type: 'shipping',
-          is_primary: true,
-          customer_id: customerId,
-          latitude: address.latitude != null ? String(address.latitude) : undefined,
-          longitude: address.longitude != null ? String(address.longitude) : undefined,
-          municipality_code: address.municipality_code || undefined,
-        }),
+        this.customers.createCustomerAddress(newCustomerAddress(customerId, address)),
       );
     } catch {
       this.toast.error('El cliente quedó creado, pero no se pudo guardar su dirección.');

@@ -477,3 +477,50 @@ describe('PosOptionSelectorComponent — buscador de adiciones (QUI-1325)', () =
     expect(status.textContent).toBe('Sin resultados');
   });
 });
+
+describe('PosOptionSelectorComponent — selección inicial (QUI-1312)', () => {
+  const option = (id: number, name: string): PosProductOption => ({ id, name, price_delta: 1000 });
+  const groups: PosProductOptionGroup[] = [
+    { id: 1, name: 'Extras', min_select: 0, max_select: 2, is_required: false, scope: 'per_unit', options: [option(5, 'Queso'), option(6, 'Tocineta')] },
+    { id: 2, name: 'Término', min_select: 1, max_select: 1, is_required: true, scope: 'per_unit', options: [option(8, 'Medio'), option(9, 'Bien asada')] },
+  ];
+  const render = async (inputs: Record<string, unknown> = {}) => {
+    TestBed.configureTestingModule({
+      imports: [PosOptionSelectorComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (value: number) => `$${value}` } },
+      ],
+    });
+    const fixture = TestBed.createComponent(PosOptionSelectorComponent);
+    for (const [name, value] of Object.entries({ productName: 'Hamburguesa', groups, ...inputs })) {
+      fixture.componentRef.setInput(name, value);
+    }
+    const emitted: PosOptionSelection[] = [];
+    fixture.componentInstance.confirmed.subscribe((selection) => emitted.push(selection));
+    await fixture.whenStable();
+    return { selector: fixture.componentInstance, host: fixture.nativeElement as HTMLElement, emitted };
+  };
+
+  it('sin selección inicial (POS y mesas) abre en blanco', async () => {
+    const { selector, host, emitted } = await render();
+    expect(host.querySelectorAll('[aria-pressed="true"]').length).toBe(0);
+    expect(host.querySelectorAll('input[type="text"]').length).toBe(0);
+    expect(selector.totalDelta()).toBe(0);
+    selector.onConfirm();
+    expect(emitted).toEqual([]);
+  });
+
+  it('abre con lo ya elegido y sus notas, y confirmar no pierde nada', async () => {
+    const { selector, host, emitted } = await render({
+      initialOptionIds: [5, 8],
+      initialNotes: [{ option_id: 5, note: 'aparte' }],
+    });
+    expect(host.querySelectorAll('[aria-pressed="true"]').length).toBe(2);
+    expect(selector.totalDelta()).toBe(2000);
+    selector.toggle(groups[0], groups[0].options[1]);
+    selector.onConfirm();
+    expect(emitted[0].option_ids).toEqual([5, 6, 8]);
+    expect(emitted[0].option_notes).toEqual([{ option_id: 5, note: 'aparte' }]);
+  });
+});

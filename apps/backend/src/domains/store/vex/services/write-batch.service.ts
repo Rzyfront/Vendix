@@ -10,6 +10,7 @@ import {
 } from '../../../../ai-engine/tools/ai-tool-registry';
 import type { RegisteredTool } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { PlanApprovalService } from './plan-approval.service';
+import { readInOrder } from '../../../../ai-engine/tools/parallel-reads';
 import { VexBlockService, type VexUiBlockView } from './vex-block.service';
 import {
   WRITE_BATCH_MAX_RECORDS,
@@ -259,16 +260,12 @@ export class WriteBatchService {
       ? context.permissions
       : (context.roles ?? []);
     const prepared: WriteBatchStepRecord[] = [];
-    for (let index = 0; index < input.steps.length; index++) {
-      const step = input.steps[index];
-      const refusal = await this.prepareStep(
-        step,
-        index + 1,
-        granted,
-        input.steps.length,
-      );
-      if ('refused' in refusal) return refusal;
-      prepared.push(refusal.record);
+    const checked = readInOrder(input.steps, (step, index) =>
+      this.prepareStep(step, index + 1, granted, input.steps.length),
+    );
+    for await (const result of checked) {
+      if ('refused' in result) return result;
+      prepared.push(result.record);
     }
 
     const totalRecords = prepared.reduce((n, s) => n + s.affected_records, 0);
