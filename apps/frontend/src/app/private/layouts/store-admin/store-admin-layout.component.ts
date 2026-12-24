@@ -42,7 +42,7 @@ import { WeeklyReportService } from '../../modules/store/weekly-report/services/
 import { PqrAdminService } from '../../modules/store/pqr/services/pqr-admin.service';
 import { ArrivalBannerComponent } from '../components/arrival-banner/arrival-banner.component';
 import { applyAppsMenu } from './apps-menu.util';
-import { SETTINGS_SECTIONS_MENU_ENABLED, applySettingsSectionsMenu } from './settings-menu.util';
+import { applySettingsSectionsMenu } from './settings-menu.util';
 import { SettingsSectionsModalComponent } from '../../modules/store/settings/center/components/settings-sections-modal.component';
 import { SubscriptionFacade } from '../../../core/store/subscription/subscription.facade';
 import { MembershipAmbientAccessService } from '../../../core/services/membership-ambient-access.service';
@@ -533,10 +533,7 @@ export class StoreAdminLayoutComponent {
 
   /** Sidebar tree for the current store: today's tree, or regrouped under Apps. */
   private readonly menuTree = computed(() =>
-    applySettingsSectionsMenu(
-      applyAppsMenu(this.allMenuItems, this.appsEnabled()),
-      SETTINGS_SECTIONS_MENU_ENABLED,
-    ),
+    applySettingsSectionsMenu(applyAppsMenu(this.allMenuItems, this.appsEnabled())),
   );
 
   readonly filteredMenuItems = toSignal(
