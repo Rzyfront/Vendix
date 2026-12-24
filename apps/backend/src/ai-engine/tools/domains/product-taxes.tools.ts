@@ -1,0 +1,793 @@
+import { randomUUID } from 'crypto';
+import type { OfficialFiscalQueryService } from '../../../domains/store/official-fiscal/official-fiscal-query.service';
+import {
+  TAX_CONFIDENCES,
+  taxTokens,
+  type TaxConfidence,
+} from '../../../domains/store/products/tax-review/product-tax-match.util';
+import { taxFingerprint } from '../../../domains/store/products/tax-review/product-tax-plan.util';
+import {
+  isTaxBatchId,
+  type ProductTaxReviewService,
+} from '../../../domains/store/products/tax-review/product-tax-review.service';
+import {
+  type ProductTaxChange,
+  type ProductTaxReviewItem,
+  TAX_REVIEW_MAX_PRODUCTS,
+  TAX_REVIEW_SALES_DAYS,
+  type TaxProposalInput,
+} from '../../../domains/store/products/tax-review/product-tax-review.types';
+import {
+  APPROVED_STATE_ARG,
+  type RegisteredTool,
+  type ToolPreview,
+} from '../interfaces/tool.interface';
+import { cleanString, describeError, toPositiveInt } from './tool-write-helpers';
+
+/**
+ * QUI-1209 — Vex y los impuestos de los productos.
+ *
+ * `review_product_taxes` compara con la tabla oficial (QUI-1208) y devuelve los
+ * `batch_steps` de UNA tarjeta: un paso por categoría oficial, con su casilla,
+ * así la persona aprueba todo, una parte o nada. Lo dudoso nunca entra a los
+ * pasos, y `assign_product_taxes` lo vuelve a comprobar al aplicar.
+ */
+export interface ProductTaxToolDeps {
+  taxReview: ProductTaxReviewService;
+  officialFiscal: OfficialFiscalQueryService;
+}
+
+const ASSIGN_PRODUCT_TAXES = 'assign_product_taxes';
+const REVIEW_PAGE = 50;
+/** El mismo permiso que piden la edición masiva y el Excel de impuestos. */
+const EDIT_PERMISSION = 'store:products:bulk_update';
+const PAST_SALES_NOTE =
+  'Las facturas ya emitidas no cambian: el impuesto nuevo rige para las ventas siguientes.';
+const EMPTY_TABLE =
+  'Vendix todavía no ha publicado la tabla oficial de impuestos, así que no puedo proponer cambios. Por ahora se asignan en cada producto, y la duda la resuelve el contador.';
+
+const toolError = (error: string, next_step?: string) =>
+  JSON.stringify({ error, ...(next_step && { next_step }) });
+
+const plural = (count: number) =>
+  `${count} ${count === 1 ? 'producto' : 'productos'}`;
+
+export function createProductTaxTools({
+  taxReview,
+  officialFiscal,
+}: ProductTaxToolDeps): RegisteredTool[] {
+  return [
+    {
+      name: 'get_official_tax_table',
+      version: '1',
+      domain: 'products',
+      readOnly: true,
+      // El mismo permiso que pide la consulta de la tabla en la web.
+      requiredPermissions: ['store:taxes:read'],
+      description:
+        'Tabla oficial de impuestos de Colombia publicada por Vendix: tarifas, categorías de producto con el impuesto que les corresponde, la norma y su condición, y documentos de referencia. Úsala para «¿qué IVA lleva el queso?», «¿qué diferencia hay entre excluido y exento?» o para elegir el fiscal_category_code de un producto. Con query da el detalle de lo que coincide; sin query, el índice de categorías. No mira los productos de la tienda: para eso es review_product_taxes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Producto o categoría, en palabras sueltas: «queso».',
+          },
+          include_documents: {
+            type: 'boolean',
+            description: 'true para listar también los documentos oficiales.',
+          },
+        },
+      },
+      discovery: {
+        synonyms: [
+          'qué IVA lleva',
+          'tabla oficial de impuestos',
+          'excluido o exento',
+          'tarifa de IVA de un producto',
+          'impuesto al consumo',
+          'norma del IVA',
+        ],
+      },
+      handler: async (args) => {
+        const [table, documents] = await Promise.all([
+          officialFiscal.getTable(),
+          args.include_documents === true
+            ? officialFiscal.listDocuments()
+            : Promise.resolve(null),
+        ]);
+        const docs = documents && {
+          documents: documents.map(({ title, source, year }) => ({
+            title,
+            source,
+            year,
+          })),
+        };
+        if (!table.categories.length) {
+          return JSON.stringify({ summary: EMPTY_TABLE, data: { ...docs } });
+        }
+        const words = taxTokens(cleanString(args.query));
+        const matches = words.length
+          ? table.categories.filter(({ category }) => {
+              const known = new Set(
+                [category.name, ...category.data.examples].flatMap(taxTokens),
+              );
+              return words.some((word) => known.has(word));
+            })
+          : [];
+        return JSON.stringify({
+          summary: words.length
+            ? `${matches.length} categorías de la tabla oficial coinciden con «${args.query}».`
+            : `La tabla oficial tiene ${table.categories.length} categorías vigentes.`,
+          data: {
+            rates: table.tax_rates.map(({ name, data, source_ref }) =>
+              [name, data.detail, source_ref].filter(Boolean).join(' — '),
+            ),
+            ...(matches.length
+              ? {
+                  matches: matches.slice(0, 12).map(({ category, tax }) => ({
+                    fiscal_category_code: category.code,
+                    category: category.name,
+                    tax: tax.name,
+                    treatment: tax.data.treatment,
+                    examples: category.data.examples,
+                    condition: category.data.condition,
+                    source: category.source_ref ?? tax.source_ref,
+                  })),
+                }
+              : {
+                  // Índice compacto: código | categoría | impuesto.
+                  index: table.categories.map(
+                    ({ category, tax }) =>
+                      `${category.code} | ${category.name} | ${tax.name}`,
+                  ),
+                }),
+            ...docs,
+          },
+          next_step:
+            'Responde en lenguaje sencillo y nombra la norma. Excluido no causa IVA; exento es IVA 0 %. Si hay condición o duda, di que lo confirme el contador.',
+        });
+      },
+    },
+    {
+      name: 'review_product_taxes',
+      version: '1',
+      domain: 'products',
+      readOnly: true,
+      requiredPermissions: ['store:products:read'],
+      description: `Revisa, SIN cambiar nada, si los productos de la tienda tienen el impuesto que indica la tabla oficial: cuáles no tienen, cuáles tienen uno que no corresponde, cuáles confunden excluido con exento, si el precio final cambia y cuáles ya se vendieron con el impuesto anterior. Sirve para uno («¿está bien el IVA del queso?»), para un grupo («solo lácteos»: usa search_terms con varias palabras) o para todo el catálogo (de a ${REVIEW_PAGE}; sigue con after_id y el mismo batch_id). Devuelve batch_steps para UNA tarjeta de propose_write_batch. Los de without_suggestion los puedes clasificar tú: vuelve a llamar con proposals y la categoría de get_official_tax_table; confidence «baja» si dudas. Lo que va para el contador no se cambia.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          product_ids: {
+            type: 'array',
+            items: { type: 'number' },
+            description: `Productos a revisar (máximo ${TAX_REVIEW_MAX_PRODUCTS}). Omítelo para buscar o para todo el catálogo.`,
+          },
+          search_terms: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Palabras en el nombre o la categoría; basta con que coincida una. «Lácteos»: ["lácteos","leche","queso","yogur","kumis"].',
+          },
+          only_without_tax: {
+            type: 'boolean',
+            description: 'true para ver solo los que no tienen impuesto.',
+          },
+          proposals: {
+            type: 'array',
+            description:
+              'Tu clasificación de productos concretos, para comprobarla. Revisa solo esos productos.',
+            items: {
+              type: 'object',
+              properties: {
+                product_id: { type: 'number' },
+                fiscal_category_code: { type: 'string' },
+                confidence: { type: 'string', enum: [...TAX_CONFIDENCES] },
+                reason: { type: 'string', description: 'Motivo corto.' },
+                condition_ok: {
+                  type: 'boolean',
+                  description:
+                    'true solo si la persona confirmó la condición de la categoría.',
+                },
+              },
+              required: ['product_id', 'fiscal_category_code', 'confidence'],
+            },
+          },
+          after_id: {
+            type: 'number',
+            description: 'next_after_id de la página anterior.',
+          },
+          batch_id: {
+            type: 'string',
+            description:
+              'batch_id de la página anterior, para que todo se apruebe y se deshaga junto.',
+          },
+          limit: {
+            type: 'number',
+            description: `Productos por página (1 a ${TAX_REVIEW_MAX_PRODUCTS}; por defecto ${REVIEW_PAGE}).`,
+          },
+        },
+      },
+      discovery: {
+        synonyms: [
+          'revisar impuestos del catálogo',
+          'productos sin impuesto',
+          'productos con IVA mal puesto',
+          'analizar impuestos',
+          'asignar impuestos a todos los productos',
+          'corregir el IVA de los productos',
+        ],
+        dependencies: ['get_official_tax_table'],
+      },
+      handler: async (args) => {
+        const proposals = readProposals(args.proposals);
+        if (typeof proposals === 'string') return toolError(proposals);
+        const product_ids = proposals.length
+          ? proposals.map((row) => row.product_id)
+          : readIds(args.product_ids);
+        if (product_ids.length > TAX_REVIEW_MAX_PRODUCTS) {
+          return toolError(
+            `Se revisan máximo ${TAX_REVIEW_MAX_PRODUCTS} productos por llamada.`,
+          );
+        }
+        // Una lista ilegible no puede convertirse en «todo el catálogo».
+        if (Array.isArray(args.product_ids) && !product_ids.length) {
+          return toolError('product_ids no trae ningún id válido.');
+        }
+        try {
+          const result = await taxReview.review({
+            product_ids,
+            proposals,
+            search_terms: Array.isArray(args.search_terms)
+              ? args.search_terms.flatMap((term) => cleanString(term) ?? [])
+              : [],
+            only_without_tax: args.only_without_tax === true,
+            after_id: toPositiveInt(args.after_id) ?? undefined,
+            limit: product_ids.length || (toPositiveInt(args.limit) ?? REVIEW_PAGE),
+          });
+          if (result.official_table_empty) {
+            return JSON.stringify({
+              summary: EMPTY_TABLE,
+              data: { total: result.total, batch_steps: [] },
+            });
+          }
+          if (!result.items.length) {
+            return JSON.stringify({
+              summary: 'No hay productos que coincidan con esa búsqueda.',
+              data: { total: 0, batch_steps: [] },
+            });
+          }
+          return JSON.stringify(
+            describeReview(
+              result.items,
+              result,
+              isTaxBatchId(args.batch_id) ? args.batch_id : randomUUID(),
+            ),
+          );
+        } catch (error) {
+          return toolError(
+            `No se pudo revisar: ${describeError(error).message}`,
+          );
+        }
+      },
+    },
+    {
+      name: ASSIGN_PRODUCT_TAXES,
+      version: '1',
+      domain: 'products',
+      requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      requiredPermissions: [EDIT_PERMISSION],
+      description: `Asigna a los productos (máximo ${TAX_REVIEW_MAX_PRODUCTS}) el impuesto que la tabla oficial da a UNA categoría, después de la aprobación. Llama antes a review_product_taxes; si hay varias categorías, propón sus batch_steps tal cual con propose_write_batch en vez de llamar esta herramienta varias veces. Conserva si el impuesto va incluido en el precio o se suma. Lo dudoso se aparta solo.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          fiscal_category_code: {
+            type: 'string',
+            description: 'Código de la categoría en la tabla oficial.',
+          },
+          product_ids: { type: 'array', items: { type: 'number' } },
+          confidence: {
+            type: 'string',
+            enum: ['alta', 'media'],
+            description: 'La de la revisión. Con confianza baja no se cambia.',
+          },
+          reason: {
+            type: 'string',
+            description: 'Motivo corto; queda en el registro de cambios.',
+          },
+          condition_ok: {
+            type: 'boolean',
+            description:
+              'true solo si la persona confirmó la condición de la categoría.',
+          },
+          batch_id: {
+            type: 'string',
+            description: 'El de la revisión, para deshacer todo junto.',
+          },
+        },
+        required: ['fiscal_category_code', 'product_ids', 'confidence'],
+      },
+      discovery: {
+        synonyms: ['asignar impuesto', 'ponerle IVA', 'marcar como excluido'],
+        dependencies: ['review_product_taxes'],
+      },
+      preview: async (args): Promise<ToolPreview> => {
+        const plan = await planAssign(args);
+        if (typeof plan === 'string') return previewError(plan);
+        const [first] = plan.items;
+        const { suggestion } = first;
+        const aside = asideText(plan.aside);
+        const priced = plan.items.filter((row) => row.change.price.changes);
+        return {
+          status: aside || priced.length ? 'warning' : 'ok',
+          target:
+            plan.items.length === 1 ? first.name : plural(plan.items.length),
+          label: `${suggestion?.category}: ${suggestion?.tax} en ${plural(plan.items.length)}`,
+          changes: plan.items.map(({ change }) => ({
+            field: `tax:${change.product_id}`,
+            label: change.name,
+            from: change.from,
+            to: change.price.changes
+              ? `${change.to}. ${change.price.text}`
+              : change.to,
+          })),
+          message: [
+            priced.length
+              ? `El precio final al cliente cambia en ${plural(priced.length)}.`
+              : 'El precio final al cliente no cambia.',
+            suggestion?.condition && `Condición: ${suggestion.condition}`,
+            suggestion?.source && `Norma: ${suggestion.source}.`,
+            PAST_SALES_NOTE,
+            aside,
+          ]
+            .filter(Boolean)
+            .join(' '),
+          domain: 'products',
+          approvedState: {
+            items: Object.fromEntries(
+              plan.items.map(({ change }) => [
+                String(change.product_id),
+                changeFingerprint(change),
+              ]),
+            ),
+          },
+        };
+      },
+      handler: async (args, context) => {
+        try {
+          const plan = await planAssign(args);
+          if (typeof plan === 'string') return toolError(plan);
+          // Solo lo que se vio en la tarjeta: si un producto o la tabla
+          // cambiaron desde entonces, ese producto se aparta.
+          const approved = readApproved(args[APPROVED_STATE_ARG]);
+          const ready = plan.items.filter(
+            ({ change }) =>
+              !approved ||
+              approved[String(change.product_id)] === changeFingerprint(change),
+          );
+          const moved = plan.items.length - ready.length;
+          if (!ready.length) {
+            return toolError(
+              'No se cambió nada: los productos cambiaron después de revisarlos.',
+              'Vuelve a llamar review_product_taxes y propón de nuevo.',
+            );
+          }
+          const result = await taxReview.apply(
+            ready.map(({ change }) => change),
+            {
+              via: 'vex',
+              batch_id: isTaxBatchId(args.batch_id) ? args.batch_id : undefined,
+              reason: cleanString(args.reason) ?? ready[0].reason,
+              signal: context.signal,
+            },
+          );
+          const failures = result.results.filter(
+            (row) => row.status === 'error' || row.status === 'skipped',
+          );
+          if (!result.applied) {
+            return toolError(
+              `No se cambió ningún impuesto: ${failures
+                .slice(0, 5)
+                .map((row) => `${row.name}: ${row.message}`)
+                .join('; ')}`,
+            );
+          }
+          const { suggestion } = ready[0];
+          return JSON.stringify({
+            summary: `${suggestion?.category}: ${plural(result.applied)} con ${suggestion?.tax}.`,
+            data: {
+              batch_id: result.batch_id,
+              applied: result.applied,
+              set_aside: moved + plan.aside.length,
+              failed: failures.map((row) => ({
+                product_id: row.product_id,
+                name: row.name,
+                message: row.message,
+              })),
+            },
+            note: `${PAST_SALES_NOTE} Se puede deshacer con revert_product_tax_changes.`,
+          });
+        } catch (error) {
+          return toolError(
+            `No se pudieron cambiar los impuestos: ${describeError(error).message}`,
+          );
+        }
+      },
+      compensate: {
+        label: 'Volver a los impuestos anteriores',
+        capture: async (args) => ({ product_ids: readIds(args.product_ids) }),
+        undo: async ({ args, snapshot, handlerOutput, context }) => {
+          const batch_id = isTaxBatchId(args.batch_id)
+            ? args.batch_id
+            : batchIdOf(handlerOutput);
+          const { product_ids } = snapshot as { product_ids: number[] };
+          const result = await taxReview.revertBatch(batch_id ?? '', {
+            product_ids,
+            signal: context.signal,
+          });
+          if (!result.applied) {
+            throw new Error(
+              result.results[0]?.message ??
+                'Los impuestos ya no se pueden devolver desde aquí.',
+            );
+          }
+          return revertSummary(result.applied, result.failed);
+        },
+      },
+    },
+    {
+      name: 'list_product_tax_changes',
+      version: '1',
+      domain: 'products',
+      readOnly: true,
+      requiredPermissions: ['store:products:read'],
+      description:
+        'Últimos cambios de impuesto de los productos: quién los aprobó, cuándo, el impuesto anterior y el nuevo, el motivo y si fue a mano, por Excel o con Vex. Da el batch_id para deshacer un cambio completo.',
+      parameters: {
+        type: 'object',
+        properties: {
+          product_id: {
+            type: 'number',
+            description: 'Solo los cambios de este producto.',
+          },
+        },
+      },
+      discovery: {
+        synonyms: [
+          'historial de impuestos',
+          'quién cambió el IVA',
+          'cambios de impuesto de un producto',
+        ],
+      },
+      handler: async (args) => {
+        const batches = await taxReview.history({
+          product_id: toPositiveInt(args.product_id) ?? undefined,
+        });
+        return JSON.stringify({
+          summary: batches.length
+            ? `${batches.length} cambios de impuesto recientes.`
+            : 'No hay cambios de impuesto registrados.',
+          data: {
+            rows: batches.map(({ items, ...batch }) => ({
+              ...batch,
+              examples: items
+                .slice(0, 3)
+                .map((row) => `${row.name}: ${row.from} → ${row.to}`),
+            })),
+          },
+        });
+      },
+    },
+    {
+      name: 'revert_product_tax_changes',
+      version: '1',
+      domain: 'products',
+      requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      requiredPermissions: [EDIT_PERMISSION],
+      description:
+        'Deshace en bloque un cambio de impuestos ya aplicado (a mano, por Excel o con Vex) y deja cada producto como estaba. Los que se volvieron a cambiar después no se tocan. El batch_id sale de list_product_tax_changes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          batch_id: { type: 'string' },
+          product_ids: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Solo estos productos del cambio. Omítelo para todos.',
+          },
+        },
+        required: ['batch_id'],
+      },
+      discovery: {
+        synonyms: ['deshacer cambio de impuestos', 'devolver el IVA anterior'],
+        dependencies: ['list_product_tax_changes'],
+      },
+      preview: async (args): Promise<ToolPreview> => {
+        try {
+          const { changes, skipped } = await taxReview.planRevert(
+            String(args.batch_id ?? ''),
+            readIds(args.product_ids),
+          );
+          if (!changes.length) {
+            return previewError(
+              skipped[0]?.message ?? 'No hay nada que deshacer en ese cambio.',
+            );
+          }
+          const priced = changes.filter((row) => row.price.changes).length;
+          return {
+            status: skipped.length || priced ? 'warning' : 'ok',
+            target: plural(changes.length),
+            label: `Devolver el impuesto anterior de ${plural(changes.length)}`,
+            changes: changes.map((change) => ({
+              field: `tax:${change.product_id}`,
+              label: change.name,
+              from: change.from,
+              to: change.to,
+            })),
+            message: [
+              priced
+                ? `El precio final al cliente cambia en ${plural(priced)}.`
+                : 'El precio final al cliente no cambia.',
+              PAST_SALES_NOTE,
+              skipped.length &&
+                `${plural(skipped.length)} no se toca${skipped.length === 1 ? '' : 'n'}: su impuesto ya es otro.`,
+            ]
+              .filter(Boolean)
+              .join(' '),
+            domain: 'products',
+          };
+        } catch (error) {
+          return previewError(describeError(error).message);
+        }
+      },
+      handler: async (args, context) => {
+        try {
+          const result = await taxReview.revertBatch(
+            String(args.batch_id ?? ''),
+            { product_ids: readIds(args.product_ids), signal: context.signal },
+          );
+          if (!result.applied) {
+            return toolError(
+              result.results[0]?.message ??
+                'No hay nada que deshacer en ese cambio.',
+            );
+          }
+          return JSON.stringify({
+            summary: revertSummary(result.applied, result.failed),
+            data: { applied: result.applied, not_changed: result.failed },
+          });
+        } catch (error) {
+          return toolError(describeError(error).message);
+        }
+      },
+    },
+  ];
+
+  /** Lo que se puede cambiar y lo que se aparta; texto si no hay nada. */
+  async function planAssign(
+    args: Record<string, any>,
+  ): Promise<
+    | string
+    | {
+        items: Array<ProductTaxReviewItem & { change: ProductTaxChange }>;
+        aside: Array<{ name: string; message: string }>;
+      }
+  > {
+    const code = cleanString(args.fiscal_category_code);
+    const ids = readIds(args.product_ids);
+    if (!code || !ids.length) {
+      return 'Indica la categoría oficial y al menos un producto.';
+    }
+    if (ids.length > TAX_REVIEW_MAX_PRODUCTS) {
+      return `Se cambian máximo ${TAX_REVIEW_MAX_PRODUCTS} productos por paso.`;
+    }
+    const { items, missing } = await taxReview.evaluateProposals(
+      ids.map((product_id) => ({
+        product_id,
+        fiscal_category_code: code,
+        confidence: readConfidence(args.confidence) ?? 'baja',
+        reason: cleanString(args.reason) ?? null,
+        condition_ok: args.condition_ok === true,
+      })),
+    );
+    const ready: Array<ProductTaxReviewItem & { change: ProductTaxChange }> =
+      [];
+    const aside = missing.map((id) => ({
+      name: `Producto ${id}`,
+      message: 'no está en el catálogo',
+    }));
+    for (const item of items) {
+      if (item.change && !item.change.unchanged) {
+        ready.push({ ...item, change: item.change });
+      } else {
+        aside.push({
+          name: item.name,
+          message:
+            item.doubt ??
+            (item.suggestion ? 'ya tiene ese impuesto' : item.reason),
+        });
+      }
+    }
+    return ready.length
+      ? { items: ready, aside }
+      : `No hay nada que cambiar. ${asideText(aside)}`;
+  }
+}
+
+/** Resumen, grupos, dudas y los pasos de la tarjeta. */
+function describeReview(
+  items: ProductTaxReviewItem[],
+  page: { total: number; next_after_id: number | null },
+  batch_id: string,
+) {
+  const ready = items.flatMap((item) =>
+    item.change && !item.change.unchanged && item.suggestion
+      ? [{ ...item, change: item.change, suggestion: item.suggestion }]
+      : [],
+  );
+  const groups = new Map<string, typeof ready>();
+  for (const item of ready) {
+    const key = `${item.suggestion.code}|${item.confidence}|${item.condition_ok}`;
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  const doubts = items.filter((item) => item.doubt);
+  const unknown = items.filter((item) => item.status === 'sin_sugerencia');
+  const correct = items.filter((item) => item.status === 'correcto').length;
+  const priced = ready.filter((item) => item.change.price.changes).length;
+  return {
+    summary: [
+      `Revisé ${plural(items.length)} de ${page.total}: ${correct} bien, ${ready.length} por cambiar, ${doubts.length} con duda y ${unknown.length} sin categoría clara.`,
+      ready.length
+        ? priced
+          ? `El precio final al cliente cambia en ${plural(priced)}.`
+          : 'El precio final al cliente no cambia.'
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    data: {
+      batch_id,
+      total: page.total,
+      next_after_id: page.next_after_id,
+      groups: [...groups.values()].map((group) => ({
+        category: group[0].suggestion.category,
+        tax: group[0].suggestion.tax,
+        source: group[0].suggestion.source,
+        condition: group[0].suggestion.condition,
+        confidence: group[0].confidence,
+        // id | producto | impuesto actual | problema | motivo | precio | ventas
+        products: group.map((item) =>
+          [
+            item.product_id,
+            item.name,
+            item.current,
+            item.status,
+            item.reason,
+            item.change.price.changes ? item.change.price.text : 'precio igual',
+            item.recent_sales
+              ? `${item.recent_sales} ventas en ${TAX_REVIEW_SALES_DAYS} días`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' | '),
+        ),
+      })),
+      doubts: doubts.map((item) => ({
+        product_id: item.product_id,
+        name: item.name,
+        current: item.current,
+        suggested: item.suggestion?.tax,
+        why: item.doubt,
+        for: item.doubt_for,
+      })),
+      without_suggestion: unknown.map(
+        (item) =>
+          `${item.product_id} | ${item.name} | ${item.product_type} | ${item.current}`,
+      ),
+      batch_steps: [...groups.values()].map((group) => ({
+        tool: ASSIGN_PRODUCT_TAXES,
+        arguments: {
+          fiscal_category_code: group[0].suggestion.code,
+          product_ids: group.map((item) => item.product_id),
+          confidence: group[0].confidence,
+          reason: group.length === 1 ? group[0].reason : undefined,
+          batch_id,
+          ...(group[0].condition_ok && { condition_ok: true }),
+        },
+        label: `${group[0].suggestion.category}: ${group[0].suggestion.tax} (${plural(group.length)})`,
+      })),
+    },
+    next_step: [
+      ready.length
+        ? 'Si la persona solo pidió analizar, cuéntaselo y ofrece aplicarlo. Si pidió corregir, llama UNA vez a propose_write_batch con batch_steps tal cual: podrá aprobar todo o solo unos grupos.'
+        : '',
+      ready.some((item) => item.confidence === 'media')
+        ? 'Antes de proponer los de confianza media, comprueba que el nombre sí sea de esa categoría; si no, corrígelos con proposals.'
+        : '',
+      doubts.length
+        ? 'Las dudas no se cambian: di cuáles son para el contador y cuáles confirma la persona.'
+        : '',
+      unknown.length
+        ? 'Clasifica los de without_suggestion con get_official_tax_table y vuelve a revisar con proposals.'
+        : '',
+      page.next_after_id
+        ? `Quedan productos: sigue con after_id ${page.next_after_id} y el mismo batch_id, y junta los batch_steps en una sola tarjeta.`
+        : '',
+      'Di siempre si el precio final cambia y que las facturas ya emitidas no cambian.',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  };
+}
+
+const changeFingerprint = (change: ProductTaxChange) =>
+  `${taxFingerprint(change.before)}>${taxFingerprint(change.after)}`;
+
+const revertSummary = (applied: number, failed: number) =>
+  `${plural(applied)} con el impuesto que tenía${applied === 1 ? '' : 'n'} antes.${
+    failed ? ` ${plural(failed)} sin tocar.` : ''
+  }`;
+
+const previewError = (message: string): ToolPreview => ({
+  status: 'error',
+  target: 'Impuestos de productos',
+  changes: [],
+  message,
+  domain: 'products',
+});
+
+function asideText(rows: Array<{ name: string; message: string }>): string {
+  if (!rows.length) return '';
+  const shown = rows.slice(0, 5).map((row) => `${row.name}: ${row.message}`);
+  const more = rows.length - shown.length;
+  return `Sin cambiar: ${shown.join('; ')}${more > 0 ? `; y ${more} más` : ''}.`;
+}
+
+function readIds(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.flatMap((id) => toPositiveInt(id) ?? []))];
+}
+
+function readConfidence(value: unknown): TaxConfidence | null {
+  return TAX_CONFIDENCES.find((level) => level === value) ?? null;
+}
+
+function readProposals(value: unknown): TaxProposalInput[] | string {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return 'proposals debe ser una lista.';
+  const rows = new Map<number, TaxProposalInput>();
+  for (const raw of value as Array<Record<string, unknown>>) {
+    const product_id = toPositiveInt(raw?.product_id);
+    const fiscal_category_code = cleanString(raw?.fiscal_category_code);
+    if (!product_id || !fiscal_category_code) {
+      return 'Cada propuesta lleva product_id y fiscal_category_code.';
+    }
+    rows.set(product_id, {
+      product_id,
+      fiscal_category_code,
+      confidence: readConfidence(raw.confidence) ?? 'baja',
+      reason: cleanString(raw.reason) ?? null,
+      condition_ok: raw.condition_ok === true,
+    });
+  }
+  return [...rows.values()];
+}
+
+function readApproved(value: unknown): Record<string, string> | null {
+  const items = (value as { items?: unknown } | undefined)?.items;
+  return items && typeof items === 'object'
+    ? (items as Record<string, string>)
+    : null;
+}
+
+function batchIdOf(output: string): string | null {
+  try {
+    const id = JSON.parse(output)?.data?.batch_id;
+    return isTaxBatchId(id) ? id : null;
+  } catch {
+    return null;
+  }
+}

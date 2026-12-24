@@ -1,0 +1,192 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  EXENTO,
+  fakeStore,
+  IVA_19,
+  product,
+  stateOf,
+  STORE_ID,
+} from '../../../testing/product-tax.test-helper';
+import {
+  APPROVED_STATE_ARG,
+  type RegisteredTool,
+} from '../interfaces/tool.interface';
+import { createProductTaxTools } from './product-taxes.tools';
+
+describe('product-taxes.tools (QUI-1209)', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(STORE_ID);
+    jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(1);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  function setup(...args: Parameters<typeof fakeStore>) {
+    const store = fakeStore(...args);
+    const tools = new Map<string, RegisteredTool>(
+      createProductTaxTools({
+        taxReview: store.review,
+        officialFiscal: store.official as any,
+      }).map((tool) => [tool.name, tool]),
+    );
+    const run = async (name: string, input: Record<string, any> = {}) =>
+      JSON.parse(await tools.get(name)!.handler(input, {} as any));
+    return { store, tools, run };
+  }
+
+  const mixed = () => [
+    product(1, 'Queso campesino', IVA_19),
+    product(2, 'Huevos de gallina', IVA_19),
+    product(3, 'Leche condensada', IVA_19),
+    product(4, 'Cosa rara'),
+  ];
+
+  it('leer no pide aprobación; escribir sí, con permiso de editar productos', () => {
+    const { tools } = setup([]);
+    for (const name of [
+      'get_official_tax_table',
+      'review_product_taxes',
+      'list_product_tax_changes',
+    ]) {
+      expect(tools.get(name)).toMatchObject({ readOnly: true });
+      expect(tools.get(name)?.requiresConfirmation).toBeFalsy();
+    }
+    for (const name of ['assign_product_taxes', 'revert_product_tax_changes']) {
+      expect(tools.get(name)).toMatchObject({
+        requiresConfirmation: true,
+        fiscalResponsibility: 'strict',
+        requiredPermissions: ['store:products:bulk_update'],
+      });
+      expect(tools.get(name)?.preview).toBeDefined();
+    }
+  });
+
+  it('«¿qué IVA lleva el queso?» responde con impuesto y norma', async () => {
+    const { run } = setup([]);
+    const text = JSON.stringify(
+      await run('get_official_tax_table', { query: 'queso' }),
+    );
+    expect(text).toContain('Queso fresco');
+    expect(text).toContain('Exento');
+    expect(text).toContain('477');
+    expect(text).not.toContain('Arroz');
+  });
+
+  it('la revisión da grupos, dudas y un paso por categoría; no escribe', async () => {
+    const { run, store } = setup(mixed());
+    const out = await run('review_product_taxes');
+    expect(out.data.batch_steps).toHaveLength(2);
+    expect(
+      out.data.batch_steps.flatMap((step: any) => step.arguments.product_ids).sort(),
+    ).toEqual([1, 2]);
+    expect(
+      new Set(out.data.batch_steps.map((s: any) => s.arguments.batch_id)).size,
+    ).toBe(1);
+    expect(out.data.doubts).toEqual([
+      expect.objectContaining({ product_id: 3, for: 'contador' }),
+    ]);
+    expect(out.data.without_suggestion).toHaveLength(1);
+    expect(out.summary).toContain('precio final al cliente no cambia');
+    expect(out.next_step).toContain('facturas ya emitidas no cambian');
+    expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it('una lista de ids ilegible no se vuelve «todo el catálogo»', async () => {
+    const { run } = setup(mixed());
+    expect((await run('review_product_taxes', { product_ids: ['x'] })).error).toBeTruthy();
+  });
+
+  it('sin tabla publicada lo dice y no propone nada', async () => {
+    const { run } = setup(mixed(), { official: [] });
+    const out = await run('review_product_taxes');
+    expect(out.data.batch_steps).toEqual([]);
+    expect(out.summary).toContain('todavía no ha publicado');
+  });
+
+  it('aprobar un solo paso aplica solo ese, y Deshacer lo devuelve', async () => {
+    const { run, tools, store } = setup(mixed());
+    const before = store.products.map(stateOf);
+    const { data } = await run('review_product_taxes');
+    const step = data.batch_steps.find((s: any) =>
+      s.arguments.product_ids.includes(1),
+    );
+    const tool = tools.get('assign_product_taxes')!;
+    // El ejecutor repite el preview y compara: debe ser idéntico.
+    const preview = await tool.preview!(step.arguments, {} as any);
+    expect(await tool.preview!(step.arguments, {} as any)).toEqual(preview);
+    expect(preview.changes).toEqual([
+      expect.objectContaining({ label: 'Queso campesino' }),
+    ]);
+    expect(preview.message).toContain('Norma:');
+
+    const args = {
+      ...step.arguments,
+      [APPROVED_STATE_ARG]: preview.approvedState,
+    };
+    const snapshot = await tool.compensate!.capture(args, {} as any);
+    const handlerOutput = await tool.handler(args, {} as any);
+    expect(JSON.parse(handlerOutput).data.applied).toBe(1);
+    expect(stateOf(store.products[0]).assignments[0].tax_category_id).toBe(EXENTO.id);
+    expect(store.products.slice(1).map(stateOf)).toEqual(before.slice(1));
+
+    await tool.compensate!.undo({
+      args,
+      snapshot,
+      handlerOutput,
+      context: {},
+    } as any);
+    expect(store.products.map(stateOf)).toEqual(before);
+  });
+
+  it('un producto que cambió después de la tarjeta no se toca', async () => {
+    const { run, tools, store } = setup(mixed());
+    const args = {
+      fiscal_category_code: 'QUESO_FRESCO',
+      product_ids: [1],
+      confidence: 'alta',
+    };
+    const { approvedState } = await tools
+      .get('assign_product_taxes')!
+      .preview!(args, {} as any);
+    store.products[0].product_tax_assignments = [];
+    const out = await run('assign_product_taxes', {
+      ...args,
+      [APPROVED_STATE_ARG]: approvedState,
+    });
+    expect(out.error).toContain('No se cambió nada');
+    expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it('lo dudoso se aparta aunque el modelo lo mande a asignar', async () => {
+    const { tools, run, store } = setup(mixed());
+    const args = {
+      fiscal_category_code: 'QUESO_FRESCO',
+      product_ids: [3],
+      confidence: 'baja',
+    };
+    const preview = await tools.get('assign_product_taxes')!.preview!(args, {} as any);
+    expect(preview.status).toBe('error');
+    expect((await run('assign_product_taxes', args)).error).toBeTruthy();
+    expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it('deshace un cambio completo desde el historial', async () => {
+    const { run, store } = setup(mixed());
+    const before = store.products.map(stateOf);
+    const { data } = await run('review_product_taxes');
+    for (const step of data.batch_steps) {
+      await run('assign_product_taxes', step.arguments);
+    }
+    const history = await run('list_product_tax_changes');
+    expect(history.data.rows[0]).toMatchObject({
+      batch_id: data.batch_id,
+      products: 2,
+      via: 'vex',
+      approved_by: 'Ana Prueba',
+    });
+    const out = await run('revert_product_tax_changes', {
+      batch_id: data.batch_id,
+    });
+    expect(out.data.applied).toBe(2);
+    expect(store.products.map(stateOf)).toEqual(before);
+  });
+});

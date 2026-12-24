@@ -57,6 +57,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/accounting.tools.ts': 'fiscal',
   'ai-engine/tools/domains/finance-ops.tools.ts': 'fiscal',
   'ai-engine/tools/domains/fiscal.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/product-taxes.tools.ts': 'fiscal',
   // FV1 · TV1: obligaciones, impuestos y asistente fiscal.
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
   // FV5 · TV5: formatos y exógena.
@@ -112,6 +113,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/services.tools.ts': 'operation',
   'ai-engine/tools/domains/shipping.tools.ts': 'operation',
   'ai-engine/tools/domains/store-users.tools.ts': 'operation',
+  'ai-engine/tools/domains/stock-adjust.tools.ts': 'operation',
   'ai-engine/tools/domains/subscriptions.tools.ts': 'operation',
   'ai-engine/tools/domains/suppliers.tools.ts': 'operation',
   'ai-engine/tools/domains/tables.tools.ts': 'operation',
@@ -129,6 +131,9 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
  * spec y obliga a revisar el aviso.
  */
 const INVENTORY: Record<string, 'standard' | 'strict'> = {
+  // Impuestos de los productos (QUI-1209)
+  assign_product_taxes: 'strict',
+  revert_product_tax_changes: 'strict',
   // Contabilidad
   create_journal_entry: 'standard',
   post_journal_entry: 'standard',
