@@ -313,14 +313,13 @@ export class EcommerceRulesPage extends SettingsSectionPage {
   private readonly toast = inject(ToastService);
 
   protected readonly controls = CONTROLS;
+  /** Here every group is a tab of its own. */
+  protected readonly group = computed(() => this.tab()?.groups[0]);
 
   private readonly stored = signal<Rules | null>(null);
   private readonly draft = signal<Rules | null>(null);
   private readonly rulesFailed = signal(false);
   protected readonly whatsappConfirm = signal('');
-
-  protected readonly groups = computed(() => this.tabs().flatMap((tab) => tab.groups));
-  protected readonly group = computed(() => this.tab()?.groups[0]);
 
   /** «Adiciones» is switched on in Ventas y POS: the online switch depends on it. */
   protected readonly additionsRoute = settingsTabRoute('ventas', 'pedidos-programados');

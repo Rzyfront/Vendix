@@ -64,12 +64,12 @@ export class SettingRowComponent {
     () =>
       ({
         inline: 'items-center gap-4',
-        field: 'flex-col gap-2 sm:flex-row sm:items-center sm:gap-4',
+        field: 'flex-col gap-2 md:flex-row md:items-center md:gap-4',
         stacked: 'flex-col gap-2',
       })[this.layout()],
   );
   protected readonly controlClass = computed(
-    () => ({ inline: 'justify-end', field: 'w-full sm:w-64', stacked: '' })[this.layout()],
+    () => ({ inline: 'justify-end', field: 'w-full justify-end md:w-80', stacked: '' })[this.layout()],
   );
 
   private readonly requested = toSignal(

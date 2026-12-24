@@ -7,6 +7,10 @@
   z-index: var(--z-fixed);
 }
 
+:host(.is-embedded) {
+  position: static;
+}
+
 .sticky-header-tabs-row {
   position: relative;
   max-width: 1600px;

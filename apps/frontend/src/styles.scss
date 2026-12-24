@@ -1190,6 +1190,20 @@ input[type='range'].roi-range::-moz-range-thumb {
   }
 }
 
+/* A page shown inside another screen (EMBEDDED_FRAME): the host has the header,
+   so the page drops its totals and its own sticky bars. */
+.embedded-frame {
+  .stats-container {
+    display: none;
+  }
+
+  app-list-search-bar,
+  .sticky.z-10 {
+    position: static;
+    margin-top: 0;
+  }
+}
+
 /* In flex/grid contexts, gap handles spacing — no double margin */
 :where(.flex, .grid) > .stats-container {
   margin-bottom: 0;

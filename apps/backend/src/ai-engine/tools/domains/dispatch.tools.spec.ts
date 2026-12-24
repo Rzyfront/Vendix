@@ -41,6 +41,9 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         settleStop: jest.fn(),
         releaseStop: jest.fn(),
         close: jest.fn(),
+        getCloseOptions: jest
+          .fn()
+          .mockResolvedValue({ cash_required: false, sessions: [] }),
         void: jest.fn(),
         generatePdf: jest.fn(),
         ...overrides.routeFlowService,
@@ -588,6 +591,62 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         to: -5000,
       });
       expect(preview.message).toMatch(/Faltante/);
+    });
+
+    describe('D7 · la caja que recibe el recaudo', () => {
+      const ready = {
+        ...ROUTE_DRAFT,
+        status: 'in_transit',
+        stops: [STOP_DELIVERED],
+      };
+      const SESSIONS = [{ id: 77, register_id: 2, register_name: 'Caja principal' }];
+      const build = (options: any, close = jest.fn()) => ({
+        close,
+        tool: getTool(
+          buildTools({
+            dispatchRoutesService: { findOne: jest.fn().mockResolvedValue(ready) },
+            routeFlowService: {
+              close,
+              getCloseOptions: jest.fn().mockResolvedValue(options),
+            },
+          }).tools,
+          'transition_route_stop',
+        ),
+      });
+      const ARGS = { action: 'close', route_id: 9, declared_cash: 180000 };
+
+      it.each([
+        ['falta elegirla', { cash_required: true, sessions: SESSIONS }, {}, /Caja principal \(cash_register_session_id 77\)/],
+        ['no hay caja abierta', { cash_required: true, sessions: [] }, {}, /open_cash_session/],
+        ['es de otra persona', { cash_required: false, sessions: SESSIONS }, { cash_register_session_id: 5 }, /no está abierta/],
+      ])('se dice antes de aprobar y no cierra: %s', async (_n, options, extra, message) => {
+        const { tool, close } = build(options);
+        const args = { ...ARGS, ...extra };
+        const preview = await tool.preview!(args, CONTEXT);
+        expect(preview.status).toBe('error');
+        expect(preview.message).toMatch(message);
+        expect(JSON.parse(await tool.handler!(args, CONTEXT)).error).toMatch(message);
+        expect(close).not.toHaveBeenCalled();
+      });
+
+      it('con la caja elegida la muestra y la envía al cierre', async () => {
+        const close = jest.fn().mockResolvedValue({ route_number: 'PLN2601010009' });
+        const { tool } = build({ cash_required: true, sessions: SESSIONS }, close);
+        const args = { ...ARGS, cash_register_session_id: 77 };
+        const preview = await tool.preview!(args, CONTEXT);
+        expect(preview.changes).toContainEqual({
+          field: 'cash_register_session_id',
+          label: 'Caja que recibe el recaudo',
+          from: null,
+          to: 'Caja principal',
+        });
+        const answer = JSON.parse(await tool.handler!(args, CONTEXT));
+        expect(close).toHaveBeenCalledWith(
+          9,
+          expect.objectContaining({ cash_register_session_id: 77 }),
+        );
+        expect(answer.verificado).toBe(true);
+      });
     });
 
     it('preview void exige reason ≥3 y advierte terminal', async () => {
