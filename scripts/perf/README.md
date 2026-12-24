@@ -47,6 +47,21 @@ node scripts/perf/measure-upload.mjs foto.jpg --out /tmp/subida.json
 
 Usa el mismo código de la app en Chrome. `antes_kB` es el JPEG en base64 que viajaba dentro del guardado; `ahora_kB`, el archivo que se sube al elegir la foto; `reducir_s`, la mediana de 5 corridas en ese equipo. Con `--use banner` o `--use logo` aplica esos límites. No sube nada a ningún servidor.
 
+## Copia del catálogo
+
+```bash
+node scripts/perf/measure-catalog-copy.mjs                    # 153 productos, 40 respuestas
+node scripts/perf/measure-catalog-copy.mjs --out /tmp/copia.json
+```
+
+Necesita Docker. Crea un Postgres propio con datos inventados, compara cartas, lista y ficha con y sin copia, y lo borra al terminar; tarda cerca de un minuto. **No puede tocar otra base:** no lee `DATABASE_URL` ni los `.env`. Usa el código real del catálogo y falla si la respuesta cambia con la copia.
+
+- `consultas_sin` y `consultas_con`: consultas a la base por respuesta.
+- `ms_sin` y `ms_con`: mediana del tiempo del servidor.
+- `ms_tras_editar`: la primera visita tras una edición, que arma la copia.
+
+Redis se simula en memoria: en producción se suma ese viaje. Las consultas se repiten iguales; los milisegundos dependen del equipo. Con `--products` y `--runs` cambias el tamaño.
+
 ## Qué significa cada dato
 
 - `lcp_s`: segundos hasta ver la imagen o el texto principal.
