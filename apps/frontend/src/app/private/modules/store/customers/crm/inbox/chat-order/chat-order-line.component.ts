@@ -8,6 +8,7 @@ import {
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import type { Product } from '../../../../pos/services/pos-product.service';
+import { REGISTER_REQUIRED_MESSAGE } from '../../../../pos/utils/register-stock-gate.util';
 import { ChatOrderCartService, ChatOrderPricedLine } from './chat-order-cart.service';
 import {
   ChatOrderLine,
@@ -227,7 +228,9 @@ import {
           } @else if (searchError()) {
             <p class="text-xs text-error" role="alert">No se pudo buscar. Intenta de nuevo.</p>
           } @else if (query() && !results().length) {
-            <p class="text-xs text-[var(--color-text-secondary)]">Ningún producto coincide.</p>
+            <p class="text-xs text-[var(--color-text-secondary)]" role="status" data-testid="line-search-empty">
+              {{ searchEmptyText() }}
+            </p>
           }
           @for (found of results(); track found.id) {
             <button
@@ -290,6 +293,9 @@ export class ChatOrderLineComponent {
   protected readonly results = signal<Product[]>([]);
   protected readonly searching = signal(false);
   protected readonly searchError = signal(false);
+  protected readonly searchEmptyText = computed(() =>
+    this.cart.searchNeedsRegister() ? REGISTER_REQUIRED_MESSAGE : 'Ningún producto coincide.',
+  );
   private seq = 0;
 
   protected readonly product = computed(() => this.cart.product(this.line().product_id));

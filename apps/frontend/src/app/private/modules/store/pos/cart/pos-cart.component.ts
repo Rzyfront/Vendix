@@ -1609,7 +1609,9 @@ protected cartService = inject(PosCartService);
       return 999;
     }
     const availableStock = this.getAvailableStockForItem(item);
-    const requiredPerUnit = this.getRequiredStockPerUnit(item);
+    // QUI-1224 — orden guardada: sus cajas ya están apartadas; el servidor valida.
+    const requiredPerUnit =
+      this.cartState()?.linkedOrderId != null ? 1 : this.getRequiredStockPerUnit(item);
     return Math.max(0, Math.floor(availableStock / requiredPerUnit));
   }
 
