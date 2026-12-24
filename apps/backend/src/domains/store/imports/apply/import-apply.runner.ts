@@ -1552,6 +1552,8 @@ export class ImportApplyRunner {
     const keeps = importKeepsExisting(plan.table.movement);
     /** Result of each row that is not an error; those come from the staging. */
     const outcomes = new Map<number, ImportLoadedRow>();
+    /** Rows the handler left as «Ya existe»: the staging gives their result. */
+    const kept: { row: ImportMatchRow; verdict: Extract<ImportExistingVerdict, { kind: 'skip' }> }[] = [];
     let written = 0;
     for (const result of results) {
       const row = byId.get(String(result.row_id));
@@ -1571,6 +1573,10 @@ export class ImportApplyRunner {
       }
       if (result.status === 'skipped') {
         delta.skipped += 1;
+        if (result.existing) {
+          kept.push({ row, verdict: { kind: 'skip', ...result.existing } });
+          continue;
+        }
         // A row the preview or `openPage` left as repeated says so in the
         // staging; one that already wrote something keeps that result.
         if (row.action !== 'skip' && !outcomes.has(row.id)) {
@@ -1649,6 +1655,7 @@ export class ImportApplyRunner {
       if (outcome) outcome.failure_code = IMPORT_STOCK_NOT_LOADED;
     }
     if (persist && errors.length > 0) await this.repo.markRowErrors(tx, run.store_id, run.id, errors);
+    await this.repo.markExistingRows(tx, run.store_id, run.id, kept);
     await saveLoadedRows(tx, run, plan.table.id, [...outcomes.values()]);
     const staged = page.rows.filter((row) => !outcomes.has(row.id)).map((row) => row.id);
     if (staged.length > 0) await saveStagedRows(tx, run, { table_id: plan.table.id, row_ids: staged });

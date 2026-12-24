@@ -52,6 +52,11 @@ export interface ImportValidateScope {
    * `{ duplicate: 'keep_first' }`). Absent kinds count as unresolved.
    */
   decisions?: Partial<Record<ImportDecisionKind, string>>;
+  /**
+   * What the handler read of the other tables of the run, kept by it while one
+   * pass validates the pages of this table.
+   */
+  pass?: Map<string, unknown>;
 }
 
 /**

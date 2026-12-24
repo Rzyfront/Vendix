@@ -1029,6 +1029,8 @@ export class ImportStagingService {
       }
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
+      // …and the stock sheets of the run with what it was going to create.
+      await this.validation.revalidateStockSheets(run, table);
       return;
     }
     const handler = this.registry.require(plan.target);
