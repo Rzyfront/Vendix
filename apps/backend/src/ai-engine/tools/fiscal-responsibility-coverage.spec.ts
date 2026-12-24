@@ -114,7 +114,6 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/returns.tools.ts': 'operation',
   'ai-engine/tools/domains/services.tools.ts': 'operation',
   'ai-engine/tools/domains/shipping.tools.ts': 'operation',
-  'ai-engine/tools/domains/stock-adjust.tools.ts': 'operation',
   // Listas de la tienda: categorías de gasto, cajas, habitaciones, estaciones…
   'ai-engine/tools/domains/lodging-lists.tools.ts': 'operation',
   'ai-engine/tools/domains/store-lists.tools.ts': 'operation',
