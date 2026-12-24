@@ -2016,6 +2016,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este ajuste cambió o ya se aprobó. Revisa la lista antes de continuar.',
   BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT:
     'Elige una cuenta contable activa que acepte movimientos y que no sea la del banco.',
+  BANK_RECONCILIATION_ADJUSTMENT_PARTS:
+    'Reparte el descuento en comisión, IVA y retenciones según el soporte. La suma debe ser exacta.',
   BANK_RECONCILIATION_ADJUSTMENT_POSTED:
     'Este movimiento tiene un ajuste contabilizado. Anula primero el asiento en Contabilidad → Asientos.',
   BANK_RECONCILIATION_ADJUSTMENT_NOT_ALLOWED:

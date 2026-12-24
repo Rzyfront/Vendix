@@ -58,6 +58,9 @@ describe('conceptOf · lo que dice la descripción', () => {
     ['RETENCION EN LA FUENTE', 'withholding_source'],
     ['RETEICA VENTAS', 'withholding_ica'],
     ['RETE IVA', 'withholding_vat'],
+    ['COBRO IVA PAGOS AUTOMATICOS', 'bank_fee_vat'],
+    ['IVA', 'bank_fee_vat'],
+    ['COMISION RETIRO CAJERO OTRO BANCO 0123', 'bank_fee'],
   ])('%s → %s', (description, concept) => {
     expect(conceptOf({ description, type: 'debit' })).toBe(concept);
   });
@@ -74,6 +77,12 @@ describe('conceptOf · lo que dice la descripción', () => {
   it.each([
     ['PAGO COMISION JUAN VENTAS', 'debit'],
     ['COMISION VENDEDOR MARIA', 'debit'],
+    ['COMISARIATO LA 14', 'debit'],
+    ['IVA COMISARIATO LA 14', 'debit'],
+    ['COMISION VENTAS JUAN PEREZ', 'debit'],
+    ['COMISION JUAN PEREZ', 'debit'],
+    ['DEVOLUCION IVA', 'credit'],
+    ['PAGO INTERESES CLIENTE', 'credit'],
     ['PAGO INTERESES CESANTIAS', 'debit'],
     ['TRANSFERENCIA A PEDRO', 'debit'],
     ['COMPRA IVANNA MODAS', 'debit'],

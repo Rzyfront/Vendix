@@ -377,8 +377,13 @@ export class BankReconciliationWorld {
         _count: () => ({ matches: 0 }),
       },
       bank_reconciliation_adjustments: {
+        reconciliation: (row) =>
+          this.byId('bank_reconciliations', row.reconciliation_id),
         accounting_entry: (row) =>
           this.byId('accounting_entries', row.accounting_entry_id),
+      },
+      chart_of_accounts: {
+        parent: (row) => this.byId('chart_of_accounts', row.parent_id),
       },
       accounting_entries: {
         accounting_entry_lines: (row) => this.linesOf(row),

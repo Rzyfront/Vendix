@@ -6321,6 +6321,12 @@ export const ErrorCodes = {
     devMessage:
       'Elige una cuenta contable activa que acepte movimientos y que no sea la del banco.',
   },
+  BANK_RECONCILIATION_ADJUSTMENT_PARTS: {
+    code: 'BANK_RECONCILIATION_ADJUSTMENT_PARTS',
+    httpStatus: 409,
+    devMessage:
+      'Reparte el descuento en comisión, IVA y retenciones según el soporte. La suma debe ser exacta.',
+  },
   BANK_RECONCILIATION_ADJUSTMENT_POSTED: {
     code: 'BANK_RECONCILIATION_ADJUSTMENT_POSTED',
     httpStatus: 409,

@@ -370,6 +370,11 @@ export class ReconciliationService {
       );
     }
 
+    // QUI-1330: la tienda pudo usar el método nuevo antes de apagarlo.
+    await this.statementReconciliation.assertNoHistory(id);
+    await this.prisma.bank_reconciliation_adjustments.deleteMany({
+      where: { reconciliation_id: id },
+    });
     // Cascade deletes matches via DB relation
     await this.prisma.bank_reconciliations.delete({
       where: { id },

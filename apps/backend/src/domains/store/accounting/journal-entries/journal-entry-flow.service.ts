@@ -161,7 +161,18 @@ export async function voidEntryWithReversal(
     },
     select: { id: true },
   });
-  if (reconciled) {
+  // El redondeo del periodo no tiene movimiento con el que cruzarse.
+  const adjusted =
+    reconciled ??
+    (await tx.bank_reconciliation_adjustments.findFirst({
+      where: {
+        accounting_entry_id: entry.id,
+        status: 'approved',
+        reconciliation: { status: 'completed', closing_basis: { not: null } },
+      },
+      select: { id: true },
+    }));
+  if (adjusted) {
     throw new VendixHttpException(ErrorCodes.ACC_ENTRY_RECONCILED);
   }
 

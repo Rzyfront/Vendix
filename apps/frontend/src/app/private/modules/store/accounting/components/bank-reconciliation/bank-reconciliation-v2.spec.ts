@@ -1397,6 +1397,91 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(list.chosen().map((card) => card.account_id)).toEqual([50, 50, 77]);
     });
 
+    it('E3 · el descuento del datáfono se reparte según el soporte', async () => {
+      const part = (concept: string, label: string, account: object | null) =>
+        ({ concept, label, account }) as any;
+      const card = (id: number) =>
+        fee({
+          key: `card_fee:${id}`,
+          concept: 'card_fee',
+          label: 'Descuentos de tarjetas o pasarela',
+          amount: -30,
+          bank_transaction_ids: [id],
+          account: null,
+          parts: [
+            part('card_fee', 'Comisión', { id: 50, code: '530515', name: 'Comisiones' }),
+            part('withholding_source', 'Retención en la fuente', null),
+          ],
+        });
+      renderAdjustments({ proposals: [card(1), card(2)] });
+      tab('Ajustes (2)');
+      const list = child(ReconciliationAdjustmentsComponent);
+      // «Elegir todos» no lo toma como comisión por su cuenta.
+      expect(list.selectable()).toEqual([]);
+      expect(all('left')[0].textContent).toContain('Falta $30');
+
+      list.setPart('card_fee:1', 'card_fee', 20);
+      list.setPart('card_fee:1', 'withholding_source', 10);
+      fixture.detectChanges();
+      expect(list.cards()[0].left).toBe(0);
+      expect(list.cards()[0].ready).toBeFalse();
+      list.setPartAccount('withholding_source', 60);
+      expect(list.cards()[0].ready).toBeTrue();
+      list.setPart('card_fee:1', 'card_fee', 25);
+      expect(list.cards()[0].ready).toBeFalse();
+      list.setPart('card_fee:1', 'card_fee', 20);
+
+      dialog.confirm.and.resolveTo(true);
+      await list.approve([list.cards()[0]]);
+      expect(service.approveAdjustments).toHaveBeenCalledOnceWith(1, [
+        {
+          key: 'card_fee:1',
+          bank_transaction_ids: [1],
+          amount: -30,
+          parts: [
+            { concept: 'card_fee', account_id: 50, amount: 20 },
+            { concept: 'withholding_source', account_id: 60, amount: 10 },
+          ],
+        },
+      ]);
+    });
+
+    it('E3 · en bloque dice aparte lo que entra y lo que sale', async () => {
+      renderAdjustments({
+        proposals: [fee(), fee({ key: 'interest', amount: 12, bank_transaction_ids: [2] })],
+      });
+      tab('Ajustes');
+      dialog.confirm.and.resolveTo(false);
+      const list = child(ReconciliationAdjustmentsComponent);
+      await list.approve(list.cards());
+      expect(dialog.confirm.calls.mostRecent().args[0].message).toContain(
+        'Suman +$12 y -$30.',
+      );
+    });
+
+    it('E3 · un movimiento con sugerencia también se puede ajustar', () => {
+      const [line] = review().bank_transactions;
+      render({
+        bank_transactions: [
+          {
+            ...line,
+            suggestions: [
+              {
+                line_ids: [1],
+                supports: [{ kind: 'entry', id: 7 }],
+                confidence: 0.6,
+                reason: 'Mismo valor',
+              },
+            ],
+          },
+        ],
+        later_matched: 40,
+      });
+      expect(all('review-line').length).toBe(1);
+      expect(button('Registrar ajuste')).toBeDefined();
+      expect(all('later-matched')[0].textContent).toContain('$40');
+    });
+
     it('E3 · sin permiso de contabilizar se ve, pero no se aprueba', () => {
       renderAdjustments({ proposals: [fee()] });
       allowed = false;

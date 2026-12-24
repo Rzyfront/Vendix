@@ -1,3 +1,5 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { Workbook } from 'exceljs';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { buildReportBuffer } from '../../../../common/reports/report-builder';
@@ -10,6 +12,10 @@ import {
   SISTER_STORE,
   STORE,
 } from '../../../../testing/bank-reconciliation.fixture';
+import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
+import { voidEntryWithReversal } from '../journal-entries/journal-entry-flow.service';
+import { suggestAccount } from './adjustment-accounts.util';
+import { ApproveAdjustmentDto } from './dto/adjustments.dto';
 import { closingWorkbook } from './reconciliation-report.util';
 
 const FEES = 530515;
@@ -275,6 +281,15 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       );
     });
 
+    it('tampoco con el interruptor apagado: lo dice claro', async () => {
+      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      world.enabled = false;
+      await expect(world.reconciliations.remove(1)).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY),
+      );
+      expect(world.tables.bank_reconciliations).toHaveLength(1);
+    });
+
     it('sin contabilidad dice la causa, pero no propone ni registra ajustes (P1)', async () => {
       world.accounting = false;
       const result = await overview();
@@ -316,7 +331,139 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
     });
   });
 
+  describe('la cuenta se sugiere por lo que significa, no por el número', () => {
+    /** Nombres del Decreto 2650: los mismos números dicen otra cosa. */
+    const plan2650 = () => {
+      world.tables.chart_of_accounts = [];
+      const accounts: Array<[number, string, string, string, string]> = [
+        [1, '1355', 'Anticipo de impuestos', 'asset', 'debit'],
+        [
+          2,
+          '135510',
+          'Anticipo de impuestos de industria y comercio',
+          'asset',
+          'debit',
+        ],
+        [3, '135515', 'Retención en la fuente', 'asset', 'debit'],
+        [4, '135517', 'Impuesto a las ventas retenido', 'asset', 'debit'],
+        [
+          5,
+          '135518',
+          'Impuesto de industria y comercio retenido',
+          'asset',
+          'debit',
+        ],
+        [6, '5305', 'Financieros', 'expense', 'debit'],
+        [7, '530505', 'Gastos bancarios', 'expense', 'debit'],
+        [8, '530515', 'Comisiones', 'expense', 'debit'],
+        [
+          9,
+          '530530',
+          'Gastos en negociación certificados de cambio',
+          'expense',
+          'debit',
+        ],
+        [10, '530595', 'Otros', 'expense', 'debit'],
+      ];
+      for (const [id, code, name, account_type, nature] of accounts) {
+        world.chartAccount(id, code, name, {
+          account_type,
+          nature,
+          accepts_entries: code.length > 4,
+          parent_id: code.length === 4 ? null : code.startsWith('13') ? 1 : 6,
+        });
+      }
+    };
+    const accountOf = async (key: string) =>
+      (await overview()).proposals.find((item) => item.key === key)?.account;
+    const bankLines = () => {
+      world.reconciliation({ statement_balance: -5_000 });
+      [
+        'RETEFUENTE',
+        'RETEIVA',
+        'RETEICA',
+        '4X1000',
+        'COMISION TRANSFERENCIA',
+        'IVA COMISION TRANSFERENCIA',
+      ].forEach((description, index) =>
+        world.line(index + 1, '2026-11-05', 1_000 + index, 'debit', {
+          description,
+        }),
+      );
+    };
+
+    it('en un plan 2650 cada retención va a la suya y lo dudoso queda sin cuenta', async () => {
+      plan2650();
+      bankLines();
+      expect(await accountOf('withholding_source:debit')).toMatchObject({
+        code: '135515',
+      });
+      expect(await accountOf('withholding_vat:debit')).toMatchObject({
+        code: '135517',
+      });
+      expect(await accountOf('withholding_ica:debit')).toMatchObject({
+        code: '135518',
+      });
+      expect(await accountOf('bank_fee:debit')).toMatchObject({
+        code: '530515',
+      });
+      // 530530 es otra cosa en ese plan: elige la persona.
+      expect(await accountOf('gmf:debit')).toBeNull();
+      // Descontable o gasto: lo decide la persona.
+      expect(await accountOf('bank_fee_vat:debit')).toBeNull();
+    });
+
+    it('en el plan de Vendix sale la cuenta de siempre', async () => {
+      world.tables.chart_of_accounts = [];
+      getColombiaPucAccounts().forEach((account, index) =>
+        world.chartAccount(5_000 + index, account.code, account.name, {
+          account_type: account.account_type,
+          nature: account.nature,
+          accepts_entries: account.code.length > 4,
+        }),
+      );
+      bankLines();
+      for (const [concept, code_expected] of [
+        ['withholding_source', '135510'],
+        ['withholding_vat', '135515'],
+        ['withholding_ica', '135517'],
+        ['gmf', '530530'],
+        ['bank_fee', '530515'],
+      ]) {
+        expect(await accountOf(`${concept}:debit`)).toMatchObject({
+          code: code_expected,
+        });
+      }
+      for (const [concept, cents, expected] of [
+        ['interest_income', 100, '421005'],
+        ['interest_expense', -100, '530520'],
+        ['rounding', 100, '429505'],
+        ['rounding', -100, '530595'],
+      ] as const) {
+        expect(
+          suggestAccount(
+            concept,
+            cents,
+            world.tables.chart_of_accounts as any[],
+          )?.code,
+        ).toBe(expected);
+      }
+    });
+
+    it('«Retención en la fuente por ICA» no es la retención en la fuente', () => {
+      const account = {
+        code: '135510',
+        name: 'Retención en la fuente por ICA',
+        account_type: 'asset',
+        nature: 'debit',
+      };
+      expect(suggestAccount('withholding_source', -1, [account])).toBeNull();
+    });
+  });
+
   describe('comisión, redondeo y traslado', () => {
+    const cardFee = { key: 'card_fee:1', bank_transaction_ids: [1] };
+
     it('la comisión del datáfono se registra junto con las ventas (P7)', async () => {
       world.reconciliation({ statement_balance: 97_000 });
       world.line(1, '2026-11-10', 97_000, 'credit', {
@@ -324,12 +471,167 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       });
       world.entry(1, '2026-11-09', 60_000);
       world.entry(2, '2026-11-09', 40_000);
-      await world.adjustments.approve(1, [await choose('card_fee:1')]);
+      await world.adjustments.approve(1, [
+        {
+          ...cardFee,
+          amount: -3_000,
+          parts: [{ concept: 'card_fee', account_id: FEES, amount: 3_000 }],
+        },
+      ]);
       expect(entries()[2].total_debit).toBe(3_000);
       expect(await findOne()).toMatchObject({
         can_complete: true,
         matches: [{ supports: [{}, {}, { amount: 3_000, type: 'debit' }] }],
       });
+    });
+
+    it('las retenciones del datáfono quedan a favor, no como gasto', async () => {
+      const [SOURCE, ICA, VAT] = [135510, 135517, 240804];
+      world.chartAccount(SOURCE, '135510', 'Retención en la Fuente a Favor');
+      world.chartAccount(ICA, '135517', 'ICA Retenido');
+      world.chartAccount(VAT, '240804', 'IVA Descontable en Compras');
+      world.reconciliation({ statement_balance: 951_110 });
+      world.line(1, '2026-11-10', 951_110, 'credit', {
+        description: 'ABONO REDEBAN',
+      });
+      world.entry(1, '2026-11-09', 1_000_000);
+      const [proposal] = (await overview()).proposals;
+      expect(proposal).toMatchObject({
+        amount: -48_890,
+        account: null,
+        parts: [
+          { concept: 'card_fee', label: 'Comisión', account: { id: FEES } },
+          { concept: 'bank_fee_vat', account: null },
+          { concept: 'withholding_source', account: { id: SOURCE } },
+          { concept: 'withholding_vat', account: null },
+          { concept: 'withholding_ica', account: { id: ICA } },
+        ],
+      });
+
+      const parts = [
+        { concept: 'card_fee', account_id: FEES, amount: 25_000 },
+        { concept: 'bank_fee_vat', account_id: VAT, amount: 4_750 },
+        { concept: 'withholding_source', account_id: SOURCE, amount: 15_000 },
+        { concept: 'withholding_ica', account_id: ICA, amount: 4_140 },
+      ] as const;
+      const item = { ...cardFee, amount: -48_890 };
+      // Sin repartir, o si la suma no da, no se contabiliza.
+      for (const wrong of [
+        { ...item, account_id: FEES },
+        { ...item, parts: parts.slice(0, 2) },
+      ]) {
+        await expect(
+          world.adjustments.approve(1, [wrong]),
+        ).rejects.toMatchObject(
+          code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_PARTS),
+        );
+      }
+      // Una sola cuenta que no sirve lo frena todo.
+      await expect(
+        world.adjustments.approve(1, [
+          {
+            ...item,
+            parts: [
+              ...parts.slice(0, 3),
+              { ...parts[3], account_id: BANK_LEDGER_ACCOUNT },
+            ],
+          },
+        ]),
+      ).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT),
+      );
+      expect(entries()).toHaveLength(1);
+
+      await world.adjustments.approve(1, [{ ...item, parts: [...parts] }]);
+      const entry = entries()[1];
+      expect(entry).toMatchObject({
+        total_debit: 48_890,
+        total_credit: 48_890,
+      });
+      expect(
+        entry.accounting_entry_lines.map((line: any) => [
+          line.account_id,
+          line.debit_amount,
+          line.credit_amount,
+        ]),
+      ).toEqual([
+        [FEES, 25_000, 0],
+        [VAT, 4_750, 0],
+        [SOURCE, 15_000, 0],
+        [ICA, 4_140, 0],
+        [BANK_LEDGER_ACCOUNT, 0, 48_890],
+      ]);
+      expect((await overview()).applied[0].parts).toMatchObject([
+        { label: 'Comisión', amount: -25_000, account: { id: FEES } },
+        { label: 'IVA de la comisión', amount: -4_750 },
+        { label: 'Retención en la fuente', amount: -15_000 },
+        { label: 'Retención de ICA', amount: -4_140 },
+      ]);
+      expect((await findOne()).can_complete).toBe(true);
+      await world.reconciliations.complete(1);
+      const { closing } = await world.statement.closing(1);
+      expect(closing.report.adjustments).toMatchObject([
+        { amount: -25_000, account: '530515 Comisiones' },
+        { amount: -4_750, account: '240804 IVA Descontable en Compras' },
+        { amount: -15_000, suggested: 'Regla · 135510' },
+        { amount: -4_140, suggested: 'Regla · 135517' },
+      ]);
+    });
+
+    it('la petición trae una cuenta o el reparto, sin partes repetidas ni en cero', async () => {
+      const errors = async (over: object) =>
+        (
+          await validate(
+            plainToInstance(ApproveAdjustmentDto, {
+              ...cardFee,
+              amount: -30,
+              ...over,
+            }),
+          )
+        ).map((error) => error.property);
+      const part = { concept: 'card_fee', account_id: 1, amount: 30 };
+      expect(await errors({ account_id: 1 })).toEqual([]);
+      expect(await errors({ parts: [part] })).toEqual([]);
+      expect(await errors({})).toEqual(['account_id']);
+      for (const parts of [
+        [],
+        [part, part],
+        [{ ...part, amount: 0 }],
+        [{ ...part, concept: 'gmf' }],
+      ]) {
+        expect(await errors({ parts })).toEqual(['parts']);
+      }
+    });
+
+    it('los demás ajustes van a una sola cuenta', async () => {
+      world.reconciliation({ statement_balance: -400 });
+      world.line(1, '2026-11-10', 400, 'debit', { description: '4X1000' });
+      await expect(
+        world.adjustments.approve(1, [
+          {
+            ...(await choose('gmf:debit')),
+            parts: [{ concept: 'card_fee', account_id: FEES, amount: 400 }],
+          },
+        ]),
+      ).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT),
+      );
+    });
+
+    it('una comisión que se parece a otro registro también se puede ajustar', async () => {
+      world.reconciliation({ statement_balance: -5_000 });
+      world.line(1, '2026-11-10', 5_000, 'debit', {
+        description: 'COMISION TRANSFERENCIA',
+      });
+      world.entry(1, '2026-11-07', -5_000);
+      expect((await findOne()).bank_transactions[0].suggestions).toHaveLength(
+        1,
+      );
+      await world.adjustments.createManual(1, {
+        bank_transaction_ids: [1],
+        account_id: FEES,
+      });
+      expect(entries()).toHaveLength(2);
     });
 
     it('un redondeo de $49 cruza el registro y su diferencia (P9)', async () => {
@@ -362,6 +664,23 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         unidentified: 0,
         supports: [],
       });
+
+      // Cerrada, ese asiento tampoco se anula: cambiaría los libros del mes.
+      const rounding = entries()[1] as any;
+      await world.reconciliations.complete(1);
+      const run = () =>
+        world.prisma.$transaction((tx: any) =>
+          voidEntryWithReversal(tx, rounding, {
+            organization_id: ORGANIZATION,
+          }),
+        );
+      await expect(run()).rejects.toMatchObject(
+        code(ErrorCodes.ACC_ENTRY_RECONCILED),
+      );
+      expect(entries()[1].status).toBe('posted');
+      await world.statement.reopen(1, 'Corregir');
+      await run();
+      expect(entries()[1].status).toBe('voided');
     });
 
     it('un traslado usa la cuenta del otro banco y allá solo falta cruzarlo', async () => {
@@ -789,6 +1108,30 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(rows('Ajustes')[1]).toEqual(
         expect.arrayContaining(['4×1000', -400, 'Ana Pérez']),
       );
+    });
+
+    it('explica lo cruzado con un registro posterior al periodo', async () => {
+      world.reconciliation({ statement_balance: 100_000 });
+      world.line(1, '2026-11-30', 100_000);
+      world.entry(1, '2026-12-01', 100_000);
+      await world.statement.matchGroup(1, {
+        bank_transaction_ids: [1],
+        supports: [{ kind: 'entry', id: 1 }],
+      });
+      const expected = { later_matched: 100_000, unidentified: 0 };
+      expect(await findOne()).toMatchObject({
+        ...expected,
+        books: { difference: 100_000 },
+      });
+      await world.reconciliations.complete(1, { note: 'Entró en diciembre' });
+      expect(await findOne()).toMatchObject(expected);
+      const { closing, timezone } = await world.statement.closing(1);
+      expect(
+        closingWorkbook(closing.report, closing, timezone).sheets[0].rows,
+      ).toContainEqual({
+        label: 'Cruzado con registros posteriores al periodo',
+        amount: 100_000,
+      });
     });
 
     it('sin contabilidad no habla de libros ni de ajustes', async () => {

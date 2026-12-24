@@ -31,7 +31,12 @@ import { GroupMatchDto } from './dto/group-match.dto';
 import { ManualMatchDto } from './dto/manual-match.dto';
 import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 import { ClosingReport, readClosingReport } from './reconciliation-report.util';
-import { AdjustmentConcept, CONCEPT_LABELS } from './statement-causes.util';
+import {
+  AdjustmentConcept,
+  CONCEPT_LABELS,
+  CardFeePart,
+  cardFeePartLabel,
+} from './statement-causes.util';
 import {
   MatchRule,
   NEIGHBOR_DAYS,
@@ -73,6 +78,42 @@ const LEDGER_BASES = ['ledger', PARTIAL_LEDGER_BASIS];
 export const ADJUSTMENT_SOURCE = 'bank_reconciliation';
 /** Redondeo del periodo completo: no corresponde a ningún movimiento. */
 export const ROUNDING_SOURCE = 'bank_reconciliation.rounding';
+
+/** Un asiento de ajuste con lo necesario para decir a qué cuentas fue. */
+export const ENTRY_WITH_LINES = {
+  entry_number: true,
+  entry_date: true,
+  status: true,
+  accounting_entry_lines: {
+    select: {
+      account_id: true,
+      description: true,
+      debit_amount: true,
+      credit_amount: true,
+    },
+  },
+} as const;
+type EntryWithLines = Prisma.accounting_entriesGetPayload<{
+  select: typeof ENTRY_WITH_LINES;
+}>;
+
+/** Contrapartidas de un ajuste: las líneas del lado contrario al banco. */
+export function counterparts(
+  entry: EntryWithLines | null,
+  adjustment: { amount: unknown },
+): Array<{ account_id: number; label: string; amount: number }> {
+  const sign = Math.sign(Number(adjustment.amount));
+  return (entry?.accounting_entry_lines ?? []).flatMap((line) => {
+    const cents = toCents(line.credit_amount) - toCents(line.debit_amount);
+    return Math.sign(cents) === sign
+      ? {
+          account_id: line.account_id,
+          label: line.description ?? '',
+          amount: cents / 100,
+        }
+      : [];
+  });
+}
 
 /** Asiento escrito por una persona, no por una venta o un pago. */
 const MANUAL_SOURCES = [null, 'manual', 'manual_journal_entry'];
@@ -180,6 +221,7 @@ export type Db = Pick<
   | 'bank_reconciliations'
   | 'bank_reconciliation_matches'
   | 'bank_reconciliation_adjustments'
+  | 'bank_reconciliation_closings'
   | 'bank_transactions'
   | 'payments'
   | 'expenses'
@@ -229,6 +271,8 @@ export interface ReconciliationState {
   carried_line_ids: Set<number>;
   /** Parte de la diferencia con los libros que no sale de ningún pendiente. */
   unidentified: number | null;
+  /** Cruzado con asientos posteriores al periodo; con el signo del banco. */
+  later_matched: number;
   /** Un cruce cuyo registro cambió o se anuló. */
   has_invalid_matches: boolean;
   unmatched_bank: number;
@@ -379,6 +423,11 @@ export class StatementReconciliationService {
         ? completed
           ? (closing?.report.unidentified ?? null)
           : state.unidentified
+        : null,
+      later_matched: responsible
+        ? completed
+          ? (closing?.report.later_matched ?? 0)
+          : state.later_matched
         : null,
       has_invalid_matches: state.has_invalid_matches,
       closings: closings.map(({ report: _, ...item }) => item),
@@ -546,22 +595,28 @@ export class StatementReconciliationService {
     });
   }
 
+  /** Lo ya cerrado o ajustado deja rastro: no se elimina. */
+  async assertNoHistory(
+    id: number,
+    db: Db = this.prisma as unknown as Db,
+  ): Promise<void> {
+    const [closed, adjusted] = await Promise.all([
+      db.bank_reconciliation_closings.count({
+        where: { reconciliation_id: id },
+      }),
+      db.bank_reconciliation_adjustments.count({
+        where: { reconciliation_id: id, status: 'approved' },
+      }),
+    ]);
+    if (closed + adjusted > 0) {
+      throw new VendixHttpException(ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY);
+    }
+  }
+
   /** Con el bloqueo de las demás acciones: no borra una que se acaba de cerrar. */
   async remove(id: number): Promise<void> {
     await this.withLockedReconciliation(id, async (_, __, tx) => {
-      const [closed, adjusted] = await Promise.all([
-        tx.bank_reconciliation_closings.count({
-          where: { reconciliation_id: id },
-        }),
-        tx.bank_reconciliation_adjustments.count({
-          where: { reconciliation_id: id, status: 'approved' },
-        }),
-      ]);
-      if (closed + adjusted > 0) {
-        throw new VendixHttpException(
-          ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY,
-        );
-      }
+      await this.assertNoHistory(id, tx);
       await tx.bank_reconciliation_adjustments.deleteMany({
         where: { reconciliation_id: id },
       });
@@ -813,9 +868,14 @@ export class StatementReconciliationService {
     return this.withLockedReconciliation(
       id,
       async (reconciliation, policy, tx) => {
-        // Bloquea los asientos cruzados: anular uno espera a que esto termine
-        // y entonces ve la conciliación completada (H8).
-        const entry_ids = (
+        // Bloquea los asientos cruzados y los de ajuste (el redondeo del
+        // periodo no tiene cruce): anular uno espera a que esto termine y
+        // entonces ve la conciliación completada (H8).
+        const adjusted = await tx.bank_reconciliation_adjustments.findMany({
+          where: { reconciliation_id: id, status: 'approved' },
+          select: { accounting_entry_id: true },
+        });
+        const matched = (
           await tx.bank_reconciliation_matches.findMany({
             where: { reconciliation_id: id },
             select: {
@@ -823,9 +883,10 @@ export class StatementReconciliationService {
               items: { select: { accounting_entry_id: true } },
             },
           })
-        )
-          .flatMap((match) => [match, ...match.items])
-          .flatMap(({ accounting_entry_id }) => accounting_entry_id ?? []);
+        ).flatMap((match) => [match, ...match.items]);
+        const entry_ids = [...matched, ...adjusted].flatMap(
+          ({ accounting_entry_id }) => accounting_entry_id ?? [],
+        );
         if (entry_ids.length > 0) {
           await tx.$queryRaw`SELECT id FROM accounting_entries WHERE id IN (${Prisma.join(entry_ids)}) ORDER BY id FOR NO KEY UPDATE`;
         }
@@ -929,14 +990,21 @@ export class StatementReconciliationService {
     const adjustments = await tx.bank_reconciliation_adjustments.findMany({
       where: { reconciliation_id: reconciliation.id, status: 'approved' },
       include: {
-        accounting_entry: {
-          select: { entry_number: true, entry_date: true, status: true },
-        },
+        accounting_entry: { select: ENTRY_WITH_LINES },
       },
     });
+    const posted = adjustments.flatMap((item) =>
+      item.accounting_entry?.status === 'posted'
+        ? counterparts(item.accounting_entry, item).map((part) => ({
+            item,
+            part,
+            entry: item.accounting_entry!,
+          }))
+        : [],
+    );
     const accounts = await tx.chart_of_accounts.findMany({
       where: {
-        id: { in: adjustments.flatMap((item) => item.account_id ?? []) },
+        id: { in: posted.map(({ part }) => part.account_id) },
       },
       select: { id: true, code: true, name: true },
     });
@@ -957,6 +1025,7 @@ export class StatementReconciliationService {
       book_balance: state.books?.balance ?? null,
       partial: state.books?.partial === true,
       difference: state.books?.difference ?? state.difference,
+      later_matched: state.later_matched,
       unidentified: state.unidentified ?? state.statement_gap,
       note,
       closed_by: names.get(user_id ?? 0) ?? null,
@@ -989,33 +1058,35 @@ export class StatementReconciliationService {
         description: item.description,
         amount: amount(item),
       })),
-      adjustments: adjustments
-        .filter((item) => item.accounting_entry?.status === 'posted')
-        .map((item) => {
-          const account = accounts.find((row) => row.id === item.account_id);
-          const suggestion = item.suggestion as {
-            source?: string;
-            account_code?: string | null;
-          } | null;
-          return {
-            date: toDayString(item.accounting_entry!.entry_date),
-            concept: CONCEPT_LABELS[item.concept as AdjustmentConcept],
-            amount: Number(item.amount),
-            movements: item.bank_transaction_ids.length,
-            account: account ? `${account.code} ${account.name}` : '',
-            entry_number: item.accounting_entry!.entry_number,
-            suggested: !suggestion
-              ? ''
-              : [
-                  suggestion.source === 'ai' ? 'IA' : 'Regla',
-                  suggestion.account_code,
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
-            approved_by: names.get(item.decided_by_user_id ?? 0) ?? '',
-            approved_at: item.created_at.toISOString(),
-          };
-        }),
+      // Repartido en varias cuentas, una fila por cada una.
+      adjustments: posted.map(({ item, part, entry }) => {
+        const account = accounts.find((row) => row.id === part.account_id);
+        const suggestion = item.suggestion as {
+          source?: string;
+          account_code?: string | null;
+          parts?: Array<{ concept: CardFeePart; account_code: string | null }>;
+        } | null;
+        const suggested_code =
+          suggestion?.parts?.find(
+            ({ concept }) => cardFeePartLabel(concept) === part.label,
+          )?.account_code ?? suggestion?.account_code;
+        const concept = CONCEPT_LABELS[item.concept as AdjustmentConcept];
+        return {
+          date: toDayString(entry.entry_date),
+          concept: suggestion?.parts ? `${concept}: ${part.label}` : concept,
+          amount: part.amount,
+          movements: item.bank_transaction_ids.length,
+          account: account ? `${account.code} ${account.name}` : '',
+          entry_number: entry.entry_number,
+          suggested: !suggestion
+            ? ''
+            : [suggestion.source === 'ai' ? 'IA' : 'Regla', suggested_code]
+                .filter(Boolean)
+                .join(' · '),
+          approved_by: names.get(item.decided_by_user_id ?? 0) ?? '',
+          approved_at: item.created_at.toISOString(),
+        };
+      }),
     };
   }
 
@@ -1431,6 +1502,8 @@ export class StatementReconciliationService {
         ? books?.status === 'ok' && toCents(books.difference) === 0
         : difference_cents === 0;
 
+    const later_cents =
+      books?.status === 'ok' ? this.laterCents(supported, reconciliation) : 0;
     const add = (items: Array<{ type: string; amount: unknown }>) =>
       items.reduce((total, item) => total + signedCents(item), 0);
     // Lo que el banco tiene y los libros no, menos lo contrario.
@@ -1439,7 +1512,7 @@ export class StatementReconciliationService {
         ? toCents(books.difference) -
           add(pending_lines) +
           add(supports.filter((item) => !item.neighbor && !item.opening)) -
-          this.laterCents(supported, reconciliation)
+          later_cents
         : null;
 
     return {
@@ -1457,6 +1530,7 @@ export class StatementReconciliationService {
       carried_line_ids,
       unidentified:
         unidentified_cents === null ? null : unidentified_cents / 100,
+      later_matched: later_cents / 100,
       has_invalid_matches: supported.length !== matches.length,
       unmatched_bank,
       unmatched_support,

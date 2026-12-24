@@ -178,6 +178,7 @@ describe('JournalEntryFlowService.void · store of the reversal lines (F9-R5)', 
       },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
       bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
+      bank_reconciliation_adjustments: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },

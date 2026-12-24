@@ -11,6 +11,10 @@ import {
   findLockedYear,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  ADJUSTMENT_ACCOUNT_PREFIXES,
+  suggestAccount,
+} from './adjustment-accounts.util';
 import { BankReconciliationAccessService } from './bank-reconciliation-access.service';
 import {
   AdjustmentChoiceDto,
@@ -21,12 +25,12 @@ import { ReconciliationCauseAiService } from './reconciliation-cause-ai.service'
 import {
   AdjustmentConcept,
   AdjustmentDraft,
-  CONCEPT_ACCOUNTS,
+  CARD_FEE_PARTS,
   CONCEPT_LABELS,
   LineCause,
   OtherAccountLine,
-  ROUNDING_INCOME_ACCOUNTS,
   ROUNDING_LIMIT_CENTS,
+  cardFeePartLabel,
   explainLines,
   money,
 } from './statement-causes.util';
@@ -39,10 +43,12 @@ import {
 import {
   ADJUSTMENT_SOURCE,
   Db,
+  ENTRY_WITH_LINES,
   ROUNDING_SOURCE,
   ReconciliationRow,
   ReconciliationState,
   StatementReconciliationService,
+  counterparts,
 } from './statement-reconciliation.service';
 
 const ROUNDING_KEY = 'rounding';
@@ -67,9 +73,16 @@ interface Analysis {
 }
 type AdjustmentRow = Prisma.bank_reconciliation_adjustmentsGetPayload<{
   include: {
-    accounting_entry: { select: { entry_number: true; status: true } };
+    accounting_entry: { select: typeof ENTRY_WITH_LINES };
   };
 }>;
+
+/** Una contrapartida del asiento, en centavos y sin signo. */
+interface EntryPart {
+  account_id: number;
+  label: string;
+  cents: number;
+}
 
 const signed = (line: Pick<StatementLine, 'type' | 'amount'>): number =>
   (line.type === 'credit' ? 1 : -1) * toCents(line.amount);
@@ -150,6 +163,14 @@ export class ReconciliationAdjustmentsService {
         account: accounts.get(draft.key) ?? null,
         /** La otra cuenta del traslado no se elige. */
         account_fixed: draft.fixed_account_id !== undefined,
+        /** Se aprueba repartido, con los valores del soporte. */
+        ...(draft.concept === 'card_fee' && {
+          parts: CARD_FEE_PARTS.map((concept) => ({
+            concept,
+            label: cardFeePartLabel(concept),
+            account: accounts.get(`${draft.key}|${concept}`) ?? null,
+          })),
+        }),
       })),
       applied,
     };
@@ -177,17 +198,25 @@ export class ReconciliationAdjustmentsService {
             );
           }
           const suggested = accounts.get(chosen.key);
+          const parts = this.partsOf(chosen, item);
           numbers.push(
             await this.post(
               reconciliation,
               policy,
               {
                 ...chosen,
-                account_id: chosen.fixed_account_id ?? item.account_id,
+                parts,
                 suggestion: {
                   source: chosen.source,
                   concept: chosen.concept,
                   account_code: suggested?.code ?? null,
+                  ...(item.parts && {
+                    parts: item.parts.map(({ concept }) => ({
+                      concept,
+                      account_code:
+                        accounts.get(`${chosen.key}|${concept}`)?.code ?? null,
+                    })),
+                  }),
                   amount: chosen.cents / 100,
                   confidence: chosen.confidence,
                   reason: chosen.reason,
@@ -234,7 +263,13 @@ export class ReconciliationAdjustmentsService {
             line_ids: dto.bank_transaction_ids,
             supports: [],
             cents,
-            account_id: dto.account_id,
+            parts: [
+              {
+                account_id: dto.account_id,
+                label: CONCEPT_LABELS.other,
+                cents: Math.abs(cents),
+              },
+            ],
             suggestion: null,
             description: dto.description?.trim(),
           },
@@ -537,37 +572,63 @@ export class ReconciliationAdjustmentsService {
     return found;
   }
 
-  /** Cuenta sugerida por propuesta: la primera del PUC que exista. */
+  /**
+   * Cuenta sugerida por propuesta, o por parte (`clave|concepto`) si va
+   * repartida. Sin una que se llame como el concepto, no hay sugerencia.
+   */
   private async suggestedAccounts(
     drafts: AdjustmentDraft[],
     db: Pick<Prisma.TransactionClient, 'chart_of_accounts'> = this
       .prisma as unknown as Prisma.TransactionClient,
   ): Promise<Map<string, Account>> {
-    const codesOf = (draft: AdjustmentDraft) =>
-      draft.concept === 'rounding' && draft.cents > 0
-        ? ROUNDING_INCOME_ACCOUNTS
-        : CONCEPT_ACCOUNTS[draft.concept];
     if (drafts.length === 0) return new Map();
-    const accounts = await db.chart_of_accounts.findMany({
+    const plan = await db.chart_of_accounts.findMany({
       where: {
         OR: [
-          { code: { in: [...new Set(drafts.flatMap(codesOf))] } },
+          ...ADJUSTMENT_ACCOUNT_PREFIXES.map((prefix) => ({
+            code: { startsWith: prefix },
+          })),
           { id: { in: drafts.flatMap((item) => item.fixed_account_id ?? []) } },
         ],
         is_active: true,
         accepts_entries: true,
       },
-      select: { id: true, code: true, name: true },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        account_type: true,
+        nature: true,
+        parent: { select: { name: true } },
+      },
+      orderBy: { id: 'asc' },
     });
+    const accounts = plan.map(({ parent, ...account }) => ({
+      ...account,
+      parent_name: parent?.name ?? null,
+    }));
     const result = new Map<string, Account>();
+    const add = (key: string, account: Account | null | undefined) => {
+      if (!account) return;
+      const { id, code, name } = account;
+      result.set(key, { id, code, name });
+    };
     for (const draft of drafts) {
-      const account =
-        draft.fixed_account_id !== undefined
-          ? accounts.find((row) => row.id === draft.fixed_account_id)
-          : codesOf(draft)
-              .flatMap((code) => accounts.filter((row) => row.code === code))
-              .at(0);
-      if (account) result.set(draft.key, account);
+      if (draft.fixed_account_id !== undefined) {
+        add(
+          draft.key,
+          accounts.find((row) => row.id === draft.fixed_account_id),
+        );
+      } else if (draft.concept === 'card_fee') {
+        for (const part of CARD_FEE_PARTS) {
+          add(
+            `${draft.key}|${part}`,
+            suggestAccount(part, draft.cents, accounts),
+          );
+        }
+      } else {
+        add(draft.key, suggestAccount(draft.concept, draft.cents, accounts));
+      }
     }
     return result;
   }
@@ -577,25 +638,37 @@ export class ReconciliationAdjustmentsService {
       await this.prisma.bank_reconciliation_adjustments.findMany({
         where: { reconciliation_id, status: 'approved' },
         include: {
-          accounting_entry: { select: { entry_number: true, status: true } },
+          accounting_entry: { select: ENTRY_WITH_LINES },
         },
         orderBy: { id: 'asc' },
       });
+    const parts = new Map(
+      rows.map((row) => [row.id, counterparts(row.accounting_entry, row)]),
+    );
     const [names, accounts] = await Promise.all([
       this.statement.userNames(rows.map((row) => row.decided_by_user_id)),
       this.prisma.chart_of_accounts.findMany({
-        where: { id: { in: rows.flatMap((row) => row.account_id ?? []) } },
+        where: {
+          id: {
+            in: [...parts.values()].flat().map((part) => part.account_id),
+          },
+        },
         select: { id: true, code: true, name: true },
       }),
     ]);
+    const accountOf = (id: number) =>
+      accounts.find((account) => account.id === id) ?? null;
     return rows.map((row) => ({
       id: row.id,
       concept: row.concept,
       label: CONCEPT_LABELS[row.concept as AdjustmentConcept] ?? row.concept,
       amount: Number(row.amount),
       movements: row.bank_transaction_ids.length,
-      account:
-        accounts.find((account) => account.id === row.account_id) ?? null,
+      parts: (parts.get(row.id) ?? []).map((part) => ({
+        label: part.label,
+        amount: part.amount,
+        account: accountOf(part.account_id),
+      })),
       accounting_entry_id: row.accounting_entry_id,
       entry_number: row.accounting_entry?.entry_number ?? null,
       voided: row.accounting_entry?.status === 'voided',
@@ -672,6 +745,40 @@ export class ReconciliationAdjustmentsService {
     };
   }
 
+  /**
+   * Contrapartidas del ajuste. Los descuentos de tarjetas llegan repartidos:
+   * las retenciones son un saldo a favor, no un gasto, y solo el soporte dice
+   * cuánto es cada cosa.
+   */
+  private partsOf(
+    draft: AdjustmentDraft,
+    item: ApproveAdjustmentDto,
+  ): EntryPart[] {
+    const total = Math.abs(draft.cents);
+    if (draft.concept !== 'card_fee') {
+      const account_id = draft.fixed_account_id ?? item.account_id;
+      if (item.parts || account_id === undefined) {
+        throw new VendixHttpException(
+          ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT,
+        );
+      }
+      return [
+        { account_id, label: CONCEPT_LABELS[draft.concept], cents: total },
+      ];
+    }
+    const parts = (item.parts ?? []).map((part) => ({
+      account_id: part.account_id,
+      label: cardFeePartLabel(part.concept),
+      cents: toCents(part.amount),
+    }));
+    if (parts.reduce((sum, part) => sum + part.cents, 0) !== total) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_PARTS,
+      );
+    }
+    return parts;
+  }
+
   private userId(): number | null {
     return RequestContextService.getContext()?.user_id ?? null;
   }
@@ -684,7 +791,7 @@ export class ReconciliationAdjustmentsService {
       AdjustmentDraft,
       'concept' | 'line_ids' | 'supports' | 'cents'
     > & {
-      account_id: number;
+      parts: EntryPart[];
       suggestion: Prisma.InputJsonObject | null;
       description?: string;
     },
@@ -692,7 +799,7 @@ export class ReconciliationAdjustmentsService {
   ): Promise<string> {
     const { bank_account } = reconciliation;
     const { organization_id } = policy;
-    const { concept, line_ids, cents } = adjustment;
+    const { concept, line_ids, cents, parts } = adjustment;
     // La misma tienda con la que se leen los libros de esta cuenta; sin
     // tienda = asiento de la organización.
     const store_id =
@@ -706,15 +813,19 @@ export class ReconciliationAdjustmentsService {
       tx,
     });
     const bank_account_id = bank_account.chart_account_id!;
-    const account = await tx.chart_of_accounts.findFirst({
+    const account_ids = new Set(parts.map((part) => part.account_id));
+    const accounts = await tx.chart_of_accounts.findMany({
       where: {
-        id: adjustment.account_id,
+        id: { in: [...account_ids] },
         is_active: true,
         accepts_entries: true,
       },
       select: { id: true },
     });
-    if (!account || account.id === bank_account_id) {
+    if (
+      accounts.length !== account_ids.size ||
+      account_ids.has(bank_account_id)
+    ) {
       throw new VendixHttpException(
         ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT,
       );
@@ -750,7 +861,8 @@ export class ReconciliationAdjustmentsService {
         status: 'approved',
         amount: cents / 100,
         bank_transaction_ids: line_ids,
-        account_id: account.id,
+        // Repartido, cada cuenta queda en las líneas del asiento.
+        account_id: parts[0].account_id,
         suggestion: adjustment.suggestion ?? undefined,
         decided_by_user_id: user_id,
       },
@@ -777,28 +889,24 @@ export class ReconciliationAdjustmentsService {
       },
     });
     // Entra al banco: débito al banco. Sale: crédito al banco.
-    const [debit, credit] =
-      cents > 0 ? [bank_account_id, account.id] : [account.id, bank_account_id];
-    const common = {
+    const line = (part: EntryPart, side: 'debit' | 'credit') => ({
       entry_id: entry.id,
-      description: label,
+      description: part.label,
       store_id: entryLineStoreId(null, store_id),
+      account_id: part.account_id,
+      debit_amount: side === 'debit' ? part.cents / 100 : 0,
+      credit_amount: side === 'credit' ? part.cents / 100 : 0,
+    });
+    const bank = {
+      account_id: bank_account_id,
+      label,
+      cents: Math.abs(cents),
     };
     await tx.accounting_entry_lines.createMany({
-      data: [
-        {
-          ...common,
-          account_id: debit,
-          debit_amount: amount,
-          credit_amount: 0,
-        },
-        {
-          ...common,
-          account_id: credit,
-          debit_amount: 0,
-          credit_amount: amount,
-        },
-      ],
+      data:
+        cents > 0
+          ? [line(bank, 'debit'), ...parts.map((part) => line(part, 'credit'))]
+          : [...parts.map((part) => line(part, 'debit')), line(bank, 'credit')],
     });
     await tx.bank_reconciliation_adjustments.update({
       where: { id: row.id },

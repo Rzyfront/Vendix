@@ -63,7 +63,8 @@ Pasos: abrir la conciliación → Sin explicación (causa de cada movimiento) �
 - Un ajuste por concepto y mes, con sus movimientos. Se pueden dejar movimientos por fuera, cambiar la cuenta contable o descartarlo; lo descartado no se vuelve a proponer.
 - Nada se contabiliza sin que lo apruebe una persona con permiso de contabilizar asientos. Queda quién, cuándo, lo sugerido y lo aprobado. Dos toques crean un solo asiento.
 - Las causas salen de reglas. Ante la duda dice «No sé». La IA solo ayuda con lo no reconocido, cuando la persona la pide y la tienda tiene saldo; recibe la descripción sin valores ni números.
-- Datáfono y pasarelas: agrupa las ventas del abono y propone la comisión; si no es clara, pide el soporte. Un pago sin registrar muestra ventas o cartera por el mismo valor: decide la persona.
+- La cuenta se sugiere por su nombre, no solo por su número: en un plan Decreto 2650 los mismos números dicen otra cosa. Si no hay una clara, o es el IVA de la comisión, la elige la persona.
+- Datáfono y pasarelas: agrupa las ventas del abono y muestra cuánto descontaron; la persona lo reparte en comisión, IVA y retenciones según el soporte, y solo así se aprueba. Si no es claro qué ventas trae, pide el soporte. Un pago sin registrar muestra ventas o cartera por el mismo valor: decide la persona.
 - Redondeo: solo si la diferencia sin identificar es de $49 o menos, y siempre con aprobación.
 - Sin contabilidad hay causas, pero no ajustes.
 
@@ -102,3 +103,4 @@ Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`stat
 - 2026-12-24 · E1, corrección 1: formato mensual de Davivienda (año del periodo, signo aparte, título centrado), cuenta que no se confunde con el año, retiros iguales sin signo, dos cargas a la vez, y cuenta y banco también con lectura de IA. Probado con datos inventados; sigue faltando un extracto real de Davivienda.
 - 2026-12-24 · E2. El cruce automático ya no toma el primero cuando hay varios candidatos (antes sí). La comisión del datáfono queda para la etapa siguiente: a mano se puede cruzar la venta y el gasto de la comisión con el abono.
 - 2026-12-24 · E3 y E4. Lo que no se cruza (reembolsos por transferencia, asientos anulados de otro mes) se resuelve con el cierre con nota. La comisión del datáfono va completa a una cuenta, sin separar IVA ni retenciones. La pantalla se revisó con capturas y datos inventados; falta el recorrido con servidor.
+- 2026-12-24 · E3 y E4, corrección 1: cuentas sugeridas por significado; el descuento del datáfono se reparte (reemplaza la línea anterior: ya no va completo a una cuenta); menos descripciones tomadas como comisión; el redondeo no se anula después de cerrar; el informe muestra lo cruzado con registros posteriores; con sugerencia también se puede registrar un ajuste; y una conciliación con historia no se elimina con el interruptor apagado.

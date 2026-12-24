@@ -140,6 +140,11 @@ const dayLabel = (value: string): string =>
             </div>
           }
 
+          @if (laterMatched(); as amount) {
+            <p class="px-1 text-xs text-text-secondary" data-testid="later-matched">
+              Cruzado con registros posteriores al periodo: {{ money(amount) }}
+            </p>
+          }
           @if (unidentified(); as amount) {
             <p class="px-1 text-xs text-text-secondary" data-testid="unidentified">
               Sin identificar: {{ money(amount) }}
@@ -264,7 +269,7 @@ const dayLabel = (value: string): string =>
                       </ul>
                       <ng-container
                         [ngTemplateOutlet]="lineActions"
-                        [ngTemplateOutletContext]="{ $implicit: line, label: 'Elegir otros registros' }"
+                        [ngTemplateOutletContext]="{ $implicit: line, label: 'Elegir otros registros', adjust: true }"
                       ></ng-container>
                     }
                   </article>
@@ -446,7 +451,7 @@ const dayLabel = (value: string): string =>
 
         <ng-template #lineActions let-line let-label="label" let-adjust="adjust">
           @if (canEdit()) {
-            <div class="flex items-center justify-between gap-2 px-2 py-1">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-2 py-1">
               <app-button
                 variant="ghost"
                 size="sm"
@@ -789,6 +794,8 @@ export class ReconciliationReviewComponent {
   readonly unidentified = computed(() =>
     this.gapNotice() ? null : (this.review()?.unidentified ?? null),
   );
+  /** El banco ya lo tiene; los libros, a la fecha de corte, todavía no. */
+  readonly laterMatched = computed(() => this.review()?.later_matched ?? null);
   readonly closings = computed(() => this.review()?.closings ?? []);
 
   /** Contra los libros solo si hay contabilidad (y no cerró con el método viejo). */

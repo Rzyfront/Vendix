@@ -18,6 +18,8 @@ export interface ClosingReport {
   /** Hay registros de la cuenta que la tienda no ve ni suma. */
   partial: boolean;
   difference: number;
+  /** Cruzado con asientos de después del periodo: aún no está en los libros. */
+  later_matched?: number;
   /** Parte de la diferencia que no sale de ningún pendiente. */
   unidentified: number;
   note: string | null;
@@ -80,6 +82,14 @@ export function closingWorkbook(
     ['Diferencia', report.difference],
     ['Pendientes del banco', sum(report.pending_bank)],
     ['Pendientes de Vendix', sum(report.pending_records)],
+    ...(report.later_matched
+      ? ([
+          [
+            'Cruzado con registros posteriores al periodo',
+            report.later_matched,
+          ],
+        ] as Array<[string, number]>)
+      : []),
     ['Diferencia sin identificar', report.unidentified],
   ];
   const texts: Array<[string, string]> = [

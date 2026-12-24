@@ -31,24 +31,6 @@ export type AdjustmentConcept =
   | 'rounding'
   | 'other';
 
-/** Cuentas PUC sugeridas, en orden; la persona puede cambiarlas. */
-export const CONCEPT_ACCOUNTS: Record<AdjustmentConcept, string[]> = {
-  bank_fee: ['530515', '530505'],
-  bank_fee_vat: ['530515', '530505'],
-  gmf: ['530530'],
-  interest_income: ['421005', '421010'],
-  interest_expense: ['530520'],
-  withholding_source: ['135510'],
-  withholding_vat: ['135515'],
-  withholding_ica: ['135517'],
-  card_fee: ['530515', '530505'],
-  transfer: [],
-  rounding: ['530595', '539595'],
-  other: [],
-};
-/** Un redondeo a favor es un ingreso, no un gasto. */
-export const ROUNDING_INCOME_ACCOUNTS = ['429505', '429510'];
-
 export const CONCEPT_LABELS: Record<AdjustmentConcept, string> = {
   bank_fee: 'Comisión del banco',
   bank_fee_vat: 'IVA de la comisión',
@@ -58,11 +40,26 @@ export const CONCEPT_LABELS: Record<AdjustmentConcept, string> = {
   withholding_source: 'Retención en la fuente',
   withholding_vat: 'Retención de IVA',
   withholding_ica: 'Retención de ICA',
-  card_fee: 'Comisión de tarjetas o pasarela',
+  card_fee: 'Descuentos de tarjetas o pasarela',
   transfer: 'Traslado entre cuentas propias',
   rounding: 'Redondeo',
   other: 'Otro ajuste',
 };
+
+/**
+ * Lo que un datáfono o una pasarela descuenta de un abono. Vendix solo sabe el
+ * total: cuánto es comisión y cuánto son impuestos lo dice el soporte.
+ */
+export const CARD_FEE_PARTS = [
+  'card_fee',
+  'bank_fee_vat',
+  'withholding_source',
+  'withholding_vat',
+  'withholding_ica',
+] as const;
+export type CardFeePart = (typeof CARD_FEE_PARTS)[number];
+export const cardFeePartLabel = (part: CardFeePart): string =>
+  part === 'card_fee' ? 'Comisión' : CONCEPT_LABELS[part];
 
 /** P9: hasta $49, inclusive. */
 export const ROUNDING_LIMIT_CENTS = 4_900;
@@ -93,6 +90,13 @@ const normalize = (text: string): string =>
 const CHARGE =
   '(?:(?:cobro|cargo|cgo|descuento|dcto|debito|db|nd|nota debito|reversion|reverso|devolucion|dev|ajuste) )*(?:de |del |por )?';
 const starts = (words: string) => new RegExp(`^${CHARGE}(?:${words})`);
+/**
+ * Con lo que un banco completa «comisión» o «intereses». Cualquier otra
+ * palabra puede ser el nombre de alguien: ahí no se sabe.
+ */
+const BANK_WORDS =
+  '(?:de|del|la|el|los|las|a|al|en|por|con|su|sus|y|e|otros?|otras?|uso|cobro|pagos?|recaudos?|transf[a-z]*|transacc?ion(?:es)?|operacion(?:es)?|interbancari[ao]s?|ach|pse|bre b|swift|giros?|nomina|proveedor(?:es)?|terceros|retiros?|avances?|cajeros?|consignacion(?:es)?|tarjetas?|debito|credito|tc|td|cuotas?|manejo|cheques?|chequeras?|servicios?|bancos?|bancari[ao]s?|banca|entidad(?:es)?|sucursal|oficina|virtual|movil|internet|portal|empresarial|linea|datafonos?|adquirencia|redeban|credibanco|qr|cuentas?|cta|ahorros?|corriente|saldos?|consultas?|extractos?|certificad[ao]s?|certificacion(?:es)?|reposicion|nacional(?:es)?|internacional(?:es)?|exterior|divisas?|mensual(?:es)?|mes|periodo|diari[ao]s?|cdt|inversion(?:es)?|fiducia|fondo|financier[ao]s?|favor|disponibilidad|automatic[ao]s?|bancolombia|davivienda|daviplata|nequi|bbva|occidente|bogota|popular|scotiabank|colpatria|itau|caja social|\\d+)';
+const onlyBankWords = `(?: ${BANK_WORDS})*$`;
 
 const RULES: Array<{
   concept: BankConcept;
@@ -124,18 +128,30 @@ const RULES: Array<{
   {
     concept: 'bank_fee_vat',
     text: starts(
-      'iva (?:de |del |por |sobre )?(?:la )?(?:comis|com |cuota (?:de )?manejo|serv|transf|cobro|cargo)|iva$',
+      'iva (?:de |del |por |sobre )?(?:la |las )?(?:comis(?:ion(?:es)?)?(?: |$)|com |cuota (?:de )?manejo|serv|transf|cobro|cargo|pagos? automatic)',
     ),
+  },
+  {
+    // Un IVA solo que entra puede ser una devolución de la DIAN.
+    concept: 'bank_fee_vat',
+    text: starts('iva$'),
+    type: 'debit',
+  },
+  {
+    concept: 'bank_fee',
+    text: starts(`comis(?:ion(?:es)?)?${onlyBankWords}`),
   },
   {
     concept: 'bank_fee',
     text: starts(
-      'comis[a-z]*|cuota (?:de )?manejo|costo (?:de )?(?:transf|transaccion|servicio|bancario|chequera)[a-z]*|servicio (?:de )?(?:bancario|sucursal virtual|pago (?:a )?proveedores|pago (?:de )?nomina)',
+      'cuota (?:de )?manejo|costo (?:de )?(?:transf|transaccion|servicio|bancario|chequera)[a-z]*|servicio (?:de )?(?:bancario|sucursal virtual|pago (?:a )?proveedores|pago (?:de )?nomina)',
     ),
   },
   {
     concept: 'interest_income',
-    text: /^(?:(?:abono|pago|nc|nota credito) )?(?:de |por )?(?:interes(?:es)?|rendimientos?)(?: |$)/,
+    text: new RegExp(
+      `^(?:(?:abono|pago|nc|nota credito) )?(?:de |por )?(?:interes(?:es)?|rendimientos?)${onlyBankWords}`,
+    ),
     type: 'credit',
   },
   {

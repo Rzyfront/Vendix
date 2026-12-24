@@ -685,6 +685,14 @@ export interface AdjustmentProposal {
   })[];
   account: AdjustmentAccount | null;
   account_fixed: boolean;
+  /** Descuento de tarjetas: se reparte según el soporte antes de aprobar. */
+  parts?: AdjustmentPart[];
+}
+
+export interface AdjustmentPart {
+  concept: string;
+  label: string;
+  account: AdjustmentAccount | null;
 }
 
 export interface AppliedAdjustment {
@@ -693,7 +701,12 @@ export interface AppliedAdjustment {
   label: string;
   amount: number;
   movements: number;
-  account: AdjustmentAccount | null;
+  /** Las cuentas a las que fue: varias si se repartió. */
+  parts: {
+    label: string;
+    amount: number;
+    account: AdjustmentAccount | null;
+  }[];
   accounting_entry_id: number | null;
   entry_number: string | null;
   voided: boolean;
@@ -716,8 +729,9 @@ export interface AdjustmentChoice {
 }
 
 export interface AdjustmentApproval extends AdjustmentChoice {
-  account_id: number;
+  account_id?: number;
   amount: number;
+  parts?: { concept: string; account_id: number; amount: number }[];
 }
 
 export interface ReconciliationReview {
@@ -741,6 +755,8 @@ export interface ReconciliationReview {
   statement_gap?: number | null;
   /** Parte de la diferencia que no sale de ningún pendiente. */
   unidentified?: number | null;
+  /** Cruzado con registros de después del periodo. */
+  later_matched?: number | null;
   has_invalid_matches?: boolean;
   closings?: ReconciliationClosing[];
   /** Solo en lo cerrado: lo que pasó al periodo siguiente. */
