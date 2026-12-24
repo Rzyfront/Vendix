@@ -935,6 +935,47 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       });
     });
 
+    it.each(['before', 'after'])(
+      '«Detener» while the turn is closing, %s the wait is created, calls it off',
+      async (moment) => {
+        const { world, start } = longTask(1);
+        const { service } = start();
+        const journal = (
+          service as unknown as { turnJournal: ChatTurnJournalService }
+        ).turnJournal;
+        const expectNext = journal.expectNext.bind(journal);
+        const flush = async () => {
+          for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+        };
+        await inContext(async () => {
+          const id = await ask(service);
+          let stopping: Promise<{ stopped: boolean }> | undefined;
+          const stop = async () => {
+            stopping = service.stopTurn(7, id);
+            await flush();
+          };
+          const resume = service['expectPlanResume'].bind(service);
+          jest
+            .spyOn(service as never, 'expectPlanResume')
+            .mockImplementation((async (...args: [number, string]) => {
+              if (moment === 'before') await stop();
+              await resume(...args);
+            }) as never);
+          jest
+            .spyOn(journal, 'expectNext')
+            .mockImplementation(async (...args) => {
+              await expectNext(...args);
+              if (moment === 'after') await stop();
+            });
+          await collect(service.sendMessageStream(7, id));
+          await jest.advanceTimersByTimeAsync(40_000);
+          expect((await stopping)?.stopped).toBe(true);
+          expect(world.agent).toHaveBeenCalledTimes(1);
+          expect(answers(world.messages)).not.toContain(STOPPED_NOTICE);
+        });
+      },
+    );
+
     it('«Detener», a lost access or a task that cannot go on call it off', async () => {
       for (const reason of ['stop', 'access', 'closed']) {
         const { world, start } = longTask(1);

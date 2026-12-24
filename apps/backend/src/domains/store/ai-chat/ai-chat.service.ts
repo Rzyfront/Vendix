@@ -1251,12 +1251,23 @@ export class AIChatService {
    * The turn used its time with the task still open. The browser starts the
    * next one; if nobody is there, the server does, up to the same limit.
    */
-  private async expectPlanResume(conversationId: number): Promise<void> {
+  private async expectPlanResume(
+    conversationId: number,
+    streamId: string,
+  ): Promise<void> {
     const context = RequestContextService.asyncLocalStorage.getStore();
     const owner = this.turnOwner();
     if (!this.turnJournal || !context || !owner) return;
     try {
+      // «Detener» may arrive while this turn closes: before the wait exists, or
+      // just as it is written.
+      if (await this.turnJournal.stopRequested(conversationId, streamId))
+        return;
       await this.turnJournal.expectNext(conversationId, PLAN_RESUME_KEY, owner);
+      if (await this.turnJournal.stopRequested(conversationId, streamId)) {
+        await this.turnJournal.dropNext(conversationId, PLAN_RESUME_KEY);
+        return;
+      }
       const first = await this.currentAccess();
       this.awaitNextTurn(conversationId, PLAN_RESUME_KEY, context, {
         pending: async () => false,
@@ -1455,11 +1466,12 @@ export class AIChatService {
       (streamId && record.stream_id !== streamId)
     )
       return { stopped: false, finished: true };
-    // Nor does a card decided during that turn continue on its own.
-    await this.turnJournal.dropNext(id);
     // The mark is written first: the turn must end as «stopped», not «failed».
     const waiting = this.turnJournal.requestStop(record);
     this.streamReplay.stop(record.stream_id, id);
+    // Nor does a card decided during that turn, or the rest of its task,
+    // continue on its own. After the mark: a wait written later sees it.
+    await this.turnJournal.dropNext(id);
     return { stopped: true, ...(await waiting) };
   }
 
@@ -2716,7 +2728,7 @@ export class AIChatService {
     }
 
     // Before `done`: the panel keeps showing the conversation as working.
-    if (planResume) await this.expectPlanResume(conversationId);
+    if (planResume) await this.expectPlanResume(conversationId, streamId);
 
     if (doneChunk) {
       // Client boundary: model guidance never rides on the final frame, and
