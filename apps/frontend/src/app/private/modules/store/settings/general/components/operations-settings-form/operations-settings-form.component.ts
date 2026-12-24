@@ -3,10 +3,10 @@ import { Component, computed, effect, input, output, signal } from '@angular/cor
 import { ReactiveFormsModule, FormGroup, FormControl } from '@angular/forms';
 import { InputComponent } from '../../../../../../../shared/components/input/input.component';
 import {
-  AlertBannerComponent,
-  BadgeComponent,
-  IconComponent,
-} from '../../../../../../../shared/components/index';
+  SelectorComponent,
+  type SelectorOption,
+} from '../../../../../../../shared/components/selector/selector.component';
+import { SettingRowComponent } from '../../../center/components/setting-row.component';
 
 export interface OperationsSettings {
   default_preparation_time_minutes: number;
@@ -16,24 +16,24 @@ export interface OperationsSettings {
 const DEFAULT_PREP_MINUTES = 15;
 const DEFAULT_CLOSING_HOUR = 3;
 
-/** Reference clock used by the on-screen examples (10:00 a. m.). */
-const EXAMPLE_BASE_MINUTES = 10 * 60;
+const CLOSING_HOURS: SelectorOption[] = Array.from({ length: 24 }, (_, hour) => ({
+  value: hour,
+  label: `${String(hour).padStart(2, '0')}:00`,
+}));
 
 @Component({
   selector: 'app-operations-settings-form',
   standalone: true,
-  imports: [
-    ReactiveFormsModule,
-    InputComponent,
-    AlertBannerComponent,
-    BadgeComponent,
-    IconComponent,
-  ],
+  imports: [ReactiveFormsModule, InputComponent, SelectorComponent, SettingRowComponent],
+  host: { class: 'block' },
   templateUrl: './operations-settings-form.component.html',
 })
 export class OperationsSettingsForm {
   readonly settings = input.required<OperationsSettings>();
   readonly settingsChange = output<OperationsSettings>();
+  /** Industria shows only the closing hour; the preparation time is in Ventas y POS. */
+  readonly only = input<'closing' | null>(null);
+  protected readonly closingHours = CLOSING_HOURS;
 
   form: FormGroup = new FormGroup({
     default_preparation_time_minutes: new FormControl<number>(DEFAULT_PREP_MINUTES, {
@@ -46,7 +46,7 @@ export class OperationsSettingsForm {
    * Signal mirror of the live form value. `FormControl.value` is a plain getter,
    * so a `computed()` reading it would never recompute; every write path (the
    * `settings` effect below and `onFieldChange`) refreshes this signal instead,
-   * and the on-screen examples derive from it.
+   * and the on-screen warnings derive from it.
    */
   private readonly currentValue = signal<OperationsSettings>({
     default_preparation_time_minutes: DEFAULT_PREP_MINUTES,
@@ -62,24 +62,6 @@ export class OperationsSettingsForm {
     const raw = Number(this.currentValue().ticket_closing_hour ?? DEFAULT_CLOSING_HOUR);
     if (!Number.isFinite(raw)) return DEFAULT_CLOSING_HOUR;
     return Math.min(23, Math.max(0, Math.trunc(raw)));
-  });
-
-  /** `03:00` — the closing hour rendered as a wall clock. */
-  readonly closingHourLabel = computed(
-    () => `${String(this.closingHour()).padStart(2, '0')}:00`,
-  );
-
-  /**
-   * Concrete example. The ETA is anchored on the payment instant, not on the
-   * creation instant: `OrderEtaService.computeEta` does
-   * `readyAt = paidAt + prepMinutes`.
-   */
-  readonly prepExample = computed(() => {
-    const minutes = this.prepMinutes();
-    if (minutes === 0) {
-      return 'Con 0 minutos, un pedido pagado a las 10:00 se promete listo a las 10:00 mismo: el pedido nace sin holgura de preparación.';
-    }
-    return `Con ${minutes} min, un pedido pagado a las 10:00 se promete listo a las ${this.clockAfter(minutes)}. La hora estimada de entrega suma después el tiempo de tránsito del método de envío.`;
   });
 
   /** True when the closing hour lands in the middle of a typical service. */
@@ -116,13 +98,5 @@ export class OperationsSettingsForm {
       this.currentValue.set(value);
       this.settingsChange.emit(value);
     }
-  }
-
-  /** 10:00 + `minutes`, wrapped to a 24 h clock. */
-  private clockAfter(minutes: number): string {
-    const total = (EXAMPLE_BASE_MINUTES + minutes) % (24 * 60);
-    const hh = String(Math.floor(total / 60)).padStart(2, '0');
-    const mm = String(total % 60).padStart(2, '0');
-    return `${hh}:${mm}`;
   }
 }

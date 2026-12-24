@@ -3,7 +3,10 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { filter, map, startWith } from 'rxjs';
 
+import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { ScrollableTabsComponent } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
+import { EMBEDDED_FRAME } from '../../../../../../shared/components/sticky-header/embedded-frame.token';
+import { StickyHeaderComponent } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import { SettingLinkComponent } from '../components/setting-link.component';
 import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsGroupComponent } from '../components/settings-group.component';
@@ -32,7 +35,10 @@ import {
     SettingLinkComponent,
     SettingRowComponent,
     SettingsGroupComponent,
+    StickyHeaderComponent,
   ],
+  // The pages shown here keep their tabs and actions, not their header.
+  providers: [{ provide: EMBEDDED_FRAME, useValue: true }],
   template: `
     <div class="flex flex-col gap-4">
       @if (tabs().length > 1) {
@@ -46,11 +52,19 @@ import {
       }
       <div
         id="settings-group-panel"
-        class="flex flex-col gap-4"
+        class="embedded-frame flex flex-col gap-4"
         [attr.role]="tabs().length > 1 ? 'tabpanel' : null"
         [attr.aria-labelledby]="tabs().length > 1 ? 'settings-group-panel-tab-' + tab()?.id : null"
       >
-        @if (!page()) {
+        @if (page()) {
+          @if (shellActions.buttons().length) {
+            <app-sticky-header
+              title=""
+              [actions]="shellActions.buttons()"
+              (actionClicked)="shellActions.run($event)"
+            />
+          }
+        } @else {
           @if (tab(); as tab) {
             <app-settings-group [label]="tab.label" [titled]="tabs().length === 1 && rows().length > 1">
               @for (row of rows(); track row.setting.id) {
@@ -76,6 +90,7 @@ import {
   `,
 })
 export class SettingsSectionPage {
+  protected readonly shellActions = inject(ModuleShellActionsService);
   private readonly center = inject(SettingsCenterService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
@@ -97,11 +112,10 @@ export class SettingsSectionPage {
     { initialValue: null },
   );
 
-  protected readonly tabs = computed(() =>
-    settingsTabs(
-      this.center.sections().find((section) => section.id === this.sectionId())?.groups ?? [],
-    ),
+  protected readonly groups = computed(
+    () => this.center.sections().find((section) => section.id === this.sectionId())?.groups ?? [],
   );
+  protected readonly tabs = computed(() => settingsTabs(this.groups()));
   protected readonly tab = computed(() =>
     requestedTab(
       this.tabs(),

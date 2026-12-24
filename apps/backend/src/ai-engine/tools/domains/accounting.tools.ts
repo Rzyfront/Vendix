@@ -927,7 +927,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Balance general del periodo: total de activos, pasivos y patrimonio, la verificación de que la ecuación contable cuadra, y las cuentas PUC de mayor peso en cada bloque. Úsala cuando pregunten qué tienen, qué deben, su patrimonio, o si la contabilidad está descuadrada.',
+        'Balance general acumulado al cierre del periodo fiscal (no corta en una fecha intermedia): total de activos, pasivos y patrimonio, la verificación de que la ecuación contable cuadra, y las cuentas PUC de mayor peso en cada bloque. Úsala cuando pregunten qué tienen, qué deben, su patrimonio, o si la contabilidad está descuadrada.',
       parameters: {
         type: 'object',
         properties: {
@@ -938,11 +938,11 @@ export function createAccountingTools(
           },
           date_from: {
             type: 'string',
-            description: 'Acota desde esta fecha (YYYY-MM-DD).',
+            description: 'Solo ubica el periodo fiscal (YYYY-MM-DD); no acota las cifras.',
           },
           date_to: {
             type: 'string',
-            description: 'Acota hasta esta fecha (YYYY-MM-DD).',
+            description: 'Solo ubica el periodo fiscal (YYYY-MM-DD): el balance sale al cierre de ese periodo, no a esta fecha. Dile a la persona la fecha de cierre.',
           },
           max_accounts: {
             type: 'number',
