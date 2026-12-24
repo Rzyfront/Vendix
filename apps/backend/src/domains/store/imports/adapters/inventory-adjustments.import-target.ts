@@ -1558,6 +1558,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * emitted while it is `emit_pending`; a crash between emit and mark emits
    * it again and the auto-entry idempotency by `source_type` + `source_id`
    * (`auto-entry.service.ts:1448-1462`) keeps a single entry.
+   *
+   * One at a time, waiting for each entry: the engine numbers entries with
+   * «last + 1», so a page emitted at once collides on its unique number.
    */
   async afterCommit(
     runPublicId: string,
@@ -1590,7 +1593,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     let emitted = 0;
     for (const effect of pending) {
-      this.adjustments.emitInventoryAdjusted(
+      await this.adjustments.emitInventoryAdjustedAndWait(
         this.rebuildAdjustedEvent(effect),
         snapshot.organization_id,
         snapshot.user_id ?? null,
