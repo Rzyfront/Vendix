@@ -2077,5 +2077,65 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(match).toMatchObject({ support: null, supports: [], items: [] });
       expect(JSON.stringify(match)).not.toMatch(/SECRETA|77/);
     });
+
+    it('en la cuenta compartida, un abono con ventas de dos tiendas muestra solo la propia', async () => {
+      world.accounting = false;
+      world.account({ id: 102, store_id: null });
+      world.reconciliation({ id: 5, bank_account_id: 102 });
+      world.line(1, '2026-11-10', 15_000, 'credit', { bank_account_id: 102 });
+      const sale = (
+        id: number,
+        amount: number,
+        order_number: string,
+        store_id: number,
+      ) =>
+        world.payment(id, '2026-11-10T15:00:00.000Z', amount, {
+          bank_account_id: 102,
+          orders: {
+            order_number,
+            store_id,
+            stores: { organization_id: ORGANIZATION },
+          },
+        });
+      sale(77, 9_000, 'SECRETA', SISTER_STORE);
+      sale(78, 6_000, 'PROPIA', STORE);
+      await world.matching.autoMatch(5);
+
+      as({ is_owner: false, roles: ['store_admin'] });
+      const [match] = (await findOne(5)).matches;
+      expect(match.support.label).toBe('Venta PROPIA');
+      expect(match.supports).toHaveLength(1);
+      expect(JSON.stringify([match, match.items])).not.toMatch(/SECRETA|77/);
+    });
+
+    it('en la cuenta compartida, la lista de movimientos tampoco muestra el asiento de otra tienda', async () => {
+      world.fiscal_scope = 'ORGANIZATION';
+      // Una sola cuenta bancaria por cuenta contable.
+      world.tables.bank_accounts[0].chart_account_id = null;
+      world.account({ id: 102, store_id: null });
+      world.reconciliation({ id: 5, bank_account_id: 102 });
+      world.line(1, '2026-11-10', 9_000, 'credit', { bank_account_id: 102 });
+      world.line(2, '2026-11-12', 7_000, 'credit', { bank_account_id: 102 });
+      world.entry(77, '2026-11-10', 9_000, {
+        store_id: SISTER_STORE,
+        description: 'Venta SECRETA',
+      });
+      world.entry(78, '2026-11-12', 7_000, { description: 'Venta PROPIA' });
+      await world.matching.autoMatch(5);
+      const list = async () =>
+        (await world.uploads.findAll({ bank_account_id: 102 })).data.flatMap(
+          (row) =>
+            row.bank_reconciliation_matches.map(
+              (match) => match.accounting_entry,
+            ),
+        );
+      expect(JSON.stringify(await list())).toContain('SECRETA');
+
+      as({ is_owner: false, roles: ['store_admin'] });
+      const matches = await list();
+      expect(matches).toHaveLength(2);
+      expect(JSON.stringify(matches)).toContain('PROPIA');
+      expect(JSON.stringify(matches)).not.toMatch(/SECRETA|77/);
+    });
   });
 });
