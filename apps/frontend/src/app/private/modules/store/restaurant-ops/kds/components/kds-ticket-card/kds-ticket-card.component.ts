@@ -23,6 +23,7 @@ import {
   byDeliveryTurn,
   canStationDeliver,
   canToggleDish,
+  ACTION_BUTTON_CLASSES,
   DELIVERY_BUTTON_CLASSES,
   deliveryTurn,
   dishProgress,
@@ -380,6 +381,7 @@ export class KdsTicketCardComponent {
   /** Ya listo y con mesa abierta: falta que el mesero lo lleve. Va atenuado. */
   readonly waitsForWaiter = computed(() => ticketDeliveryRank(this.ticket()) === 2);
   readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+  readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
 
   deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
     return deliveryTurn(this.ticket(), item);
