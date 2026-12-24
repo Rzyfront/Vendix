@@ -2377,6 +2377,40 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
         expect(surplusOut(h)).toEqual(expected);
       });
 
+      it('anulado desde el panel de Wompi, sin reembolso en Vendix: el sobrante sale una vez y lo demás no cambia', async () => {
+        const h = withSurplus();
+        const before = books(h);
+        await h.notice();
+        await h.notice();
+        expect(surplusOut(h)).toEqual([[SOBRANTE, 'original_payment']]);
+        expect(h.events('credit.surplus_resolved')[0][1]).toMatchObject({
+          payment_id: 100, order_id: 1, store_id: 10, organization_id: 1, store_payment_method_id: 8,
+          user_id: null, surplus_amount: SOBRANTE,
+        });
+        expect(books(h)).toEqual(before);
+        expect(refunds(h)).toEqual([]);
+        expect(accounting(h)).toBe(0);
+      });
+
+      it('si ese sobrante ya se había devuelto en la tienda, el aviso no lo saca otra vez', async () => {
+        const h = withSurplus();
+        h.db().payments[0].gateway_response.surplus_resolutions = [{ kind: 'returned', amount: SOBRANTE, method: 'cash' }];
+        await h.notice();
+        expect(h.alerts()).toHaveLength(1);
+        expect(surplusOut(h)).toEqual([]);
+      });
+
+      it('con el reembolso todavía abierto, el aviso espera a que se cierre', async () => {
+        const h = withSurplus();
+        h.remote.onVoid = () => new TypeError('socket hang up');
+        await h.direct();
+        h.remote.status = 'VOIDED';
+        await h.notice();
+        expect(surplusOut(h)).toEqual([]);
+        await h.resolve('completed');
+        expect(surplusOut(h)).toEqual([[SOBRANTE, 'original_payment']]);
+      });
+
       it('cancelar una venta cuyo pago Wompi ya anuló también saca el sobrante', async () => {
         const h = withSurplus();
         h.db().payments[0].gateway_response.void_noticed_at = new Date().toISOString();

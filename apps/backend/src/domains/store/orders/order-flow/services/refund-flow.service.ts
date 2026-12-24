@@ -240,8 +240,10 @@ function readOpenGatewayRefund(response: unknown): OpenGatewayRefund {
 
 /** What `recordGatewayVoid` saved, and whether the store still has to be told. */
 interface NoticedVoid {
-  order: { id: number; store_id: number; order_number: string | null };
-  payment: { id: number; amount: unknown };
+  order: Parameters<typeof surplusReturnedWithPayment>[0] & {
+    stores?: { organization_id: number | null } | null;
+  };
+  payment: Parameters<typeof surplusReturnedWithPayment>[1];
   refundId: number | null;
   reopens: boolean;
   outcome: GatewayVoidNoticedEvent['outcome'];
@@ -3253,7 +3255,8 @@ export class RefundFlowService {
    * QUI-1359 — the gateway says it returned a payment that Vendix still holds as
    * received (Wompi `VOIDED`). It keeps that record in the refund it belongs to and
    * tells the store, so nobody returns the money again. The notice alone never moves
-   * the payment, the order, the stock or the accounting: a person completes the refund.
+   * the payment, the order or the stock: a person completes the refund. In the books
+   * it only takes out the surplus of that payment (QUI-1360), when no open refund will.
    *
    *  - refund already closed through the gateway → nothing to say.
    *  - open refund → from now on it can only be completed as gateway.
@@ -3276,8 +3279,14 @@ export class RefundFlowService {
           id: true,
           store_id: true,
           order_number: true,
+          customer_id: true,
+          payment_form: true,
+          stores: { select: { organization_id: true } },
           payments: {
-            select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+            select: {
+              id: true, state: true, amount: true, withheld_amount: true, gateway_response: true,
+              store_payment_method_id: true,
+            },
           },
           refunds: {
             select: {
@@ -3358,6 +3367,10 @@ export class RefundFlowService {
     if (noticed.reopens && noticed.refundId) await this.refreshLineCacheBestEffort(orderId, noticed.refundId);
     if (noticed.tell) {
       this.announceGatewayVoid(noticed.order, noticed.payment, noticed.refundId, noticed.outcome);
+      // QUI-1360 — with a refund to close, its closing takes the surplus out instead.
+      if (noticed.outcome !== 'to_close') {
+        this.emitSurplusReturned(noticed.order, noticed.payment, 'original_payment', null);
+      }
     }
   }
 

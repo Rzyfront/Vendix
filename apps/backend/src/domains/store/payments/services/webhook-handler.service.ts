@@ -47,7 +47,7 @@ import {
 } from '../../tables/gateway-table-payment.event';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
-import { getSettledOrderAmount, isOrderFullyPaid } from './payment-validator.service';
+import { getCompletedRefundAmount, getSettledOrderAmount, isOrderFullyPaid } from './payment-validator.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   creditOrderBalanceDue,
@@ -939,8 +939,12 @@ export class WebhookHandlerService {
     const order = await withCreditReceivable(tx, row);
     // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
     if (tracksCreditDebt(order)) return creditOrderBalanceDue(order, order.payments) <= 0.01;
-    // Same rule as «Pagar»: a partly refunded charge still pays what it kept.
-    return isOrderFullyPaid(order);
+    // Same rule as «Pagar»: a partly refunded charge still pays what it kept. Money
+    // returned without its products lowers the debt, but it is no longer received.
+    const returned = getCompletedRefundAmount({
+      refunds: (order.refunds ?? []).filter((refund) => !refund.refund_items?.length),
+    });
+    return isOrderFullyPaid(order, getSettledOrderAmount(order).minus(returned));
   }
 
   /**

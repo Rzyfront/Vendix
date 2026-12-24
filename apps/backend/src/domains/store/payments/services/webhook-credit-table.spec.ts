@@ -86,6 +86,27 @@ describe('Pago en línea de lo que falta en una venta de contado (QUI-1360)', ()
   );
 });
 
+describe('Un cobro devuelto sin quitar productos no paga la venta (QUI-1360)', () => {
+  const online = (id: number, amount: number, state = 'succeeded') =>
+    ({ id, order_id: 12, state, amount, withheld_amount: 0 });
+  const sale = (returned: number, state = 'processing') => ({
+    state, payment_form: '1', total_paid: 0, remaining_balance: 100000,
+    refunds: [{ state: 'completed', amount: returned, refund_items: [] }],
+  });
+
+  it.each([
+    ['30.000 + 30.000 con uno devuelto: entrar 10.000 no la paga', 10000, [online(70, 30000), online(71, 30000)], 30000, 0],
+    ['cancelada, devuelta y reactivada: entrar 10.000 no la paga', 10000, [online(70, 100000, 'cancelled')], 100000, 0],
+    ['cancelada, devuelta y reactivada: entrar los 100.000 sí la paga', 100000, [online(70, 100000, 'cancelled')], 100000, 1],
+    ['pagada completa después de devolver solo el envío', 60000, [online(70, 40000, 'partially_refunded')], 5000, 1],
+  ])('%s', async (_name, amount, others, returned, times) => {
+    const h = build({ amount, abono: 0, order: sale(returned), others });
+    await h.approve();
+    expect(h.payment.state).toBe('succeeded');
+    expect(h.confirm).toHaveBeenCalledTimes(times);
+  });
+});
+
 describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)', () => {
   it('cuenta de 100.000 con 40.000 abonados: pagar 60.000 la deja en cero', async () => {
     const h = build({ amount: 60000 });
