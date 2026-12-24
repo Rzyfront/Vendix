@@ -1160,6 +1160,7 @@ jobs:
           --include='**/orders/pages/order-details/can-resend.spec.ts'
           --include='**/orders/utils/emptied-order.util.spec.ts'
           --include='**/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts'
+          --include='**/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts'
           --include='**/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts'
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'

@@ -1,5 +1,26 @@
-import { SettlementCalculationService } from './settlement-calculation.service';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import {
+  SETTLEMENT_CALCULATION_VERSION,
+  SettlementCalculationService,
+} from './settlement-calculation.service';
 import { COLOMBIAN_PAYROLL_DEFAULTS_2026 } from '../calculation/colombian-rules';
+
+// The screen hides «Aprobar» with its own copy of the version (QUI-1126).
+describe('SETTLEMENT_CALCULATION_VERSION', () => {
+  it('matches the copy the frontend uses to ask for a recalculation', () => {
+    const labels = readFileSync(
+      join(
+        __dirname,
+        '../../../../../../frontend/src/app/private/modules/store/payroll/components/settlements/settlement-labels.ts',
+      ),
+      'utf8',
+    );
+    const copy = /CURRENT_SETTLEMENT_FORMULA = (\d+);/.exec(labels)?.[1];
+
+    expect(Number(copy)).toBe(SETTLEMENT_CALCULATION_VERSION);
+  });
+});
 
 describe('SettlementCalculationService — final settlement (N-09)', () => {
   const rules = COLOMBIAN_PAYROLL_DEFAULTS_2026;
