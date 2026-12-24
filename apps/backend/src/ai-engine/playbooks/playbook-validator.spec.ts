@@ -160,7 +160,7 @@ describe('release playbook contract against real factories (no business executio
           gap.code === 'WRITE_PREFLIGHT_MISSING' &&
           gap.playbook_id === 'crear-producto-inventario',
       ),
-    ).toBe(true);
+    ).toBe(false);
     for (const doc of result.playbooks) {
       expect(doc.metadata.verifier_ids).toEqual([`${doc.id}:v1`]);
       expect(doc.contract.examples.map((e) => e.kind).sort()).toEqual([
