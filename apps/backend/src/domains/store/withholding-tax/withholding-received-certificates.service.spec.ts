@@ -1,10 +1,13 @@
 import { Prisma } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors';
 import {
   WITHHOLDING_CERTIFICATE_FIELD_KEY,
   WithholdingReceivedCertificatesService,
 } from './withholding-received-certificates.service';
+import { ReceivedCertificatesQueryDto } from './dto/received-certificates-query.dto';
 
 /**
  * QUI-576 — certificate of the withholding agent customer, linked to the sale
@@ -355,11 +358,36 @@ describe('WithholdingReceivedCertificatesService', () => {
       expect(count.values[1]).toBe(9);
       expect(count.sql).toContain('AND NOT EXISTS ( SELECT 1 FROM dossiers d');
       // Default store timezone America/Bogota (UTC-5): the local day
-      // 2026-12-01 spans 05:00Z → 05:00Z of the next day.
+      // 2026-12-01 spans 05:00Z → 04:59:59.999Z of the next day.
       expect(count.sql).toContain("o.created_at >= ($3::timestamptz AT TIME ZONE 'UTC')");
-      expect(count.sql).toContain("o.created_at < ($4::timestamptz AT TIME ZONE 'UTC')");
+      expect(count.sql).toContain("o.created_at <= ($4::timestamptz AT TIME ZONE 'UTC')");
       expect(count.values[2]).toBe('2026-12-01T05:00:00.000Z');
-      expect(count.values[3]).toBe('2026-12-02T05:00:00.000Z');
+      expect(count.values[3]).toBe('2026-12-02T04:59:59.999Z');
+    });
+
+    it.each([
+      ['Desde', { date_from: '2026-12-01T08:30' }, '>=', '<=', '2026-12-01T13:30:00.000Z'],
+      ['Hasta', { date_to: '2026-12-01T17:45' }, '<=', '>=', '2026-12-01T22:45:59.999Z'],
+    ])('filtra por hora con solo «%s»', async (_name, dates, used, unused, instant) => {
+      const { service, prisma } = build();
+      withOrders(prisma);
+
+      await service.listReceived({ page: 1, limit: 20, ...dates });
+
+      const [count] = rawCalls(prisma);
+      expect(count.sql).toContain(`o.created_at ${used} ($2::timestamptz AT TIME ZONE 'UTC')`);
+      expect(count.sql).not.toContain(`o.created_at ${unused}`);
+      expect(count.values[1]).toBe(instant);
+    });
+
+    it.each([
+      ['2026-12-01', true],
+      ['2026-12-01T08:30', true],
+      ['2026-02-30', false],
+      ['2026-12-01T24:00', false],
+    ])('la fecha %s se acepta: %s', async (date_to, ok) => {
+      const errors = await validate(plainToInstance(ReceivedCertificatesQueryDto, { date_to }));
+      expect(errors.map((e) => e.property)).toEqual(ok ? [] : ['date_to']);
     });
 
     it('busca cada palabra en orden, razón social, nombre, apellido y documento', async () => {

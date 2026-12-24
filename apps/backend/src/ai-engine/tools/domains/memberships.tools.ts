@@ -6,8 +6,10 @@ import {
 import { MembershipsService } from '../../../domains/store/memberships/memberships.service';
 import { MembershipAccessService } from '../../../domains/store/membership-access/membership-access.service';
 import { MembershipPlansService } from '../../../domains/store/membership-plans/membership-plans.service';
+import type { PlanTaxBreakdown } from '../../../domains/store/membership-plans/utils/plan-charge.util';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
+import { pesos } from './bulk-write.helpers';
 
 /**
  * Familia memberships de Vex (paso 8 del plan vex-agent).
@@ -104,6 +106,9 @@ function projectPlan(plan: Record<string, any>, detail: boolean) {
     currency: plan.currency,
     duration_days: plan.duration_days,
     is_active: plan.is_active,
+    ...(plan.tax_breakdown && {
+      tax: { category_id: plan.tax_category_id, ...plan.tax_breakdown },
+    }),
     ...(detail && {
       description: plan.description,
       features: plan.features,
@@ -111,6 +116,10 @@ function projectPlan(plan: Record<string, any>, detail: boolean) {
     }),
   };
 }
+
+/** «$84.033,62 + IVA 19% $15.966,38 = $100.000». */
+export const planChargeText = (tax: PlanTaxBreakdown): string =>
+  `${pesos(tax.base)} + ${tax.name} ${pesos(tax.tax)} = ${pesos(tax.total)}`;
 
 /** Membresía sin datos de contacto del socio salvo que se pidan. */
 function projectMembership(row: Record<string, any>, detail: boolean) {
@@ -158,7 +167,7 @@ export function createMembershipTools(
       domain: 'memberships',
       readOnly: true,
       description:
-        'Muestra los planes de membresía con precio, duración y si están activos. Úsala para «qué planes tengo» o para elegir el plan antes de vender una membresía. No la uses para ver quién está inscrito (list_memberships) ni para vender una (sell_membership). No tiene requisitos. Devuelve los planes por páginas (10 por defecto, máximo 100) con el total; la descripción y los beneficios salen con detail=true.',
+        'Muestra los planes de membresía con precio, impuesto si lo llevan, total que se cobra, duración y si están activos. Úsala para «qué planes tengo» o para elegir el plan antes de vender una membresía. No la uses para ver quién está inscrito (list_memberships) ni para vender una (sell_membership). No tiene requisitos. Devuelve los planes por páginas (10 por defecto, máximo 100) con el total; la descripción y los beneficios salen con detail=true.',
       parameters: {
         type: 'object',
         properties: {
@@ -347,11 +356,13 @@ export function createMembershipTools(
           );
         }
         let planName = `plan #${plan_id}`;
+        let charge: string | null = null;
         try {
           const plan = (await deps.membershipPlansService.findOne(
             plan_id,
           )) as unknown as Record<string, any>;
           if (plan?.name) planName = String(plan.name);
+          if (plan?.tax_breakdown) charge = planChargeText(plan.tax_breakdown);
         } catch (error: any) {
           return previewError(
             'Vender membresía',
@@ -369,6 +380,9 @@ export function createMembershipTools(
               to: `#${customer_id}`,
             },
             { field: 'plan', label: 'Plan', from: null, to: planName },
+            ...(charge
+              ? [{ field: 'charge', label: 'Al cobrarla', from: null, to: charge }]
+              : []),
             {
               field: 'status',
               label: 'Estado inicial',

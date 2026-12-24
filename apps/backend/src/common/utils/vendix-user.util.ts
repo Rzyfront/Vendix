@@ -52,6 +52,37 @@ export function withVendixUser(
 }
 
 /**
+ * Personal que trabaja en una tienda: con un rol asignado en ella, con acceso a
+ * ella y un rol de organización, o dueño/administrador de la organización.
+ * Nunca clientes finales ni soporte de Vendix.
+ */
+export function storeStaffWhere(
+  storeId: number,
+  organizationId: number,
+): Prisma.usersWhereInput {
+  const staff = { roles: { name: { not: CUSTOMER_ROLE_NAME } } };
+  return {
+    organization_id: organizationId,
+    OR: [
+      { user_roles: { some: { store_id: storeId, ...staff } } },
+      {
+        store_users: { some: { store_id: storeId } },
+        user_roles: { some: { store_id: null, ...staff } },
+      },
+      {
+        user_roles: {
+          some: {
+            store_id: null,
+            roles: { name: { in: ['owner', 'admin'] } },
+          },
+        },
+      },
+    ],
+    NOT: { user_roles: { some: { roles: { name: 'super_admin' } } } },
+  };
+}
+
+/**
  * Identificador SQL calificado `alias.columna`. Se exige el alias porque el
  * fragmento se incrusta dentro de un subquery con sus propias columnas
  * `user_id`: una columna sin calificar se resolvería contra la tabla interna y

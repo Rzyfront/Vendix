@@ -6,6 +6,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { tap } from 'rxjs';
 import { Router, RouterModule } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 
@@ -21,6 +22,7 @@ import {
   StepsLineItem,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { PurchaseTaxConfirmService } from '../../../../../../shared/components/purchase-tax-confirm-modal';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
@@ -31,6 +33,7 @@ import { OrgInventoryService } from '../../../inventory/services/org-inventory.s
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { PopPreBulkModalComponent } from '../../../../store/inventory/pop/components/pop-prebulk-modal.component';
 import { PreBulkData } from '../../../../store/inventory/pop/interfaces/pop-cart.interface';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 interface StockOption {
   id: number;
@@ -90,6 +93,7 @@ interface CartLine {
       >
         <a
           routerLink="/admin/purchase-orders"
+          [queryParams]="listParams"
           class="text-sm text-text-secondary hover:underline flex items-center gap-1"
         >
           <app-icon name="arrow-left" [size]="16" />
@@ -661,6 +665,7 @@ interface CartLine {
           }
           <a
             routerLink="/admin/purchase-orders"
+            [queryParams]="listParams"
             class="text-error hover:text-error/80 transition-colors p-1"
             title="Cancelar"
           >
@@ -681,11 +686,14 @@ interface CartLine {
 export class OrgPurchaseOrderCreateComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly service = inject(OrgPurchaseOrdersService);
+  /** Búsqueda con la que se dejó el listado, para «Volver» y «Cancelar». */
+  readonly listParams = inject(ListUrlStateService).returnParams('/admin/purchase-orders');
   private readonly inventoryService = inject(OrgInventoryService);
   private readonly errors = inject(ApiErrorService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
   private readonly currencyPipe = inject(CurrencyPipe);
 
   readonly currentStep = signal(1);
@@ -1033,8 +1041,21 @@ export class OrgPurchaseOrderCreateComponent {
       }),
     };
 
+    // Este formulario no captura IVA: al aprobar se pregunta. Si la persona
+    // cierra sin responder, la orden queda en borrador y se abre su detalle.
+    let received = receiveNow;
     const request = receiveNow
-      ? this.service.createApproveAndReceive(dto, this.buildReceiveNotes())
+      ? this.service.createApproveAndReceive(
+          dto,
+          this.buildReceiveNotes(),
+          (id) =>
+            this.purchaseTaxConfirm
+              .approve(
+                () => this.service.approve(id),
+                (lines) => this.service.confirmLineTaxes(id, lines),
+              )
+              .pipe(tap((approved) => (received = approved !== null))),
+        )
       : this.service.create(dto);
 
     request
@@ -1043,7 +1064,7 @@ export class OrgPurchaseOrderCreateComponent {
         next: (res) => {
           this.submitting.set(false);
           this.toast.success(
-            receiveNow
+            received
               ? 'Orden de compra creada y recibida'
               : 'Orden de compra creada',
           );

@@ -317,7 +317,11 @@
     }
 
     <!-- Quién lo recibe (personal) -->
-    @if (isAdmin()) {
+    @if (f.external_recipients) {
+      <section class="rounded-xl border border-border p-3 lg:col-span-2">
+        <app-notice-recipients [flowKey]="f.key" [readOnly]="readOnly()" />
+      </section>
+    } @else if (isAdmin()) {
       <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
         <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
           <app-icon name="users" [size]="14" class="text-text-secondary" />

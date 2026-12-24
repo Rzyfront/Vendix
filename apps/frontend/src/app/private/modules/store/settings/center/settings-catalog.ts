@@ -16,7 +16,7 @@
  */
 
 import type { TemplatesChannel } from '../../../../../shared/constants/templates-module.constant';
-import { SETTINGS_CENTER_ROUTE } from './settings-center.constant';
+import { PRINTERS_ROUTE, SETTINGS_CENTER_ROUTE } from './settings-center.constant';
 
 export type SettingsIndustry = 'restaurant' | 'hospitality' | 'gym';
 
@@ -62,6 +62,8 @@ export interface SettingsGroupDef {
   readonly permissionAnyOf?: readonly string[];
   /** Channel of a templates tab: it opens with the same rule as that tab. */
   readonly templates?: TemplatesChannel;
+  /** Whoever has only this in Configuración sees only this, without links to other modules. */
+  readonly standalone?: boolean;
   /** Found by the search, but it is not part of a Configuración section. */
   readonly searchOnly?: boolean;
   /** Its name goes in the hint of the section card, e.g. «Restaurante · Hotelería». */
@@ -579,6 +581,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           {
             id: 'productos-cierre', name: 'Productos en el cierre', hint: 'Lista lo vendido en el turno',
             labels: ['Incluir productos vendidos en el cierre'],
+          },
+          {
+            id: 'enviar-cierre', name: 'Enviar cada cierre', hint: 'Por correo o WhatsApp a quien elijas',
+            keywords: 'cierre de caja automático pdf destinatarios contador resumen',
           },
           { id: 'caja-defecto', name: 'Caja por defecto', hint: 'Crea sola la primera caja', labels: ['Auto-crear Caja por Defecto'] },
         ],
@@ -1347,7 +1353,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'plantillas',
     label: 'Plantillas',
-    hint: 'Impresión, correo y WhatsApp',
+    hint: 'Impresión, impresoras, correo y WhatsApp',
     icon: 'layout-template',
     groups: [
       {
@@ -1360,6 +1366,24 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Formatos de Impresión'],
         settings: [
           { id: 'plantillas', name: 'Formatos de impresión', hint: 'Tickets, facturas y comandas', keywords: 'plantillas tiquete recibo papel impresora imprimir automática cobrar' },
+        ],
+      },
+      {
+        id: 'impresoras',
+        label: 'Impresoras',
+        hosted: true,
+        menu: PRINTERS_ROUTE,
+        route: PRINTERS_ROUTE,
+        standalone: true,
+        former: ['Herramientas › Vendix Print'],
+        settings: [
+          {
+            id: 'impresoras',
+            name: 'Impresoras',
+            hint: 'Vendix Print: imprime directo en cada impresora',
+            keywords: 'equipo comanda cocina caja pc computador descargar instalar vincular',
+            labels: ['Equipos e impresoras', 'Qué imprime cada una', 'Impresiones'],
+          },
         ],
       },
       {

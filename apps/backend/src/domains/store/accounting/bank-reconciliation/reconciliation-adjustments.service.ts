@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { payment_methods_type_enum, Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { BankAccountPolicy } from '../../../../common/helpers/bank-account-availability.helper';
+import { normalizeNit } from '../../../../common/utils/nit.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import {
   ensureFiscalMonthPeriodInTx,
@@ -27,6 +28,7 @@ import {
   AdjustmentConcept,
   AdjustmentDraft,
   CARD_FEE_PARTS,
+  CauseInput,
   CONCEPT_LABELS,
   LineCause,
   OtherAccountLine,
@@ -36,6 +38,9 @@ import {
   cardFeePartLabel,
   draftNotice,
   explainLines,
+  isAcquirer,
+  isAcquirerFee,
+  isWithholding,
   money,
   namesBankCost,
 } from './statement-causes.util';
@@ -66,6 +71,8 @@ const EXPENSE_SOURCES = [
   'expense.cancelled',
   'expense.refunded',
 ];
+/** Lo que descuenta el banco al abonar: tarjetas y pasarelas. */
+const CARD_METHODS: payment_methods_type_enum[] = ['card', 'wompi', 'paypal'];
 const DAY_MS = 86_400_000;
 
 export interface Account {
@@ -97,7 +104,30 @@ interface EntryPart {
   cents: number;
   /** Solo si no es la del asiento. */
   store_id?: number | null;
+  /** Quien practicó la retención. */
+  third_party?: {
+    third_party_document_type: string;
+    third_party_tax_id: string;
+    third_party_dv: string;
+    third_party_name: string;
+  };
 }
+
+/** El nombre del gasto o su categoría dicen que es un costo del banco. */
+const isBankExpense = (
+  expense:
+    | {
+        description: string | null;
+        expense_categories: {
+          name: string;
+          account_code: string | null;
+        } | null;
+      }
+    | undefined,
+): boolean =>
+  namesBankCost(expense?.description) ||
+  namesBankCost(expense?.expense_categories?.name) ||
+  !!expense?.expense_categories?.account_code?.startsWith('5305');
 
 const signed = (line: Pick<StatementLine, 'type' | 'amount'>): number =>
   (line.type === 'credit' ? 1 : -1) * toCents(line.amount);
@@ -433,19 +463,23 @@ export class ReconciliationAdjustmentsService {
       reserved,
     } = this.statement.suggestions(state);
     const lines = pending.filter((line) => !suggestions.has(line.id));
-    const [others, candidates, discarded, known] = await Promise.all([
-      state.basis === 'ledger'
-        ? this.otherAccountLines(reconciliation, policy, lines, db)
-        : [],
-      this.paymentCandidates(reconciliation, policy, lines),
-      db.bank_reconciliation_adjustments.findMany({
-        where: { reconciliation_id: reconciliation.id, status: 'discarded' },
-        select: { concept: true, bank_transaction_ids: true },
-      }),
-      state.basis === 'ledger'
-        ? this.recordedCosts(reconciliation, policy, lines, state, db)
-        : { recorded: [], outside: [] },
-    ]);
+    const [others, candidates, discarded, known, commissions] =
+      await Promise.all([
+        state.basis === 'ledger'
+          ? this.otherAccountLines(reconciliation, policy, lines, db)
+          : [],
+        this.paymentCandidates(reconciliation, policy, lines),
+        db.bank_reconciliation_adjustments.findMany({
+          where: { reconciliation_id: reconciliation.id, status: 'discarded' },
+          select: { concept: true, bank_transaction_ids: true },
+        }),
+        state.basis === 'ledger'
+          ? this.recordedCosts(reconciliation, policy, lines, state, db)
+          : { recorded: [], outside: [] },
+        state.basis === 'ledger'
+          ? this.cardCommissions(reconciliation, policy, lines, state, db)
+          : undefined,
+      ]);
     const { causes, drafts } = explainLines({
       period_start: toDayString(reconciliation.period_start),
       lines,
@@ -457,6 +491,7 @@ export class ReconciliationAdjustmentsService {
       ),
       other_accounts: others,
       ...known,
+      commissions,
       unrecorded: new Set(candidates.keys()),
       discarded: new Set(
         discarded.flatMap((row) =>
@@ -471,6 +506,7 @@ export class ReconciliationAdjustmentsService {
     const rounding = this.periodRounding(state);
     if (
       rounding &&
+      !(await this.hasEarlierPending(reconciliation, state, db)) &&
       !discarded.some(
         (row) =>
           row.concept === ROUNDING_KEY && row.bank_transaction_ids.length === 0,
@@ -503,6 +539,38 @@ export class ReconciliationAdjustmentsService {
       confidence: 0.8,
       reason: `Los libros difieren del banco en ${money(cents)} y ningún movimiento lo explica`,
     };
+  }
+
+  /**
+   * ¿Queda algo sin resolver antes de este periodo? Esos centavos pueden ser
+   * un cobro de otro mes, que allá se propone con su propia causa. Lo que dejó
+   * un cierre con nota no cuenta: ya se ve y se resta aquí.
+   */
+  private async hasEarlierPending(
+    { bank_account_id, period_start }: ReconciliationRow,
+    state: ReconciliationState,
+    db: Db,
+  ): Promise<boolean> {
+    const [open, lines] = await Promise.all([
+      db.bank_reconciliations.count({
+        where: {
+          bank_account_id,
+          status: { not: 'completed' },
+          period_start: { lt: period_start },
+        },
+      }),
+      db.bank_transactions.count({
+        where: {
+          bank_account_id,
+          is_reconciled: false,
+          amount: { not: 0 },
+          transaction_date: { lt: period_start },
+          bank_reconciliation_matches: { none: {} },
+          id: { notIn: [...state.carried_line_ids] },
+        },
+      }),
+    ]);
+    return open + lines > 0;
   }
 
   /** Movimientos sin explicar de las otras cuentas a cargo de la persona. */
@@ -702,9 +770,10 @@ export class ReconciliationAdjustmentsService {
       ...lines.map((line) => Date.parse(line.date)),
     );
     const from = new Date(first - NEIGHBOR_DAYS * DAY_MS);
-    const [on_bank, elsewhere, outside] = await Promise.all([
+    const [on_bank, elsewhere, pending, outside] = await Promise.all([
       this.unseenEntries(reconciliation, policy, state, from),
       this.costsPaidElsewhere(reconciliation, policy, from, db),
+      this.expensesToApprove(reconciliation, policy, from),
       db.bank_transactions.findMany({
         where: {
           bank_account_id,
@@ -719,7 +788,7 @@ export class ReconciliationAdjustmentsService {
       }),
     ]);
     return {
-      recorded: [...on_bank, ...elsewhere].filter(
+      recorded: [...on_bank, ...elsewhere, ...pending].filter(
         (item) => item.date >= toDayString(from),
       ),
       outside: outside.map((line) => this.statement.toStatementLine(line)),
@@ -1009,10 +1078,7 @@ export class ReconciliationAdjustmentsService {
             label: `Gasto #${expense_id}`,
             description: expense?.description ?? null,
             date: expense?.expense_date ?? entry.entry_date,
-            bank_cost:
-              namesBankCost(expense?.description) ||
-              namesBankCost(expense?.expense_categories?.name) ||
-              !!expense?.expense_categories?.account_code?.startsWith('5305'),
+            bank_cost: isBankExpense(expense),
           },
         );
       }),
@@ -1042,6 +1108,171 @@ export class ReconciliationAdjustmentsService {
           ),
         ),
     ];
+  }
+
+  /**
+   * Gastos por aprobar: su asiento nace al aprobarlos. Si ya se ajustó ese
+   * cobro, aprobarlos después lo dejaría dos veces.
+   */
+  private async expensesToApprove(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    from: Date,
+  ): Promise<RecordedCost[]> {
+    const store_id = this.statement.recordsStoreId(reconciliation, policy);
+    const expenses = await this.prisma.withoutScope().expenses.findMany({
+      where: {
+        organization_id: policy.organization_id,
+        state: 'pending',
+        expense_date: { gte: from },
+        ...(store_id !== null && { store_id }),
+      },
+      select: {
+        id: true,
+        store_id: true,
+        amount: true,
+        description: true,
+        expense_date: true,
+        expense_categories: { select: { name: true, account_code: true } },
+      },
+    });
+    return expenses.map((expense) =>
+      this.recordedCost({
+        id: expense.id,
+        date: expense.expense_date,
+        label: `Gasto #${expense.id}`,
+        description: expense.description,
+        cents: -toCents(expense.amount),
+        origin: 'pending',
+        account_id: null,
+        store_id: expense.store_id,
+        bank_cost: isBankExpense(expense),
+      }),
+    );
+  }
+
+  /**
+   * Comisiones que Vendix registró sola al cobrar (gasto contra «Comisiones
+   * por pagar») y que todavía no se han pagado desde el banco.
+   */
+  private async cardCommissions(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    lines: StatementLine[],
+    state: ReconciliationState,
+    db: Db,
+  ): Promise<CauseInput['commissions']> {
+    const charged = lines.some(isAcquirerFee);
+    if (!charged && !lines.some(isAcquirer)) return undefined;
+    const { organization_id } = policy;
+    const all = this.prisma.withoutScope();
+    const sales = await all.accounting_entries.findMany({
+      where: {
+        organization_id,
+        source_type: 'payment.received',
+        id: {
+          in: state.supports
+            .filter((item) => item.kind === 'entry' && item.type === 'credit')
+            .map((item) => item.id),
+        },
+      },
+      select: { id: true, source_id: true },
+    });
+    const sale_of = new Map<number, string>();
+    for (const { id, source_id } of sales) {
+      if (source_id !== null) sale_of.set(source_id, supportKey('entry', id));
+    }
+    const store_id = this.statement.recordsStoreId(reconciliation, policy);
+    const entries = await all.accounting_entries.findMany({
+      where: {
+        organization_id,
+        status: 'posted',
+        source_type: 'commission',
+        OR: [
+          { source_id: { in: [...sale_of.keys()] } },
+          ...(charged
+            ? [
+                {
+                  entry_date: {
+                    gte: new Date(
+                      Math.min(
+                        ...lines.map((line) => Date.parse(line.date)),
+                        reconciliation.period_start.getTime(),
+                      ) -
+                        NEIGHBOR_DAYS * DAY_MS,
+                    ),
+                    lte: new Date(
+                      reconciliation.period_end.getTime() +
+                        NEIGHBOR_DAYS * DAY_MS,
+                    ),
+                  },
+                  ...(store_id !== null && { store_id }),
+                },
+              ]
+            : []),
+        ],
+      },
+      select: {
+        id: true,
+        store_id: true,
+        entry_number: true,
+        entry_date: true,
+        description: true,
+        source_id: true,
+        accounting_entry_lines: {
+          select: { account_id: true, store_id: true, credit_amount: true },
+        },
+      },
+    });
+    if (entries.length === 0) return undefined;
+    const [spent, card_payments] = await Promise.all([
+      this.spentCosts(db),
+      charged
+        ? all.payments.findMany({
+            where: {
+              id: { in: entries.flatMap((entry) => entry.source_id ?? []) },
+              store_payment_method: {
+                system_payment_method: { type: { in: CARD_METHODS } },
+              },
+            },
+            select: { id: true },
+          })
+        : [],
+    ]);
+    const by_card = new Set(card_payments.map((payment) => payment.id));
+    const by_sale = new Map<string, RecordedCost[]>();
+    const card: RecordedCost[] = [];
+    for (const entry of entries) {
+      const payable = entry.accounting_entry_lines.filter(
+        (line) => toCents(line.credit_amount) > 0,
+      );
+      const accounts = [...new Set(payable.map((line) => line.account_id))];
+      const left =
+        payable.reduce((sum, line) => sum + toCents(line.credit_amount), 0) -
+        (spent.get(entry.id) ?? 0);
+      // Si salió directo de este banco, se cruza como cualquier asiento.
+      if (
+        left <= 0 ||
+        accounts.includes(reconciliation.bank_account.chart_account_id!)
+      ) {
+        continue;
+      }
+      const cost = this.recordedCost({
+        id: entry.id,
+        date: entry.entry_date,
+        label: entry.entry_number,
+        description: entry.description,
+        cents: -left,
+        origin: 'paid',
+        account_id: accounts.length === 1 ? accounts[0] : null,
+        store_id: entryLineStoreId(payable[0].store_id, entry.store_id),
+        bank_cost: true,
+      });
+      const sale = sale_of.get(entry.source_id!);
+      if (sale) by_sale.set(sale, [...(by_sale.get(sale) ?? []), cost]);
+      if (by_card.has(entry.source_id!)) card.push(cost);
+    }
+    return { by_sale, card };
   }
 
   /** Lo que otros ajustes vigentes ya pasaron al banco, por asiento. */
@@ -1369,10 +1600,16 @@ export class ReconciliationAdjustmentsService {
             store_id,
           }));
     }
+    const third_party = (item.parts ?? []).some(({ concept }) =>
+      isWithholding(concept),
+    )
+      ? this.withholder(item)
+      : undefined;
     const parts = (item.parts ?? []).map((part) => ({
       account_id: part.account_id,
       label: cardFeePartLabel(part.concept),
       cents: toCents(part.amount),
+      ...(isWithholding(part.concept) && { third_party }),
     }));
     if (parts.reduce((sum, part) => sum + part.cents, 0) !== total) {
       throw new VendixHttpException(
@@ -1380,6 +1617,26 @@ export class ReconciliationAdjustmentsService {
       );
     }
     return parts;
+  }
+
+  /** Sin tercero, la retención descuadra después la información exógena. */
+  private withholder({
+    withheld_by,
+  }: ApproveAdjustmentDto): NonNullable<EntryPart['third_party']> {
+    const { number, dv, dv_mismatch } = normalizeNit(withheld_by?.tax_id);
+    const name = withheld_by?.name.trim();
+    if (!/^\d{9}$/.test(number) || dv_mismatch || !name) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_PARTS,
+        'Escribe el nombre y el NIT, de 9 dígitos, de quien practicó la retención: el banco o la pasarela.',
+      );
+    }
+    return {
+      third_party_document_type: 'NIT',
+      third_party_tax_id: number,
+      third_party_dv: dv,
+      third_party_name: name,
+    };
   }
 
   private userId(): number | null {
@@ -1499,6 +1756,7 @@ export class ReconciliationAdjustmentsService {
       account_id: part.account_id,
       debit_amount: side === 'debit' ? part.cents / 100 : 0,
       credit_amount: side === 'credit' ? part.cents / 100 : 0,
+      ...part.third_party,
     });
     const bank = {
       account_id: bank_account_id,

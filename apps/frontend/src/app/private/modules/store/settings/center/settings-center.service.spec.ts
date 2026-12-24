@@ -121,11 +121,13 @@ const groupIds = (access: SettingsAccess): string[] =>
 const routes = (items: readonly MenuItem[]): string[] =>
   items.flatMap((item) => [...(item.route ? [item.route] : []), ...routes(item.children ?? [])]);
 
+const PAYMENT_METHODS = 'store:payment_methods:manage';
+
 const PEOPLE: Record<string, Person> = {
   dueño: { role: 'owner', panel: {}, industries: ['restaurant', 'hospitality'] },
-  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read'] },
+  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read', PAYMENT_METHODS] },
   'administrador sin panel de configuración': { role: 'admin', panel: { ...ADMIN, settings: false } },
-  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view'], industries: ['restaurant'] },
+  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view', PAYMENT_METHODS], industries: ['restaurant'] },
   supervisor: { role: 'supervisor', panel: SUPERVISOR, industries: ['restaurant'] },
   cajero: { role: 'cashier', panel: CASHIER },
   contador: { role: 'accountant', panel: ACCOUNTANT, permissions: ['invoicing:read'] },
@@ -232,15 +234,75 @@ describe('Acceso a Configuración por rol', () => {
     }
   });
 
-  // «Métodos de Pago» opens today with the Configuración key alone.
-  it('quien tiene Usuarios ve solo eso y Métodos de pago, como en el menú de hoy', async () => {
-    const access = await accessOf(PEOPLE['solo usuarios']);
-    expect(groupIds(access)).toEqual(['usuarios', 'metodos-pago']);
-    expect(entryIds(access)).toEqual(['usuarios', 'metodos-pago']);
+  it('T37.6 · quien solo maneja Usuarios no ve Métodos de pago; con su permiso, sí', async () => {
+    const person = PEOPLE['solo usuarios'];
+    const access = await accessOf(person);
+    expect(groupIds(access)).toEqual(['usuarios']);
+    expect(entryIds(access)).toEqual(['usuarios']);
+    const permissions = [...person.permissions!, PAYMENT_METHODS];
+    expect(groupIds(await accessOf({ ...person, permissions }))).toEqual(['usuarios', 'metodos-pago']);
+  });
+
+  it('T37.6 · dueño, administrador y gerente conservan Métodos de pago', async () => {
+    for (const name of ['dueño', 'administrador', 'gerente']) {
+      expect(groupIds(await accessOf(PEOPLE[name]))).withContext(name).toContain('metodos-pago');
+    }
+  });
+
+  describe('Impresoras (Vendix Print)', () => {
+    const read = ['store:vendix_print:read'];
+    const withPrinters = (name: string, extra: Partial<Person> = {}): Person => {
+      const person = PEOPLE[name];
+      return { ...person, ...extra, permissions: [...(person.permissions ?? []), ...read] };
+    };
+
+    it('dueño, administrador y gerente la ven en Plantillas, junto a lo de siempre', async () => {
+      for (const name of ['dueño', 'administrador', 'gerente']) {
+        const before = groupIds(await accessOf(PEOPLE[name])).filter((id) => id !== 'impresoras');
+        const after = groupIds(await accessOf(withPrinters(name)));
+        expect(after).withContext(name).toContain('impresoras');
+        expect(after.filter((id) => id !== 'impresoras')).withContext(name).toEqual(before);
+      }
+    });
+
+    it('va justo después de Impresión', async () => {
+      const { sections } = await accessOf(PEOPLE['dueño']);
+      expect(sections.find(({ id }) => id === 'plantillas')?.groups.map(({ label }) => label)).toEqual([
+        'Impresión', 'Impresoras', 'Correo', 'WhatsApp',
+      ]);
+    });
+
+    it('sin Configuración o sin Plantillas la conserva, sin abrirle nada más', async () => {
+      const only = await accessOf(withPrinters('administrador sin panel de configuración'));
+      expect(groupIds(only)).toEqual(['impresoras']);
+      expect(entryIds(only)).toEqual(['impresoras']);
+      const store = await accessOf(withPrinters('gerente', { storePanel: { settings: false } }));
+      expect(entryIds(store)).toEqual(['impresoras']);
+
+      const panel = { ...ADMIN, settings_templates: false };
+      const { sections } = await accessOf(withPrinters('administrador', { panel }));
+      expect(sections.find(({ id }) => id === 'plantillas')?.groups.map(({ id }) => id)).toEqual(['impresoras']);
+    });
+
+    it('quien solo imprime no la ve', async () => {
+      for (const name of ['administrador', 'gerente', 'cajero', 'supervisor']) {
+        const person = { ...PEOPLE[name], permissions: ['store:vendix_print:print'] };
+        expect(entryIds(await accessOf(person))).withContext(name).not.toContain('impresoras');
+      }
+    });
+
+    it('la clave vieja de un panel guardado no cambia nada', async () => {
+      for (const saved of [true, false]) {
+        const panel = { ...ADMIN, tools_vendix_print: saved };
+        expect(groupIds(await accessOf(withPrinters('administrador', { panel })))).toContain('impresoras');
+        expect(groupIds(await accessOf({ ...PEOPLE['administrador'], panel }))).not.toContain('impresoras');
+      }
+    });
   });
 
   it('Cajas se encuentra en el buscador, pero no es una sección (P5)', async () => {
-    const access = await accessOf({ role: 'employee', panel: on('settings', 'settings_cash_registers') });
+    const person: Person = { role: 'employee', panel: on('settings', 'settings_cash_registers') };
+    const access = await accessOf({ ...person, permissions: [PAYMENT_METHODS] });
     expect(entryIds(access)).toContain('cajas');
     expect(groupIds(access)).toEqual(['metodos-pago']);
   });
@@ -344,6 +406,12 @@ describe('settingsCenterGuard', () => {
   it('abre la portada y las secciones de quien las tiene', async () => {
     expect(await open(PEOPLE['administrador'])).toBeTrue();
     expect(await open(PEOPLE['administrador'], 'ventas')).toBeTrue();
+  });
+
+  it('quien solo tiene Impresoras entra a Plantillas y a ninguna otra sección', async () => {
+    const person = { ...PEOPLE['administrador sin panel de configuración'], permissions: ['store:vendix_print:read'] };
+    expect(await open(person, 'plantillas')).toBeTrue();
+    expect(await open(person, 'ventas')).toBe('/admin/configuracion');
   });
 
   it('por enlace directo, una sección ajena o inexistente vuelve a la portada', async () => {

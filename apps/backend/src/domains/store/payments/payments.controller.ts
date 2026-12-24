@@ -70,10 +70,10 @@ import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
  * | :413 | getMyStorePaymentMethods| GET /store/payments/payment-methods                 | `store:pos:access`  | cashier/mesero POS — catálogo de métodos de pago en el cobro (QUI-727 F.1 R4 — revertido de `store:settings:read`, ver :453) |
  * | :437 | findOne                 | GET /store/payments/:paymentId                     | `store:settings:read`  | admin — detalle de un pago |
  * | :449 | getStorePaymentMethods  | GET /store/payments/stores/:storeId/payment-methods| `store:settings:read`  | admin/settings |
- * | :469 | createStorePaymentMethod| POST /store/payments/stores/:storeId/payment-methods| `store:settings:write` | admin/settings — bloquea a cashier (cashier NO tiene store:settings:write) |
+ * | :469 | createStorePaymentMethod| POST /store/payments/stores/:storeId/payment-methods| `store:payment_methods:manage` | Configuración → Métodos de pago (T37.6) |
  *
- * Por qué `store:settings:*` para el bucket admin: no existe ninguna fila de
- * permiso `store:payments:*` ni `store:payment_methods:*` en
+ * Por qué `store:settings:*` para el bucket admin: al decidirlo no existía
+ * ninguna fila de permiso `store:payments:*` en
  * `permissions-roles.seed.ts` (los `includes('store:payments:read/process')` de
  * los filtros casan contra la DB y no corresponden a ninguna fila creada).
  * `store:settings:read`/`store:settings:write` son las filas más próximas que
@@ -567,7 +567,7 @@ export class PaymentsController {
   }
 
   @Post('stores/:storeId/payment-methods')
-  @Permissions('store:settings:write')
+  @Permissions('store:payment_methods:manage')
   @ApiOperation({ summary: 'Create payment method for a store' })
   @ApiResponse({
     status: 201,

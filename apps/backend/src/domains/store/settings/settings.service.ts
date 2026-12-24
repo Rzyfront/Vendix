@@ -440,6 +440,7 @@ export class SettingsService {
         store_type: true,
         timezone: true,
         organization_id: true,
+        attendance_enabled: true,
       },
     });
 
@@ -534,11 +535,13 @@ export class SettingsService {
     // 403 por editar otro campo. La web lo lee de `store_slug` y sólo envía
     // `general.slug` cuando el usuario lo cambia.
     const store_slug = store?.slug;
+    const attendance = { enabled: !!store?.attendance_enabled };
 
     if (!storeSettings || !storeSettings.settings) {
       return {
         ...defaultSettings,
         store_slug,
+        attendance,
         general: {
           ...defaultSettings.general,
           name: store?.name,
@@ -563,6 +566,7 @@ export class SettingsService {
     return {
       ...settings,
       store_slug,
+      attendance,
       general: {
         ...settings.general,
         name: store?.name,

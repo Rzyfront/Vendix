@@ -8,6 +8,10 @@ datasource db {
 }
 
 model users {
+  attendance_exclusions     attendance_exclusions[] @relation("attendance_exclusions_user")
+  attendance_records        attendance_records[]    @relation("attendance_records_user")
+  attendance_marks_as_actor attendance_marks[]      @relation("attendance_marks_actor")
+  attendance_consents       attendance_consents[]   @relation("attendance_consents_user")
   platform_crm_links_as_customer platform_crm_links[] @relation("platform_crm_links_customer")
   platform_crm_links_linked      platform_crm_links[] @relation("platform_crm_links_linked_by")
   platform_crm_links_unlinked    platform_crm_links[] @relation("platform_crm_links_unlinked_by")
@@ -135,6 +139,7 @@ model users {
   push_subscriptions         push_subscriptions[]
   platform_push_subscriptions platform_push_subscriptions[]
   notification_deliveries    notification_deliveries[]
+  notice_recipients          notice_recipients[]
   created_tickets            support_tickets[]            @relation("ticket_creator")
   assigned_tickets           support_tickets[]            @relation("ticket_assigned")
   uploaded_attachments       support_attachments[]        @relation("attachment_uploaded_by")
@@ -1146,6 +1151,15 @@ model organization_payment_policies {
 }
 
 model stores {
+  /// QUI-1375: único interruptor de Asistencia. Va en la fila de la tienda para
+  /// que el arranque lo reciba sin una consulta extra.
+  attendance_enabled         Boolean                 @default(false)
+  attendance_settings        attendance_settings?
+  attendance_exclusions      attendance_exclusions[]
+  attendance_workdays        attendance_workdays[]
+  attendance_records         attendance_records[]
+  attendance_marks           attendance_marks[]
+  attendance_consents        attendance_consents[]
   import_runs                import_runs[]
   import_mapping_cache       import_mapping_cache[]
   cost_centers               cost_centers[]
@@ -1259,6 +1273,8 @@ model stores {
   notification_subscriptions  notification_subscriptions[]
   push_subscriptions          push_subscriptions[]
   notification_deliveries     notification_deliveries[]
+  notice_recipients           notice_recipients[]
+  notice_recipient_deliveries notice_recipient_deliveries[]
   scheduled_reminders         scheduled_reminders[]
   support_tickets             support_tickets[]
   invoices                    invoices[]
@@ -4529,6 +4545,7 @@ model tax_categories {
   service_stations_rental_tax service_stations[] @relation("service_stations_rental_tax_category")
 
   service_stations_reservation_fee service_stations[] @relation("service_stations_reservation_fee_tax_category")
+  membership_plans        membership_plans[]
 
   @@index([organization_id])
   @@index([store_id, archived_at])
@@ -6859,6 +6876,11 @@ model membership_plans {
   // industria viven aquí: { access_limit_per_period, class_limit_per_period, ... }.
   features      Json?
   product_id    Int?
+  // Impuesto opcional: NULL = se cobra `price` tal cual. El modo se congela en el
+  // plan (`true` = `price` ya lo trae dentro; `false` = se suma al cobrar).
+  tax_category_id  Int?
+  tax_category     tax_categories? @relation(fields: [tax_category_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  tax_is_inclusive Boolean         @default(false)
   is_active     Boolean              @default(true)
   sort_order    Int                  @default(0)
   created_at    DateTime             @default(now())
@@ -6868,6 +6890,7 @@ model membership_plans {
   @@index([store_id])
   @@index([store_id, is_active])
   @@index([store_id, kind])
+  @@index([tax_category_id])
 }
 
 enum template_assignment_scope_enum {
@@ -6905,6 +6928,93 @@ model template_assignments {
 
   @@unique([store_id, scope, scope_ref, channel])
   @@index([store_id, channel, template_id])
+}
+
+/// QUI-1379 · Estado de un destinatario elegido por la tienda para un aviso.
+enum notice_recipient_status_enum {
+  pending
+  active
+  opted_out
+  removed
+}
+
+/// QUI-1379 · Destinatarios que la tienda escribe para un aviso (`flow_key` del
+/// catálogo): personal de la tienda (`user_id`), correos y números de WhatsApp.
+/// Una dirección ajena nace `pending` y solo recibe al confirmar (`active`).
+/// Quitarla la deja `removed`, no la borra: así no se puede volver a escribir a
+/// quien ya se dio de baja sin pedirle permiso otra vez.
+/// Migración aditiva: 20270504133700_notice_recipients.
+model notice_recipients {
+  id                   Int                          @id @default(autoincrement())
+  store_id             Int
+  flow_key             String                       @db.VarChar(100)
+  channel              template_channel_enum
+  /// Correo en minúsculas, teléfono E.164 o `user:<id>` para personal de la tienda.
+  address              String                       @db.VarChar(191)
+  user_id              Int?
+  name                 String?                      @db.VarChar(120)
+  /// Qué recibe; lo valida el proveedor del aviso (caja: `{ cash_register_ids, only_difference }`).
+  filters              Json                         @default("{}")
+  status               notice_recipient_status_enum @default(pending)
+  confirmation_sent_at DateTime?                    @db.Timestamp(6)
+  confirmation_count   Int                          @default(0)
+  confirmation_error   String?                      @db.Text
+  /// Id de Meta del mensaje de confirmación: si no llega, la tienda lo ve.
+  confirmation_message_id String?                   @db.VarChar(191)
+  confirmed_at         DateTime?                    @db.Timestamp(6)
+  opted_out_at         DateTime?                    @db.Timestamp(6)
+  created_by_user_id   Int?
+  created_at           DateTime                     @default(now()) @db.Timestamp(6)
+  updated_at           DateTime                     @default(now()) @updatedAt @db.Timestamp(6)
+
+  store      stores                        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user       users?                        @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  deliveries notice_recipient_deliveries[]
+
+  @@unique([store_id, flow_key, channel, address])
+  @@index([user_id])
+  @@index([confirmation_message_id])
+}
+
+/// QUI-1379 · Envío de un aviso a un destinatario: outbox con reintentos y
+/// bitácora. La drena `NoticeDeliveriesJob` (solo worker). `dedupe_key` da «una
+/// sola vez» por aviso, origen y dirección.
+/// Migración aditiva: 20270504133700_notice_recipients.
+model notice_recipient_deliveries {
+  id                  Int                               @id @default(autoincrement())
+  store_id            Int
+  recipient_id        Int?
+  flow_key            String                            @db.VarChar(100)
+  /// Registro que originó el aviso (caja: `cash_register_sessions.id`).
+  source_id           Int
+  channel             template_channel_enum
+  dedupe_key          String                            @db.VarChar(191)
+  /// Dirección real a la que sale (correo o teléfono).
+  address             String                            @db.VarChar(191)
+  status              notification_delivery_status_enum @default(pending)
+  attempts            Int                               @default(0)
+  /// Próximo intento; mientras un worker la procesa, fin de su lease.
+  next_attempt_at     DateTime                          @default(now()) @db.Timestamp(6)
+  sent_at             DateTime?                         @db.Timestamp(6)
+  /// WhatsApp: Meta confirmó que llegó al teléfono.
+  delivered_at        DateTime?                         @db.Timestamp(6)
+  provider_message_id String?                           @db.VarChar(191)
+  error               String?                           @db.Text
+  /// Datos del aviso que no están en el registro (caja: `{ blind_close }`).
+  payload             Json                              @default("{}")
+  /// Quien lo reenvió a mano; null = envío automático.
+  requested_by_user_id Int?
+  created_at          DateTime                          @default(now()) @db.Timestamp(6)
+  updated_at          DateTime                          @default(now()) @updatedAt @db.Timestamp(6)
+
+  store     stores             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  recipient notice_recipients? @relation(fields: [recipient_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([store_id, flow_key, dedupe_key])
+  @@index([status, next_attempt_at])
+  @@index([store_id, flow_key, source_id])
+  @@index([recipient_id])
+  @@index([provider_message_id])
 }
 
 /// QUI-1196 · Configuración de un flujo de notificación por tienda. Solo guarda
@@ -21226,4 +21336,167 @@ model catalog_changes {
   created_at DateTime @default(now()) @db.Timestamptz(6)
 
   @@id([store_id, txid])
+}
+
+enum attendance_mark_kind_enum {
+  check_in
+  check_out
+}
+
+enum attendance_mark_source_enum {
+  person
+  auto_hours
+  auto_renewal
+  correction
+}
+
+/// QUI-1375: configuración de Asistencia, una fila por tienda. El encendido
+/// vive en `stores.attendance_enabled`.
+model attendance_settings {
+  id               Int       @id @default(autoincrement())
+  store_id         Int       @unique
+  /// Último encendido: la primera jornada nunca es anterior.
+  enabled_at       DateTime? @db.Timestamptz(6)
+  place_label      String?   @db.VarChar(255)
+  latitude         Decimal?  @db.Decimal(10, 8)
+  longitude        Decimal?  @db.Decimal(11, 8)
+  radius_m         Int       @default(100)
+  /// Hora local `HH:mm` en que empieza la jornada nueva.
+  renewal_time     String    @default("04:00") @db.VarChar(5)
+  auto_close_hours Int       @default(16)
+  /// 7 filas: weekday (1 lunes … 7 domingo), works, start, tolerance_minutes, mark_from, mark_until.
+  schedule         Json
+  role_ids         Int[]     @default([])
+  user_ids         Int[]     @default([])
+  updated_by       Int?
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  stores stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+}
+
+/// Persona que no marca aunque su rol deba hacerlo. Quitarla llena
+/// `removed_at`; la fila se conserva.
+model attendance_exclusions {
+  id         Int       @id @default(autoincrement())
+  store_id   Int
+  user_id    Int
+  starts_on  DateTime? @db.Date
+  ends_on    DateTime? @db.Date
+  reason     String?   @db.VarChar(300)
+  created_by Int?
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  removed_by Int?
+  removed_at DateTime? @db.Timestamptz(6)
+
+  stores stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  users  users  @relation("attendance_exclusions_user", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, user_id])
+  @@index([user_id])
+}
+
+/// Una jornada por tienda y fecha, con la foto de las reglas de ese día.
+model attendance_workdays {
+  id                Int       @id @default(autoincrement())
+  store_id          Int
+  work_date         DateTime  @db.Date
+  starts_at         DateTime  @db.Timestamptz(6)
+  ends_at           DateTime  @db.Timestamptz(6)
+  is_workday        Boolean
+  expected_start_at DateTime? @db.Timestamptz(6)
+  tolerance_minutes Int       @default(0)
+  mark_from_at      DateTime? @db.Timestamptz(6)
+  mark_until_at     DateTime? @db.Timestamptz(6)
+  auto_close_hours  Int
+  /// La función se encendió pasada la hora de entrada: ese día no se juzga.
+  is_partial        Boolean   @default(false)
+  /// Quiénes debían marcar al llegar la hora de entrada: solo a ellos se les
+  /// juzga el día. Vacío `roster_at`: aún no llega esa hora.
+  roster_at         DateTime? @db.Timestamptz(6)
+  roster_user_ids   Int[]     @default([])
+  /// Jornada terminada y con sus ausencias escritas.
+  finalized_at      DateTime? @db.Timestamptz(6)
+  created_at        DateTime  @default(now()) @db.Timestamptz(6)
+
+  stores             stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  attendance_records attendance_records[]
+
+  @@unique([store_id, work_date])
+}
+
+/// Una asistencia por persona y jornada, con los valores vigentes. Los
+/// originales quedan en `attendance_marks`.
+model attendance_records {
+  id                Int                          @id @default(autoincrement())
+  store_id          Int
+  workday_id        Int
+  user_id           Int
+  work_date         DateTime                     @db.Date
+  /// Vacío = ausente.
+  check_in_at       DateTime?                    @db.Timestamptz(6)
+  check_out_at      DateTime?                    @db.Timestamptz(6)
+  check_out_source  attendance_mark_source_enum?
+  /// Vacío = ese día no se juzga la puntualidad de la persona.
+  expected_start_at DateTime?                    @db.Timestamptz(6)
+  tolerance_minutes Int                          @default(0)
+  late_minutes      Int                          @default(0)
+  worked_minutes    Int?
+  auto_close_at     DateTime?                    @db.Timestamptz(6)
+  is_corrected      Boolean                      @default(false)
+  created_at        DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime                     @default(now()) @updatedAt @db.Timestamptz(6)
+
+  stores              stores              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  attendance_workdays attendance_workdays @relation(fields: [workday_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  users               users               @relation("attendance_records_user", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  attendance_marks    attendance_marks[]
+
+  @@unique([workday_id, user_id])
+  @@index([store_id, work_date])
+  @@index([user_id])
+  @@index([check_out_at, auto_close_at])
+}
+
+/// Libro que solo agrega: ninguna fila se edita ni se borra.
+model attendance_marks {
+  id            Int                         @id @default(autoincrement())
+  store_id      Int
+  record_id     Int
+  kind          attendance_mark_kind_enum
+  source        attendance_mark_source_enum
+  at            DateTime                    @db.Timestamptz(6)
+  /// Valor vigente antes de esta fila (correcciones).
+  previous_at   DateTime?                   @db.Timestamptz(6)
+  distance_m    Int?
+  accuracy_m    Int?
+  risk_flags    String[]                    @default([])
+  actor_user_id Int?
+  reason        String?                     @db.VarChar(300)
+  created_at    DateTime                    @default(now()) @db.Timestamptz(6)
+
+  stores             stores             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  attendance_records attendance_records @relation(fields: [record_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  actor              users?             @relation("attendance_marks_actor", fields: [actor_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([record_id])
+  @@index([store_id])
+  @@index([actor_user_id])
+}
+
+/// Aceptación del uso de la ubicación, anterior a la primera marca.
+model attendance_consents {
+  id          Int      @id @default(autoincrement())
+  store_id    Int
+  user_id     Int
+  version     String   @db.VarChar(20)
+  accepted_at DateTime @default(now()) @db.Timestamptz(6)
+  ip_address  String?  @db.VarChar(64)
+  user_agent  String?  @db.VarChar(500)
+
+  stores stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  users  users  @relation("attendance_consents_user", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, user_id, version])
+  @@index([user_id])
 }

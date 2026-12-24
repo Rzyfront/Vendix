@@ -310,6 +310,8 @@ const TRANSACTIONAL: Record<string, string> = {
     FISCAL_DOC,
   'domains/organization/invoicing/invoicing.controller.ts#OrgInvoicingController.createDebitNote':
     FISCAL_DOC,
+  'domains/organization/purchase-orders/org-purchase-orders.controller.ts#OrgPurchaseOrdersController.confirmLineTaxes':
+    PURCHASE_DOC,
   'domains/organization/purchase-orders/org-purchase-orders.controller.ts#OrgPurchaseOrdersController.create':
     PURCHASE_DOC,
   'domains/received-documents/organization-received-documents.controller.ts#OrganizationReceivedDocumentsController.createManual':
@@ -395,6 +397,8 @@ const TRANSACTIONAL: Record<string, string> = {
   'domains/store/orders/orders.controller.ts#OrdersController.updateOrderItems':
     SALES_DOC,
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.configurePaymentPlan':
+    PURCHASE_DOC,
+  'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.confirmLineTaxes':
     PURCHASE_DOC,
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.create':
     PURCHASE_DOC,
@@ -540,6 +544,8 @@ const NOT_BULK: Record<string, string> = {
   'domains/organization/stores/stores.controller.ts#StoresController.update':
     SINGLE_RECORD,
   'domains/organization/users/users.controller.ts#UsersController.updateConfiguration':
+    SINGLE_RECORD,
+  'domains/store/attendance/attendance.controller.ts#AttendanceController.saveSettings':
     SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.create':
     SINGLE_RECORD,

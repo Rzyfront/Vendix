@@ -45,12 +45,14 @@ export type CategoryTaxDbClient = Pick<Prisma.TransactionClient, 'stores'>;
 export type ConfiguredTaxContext =
   | 'shipping'
   | 'station_rental'
-  | 'reservation_fee';
+  | 'reservation_fee'
+  | 'membership_plan';
 
 const CONFIGURED_TAX_SUBJECT: Record<ConfiguredTaxContext, string> = {
   shipping: 'el envío',
   station_rental: 'el alquiler de la estación',
   reservation_fee: 'los gastos de reserva',
+  membership_plan: 'el plan de membresía',
 };
 
 /** Forma pública de la categoría de impuesto en las lecturas de tarifa. */

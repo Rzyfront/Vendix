@@ -57,6 +57,32 @@ describe('proposeMatches · uno a uno', () => {
     expect(match.supports[0].id).toBe(2);
   });
 
+  it('lo que queda por descarte de un cruce probable tampoco es seguro', () => {
+    const matches = proposeMatches(
+      [line(), line({ id: 2, description: 'Transferencia' })],
+      [support({ description: 'pago qr' }), support({ id: 2 })],
+    );
+    expect(ids(matches)).toEqual([
+      [[1], [1]],
+      [[2], [2]],
+    ]);
+    expect(matches.every((match) => match.confidence < PROBABLE_BELOW)).toBe(
+      true,
+    );
+    expect(matches[1].reason).toContain('hay otros iguales');
+  });
+
+  it('si el otro igual ya tiene su referencia, lo que queda sigue siendo claro', () => {
+    const matches = proposeMatches(
+      [
+        line({ reference: 'TRX-9988776655' }),
+        line({ id: 2, description: 'Transferencia' }),
+      ],
+      [support({ reference: 'TRX-9988776655' }), support({ id: 2 })],
+    );
+    expect(matches.map((match) => match.confidence)).toEqual([0.98, 0.9]);
+  });
+
   it('mismo valor y día, sin otra opción: claro', () => {
     expect(proposeMatches([line()], [support()])).toMatchObject([
       {
