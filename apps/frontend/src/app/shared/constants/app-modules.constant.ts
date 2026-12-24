@@ -965,13 +965,6 @@ export const APP_MODULES: {
         },
       ],
     },
-    // Herramientas: en el menú es un grupo; aquí basta su única entrada.
-    {
-      key: 'tools_vendix_print',
-      label: 'Vendix Print',
-      description:
-        'Imprimir comandas, tickets y facturas directo en cada impresora, sin el cuadro del navegador',
-    },
     // Ayuda (padre con hijos)
     {
       key: 'help',

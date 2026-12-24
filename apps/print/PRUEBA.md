@@ -55,7 +55,7 @@ Si en **Diseño de Vendix** no corta o saca papel de más, prueba **Cómo imprim
 
 ## 6. Vincularla con Vendix
 
-Solo cuando Vendix ya tenga la pantalla **Herramientas → Vendix Print**.
+Solo cuando Vendix ya tenga la pantalla **Configuración → Plantillas → Impresoras**.
 
 1. En Vendix, entra a esa pantalla y toca **Vincular equipo**.
 2. Escribe el código en la app y toca **Vincular**. Arriba debe decir **Conectado** y salir el nombre de tu tienda.
@@ -71,7 +71,7 @@ Es un archivo de texto con el nombre de tus impresoras, los tiempos y tus coment
 
 ## Para quitarla
 
-1. Si la vinculaste, toca **Quitar vínculo** y quita el equipo también en Vendix (**Herramientas → Vendix Print**). Si no, Vendix le sigue mandando hojas que no salen.
+1. Si la vinculaste, toca **Quitar vínculo** y quita el equipo también en Vendix (**Configuración → Plantillas → Impresoras**). Si no, Vendix le sigue mandando hojas que no salen.
 2. Quita la marca de inicio con Windows.
 3. Clic derecho en el ícono junto al reloj → **Salir**, y borra el archivo.
 4. Para borrar también sus datos, elimina la carpeta `%LOCALAPPDATA%\VendixPrint`.

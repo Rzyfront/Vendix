@@ -29,6 +29,7 @@ import { CreatePurchaseOrderDto } from './dto/create-purchase-order.dto';
 import { UpdatePurchaseOrderDto } from './dto/update-purchase-order.dto';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
 import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
+import { ConfirmLineTaxesDto } from './dto/confirm-line-taxes.dto';
 import { ReceivePurchaseOrderAsyncDto } from './dto/receive-purchase-order-async.dto';
 import { PurchaseOrderReceiveQueueService } from './purchase-order-receive-queue.service';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
@@ -804,6 +805,17 @@ export class PurchaseOrdersController {
       result,
       'Orden de compra aprobada exitosamente',
     );
+  }
+
+  /** Con el permiso de aprobar: responde la pregunta que frena la aprobación. */
+  @Patch(':id/confirm-tax')
+  @Permissions('store:orders:purchase_orders:approve')
+  async confirmLineTaxes(
+    @Param('id') id: string,
+    @Body() dto: ConfirmLineTaxesDto,
+  ) {
+    const result = await this.purchaseOrdersService.confirmLineTaxes(+id, dto.lines);
+    return this.responseService.success(result, 'IVA de la compra confirmado');
   }
 
   @Patch(':id/cancel')

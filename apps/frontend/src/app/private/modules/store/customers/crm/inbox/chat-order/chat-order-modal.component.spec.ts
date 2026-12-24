@@ -27,6 +27,7 @@ import { PosVariantSelectorComponent } from '../../../../pos/components/pos-vari
 import { PosShippingStepComponent } from '../../../../pos/components/pos-checkout-shell/steps/pos-shipping-step.component';
 import { PosApiService } from '../../../../pos/services/pos-api.service';
 import { PosCartService } from '../../../../pos/services/pos-cart.service';
+import { PosCashRegisterService } from '../../../../pos/services/pos-cash-register.service';
 import { PosCustomerService } from '../../../../pos/services/pos-customer.service';
 import { PosPaymentService } from '../../../../pos/services/pos-payment.service';
 import { PosProductOptionsService } from '../../../../pos/services/pos-product-options.service';
@@ -35,6 +36,7 @@ import { PosRestaurantIntegrationService } from '../../../../pos/services/pos-re
 import { PosSaleUnitService } from '../../../../pos/services/pos-sale-unit.service';
 import { PosScaleService } from '../../../../pos/services/pos-scale.service';
 import { PosShippingService } from '../../../../pos/services/pos-shipping.service';
+import { REGISTER_REQUIRED_MESSAGE } from '../../../../pos/utils/register-stock-gate.util';
 import { PosStationBookingService } from '../../../../pos/services/pos-station-booking.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { KitchenTicketPrintService } from '../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
@@ -227,6 +229,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let methods: jasmine.Spy;
   let optionGroups: jasmine.Spy;
   let searchProducts: jasmine.Spy;
+  let stockScope: string;
+  let register: { activeSession: ReturnType<typeof signal<{ status: string } | null>>; fetchActiveSession: jasmine.Spy };
   let saleUnits: { configFor: jasmine.Spy; resolveFor: jasmine.Spy; saleUnitsFor: () => unknown[] };
   const catalog = [
     product(101, 'Hamburguesa', 20000, { product_type: 'prepared', track_inventory: false }),
@@ -242,6 +246,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   beforeEach(() => {
     ShippingStepStub.only = CALI;
     settings = {};
+    stockScope = 'all_locations';
+    register = { activeSession: signal(null), fetchActiveSession: jasmine.createSpy('fetchActiveSession').and.callFake(() => of(register.activeSession())) };
     permissions = [];
     tiers = {};
     activeTiers = [
@@ -309,8 +315,9 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         },
         {
           provide: PosProductService,
-          useValue: { searchProducts },
+          useValue: { searchProducts, getPosStockScope: () => stockScope },
         },
+        { provide: PosCashRegisterService, useValue: register },
         { provide: PosApiService, useValue: { getActivePromotions: promotions } },
         {
           provide: PosSaleUnitService,
@@ -1261,6 +1268,48 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       await open();
       expect(text('line-issue')).toContain('ya no está a la venta');
       expect(all('line-retry').length).toBe(0);
+      expect(register.fetchActiveSession).not.toHaveBeenCalled();
+    });
+
+    describe('store that sells from the warehouse of the register', () => {
+      const type = async (value: string) => {
+        const input = document.querySelector<HTMLInputElement>('app-inputsearch input')!;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await settle();
+      };
+
+      beforeEach(() => {
+        stockScope = 'register_location';
+        searchProducts.and.returnValue(of({ products: [] }));
+      });
+
+      it('without an open register it asks to open it, and «Reintentar» brings the products', async () => {
+        await open();
+        expect(all('line-issue').length).toBe(2);
+        expect(text('line-issue')).toContain(REGISTER_REQUIRED_MESSAGE);
+        await press('create-order');
+        expect(toast.warning).toHaveBeenCalledWith(REGISTER_REQUIRED_MESSAGE);
+        expect(inbox.createOrder).not.toHaveBeenCalled();
+
+        await type('coca');
+        expect(text('line-search-empty')).toContain(REGISTER_REQUIRED_MESSAGE);
+
+        register.activeSession.set({ status: 'open' });
+        searchProducts.and.returnValue(of({ products: catalog }));
+        await press('line-retry');
+        expect(all('line-issue').length).toBe(0);
+        expect(text('order-total')).toContain('51000');
+      });
+
+      it('with the register open a missing product is still no longer on sale', async () => {
+        register.fetchActiveSession.and.returnValue(of({ status: 'open' }));
+        await open();
+        expect(text('line-issue')).toContain('ya no está a la venta');
+        await type('coca');
+        expect(text('line-search-empty')).toContain('Ningún producto coincide.');
+      });
     });
   });
 

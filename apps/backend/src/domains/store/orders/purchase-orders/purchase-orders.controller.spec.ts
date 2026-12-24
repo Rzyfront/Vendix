@@ -90,6 +90,7 @@ describe('PurchaseOrdersController — un fallo no puede responder 2xx', () => {
       findOne: jest.fn(),
       update: jest.fn(),
       approve: jest.fn(),
+      confirmLineTaxes: jest.fn(),
       cancel: jest.fn(),
       receive: jest.fn(),
       remove: jest.fn(),
@@ -315,6 +316,14 @@ describe('PurchaseOrdersController — un fallo no puede responder 2xx', () => {
       expected: ok('Orden de compra aprobada exitosamente'),
     },
     {
+      route: 'PATCH /store/orders/purchase-orders/:id/confirm-tax',
+      stub: () => purchaseOrdersService.confirmLineTaxes as jest.Mock,
+      invoke: () =>
+        controller.confirmLineTaxes('5', { lines: [{ line_id: 1, tax_rate: 0 }] }),
+      payload: { purchase_order_id: 5, confirmed: 1 },
+      expected: ok('IVA de la compra confirmado'),
+    },
+    {
       route: 'PATCH /store/orders/purchase-orders/:id/cancel',
       stub: () => purchaseOrdersService.cancel as jest.Mock,
       invoke: () => controller.cancel('5'),
@@ -346,11 +355,11 @@ describe('PurchaseOrdersController — un fallo no puede responder 2xx', () => {
     },
   ];
 
-  it('cubre los 25 handlers que devolvían el sobre de error', () => {
+  it('cubre los 26 handlers que devolvían el sobre de error', () => {
     // Guarda contra el olvido: si alguien añade un handler con un `catch` que
     // retorna el sobre, esta tabla tiene que crecer con él.
-    expect(rows).toHaveLength(25);
-    expect(new Set(rows.map((r) => r.route)).size).toBe(25);
+    expect(rows).toHaveLength(26);
+    expect(new Set(rows.map((r) => r.route)).size).toBe(26);
   });
 
   describe.each(rows)('$route', (row) => {

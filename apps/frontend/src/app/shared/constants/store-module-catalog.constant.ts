@@ -1,3 +1,4 @@
+import { PRINTERS_ROUTE } from '../../private/modules/store/settings/center/settings-center.constant';
 import { APP_MODULES, AppModule } from './app-modules.constant';
 
 /**
@@ -233,9 +234,6 @@ export const MODULE_ROUTES: Record<string, string> = {
   settings_users: '/admin/settings/users',
   settings_roles: '/admin/settings/roles',
   settings_cash_registers: '/admin/cash-registers',
-
-  // Herramientas
-  tools_vendix_print: '/admin/tools/vendix-print',
 
   // Ayuda
   help: '/admin/help/center',
@@ -494,6 +492,14 @@ function flatten(
 export const STORE_MODULE_CATALOG: StoreModuleCatalogEntry[] = (() => {
   const entries: StoreModuleCatalogEntry[] = [];
   flatten(APP_MODULES.STORE_ADMIN, undefined, entries);
+  // Not a module that can be switched off: only its permission opens it.
+  entries.push({
+    key: 'settings_printers',
+    label: 'Impresoras',
+    route: PRINTERS_ROUTE,
+    description: 'Vendix Print: imprime directo en cada impresora, sin el cuadro del navegador',
+    parentKey: 'settings',
+  });
   return entries;
 })();
 
@@ -510,6 +516,7 @@ export const STORE_MODULE_BY_KEY: Record<string, StoreModuleCatalogEntry> =
 /** Previous names (normalized) people still use for a renamed module. */
 const FORMER_MODULE_LABELS: Record<string, string> = {
   'caja registradora': 'settings_cash_registers',
+  'vendix print': 'settings_printers',
 };
 
 /**

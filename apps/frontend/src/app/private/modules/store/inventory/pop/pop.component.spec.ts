@@ -7,6 +7,7 @@ import { PopCartService } from './services/pop-cart.service';
 import { PurchaseOrdersService } from '../services';
 import { ProductsService } from '../../products/services/products.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { PurchaseTaxConfirmService } from '../../../../../shared/components/purchase-tax-confirm-modal';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -31,6 +32,7 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
   let toast: { success: jasmine.Spy; warning: jasmine.Spy; error: jasmine.Spy; info: jasmine.Spy };
   let component: PopComponent;
   let bulkLog: { register: jasmine.Spy };
+  let taxConfirm: { askHasVat: jasmine.Spy };
 
   function makeState(over: Record<string, unknown> = {}): any {
     return {
@@ -61,6 +63,7 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
       error: jasmine.createSpy('error'),
       info: jasmine.createSpy('info'),
     };
+    taxConfirm = { askHasVat: jasmine.createSpy('askHasVat').and.returnValue(of(null)) };
     bulkLog = { register: jasmine.createSpy('register').and.returnValue(of(true)) };
     TestBed.configureTestingModule({
       providers: [
@@ -71,6 +74,7 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
+        { provide: PurchaseTaxConfirmService, useValue: taxConfirm },
         { provide: AuthFacade, useValue: { getUserId: () => 1 } },
         { provide: StoreSettingsFacade, useValue: { settings: () => null } },
         { provide: DispatchNotesService, useValue: {} },
@@ -139,11 +143,61 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
       expect(poService.createPurchaseOrder).toHaveBeenCalledTimes(1);
     });
 
-    it('con has_vat apagado NO bloquea: el wizard abre y el envío procede', () => {
-      cart.currentState = makeState({ has_vat: false });
+    it('declarada sin IVA NO bloquea: el wizard abre sin preguntar', () => {
+      cart.currentState = makeState({ has_vat: false, vat_declared: true });
       component.onSubmitOrder();
       expect(component.showOrderConfirmModal()).toBeTrue();
       expect(toast.warning).not.toHaveBeenCalled();
+      expect(taxConfirm.askHasVat).not.toHaveBeenCalled();
+    });
+
+    describe('nadie dijo si lleva IVA', () => {
+      beforeEach(() => {
+        cart.currentState = makeState({ has_vat: false });
+        cart.setHasVat.and.callFake((v: boolean) => {
+          cart.currentState = { ...cart.currentState, has_vat: v, vat_declared: true };
+        });
+      });
+
+      it('«Crear orden» y «Crear + Recibir» preguntan; cerrar sin responder no avanza', () => {
+        component.onSubmitOrder();
+        component.onCreateAndReceive();
+        expect(taxConfirm.askHasVat).toHaveBeenCalledTimes(2);
+        expect(cart.setHasVat).not.toHaveBeenCalled();
+        expect(component.showOrderConfirmModal()).toBeFalse();
+      });
+
+      it('confirmar el wizard también pregunta y no crea la orden', () => {
+        component.onOrderConfirmed();
+        expect(taxConfirm.askHasVat).toHaveBeenCalledTimes(1);
+        expect(poService.createPurchaseOrder).not.toHaveBeenCalled();
+      });
+
+      it('«No lleva IVA» lo guarda y abre el wizard', () => {
+        taxConfirm.askHasVat.and.returnValue(of(false));
+        component.onSubmitOrder();
+        expect(cart.setHasVat).toHaveBeenCalledOnceWith(false);
+        expect(component.showOrderConfirmModal()).toBeTrue();
+      });
+
+      it('«Sí» con líneas sin tasa pide la tasa; con tasa, abre el wizard', () => {
+        taxConfirm.askHasVat.and.returnValue(of(true));
+        component.onSubmitOrder();
+        expect(component.showOrderConfirmModal()).toBeFalse();
+        expect(toast.warning).toHaveBeenCalledOnceWith('Confirma el impuesto de 1 línea');
+
+        cart.currentState = makeState({ has_vat: false, items: [{ id: 'a', tax_rate: 19 }] });
+        component.onSubmitOrder();
+        expect(component.showOrderConfirmModal()).toBeTrue();
+      });
+
+      it('en celular, «Sí» con líneas sin tasa abre el carrito', () => {
+        // Vista gráfica en celular: el carrito vive en su propia ventana.
+        Object.defineProperty(component, 'usesMobileCart', { value: () => true });
+        taxConfirm.askHasVat.and.returnValue(of(true));
+        component.onSubmitOrder();
+        expect(component.showCartModal()).toBeTrue();
+      });
     });
 
     it('sin líneas pendientes no bloquea aunque has_vat esté encendido', () => {
@@ -266,6 +320,7 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
     function lineState(total: number): any {
       return makeState({
         has_vat: false,
+        vat_declared: true,
         orderDate: new Date('2026-10-13'),
         summary: { subtotal: total, tax_amount: 0, total },
         items: [{ id: 'a', product: { id: 7 }, quantity: 3, unit_cost: total / 3, tax_rate: 0 }],
@@ -428,6 +483,7 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
       cart.clearCart = jasmine.createSpy('clearCart').and.returnValue(of(null));
       cart.currentState = makeState({
         has_vat: false,
+        vat_declared: true,
         orderDate: new Date('2026-11-20'),
         summary: { subtotal: N * 1000, tax_amount: 0, total: N * 1000 },
         items: Array.from({ length: N }, (_, i) => cartLine(i)),

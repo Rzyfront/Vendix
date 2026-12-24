@@ -210,6 +210,11 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
       import('../templates/print/print-templates-list.page').then((c) => c.PrintTemplatesListPage),
   }),
   page({
+    path: 'impresoras',
+    loadComponent: () =>
+      import('../../tools/vendix-print/vendix-print.page').then((c) => c.VendixPrintPage),
+  }),
+  page({
     path: 'plantillas-correo',
     loadComponent: () =>
       import('../templates/email/email-templates-list.page').then((c) => c.EmailTemplatesListPage),

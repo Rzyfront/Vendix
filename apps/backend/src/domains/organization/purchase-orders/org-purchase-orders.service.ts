@@ -15,6 +15,7 @@ import { PurchaseOrdersService } from '../../store/orders/purchase-orders/purcha
 import { PURCHASE_UOM_RELATIONS_SELECT } from '../../store/orders/purchase-orders/purchase-uom-factor.util';
 import { CreatePurchaseOrderDto } from '../../store/orders/purchase-orders/dto/create-purchase-order.dto';
 import { ReceivePurchaseOrderDto } from '../../store/orders/purchase-orders/dto/receive-purchase-order.dto';
+import { ConfirmLineTaxesDto } from '../../store/orders/purchase-orders/dto/confirm-line-taxes.dto';
 
 import { OrgPurchaseOrderQueryDto } from './dto/org-purchase-order-query.dto';
 import { CreateOrgPurchaseOrderDto } from './dto/create-org-purchase-order.dto';
@@ -497,6 +498,14 @@ export class OrgPurchaseOrdersService {
     const anchorStoreId = await this.resolveAnchorStoreForPO(po);
     return this.runWithStoreContext(anchorStoreId, () =>
       this.storePurchaseOrders.approve(id),
+    );
+  }
+
+  async confirmLineTaxes(id: number, dto: ConfirmLineTaxesDto) {
+    const po = await this.loadPurchaseOrderForOrg(id);
+    const anchorStoreId = await this.resolveAnchorStoreForPO(po);
+    return this.runWithStoreContext(anchorStoreId, () =>
+      this.storePurchaseOrders.confirmLineTaxes(id, dto.lines),
     );
   }
 

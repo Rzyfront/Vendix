@@ -210,6 +210,16 @@ describe('OperationalNoticesListener', () => {
     expect(call(n, 0)[1]).toBe('purchase_order_created');
     expect(call(n, 0)[3]).toContain('pendiente de aprobación');
     expect(call(n, 1)[3]).not.toContain('pendiente de aprobación');
+    expect(call(n, 1)[3]).not.toContain('IVA');
+  });
+
+  it('purchase_order.created says the VAT answer is missing before it can be approved', async () => {
+    const n = make();
+    await n.listener.handlePurchaseOrderCreated({
+      store_id: 3, purchase_order_id: 8, order_number: 'OC-8', total_amount: 5000, pending_approval: false, tax_unconfirmed: true,
+    });
+    expect(call(n)[3]).toContain('falta confirmar si lleva IVA para aprobarla');
+    expect(call(n)[3]).not.toContain('pendiente de aprobación');
   });
 
   it('purchase_order.received tells a partial reception from a total one', async () => {
