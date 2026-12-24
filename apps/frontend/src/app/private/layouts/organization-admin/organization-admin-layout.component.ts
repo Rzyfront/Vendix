@@ -229,7 +229,11 @@ export class OrganizationAdminLayoutComponent {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
     // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
-    inject(PanelHistoryService).attach('organization', this.destroyRef);
+    // El entorno de Aliado usa este mismo layout: su camino no se mezcla con el de Organización.
+    inject(PanelHistoryService).attach(
+      this.layoutConfig ? 'api-partner' : 'organization',
+      this.destroyRef,
+    );
 
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
     // la página, el checkout del plan elegido se abre aquí (una sola vez).

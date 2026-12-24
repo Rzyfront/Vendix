@@ -314,7 +314,8 @@ describe('PanelHistoryService (QUI-1374)', () => {
 
   it('devuelve la posición de la pantalla anterior', async () => {
     const fixture = TestBed.createComponent(App);
-    document.body.append(fixture.nativeElement);
+    // El servicio usa el primer <main> de la página: el de esta prueba, aunque otra dejara uno suelto.
+    document.body.prepend(fixture.nativeElement);
     await open('/admin/ordenes');
     const main = document.querySelector('main')!;
     main.scrollTop = 320;

@@ -216,10 +216,10 @@ const PRINT_BODY_CLASS = 'production-list-printing';
           <app-button
             variant="ghost"
             size="sm"
-            (clicked)="panelHistory.back('/admin/scheduled-orders/day', { explicit: true })"
+            (clicked)="panelHistory.back('/admin/scheduled-orders/day')"
           >
             <app-icon slot="icon" name="arrow-left" [size]="16"></app-icon>
-            Lista de producción
+            Volver
           </app-button>
           <input
             type="date"

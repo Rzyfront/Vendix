@@ -1381,6 +1381,7 @@ jobs:
           --include='**/shared/components/date-range-picker/date-range-picker.component.spec.ts'
           --include='**/shared/services/list-url-state.service.spec.ts'
           --include='**/shared/services/panel-history.service.spec.ts'
+          --include='**/core/app-update/unsaved-work.service.spec.ts'
           --include='**/store/list-return-filters.spec.ts'
           --include='**/store/payment-center/pages/payment-center-pages.spec.ts'
           --include='**/store/customers/components/customer-list/customer-list.component.spec.ts'

@@ -22,3 +22,5 @@ Crítico: `shared/services/panel-history.service.ts` (nuevo), `sticky-header`, l
 - L1: se mueve por el historial del navegador con el salto exacto, no con `history.back()`; así el botón del celular y el del panel comparten camino.
 - L2: un formulario abierto y dejado sin guardar hacia otra pantalla distinta de la que lo abrió sigue contando como pantalla anterior.
 - L3: los botones que nombran un sitio («Volver a Comercios») siguen yendo a ese sitio; los demás dicen «Volver».
+- L4 (corrección 1): «Devoluciones y cancelaciones» guarda período, filtros, pestaña y página en la URL. «Cuentas» y «Lista de producción» pasan a «Volver» (T41); solo «Habilitaciones» y «Volver a <carpeta>» nombran su destino, porque suben un nivel dentro del módulo.
+- L5 (corrección 1): los envíos que solo validan o previsualizan no cuentan como guardado; Aliado y Organización se registran como entornos distintos.

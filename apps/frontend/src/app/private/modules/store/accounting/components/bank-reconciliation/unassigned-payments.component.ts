@@ -115,10 +115,11 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
           <app-button
             variant="outline"
             size="sm"
-            (clicked)="navigateToAccounts()"
+            ariaLabel="Volver"
+            (clicked)="goBack()"
           >
             <app-icon name="arrow-left" [size]="16" slot="icon"></app-icon>
-            <span class="hidden sm:inline">Cuentas</span>
+            <span class="hidden sm:inline">Volver</span>
           </app-button>
         </app-list-search-bar>
 
@@ -410,7 +411,7 @@ export class UnassignedPaymentsComponent {
     this.loadPayments();
   }
 
-  navigateToAccounts(): void {
+  goBack(): void {
     this.reconciliationService
       .getCapabilities()
       .pipe(
@@ -419,7 +420,7 @@ export class UnassignedPaymentsComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((enabled) =>
-        this.panelHistory.back(bankReconciliationPath(enabled), { explicit: true }),
+        this.panelHistory.back(bankReconciliationPath(enabled)),
       );
   }
 

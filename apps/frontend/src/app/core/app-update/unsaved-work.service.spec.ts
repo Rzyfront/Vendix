@@ -116,4 +116,22 @@ describe('UnsavedWorkService (QUI-1332)', () => {
     expect(work.hasMutationInFlight()).toBeFalse();
     backend.expectOne('/lista');
   });
+
+  it('validar o previsualizar no cuenta como guardar (QUI-1374)', () => {
+    const http = TestBed.inject(HttpClient);
+    const backend = TestBed.inject(HttpTestingController);
+    const post = (url: string) => {
+      http.post(url, {}).subscribe();
+      backend.expectOne(url).flush({});
+    };
+    for (const url of ['/store/invoicing/validate-draft', '/store/orders/5/split/preview',
+      '/store/service-plans/3/quote', '/store/shipping/calculate?store_id=7']) {
+      post(url);
+      expect(work.savedAt).withContext(url).toBe(0);
+      expect(work.hasMutationInFlight()).withContext(url).toBeFalse();
+    }
+    // Validar una factura ya creada sí cambia su estado.
+    post('/store/invoicing/9/validate');
+    expect(work.savedAt).toBeGreaterThan(0);
+  });
 });
