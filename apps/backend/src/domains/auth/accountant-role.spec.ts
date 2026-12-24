@@ -25,6 +25,7 @@ const ADDED_LATER = [
   // T37.5 y T37.7: aprueba impuestos en lista y ajustes de la conciliación.
   'store:accounting:bank_reconciliation:approve_adjustments',
   'store:products:taxes:approve',
+  'store:attendance:self',
 ];
 const EXPECTED: string[] = [
   // Lectura
@@ -397,7 +398,10 @@ describe('C5 · rol accountant', () => {
     ['supervisor', SUPERVISOR_SNAPSHOT],
     ['employee', EMPLOYEE_SNAPSHOT],
   ])('%s queda exactamente como en origin/develop', (role, snapshot) => {
-    expect([...held[role]].sort()).toEqual([...snapshot].sort());
+    expect([...held[role]].sort()).toEqual(
+      // QUI-1375: cada persona ve sus asistencias.
+      [...snapshot, 'store:attendance:self'].sort(),
+    );
   });
 
   it('fiscal_supervisor, supervisor y employee siguen sin lo decidido el 12-dic', () => {

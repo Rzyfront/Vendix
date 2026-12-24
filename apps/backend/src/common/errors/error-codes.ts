@@ -1120,6 +1120,62 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'The actor cannot close sessions of a higher-ranked person',
   },
+  // QUI-1375 — Asistencia del personal
+  ATTENDANCE_DISABLED_001: {
+    code: 'ATTENDANCE_DISABLED_001',
+    httpStatus: 409,
+    devMessage: 'Attendance is turned off in this store',
+  },
+  ATTENDANCE_NOT_REQUIRED_001: {
+    code: 'ATTENDANCE_NOT_REQUIRED_001',
+    httpStatus: 403,
+    devMessage: 'This person does not have to mark attendance in this store',
+  },
+  ATTENDANCE_CLOSED_001: {
+    code: 'ATTENDANCE_CLOSED_001',
+    httpStatus: 409,
+    devMessage: 'Check-in is not open right now',
+  },
+  ATTENDANCE_CONSENT_001: {
+    code: 'ATTENDANCE_CONSENT_001',
+    httpStatus: 409,
+    devMessage: 'The current location notice has not been accepted',
+  },
+  ATTENDANCE_LOCATION_REQUIRED_001: {
+    code: 'ATTENDANCE_LOCATION_REQUIRED_001',
+    httpStatus: 400,
+    devMessage: 'A device location is required to mark',
+  },
+  ATTENDANCE_LOW_ACCURACY_001: {
+    code: 'ATTENDANCE_LOW_ACCURACY_001',
+    httpStatus: 422,
+    devMessage: 'The location is stale or not accurate enough to decide',
+  },
+  ATTENDANCE_OUT_OF_RANGE_001: {
+    code: 'ATTENDANCE_OUT_OF_RANGE_001',
+    httpStatus: 422,
+    devMessage: 'The location is outside the store range',
+  },
+  ATTENDANCE_NOT_OPEN_001: {
+    code: 'ATTENDANCE_NOT_OPEN_001',
+    httpStatus: 409,
+    devMessage: 'There is no open attendance to check out',
+  },
+  ATTENDANCE_SETTINGS_001: {
+    code: 'ATTENDANCE_SETTINGS_001',
+    httpStatus: 400,
+    devMessage: 'The attendance settings are not valid',
+  },
+  ATTENDANCE_CORRECTION_001: {
+    code: 'ATTENDANCE_CORRECTION_001',
+    httpStatus: 400,
+    devMessage: 'The attendance correction is not valid',
+  },
+  ATTENDANCE_NOT_FOUND_001: {
+    code: 'ATTENDANCE_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'The attendance resource does not exist in this store',
+  },
   AUTH_TOKEN_001: {
     code: 'AUTH_TOKEN_001',
     httpStatus: 401,

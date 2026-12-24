@@ -19,6 +19,7 @@ describe('Hotel default roles (H0.5)', () => {
     it('Recepcionista carries every permission of the front-desk workflow', () => {
       expect([...LODGING_ROLE_PERMISSIONS[RECEPTIONIST_ROLE]].sort()).toEqual(
         [
+          'store:attendance:self',
           'store:brands:read',
           'store:categories:read',
           'store:customers:create',
@@ -55,6 +56,7 @@ describe('Hotel default roles (H0.5)', () => {
 
     it('Camarera carries the housekeeping workflow and nothing with money', () => {
       expect([...LODGING_ROLE_PERMISSIONS[HOUSEKEEPER_ROLE]].sort()).toEqual([
+        'store:attendance:self',
         'store:lodging:housekeeping:operate',
         'store:lodging:housekeeping:read',
         'store:lodging:inventory:read',
