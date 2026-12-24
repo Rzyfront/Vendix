@@ -1105,6 +1105,21 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
     });
   });
 
+  it('etapa 10: una tabla a la que la retención ya quitó los encabezados (u2-11) no enseña nada a la caché', async () => {
+    await withTwoStores(async (h) => {
+      const cascade = { rememberConfirmed: jest.fn(async () => undefined) };
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')], { cascade });
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      await h.tx.$executeRawUnsafe(`UPDATE import_sources SET format_class = 'sheet' WHERE run_id = $1`, run.id);
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET column_map = '[{"column_index": 0, "field": "sku"}]'::jsonb WHERE id = $1`,
+        tables[0],
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(cascade.rememberConfirmed).not.toHaveBeenCalled();
+    });
+  });
+
   it('barrera de entrada: un job que no es dueño del run no escribe', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);

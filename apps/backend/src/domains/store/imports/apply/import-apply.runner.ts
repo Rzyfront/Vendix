@@ -2056,6 +2056,8 @@ export class ImportApplyRunner {
           const columns = (p.table.column_map as Record<string, unknown>[]).filter(
             (c) => typeof c?.column_index === 'number' && Number.isSafeInteger(c.column_index) && Number(c.column_index) >= 0,
           );
+          // The retention already removed the headers (u2-11): nothing to learn.
+          if (!columns.some((c) => typeof c.header === 'string')) return [];
           // Headers by column index (the cache pairs `column_index` with them).
           const headers: string[] = [];
           for (const c of columns) headers[Number(c.column_index)] = String(c.header ?? '');
