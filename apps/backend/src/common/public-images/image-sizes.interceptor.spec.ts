@@ -5,8 +5,8 @@ const BUCKET = 'test-bucket';
 const signed = (key: string) => `https://${BUCKET}.s3.us-east-1.amazonaws.com/${key}?X-Amz-Signature=abc`;
 const SIZES = { base: 'https://img.example.com/img/h/', widths: [160, 480], width: 1200, height: 800 };
 
-function run(body: unknown, { base_url = 'https://img.example.com' as string | null, describe: found = new Map([['p/a.webp', SIZES]]), sse = false } = {}) {
-  const images = { config: { base_url }, describe: jest.fn(async (keys: Iterable<string>) => { [...keys]; return found; }) };
+function run(body: unknown, { base_url = 'https://img.example.com' as string | null, describe: found = new Map([['p/a.webp', SIZES]]), sse = false, fails = false } = {}) {
+  const images = { config: { base_url }, describe: jest.fn(async (keys: Iterable<string>) => { [...keys]; if (fails) throw new Error('base caída'); return found; }) };
   const interceptor = new ImageSizesInterceptor(images as any, { getBucketName: () => BUCKET } as any);
   const handler = () => undefined;
   if (sse) Reflect.defineMetadata('__sse__', true, handler);
@@ -48,8 +48,6 @@ describe('ImageSizesInterceptor', () => {
 
   it('si la consulta falla, la respuesta sale como antes', async () => {
     const body = { image_url: signed('p/a.webp') };
-    const { images, result } = run(body);
-    images.describe.mockRejectedValue(new Error('base caída'));
-    expect(await result).toBe(body);
+    expect(await run(body, { fails: true }).result).toBe(body);
   });
 });

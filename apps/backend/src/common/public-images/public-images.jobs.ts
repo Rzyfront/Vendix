@@ -69,7 +69,8 @@ export class PublicImagesProcessor extends WorkerHost {
   }
 
   async process(job: Job<{ key: string }>): Promise<string> {
-    return (await this.images.generate(job.data.key)).status;
+    // `force`: si la subida reemplazó un archivo en la misma ruta, la copia cambia.
+    return (await this.images.generate(job.data.key, { force: true })).status;
   }
 }
 

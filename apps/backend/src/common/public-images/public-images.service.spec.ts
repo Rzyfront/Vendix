@@ -1,4 +1,4 @@
-import { PublicImagesListener } from './public-images.jobs';
+import { PublicImagesListener, PublicImagesProcessor } from './public-images.jobs';
 import { IMAGE_SIZES_RECIPE } from './image-sizes';
 import { PublicImagesService } from './public-images.service';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -49,6 +49,20 @@ describe('PublicImagesService', () => {
     expect(await service.generate(KEY)).toEqual({ status: 'ready' });
     expect(s3.uploadPublicImage).toHaveBeenCalledTimes(written);
     expect(s3.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('una foto reemplazada en la misma ruta cambia de enlace y la anterior se borra', async () => {
+    const { service, s3, rows } = setup();
+    await service.generate(KEY);
+    const old = rows.get(KEY).hash;
+    s3.downloadFile.mockResolvedValueOnce(
+      await sharp({ create: { width: 300, height: 300, channels: 3, background: '#3a3' } }).webp().toBuffer(),
+    );
+    expect(await new PublicImagesProcessor(service).process({ data: { key: KEY } } as any)).toBe('created');
+    expect(rows.get(KEY).hash).not.toBe(old);
+    expect(s3.deleteFile.mock.calls.map(([key]) => key)).toEqual(
+      [160, 320, 480, 800, 900].map((w) => `public/img/${old}/${w}.webp`),
+    );
   });
 
   it('un comprobante no se lee ni se publica', async () => {

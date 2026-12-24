@@ -77,13 +77,11 @@ export class PublicImagesService {
   ): Promise<GenerateResult> {
     const image = classifyPublicImage(key, options);
     if (!image) return { status: 'skipped', reason: 'fuera de la lista permitida' };
-    if (!options.force) {
-      const row = await this.prisma.public_image_sizes.findUnique({
-        where: { source_key: key },
-        select: { recipe: true },
-      });
-      if (row?.recipe === IMAGE_SIZES_RECIPE) return { status: 'ready' };
-    }
+    const previous = await this.prisma.public_image_sizes.findUnique({
+      where: { source_key: key },
+      select: { recipe: true, hash: true, widths: true },
+    });
+    if (!options.force && previous?.recipe === IMAGE_SIZES_RECIPE) return { status: 'ready' };
 
     let source: Buffer;
     try {
@@ -115,6 +113,11 @@ export class PublicImagesService {
         create: { source_key: key, ...data },
         update: data,
       });
+      // La foto reemplazada no debe seguir pública. Si solo cambió la receta se
+      // conserva: puede haber páginas abiertas que aún la usan.
+      if (previous && previous.recipe === data.recipe && previous.hash !== data.hash) {
+        await this.deleteSizes(previous);
+      }
       return {
         status: 'created',
         source_bytes: source.length,
@@ -136,6 +139,10 @@ export class PublicImagesService {
     });
     if (!row) return;
     await this.prisma.public_image_sizes.deleteMany({ where: { source_key: key } });
+    await this.deleteSizes(row);
+  }
+
+  private async deleteSizes(row: { hash: string; widths: number[] }): Promise<void> {
     const results = await Promise.allSettled(
       row.widths.map((width) =>
         this.s3.deleteFile(`${PUBLIC_IMAGE_PREFIX}${row.hash}/${width}.webp`),
