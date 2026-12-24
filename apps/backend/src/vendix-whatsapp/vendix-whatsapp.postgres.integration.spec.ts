@@ -207,6 +207,19 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
   const announce = (order_id: number, store_id = store) =>
     outbox.enqueue({ store_id, type: 'new_order', flow_key: 'new_order', data: { order_id } });
 
+  /** Un ciclo del envío, aunque el reloj de la base vaya unos milisegundos atrás. */
+  const dispatch = async () => {
+    await db.notification_deliveries.updateMany({
+      where: {
+        channel: 'vendix_whatsapp',
+        status: 'pending',
+        next_attempt_at: { lte: new Date(Date.now() + 1000) },
+      },
+      data: { next_attempt_at: new Date(Date.now() - 60_000) },
+    });
+    return job.dispatchBatch();
+  };
+
   const deliveries = (user_id: number) =>
     db.notification_deliveries.findMany({
       where: { user_id, channel: 'vendix_whatsapp' },
@@ -475,8 +488,8 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       const order = await createOrder();
       expect(await announce(order.id)).toBe(1);
       expect(await announce(order.id)).toBe(0);
-      await job.dispatchBatch();
-      await job.dispatchBatch();
+      await dispatch();
+      await dispatch();
 
       expect(notices()).toHaveLength(1);
       const [message, channel] = notices()[0];
@@ -504,7 +517,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         await wants(user);
         expect([label, await announce((await createOrder()).id)]).toEqual([label, 1]);
         await change(user);
-        await job.dispatchBatch();
+        await dispatch();
         expect([label, (await deliveries(user))[0].status]).toEqual([label, 'skipped']);
         await db.platform_whatsapp_preferences.deleteMany({ where: { user_id: user } });
         flow = { ...flow, enabled: true };
@@ -564,7 +577,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         flow_key: 'low_stock',
         data: { product_id: product.id, quantity: 3 },
       });
-      await job.dispatchBatch();
+      await dispatch();
       expect(notices().map(([m]) => m.template.variables[1])).toEqual(['quedan 3 unidades de Camisa']);
       const held = (await deliveries(laura)).filter((d) => d.error === HELD_BY_QUIET_HOURS);
       expect(held).toHaveLength(2);
@@ -575,7 +588,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         where: { id: { in: held.map((d) => d.id) } },
         data: { next_attempt_at: new Date(Date.now() - 24 * 3_600_000) },
       });
-      await job.dispatchBatch();
+      await dispatch();
       expect(notices()).toHaveLength(2);
       expect(notices()[1][0].template).toMatchObject({
         name: VENDIX_WHATSAPP_TEMPLATES.digest.name,
@@ -592,18 +605,18 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
 
       meta.send.mockResolvedValueOnce(failure('TIMEOUT', false));
       await announce((await createOrder()).id);
-      await job.dispatchBatch();
+      await dispatch();
       expect((await deliveries(laura))[0].status).toBe('failed');
       expect((await usage.view(store)).messages).toBe(1);
 
       meta.send.mockResolvedValueOnce(failure('RATE_LIMITED', true));
       await announce((await createOrder()).id);
-      await job.dispatchBatch();
+      await dispatch();
       const [, second] = await deliveries(laura);
       expect(second).toMatchObject({ status: 'pending', attempts: 1 });
       expect((await usage.view(store)).messages).toBe(1);
       await db.notification_deliveries.update({ where: { id: second.id }, data: { next_attempt_at: new Date(0) } });
-      await job.dispatchBatch();
+      await dispatch();
       expect((await deliveries(laura))[1].status).toBe('sent');
       expect((await usage.view(store)).messages).toBe(2);
     });
@@ -615,7 +628,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       await templates.applyMetaUpdate({ ...template, category: 'MARKETING' });
       try {
         await announce((await createOrder()).id);
-        await job.dispatchBatch();
+        await dispatch();
         expect(notices()).toHaveLength(0);
       } finally {
         await templates.applyMetaUpdate({ ...template, category: 'UTILITY' });
@@ -630,7 +643,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         where: { user_id: laura },
         data: { created_at: new Date(Date.now() - 25 * 3_600_000) },
       });
-      await job.dispatchBatch();
+      await dispatch();
       expect((await deliveries(laura))[0].status).toBe('skipped');
     });
   });
@@ -652,7 +665,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       await connect(laura, newPhone());
       await wants(laura);
       for (let i = 0; i < 3; i++) await announce((await createOrder()).id);
-      await job.dispatchBatch();
+      await dispatch();
       expect(notices()).toHaveLength(1);
       expect((await deliveries(laura)).map((d) => d.status).sort()).toEqual(['sent', 'skipped', 'skipped']);
       expect(admins.createForStoreAdmins).toHaveBeenCalledTimes(1);
@@ -663,7 +676,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       await connect(laura, newPhone());
       await wants(laura);
       await announce((await createOrder()).id);
-      await job.dispatchBatch();
+      await dispatch();
       const sent = await db.platform_whatsapp_messages.findFirstOrThrow({
         where: { store_id: store, kind: 'notice:new_order' },
       });
@@ -689,7 +702,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     await wants(laura);
     const order = await createOrder();
     await announce(order.id);
-    await job.dispatchBatch();
+    await dispatch();
     const token = notices()[0][0].template.buttons[0].value;
     const controller = new VendixWhatsappLinkController(prisma, env as never);
     expect(await controller.detail(token)).toMatchObject({ url: `https://${hostname}/admin/orders/${order.id}` });
