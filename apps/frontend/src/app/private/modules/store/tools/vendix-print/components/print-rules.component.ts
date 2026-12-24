@@ -73,7 +73,7 @@ const COPIES = [
           <ul class="mt-3 divide-y divide-border border-t border-border">
             @for (row of group.rows; track row.key) {
               <li
-                class="grid gap-2 py-3 md:grid-cols-[1fr_16rem_14rem] md:items-center"
+                class="grid gap-2 py-3 lg:grid-cols-[1fr_22rem_17rem] lg:items-center"
                 [attr.data-testid]="'rule-' + row.key"
               >
                 <span class="break-words text-sm font-semibold text-text-primary">{{ row.label }}</span>

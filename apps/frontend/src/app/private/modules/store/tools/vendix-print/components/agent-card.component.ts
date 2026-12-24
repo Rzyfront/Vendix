@@ -28,6 +28,7 @@ const PAPER_WIDTHS = [80, 58];
 @Component({
   selector: 'app-print-agent-card',
   standalone: true,
+  host: { class: 'block' },
   imports: [
     BadgeComponent,
     ButtonComponent,
