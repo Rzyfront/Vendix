@@ -55,6 +55,7 @@ import {
   type StagingRowUpdate,
   type StagingRunRecord,
   type StagingTableRecord,
+  type ImportTargetCard,
 } from './staging.types';
 
 /** Minimal handler surface the validation needs (registry entries, F0 or v2). */
@@ -70,6 +71,18 @@ interface ValidatingHandler {
       decisions?: Partial<Record<ImportDecisionKind, string>>;
     },
   ): Promise<ImportRowValidation[]>;
+  /**
+   * Cards the target decides about its own table, and their kinds. Opened,
+   * refreshed or withdrawn after every validation. A target that lists
+   * `reactivate_inactive` also decides its inactive records by itself.
+   */
+  decisionKinds?: readonly ImportDecisionKind[];
+  decisionCards?(scope: {
+    table_id: string;
+    run_id?: number;
+    movement?: MovementKind;
+    decisions?: Partial<Record<ImportDecisionKind, string>>;
+  }): Promise<readonly ImportTargetCard[]>;
 }
 
 interface TableValidationContext {
@@ -210,6 +223,7 @@ export class ImportStagingValidationService {
       personInactive += await this.validatePage(ctx, rows);
     });
     await this.syncReactivationCard(ctx, personInactive, true);
+    await this.syncTargetCards(ctx);
 
     // 5. Homonyms inside the file, in the order of its sheets and rows, among
     //    the rows that will be created (§18.4.1, R21-6): decided here once,
@@ -301,6 +315,7 @@ export class ImportStagingValidationService {
       personInactive += await this.validatePage(ctx, page);
     }
     await this.syncReactivationCard(ctx, personInactive, false);
+    await this.syncTargetCards(ctx);
     return all.map((r) => r.id);
   }
 
@@ -325,6 +340,11 @@ export class ImportStagingValidationService {
     await this.markHomonyms(run, tables, rows);
   }
 
+  /** The card is one the module of the table opens: its answer changes the rows. */
+  isTargetCard(table: StagingTableRecord, kind: string): boolean {
+    return (this.handlerOf(table)?.decisionKinds as readonly string[] | undefined)?.includes(kind) ?? false;
+  }
+
   // ─── Steps ──────────────────────────────────────────────────────────────
 
   private async contextOf(run: StagingRunRecord, tableId: bigint): Promise<TableValidationContext> {
@@ -337,6 +357,7 @@ export class ImportStagingValidationService {
     const target = table.target_key && isImportTargetKey(table.target_key) ? table.target_key : null;
     const handler = this.handlerOf(table);
     const existing = this.existingOf(table);
+    const decidesInactive = this.isTargetCard(table, 'reactivate_inactive');
     const mapped = readColumnMap(table.column_map)
       .filter((e) => !!e.field)
       .map((e) => ({ ref: entryRef(e), field: e.field as string }))
@@ -352,7 +373,7 @@ export class ImportStagingValidationService {
       handler,
       // With the rule of the repeated rows a record of the store, archived or
       // not, is never reactivated nor updated by the table.
-      lookup: !ignored && target && !existing ? (IMPORT_LOOKUPS[target] ?? null) : null,
+      lookup: !ignored && target && !existing && !decidesInactive ? (IMPORT_LOOKUPS[target] ?? null) : null,
       existing,
       notices: new Map(),
       decisions: await this.decisions.resolvedOf(run.id, tableId),
@@ -836,6 +857,20 @@ export class ImportStagingValidationService {
     if (!ctx.lookup) return row.existing_id;
     const hit = ctx.hits.get(Number(row.id));
     return hit && !hit.inactive ? hit.id : null;
+  }
+
+  /** Cards of the target over the whole table; the ones that no longer apply are withdrawn. */
+  private async syncTargetCards(ctx: TableValidationContext): Promise<void> {
+    const { handler, run, table } = ctx;
+    if (!handler?.decisionCards) return;
+    const cards = await handler.decisionCards(this.scopeOf(ctx));
+    for (const { kind, impact, options, message, details } of cards) {
+      await this.decisions.ensure(run, { kind, table_id: table.id, impact, options, details: { ...details, message } });
+    }
+    const open = new Set(cards.map((card) => card.kind));
+    for (const kind of handler.decisionKinds ?? []) {
+      if (!open.has(kind)) await this.decisions.obsolete(run.id, table.id, kind);
+    }
   }
 
   /**

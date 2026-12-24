@@ -791,6 +791,41 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(row.data.__reactivate).toEqual({ is_active: true });
       expect(fresh(w, run).status).toBe('ready');
     });
+
+    it('tarjetas propias del módulo: se abren al validar, responder revalida y la que ya no aplica se retira', async () => {
+      const options = [{ value: 'create', label: 'Crear' }, { value: 'omit', label: 'Omitir' }];
+      const decisionCards = jest.fn(async (scope: any) =>
+        scope.decisions?.puc_existing_conflict
+          ? [{ kind: 'puc_existing_conflict', impact: 'high', message: 'Ya existe', options, details: {} }]
+          : [
+              { kind: 'puc_existing_conflict', impact: 'high', message: 'Ya existe', options, details: {} },
+              { kind: 'puc_intermediate', impact: 'high', message: 'Se crearán 3 cuentas intermedias', options, details: { count: 3 } },
+            ],
+      );
+      const puc = { ...accounts, decisionKinds: ['puc_existing_conflict', 'puc_intermediate', 'reactivate_inactive'], decisionCards };
+      const w = build({ handlers: [products, puc as any] });
+      inactive(w);
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja general']], {
+        target_key: 'chart_of_accounts',
+        movement: 'chart_upsert',
+        column_map: ACCOUNT_MAP,
+      });
+      const cards = () => w.db.rows('import_decisions', { run_id: run.id });
+      expect(cards().map((c: any) => [c.kind, c.status, c.table_id])).toEqual([
+        ['puc_existing_conflict', 'open', tableId],
+        ['puc_intermediate', 'open', tableId],
+      ]);
+      expect(cards()[1].suggested.details).toMatchObject({ count: 3, message: 'Se crearán 3 cuentas intermedias' });
+      expect(fresh(w, run).status).toBe('needs_input');
+
+      const asked = decisionCards.mock.calls.length;
+      await asUser(AUTHOR, () => w.staging.decide(run.public_id, cards()[0].id, { revision: fresh(w, run).revision, value: 'create' }));
+      expect(decisionCards.mock.calls.length).toBeGreaterThan(asked);
+      expect(decisionCards.mock.calls.at(-1)![0].decisions).toMatchObject({ puc_existing_conflict: 'create' });
+      expect(cards().find((c: any) => c.kind === 'puc_existing_conflict')).toMatchObject({ status: 'resolved' });
+      expect(cards().find((c: any) => c.kind === 'puc_intermediate')?.status ?? 'obsolete').toBe('obsolete');
+      expect(fresh(w, run).status).toBe('ready');
+    });
   });
 
   // ─── Edit API ───────────────────────────────────────────────────────────

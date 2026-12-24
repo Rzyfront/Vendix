@@ -836,7 +836,7 @@ export class ImportStagingService {
             table.id,
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
-        } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
+        } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind) || this.validation.isTargetCard(table, card.kind)) {
           await this.validation.revalidateTable(bumped, table.id);
         }
       }

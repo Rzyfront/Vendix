@@ -74,6 +74,7 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   opening_exists: ['load_anyway'],
   opening_overlap: ['load_anyway'],
   auto_entries_overlap: ['import_anyway'],
+  puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
 };
 
