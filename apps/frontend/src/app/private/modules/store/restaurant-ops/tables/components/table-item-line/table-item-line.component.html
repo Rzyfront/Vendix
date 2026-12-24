@@ -5,7 +5,7 @@
     <div class="line__photo">
       <span class="line__thumb">
         @if (l.image && l.image !== brokenImage()) {
-          <img [src]="l.image" alt="" loading="lazy" decoding="async" (error)="brokenImage.set(l.image)" />
+          <img [appImage]="l.image" display="112px" alt="" loading="lazy" decoding="async" (error)="brokenImage.set(l.image)" />
         } @else {
           <app-icon name="image" [size]="20"></app-icon>
         }

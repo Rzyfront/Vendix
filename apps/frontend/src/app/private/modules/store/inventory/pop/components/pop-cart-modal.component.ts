@@ -20,11 +20,13 @@ import {
   popLineHasStockData,
   resolvePopLowStockThreshold,
 } from '../utils/low-stock-threshold.util';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 @Component({
   selector: 'app-pop-cart-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     FormsModule,
     IconComponent,
     TooltipComponent,
@@ -117,7 +119,8 @@ import {
                   <div class="item-image">
                     @if (item.product.image_url) {
                       <img
-                        [src]="item.product.image_url"
+                        [appImage]="item.product.image_url"
+                        display="112px"
                         [alt]="item.product.name"
                         (error)="handleImageError($event)"
                         />

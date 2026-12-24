@@ -1,8 +1,12 @@
-import { Directive, computed, input, signal } from '@angular/core';
-import { ImageSizes, coverWidth, imageSizeUrl, pickImageWidth } from '../utils/image-sizes.util';
-
-/** La firma del enlace cambia en cada respuesta; la foto es la misma. */
-const withoutSignature = (url: string) => url.split('?')[0];
+import { Directive, ElementRef, computed, inject, input, signal } from '@angular/core';
+import {
+  ImageSizes,
+  coverWidth,
+  imageSizeUrl,
+  knownImageSizes,
+  pickImageWidth,
+  withoutSignature,
+} from '../utils/image-sizes.util';
 
 /**
  * Pieza única para mostrar imágenes de la tienda:
@@ -11,6 +15,8 @@ const withoutSignature = (url: string) => url.split('?')[0];
  *
  * - Con tamaños livianos, el navegador baja solo el que necesita. Si no
  *   existen o no cargan, usa la miniatura (si se indicó) y luego la completa.
+ * - En el panel, el POS y las páginas públicas `imageSizes` sobra: los tamaños
+ *   llegan con cada respuesta y se buscan por el enlace.
  * - Reserva el espacio con las medidas reales. El fondo suave lo pone el marco.
  * - Carga al acercarse; `priority` es para la imagen principal de la página.
  *
@@ -31,7 +37,6 @@ const withoutSignature = (url: string) => url.split('?')[0];
     '[attr.srcset]': 'srcset()',
     '[attr.src]': 'src()',
     decoding: 'async',
-    '(error)': 'onError()',
   },
 })
 export class AppImageDirective {
@@ -61,7 +66,7 @@ export class AppImageDirective {
   private readonly failed = signal<ReadonlySet<string>>(new Set());
 
   protected readonly light = computed(() => {
-    const sizes = this.imageSizes();
+    const sizes = this.imageSizes() ?? knownImageSizes(this.appImage());
     return sizes?.widths?.length && !this.failed().has(sizes.base) ? sizes : null;
   });
 
@@ -88,9 +93,21 @@ export class AppImageDirective {
     return this.smallThumbnail() ?? this.appImage() ?? null;
   });
 
-  protected onError(): void {
+  constructor() {
+    // Antes que el `(error)` de la pantalla, que suele ocultar la foto: mientras
+    // quede otra versión por probar, para ella no ha fallado.
+    inject<ElementRef<HTMLImageElement>>(ElementRef).nativeElement.addEventListener(
+      'error',
+      (event) => this.onError(event),
+      { capture: true },
+    );
+  }
+
+  private onError(event: Event): void {
     const thumbnail = this.smallThumbnail();
     const culprit = this.light()?.base ?? (thumbnail && withoutSignature(thumbnail));
-    if (culprit) this.failed.update((failed) => new Set(failed).add(culprit));
+    if (!culprit) return;
+    if (this.appImage()) event.stopImmediatePropagation();
+    this.failed.update((failed) => new Set(failed).add(culprit));
   }
 }

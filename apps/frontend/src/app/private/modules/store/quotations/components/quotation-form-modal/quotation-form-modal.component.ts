@@ -46,6 +46,7 @@ import {
   estimateNetBase,
   parseTaxRateFraction,
 } from '../../../products/utils/product-tax-inclusive.util';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /**
  * Tasa de una línea para el ESTIMADO del modal (P1-1). El impuesto real lo
@@ -81,6 +82,7 @@ function taxEntriesFromAssignments(assignments: any[] | null | undefined): Quota
   selector: 'app-quotation-form-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     ReactiveFormsModule,
     ModalComponent,
     ButtonComponent,
@@ -340,7 +342,7 @@ function taxEntriesFromAssignments(assignments: any[] | null | undefined): Quota
                     >
                       <div class="flex items-center gap-2">
                         @if (product.image_url) {
-                          <img [src]="product.image_url" class="w-8 h-8 rounded object-cover flex-shrink-0" />
+                          <img [appImage]="product.image_url" display="112px" class="w-8 h-8 rounded object-cover flex-shrink-0" />
                         }
                         <div class="min-w-0 flex-1">
                           <span class="truncate block">{{ product.name }}</span>

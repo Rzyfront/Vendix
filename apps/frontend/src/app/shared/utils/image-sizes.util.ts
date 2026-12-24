@@ -93,3 +93,31 @@ export function logoSizes(
 ): ImageSizes | null {
   return sources.find((source) => !!url && source?.url === url && source.sizes)?.sizes ?? null;
 }
+
+/**
+ * Tamaños de las fotos que ya llegaron de la API, por enlace sin firma. Lo llena
+ * `imageSizesInterceptor`; así ninguna pantalla carga con un campo más ni lo
+ * reenvía al guardar.
+ */
+const KNOWN_SIZES = new Map<string, ImageSizes>();
+const KNOWN_LIMIT = 3000;
+
+/** La firma del enlace cambia en cada respuesta; la foto es la misma. */
+export const withoutSignature = (url: string): string => url.split('?')[0];
+
+export function rememberImageSizes(index: Record<string, ImageSizes>): void {
+  for (const [url, sizes] of Object.entries(index)) {
+    if (!sizes?.base || !sizes.widths?.length) continue;
+    // Al final de la fila: si se llena, salen primero las más viejas.
+    KNOWN_SIZES.delete(url);
+    KNOWN_SIZES.set(url, sizes);
+  }
+  for (const url of KNOWN_SIZES.keys()) {
+    if (KNOWN_SIZES.size <= KNOWN_LIMIT) break;
+    KNOWN_SIZES.delete(url);
+  }
+}
+
+export const knownImageSizes = (url: string | null | undefined): ImageSizes | null =>
+  // `?thumb=1` es otra imagen: una miniatura recortada.
+  url && !/[?&]thumb=1\b/.test(url) ? (KNOWN_SIZES.get(withoutSignature(url)) ?? null) : null;

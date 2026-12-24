@@ -1,6 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { IMAGE_DISPLAY, ImageSizes, coverDisplay, coverWidth, logoSizes, pickImageWidth, productImageSizes } from '../utils/image-sizes.util';
+import { IMAGE_DISPLAY, ImageSizes, coverDisplay, coverWidth, logoSizes, pickImageWidth, productImageSizes, rememberImageSizes } from '../utils/image-sizes.util';
 import { AppImageDirective } from './app-image.directive';
 
 const px = (n: number) => `data:image/gif;base64,R0lGODlhAQABAAAAACw=#${n}`;
@@ -9,7 +9,7 @@ const sizes = (base = 'https://img.invalid/img/a/'): ImageSizes => ({ base, widt
 @Component({
   standalone: true,
   imports: [AppImageDirective],
-  template: `<img [appImage]="full()" [thumbnail]="thumb()" [imageSizes]="light()" display="50vw" [coverRatio]="frame()" [fixedWidth]="fixed()" [priority]="priority()" alt="" />`,
+  template: `<img [appImage]="full()" [thumbnail]="thumb()" [imageSizes]="light()" display="50vw" [coverRatio]="frame()" [fixedWidth]="fixed()" [priority]="priority()" alt="" (error)="failures.set(failures() + 1)" />`,
 })
 class HostComponent {
   readonly full = signal<string | null>(px(2));
@@ -18,6 +18,7 @@ class HostComponent {
   readonly fixed = signal<number | null>(null);
   readonly priority = signal(false);
   readonly frame = signal<number | null>(null);
+  readonly failures = signal(0);
 }
 
 describe('AppImageDirective', () => {
@@ -108,12 +109,65 @@ describe('AppImageDirective', () => {
     });
   });
 
+  it('la pantalla se entera del fallo solo cuando ya no queda otra versión', () => {
+    host.light.set(sizes());
+    fixture.detectChanges();
+    fail();
+    fail();
+    expect(host.failures()).toBe(0);
+    expect(attr('src')).toBe(px(2));
+    fail();
+    expect(host.failures()).toBe(1);
+  });
+
+  it('sin `imageSizes`, usa los tamaños que llegaron con la respuesta', () => {
+    const photo = 'https://b.invalid/panel/pizza.webp';
+    rememberImageSizes({ [photo]: sizes('https://img.invalid/img/p/') });
+    host.thumb.set(null);
+    host.full.set(`${photo}?X-Amz-Signature=nueva`);
+    fixture.detectChanges();
+    expect(attr('srcset')).toContain('/img/p/160.webp 160w');
+    fail();
+    expect(attr('src')).toBe(`${photo}?X-Amz-Signature=nueva`);
+  });
+
   it('carga al acercarse, salvo la imagen principal', () => {
     expect([attr('loading'), attr('fetchpriority')]).toEqual(['lazy', null]);
     host.priority.set(true);
     fixture.detectChanges();
     expect([attr('loading'), attr('fetchpriority')]).toEqual(['eager', 'high']);
   });
+});
+
+@Component({
+  standalone: true,
+  imports: [AppImageDirective],
+  template: `
+    <div style="width: 200px">
+      @for (css of frames; track css) {
+        <img [src]="url" [class]="css" alt="" />
+        <img [appImage]="url" [imageSizes]="light()" [class]="css" alt="" />
+      }
+    </div>`,
+})
+class FramesHostComponent {
+  /** Marcos del POS, las listas y las páginas públicas. */
+  readonly frames = ['w-10 h-10 object-cover', 'w-14 h-14 object-contain', 'h-16 w-16 shrink-0 rounded-full object-cover', 'aspect-square w-full object-cover', 'aspect-video w-full object-cover', 'aspect-[4/3] w-full object-cover'];
+  readonly url = px(9);
+  readonly light = signal<ImageSizes | null>(null);
+}
+
+it('AppImageDirective no cambia el tamaño en pantalla, con o sin tamaños livianos', () => {
+  const fixture = TestBed.createComponent(FramesHostComponent);
+  for (const light of [null, sizes()]) {
+    fixture.componentInstance.light.set(light);
+    fixture.detectChanges();
+    const boxes = [...fixture.nativeElement.querySelectorAll('img')].map((img: HTMLImageElement) => [img.offsetWidth, img.offsetHeight]);
+    for (let i = 0; i < boxes.length; i += 2) {
+      expect(boxes[i][0]).toBeGreaterThan(0);
+      expect(boxes[i + 1]).withContext(fixture.componentInstance.frames[i / 2]).toEqual(boxes[i]);
+    }
+  }
 });
 
 describe('utilidades de tamaños', () => {

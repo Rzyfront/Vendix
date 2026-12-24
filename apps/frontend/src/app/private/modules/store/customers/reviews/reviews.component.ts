@@ -30,11 +30,13 @@ import {
 import { OrderReviewsListComponent } from './components/order-reviews-list/order-reviews-list.component';
 import { translateCustomerError } from '../utils/customer-error.translator';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 
 @Component({
   selector: 'app-reviews',
   standalone: true,
   imports: [
+    AppImageDirective,
     DecimalPipe,
     FormsModule,
     StatsComponent,
@@ -187,7 +189,8 @@ import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
           <div class="flex items-center gap-3">
             @if (review.products.image_url) {
               <img
-                [src]="review.products.image_url"
+                [appImage]="review.products.image_url"
+                display="112px"
                 [alt]="review.products.name"
                 class="h-12 w-12 rounded-lg object-cover"
               />

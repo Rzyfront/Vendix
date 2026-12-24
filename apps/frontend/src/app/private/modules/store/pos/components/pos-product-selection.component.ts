@@ -109,6 +109,8 @@ import {
   Brand,
   ProductCategory,
 } from '../../products/interfaces';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 /**
  * Minimal typed view of an active order-scope promotion, mapped from the
@@ -201,6 +203,7 @@ export function scannedPriceTierIdOf(product: {
   selector: 'app-pos-product-selection',
   standalone: true,
   imports: [
+    AppImageDirective,
     FormsModule,
     IconComponent,
     ButtonComponent,
@@ -485,7 +488,8 @@ export function scannedPriceTierIdOf(product: {
                 >
                   @if (product.image_url || product.image) {
                     <img
-                      [src]="product.image_url || product.image"
+                      [appImage]="product.image_url || product.image"
+                      display="112px"
                       [alt]="product.name"
                       class="w-full h-full object-contain mix-blend-multiply group-hover:scale-105 transition-transform"
                       (error)="onImageError($event)"
@@ -674,7 +678,9 @@ export function scannedPriceTierIdOf(product: {
                   <!-- Product Image -->
                   @if (product.image_url || product.image) {
                     <img
-                      [src]="product.image_url || product.image"
+                      [appImage]="product.image_url || product.image"
+                      [display]="IMAGE_DISPLAY.card"
+                      [coverRatio]="1"
                       [alt]="product.name"
                       class="w-full h-full object-cover"
                       (error)="onImageError($event)"
@@ -1122,6 +1128,8 @@ export function scannedPriceTierIdOf(product: {
   ],
 })
 export class PosProductSelectionComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   /** CP-pos-smart-search · E.1 — tamaño de página fijo de la grilla POS. */
   private static readonly GRID_PAGE_SIZE = 20;
   private destroyRef = inject(DestroyRef);

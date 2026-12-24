@@ -94,7 +94,8 @@
   <span class="formula-product-cell">
     @if (item.image_url) {
       <img
-        [src]="item.image_url"
+        [appImage]="item.image_url"
+        display="112px"
         [alt]="'Foto de ' + (item.product?.name ?? 'producto')"
         class="formula-product-thumb"
         loading="lazy"

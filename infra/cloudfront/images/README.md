@@ -1,12 +1,12 @@
 # Dominio de imágenes de las tiendas
 
-Las fotos de productos, categorías, marcas, logos y banners pasan a entregarse desde CloudFront, en varios tamaños y con caché de un año. **Nada de esto está aplicado.** Mientras `PUBLIC_IMAGES_BASE_URL` esté vacío, Vendix funciona como hoy.
+Las fotos de productos, categorías, marcas, logos, banners, habitaciones y páginas públicas (landing, citas, servicios) pasan a entregarse desde CloudFront, en varios tamaños y con caché de un año. **Nada de esto está aplicado.** Mientras `PUBLIC_IMAGES_BASE_URL` esté vacío, Vendix funciona como hoy.
 
 ## Qué se publica
 
 El backend crea copias en `public/img/<huella>/<ancho>.webp`. El dominio solo puede leer esa carpeta, por dos barreras separadas: el origen antepone `/public` a toda ruta, y el bucket solo autoriza `public/img/*` a esta distribución. El bucket sigue cerrado al público y las originales no se mueven.
 
-Qué imagen puede tener copia lo decide una lista permitida: `apps/backend/src/common/public-images/public-image-policy.ts`. Comprobantes, documentos, firmas, chats y adjuntos no están en ella.
+Qué imagen puede tener copia lo decide una lista permitida: `apps/backend/src/common/public-images/public-image-policy.ts`. Comprobantes, documentos, firmas, chats y adjuntos no están en ella. Las fotos de las páginas públicas viven en `stores/<id>/apps/<app>/`; las firmas y sellos de impresión, en `stores/<id>/apps/shared/`, que sigue privada.
 
 ## Antes de empezar
 

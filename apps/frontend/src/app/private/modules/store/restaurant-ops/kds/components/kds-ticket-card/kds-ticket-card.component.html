@@ -185,7 +185,7 @@
             @for (addon of item.addons; track addon.id) {
               <li class="kds-card__addon">
                 @if (addon.image_url) {
-                  <img [src]="addon.image_url" [alt]="'Foto de ' + addon.name" class="kds-card__addon-img" loading="lazy" />
+                  <img [appImage]="addon.image_url" display="112px" [alt]="'Foto de ' + addon.name" class="kds-card__addon-img" loading="lazy" />
                 }
                 <span class="kds-card__addon-text">
                   <span class="kds-card__addon-name">+ {{ addon.name }} ×{{ addon.quantity }}@if (addon.uom) { {{ addon.uom }}}</span>

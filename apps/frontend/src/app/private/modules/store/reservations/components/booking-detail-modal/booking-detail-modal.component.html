@@ -62,7 +62,7 @@
           <div class="info-card-icon">
             @if (b.product; as product) {
               @if (product.image_url && !imageErrors()[product.id]) {
-                <img [src]="product.image_url" [alt]="product.name" class="service-img" (error)="onImageError(product.id)">
+                <img [appImage]="product.image_url" display="112px" [alt]="product.name" class="service-img" (error)="onImageError(product.id)">
               } @else {
                 <app-icon name="briefcase" [size]="18"></app-icon>
               }

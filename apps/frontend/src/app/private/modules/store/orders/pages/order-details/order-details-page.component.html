@@ -1245,7 +1245,8 @@
                       <div class="oi-thumb overflow-hidden rounded-xl border border-border">
                         @if (item.variant_image_url || (item.products && item.products.image_url)) {
                           <img
-                            [src]="item.variant_image_url || item.products?.image_url"
+                            [appImage]="item.variant_image_url || item.products?.image_url"
+                            display="112px"
                             [alt]="item.product_name"
                             class="h-full w-full object-cover"
                           />

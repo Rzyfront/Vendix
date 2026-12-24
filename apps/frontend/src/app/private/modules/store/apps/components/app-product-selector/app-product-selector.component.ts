@@ -22,6 +22,7 @@ import { AppPageProductItem, mapAdminProductToItem } from '../../../../../../pub
 import { Product, ProductState } from '../../../products/interfaces/product.interface';
 import { ProductsService } from '../../../products/services/products.service';
 import { MAX_BLOCK_PRODUCT_IDS } from '../../templates/app-page.types';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 interface SelectedChipView {
   id: number;
@@ -55,7 +56,7 @@ const STATE_LABELS: Record<string, { label: string; tone: string }> = {
 @Component({
   selector: 'app-product-selector',
   standalone: true,
-  imports: [IconComponent, ModalComponent, SpinnerComponent, CurrencyPipe],
+  imports: [AppImageDirective, IconComponent, ModalComponent, SpinnerComponent, CurrencyPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-2.5" [attr.data-currency]="currencyCode()" data-testid="app-product-selector">
@@ -75,7 +76,7 @@ const STATE_LABELS: Record<string, { label: string; tone: string }> = {
             >
               <span class="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded bg-[var(--color-background)] text-[var(--color-text-secondary)]">
                 @if (chip.imageUrl) {
-                  <img [src]="chip.imageUrl" alt="" class="h-full w-full object-cover" loading="lazy" />
+                  <img [appImage]="chip.imageUrl" display="112px" alt="" class="h-full w-full object-cover" loading="lazy" />
                 } @else {
                   <app-icon name="package" [size]="14" />
                 }
@@ -223,7 +224,7 @@ const STATE_LABELS: Record<string, { label: string; tone: string }> = {
 
                   <span class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-secondary)]">
                     @if (thumbOf(product); as src) {
-                      <img [src]="src" alt="" class="h-full w-full object-cover" loading="lazy" />
+                      <img [appImage]="src" display="112px" alt="" class="h-full w-full object-cover" loading="lazy" />
                     } @else {
                       <app-icon name="package" [size]="16" />
                     }
