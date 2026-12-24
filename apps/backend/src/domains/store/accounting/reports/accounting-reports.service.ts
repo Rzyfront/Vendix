@@ -707,10 +707,10 @@ export class AccountingReportsService {
   private dateRangeFilter(
     query: ReportQueryDto,
   ): Prisma.accounting_entriesWhereInput {
-    if (!query.date_from) return {};
+    if (!query.date_from && !query.date_to) return {};
     return {
       entry_date: {
-        gte: new Date(rangeCalendarDay(query.date_from)),
+        ...(query.date_from && { gte: new Date(rangeCalendarDay(query.date_from)) }),
         ...(query.date_to && { lte: new Date(rangeCalendarDay(query.date_to)) }),
       },
     };

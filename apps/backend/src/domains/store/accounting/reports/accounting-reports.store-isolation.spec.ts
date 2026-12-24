@@ -407,3 +407,24 @@ describe('Libro auxiliar por tercero · cada fecha corta por sí sola', () => {
     expect(own).toEqual(expected);
   });
 });
+
+describe('Estado de resultados y balance de prueba · cada fecha corta por sí sola', () => {
+  it.each([
+    ['solo hasta', { date_to: '2027-01-15' }, { lte: d('2027-01-15') }],
+    ['solo desde', { date_from: '2027-01-10' }, { gte: d('2027-01-10') }],
+    ['ninguna', {}, undefined],
+  ])('%s', async (_name, query, expected) => {
+    for (const report of ['getIncomeStatement', 'getTrialBalance'] as const) {
+      const prisma: any = buildPrisma();
+      await asStore<unknown>(STORE_A, () =>
+        new AccountingReportsService(prisma, fiscalScope as any)[report]({
+          fiscal_period_id: 1,
+          ...query,
+        } as any),
+      );
+      const { where } = prisma.accounting_entries.findMany.mock.calls[0][0];
+      const own = where.entry_date ?? where.AND?.find((w: any) => w.entry_date)?.entry_date;
+      expect(own).toEqual(expected);
+    }
+  });
+});
