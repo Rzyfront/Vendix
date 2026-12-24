@@ -1,4 +1,4 @@
-import type { Order, Payment } from '../../interfaces/order.interface';
+import type { Order, Payment, ReceivableCollection } from '../../interfaces/order.interface';
 
 /**
  * QUI-1284 — presentación pura (sin DI) de «Vendedor» y «Cobrado por».
@@ -16,6 +16,11 @@ export function paymentCollectorLabel(
   return collector.name?.trim() || 'Sin registro';
 }
 
+/** Quién recibió un abono de Cartera, o que salió del saldo a favor del cliente. */
+export function receivableCollectionLabel(abono: ReceivableCollection): string | null {
+  return abono.from_customer_credit ? 'Saldo a favor' : paymentCollectorLabel(abono);
+}
+
 /** Nombres distintos de quienes recibieron los pagos de la orden. */
 export function orderCollectorNames(
   order: Pick<Order, 'payments' | 'receivable_collections'> | null | undefined,
@@ -23,7 +28,7 @@ export function orderCollectorNames(
   const names: string[] = [];
   const received = [
     ...(order?.payments ?? []),
-    ...(order?.receivable_collections ?? []),
+    ...(order?.receivable_collections ?? []).filter((abono) => !abono.from_customer_credit),
   ];
   for (const payment of received) {
     const label = paymentCollectorLabel(payment);

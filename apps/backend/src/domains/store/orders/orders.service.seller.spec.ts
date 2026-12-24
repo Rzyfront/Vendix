@@ -120,6 +120,22 @@ describe('OrdersService.updateSeller', () => {
     ]);
   });
 
+  it('QUI-1360: el abono hecho con saldo a favor se distingue del dinero recibido', async () => {
+    const { service, prisma } = build();
+    const row = { amount: 20000, payment_date: new Date('2026-12-01'), created_by: 3 };
+    prisma.ar_payments = {
+      findMany: jest.fn().mockResolvedValue([
+        { ...row, id: 1, payment_method: null, reference: 'Saldo a favor · pago en línea #77' },
+        { ...row, id: 2, payment_method: 'cash', reference: 'Recibo 12' },
+        { ...row, id: 3, payment_method: null, reference: null },
+      ]),
+    };
+    prisma.users = { findMany: jest.fn().mockResolvedValue([juan]) };
+    const order: any = { id: 10, store_id: 1, payments: [] };
+    await service.attachReceivableCollections(order);
+    expect(order.receivable_collections.map((r: any) => r.from_customer_credit)).toEqual([true, false, false]);
+  });
+
   it('detalle: sin abonos de Cartera no consulta personas', async () => {
     const { service, prisma } = build();
     prisma.ar_payments = { findMany: jest.fn().mockResolvedValue([]) };

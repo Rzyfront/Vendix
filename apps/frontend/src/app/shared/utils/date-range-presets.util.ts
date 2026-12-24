@@ -132,3 +132,16 @@ export function describeRange(start: string, end: string): string {
     `${shortDay(to)}${hours ? ` ${toTime}` : ''}`
   );
 }
+
+/**
+ * Texto de un rango al que le puede faltar un extremo: ese lado no limita.
+ */
+export function describeOpenRange(start: unknown, end: unknown): string {
+  const from = typeof start === 'string' ? start : '';
+  const to = typeof end === 'string' ? end : '';
+  if (from && to) return describeRange(from, to);
+  const only = from || to;
+  if (!only) return '';
+  const time = rangeTime(only);
+  return `${from ? 'Desde' : 'Hasta'} ${shortDay(rangeDay(only))}${time ? ` ${time}` : ''}`;
+}

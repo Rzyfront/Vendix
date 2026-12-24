@@ -49,6 +49,7 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
         />
         <app-options-dropdown
           class="rounded-md shadow-sm md:shadow-none"
+          [adaptive]="true"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
           title="Filtros"

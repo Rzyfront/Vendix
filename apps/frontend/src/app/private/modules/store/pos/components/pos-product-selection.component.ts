@@ -242,6 +242,7 @@ export function scannedPriceTierIdOf(product: {
 
           <!-- Componente de filtros -->
           <app-options-dropdown
+            [adaptive]="true"
             [filters]="filterConfigs"
             [filterValues]="filterValues()"
             [isLoading]="loading()"

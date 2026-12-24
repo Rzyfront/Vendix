@@ -269,14 +269,14 @@ export class OrgBatchesComponent {
       ],
     },
     {
-      key: 'expires_after',
-      label: 'Caduca desde',
-      type: 'date',
-    },
-    {
-      key: 'expires_before',
-      label: 'Caduca hasta',
-      type: 'date',
+      key: 'expires',
+      label: 'Fecha de caducidad',
+      type: 'date-range',
+      startKey: 'expires_after',
+      endKey: 'expires_before',
+      calendar: true,
+      presetRange: 'fullPeriod',
+      emptyWhenUnset: true,
     },
   ]);
 

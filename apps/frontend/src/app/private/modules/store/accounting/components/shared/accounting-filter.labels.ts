@@ -12,6 +12,7 @@ export const ACCOUNTING_FILTER_LABELS = {
   document_number: 'Número de documento origen',
   document_number_placeholder: 'Ej. FE-1045',
   document_number_hint: 'Elige el tipo de documento para encontrar también los asientos anteriores.',
+  date_range: 'Fecha',
   date_from: 'Desde',
   date_to: 'Hasta',
   amount_min: 'Monto desde',

@@ -890,6 +890,33 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The idempotency key was already used for a different credit payment',
   },
+  // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
+  PAY_SURPLUS_NOT_FOUND_001: {
+    code: 'PAY_SURPLUS_NOT_FOUND_001',
+    httpStatus: 409,
+    devMessage: 'Este pago no tiene dinero por conciliar. Actualiza la orden.',
+  },
+  PAY_SURPLUS_CHANGED_001: {
+    code: 'PAY_SURPLUS_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El dinero por conciliar o la deuda cambiaron. Actualiza la orden y vuelve a intentarlo.',
+  },
+  PAY_SURPLUS_RESOLVED_001: {
+    code: 'PAY_SURPLUS_RESOLVED_001',
+    httpStatus: 409,
+    devMessage:
+      'El sobrante de este pago ya se devolvió o se aplicó a una venta: la pasarela no puede devolver el pago completo.',
+  },
+  PAY_SURPLUS_BLOCKED_001: {
+    code: 'PAY_SURPLUS_BLOCKED_001',
+    httpStatus: 409,
+    devMessage: 'Este pago tiene una devolución en curso o ya devuelta por la pasarela. Revísala antes de usar el sobrante.',
+  },
+  PAY_SURPLUS_TARGET_001: {
+    code: 'PAY_SURPLUS_TARGET_001',
+    httpStatus: 409,
+    devMessage: 'El sobrante solo se puede aplicar a una venta a crédito del mismo cliente que todavía deba.',
+  },
   PAY_CREDIT_DISCARD_UNVERIFIED: {
     code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
     httpStatus: 409,
@@ -1860,6 +1887,12 @@ export const ErrorCodes = {
     code: 'ORD_FIND_001',
     httpStatus: 404,
     devMessage: 'Order not found',
+  },
+  ORD_EXPORT_TOO_LARGE: {
+    code: 'ORD_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiadas órdenes para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
   },
   ORD_CREATE_001: {
     code: 'ORD_CREATE_001',
@@ -6338,6 +6371,13 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid settlement status transition',
   },
+  /** QUI-1126: calculated with a previous formula, amounts are not valid. */
+  SETTLEMENT_STATUS_002: {
+    code: 'SETTLEMENT_STATUS_002',
+    httpStatus: 409,
+    devMessage:
+      'Esta liquidación se calculó con la fórmula anterior. Recalcúlala antes de aprobarla.',
+  },
   SETTLEMENT_CALC_001: {
     code: 'SETTLEMENT_CALC_001',
     httpStatus: 400,
@@ -6352,6 +6392,17 @@ export const ErrorCodes = {
     code: 'SETTLEMENT_VALIDATE_001',
     httpStatus: 400,
     devMessage: 'Employee is already terminated',
+  },
+  SETTLEMENT_VALIDATE_002: {
+    code: 'SETTLEMENT_VALIDATE_002',
+    httpStatus: 400,
+    devMessage:
+      'La fecha de terminación no puede ser anterior a la fecha de ingreso del empleado.',
+  },
+  SETTLEMENT_VALIDATE_003: {
+    code: 'SETTLEMENT_VALIDATE_003',
+    httpStatus: 400,
+    devMessage: 'Los días de salario pendiente no pueden ser negativos.',
   },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {

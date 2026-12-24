@@ -132,6 +132,8 @@ export class ExpensesListComponent {
       key: 'date',
       label: 'Fecha',
       type: 'date-range',
+      calendar: true,
+      emptyWhenUnset: true,
       startKey: 'date_from',
       endKey: 'date_to',
     },

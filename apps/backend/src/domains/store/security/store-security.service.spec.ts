@@ -375,6 +375,20 @@ describe('StoreSecurityService', () => {
       });
     });
 
+    it('con hora filtra desde y hasta ese minuto de la tienda', async () => {
+      const { service, prisma } = build();
+      await service.auditTrail(actor(1, 'owner'), {
+        date_from: '2026-12-01T08:00',
+        date_to: '2026-12-01T17:30',
+      });
+      expect(
+        prisma.audit_logs.findMany.mock.calls[0][0].where.created_at,
+      ).toEqual({
+        gte: new Date('2026-12-01T13:00:00.000Z'),
+        lte: new Date('2026-12-01T22:30:59.999Z'),
+      });
+    });
+
     it('con una sola fecha deja abierto el otro extremo', async () => {
       const { service, prisma } = build();
       await service.auditTrail(actor(1, 'owner'), { date_from: '2026-12-01' });

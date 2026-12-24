@@ -88,6 +88,9 @@ const ADVANCED_FILTERS: FilterConfig[] = [
     key: 'date',
     label: 'Fecha del correo',
     type: 'date-range',
+    calendar: true,
+    withTime: true,
+    emptyWhenUnset: true,
     startKey: 'date_from',
     endKey: 'date_to',
     helpText: 'Solo correos.',
@@ -124,6 +127,7 @@ const ADVANCED_FILTERS: FilterConfig[] = [
             title="Filtrar conversaciones"
             triggerLabel="Filtros"
             triggerIcon="filter"
+            [adaptive]="true"
             [filters]="advancedFilters()"
             [filterValues]="filterValues()"
             [panelFit]="true"

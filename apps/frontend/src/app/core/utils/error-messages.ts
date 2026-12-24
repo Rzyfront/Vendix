@@ -123,6 +123,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El abono inicial debe ser menor que el total de la venta a crédito.',
   PAY_MULTI_TENDER_WALLET_INSUFFICIENT:
     'El saldo Wallet no cubre los tramos asignados. No se cobró ningún método.',
+  // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
+  PAY_SURPLUS_NOT_FOUND_001: 'Este pago ya no tiene dinero por conciliar.',
+  PAY_SURPLUS_CHANGED_001:
+    'El dinero por conciliar o la deuda cambiaron. Revisa los valores e inténtalo de nuevo.',
+  PAY_SURPLUS_RESOLVED_001:
+    'El dinero de más de este pago ya se devolvió o se abonó a una venta: Wompi no puede devolver el pago completo.',
+  PAY_SURPLUS_BLOCKED_001:
+    'Este pago tiene una devolución en curso o Wompi ya lo devolvió. Revísalo antes de usar este dinero.',
+  PAY_SURPLUS_TARGET_001:
+    'Este dinero solo se puede abonar a una venta a crédito del mismo cliente que todavía deba.',
   PAY_PERM_001: 'No tiene permisos para acceder a este recurso de pago.',
 
   // Authentication
@@ -359,6 +369,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Orders
   ORD_FIND_001: 'Orden no encontrada.',
+  ORD_EXPORT_TOO_LARGE:
+    'Hay demasiadas órdenes para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
   ORD_CREATE_001: 'Error al crear la orden.',
   ORD_VALIDATE_001: 'La validación de la orden falló.',
   ORD_PERM_001: 'No tiene permisos para acceder a esta orden.',

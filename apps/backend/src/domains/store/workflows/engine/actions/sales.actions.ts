@@ -13,6 +13,7 @@ import { PaymentLinksService } from '../../../payment-links/payment-links.servic
 import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
 import { isStoreCustomer } from '../../../customers/crm/shared/crm-access';
 import { getUnpaidBalanceForFinish } from '../../../orders/order-flow/order-action-policy.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../../orders/shared/refund-cancelled-lines.util';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { RegisterArPaymentInput } from '../../../accounts-receivable/dto/register-ar-payment.dto';
 import {
@@ -277,6 +278,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
         remaining_balance: true,
         payment_form: true,
         payments: { select: { state: true, amount: true, withheld_amount: true } },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     })) as UnpaidBalanceOrder | null;
     if (!order) {

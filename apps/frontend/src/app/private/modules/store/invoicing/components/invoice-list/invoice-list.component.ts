@@ -1,6 +1,7 @@
 import {
   Component,
   TemplateRef,
+  computed,
   effect,
   inject,
   input,
@@ -21,6 +22,8 @@ import {
   selectSearch,
   selectStatusFilter,
   selectTypeFilter,
+  selectDateFrom,
+  selectDateTo,
   selectInvoicesMeta,
   selectPage,
 } from '../../state/selectors/invoicing.selectors';
@@ -144,8 +147,25 @@ export class InvoiceListComponent {
   page$ = this.store.select(selectPage);
 
   // Local tracking for template binding
-  readonly searchTerm = signal('');
-  readonly filterValues = signal<FilterValues>({});
+  // La búsqueda y los filtros viven en el store: al volver a la lista siguen
+  // aplicados, así que la pantalla los lee de ahí y no de una copia vacía.
+  readonly searchTerm = toSignal(this.search$, { initialValue: '' });
+  private readonly status = toSignal(this.statusFilter$, { initialValue: '' });
+  private readonly type = toSignal(this.typeFilter$, { initialValue: '' });
+  private readonly dateFrom = toSignal(this.store.select(selectDateFrom), {
+    initialValue: '',
+  });
+  private readonly dateTo = toSignal(this.store.select(selectDateTo), {
+    initialValue: '',
+  });
+  private readonly datePreset = signal('');
+  readonly filterValues = computed<FilterValues>(() => ({
+    status: this.status(),
+    invoice_type: this.type(),
+    date_from: this.dateFrom(),
+    date_to: this.dateTo(),
+    issue_date_preset: this.datePreset(),
+  }));
 
   // Filter configuration for the options dropdown
   filterConfigs: FilterConfig[] = [
@@ -176,6 +196,15 @@ export class InvoiceListComponent {
         { value: 'debit_note', label: 'Nota Débito' },
         { value: 'export_invoice', label: 'Factura de Exportación' },
       ],
+    },
+    {
+      key: 'issue_date',
+      label: 'Fecha de emisión',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      emptyWhenUnset: true,
     },
   ];
 
@@ -309,21 +338,24 @@ export class InvoiceListComponent {
 
   // Event handlers — dispatch NgRx actions instead of local state
   onSearchChange(term: string): void {
-    this.searchTerm.set(term);
     this.store.dispatch(InvoicingActions.setSearch({ search: term }));
   }
 
   onFilterChange(values: FilterValues): void {
-    this.filterValues.set({ ...values });
     const statusFilter = (values['status'] as string) || '';
     const typeFilter = (values['invoice_type'] as string) || '';
     this.store.dispatch(InvoicingActions.setStatusFilter({ statusFilter }));
     this.store.dispatch(InvoicingActions.setTypeFilter({ typeFilter }));
+    const dateFrom = (values['date_from'] as string) || '';
+    const dateTo = (values['date_to'] as string) || '';
+    this.datePreset.set((values['issue_date_preset'] as string) || '');
+    if (dateFrom !== this.dateFrom() || dateTo !== this.dateTo()) {
+      this.store.dispatch(InvoicingActions.setDateRange({ dateFrom, dateTo }));
+    }
   }
 
   onClearFilters(): void {
-    this.searchTerm.set('');
-    this.filterValues.set({});
+    this.datePreset.set('');
     this.store.dispatch(InvoicingActions.clearFilters());
   }
 
@@ -470,7 +502,9 @@ export class InvoiceListComponent {
     return !!(
       this.searchTerm() ||
       this.filterValues()['status'] ||
-      this.filterValues()['invoice_type']
+      this.filterValues()['invoice_type'] ||
+      this.filterValues()['date_from'] ||
+      this.filterValues()['date_to']
     );
   }
 

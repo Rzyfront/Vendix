@@ -480,4 +480,19 @@ describe('PaymentValidatorService', () => {
       expect(result).toBe(false);
     });
   });
+
+  it('QUI-1360: lo devuelto por un producto sin entregar no paga el resto de la orden', () => {
+    const order = (payments: Array<[string, number]>, grand_total = 50000) => ({
+      grand_total,
+      payments: payments.map(([state, amount]) => ({ state, amount, withheld_amount: 0 })),
+      refunds: [{
+        state: 'completed', amount: 50000,
+        refund_items: [{ refund_amount: 50000, tax_amount: 0, order_items: { cancelled_at: new Date() } }],
+      }],
+    });
+    // 100.000 pagados, 50.000 devueltos antes de entregar: el total bajó a 50.000.
+    expect(isOrderFullyPaid(order([['partially_refunded', 60000], ['succeeded', 40000]]))).toBe(true);
+    // Anulado el cobro de 40.000 solo quedan 10.000 en la tienda.
+    expect(isOrderFullyPaid(order([['partially_refunded', 60000], ['cancelled', 40000]]))).toBe(false);
+  });
 });

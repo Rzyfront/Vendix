@@ -1,6 +1,10 @@
 import { Component, computed, effect, input, output, signal } from '@angular/core';
 
 import { ButtonComponent, IconComponent } from '../../../../../../../shared/components/index';
+import {
+  DateRangeFilter,
+  DateRangeFilterComponent,
+} from '../../../../../../../shared/components/date-range-filter/date-range-filter.component';
 import { ThirdPartyPickerComponent } from '../../shared/third-party-picker/third-party-picker.component';
 import { CostCenterFilterComponent } from '../../shared/cost-center-filter/cost-center-filter.component';
 import { ACCOUNTING_FILTER_LABELS } from '../../shared/accounting-filter.labels';
@@ -15,7 +19,7 @@ export * from './journal-entry-advanced-filters.model';
 @Component({
   selector: 'vendix-journal-entry-advanced-filters',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, ThirdPartyPickerComponent, CostCenterFilterComponent],
+  imports: [ButtonComponent, DateRangeFilterComponent, IconComponent, ThirdPartyPickerComponent, CostCenterFilterComponent],
   template: `
     <div class="flex flex-col gap-2">
       <button
@@ -70,24 +74,16 @@ export * from './journal-entry-advanced-filters.model';
               (input)="patch('source_document_number', $any($event.target).value)"
             />
           </label>
-          <label class="flex flex-col text-xs text-text-secondary">
-            {{ labels.date_from }}
-            <input
-              type="date"
-              class="mt-1 rounded-lg border border-border px-3 py-2 text-sm"
-              [value]="draft().date_from"
-              (input)="patch('date_from', $any($event.target).value)"
-            />
-          </label>
-          <label class="flex flex-col text-xs text-text-secondary">
-            {{ labels.date_to }}
-            <input
-              type="date"
-              class="mt-1 rounded-lg border border-border px-3 py-2 text-sm"
-              [value]="draft().date_to"
-              (input)="patch('date_to', $any($event.target).value)"
-            />
-          </label>
+          <div class="flex flex-col gap-1 text-xs text-text-secondary md:col-span-2">
+            <span>{{ labels.date_range }}</span>
+            <vendix-date-range-filter
+              [value]="dateRange()"
+              [calendar]="true"
+              [stacked]="true"
+              [emptyWhenUnset]="true"
+              (valueChange)="onDateRange($event)"
+            ></vendix-date-range-filter>
+          </div>
           <label class="flex flex-col text-xs text-text-secondary">
             {{ labels.amount_min }}
             <input
@@ -137,6 +133,12 @@ export class JournalEntryAdvancedFiltersComponent {
   readonly draft = signal<JournalEntryAdvancedFilters>({ ...EMPTY_ADVANCED_FILTERS });
   readonly activeCount = computed(() => countAdvancedFilters(this.filters()));
 
+  readonly dateRange = computed<DateRangeFilter | undefined>(() => {
+    const { date_from, date_to } = this.draft();
+    if (!date_from && !date_to) return undefined;
+    return { start_date: date_from, end_date: date_to, preset: 'custom' };
+  });
+
   constructor() {
     // El borrador sigue a los filtros aplicados (p. ej. al limpiar desde fuera).
     effect(() => this.draft.set({ ...EMPTY_ADVANCED_FILTERS, ...this.filters() }));
@@ -144,6 +146,11 @@ export class JournalEntryAdvancedFiltersComponent {
 
   patch(key: keyof JournalEntryAdvancedFilters, value: string): void {
     this.draft.update((d) => ({ ...d, [key]: value ?? '' }));
+  }
+
+  onDateRange(range: DateRangeFilter): void {
+    this.patch('date_from', range.start_date);
+    this.patch('date_to', range.end_date);
   }
 
   apply(): void {

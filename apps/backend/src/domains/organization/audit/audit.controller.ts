@@ -67,8 +67,8 @@ export class AuditController {
     if (action) filters.action = action;
     if (resource) filters.resource = resource;
     if (resource_id) filters.resource_id = parseInt(resource_id);
-    if (from_date) filters.from_date = new Date(from_date);
-    if (to_date) filters.to_date = new Date(to_date);
+    if (from_date) filters.from_date = from_date;
+    if (to_date) filters.to_date = to_date;
     if (limit) filters.limit = parseInt(limit);
     if (offset) filters.offset = parseInt(offset);
 
@@ -104,10 +104,7 @@ export class AuditController {
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
   ) {
-    const from = fromDate ? new Date(fromDate) : undefined;
-    const to = toDate ? new Date(toDate) : undefined;
-
-    const stats = await this.auditService.getAuditStats(from, to);
+    const stats = await this.auditService.getAuditStats(fromDate, toDate);
     return this.responseService.success(
       stats,
       'Audit statistics retrieved successfully',
@@ -147,8 +144,8 @@ export class AuditController {
     if (action) filters.action = action;
     if (resource) filters.resource = resource;
     if (resource_id) filters.resource_id = parseInt(resource_id);
-    if (from_date) filters.from_date = new Date(from_date);
-    if (to_date) filters.to_date = new Date(to_date);
+    if (from_date) filters.from_date = from_date;
+    if (to_date) filters.to_date = to_date;
 
     const logs = await this.auditService.getAuditLogsForExport(filters);
 
