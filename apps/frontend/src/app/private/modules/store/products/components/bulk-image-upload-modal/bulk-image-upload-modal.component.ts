@@ -655,7 +655,16 @@ export class BulkImageUploadModalComponent {
       this.uploadComplete.emit();
     }
     this.isOpenChange.emit(false);
+    // Con una parte en curso la carga sigue sola y el servidor borra el ZIP al final.
+    const results = this.uploadResults();
+    const finished = !!results && (results.next_offset ?? null) === null;
+    if (this.sessionId && !this.isUploading() && !finished) this.discardSession(this.sessionId);
     this.resetState();
+  }
+
+  /** Si falla no importa: el ZIP queda sin uso y la persona ya cerró. */
+  private discardSession(sessionId: string): void {
+    this.productsService.cancelBulkImagesSession(sessionId).subscribe({ error: () => undefined });
   }
 
   resetState() {
@@ -761,6 +770,10 @@ export class BulkImageUploadModalComponent {
 
     this.productsService.analyzeBulkImages(light.file, light.source_hash).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (result) => {
+        if (run !== this.run) {
+          this.discardSession(result.session_id);
+          return;
+        }
         this.isAnalyzing.set(false);
         this.analysisResult.set(result);
         this.sessionId = result.session_id;
@@ -775,6 +788,7 @@ export class BulkImageUploadModalComponent {
         }
       },
       error: (error) => {
+        if (run !== this.run) return;
         this.isAnalyzing.set(false);
         this.currentStep.set(0);
         this.uploadError.set(

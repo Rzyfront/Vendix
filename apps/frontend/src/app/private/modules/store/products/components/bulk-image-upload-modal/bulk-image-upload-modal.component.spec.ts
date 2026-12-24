@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
 import { ProductsService } from '../../services/products.service';
@@ -18,17 +18,21 @@ const part = (offset: number, limit: number) => {
 
 describe('BulkImageUploadModalComponent · carga por partes', () => {
   let upload: jasmine.Spy;
+  let analyze: jasmine.Spy;
+  let cancel: jasmine.Spy;
   let component: BulkImageUploadModalComponent;
 
   beforeEach(async () => {
     upload = jasmine.createSpy('upload').and.callFake(
       (_id: string, _info: unknown, page: { offset: number; limit: number }) => of(part(page.offset, page.limit)),
     );
+    cancel = jasmine.createSpy('cancel').and.returnValue(of(null));
     const analysis = { session_id: 's1', with_errors: 0, ready: TOTAL, skus: [], file_hash: 'h' };
+    analyze = jasmine.createSpy('analyze').and.returnValue(of(analysis));
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: ProductsService, useValue: { analyzeBulkImages: () => of(analysis), uploadBulkImagesFromSession: upload } },
+        { provide: ProductsService, useValue: { analyzeBulkImages: analyze, uploadBulkImagesFromSession: upload, cancelBulkImagesSession: cancel } },
         { provide: BulkUploadLogService, useValue: { confirmDuplicate: async () => true } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
       ],
@@ -63,5 +67,52 @@ describe('BulkImageUploadModalComponent · carga por partes', () => {
     await component.uploadParts();
     expect(component.uploadError()).toBeNull();
     expect(component.uploadResults()?.successful).toBe(TOTAL);
+  });
+
+  describe('al cerrar la ventana', () => {
+    it('borra del servidor el ZIP que no se cargó, una sola vez', () => {
+      component.onCancel();
+      component.onCancel();
+      expect(cancel.calls.allArgs()).toEqual([['s1']]);
+    });
+
+    it('borra el ZIP de una carga que falló a la mitad', async () => {
+      upload.and.returnValue(throwError(() => 'Sin conexión'));
+      await component.proceedWithUpload();
+      component.onCancel();
+      expect(cancel).toHaveBeenCalledOnceWith('s1');
+    });
+
+    it('no toca una carga terminada ni una en curso', async () => {
+      await component.proceedWithUpload();
+      component.onCancel();
+      expect(cancel).not.toHaveBeenCalled();
+
+      component.selectedFile.set(new File(['x'], 'fotos.zip'));
+      await component.analyzeFile();
+      const pending = new Subject<ReturnType<typeof part>>();
+      upload.and.returnValue(pending);
+      const running = component.proceedWithUpload();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(component.isUploading()).toBeTrue();
+      component.onCancel();
+      expect(cancel).not.toHaveBeenCalled();
+      pending.next({ ...part(40, 10), next_offset: null });
+      pending.complete();
+      await running;
+    });
+
+    it('si el análisis llega después de cerrar, borra ese ZIP y no cambia la pantalla', async () => {
+      const late = new Subject<{ session_id: string }>();
+      analyze.and.returnValue(late);
+      component.selectedFile.set(new File(['x'], 'otras.zip'));
+      await component.analyzeFile();
+      component.onCancel();
+      cancel.calls.reset();
+      late.next({ session_id: 's2' });
+      expect(cancel).toHaveBeenCalledOnceWith('s2');
+      expect(component.analysisResult()).toBeNull();
+    });
   });
 });

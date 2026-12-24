@@ -796,6 +796,13 @@ export class ProductsService {
       );
   }
 
+  /** Borra el ZIP que quedó en el servidor de una carga que no se va a terminar. */
+  cancelBulkImagesSession(sessionId: string): Observable<unknown> {
+    return this.http
+      .delete(`${this.apiUrl}/store/products/bulk-images/session/${sessionId}`)
+      .pipe(catchError(this.handleError));
+  }
+
   // Carga Masiva de Productos (Análisis y Sesión)
   analyzeBulkProducts(
     file: File,

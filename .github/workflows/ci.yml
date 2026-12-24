@@ -138,6 +138,7 @@ jobs:
           node --test apps/frontend/scripts/bundle-budget.test.cjs
           node infra/cloudfront/spa-rewrite.test.cjs
           node --test infra/cloudfront/images/images.test.cjs
+          node --test infra/s3/merge-lifecycle.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
