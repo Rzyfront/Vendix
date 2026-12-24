@@ -2,10 +2,11 @@ import { FormControl } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 
+import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { PlatformInvoicingStore } from '../../platform-invoicing.store';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
@@ -165,5 +166,85 @@ describe('PlatformInvoiceCreateComponent · resumen y FacturIA (render)', () => 
     expect(
       ((fixture.nativeElement as HTMLElement).textContent ?? '').toLowerCase(),
     ).not.toContain('borrador');
+  });
+
+  /** QUI-1208 — 2,5 % hasta el 31-dic-2026 y 3 % desde el 1-ene-2027. */
+  describe('retención que sigue la tabla oficial', () => {
+    const start = () => {
+      const fixture = render();
+      const page = fixture.componentInstance;
+      const http = TestBed.inject(HttpTestingController);
+      const reply = (date: string, rows?: unknown[]) =>
+        http
+          .match((r) => r.url.endsWith('/withholding-concepts') && r.params.get('on_date') === date)
+          .forEach((req) =>
+            req.flush({
+              data: {
+                data: rows ?? [
+                  { id: 5, code: 'RTE', name: 'Compras', rate: date >= '2027-01-01' ? 0.03 : 0.025 },
+                ],
+              },
+            }),
+          );
+      const setDate = (date: string, rows?: unknown[]) => {
+        page.invoiceForm.get('issue_date')?.setValue(date);
+        reply(date, rows);
+      };
+      const rate = (index: number) => page.withholdingsArray.at(index).get('rate')?.value;
+      const pickConcept = () => {
+        page.addWithholding();
+        const index = page.withholdingsArray.length - 1;
+        page.withholdingsArray.at(index).get('concept_id')?.setValue(5);
+        page.onWithholdingConceptChange(index);
+        return index;
+      };
+      setDate('2026-12-23');
+      return { page, reply, setDate, rate, pickConcept };
+    };
+
+    it('cambiar la fecha de la factura trae la tarifa de esa fecha a la fila ya puesta', () => {
+      const { setDate, rate, pickConcept } = start();
+      const index = pickConcept();
+      expect(rate(index)).toBe(2.5);
+      setDate('2027-01-01');
+      expect(rate(index)).toBe(3);
+    });
+
+    it('la tarifa escrita a mano y la de un perfil no se tocan', () => {
+      const { page, setDate, rate, pickConcept } = start();
+      const typed = pickConcept();
+      page.withholdingsArray.at(typed).get('rate')?.setValue(1);
+      page.addWithholding();
+      page.withholdingsArray.at(1).patchValue({ concept_id: 5, rate: 2.5 });
+      setDate('2027-01-01');
+      expect(rate(typed)).toBe(1);
+      expect(rate(1)).toBe(2.5);
+    });
+
+    it('si la recarga falla conserva los conceptos y avisa', () => {
+      const { page, setDate, rate, pickConcept } = start();
+      const warning = spyOn(TestBed.inject(ToastService), 'warning');
+      const index = pickConcept();
+      setDate('2027-01-01', []);
+      expect(page.withholdingConcepts().length).toBe(1);
+      expect(rate(index)).toBe(2.5);
+      expect(warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('el documento leído se cruza con los conceptos de su fecha', () => {
+      const { page, reply } = start();
+      const apply = spyOn(
+        page as unknown as { applyScannedDraft: (...args: unknown[]) => void },
+        'applyScannedDraft',
+      );
+      page.onDraftScanned({
+        invoice: { issue_date: { value: '2027-01-02' } },
+        withholdings: [{}],
+      } as unknown as Parameters<typeof page.onDraftScanned>[0]);
+      expect(apply).not.toHaveBeenCalled();
+      reply('2027-01-02');
+      expect(page.withholdingConcepts()[0].rate).toBe(0.03);
+      expect(apply).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -11,6 +11,7 @@ import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { resolveUvt } from '@common/services/uvt-resolver';
 import {
   applyOfficialWithholding,
+  isCivilDate,
   resolveOfficialFiscalTable,
 } from '@common/services/official-fiscal-resolver';
 import {
@@ -79,15 +80,6 @@ const NO_OWN_ACCOUNT_TEXT =
  */
 const NO_STORE_FOR_ACCOUNT_TEXT =
   'con contabilidad por tienda no se eligió una tienda, así que no se asignó una cuenta del sistema: el concepto queda sin cuenta propia; hasta que le elijas una, sus retenciones irán a Partidas por Clasificar (con aviso), o a la cuenta de retención en la fuente que elijas en Mapeos de cada tienda.';
-
-/** Fecha civil real: '2027-02-30' no pasa. */
-const isCivilDate = (value: string): boolean => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return (
-    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
-  );
-};
 
 const assertCivilDate = (value?: string): void => {
   if (value && !isCivilDate(value)) {
