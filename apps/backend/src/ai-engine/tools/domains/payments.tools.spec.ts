@@ -23,6 +23,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       paymentsService: {
         getPaymentStatus: jest.fn(),
         getRefundChannel: jest.fn().mockResolvedValue({
+          payment_row_id: 9,
           order_id: 40,
           order_number: 'ORD-40',
           method_type: 'wompi',
@@ -274,6 +275,45 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
     });
 
+    it.each([
+      ['pending', /PENDIENTE/],
+      ['succeeded', /aplicado a la orden/],
+    ])('un cobro «%s» se dice como tal', async (status, text) => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            data: { success: true, status, transactionId: 'TX-1' },
+          }),
+          getSavedPayment: jest
+            .fn()
+            .mockResolvedValue({ state: status, amount: 85000, order_id: 412, order_number: 'ORD-412' }),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT),
+      );
+      expect(answer.resumen).toMatch(text);
+      expect(answer.quedo).toMatchObject({ estado: status, monto: 85000 });
+    });
+
+    it('un cobro rechazado por el medio no se presenta como aplicado', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            success: true,
+            data: { success: false, status: 'failed', message: 'Fondos insuficientes' },
+          }),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT),
+      );
+      expect(answer.error).toMatch(/no entró: Fondos insuficientes/);
+      expect(answer.resumen).toBeUndefined();
+    });
+
     it('handler new_order crea+cobra vía processPaymentWithOrder', async () => {
       const { tools, deps } = buildTools({
         paymentsService: {
@@ -509,6 +549,42 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         }),
         expect.objectContaining({ id: 11 }),
       );
+    });
+
+    describe('la relectura sale de la devolución guardada, no de la pasarela', () => {
+      // Wompi responde «failed» si no contesta y «cancelled» cuando sí devolvió.
+      const run = async (gatewayAfter: string, saved: unknown) => {
+        const { tools } = buildTools({
+          paymentsService: {
+            getPaymentStatus: jest
+              .fn()
+              .mockResolvedValueOnce(STATUS)
+              .mockResolvedValue({ data: { status: gatewayAfter } }),
+            refundPayment: jest.fn().mockResolvedValue({ data: { status: 'succeeded' } }),
+            getSavedRefund: jest.fn().mockResolvedValue(saved),
+          },
+        });
+        return JSON.parse(
+          await getTool(tools, 'refund_payment').handler!({ payment_id: 'TX-100' }, CONTEXT),
+        );
+      };
+
+      it.each(['failed', 'cancelled'])('pasarela en «%s»: confirma la devolución', async (after) => {
+        const answer = await run(after, { state: 'completed', amount: 85000 });
+        expect(answer.verificado).toBe(true);
+        expect(answer.quedo).toEqual({ devolucion: 'completada', monto_devuelto: 85000 });
+        expect(JSON.stringify(answer)).not.toMatch(/failed|cancelled/);
+      });
+
+      it.each([
+        ['sin fila', null],
+        ['en otro estado', { state: 'processing', amount: 85000 }],
+      ])('%s: queda sin comprobar, nunca como fallida', async (_name, saved) => {
+        const answer = await run('failed', saved);
+        expect(answer.error).toBeUndefined();
+        expect(answer.verificado).toBe(false);
+        expect(answer.nota).toMatch(/No lo repitas.*historial de reembolsos/);
+      });
     });
 
     describe('QUI-1359: solo dice «reembolsado» si la pasarela confirmó', () => {

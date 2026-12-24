@@ -127,6 +127,44 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             'Sin tienda en contexto: los pagos están acotados por tienda.',
         });
 
+  /**
+   * El servicio responde sin error aunque el medio rechace el cobro o lo deje
+   * por confirmar: solo es «cobrado» si el estado lo dice.
+   */
+  async function describeCharge(
+    result: any,
+    context: Record<string, any>,
+    text: { done: string; pending: string; onFailure: string },
+  ): Promise<{ error: string } | Record<string, unknown>> {
+    const charge = result?.data ?? result;
+    const status = charge?.status;
+    if (charge?.success === false || status === 'failed' || status === 'cancelled') {
+      return {
+        error: toolError(
+          `El cobro no entró${charge?.message ? `: ${charge.message}` : '.'}`,
+          text.onFailure,
+        ),
+      };
+    }
+    return {
+      resumen: status === 'pending' || status === 'authorized' ? text.pending : text.done,
+      resultado: charge,
+      ...(await readBack(
+        async () =>
+          charge?.transactionId
+            ? paymentsService.getSavedPayment(charge.transactionId, buildUser(context))
+            : null,
+        (saved) => ({
+          estado: saved.state,
+          monto: saved.amount,
+          order_id: saved.order_id,
+          orden: saved.order_number,
+        }),
+        'get_order',
+      )),
+    };
+  }
+
   async function resolveMethodName(
     storePaymentMethodId: number,
   ): Promise<string | null> {
@@ -442,12 +480,13 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               checked.dto,
               buildUser(context),
             );
-            return JSON.stringify({
-              resumen: `Cobro de $${args.amount} aplicado a la orden #${orderId} vía ${methodName}`,
-              order_id: orderId,
-              medio: methodName,
-              resultado: result?.data ?? result,
+            const answer = await describeCharge(result, context, {
+              done: `Cobro de $${args.amount} aplicado a la orden #${orderId} vía ${methodName}`,
+              pending: `Cobro de $${args.amount} registrado en la orden #${orderId} vía ${methodName}, PENDIENTE: el dinero todavía no está confirmado`,
+              onFailure: 'La orden sigue sin ese cobro. Revisa el medio de pago antes de reintentar.',
             });
+            if (typeof answer.error === 'string') return answer.error;
+            return JSON.stringify({ order_id: orderId, medio: methodName, ...answer });
           }
 
           if (mode === 'new_order') {
@@ -493,11 +532,14 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               checked.dto,
               buildUser(context),
             );
-            return JSON.stringify({
-              resumen: `Orden creada y cobrada: $${args.amount} a ${String(args.customer_name)} vía ${methodName}`,
-              medio: methodName,
-              resultado: result?.data ?? result,
+            const answer = await describeCharge(result, context, {
+              done: `Orden creada y cobrada: $${args.amount} a ${String(args.customer_name)} vía ${methodName}`,
+              pending: `Orden creada para ${String(args.customer_name)} por $${args.amount} vía ${methodName}, con el cobro PENDIENTE: el dinero todavía no está confirmado`,
+              onFailure:
+                'La orden sí quedó creada, sin pagar: no la crees otra vez. Búscala y cóbrala con existing_order.',
             });
+            if (typeof answer.error === 'string') return answer.error;
+            return JSON.stringify({ medio: methodName, ...answer });
           }
 
           return toolError(
@@ -647,6 +689,10 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           });
           if (!checked.ok) return toolError(checked.message);
 
+          const { payment_row_id } = await paymentsService.getRefundChannel(
+            paymentId,
+            buildUser(context),
+          );
           const result = await paymentsService.refundPayment(
             paymentId,
             checked.dto,
@@ -668,11 +714,16 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             payment_id: paymentId,
             resultado: refund ?? result,
             ...(await readBack(
-              async () =>
-                (await paymentsService.getPaymentStatus(paymentId, buildUser(context)))
-                  ?.data,
-              (status) => ({ estado: status.status, monto: status.amount ?? null }),
-              'get_payment_status',
+              async () => {
+                const saved = await paymentsService.getSavedRefund(
+                  payment_row_id,
+                  buildUser(context),
+                );
+                // La pasarela ya confirmó: otro estado guardado no prueba que falló.
+                return saved?.state === 'completed' ? saved : null;
+              },
+              (saved) => ({ devolucion: 'completada', monto_devuelto: saved.amount }),
+              'el historial de reembolsos de la orden (no con get_payment_status: ahí un pago devuelto puede salir como fallido o cancelado)',
             )),
           });
         } catch (error) {
