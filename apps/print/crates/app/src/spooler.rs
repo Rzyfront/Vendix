@@ -174,19 +174,29 @@ impl QueuedJob {
     }
 }
 
-/// Trabajos de la cola con ese nombre de documento.
-pub fn jobs_named(name: &str, document: &str) -> Vec<u32> {
-    let jobs = Printer::open(name).ok().and_then(|p| p.jobs()).unwrap_or_default();
-    jobs.iter()
-        .filter(|j| j.document.contains(document))
-        .map(|j| j.id)
-        .collect()
+fn unsure() -> Fault {
+    Fault::doubtful("Windows dejó de informar qué pasó. Mira si salió en el papel.")
+}
+
+/// Trabajos de la cola con ese nombre de documento que todavía pueden salir.
+pub fn jobs_named(name: &str, document: &str) -> Result<Vec<u32>, Fault> {
+    let printer = Printer::open(name).map_err(|_| unsure())?;
+    printer.named(document).ok_or_else(unsure)
+}
+
+/// Quita de la cola de Windows la hoja que quedó de antes de cerrarse la app.
+/// `false`: no se pudo comprobar que ya no esté.
+pub fn withdraw(name: &str, document: &str) -> bool {
+    let Ok(printer) = Printer::open(name) else { return false };
+    printer
+        .named(document)
+        .is_some_and(|ids| ids.is_empty() || printer.remove(&ids))
 }
 
 /// Espera a que esos trabajos salgan de la cola de Windows. Si se atascan los
 /// quita: no deben salir solos más tarde, cuando alguien ya los mandó a otra parte.
-pub fn settle(name: &str, ids: &[u32]) -> Result<(), Fault> {
-    let unsure = || Fault::doubtful("Windows dejó de informar qué pasó. Mira si salió en el papel.");
+/// `sent` son los que se enviaron: si en la cola hay menos, alguno ya salió.
+pub fn settle(name: &str, ids: &[u32], sent: usize) -> Result<(), Fault> {
     let printer = Printer::open(name).map_err(|_| unsure())?;
     let start = Instant::now();
     let mut stuck: Option<Instant> = None;
@@ -205,7 +215,7 @@ pub fn settle(name: &str, ids: &[u32]) -> Result<(), Fault> {
                 "Alguien la quitó de la cola de Windows. Mira si alcanzó a salir.",
             ));
         }
-        started |= mine.iter().any(|j| j.is(JOB_STATUS_PRINTING));
+        started |= mine.len() < sent || mine.iter().any(|j| j.is(JOB_STATUS_PRINTING));
         let trouble = mine
             .iter()
             .find_map(|j| j.trouble())
@@ -218,20 +228,7 @@ pub fn settle(name: &str, ids: &[u32]) -> Result<(), Fault> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    for id in ids {
-        let _ = unsafe { SetJobW(printer.0, *id, 0, None, JOB_CONTROL_DELETE) };
-    }
-    let end = Instant::now() + Duration::from_secs(5);
-    let gone = loop {
-        let left = printer
-            .jobs()
-            .is_none_or(|jobs| jobs.iter().any(|j| ids.contains(&j.id)));
-        if !left || Instant::now() > end {
-            break !left;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    if !gone {
+    if !printer.remove(ids) {
         return Err(Fault::doubtful(format!(
             "{why}. Sigue en la cola de Windows y puede salir después: bórrala allí antes de repetir."
         )));
@@ -290,6 +287,28 @@ impl Printer {
             status: j.Status,
         };
         Some(infos.iter().map(read).collect())
+    }
+
+    fn named(&self, document: &str) -> Option<Vec<u32>> {
+        let pending = |j: &&QueuedJob| j.document.contains(document) && !j.is(JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE);
+        Some(self.jobs()?.iter().filter(pending).map(|j| j.id).collect())
+    }
+
+    /// Quita esos trabajos. `false`: siguen en la cola o Windows no contesta.
+    fn remove(&self, ids: &[u32]) -> bool {
+        for id in ids {
+            let _ = unsafe { SetJobW(self.0, *id, 0, None, JOB_CONTROL_DELETE) };
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = self
+                .jobs()
+                .is_none_or(|jobs| jobs.iter().any(|j| ids.contains(&j.id)));
+            if !left || Instant::now() > end {
+                return !left;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 

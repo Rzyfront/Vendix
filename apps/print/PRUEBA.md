@@ -62,6 +62,7 @@ Solo cuando Vendix ya tenga la pantalla **Herramientas → Vendix Print**.
 3. En Vendix, busca tu impresora, elige su papel y toca **Imprimir prueba**. La hoja sale sola.
 4. Desconecta el internet, toca **Imprimir prueba** desde el celular y vuelve a conectarlo: sale una sola vez.
 5. Quita el papel y repite: Vendix debe avisar que no salió, si tu impresora informa su estado.
+6. En **Qué imprime cada una**, elige esa impresora para las comandas y los tickets. Envía un pedido a cocina y cobra una venta: salen solos, sin cuadro.
 
 ## 7. Enviar el resultado
 
@@ -70,7 +71,7 @@ Es un archivo de texto con el nombre de tus impresoras, los tiempos y tus coment
 
 ## Para quitarla
 
-1. Toca **Quitar vínculo**, si la vinculaste.
+1. Si la vinculaste, toca **Quitar vínculo** y quita el equipo también en Vendix (**Herramientas → Vendix Print**). Si no, Vendix le sigue mandando hojas que no salen.
 2. Quita la marca de inicio con Windows.
 3. Clic derecho en el ícono junto al reloj → **Salir**, y borra el archivo.
 4. Para borrar también sus datos, elimina la carpeta `%LOCALAPPDATA%\VendixPrint`.

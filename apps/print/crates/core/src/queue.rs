@@ -69,7 +69,9 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 impl Queue {
     /// Lo que quedó empezado sin terminar es una duda: la app se cerró a mitad.
-    pub fn open(dir: &Path) -> Result<Self, String> {
+    /// `withdraw` la saca de la cola de Windows antes de preguntar, para que no salga
+    /// además de la que se reintente; `false` si no se pudo comprobar.
+    pub fn open(dir: &Path, withdraw: impl Fn(&Sheet) -> bool) -> Result<Self, String> {
         let problem = |e: std::io::Error| format!("No se pudo abrir la cola de impresión: {e}");
         std::fs::create_dir_all(dir).map_err(problem)?;
         let mut q = Self {
@@ -94,9 +96,15 @@ impl Queue {
                 }
             }
         }
-        for claim in q.claims(Stage::Empezado) {
-            let why = "Vendix Print se cerró mientras imprimía. Mira si salió antes de repetir.";
-            q.resolve(&claim, Outcome::Duda(why.into()));
+        let halfway: Vec<Sheet> = q.by_order(Stage::Empezado).iter().map(|e| e.sheet.clone()).collect();
+        for sheet in halfway {
+            let left = if withdraw(&sheet) {
+                ""
+            } else {
+                " y, si sigue en la cola de Windows, bórrala"
+            };
+            let why = format!("Vendix Print se cerró mientras imprimía. Mira si salió{left} antes de repetir.");
+            q.resolve(&sheet.claim_id, Outcome::Duda(why));
         }
         Ok(q)
     }
@@ -203,16 +211,24 @@ impl Queue {
         self.entries.values().filter(|e| e.stage != Stage::Cerrado).count()
     }
 
+    /// Sin vínculo, lo que no se imprimió ya no saldrá: se borra su documento.
+    pub fn drop_received(&mut self) {
+        for claim in self.claims(Stage::Recibido) {
+            self.close(&claim);
+        }
+    }
+
     /// Tras vincular: lo recibido con el vínculo anterior ya no se imprime, y lo
     /// de otra tienda no se le cuenta a esta.
     pub fn relink(&mut self, agent_id: i64) {
-        let old: Vec<String> = self
-            .entries
-            .values()
-            .filter(|e| e.stage == Stage::Recibido || (e.stage == Stage::Resuelto && e.agent_id != agent_id))
+        self.drop_received();
+        let foreign: Vec<String> = self
+            .by_order(Stage::Resuelto)
+            .iter()
+            .filter(|e| e.agent_id != agent_id)
             .map(|e| e.sheet.claim_id.clone())
             .collect();
-        for claim in old {
+        for claim in foreign {
             self.close(&claim);
         }
     }
@@ -243,7 +259,7 @@ pub mod tests {
     #[test]
     fn survives_a_restart_at_every_step() {
         let dir = folder("cola");
-        let mut q = Queue::open(&dir).unwrap();
+        let mut q = Queue::open(&dir, |_| true).unwrap();
         for (id, claim) in [(4, "d"), (1, "a"), (2, "b"), (3, "c")] {
             assert!(q.receive(7, sheet(id, claim)).unwrap());
         }
@@ -258,7 +274,7 @@ pub mod tests {
         std::fs::write(dir.join("e.tmp"), b"{").unwrap();
         drop(q);
 
-        let mut q = Queue::open(&dir).unwrap();
+        let mut q = Queue::open(&dir, |_| true).unwrap();
         assert_eq!(q.front().unwrap().id, 4);
         let told = q.resolved();
         assert_eq!(told.len(), 2);
@@ -272,9 +288,35 @@ pub mod tests {
     }
 
     #[test]
+    fn withdraws_from_windows_only_what_was_halfway() {
+        let dir = folder("retirar");
+        let mut q = Queue::open(&dir, |_| true).unwrap();
+        for (id, claim) in [(1, "a"), (2, "b"), (3, "c")] {
+            q.receive(7, sheet(id, claim)).unwrap();
+        }
+        q.start("a").unwrap();
+        q.start("b").unwrap();
+        q.resolve("b", Outcome::Impreso);
+        drop(q);
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let q = Queue::open(&dir, |s| {
+            // Si la app se cierra otra vez aquí, en disco sigue a medias.
+            assert!(std::fs::read_to_string(dir.join("a.json")).unwrap().contains("empezado"));
+            asked.borrow_mut().push(s.document());
+            false
+        })
+        .unwrap();
+        assert_eq!(*asked.borrow(), ["Vendix Print 1-a"]);
+        let told = q.resolved();
+        assert!(matches!(&told[0].1, Outcome::Duda(why) if why.contains("cola de Windows")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn forgets_the_document_once_printed() {
         let dir = folder("datos");
-        let mut q = Queue::open(&dir).unwrap();
+        let mut q = Queue::open(&dir, |_| true).unwrap();
         q.receive(7, sheet(1, "a")).unwrap();
         assert!(std::fs::read_to_string(dir.join("a.json")).unwrap().contains("cliente"));
         q.start("a").unwrap();
@@ -286,7 +328,7 @@ pub mod tests {
     #[test]
     fn a_claim_cannot_leave_the_folder() {
         let dir = folder("ruta");
-        let mut q = Queue::open(&dir).unwrap();
+        let mut q = Queue::open(&dir, |_| true).unwrap();
         for bad in ["", "../a", "a/b", "c:a"] {
             assert!(q.receive(7, sheet(1, bad)).is_err(), "{bad}");
         }
@@ -296,7 +338,7 @@ pub mod tests {
     #[test]
     fn another_store_never_hears_about_old_sheets() {
         let dir = folder("tienda");
-        let mut q = Queue::open(&dir).unwrap();
+        let mut q = Queue::open(&dir, |_| true).unwrap();
         for claim in ["a", "b"] {
             q.receive(7, sheet(1, claim)).unwrap();
         }

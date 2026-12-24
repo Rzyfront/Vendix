@@ -129,12 +129,18 @@ impl<H: Http> Agent<H> {
         Ok(())
     }
 
-    /// Lo decide la persona en este equipo.
+    /// Lo decide la persona en este equipo. Vendix no se entera.
     pub fn unlink(&mut self) {
+        self.forget_link();
+        self.note(false, "Se quitó el vínculo en este equipo. Quítalo también en Vendix.");
+    }
+
+    fn forget_link(&mut self) {
         self.link = None;
         self.online = false;
         self.configured.clear();
-        self.note(false, "Se quitó el vínculo en este equipo");
+        self.doubtful.clear();
+        self.queue.drop_received();
     }
 
     // ------------------------------------------------------------------ avisos
@@ -213,9 +219,7 @@ impl<H: Http> Agent<H> {
         match self.work(&link, now) {
             Ok(sheet) => sheet,
             Err(Trouble::Unlinked) => {
-                self.link = None;
-                self.online = false;
-                self.configured.clear();
+                self.forget_link();
                 self.note(
                     true,
                     "Este equipo se desvinculó en Vendix. Pide un código nuevo para volver a imprimir.",
@@ -507,7 +511,7 @@ mod tests {
             store_name: "Tienda".into(),
             heartbeat_seconds: 45,
         };
-        Agent::new(net.clone(), Me::default(), Some(link), Queue::open(dir).unwrap(), now)
+        Agent::new(net.clone(), Me::default(), Some(link), Queue::open(dir, |_| true).unwrap(), now)
     }
 
     impl Pc {
@@ -702,6 +706,35 @@ mod tests {
         pc.agent.pair("ABCD-2345", pc.now).unwrap();
         pc.run();
         assert_eq!(pc.paper, [1]);
+    }
+
+    #[test]
+    fn without_a_link_no_customer_document_stays_on_disk() {
+        for in_vendix in [true, false] {
+            let mut pc = Pc::new("sin-vinculo");
+            for id in 1..=3 {
+                pc.server().add(id);
+            }
+            let printing = pc.agent.tick(pc.now).unwrap();
+            pc.agent.sent(&printing.claim_id);
+            if in_vendix {
+                pc.server().revoked = true;
+                pc.agent.signal("revoked", pc.now);
+                assert!(pc.agent.tick(pc.now).is_none());
+            } else {
+                pc.agent.unlink();
+                assert!(pc.agent.take_notes()[0].text.contains("también en Vendix"));
+            }
+            assert!(pc.agent.link().is_none());
+            // La que ya estaba en la impresora termina normal.
+            pc.agent.finished(&printing.claim_id, Outcome::Impreso);
+            let files: Vec<_> = std::fs::read_dir(&pc.dir).unwrap().flatten().collect();
+            assert_eq!(files.len(), 3);
+            for file in files {
+                let text = std::fs::read_to_string(file.path()).unwrap();
+                assert!(!text.contains(r#""html":"x"#), "{text}");
+            }
+        }
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! depende de la ventana, que puede estar cerrada o esperando a la persona.
 
 use crate::http::Client;
-use crate::system;
+use crate::{spooler, system};
+use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,12 +54,17 @@ fn save(data: &Path, link: Option<&Link>) -> Result<(), String> {
     write_file(&link_file(data), &system::protect(&json)?)
 }
 
+/// Una impresora de red no tiene cola en Windows.
+fn withdraw(sheet: &Sheet) -> bool {
+    sheet.printer_key.parse::<SocketAddrV4>().is_ok() || spooler::withdraw(&sheet.printer_key, &sheet.document())
+}
+
 fn agent(setup: &Setup) -> Result<Agent<Client>, String> {
     Ok(Agent::new(
         Client::new(setup.server.clone())?,
         setup.me.clone(),
         load(&setup.data),
-        Queue::open(&setup.data.join("cola"))?,
+        Queue::open(&setup.data.join("cola"), withdraw)?,
         Instant::now(),
     ))
 }

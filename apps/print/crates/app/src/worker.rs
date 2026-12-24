@@ -118,8 +118,11 @@ impl Worker {
                 Target::Windows(name) if !jobs.is_empty() => {
                     reply(Reply::Sent(claim.clone()));
                     let (name, reply) = (name.clone(), reply.clone());
+                    // Directo va todo en un trabajo; por el controlador, uno por copia.
+                    let sent = if o.direct { 1 } else { copies(&o.sheet) as usize };
                     std::thread::spawn(move || {
-                        let outcome = spooler::settle(&name, &jobs).map_or_else(Outcome::from, |()| Outcome::Impreso);
+                        let outcome =
+                            spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
                         reply(Reply::Done(claim, outcome));
                     });
                 }
@@ -137,13 +140,12 @@ impl Worker {
             return Err("El equipo estuvo suspendido antes de imprimir.".into());
         }
         let s = &o.sheet;
-        let copies = s.copies.clamp(1, MAX_COPIES);
+        let copies = copies(s);
         let driver = match &o.target {
             Target::Windows(name) => spooler::ready(name)?.page,
             Target::Network(..) => None,
         };
-        // Así se reconoce en la cola de Windows, sin mostrar datos del cliente.
-        let document = format!("Vendix Print {}-{:.8}", s.id, s.claim_id);
+        let document = s.document();
         let layout = paper_layout(s.paper_width_mm, driver.filter(|_| !o.direct));
         self.suspect = true;
         self.open_engine()?;
@@ -154,7 +156,8 @@ impl Worker {
                 for done in 0..copies {
                     engine.print(name, page).map_err(|f| partial(f, done, copies))?;
                 }
-                Ok(spooler::jobs_named(name, &document))
+                self.suspect = false;
+                spooler::jobs_named(name, &document)
             }
             target => {
                 let image = rasterize(engine.pdf(page)?, s.paper_width_mm * DOTS_PER_MM)?
@@ -246,6 +249,10 @@ impl Worker {
             }
         }
     }
+}
+
+fn copies(sheet: &Sheet) -> u32 {
+    sheet.copies.clamp(1, MAX_COPIES)
 }
 
 /// Si ya salió alguna copia, repetir todo la duplicaría.

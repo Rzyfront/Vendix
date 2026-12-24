@@ -8,6 +8,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Límite de Vendix para la clave de una impresora.
+const KEY_MAX: usize = 200;
 const UNLINKED: &str = "VENDIX_PRINT_AGENT_UNAUTHORIZED_001";
 /// Ruta de los avisos en vivo.
 pub const STREAM: &str = "/print-agent/v1/stream";
@@ -96,6 +98,13 @@ pub struct Sheet {
     pub copies: u32,
     #[serde(default = "eighty")]
     pub paper_width_mm: u32,
+}
+
+impl Sheet {
+    /// Con este nombre se reconoce en la cola de Windows, sin datos del cliente.
+    pub fn document(&self) -> String {
+        format!("Vendix Print {}-{:.8}", self.id, self.claim_id)
+    }
 }
 
 /// Qué pasó con una hoja.
@@ -199,6 +208,8 @@ impl<H: Http> Api<H> {
     pub fn sync(&self, token: &str, printers: &[Reported]) -> Result<Vec<Configured>, Trouble> {
         let list: Vec<Reported> = printers
             .iter()
+            // La clave no se puede recortar, y una sola larga haría rechazar toda la lista.
+            .filter(|p| p.key.chars().count() <= KEY_MAX)
             .take(50)
             .map(|p| Reported {
                 name: cut(&p.name, 120),
@@ -286,6 +297,26 @@ mod tests {
             status,
             body: body.as_bytes().to_vec(),
         })
+    }
+
+    #[test]
+    fn a_printer_vendix_would_reject_does_not_hide_the_others() {
+        let api = Api {
+            http: Recorder::default(),
+        };
+        *api.http.answer.borrow_mut() = json!([]);
+        let printer = |key: String| Reported {
+            name: key.clone(),
+            key,
+            connection: "windows",
+            paper_width_mm: 80,
+            is_available: true,
+            status_message: None,
+        };
+        api.sync("t", &[printer("ñ".repeat(201)), printer("ñ".repeat(200))])
+            .unwrap();
+        let (_, _, body) = api.http.seen.borrow_mut().pop().unwrap();
+        assert_eq!(body["printers"].as_array().unwrap().len(), 1);
     }
 
     #[test]

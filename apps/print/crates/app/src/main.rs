@@ -144,10 +144,19 @@ struct Screen {
 
 /// Lo que necesita saber quien imprime sin preguntarle a la ventana, que puede
 /// estar detenida en un cuadro de «Guardar como».
-#[derive(Default)]
 struct Wiring {
     networks: Vec<String>,
     direct: Vec<String>,
+}
+
+impl From<&Settings> for Wiring {
+    fn from(s: &Settings) -> Self {
+        let direct = s.choices.iter().filter(|(_, c)| c.direct);
+        Self {
+            networks: s.network.clone(),
+            direct: direct.map(|(id, _)| id.clone()).collect(),
+        }
+    }
 }
 
 type SharedWiring = Arc<Mutex<Wiring>>;
@@ -322,7 +331,8 @@ fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
         alert(&e);
         std::process::exit(1);
     });
-    let wiring = SharedWiring::default();
+    // Antes de conectar: una hoja puede llegar apenas arranca el vínculo.
+    let wiring = Arc::new(Mutex::new(Wiring::from(&settings)));
     let (orders, link) = connect(&data, &settings, wiring.clone(), send.clone());
     let mut app = App {
         wiring,
@@ -345,7 +355,6 @@ fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
         screen: None,
     };
     app.first_run();
-    app.share();
 
     let mut tray: Option<TrayIcon> = None;
     event_loop.run(move |event, target, flow| {
@@ -433,11 +442,7 @@ impl App {
 
     /// Pone al día a quien imprime con las impresoras y ajustes de este equipo.
     fn share(&self) {
-        let direct = self.settings.choices.iter().filter(|(_, c)| c.direct);
-        *self.wiring.lock().unwrap_or_else(PoisonError::into_inner) = Wiring {
-            networks: self.settings.network.clone(),
-            direct: direct.map(|(id, _)| id.clone()).collect(),
-        };
+        *self.wiring.lock().unwrap_or_else(PoisonError::into_inner) = Wiring::from(&self.settings);
     }
 
     /// Pide una ronda por las impresoras.

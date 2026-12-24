@@ -274,6 +274,19 @@ def main():
         say(f"Una impresora que no responde no frena a las demás ({took:.2f} s) y su hoja no queda en cola")
         say(f"  Vendix recibe: {slow_job['status']} · {slow_job['error']}")
 
+        # Cerrada con la hoja esperando en la cola de Windows: no puede salir después
+        waiting = f"@(Get-PrintJob -PrinterName '{STUCK}').Count"
+        job = vendix.send(kitchen, STUCK, copies=2)
+        until(lambda: powershell(waiting) == "2", 40, "no llegaron las dos copias a la cola de Windows")
+        app.kill()
+        app.wait()
+        assert job["status"] == "sent" and powershell(waiting) == "2", "la cola debía conservar las dos copias"
+        app = start()
+        finished(job, "needs_review", 40)
+        left = powershell(waiting)
+        assert left == "0", f"quedaron {left} trabajos que saldrían además del reintento"
+        say("Cerrada con la hoja en la cola de Windows: al abrir la quita y pregunta")
+
         pause = f"Get-CimInstance Win32_Printer -Filter \"Name='{RAW}'\" | Invoke-CimMethod -MethodName "
         powershell(pause + "Pause")
         job = vendix.send(kitchen, RAW)

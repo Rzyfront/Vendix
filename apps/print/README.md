@@ -3,8 +3,8 @@
 App de Windows que imprime tickets y comandas de Vendix en silencio, sin el cuadro del navegador.
 Vive como un ícono junto al reloj.
 
-**Estado: conectada (Fase 3).** Se vincula a una tienda con un código e imprime lo que Vendix le manda. Los botones de
-imprimir de Vendix todavía no la usan (Fase 4) y falta probarla con impresoras reales.
+**Estado: conectada.** Se vincula a una tienda con un código e imprime sus comandas, tickets y facturas POS. Falta
+probarla con impresoras reales.
 Para probarla: [`PRUEBA.md`](PRUEBA.md). Lo que decide el servidor: [`SERVIDOR.md`](SERVIDOR.md).
 
 ## Las dos vías
@@ -37,6 +37,7 @@ Cada hoja termina de una de tres formas:
 | Falló | Es seguro que no salió: sin papel, apagada, en pausa | Pide reintentar o usar otra impresora |
 | Por verificar | Pudo salir: se cortó a mitad, se fue la luz | Pregunta. Nunca se reimprime sola |
 
+Si la app se cierra a mitad, al abrir saca esa hoja de la cola de Windows antes de preguntar.
 Lo que evita repetir es el archivo de cada entrega (`claim_id`), no la memoria de la app: sirve aunque se vaya la luz.
 Que la impresora la reciba no prueba que el papel salió bien: muchas térmicas no avisan.
 
@@ -74,7 +75,7 @@ Al cambiar dependencias hay que actualizar `Cargo.lock` en una máquina con Rust
 | --- | --- |
 | `ajustes.json` | Impresoras de red, opciones de prueba y últimas 60 pruebas |
 | `vinculo.bin` | La llave de la tienda, cifrada por Windows para ese usuario. Copiada a otro PC no sirve |
-| `cola` | Una entrega por archivo. El documento se borra al terminar; queda solo el número de las últimas 200 |
+| `cola` | Una entrega por archivo. El documento se borra al terminar o al quitar el vínculo; de las últimas 200 quedan el número, el título y la impresora |
 | `registro.txt` | Qué se imprimió, qué falló y cuándo se cayó la conexión, sin el contenido de las hojas |
 
 Solo se conecta a Vendix, por HTTPS. El reporte se crea cuando la persona lo pide y no se envía solo.

@@ -91,6 +91,7 @@ jobs:
             backend:
               - *shared
               - 'apps/backend/**'
+              - 'apps/print/contrato-v1.json'
               - 'scripts/tz-audit.sh'
               - 'scripts/tenant-host-audit.sh'
               - 'scripts/prisma-singleton-audit.sh'
