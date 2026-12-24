@@ -1155,6 +1155,14 @@ export interface RawTable {
   confidence: number;
 }
 
+/** A merged range of a sheet: 1-based source rows, 0-based columns, inclusive. */
+export interface RawTableMergedRange {
+  first_row: number;
+  last_row: number;
+  first_col: number;
+  last_col: number;
+}
+
 /** One chunk of an extractor (≤ 1.000 rows), written to staging one by one. */
 export interface RawTableChunk {
   /** Opaque: `s<n>` per sheet, `p<n>` per page, `ai-…` for L tables. */
@@ -1164,6 +1172,11 @@ export interface RawTableChunk {
   rows: unknown[][];
   first_row_number: number;
   done: boolean;
+  /**
+   * Merged ranges of the WHOLE table (spreadsheets), only in its first chunk:
+   * the normalizer needs them before the first row.
+   */
+  merges?: RawTableMergedRange[];
 }
 
 export interface ImportColumnDecision {

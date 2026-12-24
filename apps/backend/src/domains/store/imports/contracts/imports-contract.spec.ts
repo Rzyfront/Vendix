@@ -995,5 +995,9 @@ describe('imports contracts v2 · formas (§3.5, §14.12)', () => {
     ))
       chunks.push(chunk);
     expect(chunks).toHaveLength(1);
+    // u6-24: the merged ranges are optional, an extractor without them still fits.
+    expect(chunks[0].merges).toBeUndefined();
+    const merged: RawTableChunk = { ...chunks[0], merges: [{ first_row: 2, last_row: 4, first_col: 0, last_col: 0 }] };
+    expect(merged.merges).toHaveLength(1);
   });
 });

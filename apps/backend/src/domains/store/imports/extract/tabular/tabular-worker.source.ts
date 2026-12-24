@@ -276,6 +276,23 @@ function countHiddenSheets(XLSX, wb) {
   return { rows, truncated };
 }
 
+/**
+ * Merged ranges as the contract carries them: 1-based sheet rows and 0-based
+ * columns of the emitted rows (which start at range.s.c), cut to what is read.
+ */
+function mergesOf(ws, range) {
+  const out = [];
+  for (const m of ws['!merges'] || []) {
+    const first_row = Math.max(m.s.r, range.s.r);
+    const last_row = Math.min(m.e.r, range.e.r);
+    const last_col = Math.min(m.e.c, range.e.c);
+    // A range anchored outside the read window has no value to repeat.
+    if (m.s.r < range.s.r || m.s.c < range.s.c || first_row > last_row || m.s.c > last_col) continue;
+    out.push({ first_row: first_row + 1, last_row: last_row + 1, first_col: m.s.c - range.s.c, last_col: last_col - range.s.c });
+  }
+  return out;
+}
+
 async function xlsxExtract() {
   if (failOnBomb()) return;
   const XLSX = require(paths.xlsx);
@@ -288,6 +305,7 @@ async function xlsxExtract() {
     const range = rangeOf(XLSX, s.ws, s.name);
     if (!range) continue;
     if (countSheet(XLSX, s.ws, range).n === 0) continue;
+    const merges = mergesOf(s.ws, range);
     for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
       const end = Math.min(r + CHUNK - 1, range.e.r);
       const rows = XLSX.utils.sheet_to_json(s.ws, {
@@ -296,7 +314,9 @@ async function xlsxExtract() {
       });
       // A blank row keeps its number as [].
       for (let i = 0; i < rows.length; i++) if (isBlankRow(rows[i])) rows[i] = [];
-      await emit({ table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: end >= range.e.r });
+      const chunk = { table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: end >= range.e.r };
+      if (r === range.s.r && merges.length) chunk.merges = merges;
+      await emit(chunk);
     }
   }
   done({ tables: counted.tables, rows: counted.total });
