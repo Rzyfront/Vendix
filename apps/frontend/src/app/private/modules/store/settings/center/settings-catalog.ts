@@ -492,6 +492,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: ['Pie de Página', 'Contenido Personalizado', 'Contenido de la factura impresa'],
           },
           {
+            id: 'formato-recibo', name: 'Formato del recibo', hint: 'Tamaño del papel y muestra', keywords: 'ver previsualizar',
+            labels: ['Formato del tiquete POS', 'Formato de la factura', 'Formato de impresión', 'Cambiar formato'],
+          },
+          {
             id: 'tiquete-reclamo', name: 'Tiquete de reclamo', hint: 'Para mostrador y para llevar', keywords: 'despacho',
             labels: ['Permitir tiquete de reclamo en mostrador y para llevar'],
           },
@@ -756,7 +760,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: '/admin/payroll/settings',
         former: ['Nómina › Configuración › Centros de costo'],
         settings: [
-          { id: 'ajustes-nomina', name: 'Ajustes de nómina', hint: 'Parámetros de ley y centros de costo', keywords: 'salario empleados' },
+          { id: 'ajustes-nomina', name: 'Ajustes de nómina', hint: 'Parámetros de ley y centros de costo', keywords: 'salario empleados', labels: ['UVT', 'UVT vigente'] },
         ],
       },
       {
@@ -1098,7 +1102,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             id: 'voz-cocina', name: 'Pantallas y voz', hint: 'Vista, tamaño y voz', keywords: 'kds comandas',
             labels: [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
-              'Qué anunciar', 'Enviar al KDS productos que no se preparan',
+              'Qué anunciar', 'Enviar al KDS productos que no se preparan', 'Estaciones que imprimen',
+              'Usar voz en el KDS de esta tienda', 'Esta pantalla',
             ],
           },
         ],
@@ -1206,7 +1211,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: [
               'Configuración de acceso', 'Control de aforo', 'Capacidad máxima', 'Modo torniquete',
               'Nivelación automática', 'Detección de reingreso', 'Ventana de reingreso (horas)',
-              'Escáner QR siempre activo (kiosko)', 'Tipo de lector',
+              'Escáner QR siempre activo (kiosko)', 'Tipo de lector', 'Cómo se abre el escáner', 'Proveedor SDK',
+              'Dirección del lector', 'Referencia de API key', 'Espera del lector (ms)',
+              'Espera de la verificación (ms)', 'Intervalo de nivelación',
             ],
           },
         ],
@@ -1297,7 +1304,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Logística'],
         settings: [
           {
-            id: 'tarifa-repartidor', name: 'Tarifa del repartidor', hint: 'Cuánto gana por entrega', keywords: 'domiciliario',
+            id: 'tarifa-repartidor', name: 'Tarifa del repartidor', hint: 'Para quien no tiene una propia', keywords: 'domiciliario',
             labels: ['Tarifa por defecto del repartidor', 'Modo de tarifa', 'Monto'],
           },
         ],
