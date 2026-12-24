@@ -18,6 +18,8 @@
  *   archivo-404     un archivo inexistente (/no-existe-<ts>.js) responde 404
  *   robots-200, sitemap-200, sitemap-hosts, sitemap-tokens
  *   http-https      http://<host>/ responde 301/308 a https
+ *   tienda-marca-vendix    el HTML servido de una tienda no trae título, descripción, og ni twitter de Vendix
+ *   vendix-titulo-neutro   ninguna página de vendix.online se sirve con el título «Tienda en línea»
  *   hsts, nosniff, referrer-policy  cabeceras de seguridad de la portada
  *
  * Privacidad: el reporte nunca imprime una URL con ruta de token (pedido, order, factura);
@@ -80,11 +82,25 @@ const STORE_KNOWN = [
   { path: '/account', index: false },
 ];
 const UNKNOWN = '/ruta-que-no-existe-seo-smoke';
-// Título de la web comercial en la shell compartida (apps/frontend/src/index.html).
-// En el HTML servido de una tienda indica que el bot ve la landing de Vendix y no la tienda.
+// Título de la portada de vendix.online (index.marketing-preview.html y make-brand-shell.cjs).
 const MARKETING_TITLE = 'Vendix — Plataforma de gestión y e-commerce para tu negocio';
+// Título de la shell que comparten las tiendas (apps/frontend/src/index.html): neutro a propósito.
+const NEUTRAL_TITLE = 'Tienda en línea';
+// Metadatos que decide la vista previa al compartir un enlace.
+const PREVIEW_TAGS = ['title', 'description', 'og:title', 'og:description', 'og:site_name', 'og:image', 'og:image:alt',
+  'twitter:title', 'twitter:description', 'twitter:image', 'twitter:image:alt'];
+// Textos e imagen propios de Vendix. Son literales de su web y no la palabra «Vendix» suelta, que una tienda puede usar.
+const VENDIX_BRAND_RE = /^Vendix$|Vendix — |Plataforma todo-en-uno para gestionar tu negocio|Crea tu tienda online, gestiona inventario|^https:\/\/(www\.)?vendix\.(online|com)\/og-image\./i;
 
 const pick = (html, re) => { const m = html.match(re); return m ? m[1].trim() : null; };
+// Contenido de una meta (name o property), en cualquier orden de atributos.
+const metaOf = (html, key) => {
+  for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+    if ((tag.match(/\b(?:name|property)=(["'])(.*?)\1/i) || [])[2]?.toLowerCase() !== key) continue;
+    return (tag.match(/\bcontent=(["'])([\s\S]*?)\1/i) || [])[2]?.trim() ?? null;
+  }
+  return null;
+};
 const visibleText = html => (html.split(/<body[^>]*>/i)[1] || '')
   .replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '')
   .replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -197,7 +213,13 @@ function createSmoke(opts = {}) {
         const foreign = [['canonical', canonical], ['og:url', ogUrl]].filter(([, u]) => u && hostOf(resolveLoc(u, base + r.path)) !== host.toLowerCase());
         add('host-cruzado', r.path + ' canonical y og:url del propio host', foreign.length ? 'FALLA' : 'OK',
           foreign.length ? foreign.map(([k, u]) => k + ' → ' + hostOf(resolveLoc(u, base + r.path))).join(', ') : 'sin URL de otro host', { id: 'tienda-host-cruzado' });
-        if (title === MARKETING_TITLE) add('host-cruzado', r.path + ' título propio de la tienda en el HTML servido', 'AVISO', 'título de la web comercial de Vendix', { id: 'tienda-titulo-comercial' });
+        // SEO-TECH-04: el enlace de una tienda nunca se comparte con el título, la descripción o la imagen de Vendix.
+        const branded = PREVIEW_TAGS.filter(k => VENDIX_BRAND_RE.test((k === 'title' ? title : metaOf(html, k)) || ''));
+        add('host-cruzado', r.path + ' sin metadatos de Vendix en el HTML servido', branded.length ? 'FALLA' : 'OK',
+          branded.length ? 'de Vendix: ' + branded.join(', ') : 'ninguno', { id: 'tienda-marca-vendix' });
+      } else {
+        // El caso inverso: una página de vendix.online servida con la shell de las tiendas.
+        add('metadata', r.path + ' no se comparte como «' + NEUTRAL_TITLE + '»', !title || title === NEUTRAL_TITLE ? 'FALLA' : 'OK', String(title), { id: 'vendix-titulo-neutro' });
       }
       const noindex = /noindex/i.test(robots);
       add('metadata', r.path + (r.index ? ' indexable' : ' noindex'), r.index === !noindex ? 'OK' : 'FALLA', robots);
@@ -319,5 +341,5 @@ async function main() {
   process.exitCode = report.exitCode;
 }
 
-module.exports = { createSmoke, formatReport, parseArgs, TOKEN_RE, KNOWN, STORE_KNOWN, MARKETING_TITLE };
+module.exports = { createSmoke, formatReport, parseArgs, TOKEN_RE, KNOWN, STORE_KNOWN, MARKETING_TITLE, NEUTRAL_TITLE };
 if (require.main === module) main();

@@ -1,7 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createSmoke, parseArgs, TOKEN_RE, MARKETING_TITLE } = require('./seo-smoke.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createSmoke, parseArgs, TOKEN_RE, MARKETING_TITLE, NEUTRAL_TITLE } = require('./seo-smoke.cjs');
 
 const BASE = 'https://vendix.online';
 const NOW = Date.parse('2026-11-03T12:00:00Z');
@@ -217,7 +219,7 @@ test('host cruzado: canonical y og:url del propio host (o relativos) pasan', asy
   const g = byId(r, 'tienda-host-cruzado');
   assert.equal(g.length, 7);
   assert.ok(g.every(x => x.status === 'OK'));
-  assert.equal(byId(r, 'tienda-titulo-comercial').length, 0);
+  assert.ok(byId(r, 'tienda-marca-vendix').every(x => x.status === 'OK'));
 });
 
 test('host cruzado: canonical a vendix.online en una tienda falla', async () => {
@@ -234,16 +236,51 @@ test('host cruzado: og:url de otra tienda falla aunque el canonical sea propio',
   assert.match(x.observed, /og:url → otra-tienda\.vendix\.online/);
 });
 
-test('host cruzado: la shell sin canonical pasa, pero el título de la web comercial queda como AVISO', async () => {
-  const r = await storeRun(() => `<title>${MARKETING_TITLE}</title>`);
-  assert.ok(byId(r, 'tienda-host-cruzado').every(x => x.status === 'OK'));
-  const t = byId(r, 'tienda-titulo-comercial');
-  assert.equal(t.length, 7);
-  assert.ok(t.every(x => x.status === 'AVISO'));
+test('tienda con la shell neutra: sin canonical ni metadatos de Vendix, pasa', async () => {
+  const shell = fs.readFileSync(path.resolve(__dirname, '../../apps/frontend/src/index.html'), 'utf8');
+  const r = await storeRun(() => shell.split(/<\/?head>/)[1]);
+  for (const id of ['tienda-host-cruzado', 'tienda-marca-vendix']) {
+    assert.equal(byId(r, id).length, 7, id);
+    assert.ok(byId(r, id).every(x => x.status === 'OK'), id);
+  }
+});
+
+test('tienda con la copia de marca de Vendix falla y dice qué metadatos trae', async () => {
+  const { makeBrandShell } = require('../../apps/frontend/scripts/make-brand-shell.cjs');
+  const shell = fs.readFileSync(path.resolve(__dirname, '../../apps/frontend/src/index.html'), 'utf8');
+  const g = byId(await storeRun(() => makeBrandShell(shell).split(/<\/?head>/)[1]), 'tienda-marca-vendix');
+  assert.equal(g.length, 7);
+  assert.ok(g.every(x => x.status === 'FALLA'));
+  for (const k of ['title', 'description', 'og:title', 'og:site_name', 'og:image', 'twitter:title', 'twitter:image'])
+    assert.ok(g[0].observed.split(/: |, /).includes(k), k);
+});
+
+test('tienda: cada metadato de Vendix falla por separado, en cualquier orden de atributos', async () => {
+  for (const [key, head] of [
+    ['title', `<title>${MARKETING_TITLE}</title>`],
+    ['og:title', '<title>T</title><meta content="Vendix — Tu negocio, simplificado" property="og:title">'],
+    ['og:site_name', '<title>T</title><meta property="og:site_name" content="Vendix">'],
+    ['twitter:image', "<title>T</title><meta name='twitter:image' content='https://vendix.online/og-image.png'>"],
+  ]) {
+    const g = byId(await storeRun(() => head), 'tienda-marca-vendix');
+    assert.ok(g.every(x => x.status === 'FALLA' && x.observed === 'de Vendix: ' + key), key);
+  }
+});
+
+test('tienda que menciona a Vendix en su propio texto no falla', async () => {
+  const r = await storeRun(() => '<title>Repuestos Vendix Pasto</title><meta name="description" content="Tienda creada con Vendix">');
+  assert.ok(byId(r, 'tienda-marca-vendix').every(x => x.status === 'OK'));
+});
+
+test('vendix.online con la shell de las tiendas falla solo en esa página', async () => {
+  const neutral = `<html><head><title>${NEUTRAL_TITLE}</title></head><body></body></html>`;
+  const g = byId(await exec(site({ [BASE + '/legal/terminos']: { status: 200, body: neutral } })), 'vendix-titulo-neutro');
+  assert.equal(g.length, PAGES.length);
+  assert.deepEqual(g.filter(x => x.status === 'FALLA').map(x => x.check.split(' ')[0]), ['/legal/terminos']);
 });
 
 test('host cruzado: en vendix.online no se evalúa', async () => {
   const r = await exec(site());
   assert.equal(byId(r, 'tienda-host-cruzado').length, 0);
-  assert.equal(byId(r, 'tienda-titulo-comercial').length, 0);
+  assert.equal(byId(r, 'tienda-marca-vendix').length, 0);
 });
