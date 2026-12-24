@@ -545,6 +545,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.update':
     SINGLE_RECORD,
+  'domains/store/accounting/bank-reconciliation/reconciliation.controller.ts#ReconciliationController.groupMatch':
+    SELECTION_ACTION,
   'domains/store/ai-chat/ai-chat.controller.ts#AIChatController.createStreamIntent':
     SINGLE_RECORD,
   'domains/store/apps/media/app-media.controller.ts#AppMediaController.upload':

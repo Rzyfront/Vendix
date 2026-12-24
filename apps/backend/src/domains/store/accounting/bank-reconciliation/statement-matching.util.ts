@@ -100,14 +100,55 @@ export function matchSignature(line_ids: number[], keys: string[]): string {
 
 const DAY_MS = 86_400_000;
 
-/** Días de `b` a `a`: positivo si `a` es después. */
-const daysFrom = (a: string, b: string): number =>
-  Math.round((Date.parse(a) - Date.parse(b)) / DAY_MS);
-const daysApart = (a: string, b: string): number => Math.abs(daysFrom(a, b));
+const daysApart = (a: string, b: string): number =>
+  Math.abs(Math.round((Date.parse(a) - Date.parse(b)) / DAY_MS));
 
-const sameValue = (line: StatementLine, support: ReconciliationSupport) =>
-  line.type === support.type &&
-  toCents(line.amount) === toCents(support.amount);
+/** Orden de dos días `YYYY-MM-DD`; `localeCompare` cuesta mucho más. */
+const compareDays = (a: { date: string }, b: { date: string }): number =>
+  a.date === b.date ? 0 : a.date < b.date ? -1 : 1;
+
+/** Agrupa por valor y sentido: solo esos pueden cruzarse uno a uno. */
+const valueKey = (item: { type: string; amount: number }) =>
+  `${item.type}|${toCents(item.amount)}`;
+function groupBy<T>(
+  items: T[],
+  key: (item: NoInfer<T>) => string,
+): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const value = key(item);
+    const group = groups.get(value);
+    if (group) group.push(item);
+    else groups.set(value, [item]);
+  }
+  return groups;
+}
+
+/**
+ * Lo de un sentido entre dos días alrededor de una fecha, en su orden
+ * original, sin recorrer el mes completo por cada movimiento.
+ */
+function byDay<T extends { type: string; date: string }>(items: T[]) {
+  const days = groupBy(
+    items.map((item, index) => ({ item, index })),
+    ({ item }) => `${item.type}|${item.date}`,
+  );
+  return (type: string, date: string, from: number, to: number): T[] => {
+    const start = Date.parse(date);
+    const found: Array<{ item: T; index: number }> = [];
+    for (let day = from; day <= to; day++) {
+      const key = new Date(start + day * DAY_MS).toISOString().slice(0, 10);
+      found.push(...(days.get(`${type}|${key}`) ?? []));
+    }
+    return found.sort((a, b) => a.index - b.index).map(({ item }) => item);
+  };
+}
+type DayIndex<T> = (
+  type: string,
+  date: string,
+  from: number,
+  to: number,
+) => T[];
 
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
@@ -343,16 +384,21 @@ function wholeGroups<T extends GroupItem>(target: number, pool: T[]): T[][] {
   for (const channel of [null, ...channels]) {
     const items = pool
       .filter((item) => channel === null || item.channel === channel)
-      .sort((a, b) => a.date.localeCompare(b.date));
-    const days = [...new Set(items.map((item) => item.date))];
+      .sort(compareDays);
+    const days = [...groupBy(items, (item) => item.date).values()].map(
+      (group) => ({
+        group,
+        total: group.reduce((sum, item) => sum + item.cents, 0),
+      }),
+    );
     for (let from = 0; from < days.length; from++) {
+      let total = 0;
       for (let to = from; to < days.length; to++) {
-        const group = items.filter(
-          (item) => item.date >= days[from] && item.date <= days[to],
-        );
-        const total = group.reduce((sum, item) => sum + item.cents, 0);
+        total += days[to].total;
         if (total > target) break;
-        if (total === target && group.length > 1) {
+        if (total !== target) continue;
+        const group = days.slice(from, to + 1).flatMap((day) => day.group);
+        if (group.length > 1) {
           found.set(group.map((item) => pool.indexOf(item)).join(','), group);
         }
       }
@@ -383,26 +429,15 @@ const asGroupSupport = (support: ReconciliationSupport): GroupSupport => ({
 /** Ventas y gastos que caben en un movimiento: del mismo día o antes. */
 const supportsBefore = (
   line: StatementLine,
-  supports: ReconciliationSupport[],
+  supports: DayIndex<ReconciliationSupport>,
 ): GroupSupport[] =>
-  supports
-    .filter((support) => {
-      const days = daysFrom(line.date, support.date);
-      return support.type === line.type && days >= 0 && days <= NEIGHBOR_DAYS;
-    })
-    .map(asGroupSupport);
+  supports(line.type, line.date, -NEIGHBOR_DAYS, 0).map(asGroupSupport);
 
 const linesNear = (
   support: ReconciliationSupport,
-  lines: StatementLine[],
+  lines: DayIndex<StatementLine>,
 ): GroupLine[] =>
-  lines
-    .filter(
-      (line) =>
-        line.type === support.type &&
-        daysApart(line.date, support.date) <= MATCH_DAYS,
-    )
-    .map(asGroupLine);
+  lines(support.type, support.date, -MATCH_DAYS, MATCH_DAYS).map(asGroupLine);
 
 const shortDay = (date: string) => date.slice(5).split('-').reverse().join('/');
 function daySpan(items: Array<{ date: string }>): string {
@@ -443,20 +478,31 @@ function matchGroups(
   supports: ReconciliationSupport[],
 ): ProposedMatch[] {
   // Lo que ya tiene un candidato de su mismo valor no se mete en un grupo.
-  const contested = (line: StatementLine, support: ReconciliationSupport) =>
-    sameValue(line, support) &&
-    daysApart(line.date, support.date) <= MATCH_DAYS;
+  const near = (a: { date: string }, b: { date: string }) =>
+    daysApart(a.date, b.date) <= MATCH_DAYS;
+  const supports_by_value = groupBy(supports, valueKey);
+  const lines_by_value = groupBy(lines, valueKey);
   const alone_line = new Set(
-    lines.filter((line) => !supports.some((item) => contested(line, item))),
+    lines.filter(
+      (line) =>
+        !supports_by_value
+          .get(valueKey(line))
+          ?.some((item) => near(line, item)),
+    ),
   );
   const alone_support = new Set(
-    supports.filter((item) => !lines.some((line) => contested(line, item))),
+    supports.filter(
+      (item) =>
+        !lines_by_value.get(valueKey(item))?.some((line) => near(line, item)),
+    ),
   );
+  const supports_by_day = byDay(supports);
+  const lines_by_day = byDay(lines);
   const candidates: ProposedMatch[] = [];
   for (const line of alone_line) {
     const groups = wholeGroups(
       toCents(line.amount),
-      supportsBefore(line, supports),
+      supportsBefore(line, supports_by_day),
     );
     if (
       groups.length === 1 &&
@@ -473,7 +519,7 @@ function matchGroups(
   for (const support of alone_support) {
     const groups = wholeGroups(
       toCents(support.amount),
-      linesNear(support, lines),
+      linesNear(support, lines_by_day),
     );
     if (
       groups.length === 1 &&
@@ -512,20 +558,11 @@ export function proposeMatches(
     (support) => support.selectable && !support.closed_period,
   );
   const references = referencePairs(lines, available);
-  const valueOf = (item: StatementLine | ReconciliationSupport) =>
-    `${item.type}|${toCents(item.amount)}`;
-  const by_value = new Map<string, ReconciliationSupport[]>();
-  for (const support of available) {
-    const key = valueOf(support);
-    by_value.set(key, [...(by_value.get(key) ?? []), support]);
-  }
-  const lines_by_value = new Map<string, StatementLine[]>();
-  for (const line of lines) {
-    const key = valueOf(line);
-    if (by_value.has(key)) {
-      lines_by_value.set(key, [...(lines_by_value.get(key) ?? []), line]);
-    }
-  }
+  const by_value = groupBy(available, valueKey);
+  const lines_by_value = groupBy(
+    lines.filter((line) => by_value.has(valueKey(line))),
+    valueKey,
+  );
 
   const pairs = [...lines_by_value].flatMap(([key, same]) =>
     matchSameValue(same, by_value.get(key) ?? [], references),
@@ -592,9 +629,10 @@ export function suggestMatches(
     }
   };
 
+  const by_value = groupBy(available, valueKey);
+  const supports_by_day = byDay(available);
   for (const line of lines) {
-    available
-      .filter((support) => sameValue(line, support))
+    (by_value.get(valueKey(line)) ?? [])
       .map((support) => ({
         support,
         days: daysApart(line.date, support.date),
@@ -635,8 +673,8 @@ export function suggestMatches(
   );
   for (const line of lines) {
     if (single.has(line.id)) continue;
-    const near = supportsBefore(line, available).sort((a, b) =>
-      b.date.localeCompare(a.date),
+    const near = supportsBefore(line, supports_by_day).sort((a, b) =>
+      compareDays(b, a),
     );
     groupsOf(toCents(line.amount), near).forEach((group) =>
       add(
@@ -647,7 +685,7 @@ export function suggestMatches(
       ),
     );
   }
-  const loose = lines.filter((line) => !single.has(line.id));
+  const loose = byDay(lines.filter((line) => !single.has(line.id)));
   for (const support of available) {
     if (paired.has(keyOf(support))) continue;
     groupsOf(toCents(support.amount), linesNear(support, loose)).forEach(
