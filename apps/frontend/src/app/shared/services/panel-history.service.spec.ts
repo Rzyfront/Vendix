@@ -268,6 +268,71 @@ describe('PanelHistoryService (QUI-1374)', () => {
     expect(await browser(-1)).toBe('/admin/dashboard');
   });
 
+  it('quedarse tras tocar un enlace con cambios sin guardar conserva el camino, también al recargar', async () => {
+    await open('/admin/dashboard');
+    await open('/admin/ordenes');
+    await open('/admin/productos/3/edit');
+    const mark = (location.getState() as { vxPanel: string }).vxPanel;
+    mayLeave = false;
+    await open('/admin/clientes');
+    expect(router.url).toBe('/admin/productos/3/edit');
+    expect((location.getState() as { vxPanel: string }).vxPanel).toBe(mark);
+    mayLeave = true;
+    await open('/admin/clientes');
+    expect(await back()).toBe('/admin/productos/3/edit');
+    expect(await back()).toBe('/admin/ordenes');
+    expect(await back()).toBe('/admin/dashboard');
+  });
+
+  it('Panel → Fiscal → asistente terminado → Fiscal → «Atrás» vuelve al Panel', async () => {
+    await open('/admin/dashboard');
+    await open('/admin/fiscal');
+    await open('/admin/fiscal/wizard');
+    history.finish();
+    await open('/admin/fiscal');
+    expect(await back()).toBe('/admin/dashboard');
+  });
+
+  it('Panel → Mesas → mesa cobrada y cerrada → Mesas → «Atrás» vuelve al Panel', async () => {
+    await open('/admin/dashboard');
+    await open('/admin/mesas');
+    await open('/admin/mesas/4');
+    history.finish();
+    await open('/admin/mesas');
+    expect(await back()).toBe('/admin/dashboard');
+  });
+
+  it('una mesa cerrada no se reabre en ninguna de las veces que se pasó por ella', async () => {
+    await open('/admin/dashboard');
+    await open('/admin/mesas');
+    await open('/admin/mesas/4');
+    await open('/admin/ordenes/5');
+    await open('/admin/mesas/4');
+    history.finish();
+    await open('/admin/mesas');
+    expect(await back()).toBe('/admin/ordenes/5');
+    expect(await back()).toBe('/admin/mesas');
+    expect(await back()).toBe('/admin/dashboard');
+  });
+
+  it('una mesa que sigue abierta sí se vuelve a abrir', async () => {
+    await open('/admin/dashboard');
+    await open('/admin/mesas');
+    await open('/admin/mesas/4');
+    await open('/admin/mesas');
+    expect(await back()).toBe('/admin/mesas/4');
+  });
+
+  it('un envío de fondo, terminado o en curso, no hace pasar por guardado un formulario', async () => {
+    const work = TestBed.inject(UnsavedWorkService);
+    await open('/admin/productos/3/edit');
+    work.mutationStarted(false);
+    work.mutationFinished(false, false);
+    work.mutationStarted(false);
+    await open('/admin/dashboard');
+    expect(await back()).toBe('/admin/productos/3/edit');
+  });
+
   it('una pantalla que ya no se puede ver pasa por su guarda', async () => {
     await open('/admin/dashboard');
     await open('/admin/reporte');

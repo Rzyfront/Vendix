@@ -24,3 +24,5 @@ Crítico: `shared/services/panel-history.service.ts` (nuevo), `sticky-header`, l
 - L3: los botones que nombran un sitio («Volver a Comercios») siguen yendo a ese sitio; los demás dicen «Volver».
 - L4 (corrección 1): «Devoluciones y cancelaciones» guarda período, filtros, pestaña y página en la URL. «Cuentas» y «Lista de producción» pasan a «Volver» (T41); solo «Habilitaciones» y «Volver a <carpeta>» nombran su destino, porque suben un nivel dentro del módulo.
 - L5 (corrección 1): los envíos que solo validan o previsualizan no cuentan como guardado; Aliado y Organización se registran como entornos distintos.
+- L6 (corrección 2): la pantalla que termina un proceso lo dice con `panelHistory.finish()`: cierre de mesa, cuenta cargada a habitación, mesa reasignada, asistente fiscal, activación de facturación, atención de estación, consulta completada y archivado de registro o plantilla. No se agregan palabras a la lista de rutas: una mesa abierta sí se reabre.
+- L7 (corrección 2): quedarse tras tocar un enlace repone la marca de la entrada. Los envíos de fondo (avisos en vivo, sesión, leídos, Vexi) no cuentan como guardado, ni en curso ni al terminar.

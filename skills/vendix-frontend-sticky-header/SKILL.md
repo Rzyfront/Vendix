@@ -72,6 +72,9 @@ The back button returns to the previous real screen through `PanelHistoryService
 button calls `panelHistory.back('/admin/<parent>')`, never `history.back()` nor a fixed
 `router.navigate`. A new root panel screen (outside the admin layouts) must call
 `panelHistory.attach(environment, destroyRef)`, like the layouts and Vex do.
+A screen that ends a process and cannot be used again (closed table, completed wizard, archived
+record) calls `panelHistory.finish()` before navigating away, so back does not reopen it. Create
+and edit routes do not need it.
 
 Outputs:
 

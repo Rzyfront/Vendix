@@ -1,3 +1,4 @@
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
@@ -232,7 +233,9 @@ describe('ActivationWizardComponent', () => {
 
   it('goToInvoices() navigates to /admin/invoicing/invoices', async () => {
     const cmp = await create(ALL_DONE);
+    const finish = spyOn(TestBed.inject(PanelHistoryService), 'finish');
     cmp.goToInvoices();
     expect(router.navigate).toHaveBeenCalledWith(['/admin/invoicing/invoices']);
+    expect(finish).toHaveBeenCalledBefore(router.navigate);
   });
 });

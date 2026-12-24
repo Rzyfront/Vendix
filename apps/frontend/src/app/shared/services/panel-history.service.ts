@@ -34,6 +34,8 @@ interface Entry {
   scroll: number;
   /** «Atrás» no vuelve aquí: formulario terminado, paso automático o pantalla ya devuelta. */
   skip: boolean;
+  /** Su proceso terminó (`finish`): no se reabre aunque se vuelva a pasar por aquí. */
+  finished?: boolean;
 }
 
 interface PendingNavigation {
@@ -130,6 +132,22 @@ export class PanelHistoryService {
     void this.router.navigateByUrl(tree).finally(() => (this.returning = false));
   }
 
+  /**
+   * La pantalla actual terminó su proceso (mesa cerrada, asistente completado): «Atrás» no la
+   * reabre. Se llama antes de salir. Las rutas de crear y editar no lo necesitan: ver `isFinished`.
+   */
+  finish(): void {
+    const current = this.entries[this.index];
+    if (!current || !this.isOnScreen(current)) return;
+    const path = pathOf(current.url);
+    for (const entry of this.entries) if (pathOf(entry.url) === path) entry.finished = true;
+    this.save();
+  }
+
+  private isOnScreen(entry: Entry): boolean {
+    return this.panels > 0 && !this.restored && pathOf(entry.url) === pathOf(this.router.url);
+  }
+
   /** Entorno, usuario, organización y tienda: si algo cambia, el camino anterior se borra. */
   private readScope(): string {
     // Diferido: el encabezado compartido usa este servicio sin necesitar la sesión.
@@ -153,7 +171,7 @@ export class PanelHistoryService {
     const { screen } = this.entries[index];
     for (let i = index - 1; i >= 0; i--) {
       const entry = this.entries[i];
-      if (!entry.skip && entry.screen !== screen) return entry;
+      if (!entry.skip && !entry.finished && entry.screen !== screen) return entry;
     }
     return null;
   }
@@ -212,10 +230,15 @@ export class PanelHistoryService {
     const pending = this.pending;
     this.pending = null;
     this.goingTo = null;
-    if (!pending?.popstate || !this.entries.length) return;
+    const current = this.entries[this.index];
+    if (!pending || !current) return;
+    if (!pending.popstate) {
+      // La persona se queda tras tocar un enlace: Angular reescribió esta entrada sin la marca.
+      if (this.isOnScreen(current)) this.save();
+      return;
+    }
 
     const landed = this.indexOf(pending.state);
-    const current = this.entries[this.index];
     if (
       code === NavigationCancellationCode.Redirect ||
       code === NavigationCancellationCode.SupersededByNewNavigation
@@ -319,7 +342,7 @@ export class PanelHistoryService {
     const opener = this.previousOf(this.index);
     return (
       this.work.savedAt >= entry.at ||
-      this.work.hasMutationInFlight() ||
+      this.work.hasSaveInFlight() ||
       (!!opener && pathOf(opener.url) === nextPath)
     );
   }
