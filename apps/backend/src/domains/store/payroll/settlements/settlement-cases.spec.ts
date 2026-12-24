@@ -785,6 +785,49 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     }
   });
 
+  /** Aumento de 2.600.000 a 3.400.000 el 1 de febrero; retiro el 31 de agosto. */
+  const raise_in_february = (overtime: number, extra = {}) =>
+    settle('2024-01-01', '2026-08-31', 3_400_000, {
+      salary_history: [
+        ...Array.from({ length: 4 }, (_, i) => month(2025, i + 8, 2_600_000)),
+        month(2026, 0, 2_600_000),
+        ...months(2, 8, 3_400_000).map((period, i) =>
+          i === 2 ? { ...period, overtime } : period,
+        ),
+      ],
+      ...extra,
+    });
+  const fixed_average_notice = 'el salario fijo también se promedió';
+
+  it('34. una hora extra promedia el salario fijo: mismo valor y aviso con las dos cifras', () => {
+    expect(raise_in_february(0).severance).toBe(2_432_730); // (3.400.000 + 249.095) × 240 ÷ 360
+    const calc = raise_in_february(10_000);
+    // Fijo promedio 3.300.000 + extras 1.250 + auxilio 249.095
+    expect(calc.severance).toBe(2_366_896.67);
+    // Último salario 3.400.000 + extras 1.250 + auxilio 249.095
+    expect(calc.detail.warnings).toContain(
+      'Como hubo horas extra o comisiones este año, en las cesantías el salario fijo también se promedió (CST art. 253): dieron $2.366.896,67. Con el último salario fijo más el promedio de esos pagos serían $2.433.563,33. Confirma con tu contador cuál corresponde.',
+    );
+  });
+
+  it.each([
+    ['sin pagos variables', () => raise_in_february(0)],
+    ['salario integral', () => raise_in_february(10_000, { salary_type: 'integral' })],
+    ['sin cambio de salario', () => two_halves({}, { overtime: 10_000 })],
+    [
+      'aumento en los últimos tres meses: se promedia con o sin extras',
+      () =>
+        settle('2024-01-01', '2026-08-31', 3_400_000, {
+          salary_history: [
+            ...months(1, 6, 2_600_000, { overtime: 10_000 }),
+            ...months(7, 8, 3_400_000),
+          ],
+        }),
+    ],
+  ])('34b. %s: sin aviso del salario fijo', (_name, calculate) => {
+    expect(calculate().detail.warnings.join(' ')).not.toContain(fixed_average_notice);
+  });
+
   it('33. los pesos con centavos llevan dos decimales; los enteros, ninguno', () => {
     const calc = settle('2026-01-01', '2026-06-30', 2_000_000);
     const text = explanations(calc);

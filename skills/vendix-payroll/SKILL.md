@@ -67,7 +67,7 @@ Critical legal rules (all in `colombian-rules.ts`):
 - **IBC caps**: floor `1 SMMLV`, ceiling `25 SMMLV`, prorated by worked-days proportion. Integral salary contributes on **70%** (`INTEGRAL_IBC_FACTOR = 0.7`).
 - **FSP** (Fondo de Solidaridad Pensional): only for IBC ≥ `4 SMMLV`; tiered rate via `getFspRate(ibc_in_smmlv)` (4–16→1%, then 1.2%…2% ≥20 SMMLV); split solidaridad/subsistencia.
 - **Ley 1607 art.114-1 exoneration**: when `ibc_in_smmlv < 10`, employer health (8.5%), SENA (2%) and ICBF (3%) are **zeroed**; employer pension (12%), ARL and CCF (4%) are always paid.
-- **Provisions** base = `ibc_base × integral_factor` (NOT capped at 25 SMMLV): cesantías (1/12), interest on cesantías (12%), vacation (15/360), service bonus (1/12).
+- **Provisions** base = `ibc_base × integral_factor` (NOT capped at 25 SMMLV): cesantías (1/12), interest on cesantías (12%), vacation (15/360), service bonus (1/12). Integral salary accrues **only vacation**: cesantías, interest and bonus are already in the salary (CST art. 132).
 - **Salary withholding (retefuente)** art.383/386 + art.387 deductions: `calculation/retefuente-art383.ts` (`calculateLaborWithholding`), needs UVT (`payroll_rules_service.getUvtValueForYear`); legacy 1% fallback only when no UVT.
 
 Employee deductions: health 4%, pension 4%, plus FSP. Employer costs and provisions are itemized per concept (health/pension/ARL/SENA/ICBF/CCF + 4 provisions) so the accounting builder can map each to its PUC subaccount.

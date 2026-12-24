@@ -47,8 +47,8 @@ import {
 } from '../../tables/gateway-table-payment.event';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
-import { getCompletedRefundAmount, getSettledOrderAmount, isOrderFullyPaid } from './payment-validator.service';
-import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
+import { getSettledOrderAmount, isOrderFullyPaid } from './payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT, isTipOnlyRefund } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
@@ -930,21 +930,55 @@ export class WebhookHandlerService {
       { matchedPayment: payment });
   }
 
-  private async isOrderFullyPaid(tx: Prisma.TransactionClient, orderId: number): Promise<boolean> {
+  /**
+   * `countReturnedCharges`: a charge given back without its products still counts
+   * as paid. Only to decide whether a declined attempt may cancel the order.
+   */
+  private async isOrderFullyPaid(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    { countReturnedCharges = false } = {},
+  ): Promise<boolean> {
     const row = await tx.orders.findUnique({
       where: { id: orderId },
-      include: { payments: true, refunds: COMPLETED_REFUNDS_NET_SELECT },
+      include: {
+        payments: true,
+        refunds: {
+          ...COMPLETED_REFUNDS_NET_SELECT,
+          select: {
+            ...COMPLETED_REFUNDS_NET_SELECT.select,
+            payment_id: true, subtotal_refund: true, tax_refund: true, shipping_refund: true,
+          },
+        },
+      },
     });
     if (!row || row.active_financial_split_id) return false;
     const order = await withCreditReceivable(tx, row);
     // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
     if (tracksCreditDebt(order)) return creditOrderBalanceDue(order, order.payments) <= 0.01;
-    // Same rule as «Pagar»: a partly refunded charge still pays what it kept. Money
-    // returned without its products lowers the debt, but it is no longer received.
-    const returned = getCompletedRefundAmount({
-      refunds: (order.refunds ?? []).filter((refund) => !refund.refund_items?.length),
-    });
-    return isOrderFullyPaid(order, getSettledOrderAmount(order).minus(returned));
+    const refunds = order.refunds ?? [];
+    // Money returned without its products does not lower what the sale costs, and
+    // the charge it came from no longer pays that part. Shipping, tip and money
+    // that left no charge still counted here (a voided one, the change of a
+    // route) take nothing from what was received.
+    let settled = getSettledOrderAmount(order);
+    if (!countReturnedCharges) {
+      const charges = new Set(
+        order.payments
+          .filter((payment) => (MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state))
+          .map((payment) => payment.id),
+      );
+      for (const refund of refunds) {
+        if (refund.refund_items?.length || refund.payment_id == null || !charges.has(refund.payment_id)) continue;
+        const shippingOnly = Number(refund.shipping_refund ?? 0) > 0 && Number(refund.subtotal_refund ?? 0) === 0;
+        if (shippingOnly || isTipOnlyRefund(refund, order.tip_amount)) continue;
+        settled = settled.minus(refund.amount);
+      }
+    }
+    return isOrderFullyPaid(
+      { ...order, refunds: refunds.filter((refund) => refund.refund_items?.length) },
+      settled,
+    );
   }
 
   /**
@@ -975,7 +1009,8 @@ export class WebhookHandlerService {
       }
 
       // Otro pago ya la cubre: cancelarla le devolvería al cliente un cobro bueno.
-      if (await this.isOrderFullyPaid(client as unknown as Prisma.TransactionClient, orderId)) return;
+      if (await this.isOrderFullyPaid(client as unknown as Prisma.TransactionClient, orderId,
+        { countReturnedCharges: true })) return;
 
       const reason =
         gatewayResponse?.transaction?.status_message ||
