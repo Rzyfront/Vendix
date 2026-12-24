@@ -2073,7 +2073,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         properties: {
           settlement_id: {
             type: 'number',
-            description: 'ID de la liquidación calculada.',
+            description: 'ID de la liquidación calculada (sale de list_settlements).',
           },
           notes: { type: 'string', description: 'Notas (opcional).' },
         },
@@ -2196,7 +2196,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         properties: {
           settlement_id: {
             type: 'number',
-            description: 'ID de la liquidación aprobada a pagar.',
+            description: 'ID de la liquidación aprobada a pagar (sale de list_settlements).',
           },
         },
         required: ['settlement_id'],

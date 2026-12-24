@@ -490,7 +490,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             type: 'string',
             description: 'Fecha planeada de despacho (YYYY-MM-DD).',
           },
-          vehicle_id: { type: 'number', description: 'Vehículo asignado.' },
+          vehicle_id: { type: 'number', description: 'Vehículo asignado (sale de list_vehicles).' },
           driver_user_id: {
             type: 'number',
             description: 'Conductor interno (usuario de la tienda).',
@@ -2389,7 +2389,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           },
           vehicle_id: {
             type: 'number',
-            description: 'ID del vehículo (requerido en update y remove).',
+            description: 'ID del vehículo, de list_vehicles (requerido en update y remove).',
           },
           plate: {
             type: 'string',

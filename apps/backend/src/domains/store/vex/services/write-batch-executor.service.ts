@@ -54,6 +54,9 @@ export const BATCH_STEP_MESSAGES = {
     'Los datos cambiaron mientras esto esperaba y no se aplicó nada. Pídele a Vex que lo proponga de nuevo.',
 } as const;
 
+/** Longest reason shown when a tool applied nothing (up to 100 set aside). */
+const NOT_APPLIED_REASON_MAX = 600;
+
 /** Dedupe key of the batch's single metering unit (one turn, N4). */
 export function writeBatchQuotaRequestId(batchId: string): string {
   return `vex-batch:${batchId}:turn`;
@@ -469,7 +472,12 @@ export class WriteBatchExecutorService {
         step.compensation_snapshot = undefined;
         return uncertain
           ? { outcome: 'unknown', error: USER_NOTICES.unknown_effect }
-          : { outcome: 'failed', error: USER_NOTICES.apply_failed };
+          : {
+              outcome: 'failed',
+              error:
+                this.notAppliedReason(dispatch.output) ??
+                USER_NOTICES.apply_failed,
+            };
       }
       if (step.compensable) {
         step.compensation_output = String(execution.output ?? '').slice(
@@ -532,6 +540,29 @@ export class WriteBatchExecutorService {
       }
     }
     return BATCH_STEP_MESSAGES.generic;
+  }
+
+  /**
+   * Why the tool applied nothing, in its own words. Only `NOT_APPLIED` answers:
+   * their text is written for the person; any other error stays generic.
+   */
+  private notAppliedReason(output: string | undefined): string | null {
+    try {
+      const parsed = JSON.parse(output ?? '') as {
+        error?: unknown;
+        error_code?: unknown;
+      } | null;
+      const reason =
+        parsed?.error_code === 'NOT_APPLIED' && typeof parsed.error === 'string'
+          ? parsed.error.trim()
+          : '';
+      if (!reason) return null;
+      return reason.length > NOT_APPLIED_REASON_MAX
+        ? `${reason.slice(0, NOT_APPLIED_REASON_MAX - 1).trimEnd()}…`
+        : reason;
+    } catch {
+      return null;
+    }
   }
 
   /** The tool's own `summary` line when short and textual; else the label. */

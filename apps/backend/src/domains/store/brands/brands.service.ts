@@ -28,7 +28,8 @@ export class BrandsService {
     private eventEmitter: EventEmitter2,
   ) {}
 
-  private generateSlug(name: string): string {
+  /** El enlace que se guarda para un nombre. */
+  generateSlug(name: string): string {
     return name
       .toLowerCase()
       .normalize('NFD')
