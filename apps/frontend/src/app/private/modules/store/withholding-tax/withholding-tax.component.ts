@@ -99,7 +99,7 @@ function changesStats(view: unknown): view is StatsChangingView {
       }
 
       @if (loadError(); as msg) {
-        <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudieron cargar las cifras de retenciones">
+        <app-alert-banner variant="danger" icon="alert-triangle" [heading]="embedded ? 'No se pudo cargar la UVT' : 'No se pudieron cargar las cifras de retenciones'">
           {{ msg }}
           <app-button variant="outline" size="sm" (clicked)="loadStats()">Reintentar</app-button>
         </app-alert-banner>

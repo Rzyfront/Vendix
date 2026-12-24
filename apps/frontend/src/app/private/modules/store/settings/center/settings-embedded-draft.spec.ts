@@ -1,4 +1,4 @@
-import { type Type, provideZonelessChangeDetection, signal } from '@angular/core';
+import { CUSTOM_ELEMENTS_SCHEMA, type Type, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Actions } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
@@ -24,6 +24,7 @@ import { InventoryService } from '../../inventory/services/inventory.service';
 import type { ManufacturingSettings } from '../../manufacturing/interfaces';
 import { ManufacturingPlantsService, ManufacturingSettingsService } from '../../manufacturing/services';
 import { PlantSettingsPageComponent } from '../../manufacturing/settings/pages/plant-settings-page/plant-settings-page.component';
+import { CostCentersCardComponent } from '../../payroll/components/payroll-settings/cost-centers-card/cost-centers-card.component';
 import { PayrollSettingsComponent } from '../../payroll/components/payroll-settings/payroll-settings.component';
 import { PayrollService } from '../../payroll/services/payroll.service';
 import { AgentStatusService } from '../ai-agents/agent-status.service';
@@ -32,7 +33,7 @@ import { StoreSettingsService } from '../general/services/store-settings.service
 import { VexiSettingsComponent } from '../vexi/vexi-settings.component';
 import { SettingsDraftService } from './settings-draft.service';
 
-/** Module screens inside Configuración: what they save and what stays pending. No templates. */
+/** Module screens inside Configuración: what they save and what stays pending. No templates, except the year of Nómina. */
 describe('Pantallas de módulo con la barra de Configuración', () => {
   const toast = () => jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
 
@@ -159,6 +160,123 @@ describe('Pantallas de módulo con la barra de Configuración', () => {
       expect(page.form.value.minimum_wage).toBe(2025);
     });
 
+    describe('con su plantilla: el selector dice el año que se edita', () => {
+      const currency = {
+        currencySymbol: signal('$'),
+        currencyFormatStyle: signal('comma_dot'),
+        currencyDecimals: signal(0),
+        loadCurrency: () => Promise.resolve(),
+        format: String,
+      };
+      const open = async (choice: 'confirm' | 'cancel' | 'dismiss') => {
+        const answer = new Subject<{ data: Record<string, unknown> }>();
+        const updatePayrollRules = jasmine.createSpy('updatePayrollRules').and.returnValue(answer);
+        let decide: () => void = () => undefined;
+        TestBed.configureTestingModule({
+          providers: [
+            provideZonelessChangeDetection(),
+            { provide: ToastService, useValue: toast() },
+            { provide: EMBEDDED_FRAME, useValue: true },
+            { provide: CurrencyFormatService, useValue: currency },
+            {
+              provide: DialogService,
+              useValue: { confirmChoice: () => new Promise((resolve) => (decide = () => resolve(choice))) },
+            },
+            {
+              provide: PayrollService,
+              useValue: {
+                getConfiguredYears: () => of({ data: { years: ['2025', '2026'], default_year: '2026' } }),
+                getPayrollRules: (year: number) => of({ data: { minimum_wage: year, transport_subsidy: 100 } }),
+                getAvailableUpdates: () => of({ data: [] }),
+                updatePayrollRules,
+              },
+            },
+          ],
+        }).overrideComponent(PayrollSettingsComponent, {
+          remove: { imports: [CostCentersCardComponent] },
+          add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+        });
+        const fixture = TestBed.createComponent(PayrollSettingsComponent);
+        const rest = async () => {
+          await settled();
+          await fixture.whenStable();
+        };
+        await rest();
+        const select = (fixture.nativeElement as HTMLElement).querySelector('select')!;
+        const shown = () => select.selectedOptions[0]?.textContent?.trim();
+        expect(shown()).toBe('2026');
+        const pick = async (year: string) => {
+          select.value = Array.from(select.options).find((option) => option.textContent?.trim() === year)!.value;
+          select.dispatchEvent(new Event('change'));
+          await rest();
+        };
+        const page = fixture.componentInstance;
+        page.form.patchValue({ minimum_wage: 3000 });
+        return {
+          page,
+          answer,
+          updatePayrollRules,
+          shown,
+          pick,
+          rest,
+          decide: async () => {
+            decide();
+            await rest();
+          },
+        };
+      };
+
+      it('al preguntar y al cerrar la pregunta, también la segunda vez', async () => {
+        const { page, shown, pick, decide } = await open('dismiss');
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await pick('2025');
+          expect(shown()).toBe('2026');
+          await decide();
+          expect(shown()).toBe('2026');
+          expect(page.selectedYear()).toBe('2026');
+          expect(page.form.value.minimum_wage).toBe(3000);
+        }
+      });
+
+      it('si «Guardar» falla', async () => {
+        const { page, answer, updatePayrollRules, shown, pick, decide, rest } = await open('confirm');
+        await pick('2025');
+        await decide();
+        expect(updatePayrollRules).toHaveBeenCalledOnceWith(2026, { minimum_wage: 3000 });
+        answer.error(new Error('sin red'));
+        await rest();
+        expect(shown()).toBe('2026');
+        expect(page.selectedYear()).toBe('2026');
+      });
+
+      it('si hay un campo inválido', async () => {
+        const { page, updatePayrollRules, shown, pick, decide } = await open('confirm');
+        page.form.patchValue({ minimum_wage: -1 });
+        await pick('2025');
+        await decide();
+        expect(updatePayrollRules).not.toHaveBeenCalled();
+        expect(shown()).toBe('2026');
+        expect(page.selectedYear()).toBe('2026');
+      });
+
+      it('si se cambia mientras guarda', async () => {
+        const { page, shown, pick } = await open('dismiss');
+        void bar().save();
+        await pick('2025');
+        expect(shown()).toBe('2026');
+        expect(page.selectedYear()).toBe('2026');
+      });
+
+      it('«Cambiar sin guardar» muestra y abre el otro', async () => {
+        const { page, shown, pick, decide } = await open('cancel');
+        await pick('2025');
+        await decide();
+        expect(shown()).toBe('2025');
+        expect(page.selectedYear()).toBe('2025');
+        expect(page.form.value.minimum_wage).toBe(2025);
+      });
+    });
+
     it('sin cambios, o en su módulo, no pregunta', async () => {
       const inCenter = setup();
       inCenter.page.yearControl.setValue('2025');
@@ -241,6 +359,15 @@ describe('Pantallas de módulo con la barra de Configuración', () => {
       await page.onToggle('floating_avatar', true);
       expect(await bar().save()).toBeTrue();
       expect(saveSettingsNow).toHaveBeenCalledOnceWith({ vex: { floating_avatar: true } });
+      expect(bar().dirty()).toBeFalse();
+    });
+
+    it('apagar Vex se lleva el avatar encendido sin guardar', async () => {
+      const { page } = setup(VexSettingsComponent);
+      await page.onToggle('floating_avatar', true);
+      await page.onToggle('enabled', false);
+      expect(page.floatingAvatar()).toBeFalse();
+      await page.onToggle('enabled', true);
       expect(bar().dirty()).toBeFalse();
     });
 

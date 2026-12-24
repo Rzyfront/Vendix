@@ -1,4 +1,4 @@
-import { Component, inject, DestroyRef, signal, computed } from '@angular/core';
+import { Component, inject, DestroyRef, Injector, afterNextRender, signal, computed } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { DatePipe, NgClass } from '@angular/common';
 import {
@@ -472,6 +472,7 @@ export class PayrollSettingsComponent {
   private dialog = inject(DialogService);
   private currencyFormat = inject(CurrencyFormatService);
   private destroyRef = inject(DestroyRef);
+  private injector = inject(Injector);
 
   readonly loading = signal(false);
   readonly saving = signal(false);
@@ -782,8 +783,13 @@ export class PayrollSettingsComponent {
 
   private async onYearChange(year: string): Promise<void> {
     if (this.embedded && this.hasChanges()) {
-      // The selector stays on the open year until the person decides.
-      this.yearControl.setValue(this.selectedYear(), { emitEvent: false });
+      // The selector goes back to the open year until the person decides. After
+      // the render: in the same turn the bound value would not change and the
+      // native <select> would keep showing the rejected year.
+      afterNextRender(
+        () => this.yearControl.setValue(this.selectedYear(), { emitEvent: false }),
+        { injector: this.injector },
+      );
       if (this.saving() || !(await this.canLeaveYear())) return;
       this.yearControl.setValue(year, { emitEvent: false });
     }

@@ -299,6 +299,8 @@ export class VexSettingsComponent {
     if (this.embedded) {
       const stored = key === 'enabled' ? this.settingsFacade.vexEnabled() : this.storedAvatar();
       override.set(next === stored ? null : next);
+      // An avatar turned on but not saved goes with Vex: alone it would be saved unseen.
+      if (key === 'enabled' && !next && this.avatarOverride()) this.avatarOverride.set(null);
       return;
     }
     override.set(next);
