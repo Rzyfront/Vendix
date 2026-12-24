@@ -82,11 +82,14 @@ export function importCompletedText(
   counters: { created: number; updated: number; errors: number },
   /** Of a partial: while there is no «Deshacer», only until when it can go on (`undo_until`). */
   partial: { undo: boolean; until: string | null } = { undo: IMPORT_ENABLED_SCOPE.undo, until: null },
+  /** «Guardar archivo» (§18.2): there was nothing to load. */
+  saveOnly = false,
 ): { title: string; body: string } {
   const title = `Importación #${number} terminada`;
   const written = counters.created + counters.updated;
   switch (status) {
     case 'completed':
+      if (saveOnly) return { title, body: 'Tu archivo quedó guardado. No había filas para cargar.' };
       return {
         title,
         body:
@@ -124,7 +127,11 @@ interface RunFacts {
   /** Job of the load that just ended: one per «Importar» / «Continuar». */
   apply_job_id: string | null;
   counters: unknown;
+  context: unknown;
 }
+
+const isSaveOnly = (context: unknown): boolean =>
+  (context as { confirm?: { mode?: unknown } } | null)?.confirm?.mode === 'save_only';
 
 const counter = (counters: unknown, key: string): number => {
   if (!counters || typeof counters !== 'object') return 0;
@@ -232,6 +239,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         undo_until: true,
         apply_job_id: true,
         counters: true,
+        context: true,
       },
     })) as RunFacts | null;
   }
@@ -294,7 +302,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
             await resolveStoreTimezoneOrDefault(this.prisma.withoutScope() as unknown as StorePrismaService, run.store_id),
           )
         : null;
-    const text = importCompletedText(run.number, status, counters, { undo: IMPORT_ENABLED_SCOPE.undo, until });
+    const text = importCompletedText(run.number, status, counters, { undo: IMPORT_ENABLED_SCOPE.undo, until }, isSaveOnly(run.context));
     const type: ImportNotificationType = 'import_completed';
     await this.dispatcher.notify({
       store_id: run.store_id,

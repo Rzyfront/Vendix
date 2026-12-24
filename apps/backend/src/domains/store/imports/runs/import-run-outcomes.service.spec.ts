@@ -245,9 +245,19 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(sent.body).toBe('Se cargó una parte. Puedes continuar hasta el 31/12/2026.');
   });
 
+  it('campana de «Guardar archivo»: dice que quedó guardado, no «0 registros»', async () => {
+    const { service, dispatcher } = build({ context: { confirm: { mode: 'save_only' } }, counters: {} });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe('Tu archivo quedó guardado. No había filas para cargar.');
+  });
+
   it('textos del fin de la carga por estado', () => {
     const c = { created: 3, updated: 0, errors: 0 };
     expect(importCompletedText(5, 'completed', c).body).toBe('Se cargaron 3 registros.');
+    expect(importCompletedText(5, 'completed', { created: 0, updated: 0, errors: 0 }, undefined, true).body).toBe(
+      'Tu archivo quedó guardado. No había filas para cargar.',
+    );
     // With «Deshacer» on (O2) it offers both; without it, it never promises to undo.
     expect(importCompletedText(5, 'partial', c, { undo: true, until: '31/12/2026' }).body).toBe(
       'La carga quedó a medias: se cargaron 3 registros. Puedes continuar o deshacer lo cargado.',
