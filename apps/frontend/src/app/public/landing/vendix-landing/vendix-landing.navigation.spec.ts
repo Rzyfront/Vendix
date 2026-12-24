@@ -1,3 +1,5 @@
+import { registerLocaleData } from '@angular/common';
+import localeEsCO from '@angular/common/locales/es-CO';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { By, Title } from '@angular/platform-browser';
@@ -7,6 +9,9 @@ import { VendixLandingComponent } from './vendix-landing.component';
 import { VENDIX_DOCUMENT_TITLE } from '../../../core/utils/vendix-document-title.util';
 import { TenantFacade } from '../../../core/store/tenant/tenant.facade';
 import { PublicPlansService } from '../../pricing/services/public-plans.service';
+
+// Como en main.ts: los precios de la portada usan el locale es-CO.
+registerLocaleData(localeEsCO, 'es-CO');
 
 /**
  * SEO-TECH-09: «Planes y Precios» del menú es un enlace real a /pricing
