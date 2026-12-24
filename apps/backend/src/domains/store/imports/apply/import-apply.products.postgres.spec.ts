@@ -67,6 +67,18 @@ const PARTIAL_INDEXES: string[] =
     )
     .match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? [];
 
+/**
+ * The unique numbers of the entries live only in the migrations: without them
+ * two entries written at once would repeat a number and still count as two.
+ */
+const ENTRY_NUMBER_INDEXES: string[] =
+  fs
+    .readFileSync(
+      path.resolve(__dirname, '../../../../../prisma/migrations/20270306090100_drop_legacy_org_unique_indexes/migration.sql'),
+      'utf8',
+    )
+    .match(/CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_[^"]*number[^"]*"[^;]*;/g) ?? [];
+
 const TAG = `${process.pid}${Date.now().toString(36)}`;
 let sequence = 0;
 const uid = (): string => `${TAG}${++sequence}`;
@@ -221,7 +233,9 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     }
     // One beat more: a repeated event would show up here.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    return read();
+    const entries = await read();
+    expect(new Set(entries.map((e: any) => e.entry_number)).size).toBe(entries.length);
+    return entries;
   }
 
   const products = (n: number, extra: (i: number) => Data = () => ({})): Data[] => {
@@ -249,7 +263,8 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     ({ app } = await bulkImportApp());
     prisma = app.get(StorePrismaService, { strict: false });
     registry = app.get(ImportTargetRegistry, { strict: false });
-    for (const sql of PARTIAL_INDEXES) await db().$executeRawUnsafe(sql);
+    expect(ENTRY_NUMBER_INDEXES).toHaveLength(2);
+    for (const sql of [...PARTIAL_INDEXES, ...ENTRY_NUMBER_INDEXES]) await db().$executeRawUnsafe(sql);
     a = await createStore('A');
     b = await createStore('B');
   });
@@ -304,6 +319,9 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     // The undo guard reads these three as the adapter captured them.
     expect((await by('products')).every((i) => i.action === 'created' && i.before === null && i.after && i.after_hash)).toBe(true);
 
+    // Already there when the load ends: neither the reconciler nor the retry queue writes them.
+    expect(await db().accounting_entries.count({ where: { source_type: 'inventory.adjusted', source_id: { in: stock.map((i) => i.entity_id) } } })).toBe(50);
+    expect(await db().accounting_entry_failures.count({ where: { organization_id: a.organization_id } })).toBe(0);
     const entries = await entriesOf(a, job, 50);
     expect(entries).toHaveLength(50);
     expect(new Set(entries.map((e) => e.source_id)).size).toBe(50);
@@ -324,6 +342,98 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     const table = await db().import_tables.findFirst({ where: { run_id: job.run_id } });
     expect(table.apply_cursor.pages_done).toBe(1);
     expect(await entriesOf(a, job, 100)).toHaveLength(100);
+  });
+
+  it('several pages with stock: every product has its stock and its own entry', async () => {
+    const rows = products(230);
+    const job = await load(a, rows);
+    expect(await itemsOf(job, 'products')).toHaveLength(230);
+    expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(230);
+    expect(await entriesOf(a, job, 230)).toHaveLength(230);
+    expect((await db().import_tables.findFirst({ where: { run_id: job.run_id } })).apply_cursor.pages_done).toBe(3);
+  });
+
+  it('a file that mixes «SKU Padre» with repeated names loads the products of the preview, page after page', async () => {
+    const [shirt, cap, boot, ...rest] = products(130);
+    const rows = [
+      { ...shirt, sku: `${shirt.sku}-S`, variant_size: 'S' },
+      { ...shirt, sku: `${shirt.sku}-M`, variant_size: 'M' },
+      { ...cap, variant_size: 'S;M' },
+      ...rest,
+      boot,
+      { parent_sku: boot.sku, sku: `${boot.sku}-40`, variant_size: '40', stock_quantity: 3 },
+    ];
+    const job = await createRun(a, rows);
+    // «Revisar» groups the whole table; only the last page has a `parent_sku`.
+    const staged = (await rowsOf(job)).map((r) => ({ ...r, id: Number(r.id) }));
+    const preview = (await inStore(a, () => (handlerOf('products') as any).previewTree(staged))) as { node: { sku: string; variants: { sku: string }[] } }[];
+    expect(await execute(a, job)).toBe('completed');
+    const shape = (list: { sku: string; variants: { sku: string }[] }[]) =>
+      list.map((p) => `${p.sku}: ${p.variants.map((v) => v.sku).sort().join(',')}`).sort();
+    const saved = await productsOf(a, preview.map((g) => ({ sku: g.node.sku })));
+    // The writer keeps one product per name: the second shirt says so on its
+    // row instead of turning silently into a variant of the first.
+    const rejected = (await rowsOf(job)).filter((r) => r.status === 'error');
+    expect(rejected.map((r) => [r.row_number, r.errors[0].code])).toEqual([[2, 'PROD_DUP_001']]);
+    const expected = preview.map((g) => g.node).filter((node) => node.sku !== `${shirt.sku}-M`);
+    expect(expected).toHaveLength(preview.length - 1);
+    expect(shape(saved.map((p) => ({ sku: p.sku, variants: p.product_variants })))).toEqual(shape(expected));
+    expect(saved.filter((p) => p.product_variants.length > 0).map((p) => p.sku)).toEqual([boot.sku]);
+    expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(rows.length - 2);
+  });
+
+  it('a variant with an error does not change the shape of its product', async () => {
+    const [shirt, parent] = products(2);
+    const rows = [
+      // One row per size under one name; the second one has an error.
+      { ...shirt, variant_size: 'S' },
+      { ...shirt, sku: `${shirt.sku}-M`, variant_size: 'M' },
+      // Parent and its only variant, which has an error.
+      parent,
+      { parent_sku: undefined, row_type: 'variante', sku: `${parent.sku}-U`, variant_size: 'U', stock_quantity: 2 },
+    ];
+    const job = await load(a, rows, { errors: [1, 3] });
+    const saved = await productsOf(a, [shirt, parent]);
+    const variantsOf = (sku: unknown) => saved.find((p) => p.sku === sku).product_variants.map((v: any) => v.sku);
+    expect(variantsOf(shirt.sku)).toEqual([`${shirt.sku}-S`]);
+    expect(variantsOf(parent.sku)).toEqual([]);
+    // The quantity of the parent is not its stock: it has a variant to load.
+    expect(Object.entries(await noticesOf(job)).map(([n, e]) => [n, e.reason])).toEqual([['3', 'variants_without_quantity']]);
+    expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(1);
+  });
+
+  it('10,000 rows Postgres has no statistics of yet: fixing the groups and finding every page stays fast', async () => {
+    await db().$executeRawUnsafe('ALTER TABLE "import_staging_rows" SET (autovacuum_enabled = false)');
+    const tag = uid();
+    const job = await createRun(a, Array.from({ length: 10_000 }, (_, i) => ({ sku: `V-${tag}-${i}` })));
+    const repo = new ImportApplyRepository();
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+    const ids = (await rowsOf(job)).map((r) => ({ id: Number(r.id), ref: r.row_ref }));
+    const started = Date.now();
+    // Groups of 4 rows.
+    const keys = ids.map((r, i) => ({ row_id: r.id, group_key: ids[i - (i % 4)].ref }));
+    for (let i = 0; i < keys.length; i += 500) {
+      await repo.saveGroupKeys(db(), a.store_id, job.run_id, table.id, keys.slice(i, i + 500));
+    }
+    const grouped = Date.now() - started;
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    for (;;) {
+      const page = await repo.pageGroups(db(), a.store_id, job.run_id, table.id, cursor, 100);
+      if (!page) break;
+      seen.push(...page.rows.map((r) => r.id));
+      cursor = page.last_row_id;
+      pages += 1;
+      expect(page.last).toBe(pages === 100);
+    }
+    const walked = Date.now() - started - grouped;
+    expect(await repo.countPassed(db(), a.store_id, job.run_id, [{ id: table.id, last_row_id: String(ids[4_996].id) }])).toBe(5_000);
+    const counted = Date.now() - started - grouped - walked;
+    expect(pages).toBe(100);
+    expect(seen).toEqual(ids.map((r) => r.id));
+    console.log(`10,000 rows: groups ${grouped} ms · 100 pages ${walked} ms · passed ${counted} ms`);
+    expect(Math.max(grouped, walked, counted)).toBeLessThan(15_000);
   });
 
   it('a cut between the commit of a page and its events: they are emitted once when the load resumes', async () => {
@@ -404,6 +514,22 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).counters).toMatchObject({ created: 103, errors: 0 });
   });
 
+  it('a database failure while the groups are stored stops the load, frees it and it can go on', async () => {
+    const [parent] = products(1);
+    const rows = [parent, { parent_sku: parent.sku, sku: `${parent.sku}-S`, variant_size: 'S', stock_quantity: 2 }];
+    const job = await createRun(a, rows);
+    const cut = jest.spyOn(ImportApplyRepository.prototype, 'saveGroupKeys').mockRejectedValue(new Error('disk full'));
+    expect(await execute(a, job)).toBe('ready');
+    const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+    expect(run).toMatchObject({ status: 'ready', error_detail: { code: 'apply_infra' } });
+    expect(await productsOf(a, [parent])).toHaveLength(0);
+
+    cut.mockRestore();
+    await requeue(job);
+    expect(await execute(a, job)).toBe('completed');
+    expect((await productsOf(a, [parent]))[0].product_variants).toHaveLength(1);
+  });
+
   it('a cut after the categories and before the page: the retry reuses them and does not repeat their items', async () => {
     const tag = uid();
     const rows = products(4, (i) => ({ category_names: `Corte ${tag} ${(i % 2) + 1}`, brand_name: `Corte ${tag}` }));
@@ -474,6 +600,27 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect(await productsOf(a, rows)).toHaveLength(3);
     expect(Object.keys(await noticesOf(job))).toEqual(['2']);
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(2);
+    expect(await entriesOf(a, job, 2)).toHaveLength(2);
+  });
+
+  it('a deadlock while the stock is written is retried: no product is left without its stock', async () => {
+    const rows = products(2);
+    const service = app.get(InventoryAdjustmentsService, { strict: false });
+    const real = service.createAdjustmentInTransaction.bind(service);
+    let call = 0;
+    jest.spyOn(service, 'createAdjustmentInTransaction').mockImplementation(async (...args: any[]) => {
+      call += 1;
+      if (call === 2) {
+        await args
+          .find((arg) => arg?.$executeRawUnsafe)
+          .$executeRawUnsafe(`DO $$ BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END $$`);
+      }
+      return (real as any)(...args);
+    });
+    const job = await load(a, rows);
+    expect(call).toBe(4);
+    expect(await noticesOf(job)).toEqual({});
+    expect(await adjustmentIds(job)).toHaveLength(2);
     expect(await entriesOf(a, job, 2)).toHaveLength(2);
   });
 

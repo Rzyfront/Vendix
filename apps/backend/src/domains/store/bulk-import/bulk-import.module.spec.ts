@@ -17,12 +17,37 @@ import { ImportTargetRegistry } from '../imports/registry/import-target-registry
  * The REAL `BulkImportModule` with everything it imports and its
  * `onModuleInit`; no database is opened.
  */
+/** Services of the `@Global()` modules of the application, plus two optional tokens of Nest. */
+const PROVIDED_GLOBALLY = [
+  'AccessAuditLogger',
+  'AccessGateModeService',
+  'AiJobMonitorService',
+  'AiScanHandlerRegistry',
+  'AiScanJobService',
+  'AuthModuleOptions',
+  'CostingMethodResolverService',
+  'CostingService',
+  'DianSecretEnvelopeService',
+  'EncryptionService',
+  'Function',
+  'PlanSwitchesService',
+  'PlatformAlertService',
+  'PlatformIncidentService',
+  'PwaCacheService',
+  'S3PathHelper',
+  'S3Service',
+  'StaffProvisioningService',
+  'TechnicalKeyVaultService',
+  'VatResponsibilityService',
+];
+
 describe('BulkImportModule · import targets', () => {
   jest.setTimeout(120_000);
   let app: TestingModule;
+  let mocked: string[];
 
   beforeAll(async () => {
-    ({ app } = await bulkImportApp());
+    ({ app, mocked } = await bulkImportApp());
   });
 
   afterAll(async () => {
@@ -37,4 +62,9 @@ describe('BulkImportModule · import targets', () => {
       expect(isApplyCapableHandler(registry.get(key))).toBe(true);
     },
   );
+
+  // A module that forgets an import would get a double here and break the application at boot.
+  it('only the services the application provides globally are doubles', () => {
+    expect([...mocked].sort()).toEqual(PROVIDED_GLOBALLY);
+  });
 });
