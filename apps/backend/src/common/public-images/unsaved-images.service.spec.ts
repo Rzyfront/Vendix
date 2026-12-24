@@ -63,6 +63,15 @@ describe('UnsavedImagesService', () => {
     }
   });
 
+  it('conserva una foto con paréntesis citada en un enlace firmado por AWS', async () => {
+    const key = `${BASE}combo (2) pan & queso, l'uva.webp`;
+    const link = `https://b.s3.amazonaws.com/${BASE}combo%20%282%29%20pan%20%26%20queso%2C%20l%27uva.webp?X-Amz=1`;
+    const { service, s3, rows } = setup({ 'email_templates.body_html': `<img src="${link}">` });
+    rows.set(key, new Date(NOW - 8 * DAY));
+    expect(await service.cleanup(NOW)).toEqual({ kept: 1, removed: 0 });
+    expect(s3.deleteFile).not.toHaveBeenCalled();
+  });
+
   it('deja de buscar cuando ya encontró todas', async () => {
     const { service, rows, read } = setup({ 'product_images.image_url': USED });
     rows.set(USED, new Date(NOW - 8 * DAY));

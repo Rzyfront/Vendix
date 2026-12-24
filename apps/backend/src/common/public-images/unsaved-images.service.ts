@@ -75,6 +75,23 @@ export const IMAGE_REFERENCE_COLUMNS = [
 ] as const;
 
 /**
+ * Formas en que puede estar escrita una ruta: tal cual, como la codifica un
+ * navegador y como la firma AWS, que además codifica `( ) & , ' ! *`.
+ */
+function writtenForms(key: string): string[] {
+  const signed = key
+    .split('/')
+    .map((part) =>
+      encodeURIComponent(part).replace(
+        /[!'()*]/g,
+        (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+      ),
+    )
+    .join('/');
+  return [...new Set([key, encodeURI(key), signed])];
+}
+
+/**
  * Las fotos se suben apenas se eligen. Si la persona sale sin guardar, el
  * archivo queda suelto: aquí se anota y, a los 7 días, se borra si nadie lo usa.
  *
@@ -155,11 +172,7 @@ export class UnsavedImagesService {
     for (const reference of IMAGE_REFERENCE_COLUMNS) {
       if (unused.size === 0) break;
       const [table, column] = reference.split('.');
-      // En un enlace firmado, los acentos y espacios van codificados.
-      const texts = [...unused].flatMap((key) => {
-        const encoded = encodeURI(key);
-        return encoded === key ? [{ key, text: key }] : [{ key, text: key }, { key, text: encoded }];
-      });
+      const texts = [...unused].flatMap((key) => writtenForms(key).map((text) => ({ key, text })));
       const found = await this.prisma.$queryRaw<{ position: number }[]>(Prisma.sql`
         SELECT k.position::int AS position
         FROM unnest(${texts.map(({ text }) => text)}::text[]) WITH ORDINALITY AS k(text, position)

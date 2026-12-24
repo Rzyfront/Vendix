@@ -111,6 +111,18 @@ describe('tamaños de imagen', () => {
     await expect(buildImageSizes(KEY, cut, 'photo')).rejects.toBeInstanceOf(UnsupportedPublicImageError);
   });
 
+  it('si al servidor le falta memoria, la foto no se da por dañada', async () => {
+    const source = await sharp({ create: { width: 300, height: 300, channels: 3, background: '#a33' } }).png().toBuffer();
+    const failing = jest.spyOn(sharp.prototype, 'toBuffer').mockRejectedValueOnce(new Error('vips: out of memory'));
+    try {
+      const error = await buildImageSizes(KEY, source, 'photo').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(UnsupportedPublicImageError);
+    } finally {
+      failing.mockRestore();
+    }
+  });
+
   it('una imagen dañada se rechaza con un error propio', async () => {
     await expect(buildImageSizes(KEY, Buffer.from('no soy una foto'), 'photo')).rejects.toBeInstanceOf(
       UnsupportedPublicImageError,

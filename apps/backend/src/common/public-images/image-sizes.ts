@@ -39,6 +39,12 @@ export interface BuiltImageSizes {
 /** La imagen no se puede convertir (dañada, animada…): se queda como está. */
 export class UnsupportedPublicImageError extends Error {}
 
+/** Falla del servidor, no de la foto: hay que reintentar, no darla por dañada. */
+const isPassingError = (error: unknown): boolean =>
+  /memory|ENOMEM|EMFILE|ENOSPC|EAGAIN|resource temporarily|timeout|thread/i.test(
+    (error as Error)?.message ?? '',
+  );
+
 /**
  * El archivo original ya es WebP, está derecho y no trae datos ocultos: se puede
  * publicar tal cual. (`exif` y `xmp` pueden llevar la ubicación GPS.)
@@ -81,7 +87,8 @@ export async function buildImageSizes(
   let meta: import('sharp').Metadata;
   try {
     meta = await sharp(source).metadata();
-  } catch {
+  } catch (error) {
+    if (isPassingError(error)) throw error;
     throw new UnsupportedPublicImageError('No se puede leer la imagen');
   }
   if (!meta.width || !meta.height) {
@@ -110,7 +117,8 @@ export async function buildImageSizes(
         .toBuffer();
       files.push({ width: target, buffer });
     }
-  } catch {
+  } catch (error) {
+    if (isPassingError(error)) throw error;
     // Archivo cortado: la cabecera se lee, pero la foto no.
     throw new UnsupportedPublicImageError('La imagen está dañada');
   }

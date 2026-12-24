@@ -1,3 +1,5 @@
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../testing/destructive-e2e.guard';
 import { IMAGE_REFERENCE_COLUMNS, UNSAVED_IMAGE_DAYS, UnsavedImagesService } from './unsaved-images.service';
@@ -18,6 +20,13 @@ describeDestructiveE2E('Limpieza de fotos sin guardar contra Postgres real', () 
   const service = new UnsavedImagesService(prisma, s3 as any, { get: () => undefined } as any);
   const old = new Date(run - (UNSAVED_IMAGE_DAYS + 1) * 24 * 60 * 60 * 1000);
   let organizationId: number;
+
+  /** Enlace firmado por la librería de AWS, sin conexión: codifica a su manera. */
+  const presign = (Key: string) =>
+    getSignedUrl(
+      new S3Client({ region: 'us-east-1', credentials: { accessKeyId: 'x', secretAccessKey: 'x' } }),
+      new GetObjectCommand({ Bucket: 'b', Key }),
+    );
 
   const note = (source_key: string, created_at = old) =>
     prisma.unsaved_image_uploads.create({ data: { source_key, created_at } });
@@ -40,6 +49,7 @@ describeDestructiveE2E('Limpieza de fotos sin guardar contra Postgres real', () 
   it('recorre todas las columnas y borra solo la que nadie usa', async () => {
     const inText = `${folder}-logo.webp`;
     const inJson = `${folder}-piña config.webp`;
+    const signedByAws = `${folder}-combo (2) pan & queso, l'uva.webp`;
     const loose = `${folder}-suelta.webp`;
     const recent = `${folder}-reciente.webp`;
     const organization = await prisma.organizations.create({
@@ -53,14 +63,19 @@ describeDestructiveE2E('Limpieza de fotos sin guardar contra Postgres real', () 
     organizationId = organization.id;
     // Un enlace firmado dentro de un JSON: la ruta va codificada.
     await prisma.platform_settings.create({
-      data: { key: `fotos-${run}`, value: { fotos: [{ url: `https://b.s3.amazonaws.com/${encodeURI(inJson)}?X-Amz=1` }] } },
+      data: { key: `fotos-${run}`, value: {
+          fotos: [
+            { url: `https://b.s3.amazonaws.com/${encodeURI(inJson)}?X-Amz=1` },
+            { url: await presign(signedByAws) },
+          ],
+        } },
     });
-    for (const key of [inText, inJson, loose]) await note(key);
+    for (const key of [inText, inJson, signedByAws, loose]) await note(key);
     await note(recent, new Date(run));
 
     const queries = jest.spyOn(prisma, '$queryRaw');
     try {
-      expect(await service.cleanup(run)).toEqual({ kept: 2, removed: 1 });
+      expect(await service.cleanup(run)).toEqual({ kept: 3, removed: 1 });
       // Ninguna columna de la lista da error de SQL.
       expect(queries).toHaveBeenCalledTimes(IMAGE_REFERENCE_COLUMNS.length);
     } finally {
