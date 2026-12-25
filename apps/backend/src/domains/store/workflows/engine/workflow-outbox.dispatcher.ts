@@ -589,10 +589,13 @@ export class WorkflowOutboxDispatcher {
       if (delivered.email.includes(userId)) continue;
       const result = await this.mailer.send({
         storeId: row.store_id,
+        outboxId: row.id,
         userId,
         instanceId: instance.id,
         subject,
         message: payload.message,
+        // With `user_ids` it is a comment or an alert: it stands on its own.
+        taskIds: payload.user_ids ? undefined : payload.task_ids,
       });
       if (result === 'failed') failed.push(userId);
       else delivered.email.push(userId);

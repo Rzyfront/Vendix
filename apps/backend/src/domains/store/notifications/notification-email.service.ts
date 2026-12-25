@@ -8,6 +8,7 @@ import { resolveTimezoneCascade } from '../../../common/utils/store-timezone.uti
 import { TemplateAssignmentsService } from '../template-flows/template-assignments.service';
 import { EmailTemplateSender } from '../template-flows/email-template.sender';
 import { storeAdminUrl } from './store-admin-url.util';
+import { ReadyEmail } from './silence/notice-silence.util';
 
 /** `template_assignments.scope` of the template a store picks for a flow. */
 export const NOTIFICATION_FLOW_TEMPLATE_SCOPE = 'notification_flow' as const;
@@ -133,6 +134,11 @@ export class NotificationEmailService {
       secondaryColor: branding.secondary_color ?? null,
     });
     return this.email.sendEmail(delivery.to, message.subject, message.html, message.text);
+  }
+
+  /** Correo que su emisor ya armó y esperó el fin del silencio (QUI-1395). */
+  async sendReady(to: string, email: ReadyEmail): Promise<EmailResult> {
+    return this.email.sendEmail(to, email.subject, email.html, email.text);
   }
 
   /**

@@ -15,6 +15,7 @@ import { AlertBannerComponent } from '../../../../shared/components/alert-banner
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
+import { MyNoticeRulesComponent } from './my-notice-rules.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { MyWhatsappComponent } from './my-whatsapp.component';
 import {
@@ -32,6 +33,7 @@ import {
     ToggleComponent,
     ButtonComponent,
     AlertBannerComponent,
+    MyNoticeRulesComponent,
     IconComponent,
     MyWhatsappComponent,
   ],
@@ -44,6 +46,7 @@ export class MyNotificationsComponent implements OnInit {
   private readonly toast = inject(ToastService);
   readonly push = inject(PushSubscriptionService);
 
+  private readonly rules = viewChild(MyNoticeRulesComponent);
   private readonly authFacade = inject(AuthFacade);
 
   protected readonly whatsapp = viewChild(MyWhatsappComponent);
@@ -102,9 +105,9 @@ export class MyNotificationsComponent implements OnInit {
     void this.refreshDeviceState();
   }
 
-  /** Every notice saves by itself; only the WhatsApp hours wait for a button. */
+  /** Every notice saves by itself; only the hours typed wait for «Guardar». */
   hasUnsavedChanges(): boolean {
-    return this.whatsapp()?.hasUnsavedChanges() ?? false;
+    return this.rules()?.hasUnsavedChanges() ?? false;
   }
 
   private loadPreferences(): void {

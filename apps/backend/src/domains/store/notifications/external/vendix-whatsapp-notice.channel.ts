@@ -1,14 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { resolveTimezoneCascade } from '../../../../common/utils/store-timezone.util';
 import { resolveUserStorePermissions } from '../../../../common/utils/user-store-permissions.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixWhatsappLinksService } from '../../../../vendix-whatsapp/links/vendix-whatsapp-links.service';
 import { VendixWhatsappSenderService } from '../../../../vendix-whatsapp/sender/vendix-whatsapp-sender.service';
 import { VendixWhatsappStoresService } from '../../../../vendix-whatsapp/stores/vendix-whatsapp-stores.service';
 import { VendixWhatsappTemplatesService } from '../../../../vendix-whatsapp/templates/vendix-whatsapp-templates.service';
+import { NoticeSilenceService } from '../silence/notice-silence.service';
 import { VendixWhatsappDeliveriesJob } from '../vendix-whatsapp/vendix-whatsapp-deliveries.job';
-import { quietUntil } from '../vendix-whatsapp/quiet-hours.util';
 import { CASH_CLOSE_PREFERENCE } from '../vendix-whatsapp/vendix-whatsapp-notices';
 import type { ExternalNoticeProvider, NoticeContent } from './notice-provider.registry';
 import type { NoticeWhatsappResult } from './notice-whatsapp.channel';
@@ -22,7 +21,7 @@ export interface VendixNoticeDestination {
 export interface VendixNoticeTarget {
   address: string;
   blocked: string | null;
-  /** Horario sin mensajes de la persona: el envío espera hasta aquí. */
+  /** Horario sin molestar o pausa de la persona: el envío espera hasta aquí. */
   wait_until: Date | null;
   vendix?: VendixNoticeDestination;
 }
@@ -49,6 +48,7 @@ export class VendixWhatsappNoticeChannel {
     private readonly templates: VendixWhatsappTemplatesService,
     private readonly sender: VendixWhatsappSenderService,
     private readonly moduleRef: ModuleRef,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   /** La tienda puede elegir este canal para ese aviso. */
@@ -80,19 +80,16 @@ export class VendixWhatsappNoticeChannel {
     if (!new Set(granted).has(permission)) return blocked(VENDIX_NOTICE_BLOCKED.no_permission);
     const link = await this.links.receivingLink(user_id, now);
     if (!link) return blocked(VENDIX_NOTICE_BLOCKED.not_linked);
-    const [store, preference] = await Promise.all([
-      this.prisma.stores.findUnique({ where: { id: store_id }, select: { timezone: true } }),
-      this.prisma.platform_whatsapp_preferences.findUnique({
-        where: { store_id_user_id_notice: { store_id, user_id, notice: CASH_CLOSE_PREFERENCE } },
-        select: { always: true },
-      }),
-    ]);
+    const preference = await this.prisma.platform_whatsapp_preferences.findUnique({
+      where: { store_id_user_id_notice: { store_id, user_id, notice: CASH_CLOSE_PREFERENCE } },
+      select: { always: true },
+    });
     return {
       address: link.phone,
       blocked: null,
       wait_until: preference?.always
         ? null
-        : quietUntil(link, resolveTimezoneCascade(store?.timezone), now),
+        : await this.silence.whatsappSilentUntil(store_id, link, now),
       vendix: { user_id, link_id: link.id },
     };
   }

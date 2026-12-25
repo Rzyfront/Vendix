@@ -56,6 +56,7 @@
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
+**/core/store/notifications/notification-sound-choice.spec.ts
 **/core/store/notifications/notifications.effects.spec.ts
 **/core/store/vexi/vexi-voice.effects.spec.ts
 **/core/utils/ai-job-error.spec.ts
@@ -658,6 +659,7 @@
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
 **/store/list-return-filters.spec.ts
+**/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
 **/store/my-notifications/my-whatsapp.component.spec.ts
 **/store/orders/components/order-complete-modal.component.spec.ts
