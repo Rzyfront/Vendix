@@ -147,9 +147,11 @@ const CHAT_DECISION_KINDS: readonly ImportDecisionKind[] = ['target', 'column', 
 const DUPLICATE_CHAT_CHOICES: readonly string[] = ['keep_last', 'keep_first', 'skip'];
 const STOCK_MOVEMENTS: readonly MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
 const STOCK_CARDS: readonly ImportDecisionKind[] = ['column_movement', 'location', 'approval'];
-/** Cards that say nothing of stock nor accounting: the person answers them there. */
-const NEUTRAL_CARDS: readonly ImportDecisionKind[] = [
-  'target', 'column', 'format', 'relation', 'duplicate', 'price_change', 'row_limit', 'staging_capacity', 'reactivate_inactive',
+/** Any other card, also one added later, is neither stock nor accounting. */
+const ACCOUNTING_CARDS: readonly ImportDecisionKind[] = [
+  'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_double_count',
+  'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'puc_seed', 'puc_intermediate', 'puc_existing_conflict',
+  'puc_leaf_with_entries', 'puc_leaf_mapped', 'fiscal_not_ready',
 ];
 
 const DECISION_LABELS: Partial<Record<ImportDecisionKind, string>> = {
@@ -226,7 +228,7 @@ function cardReason(card: ImportDecisionView, tables: readonly StagingTableView[
   const ofTarget = [card.suggested, table?.target].map((t) => (t ? targetImpact(t) : null)).find(Boolean);
   if (ofTarget) return ofTarget;
   if (card.kind === 'movement') return highImpact(card.options.map((o) => o.value).filter(isImportMovementKind)) ?? 'importer_action';
-  return NEUTRAL_CARDS.includes(card.kind) ? 'importer_action' : 'accounting';
+  return ACCOUNTING_CARDS.includes(card.kind) ? 'accounting' : 'importer_action';
 }
 
 /** Why this run is finished in the Importer, or `null` when the chat can follow. */
@@ -311,7 +313,7 @@ function decisionOf(card: ImportDecisionView, tables: readonly StagingTableView[
     id: card.id,
     kind: card.kind,
     impact: card.impact,
-    label: DECISION_LABELS[card.kind] ?? 'Decisión contable',
+    label: DECISION_LABELS[card.kind] ?? (ACCOUNTING_CARDS.includes(card.kind) ? 'Decisión contable' : 'Decisión por responder'),
     table: index >= 0 ? index + 1 : null,
     column: column === undefined ? null : Number(column) + 1,
     rows: typeof repeated === 'number' ? repeated : index >= 0 ? tables[index].counts.total : null,

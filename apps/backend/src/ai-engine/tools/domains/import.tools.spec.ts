@@ -607,6 +607,19 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       expect(w.db.rows('import_runs', {}).map((r) => r.revision)).toEqual(before);
     });
 
+    it.each([
+      ['puc_leaf_mapped', 'accounting', 'Decisión contable'],
+      ['format', 'importer_action', 'Cómo leer la columna'],
+      // A card another delivery adds: never announced as accounting.
+      ['segment', 'importer_action', 'Decisión por responder'],
+    ])('la tarjeta «%s» se responde en el Importador con el motivo %s', async (kind, reason, label) => {
+      const w = world();
+      const { run } = await withCard(w, { kind, impact: 'high' });
+      const view = await w.status(run.public_id);
+      expect(view).toMatchObject({ requires_importer: true, can_confirm: false, handoff: { reason } });
+      expect(view.decisions[0]).toMatchObject({ kind, label, in_chat: false });
+    });
+
     it('una opción inventada o una decisión de otra importación se rechazan', async () => {
       const w = world();
       const a = await withCard(w);
