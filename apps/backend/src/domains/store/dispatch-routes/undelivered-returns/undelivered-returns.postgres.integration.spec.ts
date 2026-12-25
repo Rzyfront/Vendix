@@ -346,7 +346,7 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
             },
           },
         });
-        await steps.linkUndeliveredReturn(tx, s.returnId, note.id, s.storeId, userId);
+        await steps.linkUndeliveredReturn(tx, s.returnId, note.id, userId);
         return note;
       }),
     );
