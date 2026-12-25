@@ -1085,6 +1085,8 @@ jobs:
           src/ai-engine/tools/domains/inventory.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
+          src/domains/store/tables/tables.service.spec.ts
+          src/domains/store/tables/dto/update-table-positions.dto.spec.ts
           src/domains/store/payments/guards/payment-confirm.guard.spec.ts
           src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
           src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
@@ -1476,6 +1478,7 @@ jobs:
           --include='**/pos/components/pos-session-open-modal.component.spec.ts'
           --include='**/pos/components/cash-session-reversals.component.spec.ts'
           --include='**/pos/components/pos-session-detail-modal.component.spec.ts'
+          --include='**/pos/components/pos-ai-summary-modal.component.spec.ts'
           --include='**/pos/components/pos-cash-movement-modal.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
           --include='**/core/utils/layout-mode.util.spec.ts'
@@ -1662,6 +1665,8 @@ jobs:
           --include='**/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts'
           --include='**/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts'
+          --include='**/restaurant-ops/tables/utils/floor-layout.util.spec.ts'
+          --include='**/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts'
           --include='**/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts'
           --include='**/restaurant-ops/tables/utils/next-booking.util.spec.ts'
           --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
@@ -1757,6 +1762,8 @@ jobs:
           --include='**/accounting/components/budgets/budget-links.spec.ts'
           --include='**/store/products/services/product-missing-photos.service.spec.ts'
           --include='**/store/products/services/products.service.bulk-images.spec.ts'
+          --include='**/store/products/services/taxes.service.spec.ts'
+          --include='**/pos/components/pos-product-selection.initial-load.spec.ts'
           --include='**/store/products/utils/lighten-image-zip.spec.ts'
           --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all-page.component.spec.ts'

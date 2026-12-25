@@ -47,6 +47,11 @@ describe('CartService — adiciones (QUI-1277)', () => {
         isEnabled: async () => true,
         isAllowedOnline: async () => opts.allowOnline !== false,
         applicableForProduct: async () => opts.groups ?? [group()],
+        onlineGroupsForProducts: async (_store: number, ids: number[]) => ({
+          enabled: true,
+          allowed_online: opts.allowOnline !== false,
+          groupsByProduct: new Map(ids.map((id) => [id, opts.groups ?? [group()]])),
+        }),
       } as any),
     );
     jest.spyOn(service, 'resolveLineSaleUnit').mockResolvedValue(null);
@@ -110,6 +115,55 @@ describe('CartService — adiciones (QUI-1277)', () => {
     const { service, rows } = build();
     await service.syncFromLocalStorage({ items: [{ product_id: 100, quantity: 2, option_ids: [11] }] });
     expect(rows.map((r) => [r.option_ids, r.quantity])).toEqual([[[11], 2]]);
+  });
+
+  it('QUI-1396: abrir el carrito lo lee una vez y las adiciones en un solo lote', async () => {
+    const { service } = build({ groups: [group({ is_required: true, min_select: 1 })] });
+    (service.getCart as jest.Mock).mockRestore();
+    const line = (id: number, option_ids: number[]) => ({
+      id, product_id: 100, product_variant_id: null, quantity: 1, unit_price: 45000,
+      option_ids, product: PIZZA, product_variant: null,
+    });
+    service.prisma.carts.findFirst.mockResolvedValue({
+      id: 9, currency: 'COP', subtotal: 95000, cart_items: [line(1, [11]), line(2, [])],
+    });
+    service.storePrisma.product_categories = { findMany: jest.fn().mockResolvedValue([]) };
+    service.promotionEngine.quoteDiscounts = jest.fn().mockResolvedValue({
+      subtotal: 90000, total_discount: 9000, promotional_subtotal: 81000, tier_progress: [],
+      applied_promotions: [{
+        promotion_id: 3, name: '10%', type: 'percentage', scope: 'product',
+        discount_amount: 9000, applicable_item_ids: [0, 1],
+      }],
+    });
+    service.promotionEngine.getTierLaddersForQuote = jest.fn().mockResolvedValue([]);
+    const batch = jest.spyOn(service.optionPricing, 'loadOnline');
+
+    const cart = await service.getCart();
+
+    expect(service.prisma.carts.findFirst).toHaveBeenCalledTimes(1);
+    expect(service.listSaleUnitsForProducts).toHaveBeenCalledTimes(1);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(cart.items[0].options.labels).toEqual(['Ingredientes: Tocineta']);
+    expect(cart.items[1].options.labels[0]).toContain('pide elegir adiciones');
+    expect(cart).toMatchObject({
+      promotion_discount: 9000, promotional_subtotal: 81000, promotions_load_state: 'ok',
+    });
+    expect(cart.applied_promotions[0].applicable_descriptions).toEqual([
+      { label: 'Pizza', kind: 'product' },
+    ]);
+  });
+
+  it('QUI-1396: si fallan las promociones el carrito abre igual y lo avisa', async () => {
+    const { service } = build();
+    (service.getCart as jest.Mock).mockRestore();
+    service.prisma.carts.findFirst.mockResolvedValue({
+      id: 9, currency: 'COP', subtotal: 45000,
+      cart_items: [{ id: 1, product_id: 100, quantity: 1, unit_price: 45000, option_ids: [], product: PIZZA }],
+    });
+    service.storePrisma.product_categories = { findMany: jest.fn().mockRejectedValue(new Error('x')) };
+    await expect(service.getCart()).resolves.toMatchObject({
+      promotions_load_state: 'degraded', promotion_discount: 0, promotional_subtotal: 45000,
+    });
   });
 
   it('una adición retirada de la tienda se avisa en la línea en vez de desaparecer', async () => {

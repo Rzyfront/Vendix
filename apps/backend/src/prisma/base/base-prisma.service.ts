@@ -20,6 +20,9 @@ export abstract class BasePrismaService implements OnModuleInit {
     this.baseClient = new PrismaClient<Prisma.PrismaClientOptions>({
       adapter,
       log: ['error', 'warn'],
+      // Columnas internas: no viajan en ninguna respuesta. Quien la necesita la
+      // pide con `omit: { ai_summary_fingerprint: false }`.
+      omit: { cash_register_sessions: { ai_summary_fingerprint: true } },
     });
   }
 
