@@ -390,6 +390,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'refund_payment',
     'reopen_fiscal_period',
     'reset_account_mappings',
+    'resolve_return',
     'retry_entry_failure',
     'revert_product_tax_changes',
     'run_close_checks',

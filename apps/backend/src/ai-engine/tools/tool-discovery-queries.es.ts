@@ -2690,6 +2690,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Anula el cobro de esa orden finalizada y devuélvele la plata.',
     'Reembolsa esos dos platos y deja la nota de por qué se devolvió.',
   ],
+  resolve_return: [
+    'Cámbiale el vaso roto por uno nuevo, sin cobrarle',
+    'Repónle el producto dañado al cliente de esa orden',
+    'El cliente asume ese daño, no se le devuelve nada',
+    'Oe, ese lo asume el cliente, deja registrada la devolución',
+    'No hay más ahora, déjalo pendiente por reponer',
+    'Ya llegó el producto, entrégale la reposición',
+    'Esa reposición ya no se va a hacer, quítala',
+    'Uno se lo reponemos y el otro lo asume él',
+  ],
   refund_payment: [
     'Devuélvame la plata de esa venta, el cliente se arrepintió',
     'Oe, hay que reversar el pago de ayer, no le sirvió el producto',

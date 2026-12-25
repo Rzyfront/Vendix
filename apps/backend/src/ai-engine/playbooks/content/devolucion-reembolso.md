@@ -3,7 +3,7 @@
   "name": "devolucion-reembolso",
   "description": "Devolver dinero y mercancía a un cliente solo por Reembolsar desde el detalle de la orden (preview_refund → refund_order), con caja y asiento del flujo de reembolso.",
   "metadata": {
-    "version": "2.0.0",
+    "version": "2.1.0",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -49,6 +49,12 @@
       {
         "key": "items",
         "description": "Renglones devueltos con cantidad y acción de inventario confirmadas.",
+        "source": "user",
+        "required": true
+      },
+      {
+        "key": "return_decision",
+        "description": "Lo que eligió la persona: devolver el dinero (refund) o saldo a favor (store_credit).",
         "source": "user",
         "required": true
       },
@@ -115,6 +121,7 @@
         "arguments": {
           "order_id": "${inputs.order_id}",
           "items": "${inputs.items}",
+          "return_decision": "${inputs.return_decision}",
           "refund_method": "${inputs.refund_method}",
           "reason": "${inputs.reason}",
           "techo_preview": "${steps.refund-preview.techo_preview}"
@@ -145,6 +152,7 @@
         "input": {
           "order_id": 900110,
           "items": [],
+          "return_decision": "refund",
           "refund_method": "cash",
           "reason": "Producto defectuoso",
           "refund_id": 900111,
@@ -199,6 +207,7 @@
         "input": {
           "order_id": 900110,
           "items": [],
+          "return_decision": "refund",
           "refund_method": "cash",
           "reason": "Producto defectuoso",
           "refund_id": 900111,
@@ -261,6 +270,7 @@ Usar solo por intención explícita del usuario en este proceso. No usar para sa
 ## inputs
 - `order_id` — obligatorio, resuelto desde lectura/recibo de dominio: Orden origen real.
 - `items` — obligatorio, confirmado por persona: Renglones devueltos con cantidad y acción de inventario confirmadas.
+- `return_decision` — obligatorio, confirmado por persona: Lo que eligió la persona: devolver el dinero (refund) o saldo a favor (store_credit).
 - `refund_method` — obligatorio, confirmado por persona: Método de salida del dinero elegido entre los disponibles del preview.
 - `reason` — obligatorio, confirmado por persona: Motivo del reembolso en palabras de la persona.
 - `refund_id` — obligatorio, resuelto desde lectura/recibo de dominio: Reembolso devuelto por el dominio.
@@ -270,6 +280,7 @@ Si falta un campo obligatorio pedir exactamente ese campo. Los IDs simbólicos d
 ## setup
 Resolver permisos actuales y tools/versiones del metadata, app/industria, scope operativo/fiscal relevante y estado actual. Nunca almacenar usuarios, tiendas, tokens ni IDs comerciales en este documento. Confirmar datos ambiguos y paginar hasta cobertura suficiente; datos truncados/históricos no son evidencia viva.
 La devolución de un cliente es un único flujo: `refund_order` devuelve el dinero por el método elegido, reingresa o da de baja la mercancía por renglón (inventory_action), exige caja abierta si sale efectivo y registra el asiento. `manage_return_orders` es solo para devoluciones a proveedor: no usarlo para clientes.
+La persona elige siempre qué hacemos con la devolución: devolver el dinero, reponer el producto, dejar saldo a favor o que el cliente lo asuma. Preguntarlo antes de proponer nada; el motivo no decide. Este proceso cubre las dos que mueven dinero; reponer y «el cliente lo asume» se hacen con `resolve_return`, que no cambia la venta ni los pagos.
 
 ## steps
 - `order` (inicio) → `get_order` v1: Leer venta, pagos y líneas; identificar reembolsos o notas crédito previas.

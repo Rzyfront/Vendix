@@ -148,7 +148,7 @@ describe('orders.tools · contrato T4', () => {
 
   // ─── (d)+(e) Registro: permisos, categoría y forma ────────────────────
   describe('registro', () => {
-    it('expone exactamente los 15 tools del dominio orders', () => {
+    it('expone exactamente los 16 tools del dominio orders', () => {
       const { tools } = buildTools();
       expect(tools.map((tool) => tool.name)).toEqual([
         'find_order',
@@ -163,6 +163,7 @@ describe('orders.tools · contrato T4', () => {
         'cancel_order',
         'preview_refund',
         'refund_order',
+        'resolve_return',
         'deliver_order_items',
         'get_order_timeline',
         'bulk_transition_orders',
@@ -243,6 +244,7 @@ describe('orders.tools · contrato T4', () => {
         'ship_order',
         'cancel_order',
         'refund_order',
+        'resolve_return',
         'deliver_order_items',
         'bulk_transition_orders',
       ];
@@ -2049,6 +2051,7 @@ describe('orders.tools · contrato T4', () => {
     const ARGS = {
       order_id: 301,
       items: [{ order_item_id: 1, quantity: 1, inventory_action: 'restock' }],
+      return_decision: 'refund',
       refund_method: 'cash',
       reason: 'Producto vencido',
       techo_preview: 59500,
@@ -2080,6 +2083,27 @@ describe('orders.tools · contrato T4', () => {
         301,
         expect.objectContaining({ refund_method: 'cash' }),
       );
+    });
+
+    it('QUI-1402: el reembolso deja registrado lo que eligió la persona', async () => {
+      const refund = jest.fn().mockResolvedValue({ id: 9, state: 'completed' });
+      const { deps, tools } = buildTools({
+        ...baseDeps(), returnDecisionService: { refund },
+      } as never);
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.refundFlowService.getOrderRefunds.mockResolvedValue([
+        { id: 9, state: 'completed', amount: 9500, refund_method: 'cash' },
+      ]);
+      const answer = await run(tools, 'refund_order', ARGS);
+      expect(answer.reembolso).toEqual({ refund_id: 9, order_id: 301 });
+      expect(refund).toHaveBeenCalledWith(
+        301,
+        expect.objectContaining({ refund_method: 'cash', reason: 'Producto vencido' }),
+        { decision: 'refund', request_key: expect.stringMatching(/^vex-/) },
+        { id: expect.any(Number) },
+      );
+      expect(deps.refundFlowService.createRefund).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -2267,6 +2291,7 @@ describe('orders.tools · contrato T4', () => {
 
       const result = await preview(tools, 'refund_order', {
         ...ARGS,
+        return_decision: 'store_credit',
         refund_method: 'store_credit',
       });
 
@@ -2295,6 +2320,7 @@ describe('orders.tools · contrato T4', () => {
     const REFUND_ARGS = {
       order_id: 301,
       items: [{ order_item_id: 11, quantity: 1, inventory_action: 'restock' }],
+      return_decision: 'refund',
       refund_method: 'cash',
       reason: 'Producto defectuoso',
       techo_preview: 100,

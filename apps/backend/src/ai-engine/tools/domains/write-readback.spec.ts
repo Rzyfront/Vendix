@@ -433,6 +433,7 @@ const CASES: Case[] = [
     args: {
       order_id: 4,
       items: [{ order_item_id: 1, quantity: 1, inventory_action: 'no_return' }],
+      return_decision: 'refund',
       refund_method: 'cash',
       reason: 'Dañado',
       techo_preview: 1,
