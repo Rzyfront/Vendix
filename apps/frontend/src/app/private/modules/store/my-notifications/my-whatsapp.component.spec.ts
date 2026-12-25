@@ -19,7 +19,7 @@ const LINK = {
   quiet_hours: { enabled: false, start: '21:00', end: '07:00' },
 };
 const view = (over: Partial<MyWhatsappView> = {}): MyWhatsappView => ({
-  store: { available: true, enabled: true }, link: null, pending: null,
+  store: { available: true, enabled: true, chat: false }, link: null, pending: null, waiting: null,
   consent: { version: 'v1', text: 'Autorizo a Vendix' }, notices: [ORDERS], ...over,
 });
 const PENDING = view({ pending: { id: 9, phone_ending: '4567', expires_at: '2026-12-24' } });
@@ -64,19 +64,19 @@ describe('MyWhatsappComponent (QUI-1380)', () => {
   });
 
   it('con el canal apagado no muestra nada', () => {
-    render(view({ store: { available: false, enabled: false } }));
+    render(view({ store: { available: false, enabled: false, chat: false } }));
     expect(text().trim()).toBe('');
     fixture.destroy();
-    render(view({ store: { available: true, enabled: false } }));
+    render(view({ store: { available: true, enabled: false, chat: false } }));
     expect(text().trim()).toBe('');
   });
 
   it('quien ya está conectado puede desconectarse aunque la tienda lo apague', async () => {
-    render(view({ store: { available: false, enabled: false }, link: LINK }));
+    render(view({ store: { available: false, enabled: false, chat: false }, link: LINK }));
     expect(text()).toContain('terminado en 4567');
     expect(button('Cambiar celular')).toBeUndefined();
     dialog.confirm.and.resolveTo(true);
-    api.unlink.and.returnValue(of(view({ store: { available: false, enabled: false } })));
+    api.unlink.and.returnValue(of(view({ store: { available: false, enabled: false, chat: false } })));
     click(button('Desconectar'));
     await fixture.whenStable();
     fixture.detectChanges();
@@ -150,6 +150,69 @@ describe('MyWhatsappComponent (QUI-1380)', () => {
       jasmine.clock().tick(LINK_POLL_MS * 5);
       expect(api.mine.calls.count()).toBe(asked);
     });
+  });
+
+  describe('cerrar la pantalla mientras espera (M1)', () => {
+    beforeEach(() => jasmine.clock().install());
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('no dice que el código venció ni sigue preguntando', () => {
+      render(view());
+      api.start.and.returnValue(of({ code: 'ABCD-2345', expires_at: '', whatsapp_number: null, whatsapp_url: 'https://wa.me/57?text=x' }));
+      const component = fixture.componentInstance;
+      component.accepted.set(true);
+      component.password.set('clave');
+      component.start();
+      jasmine.clock().tick(LINK_POLL_MS);
+      const asked = api.mine.calls.count();
+      fixture.destroy();
+      jasmine.clock().tick(LINK_CODE_MS);
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(api.mine.calls.count()).toBe(asked);
+    });
+
+    it('al abrirla otra vez sigue esperando ese código, sin pedir otro', () => {
+      render(view({ waiting: { expires_in: 60 } }));
+      expect(text()).toContain('código que ya generaste');
+      expect(button('Conectar WhatsApp')).toBeUndefined();
+      api.mine.and.returnValue(of(PENDING));
+      jasmine.clock().tick(LINK_POLL_MS);
+      fixture.detectChanges();
+      expect(button('Sí, es mío')).toBeDefined();
+      jasmine.clock().tick(60_000);
+      expect(toast.warning).not.toHaveBeenCalled();
+      fixture.destroy();
+    });
+
+    it('si ya se conectó en otra pantalla, lo muestra; si vence, lo dice', () => {
+      render(view({ waiting: { expires_in: 60 } }));
+      api.mine.and.returnValue(of(view({ link: LINK })));
+      jasmine.clock().tick(LINK_POLL_MS);
+      fixture.detectChanges();
+      expect(text()).toContain('Conectado al celular terminado en 4567');
+      jasmine.clock().tick(60_000);
+      expect(toast.warning).not.toHaveBeenCalled();
+      fixture.destroy();
+
+      render(view({ waiting: { expires_in: 60 } }));
+      api.mine.and.returnValue(of(view({ waiting: { expires_in: 1 } })));
+      jasmine.clock().tick(60_000);
+      fixture.detectChanges();
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(button('Conectar WhatsApp')).toBeDefined();
+      fixture.destroy();
+    });
+  });
+
+  it('con los avisos apagados, quien puede hablar con Vex también conecta su celular', () => {
+    const store = { available: true, enabled: false, chat: true };
+    render(view({ store }));
+    expect(text()).toContain('hablar con Vex');
+    expect(button('Conectar WhatsApp')).toBeDefined();
+    fixture.destroy();
+    render(view({ store, link: LINK }));
+    expect(button('Cambiar celular')).toBeDefined();
+    expect(el().querySelector('[data-testid=whatsapp-notice]')).toBeNull();
   });
 
   it('«No es mío» cancela', () => {
