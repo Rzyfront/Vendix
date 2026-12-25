@@ -398,7 +398,7 @@ export interface CauseInput {
   commissions?: {
     /** De cada venta, por la clave de su registro. */
     by_sale: ReadonlyMap<string, RecordedCost[]>;
-    /** Las de ventas con tarjeta o pasarela de estas fechas. */
+    /** Las de ventas con tarjeta o pasarela, desde el mes anterior. */
     card: RecordedCost[];
   };
   /** Registros sin pago del mismo valor que un abono, por movimiento. */
@@ -640,16 +640,28 @@ export function explainLines(input: CauseInput): {
   const proposeCost = (line: StatementLine, draft: AdjustmentDraft) => {
     const found = recorded.get(line.id);
     if (!found) {
-      const commissions = isAcquirerFee(line)
-        ? (input.commissions?.card ?? []).filter(
-            (item) => !settled.has(item.id) && isNear(line, item),
-          )
+      const unpaid = isAcquirerFee(line)
+        ? (input.commissions?.card ?? []).filter(({ id }) => !settled.has(id))
         : [];
+      const commissions = unpaid.filter((item) => isNear(line, item));
       if (commissions.length > 0) {
         return settleCommission(line, draft, commissions, {
           sales: 'las ventas con tarjeta de estas fechas',
           solution: 'registra el ajuste contra «Comisiones por pagar»',
         });
+      }
+      const before = unpaid.filter((item) => isMonthBefore(line, item));
+      const due = Math.abs(draft.cents);
+      if (
+        before.some((item) => toCents(item.amount) === due) ||
+        before.reduce((sum, item) => sum + toCents(item.amount), 0) === due
+      ) {
+        return explain(
+          line,
+          'already_recorded',
+          'Comisión posiblemente registrada',
+          `Vendix ya registró ${money(due)} de comisión por las ventas con tarjeta del mes anterior. Si es este cobro, registra el ajuste contra «Comisiones por pagar»; si es otro, contra la cuenta de comisiones`,
+        );
       }
       const alike = [
         ...(to_approve.get(line.id) ?? []),
@@ -658,7 +670,7 @@ export function explainLines(input: CauseInput): {
       // Si ya dijo que no era un gasto registrado, no se le insiste.
       const loose =
         draft.cents < 0 && !input.discarded.has(`recorded_expense|${line.id}`)
-          ? unrelated.filter((item) => isNear(line, item))
+          ? [...unrelated.filter((item) => isNear(line, item)), ...before]
           : [];
       return propose(line, {
         ...draft,
@@ -862,6 +874,13 @@ const shortDate = (date: string) => date.split('-').reverse().join('/');
 const isNear = (line: StatementLine, record: RecordedCost): boolean =>
   line.date.slice(0, 7) === record.date.slice(0, 7) ||
   Math.abs(daysBetween(line.date, record.date)) <= NEIGHBOR_DAYS;
+
+/** Del mes calendario anterior al del movimiento. */
+const isMonthBefore = (line: StatementLine, record: RecordedCost): boolean => {
+  const month = new Date(`${line.date.slice(0, 7)}-01`);
+  month.setUTCMonth(month.getUTCMonth() - 1);
+  return month.toISOString().slice(0, 7) === record.date.slice(0, 7);
+};
 
 /** `Gasto #12 · Taxi (06/11/2026) y 2 más`. */
 const recordName = (record: RecordedCost, total: number): string =>
