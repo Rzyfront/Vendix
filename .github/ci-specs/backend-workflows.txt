@@ -313,6 +313,7 @@ src/domains/store/products/tax-review/product-tax-excel.service.spec.ts
 src/domains/store/products/tax-review/product-tax-match.util.spec.ts
 src/domains/store/products/tax-review/product-tax-review.service.spec.ts
 src/domains/store/products/tax-review/product-taxes.controller.spec.ts
+src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

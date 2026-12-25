@@ -343,6 +343,7 @@
 **/pos/pos.component.mark-saved.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
+**/pos/services/pos-api.service.spec.ts
 **/pos/services/pos-cart.service.spec.ts
 **/pos/services/pos-cash-register.service.spec.ts
 **/pos/services/pos-customer.service.spec.ts
