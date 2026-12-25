@@ -25,7 +25,11 @@ import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/s
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
-import { OPEN_RETURN_NOTE_WHERE } from '../../invoicing/credit-notes/undelivered-return.util';
+import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
+import {
+  OPEN_RETURN_NOTE_WHERE,
+  loadUndeliveredReturns,
+} from '../../invoicing/credit-notes/undelivered-return.util';
 import { DispatchNoteDeliveredEvent } from '../types/dispatch-note-delivered-event.type';
 import {
   ReleasedNoteStop,
@@ -195,7 +199,7 @@ export class DispatchNoteFlowService {
     await tx.$queryRaw`
       SELECT id FROM dispatch_notes WHERE id = ${id} AND store_id = ${store_id} FOR UPDATE
     `;
-    const note = await tx.invoices.findFirst({
+    const linked = await tx.invoices.findFirst({
       where: {
         store_id,
         ...OPEN_RETURN_NOTE_WHERE,
@@ -207,6 +211,7 @@ export class DispatchNoteFlowService {
       orderBy: { id: 'asc' },
       select: { id: true, invoice_number: true, status: true },
     });
+    const note = linked ?? (await this.noteCoveringReturn(tx, id, store_id));
     if (!note) return;
     const number = note.invoice_number || `#${note.id}`;
     throw new VendixHttpException(
@@ -216,6 +221,34 @@ export class DispatchNoteFlowService {
         : `Estos productos están en la nota crédito ${number}. Anula primero la nota para anular la devolución.`,
       { credit_note_id: note.id, credit_note_status: note.status },
     );
+  }
+
+  /**
+   * Nota que no está ligada a la devolución pero ya descontó sus unidades: la del
+   * reembolso de ellas o una hecha a mano antes de que se ligaran. Toda nota crédito
+   * bloquea la orden: con ella bloqueada ninguna se cuela.
+   */
+  private async noteCoveringReturn(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+  ) {
+    const stop = await tx.dispatch_route_stops.findFirst({
+      where: { return_dispatch_note_id: id, route: { store_id } },
+      select: { dispatch_note: { select: { order_id: true } } },
+    });
+    const order_id = stop?.dispatch_note?.order_id;
+    if (!order_id) return undefined;
+    await tx.$queryRaw`
+      SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE
+    `;
+    const balance = new CreditNoteBalanceService(this.prisma);
+    const returns = await loadUndeliveredReturns(
+      tx,
+      { credited: (invoice_id) => balance.credited(invoice_id, tx) },
+      { store_id, order_ids: [order_id] },
+    );
+    return returns.find((row) => row.id === id)?.covering_notes?.[0];
   }
 
   /**

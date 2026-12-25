@@ -423,7 +423,7 @@ export class CreditNotesService {
     store_id: number,
     invoice_id: number,
     items: readonly CreateInvoiceNoteItemDto[],
-  ): Promise<void> {
+  ): Promise<UndeliveredReturn> {
     const stop = await tx.dispatch_route_stops.findFirst({
       where: { return_dispatch_note_id: return_id, route: { store_id } },
       select: { dispatch_note: { select: { order_id: true } } },
@@ -444,6 +444,18 @@ export class CreditNotesService {
     ) {
       throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_001);
     }
+    return row;
+  }
+
+  /**
+   * Otra nota ya lleva parte de la devolución: esta se guarda por sus unidades. Si
+   * la otra se anula, las suyas vuelven a quedar por decidir.
+   */
+  private isPartOfReturn(row: UndeliveredReturn, dto: CreateCreditNoteDto): boolean {
+    return (
+      (!!row.manual_notes?.length || !!row.untracked_units?.size) &&
+      !dto.refund_answers?.some((answer) => answer.is_included)
+    );
   }
 
   /**
@@ -1113,15 +1125,17 @@ export class CreditNotesService {
           if (refund_link) await this.assertRefundWithoutNote(tx, refund_link.refund_snapshot);
         }
         const refund_answers = await readAnswers(tx);
-        if (return_id !== undefined) {
-          await this.assertReturnStillOpen(
-            tx,
-            return_id,
-            note_store_id,
-            related_invoice.id,
-            creditDto.items ?? [],
-          );
-        }
+        const noted_return =
+          return_id !== undefined
+            ? await this.assertReturnStillOpen(
+                tx,
+                return_id,
+                note_store_id,
+                related_invoice.id,
+                creditDto.items ?? [],
+              )
+            : undefined;
+        const is_part = !!noted_return && this.isPartOfReturn(noted_return, creditDto);
         // Otra persona pudo guardar su nota, o reponer, mientras se preparaba esta.
         const manual_links =
           order_return_ids.length > 0
@@ -1138,7 +1152,15 @@ export class CreditNotesService {
                 note_lines,
                 creditDto,
               )
-            : [];
+            : is_part
+              ? await this.planManualReturns(
+                  tx,
+                  [noted_return],
+                  related_invoice.id,
+                  note_lines,
+                  creditDto,
+                )
+              : [];
         const created = await tx.invoices.create({
           data: {
             organization_id: context.organization_id!,
@@ -1232,7 +1254,7 @@ export class CreditNotesService {
             data: refund_answers.map((answer) => ({ ...answer, credit_note_id: created.id })),
           });
         }
-        if (return_id !== undefined) {
+        if (return_id !== undefined && !is_part) {
           await this.linkUndeliveredReturn(
             tx,
             return_id,
