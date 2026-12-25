@@ -13,7 +13,14 @@ describeDestructiveE2E('Repaso de cierres sin avisar contra Postgres real (QUI-1
   jest.setTimeout(60_000);
   const prisma = new GlobalPrismaService();
   const db = prisma.withoutScope();
-  const provider = new CloseNoticeProvider({} as never, prisma as never, {} as never, {} as never, {} as never);
+  const sessions = { isBlindClose: async () => false };
+  const provider = new CloseNoticeProvider(
+    {} as never,
+    prisma as never,
+    {} as never,
+    sessions as never,
+    {} as never,
+  );
   const staff = {
     classify: async () => new Map(),
     staffUserIds: async () => [],
