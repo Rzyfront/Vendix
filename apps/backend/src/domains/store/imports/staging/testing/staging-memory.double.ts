@@ -364,6 +364,15 @@ export class MemoryStagingRepository {
       .filter((r) => !r.excluded && !ignored.has(String(r.table_id))).length;
   }
 
+  async receivedRows(tenant: StagingTenant, runId: number): Promise<Map<string, number>> {
+    return new Map(
+      this.db
+        .rows('import_tables', { store_id: tenant.store_id, run_id: runId })
+        .filter((t) => STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && t.row_ledger?.received !== undefined)
+        .map((t) => [String(t.id), t.row_ledger.received]),
+    );
+  }
+
   async tableCounts(tenant: StagingTenant, runId: number) {
     const groups = new Map<string, Row>();
     for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId })) {

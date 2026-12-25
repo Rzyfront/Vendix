@@ -325,7 +325,7 @@ export class ImportRunViewService {
     const [sources, tables, received, decisions, counts, plan] = await Promise.all([
       this.sources(run.id),
       this.tables(run.id),
-      this.receivedRows(run.id),
+      this.repo.receivedRows(tenant, run.id),
       this.decisions.list(run.id),
       this.repo.tableCounts(tenant, run.id),
       this.capabilities.forStore(run.store_id),
@@ -491,7 +491,9 @@ export class ImportRunViewService {
           ? 'name'
           : query.match === 'other_store'
             ? IMPORT_MATCHED_OTHER_STORE
-            : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
+            : query.match === 'none'
+              ? null
+              : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
       where.excluded = false;
     }
 
@@ -854,20 +856,6 @@ export class ImportRunViewService {
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     return tables.filter((t) => !isStagingTableReplaced(t));
-  }
-
-  /** `row_ledger.received` of the tables nobody loads; the ledger of the others is not read here. */
-  private async receivedRows(runId: number): Promise<Map<string, number>> {
-    const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: runId, status: { in: [...STAGING_IGNORED_TABLE_STATUSES] } },
-      select: { id: true, row_ledger: true },
-    })) as { id: bigint; row_ledger: unknown }[];
-    return new Map(
-      tables.flatMap((t) => {
-        const received = record(t.row_ledger).received;
-        return typeof received === 'number' ? [[t.id.toString(), received] as const] : [];
-      }),
-    );
   }
 
   countsByTable(
