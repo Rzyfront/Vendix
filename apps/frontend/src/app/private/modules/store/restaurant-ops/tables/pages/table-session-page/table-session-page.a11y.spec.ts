@@ -402,6 +402,8 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
       doc.close();
       const loads: Promise<unknown>[] = [];
       document.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => {
+        // Las hojas de otras páginas que arrastra el paquete de pruebas no llegan a esta pantalla.
+        if (node instanceof HTMLLinkElement && !/\/styles[^/]*\.css/.test(node.href)) return;
         const clone = node.cloneNode(true) as HTMLElement;
         if (node instanceof HTMLLinkElement) {
           (clone as HTMLLinkElement).href = node.href;
