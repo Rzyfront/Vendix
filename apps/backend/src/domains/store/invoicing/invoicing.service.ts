@@ -3611,9 +3611,12 @@ export class InvoicingService {
   }): VendixHttpException {
     return new VendixHttpException(
       ErrorCodes.INVOICING_CREATE_002,
-      `Este documento ya tiene la factura ${existing.invoice_number}. ` +
-        'Anúlala antes de emitir una nueva: cada emisión consume un ' +
-        'consecutivo autorizado por la DIAN que no se puede recuperar.',
+      existing.invoice_number
+        ? `Este documento ya tiene la factura ${existing.invoice_number}. ` +
+            'Anúlala antes de emitir una nueva: cada emisión consume un ' +
+            'consecutivo autorizado por la DIAN que no se puede recuperar.'
+        : 'Este documento ya tiene una factura en proceso, todavía sin número. ' +
+            'No hace falta crear otra: consulta su estado en Facturación.',
       {
         invoice_id: existing.id,
         invoice_number: existing.invoice_number,
@@ -4366,7 +4369,7 @@ export class InvoicingService {
     // Dos toques a la vez sobre la misma venta pasaban ambos la revisión de
     // arriba y nacían dos facturas. Con la orden bloqueada (el mismo candado de
     // `validate` y de las cuentas divididas) el segundo espera, ve la primera y
-    // recibe el aviso de siempre.
+    // recibe `INVOICING_CREATE_002`; el carril del POS responde su estado.
     const invoice = await this.prisma.$transaction(
       async (tx: Prisma.TransactionClient) => {
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id} AND store_id = ${context.store_id} FOR UPDATE`;

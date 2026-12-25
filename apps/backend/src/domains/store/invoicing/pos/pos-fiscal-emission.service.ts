@@ -133,10 +133,14 @@ export class PosFiscalEmissionService {
     // mismo sitio. Registrarlo en cada `return this.failed(...)` era invitar a
     // que la próxima rama nueva se olvidara, y la rama olvidada sería
     // precisamente una venta sin documento de la que nadie se entera.
+    const attempt: { created_invoice_id?: number } = {};
     const status = await this.registerFailure(
-      await this.runEmission(order_id, null, opts),
+      await this.runEmission(order_id, null, opts, attempt),
       order_id,
     );
+    if (status.state === 'failed' && attempt.created_invoice_id) {
+      status.created_invoice_id = attempt.created_invoice_id;
+    }
     // Emitido: si una emisión AUTOMÁTICA anterior había dejado el banner de
     // fallo, ya no aplica. Vale para cualquier llamador (listener o el
     // «Reintentar» manual del POS), igual que `autoSendOrderInvoice` limpia al
@@ -186,6 +190,15 @@ export class PosFiscalEmissionService {
         ? (body as { error_code?: unknown }).error_code
         : null;
     return typeof code === 'string' ? code : null;
+  }
+
+  /** El documento lo movió, o lo está transmitiendo, otro emisor a la vez. */
+  private movedByAnotherEmitter(error: unknown): boolean {
+    const code = this.errorCodeOf(error);
+    return (
+      code === ErrorCodes.INVOICING_STATUS_001.code ||
+      code === ErrorCodes.FISCAL_SEND_IN_PROGRESS.code
+    );
   }
 
   /**
@@ -315,6 +328,7 @@ export class PosFiscalEmissionService {
     order_id: number,
     account_id: number | null = null,
     opts?: CreateFromOrderOptions,
+    attempt: { created_invoice_id?: number } = {},
   ): Promise<PosFiscalStatus> {
     // Con `account_id` el documento es la factura de ESA cuenta del reparto;
     // sin él, la factura de la orden. Mismo flujo, distinto «cuál es la fila».
@@ -386,8 +400,8 @@ export class PosFiscalEmissionService {
       }
 
       try {
-        // AQUÍ se consume el consecutivo. Todo lo que pudiera impedir la
-        // emisión y sea barato de comprobar ya se comprobó arriba.
+        // El borrador de una orden nace sin número: el consecutivo se toma en
+        // `validate()`, después de sus compuertas.
         const created =
           account_id === null
             ? await (opts
@@ -395,6 +409,7 @@ export class PosFiscalEmissionService {
                 : this.invoicing.createFromOrder(order_id))
             : await this.invoicing.createFromFinancialAccount(account_id);
         created_now = true;
+        if (account_id === null) attempt.created_invoice_id = created?.id;
         invoice = await find();
         if (!invoice) {
           // Defensivo: `createFromOrder` acaba de escribir la fila, así que no
@@ -420,6 +435,22 @@ export class PosFiscalEmissionService {
           this.errorCodeOf(error) === ErrorCodes.INVOICING_CREATE_004.code
         ) {
           return this.nothingToInvoice(order_id);
+        }
+        // Otro emisor (otra caja, la emisión automática) creó la factura
+        // mientras tanto: no es un fallo. Se responde el estado de ESA factura
+        // y la sigue moviendo quien la creó.
+        if (
+          account_id === null &&
+          this.errorCodeOf(error) === ErrorCodes.INVOICING_CREATE_002.code
+        ) {
+          const current = await find();
+          if (
+            current &&
+            !DELIBERATELY_VOIDED_INVOICE_STATUSES.includes(current.status) &&
+            !(await this.isFullyReversedAccepted(current))
+          ) {
+            return this.buildStatus(order_id, current, []);
+          }
         }
         return this.failed(
           order_id,
@@ -469,6 +500,13 @@ export class PosFiscalEmissionService {
         }
         invoice = revalidated;
       } catch (error) {
+        // Otro emisor ya la sacó de borrador: se responde cómo va, sin fallo.
+        if (this.movedByAnotherEmitter(error)) {
+          const current = await find();
+          if (current && current.status !== 'draft') {
+            return this.buildStatus(order_id, current, []);
+          }
+        }
         this.logger.warn(
           `POS: la factura #${draft.id} del pedido #${order_id} no pasó la prevalidación: ${this.describe(error)}`,
         );
@@ -518,7 +556,13 @@ export class PosFiscalEmissionService {
           `POS: la transmisión de la factura #${invoice.id} (pedido #${order_id}) falló: ${this.describe(error)}`,
         );
         const after = await find();
-        return this.buildStatus(order_id, after, [], this.describe(error));
+        // Si la está enviando otro emisor, el envío va en camino: no falló.
+        return this.buildStatus(
+          order_id,
+          after,
+          [],
+          this.movedByAnotherEmitter(error) ? undefined : this.describe(error),
+        );
       }
     }
 
@@ -533,7 +577,13 @@ export class PosFiscalEmissionService {
     const invoice = await this.findLatestSalesInvoice(order_id);
 
     if (!invoice) {
-      // Cuatro lecturas independientes: arrancan juntas y se juzgan en orden.
+      // La tienda que no emite se responde sin leer nada más.
+      const eligibility =
+        await this.invoicing.getElectronicEmissionEligibility('pos_equivalent');
+      if (!eligibility.eligible) {
+        return this.notApplicable(order_id, eligibility.reason);
+      }
+      // Tres lecturas independientes: arrancan juntas y se juzgan en orden.
       const billable = startRead(() =>
         this.invoicing.orderHasBillableLines(order_id),
       );
@@ -543,11 +593,6 @@ export class PosFiscalEmissionService {
       const in_flight = startRead(() =>
         this.automaticEmissionInFlight(order_id),
       );
-      const eligibility =
-        await this.invoicing.getElectronicEmissionEligibility('pos_equivalent');
-      if (!eligibility.eligible) {
-        return this.notApplicable(order_id, eligibility.reason);
-      }
       // QUI-1161: una venta 100 % en $0 nunca tendrá documento. Sin esta
       // lectura el sondeo decía «Emitiendo el documento electrónico…» para
       // siempre sobre una venta que no tiene nada que facturar.

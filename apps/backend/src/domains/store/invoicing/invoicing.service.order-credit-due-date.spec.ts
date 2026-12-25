@@ -224,6 +224,19 @@ describe('InvoicingService.createFromOrder — crédito: due_date y medio de pag
       expect(prisma.invoices.create).not.toHaveBeenCalled();
     });
 
+    it('sin número todavía, el aviso no dice «null» ni pide anularla', async () => {
+      prisma.invoices.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 88, invoice_number: null, status: 'draft' });
+
+      const error = await create({}).catch((e: any) => e);
+
+      expect(error.errorCode).toBe('INVOICING_CREATE_002');
+      const text = JSON.stringify(error.getResponse().message ?? error.message);
+      expect(text).toContain('todavía sin número');
+      expect(text).not.toMatch(/null|Anúlala/);
+    });
+
     it('la revisión con la venta bloqueada sigue siendo de la misma tienda', async () => {
       await create({});
       expect(prisma.invoices.findFirst.mock.calls[1][0].where).toMatchObject({
