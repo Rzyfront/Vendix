@@ -20,6 +20,10 @@ import {
 } from '../../../payments/utils/payment-settled-amount.util';
 import { totalRefundedTipCents } from '../utils/refund-tip.util';
 import { splitRefundByPending } from '../../shared/cancellation-refund-split.util';
+import {
+  loadReturnRefunds,
+  refundableAfterNotes,
+} from '../../../dispatch-routes/undelivered-returns/undelivered-return-money.util';
 import type { RefundTipMode } from '../dto/create-refund.dto';
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
@@ -155,6 +159,8 @@ export function capSliceToCharged(input: {
 export interface RefundItemRequest {
   order_item_id: number;
   quantity: number;
+  /** QUI-1376 — de ellas, cuántas ya habían vuelto con la ruta. */
+  route_returned_quantity?: number | null;
   inventory_action: 'restock' | 'write_off' | 'no_return';
   location_id?: number;
   reason?: string;
@@ -243,6 +249,11 @@ export interface RefundCalculationResult {
    * separa de lo pagado es solo redondeo.
    */
   returns_whole_payment?: boolean;
+  /**
+   * QUI-1383 — venta a crédito con entrega parcial: lo que la nota crédito ya bajó
+   * de la deuda por estas unidades, y por eso no se devuelve en dinero.
+   */
+  debt_covered?: number;
 }
 
 const toCents = (value: Prisma.Decimal | number) =>
@@ -286,6 +297,11 @@ export interface CalculateRefundParams {
    * que desactiva el tope por pagos (los pagos pueden estar ya anulados).
    */
   skip_paid_cap?: boolean;
+  /**
+   * QUI-1383 — el resumen le pregunta a la persona cuántas unidades volvieron con
+   * la ruta: hasta que responda no se rechaza por falta de dinero.
+   */
+  is_route_answer_pending?: boolean;
   /**
    * QUI-1293 / QUI-1300 — compatibilidad con clientes anteriores: si llega
    * `include_tip: true` sin `tip_mode`, devuelve la propina pendiente completa
@@ -673,6 +689,13 @@ export class RefundCalculationService {
       });
     }
 
+    const debt_covered = await this.takeOutNotedDebt(
+      order,
+      calculatedItems,
+      items,
+      client,
+    );
+
     const subtotal_refund = calculatedItems.reduce(
       (sum, i) => sum + i.net_amount,
       0,
@@ -777,6 +800,17 @@ export class RefundCalculationService {
       tip_refund_cents = requested_tip_cents;
     }
     let total_refund = products_refund + tip_refund_cents / 100;
+
+    if (
+      debt_covered > 0 &&
+      !params.is_route_answer_pending &&
+      Math.round(total_refund * 100) <= 0
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.REF_VALIDATE_001,
+        'Estos productos volvieron con la ruta y la nota crédito ya los descontó de la deuda: no hay dinero por devolver. Si el cliente devuelve también otras unidades, súmalas a estas.',
+      );
+    }
 
     // Impuesto del envío: proporcional a lo devuelto del envío BRUTO, sobre
     // la copia congelada de la orden (nunca la tarifa actual), en centavos.
@@ -954,7 +988,53 @@ export class RefundCalculationService {
       cash_refund: (total_refund_cents - withholding_reversal_cents) / 100,
       withholding_reversal_lines,
       ...(whole_payment ? { returns_whole_payment } : {}),
+      ...(debt_covered > 0 ? { debt_covered } : {}),
     };
+  }
+
+  /**
+   * QUI-1383 — en una venta a crédito, la nota de una entrega parcial baja primero
+   * la deuda: de esas unidades solo se devuelve lo que el cliente pagó de más.
+   * Ajusta las líneas y devuelve cuánto se les quitó.
+   */
+  private async takeOutNotedDebt(
+    order: { id: number; store_id: number; payment_form: string | null },
+    items: RefundItemCalculation[],
+    requested: readonly RefundItemRequest[],
+    client: Prisma.TransactionClient | StorePrismaService,
+  ): Promise<number> {
+    if (order.payment_form !== '2' || items.length === 0) return 0;
+    const { returns, refunds } = await loadReturnRefunds(
+      client as unknown as Prisma.TransactionClient,
+      { store_id: order.store_id, order_id: order.id },
+    );
+    const noted = returns.filter((row) => !row.is_unpaid && row.debt_applied != null);
+    if (!noted.some((row) => row.debt_applied! > 0)) return 0;
+    const amounts = refundableAfterNotes(
+      refunds,
+      // Una nota que no bajó la deuda no limita el dinero.
+      noted.map((row) => (row.debt_applied! > 0 ? row : { ...row, total: null })),
+      items.map((item) => ({
+        order_item_id: item.order_item_id,
+        quantity: item.quantity,
+        route_returned_quantity: requested.find(
+          (row) => row.order_item_id === item.order_item_id,
+        )?.route_returned_quantity,
+        amount: item.refund_amount,
+      })),
+    );
+    let covered_cents = 0;
+    items.forEach((item, index) => {
+      const full = toCents(item.refund_amount);
+      const left = toCents(amounts[index]);
+      if (left >= full) return;
+      covered_cents += full - left;
+      const tax = Math.round((toCents(item.tax_amount) * left) / full);
+      item.tax_amount = tax / 100;
+      item.net_amount = (left - tax) / 100;
+      item.refund_amount = left / 100;
+    });
+    return covered_cents / 100;
   }
 
   /**

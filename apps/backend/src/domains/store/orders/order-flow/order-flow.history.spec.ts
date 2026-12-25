@@ -1108,6 +1108,7 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
     };
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: { findFirst: jest.fn().mockResolvedValue(orderView) },
       // kitchen_mode (modo cocina fisica): sin ajustes => 'virtual'.
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
@@ -1176,6 +1177,14 @@ describe('OrderFlowService.deliverOrderItem — la barra aún no lo marca listo 
   it('la mesa y la orden no pueden entregarlo: 409 con la estación, sin sello ni descuento', async () => {
     const prismaMock: any = {
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 2001,
+          store_id: 4,
+          state: 'processing',
+          stores: { organization_id: 9, industries: ['restaurant'] },
+        }),
+      },
       order_items: {
         findFirst: jest.fn().mockResolvedValue({
           id: 701,
@@ -1229,6 +1238,14 @@ describe('OrderFlowService.deliverOrderItem — doble toque concurrente (QUI-127
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: ORDER_ID,
+          store_id: 4,
+          state: 'processing',
+          stores: { organization_id: 9 },
+        }),
+      },
       order_items: {
         findFirst: jest
           .fn()

@@ -147,3 +147,20 @@ describe('authReducer · asistencia de la tienda (QUI-1375)', () => {
     expect(again.store_settings?.attendance?.enabled).toBeTrue();
   });
 });
+
+describe('authReducer panelOrderSynced (QUI-1392)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it('cambia solo el orden propio y lo quita al volver al de la tienda', () => {
+    const panel_order = { STORE_ADMIN: { modules: ['pos'], submodules: {} } };
+    const config = { panel_ui: { STORE_ADMIN: { pos: true } } };
+    const session = { ...initialAuthState, user_settings: { app_type: 'STORE_ADMIN', config } };
+
+    const ordered = authReducer(session, AuthActions.panelOrderSynced({ panel_order }));
+    expect(ordered.user_settings).toEqual({ app_type: 'STORE_ADMIN', config: { ...config, panel_order } });
+
+    const back = authReducer(ordered, AuthActions.panelOrderSynced({ panel_order: null }));
+    expect(back.user_settings.config).toEqual(config);
+  });
+});

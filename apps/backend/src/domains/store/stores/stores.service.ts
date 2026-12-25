@@ -41,6 +41,8 @@ import {
 import { SettingsService } from '../settings/settings.service';
 import { SubscriptionTrialService } from '../subscriptions/services/subscription-trial.service';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
+import { keepStoredPanelOrder } from '@common/utils/panel-order.util';
+import { lockStoreSettings } from '@common/utils/store-settings-lock.util';
 
 @Injectable()
 export class StoresService {
@@ -295,10 +297,21 @@ export class StoresService {
 
     // Update store settings if provided
     if (settings) {
-      await this.prisma.store_settings.upsert({
-        where: { store_id: id },
-        update: { settings },
-        create: { store_id: id, settings },
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        await lockStoreSettings(tx, id);
+        const current = await tx.store_settings.findUnique({
+          where: { store_id: id },
+          select: { settings: true },
+        });
+        // QUI-1392: el orden del panel solo cambia por su propia entrada.
+        const next: Record<string, unknown> = { ...settings };
+        keepStoredPanelOrder(next, current?.settings);
+        const value = next as Prisma.InputJsonValue;
+        await tx.store_settings.upsert({
+          where: { store_id: id },
+          update: { settings: value },
+          create: { store_id: id, settings: value },
+        });
       });
       this.emitSettingsUpdated(id);
     }
@@ -394,7 +407,7 @@ export class StoresService {
     // locked like the notice flows do (`NotificationFlowsService.writeSettings`),
     // so two writers never work over the same stale copy (QUI-1196).
     const saved = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
+      await lockStoreSettings(tx, storeId);
       const current = await tx.store_settings.findUnique({
         where: { store_id: storeId },
         select: { settings: true },
@@ -402,6 +415,8 @@ export class StoresService {
       const sent = (settingsDto.settings ?? {}) as Record<string, unknown>;
       const next: Record<string, unknown> = { ...sent };
       keepNotificationFlowSettingsNotSent(next, current?.settings, sent, NOTIFICATION_FLOW_BOUND_SETTING_PATHS);
+      // QUI-1392: el orden del panel solo cambia por su propia entrada.
+      keepStoredPanelOrder(next, current?.settings);
       const settings = next as Prisma.InputJsonValue;
       return tx.store_settings.upsert({
         where: { store_id: storeId },

@@ -84,72 +84,69 @@ export class MenusService {
    */
   async findFull(id: number) {
     const storeId = this.requireStoreId();
-    const menu = await this.prisma.menus.findFirst({
-      where: { id, store_id: storeId },
-      include: {
-        availability_windows: {
-          where: { menu_id: id, menu_section_id: null },
-          orderBy: [{ day_of_week: 'asc' }, { start_time: 'asc' }],
-        },
-        sections: {
-          orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
-          include: {
-            availability_windows: {
-              orderBy: [{ day_of_week: 'asc' }, { start_time: 'asc' }],
+    // QUI-1396 — tres lecturas a la vez en lugar de una cadena de siete viajes:
+    // la carta con sus secciones, los productos con lo que cotiza el precio, y
+    // las fotos (que se van firmando mientras llega lo demás).
+    const inMenu = { menu_section: { menu_id: id, store_id: storeId } };
+    const [menu, menuItems, imageUrlByProductId] = await Promise.all([
+      this.prisma.menus.findFirst({
+        where: { id, store_id: storeId },
+        include: {
+          availability_windows: {
+            where: { menu_id: id, menu_section_id: null },
+            orderBy: [{ day_of_week: 'asc' }, { start_time: 'asc' }],
+          },
+          sections: {
+            orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+            include: {
+              availability_windows: {
+                orderBy: [{ day_of_week: 'asc' }, { start_time: 'asc' }],
+              },
             },
-            items: {
-              orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
-              include: {
-                product: {
-                  select: {
-                    id: true,
-                    name: true,
-                    sku: true,
-                    base_price: true,
-                    is_sellable: true,
-                    is_combo: true,
-                    state: true,
-                    stock_unit: true,
-                    // QUI-862: insumos del precio final. Son los mismos que lee
-                    // la carta publica (`CatalogService.getPublicMenus`) para
-                    // cotizar `final_price`; solo se usan para cotizar y no
-                    // salen en la respuesta.
-                    sale_price: true,
-                    is_on_sale: true,
-                    track_inventory: true,
-                    product_tax_assignments: {
-                      include: {
-                        tax_categories: { include: { tax_rates: true } },
-                      },
-                    },
-                    // La imagen vive en product_images (1:N), no en una columna.
-                    // Traemos la principal (is_main) y, en su defecto, la de menor
-                    // sort_order; luego la aplanamos a `image_url` para el builder.
-                    product_images: {
-                      select: { image_url: true },
-                      orderBy: [{ is_main: 'desc' }, { sort_order: 'asc' }],
-                      take: 1,
-                    },
-                  },
+          },
+        },
+      }),
+      this.prisma.menu_section_items.findMany({
+        where: inMenu,
+        orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+        include: {
+          product: {
+            select: {
+              id: true,
+              name: true,
+              sku: true,
+              base_price: true,
+              is_sellable: true,
+              is_combo: true,
+              state: true,
+              stock_unit: true,
+              // QUI-862: insumos del precio final. Son los mismos que lee
+              // la carta publica (`CatalogService.getPublicMenus`) para
+              // cotizar `final_price`; solo se usan para cotizar y no
+              // salen en la respuesta.
+              sale_price: true,
+              is_on_sale: true,
+              track_inventory: true,
+              product_tax_assignments: {
+                include: {
+                  tax_categories: { include: { tax_rates: true } },
                 },
               },
             },
           },
         },
-      },
-    });
+      }),
+      this.signMenuImages(inMenu),
+    ]);
     if (!menu) throw new VendixHttpException(ErrorCodes.MENU_NOT_FOUND);
 
-    // Aplana la imagen principal de cada producto (product_images[0]) a un
-    // campo plano `image_url`, contrato que consume el builder de la carta.
-    //
-    // La key cruda de S3 se FIRMA antes de responder: el contrato S3 de Vendix
-    // guarda key en DB y firma al leer (ver `vendix-s3-storage`). Sin firmar,
-    // el <img> del builder no resuelve el recurso y cae al placeholder por
-    // defecto (QUI-643). `signUrl` es async, por eso los dos niveles de map
-    // pasan por `Promise.all`: un await dentro de un `.map()` síncrono
-    // devolvería `Promise[]` serializado como `{}`, no la URL.
-    //
+    const itemsBySection = new Map<number, typeof menuItems>();
+    for (const item of menuItems) {
+      const list = itemsBySection.get(item.menu_section_id);
+      if (list) list.push(item);
+      else itemsBySection.set(item.menu_section_id, [item]);
+    }
+
     // QUI-862: `final_price` es el precio que ve el cliente en la carta
     // publica (con impuestos y oferta vigente). Sale del MISMO resolver que
     // usa `CatalogService.getPublicMenus` (`resolveCatalogFinalPrice`, sin
@@ -159,38 +156,71 @@ export class MenusService {
     // builder solo gana `final_price`.
     return {
       ...menu,
-      sections: await Promise.all(
-        menu.sections.map(async (section) => ({
-          ...section,
-          items: await Promise.all(
-            section.items.map(async (item) => {
-              if (!item.product) return item;
-              const {
-                product_images,
-                product_tax_assignments,
-                sale_price,
-                is_on_sale,
-                track_inventory,
-                ...productRest
-              } = item.product;
-              return {
-                ...item,
-                product: {
-                  ...productRest,
-                  image_url:
-                    (await this.s3Service.signUrl(
-                      product_images?.[0]?.image_url,
-                    )) ?? null,
-                  final_price: this.storefrontPrice.resolveCatalogFinalPrice(
-                    item.product,
-                  ),
-                },
-              };
-            }),
-          ),
-        })),
-      ),
+      sections: menu.sections.map((section) => ({
+        ...section,
+        items: (itemsBySection.get(section.id) ?? []).map((item) => {
+          if (!item.product) return item;
+          const {
+            product_tax_assignments,
+            sale_price,
+            is_on_sale,
+            track_inventory,
+            ...productRest
+          } = item.product;
+          return {
+            ...item,
+            product: {
+              ...productRest,
+              image_url: imageUrlByProductId.get(item.product.id) ?? null,
+              final_price: this.storefrontPrice.resolveCatalogFinalPrice(
+                item.product,
+              ),
+            },
+          };
+        }),
+      })),
     };
+  }
+
+  /**
+   * Foto principal de cada producto de la carta, ya firmada. Vive en
+   * `product_images` (1:N): la principal (`is_main`) y, en su defecto, la de
+   * menor `sort_order`. La key cruda de S3 se FIRMA al leer (ver
+   * `vendix-s3-storage`): sin firmar, el <img> del builder cae al placeholder
+   * (QUI-643). Un producto repetido en varias secciones se firma una vez.
+   */
+  private async signMenuImages(
+    where: Prisma.menu_section_itemsWhereInput,
+  ): Promise<Map<number, string | undefined>> {
+    const rows = await this.prisma.menu_section_items.findMany({
+      where,
+      select: {
+        product: {
+          select: {
+            id: true,
+            product_images: {
+              select: { image_url: true },
+              orderBy: [{ is_main: 'desc' }, { sort_order: 'asc' }],
+              take: 1,
+            },
+          },
+        },
+      },
+    });
+    const keyByProductId = new Map<number, string | undefined>();
+    for (const { product } of rows) {
+      if (product) {
+        keyByProductId.set(product.id, product.product_images?.[0]?.image_url);
+      }
+    }
+    return new Map(
+      await Promise.all(
+        [...keyByProductId].map(
+          async ([productId, key]) =>
+            [productId, await this.s3Service.signUrl(key)] as const,
+        ),
+      ),
+    );
   }
 
   async update(id: number, dto: UpdateMenuDto) {

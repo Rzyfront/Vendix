@@ -310,13 +310,14 @@ export class CreditNoteBalanceService {
    * Lo consume la cobertura reembolso↔NC de la orden, para que «pendiente de
    * NC» y «la NC excede el saldo» no diverjan nunca.
    */
-  async credited(sourceId: number): Promise<CreditedBalance> {
+  async credited(sourceId: number, tx?: Prisma.TransactionClient): Promise<CreditedBalance> {
     const context = this.getTenantContext();
-    const source = await this.readVisibleInvoice(sourceId, context);
-    const notes = await this.readCreditNotes(source, context, undefined);
+    const source = await this.readVisibleInvoice(sourceId, context, true, tx);
+    const notes = await this.readCreditNotes(source, context, tx);
     const ledgers = await this.readTransmissionRows(
       source,
       notes.map((note) => note.id),
+      tx,
     );
     // Desglose por NC que acredita (mismo `noteConsumesCredit`): la
     // cobertura de la orden descuenta lo que cada NC ligada consume de su
@@ -691,8 +692,10 @@ export class CreditNoteBalanceService {
     id: number,
     context: TenantContext,
     requireAcceptedSource = true,
+    tx?: Prisma.TransactionClient,
   ): Promise<BalanceInvoice> {
-    const invoice = await this.prisma.invoices.findFirst({
+    const client = tx ?? (this.prisma as unknown as Prisma.TransactionClient);
+    const invoice = await client.invoices.findFirst({
       where: {
         id,
         organization_id: context.organization_id,
@@ -704,7 +707,7 @@ export class CreditNoteBalanceService {
       throw this.sourceException(id, undefined, 'source_invoice_not_found');
     }
     this.assertCorrectableSource(invoice);
-    if (requireAcceptedSource) await this.assertSourceAccepted(invoice);
+    if (requireAcceptedSource) await this.assertSourceAccepted(invoice, tx);
     return invoice;
   }
 
