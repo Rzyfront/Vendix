@@ -333,6 +333,20 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       expect(await status(run, source, permission)).toBe(200);
     });
 
+    // u2-10 · «Dividir en 2»: the same workbook, a table in each part.
+    it.each(['cancelled', 'ready'])('Productos en la parte 1 y Empleados en la parte 2 (%s): 403 sin permiso de nómina; con él, 200', async (status) => {
+      const { run, source } = await loaded([{ target_key: 'products' }]);
+      const group = 'c0ffee00-0000-4000-8000-0000000000aa';
+      Object.assign(w.rowOf('import_runs', run.id), { split_group_id: group, split_part: 1 });
+      const part2 = w.run({ status, split_group_id: group, split_part: 2 });
+      const twin = w.source(part2, FILE);
+      table(part2, twin, { target_key: 'employees' });
+      who.permissions = ADMIN;
+      expect((await get(run, source)).status).toBe(403);
+      who.permissions = [...ADMIN, EMPLOYEES];
+      expect((await get(run, source)).status).toBe(200);
+    });
+
     it('un libro sin nómina no pide nada más, aunque la IA haya dudado', async () => {
       const { run, source } = await loaded([
         { target_key: 'inventory_adjustments', column_map: [{ header: 'SKU' }, { header: 'Caja' }, { header: 'Precio básico' }] },
