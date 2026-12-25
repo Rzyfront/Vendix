@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { defer, Observable, of, throwError } from 'rxjs';
+import { Observable, defer, of, throwError } from 'rxjs';
 import { catchError, finalize, map, shareReplay, switchMap, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -122,10 +122,14 @@ export class TablesService {
   /** Lectura completa del plano en curso (para compartirla). */
   private fullFloorRead: Observable<Table[]> | null = null;
   private floorReadsInFlight = 0;
-  /** Número de cada lectura del plano, en el orden en que salieron. */
-  private lastFloorRead = 0;
-  private fullFloorAt = 0;
-  private readonly floorRowAt = new Map<number, number>();
+  /**
+   * Cada lectura del plano lleva un número, en el orden en que salieron: la
+   * última pedida, la completa que está a la vista y la de cada mesa releída
+   * aparte. Dicen si lo que se ve es anterior a un aviso en vivo.
+   */
+  private floorReads = 0;
+  private readonly shownFloorRead = signal(0);
+  private readonly shownRowReads = signal<ReadonlyMap<number, number>>(new Map());
 
   // ─── Tables ────────────────────────────────────────────────────────
 
@@ -177,7 +181,7 @@ export class TablesService {
 
   private readFloor(tableIds?: readonly number[]): Observable<Table[]> {
     return defer(() => {
-      const read = ++this.lastFloorRead;
+      const read = ++this.floorReads;
       this.floorReadsInFlight += 1;
       return this.http
         .get<ApiResponse<Table[]>>(`${this.apiUrl}/store/tables/floor-map`, {
@@ -203,16 +207,15 @@ export class TablesService {
    * pisa lo que ya trajo una que salió después.
    */
   private applyFloor(rows: Table[], read: number): void {
-    if (read < this.fullFloorAt) return;
-    this.fullFloorAt = read;
+    if (read < this.shownFloorRead()) return;
+    const rowReads = this.shownRowReads();
     const current = new Map(this.floorTables().map((t) => [t.id, t]));
     this.floorTables.set(
       rows.flatMap((row) =>
-        (this.floorRowAt.get(row.id) ?? 0) > read
-          ? (current.get(row.id) ?? [])
-          : row,
+        (rowReads.get(row.id) ?? 0) > read ? (current.get(row.id) ?? []) : row,
       ),
     );
+    this.shownFloorRead.set(read);
   }
 
   private applyFloorRows(
@@ -220,15 +223,29 @@ export class TablesService {
     rows: Table[],
     read: number,
   ): void {
-    if (read < this.fullFloorAt) return;
-    const fresh = tableIds.filter((id) => (this.floorRowAt.get(id) ?? 0) < read);
-    for (const id of fresh) this.floorRowAt.set(id, read);
+    if (read < this.shownFloorRead()) return;
+    const rowReads = new Map(this.shownRowReads());
+    const fresh = tableIds.filter((id) => (rowReads.get(id) ?? 0) < read);
+    for (const id of fresh) rowReads.set(id, read);
     const asked = new Set(fresh);
     const byId = new Map(rows.map((row) => [row.id, row]));
     this.floorTables.update((tables) =>
       // Pedida y sin respuesta: la mesa ya no existe.
       tables.flatMap((t) => (asked.has(t.id) ? (byId.get(t.id) ?? []) : t)),
     );
+    this.shownRowReads.set(rowReads);
+  }
+
+  /** Número de la última lectura del plano que se pidió. */
+  lastFloorRead(): number {
+    return this.floorReads;
+  }
+
+  /** Número de la lectura que trajo la cuenta tal como se ve en el plano. */
+  shownReadOfSession(sessionId: number): number {
+    const table = this.floorTables().find((t) => t.active_session?.id === sessionId);
+    const row = table ? (this.shownRowReads().get(table.id) ?? 0) : 0;
+    return Math.max(this.shownFloorRead(), row);
   }
 
   getById(id: number): Observable<Table> {

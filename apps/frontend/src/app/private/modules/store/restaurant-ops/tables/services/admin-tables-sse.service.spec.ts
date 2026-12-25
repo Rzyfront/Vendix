@@ -1,5 +1,6 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
 import { of, Subject, throwError } from 'rxjs';
 import type { Table } from '../interfaces';
 import { AdminTablesEvent, AdminTablesSseService } from './admin-tables-sse.service';
@@ -9,19 +10,21 @@ import { TablesService } from './tables.service';
 describe('AdminTablesSseService paid-session projection', () => {
   let service: AdminTablesSseService;
   let applyEvent: (event: AdminTablesEvent) => void;
-  const getFloorMap = jasmine.createSpy('getFloorMap');
-  const floorTables = signal<Table[]>([]);
+  let tables: TablesService;
+  let http: HttpTestingController;
+  const isFloor = (req: { url: string }) => req.url.endsWith('/store/tables/floor-map');
+  const answerFloor = (data: Table[] = []) =>
+    http.match(isFloor).forEach((req) => req.flush({ data }));
+  const FLOOR = [
+    { id: 3, name: 'Mesa 3', zone: null, active_session: { id: 7, order_id: 11 } },
+    { id: 4, name: 'Mesa 4', zone: null, active_session: null },
+  ] as unknown as Table[];
 
   beforeEach(() => {
-    getFloorMap.calls.reset();
-    getFloorMap.and.returnValue(of([]));
-    floorTables.set([
-      { id: 3, name: 'Mesa 3', zone: null, active_session: { id: 7, order_id: 11 } },
-      { id: 4, name: 'Mesa 4', zone: null, active_session: null },
-    ] as unknown as Table[]);
     TestBed.configureTestingModule({
       providers: [
-        { provide: TablesService, useValue: { getFloorMap, floorTables } },
+        provideHttpClient(),
+        provideHttpClientTesting(),
         {
           provide: StreamTicketService,
           useValue: {
@@ -33,6 +36,9 @@ describe('AdminTablesSseService paid-session projection', () => {
       ],
     });
     service = TestBed.inject(AdminTablesSseService);
+    tables = TestBed.inject(TablesService);
+    http = TestBed.inject(HttpTestingController);
+    tables.floorTables.set(FLOOR);
     applyEvent = (service as unknown as { applyEvent: (event: AdminTablesEvent) => void }).applyEvent.bind(service);
   });
 
@@ -93,7 +99,7 @@ describe('AdminTablesSseService paid-session projection', () => {
     });
     expect(service.paidSessionIds().has(7)).toBeFalse();
     expect(service.tablesLive().get(7)?.payment_state).toBe('none');
-    expect(getFloorMap).toHaveBeenCalledOnceWith([3]);
+    expect(http.match(isFloor).map((req) => req.request.params.get('table_ids'))).toEqual(['3']);
     paid();
     expect(service.paidSessionIds().has(7)).toBeTrue();
   });
@@ -105,13 +111,55 @@ describe('AdminTablesSseService paid-session projection', () => {
     expect(service.paidSessionIds().size).toBe(0);
   });
 
+  // QUI-1388 — un cobro anulado durante un corte no deja la mesa «Pagada».
+  it('el aviso de pagada vale hasta la siguiente lectura del plano; después manda el servidor', () => {
+    const paid = () =>
+      applyEvent({
+        type: 'session_paid',
+        data: { table_session_id: 7, order_id: 11 },
+        created_at: '2026-12-25T11:00:00.000Z',
+      });
+    applyEvent(snapshot(null));
+    // Una lectura pedida antes del cobro llega después: aún no lo refleja.
+    tables.getFloorMap().subscribe();
+    paid();
+    answerFloor();
+    expect(service.paidSessionIds().has(7)).toBeTrue();
+    // Un fallo al releer no cambia nada.
+    tables.getFloorMap().subscribe({ error: () => undefined });
+    http.expectOne(isFloor).flush(null, { status: 500, statusText: 'Error' });
+    expect(service.paidSessionIds().has(7)).toBeTrue();
+    // La lectura pedida después ya trae el estado real, con o sin stream.
+    service.disconnect();
+    tables.getFloorMap().subscribe();
+    answerFloor();
+    expect(service.paidSessionIds().size).toBe(0);
+    paid();
+    expect(service.paidSessionIds().has(7)).toBeTrue();
+  });
+
+  it('QUI-1396: el aviso de pagada caduca al releer esa mesa, no al releer otra', () => {
+    applyEvent(snapshot(null));
+    applyEvent({
+      type: 'session_paid',
+      data: { table_session_id: 7, order_id: 11 },
+      created_at: '2026-12-25T11:00:00.000Z',
+    });
+    tables.getFloorMap([4]).subscribe();
+    answerFloor([FLOOR[1]]);
+    expect(service.paidSessionIds().has(7)).toBeTrue();
+    tables.getFloorMap([3]).subscribe();
+    answerFloor([FLOOR[0]]);
+    expect(service.paidSessionIds().size).toBe(0);
+  });
+
   it('QUI-1362: sin stream, la lectura periódica olvida las marcas viejas y manda el plano', async () => {
     applyEvent(snapshot('2026-12-22T11:00:00.000Z'));
-    const pollOnce = () => (service as unknown as { pollOnce: () => Promise<void> }).pollOnce();
-    await pollOnce();
-    expect(service.paidSessionIds().has(7)).toBeTrue(); // con stream no se toca
+    expect(service.paidSessionIds().has(7)).toBeTrue();
     service.mode.set('manual');
-    await pollOnce();
+    const poll = (service as unknown as { pollOnce: () => Promise<void> }).pollOnce();
+    answerFloor();
+    await poll;
     expect(service.paidSessionIds().size).toBe(0);
   });
 
@@ -119,6 +167,11 @@ describe('AdminTablesSseService paid-session projection', () => {
     const send = (type: string, data: Record<string, unknown>) =>
       applyEvent({ type, data } as unknown as AdminTablesEvent);
     const settle = () => new Promise<void>((resolve) => setTimeout(resolve));
+    let getFloorMap: jasmine.Spy;
+
+    beforeEach(() => {
+      getFloorMap = spyOn(tables, 'getFloorMap').and.returnValue(of([]));
+    });
 
     it('abrir, cerrar o cambiar el estado pide esa mesa; crear o renombrar, todo el plano', async () => {
       const cases: Array<[string, Record<string, unknown>, number[] | null]> = [

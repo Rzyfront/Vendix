@@ -1,9 +1,10 @@
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { APPROVABLE_CHANGES, APPROVAL_READ_TOOL_NAMES } from './approval-changes';
 import { CHOICE, readChoice, readCommand } from './assistant-commands';
-import { CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
-import { FIXED_QUERIES } from './fixed-queries.service';
+import { CHANNEL_RULES, CHANNEL_RULES_WITH_CHANGES, CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
+import { FIXED_QUERIES, FixedQueriesService } from './fixed-queries.service';
 import { safeReply } from './safe-reply';
 import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.service';
 
@@ -16,20 +17,44 @@ function build(options: {
   active_store_id?: number | null;
   permissions?: string[];
   linked?: boolean;
+  approvals_on?: boolean;
+  pending?: { id: number; status: 'pending' | 'awaiting_amount'; store_id: number };
 } = {}) {
-  const { stores = [NORTE], active_store_id = null, permissions = ALL, linked = true } = options;
+  const { stores = [NORTE], active_store_id = null, permissions = ALL, linked = true, approvals_on = false, pending } = options;
   const updateMany = jest.fn();
   const reply = jest.fn();
+  const storesFor = jest.fn(async () => stores);
   const seen: unknown[] = [];
-  const askReadOnly = jest.fn(async (_input: { tools: string[]; question: string }) => {
+  const askFromChannel = jest.fn(async (_input: { tools: string[]; question: string; channel_rules: string }) => {
     seen.push(RequestContextService.asyncLocalStorage.getStore()?.store_id);
-    return { reply: 'Vendiste **$10.000** ayer.', out_of_scope: false };
+    return {
+      reply: 'Vendiste **$10.000** ayer.',
+      out_of_scope: false,
+      conversation_id: 11,
+      proposal: null as { tool: string; arguments: Record<string, unknown> } | null,
+    };
   });
-  const assertReadOnlyAccess = jest.fn().mockResolvedValue(undefined);
+  const assertChannelAccess = jest.fn().mockResolvedValue(undefined);
   const answer = jest.fn().mockResolvedValue('cifras');
   const downloadAudio = jest.fn().mockResolvedValue({ status: 'ok', content: Buffer.from('x'), mimetype: 'audio/ogg' });
   const transcribe = jest.fn().mockResolvedValue({ text: '¿Cuánto vendí hoy?' });
   const canUseAIFeature = jest.fn().mockResolvedValue({ allowed: true });
+  const approvals = {
+    isOn: jest.fn(async () => approvals_on),
+    open: jest.fn(async () => pending ?? null),
+    transferChoices: jest.fn(async () => [] as { id: number; title: string; description: string }[]),
+    typeAmount: jest.fn().mockResolvedValue(null),
+    expired: jest.fn(async () => null),
+    forgetExpired: jest.fn(),
+    propose: jest.fn(async () => ({ step: 'ask', body: 'resumen', id: 5, store_id: 1 })),
+    proposeTransfer: jest.fn(async () => ({ step: 'ask', body: 'resumen', id: 5, store_id: 1 })),
+    approve: jest.fn(async () => ({ step: 'done', body: '✅ Listo' })),
+    discard: jest.fn(async () => ({ step: 'done', body: 'Listo, no se aplicó nada.' })),
+  };
+  const registered = (name: string) =>
+    Object.prototype.hasOwnProperty.call(APPROVABLE_CHANGES, name)
+      ? { requiresConfirmation: true, preview: () => null }
+      : { readOnly: true };
   const service = new VendixWhatsappAssistantService(
     {
       platform_whatsapp_links: {
@@ -38,7 +63,7 @@ function build(options: {
       },
     } as never,
     {
-      storesFor: async () => stores,
+      storesFor,
       context: async (user_id: number, store_id: number) => ({
         user_id,
         store_id,
@@ -51,10 +76,11 @@ function build(options: {
     { reply } as never,
     { downloadAudio } as never,
     { answer } as never,
-    { askReadOnly, assertReadOnlyAccess } as never,
-    { get: () => ({ readOnly: true }) } as never,
+    { askFromChannel, assertChannelAccess } as never,
+    { get: registered } as never,
     { transcribe } as never,
     { canUseAIFeature } as never,
+    approvals as never,
   );
   const send = async (input: any) => {
     await service.handle({ message_id: 'wamid.1', link_id: 7, to: '+573000000001', input });
@@ -64,7 +90,7 @@ function build(options: {
     say: (text: string) => send({ type: 'text', text }),
     tap: (id: string) => send({ type: 'choice', id }),
     audio: () => send({ type: 'audio', media_id: '1' }),
-    updateMany, reply, askReadOnly, assertReadOnlyAccess, answer, downloadAudio, transcribe, canUseAIFeature, seen,
+    updateMany, reply, storesFor, askFromChannel, assertChannelAccess, answer, downloadAudio, transcribe, canUseAIFeature, seen, approvals,
   };
 }
 
@@ -95,6 +121,22 @@ describe('lo que la persona escribe', () => {
   });
 });
 
+describe('ventas de hoy', () => {
+  it('dice que la cifra va sin impuestos y muestra los impuestos aparte', async () => {
+    const queries = new FixedQueriesService(
+      { stores: { findUnique: async () => ({ timezone: 'America/Bogota' }) } } as never,
+      { currencies: { findUnique: async () => ({ symbol: '$', decimal_places: 0 }) } } as never,
+      { getSalesSummary: async () => ({ total_revenue: 100_000, total_taxes: 19_000, total_orders: 1 }) } as never,
+      {} as never,
+      {} as never,
+      { getStoreCurrency: async () => 'COP' } as never,
+    );
+    const body = await queries.answer('sales', NORTE);
+    expect(body).toContain('Ventas sin impuestos: $100.000\nImpuestos cobrados: $19.000\nNúmero de ventas: 1');
+    expect(body).not.toContain('Total');
+  });
+});
+
 describe('lo que nunca sale por WhatsApp', () => {
   it.each([
     ['correo', 'Escríbele a ana@tienda.com', 'ana@tienda.com'],
@@ -104,6 +146,11 @@ describe('lo que nunca sale por WhatsApp', () => {
     ['NIT', 'NIT 900123456-7', '900123456'],
     ['cuenta', 'Cuenta de ahorros 123-456789-01', '456789'],
     ['tarjeta', 'Pagó con 4111 1111 1111 1111', '1111'],
+    ['celular con paréntesis', 'Llama al (300) 123 4567', '4567'],
+    ['celular con puntos', 'Llama al 300.123.4567', '4567'],
+    ['fijo', 'Llama al 601 234 5678', '5678'],
+    ['cédula con texto en medio', 'cédula del cliente: 1020304', '1020304'],
+    ['documento del cliente', 'Documento del cliente: 1020304', '1020304'],
     ['enlace', 'Mira https://vendix.com/r/abc', 'https'],
   ])('oculta %s', (_what, text, secret) => expect(safeReply(text)).not.toContain(secret));
 
@@ -111,6 +158,16 @@ describe('lo que nunca sale por WhatsApp', () => {
     const text = 'Vendiste $12.500.000 el 2026-12-24 en 35 ventas; el pedido WA20261224001 vale $ 300.123.456.';
     expect(safeReply(text)).toBe(text);
   });
+
+  it.each([
+    'Código 7701234567890',
+    'Código de barras: 7701234567890',
+    'SKU 12345678901',
+    'Referencia 99887766',
+    'Vendiste 12500000',
+    'El total es 12500000',
+    'Fueron 12500000 pesos',
+  ])('deja pasar «%s»', (text) => expect(safeReply(text)).toBe(text));
 
   it('usa el formato de WhatsApp y recorta', () => {
     expect(safeReply('## Ventas\n**$10**')).toBe('*Ventas*\n*$10*');
@@ -144,7 +201,7 @@ describe('VendixWhatsappAssistantService', () => {
     const t = build();
     const sent = await t.say('¿Cuánto vendí hoy?');
     expect(t.answer).toHaveBeenCalledWith('sales', NORTE);
-    expect(t.askReadOnly).not.toHaveBeenCalled();
+    expect(t.askFromChannel).not.toHaveBeenCalled();
     expect(sent).toMatchObject({ kind: 'ask:sales', body: 'cifras', store_id: 1, link_id: 7, user_id: 9 });
   });
 
@@ -201,13 +258,38 @@ describe('VendixWhatsappAssistantService', () => {
     const t = build({ stores: [NORTE, SUR], active_store_id: 2 });
     const sent = await t.say('¿Cuánto vendí ayer?');
     expect(t.seen).toEqual([2]);
-    expect(t.askReadOnly.mock.calls[0][0].tools).toEqual([...CONSULT_TOOL_NAMES]);
+    expect(t.askFromChannel.mock.calls[0][0].tools).toEqual([...CONSULT_TOOL_NAMES]);
     expect(sent).toMatchObject({ kind: 'ask:vex', body: '*Tienda Sur*\nVendiste *$10.000* ayer.' });
+  });
+
+  it('AYUDA responde aunque falte elegir la tienda o la haya perdido', async () => {
+    for (const options of [{ stores: [NORTE, SUR] }, { stores: [NORTE], active_store_id: 2 }]) {
+      const sent = await build(options).say('AYUDA');
+      expect(sent.body).toContain('SOPORTE: hablar con una persona.');
+      expect(sent.interactive.buttons).toContainEqual({ id: CHOICE.support, title: 'Hablar con soporte' });
+    }
+  });
+
+  it('si falla la lectura de sus tiendas, le pide intentar de nuevo', async () => {
+    const t = build();
+    t.storesFor.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+    expect((await t.say('¿Cuánto vendí hoy?')).body).toBe('No pude responder ahora. Intenta de nuevo en un momento.');
+  });
+
+  it('la pregunta no queda como título en el Historial de la tienda', async () => {
+    const t = build();
+    await t.say('¿Cuánto vendí ayer?');
+    expect(t.askFromChannel.mock.calls[0][0]).toMatchObject({ title: 'Consulta por WhatsApp' });
   });
 
   it('un tema ajeno se rechaza y ofrece una persona de soporte', async () => {
     const t = build();
-    t.askReadOnly.mockResolvedValue({ reply: 'Solo te ayudo con tu negocio.', out_of_scope: true });
+    t.askFromChannel.mockResolvedValue({
+      reply: 'Solo te ayudo con tu negocio.',
+      out_of_scope: true,
+      conversation_id: 11,
+      proposal: null,
+    });
     const sent = await t.say('escríbeme un poema');
     expect(sent.body).toBe('Solo te ayudo con tu negocio.');
     expect(sent.interactive.buttons).toContainEqual({ id: CHOICE.support, title: 'Hablar con soporte' });
@@ -220,13 +302,13 @@ describe('VendixWhatsappAssistantService', () => {
     [ErrorCodes.SUBSCRIPTION_005, undefined, 'El plan de *Tienda Norte*'],
   ])('explica por qué Vex no responde (%#)', async (entry, detail, expected) => {
     const t = build();
-    t.askReadOnly.mockRejectedValue(new VendixHttpException(entry, detail));
+    t.askFromChannel.mockRejectedValue(new VendixHttpException(entry, detail));
     expect((await t.say('¿Cuánto vendí ayer?')).body).toContain(expected);
   });
 
   it('un error no deja a la persona sin respuesta ni le muestra el detalle', async () => {
     const t = build();
-    t.askReadOnly.mockRejectedValue(new Error('connect ECONNREFUSED 10.0.0.1'));
+    t.askFromChannel.mockRejectedValue(new Error('connect ECONNREFUSED 10.0.0.1'));
     expect((await t.say('¿Cuánto vendí ayer?')).body).toBe('No pude responder ahora. Intenta de nuevo en un momento.');
   });
 
@@ -248,11 +330,89 @@ describe('VendixWhatsappAssistantService', () => {
     no_plan.canUseAIFeature.mockResolvedValue({ allowed: false });
     expect((await no_plan.audio()).body).toBe('No puedo oír audios con tu plan. Escríbeme la pregunta.');
     const no_quota = build();
-    no_quota.assertReadOnlyAccess.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001, 'Sin cupo.'));
+    no_quota.assertChannelAccess.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001, 'Sin cupo.'));
     expect((await no_quota.audio()).body).toBe('Sin cupo. El menú sigue funcionando.');
     for (const t of [no_plan, no_quota]) {
       expect(t.downloadAudio).not.toHaveBeenCalled();
       expect(t.transcribe).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('aprobar cambios desde el chat', () => {
+  const proposal = { tool: 'update_product_price', arguments: { product_id: 1 } };
+  const WHO = { link_id: 7, user_id: 9 };
+
+  it('apagado: Vex no conoce ninguna herramienta que cambie datos', async () => {
+    const t = build();
+    await t.say('cámbiale el precio al café');
+    const { tools, channel_rules } = t.askFromChannel.mock.calls[0][0];
+    expect(tools).toEqual([...CONSULT_TOOL_NAMES]);
+    expect(channel_rules).toBe(CHANNEL_RULES);
+  });
+
+  it('encendido: ofrece solo la lista cerrada y el cambio sale con «Aprobar» y «Cancelar»', async () => {
+    const t = build({ approvals_on: true });
+    t.askFromChannel.mockResolvedValue({ reply: 'Ya lo cambié', out_of_scope: false, conversation_id: 11, proposal });
+    const sent = await t.say('cámbiale el precio al café');
+    const { tools, channel_rules } = t.askFromChannel.mock.calls[0][0];
+    expect(tools).toEqual([...CONSULT_TOOL_NAMES, ...APPROVAL_READ_TOOL_NAMES, ...Object.keys(APPROVABLE_CHANGES)]);
+    expect(channel_rules).toBe(CHANNEL_RULES_WITH_CHANGES);
+    expect(t.approvals.propose).toHaveBeenCalledWith(WHO, NORTE, { ...proposal, conversation_id: 11 });
+    // Lo que escribió la IA no sale: el resumen es de Vendix.
+    expect(sent).toMatchObject({
+      kind: 'approval:ask',
+      body: 'resumen',
+      interactive: { buttons: [{ id: CHOICE.approve(5), title: 'Aprobar' }, { id: CHOICE.discard(5), title: 'Cancelar' }] },
+    });
+  });
+
+  it('una propuesta fuera de la lista no llega a la persona', async () => {
+    const t = build({ approvals_on: true });
+    t.askFromChannel.mockResolvedValue({
+      reply: '', out_of_scope: false, conversation_id: 11, proposal: { tool: 'run_payroll', arguments: {} },
+    });
+    expect((await t.say('paga la nómina')).kind).toBe('ask_error');
+    expect(t.approvals.propose).not.toHaveBeenCalled();
+  });
+
+  it('los botones responden sin pasar por Vex', async () => {
+    const t = build({ stores: [NORTE, SUR] });
+    expect((await t.tap(CHOICE.approve(5))).body).toBe('✅ Listo');
+    expect(t.approvals.approve).toHaveBeenCalledWith(WHO, 5);
+    await t.tap(CHOICE.discard(5));
+    expect(t.approvals.discard).toHaveBeenCalledWith(WHO, 5);
+    expect(t.askFromChannel).not.toHaveBeenCalled();
+  });
+
+  it('escribir «sí» no aprueba: recuerda el botón', async () => {
+    const t = build({ approvals_on: true, pending: { id: 5, status: 'pending', store_id: 1 } });
+    const sent = await t.say('Sí');
+    expect(sent.body).toBe('Para aprobarlo, toca *Aprobar*.');
+    expect(sent.interactive.buttons[0]).toEqual({ id: CHOICE.approve(5), title: 'Aprobar' });
+    expect(t.approvals.approve).not.toHaveBeenCalled();
+  });
+
+  it('un audio nunca aprueba, ni con el valor exacto', async () => {
+    const t = build({ approvals_on: true, pending: { id: 5, status: 'awaiting_amount', store_id: 1 } });
+    for (const text of ['Sí', '150000']) {
+      t.transcribe.mockResolvedValue({ text });
+      await t.audio();
+    }
+    expect(t.approvals.approve).not.toHaveBeenCalled();
+    expect(t.approvals.typeAmount).not.toHaveBeenCalled();
+  });
+
+  it('con un cambio pendiente, una pregunta se responde igual', async () => {
+    const t = build({ approvals_on: true, pending: { id: 5, status: 'awaiting_amount', store_id: 1 } });
+    expect((await t.say('¿Cuánto vendí hoy?')).kind).toBe('ask:sales');
+  });
+
+  it('los pagos por confirmar se eligen de la lista', async () => {
+    const t = build();
+    t.approvals.transferChoices.mockResolvedValue([{ id: 3, title: '$45.000', description: 'Enviada hoy' }]);
+    expect((await t.say('pagos por confirmar')).interactive.rows[0]).toMatchObject({ id: CHOICE.transfer(3), title: '$45.000' });
+    await t.tap(CHOICE.transfer(3));
+    expect(t.approvals.proposeTransfer).toHaveBeenCalledWith(WHO, NORTE, 3);
   });
 });

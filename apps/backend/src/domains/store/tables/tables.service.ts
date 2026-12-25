@@ -5,6 +5,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '@common/context/request-context.service';
 import { QrService } from '@common/services/qr.service';
 import { S3Service } from '@common/services/s3.service';
+import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import { SettingsService } from '../settings/settings.service';
@@ -970,6 +971,40 @@ export class TablesService {
   }
 
   /**
+   * Próximas reservas por mesa (pending o confirmed). `bookings.date` es solo
+   * fecha, en el día de la tienda: con el día UTC, desde las 7 p. m. de
+   * Colombia se perdían las reservas de esa noche.
+   */
+  private async upcomingTableBookings(storeId: number, tableIds?: number[]) {
+    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, storeId, (error) =>
+      this.logger.warn(
+        `No se pudo leer la zona horaria de la tienda ${storeId}: ${(error as Error)?.message}`,
+      ),
+    );
+    return this.prisma.bookings.findMany({
+      where: {
+        table_id: tableIds ? { in: tableIds } : { not: null },
+        status: { in: ['pending', 'confirmed'] },
+        date: { gte: new Date(localDateString(new Date(), timezone)) },
+      },
+      orderBy: [{ date: 'asc' }, { start_time: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        table_id: true,
+        booking_number: true,
+        date: true,
+        start_time: true,
+        end_time: true,
+        status: true,
+        customer: {
+          select: { id: true, first_name: true, last_name: true, phone: true },
+        },
+        product: { select: { id: true, name: true } },
+      },
+    });
+  }
+
+  /**
    * `tableIds` limita la lectura a esas mesas: con un aviso en vivo la pantalla
    * pide solo la que cambió. Cada fila sale igual que en el plano completo.
    */
@@ -1001,28 +1036,7 @@ export class TablesService {
       this.prisma.$queryRaw<TableAccountLineGroup[]>(
         tableAccountLinesQuery(storeId, tableIds),
       ),
-      // Próximas reservas por mesa (pending o confirmed).
-      this.prisma.bookings.findMany({
-        where: {
-          table_id: tableIds ? { in: tableIds } : { not: null },
-          status: { in: ['pending', 'confirmed'] },
-          date: { gte: new Date(new Date().toISOString().slice(0, 10)) },
-        },
-        orderBy: [{ date: 'asc' }, { start_time: 'asc' }, { id: 'asc' }],
-        select: {
-          id: true,
-          table_id: true,
-          booking_number: true,
-          date: true,
-          start_time: true,
-          end_time: true,
-          status: true,
-          customer: {
-            select: { id: true, first_name: true, last_name: true, phone: true },
-          },
-          product: { select: { id: true, name: true } },
-        },
-      }),
+      this.upcomingTableBookings(storeId, tableIds),
     ]);
 
     // Latest open session per table (if more than one — should never

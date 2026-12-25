@@ -1,4 +1,5 @@
 import {
+  computed,
   effect,
   inject,
   Injectable,
@@ -236,10 +237,23 @@ export class AdminTablesSseService {
    */
   readonly tablesLive = signal<Map<number, AdminTablesLivePayload>>(new Map());
   /**
-   * Mesas cobradas según el stream. Vive aquí y no en un `effect` sobre
-   * `lastEvent`: dos eventos seguidos dejan ver solo el último.
+   * Avisos de cuenta pagada: sesión → última lectura del plano pedida al llegar.
+   * Vive aquí y no en un `effect` sobre `lastEvent`: dos eventos seguidos dejan
+   * ver solo el último.
    */
-  readonly paidSessionIds = signal<ReadonlySet<number>>(new Set());
+  private readonly paidNotices = signal<ReadonlyMap<number, number>>(new Map());
+  /**
+   * Mesas cobradas según el stream que el plano a la vista aún no refleja. Un
+   * aviso vale hasta que llega una lectura de esa mesa pedida después de él; desde ahí manda
+   * el servidor, para que un cobro anulado durante un corte no siga «Pagada».
+   */
+  readonly paidSessionIds = computed<ReadonlySet<number>>(() => {
+    return new Set(
+      [...this.paidNotices()]
+        .filter(([id, read]) => read >= this.tablesService.shownReadOfSession(id))
+        .map(([id]) => id),
+    );
+  });
   readonly connectionState = signal<AdminTablesConnectionState>('idle');
   /**
    * `seq` numera los avisos: una señal solo conserva el último, así que un salto
@@ -321,7 +335,7 @@ export class AdminTablesSseService {
     this.reconnectStartedAt = null;
     this.consecutiveFailures.set(0);
     this.tablesLive.set(new Map());
-    this.paidSessionIds.set(new Set());
+    this.paidNotices.set(new Map());
     this.lastError.set(null);
     this.hasSnapshot.set(false);
     this.connectionState.set('idle');
@@ -687,16 +701,17 @@ export class AdminTablesSseService {
       });
     }
     this.tablesLive.set(next);
-    this.paidSessionIds.set(
-      new Set(sessions.filter((s) => !!s?.paid_at).map((s) => s.id)),
+    const read = this.tablesService.lastFloorRead();
+    this.paidNotices.set(
+      new Map(sessions.filter((s) => !!s?.paid_at).map((s) => [s.id, read] as const)),
     );
     this.hasSnapshot.set(true);
   }
 
   private setSessionPaid(sessionId: number, paid: boolean): void {
-    this.paidSessionIds.update((ids) => {
-      const next = new Set(ids);
-      if (paid) next.add(sessionId);
+    this.paidNotices.update((notices) => {
+      const next = new Map(notices);
+      if (paid) next.set(sessionId, this.tablesService.lastFloorRead());
       else next.delete(sessionId);
       return next;
     });
@@ -803,9 +818,6 @@ export class AdminTablesSseService {
         // service. El último evento timestamp se actualiza para que la
         // UI muestre "Actualizado hace Xs".
         this.lastEventAt.set(new Date());
-        // QUI-1362 — sin stream manda la marca de pagada que trae cada mesa del
-        // plano recién leído; lo que avisó el stream antes del corte ya es viejo.
-        this.paidSessionIds.set(new Set());
       }
     } catch {
       // Silencioso: el siguiente tick reintentará.

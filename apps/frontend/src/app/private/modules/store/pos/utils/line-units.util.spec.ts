@@ -18,6 +18,7 @@ import {
   resolveSaleUnitSnapshot,
   resolveStockUnitsConsumed,
   resolvePromotionTierQuantity,
+  scannedBarcodeOf,
 } from './line-units.util';
 
 /**
@@ -764,5 +765,13 @@ describe('resolveSaleUnitSnapshot · unidad del precio (QUI-1096)', () => {
 
   it('la línea por pieza sigue sin llaves', () => {
     expect(resolveSaleUnitSnapshot({ quantity: 2 })).toEqual({});
+  });
+});
+
+describe('scannedBarcodeOf — código leído de la caja', () => {
+  it('viaja solo mientras la línea siga siendo esa caja', () => {
+    expect(scannedBarcodeOf({ applied_price_tier_id: 5, scanned_barcode: '770' })).toEqual({ scanned_barcode: '770' });
+    expect(scannedBarcodeOf({ applied_price_tier_id: null, scanned_barcode: '770' })).toEqual({});
+    expect(scannedBarcodeOf({ applied_price_tier_id: 5 })).toEqual({});
   });
 });

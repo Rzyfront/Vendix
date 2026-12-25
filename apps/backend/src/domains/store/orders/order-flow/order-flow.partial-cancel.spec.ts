@@ -106,6 +106,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
 
     const tx: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: {
         findFirst: jest.fn(async ({ where }: any) => {
           if (where.id !== ITEM_ID) return null;

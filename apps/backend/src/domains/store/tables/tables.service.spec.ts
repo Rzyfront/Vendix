@@ -38,6 +38,9 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
       bookings: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       $transaction: jest.fn((cb: any) => cb(prismaMock)),
       // Líneas de las cuentas abiertas, ya sumadas por situación.
       $queryRaw: jest.fn().mockResolvedValue([]),
@@ -86,6 +89,51 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
   });
 
   describe('floorMap', () => {
+    describe('QUI-1388 — «hoy» de las reservas es el día de la tienda', () => {
+      afterEach(() => jest.useRealTimers());
+
+      it.each([
+        ['7:30 p. m. en Bogotá', '2026-12-26T00:30:00.000Z', 'America/Bogota', '2026-12-25'],
+        ['pasada la medianoche en Bogotá', '2026-12-26T05:30:00.000Z', 'America/Bogota', '2026-12-26'],
+        ['pasada la medianoche en Madrid, con UTC aún en el día anterior', '2026-12-25T23:30:00.000Z', 'Europe/Madrid', '2026-12-26'],
+      ])('%s', async (_case, now, timezone, today) => {
+        jest.useFakeTimers({ now: new Date(now) });
+        prismaMock.store_settings.findFirst.mockResolvedValueOnce({
+          settings: {},
+          stores: { timezone },
+        });
+        prismaMock.tables.findMany.mockResolvedValueOnce([
+          { id: 1, store_id: STORE_ID, name: 'Mesa 1', status: 'reserved' },
+        ]);
+        prismaMock.table_sessions.findMany.mockResolvedValueOnce([]);
+        // La base compara solo fechas: se aplica el mismo filtro que recibe.
+        const tonight = {
+          id: 7,
+          table_id: 1,
+          booking_number: 'R7',
+          date: new Date(`${today}T00:00:00.000Z`),
+          start_time: '20:30',
+          end_time: '22:00',
+          status: 'confirmed',
+          customer: { id: 3, first_name: 'Familia', last_name: 'Rojas', phone: null },
+          product: null,
+        };
+        const yesterday = {
+          ...tonight,
+          id: 6,
+          date: new Date(tonight.date.getTime() - 86_400_000),
+        };
+        prismaMock.bookings.findMany.mockImplementationOnce(({ where }: any) =>
+          Promise.resolve([yesterday, tonight].filter((b) => b.date >= where.date.gte)),
+        );
+
+        const [mesa] = await service.floorMap();
+
+        expect(mesa.pending_bookings?.map((b) => b.id)).toEqual([7]);
+        expect(mesa.pending_bookings?.[0].customer?.last_name).toBe('Rojas');
+      });
+    });
+
     it('returns tables annotated with effective_status and active session', async () => {
       prismaMock.tables.findMany.mockResolvedValueOnce([
         {

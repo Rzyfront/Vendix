@@ -26,6 +26,11 @@ export class UpdateVendixWhatsappConfigDto {
   @IsBoolean()
   assistant_enabled?: boolean;
 
+  /** Aprobar cambios por el chat. */
+  @IsOptional()
+  @IsBoolean()
+  approvals_enabled?: boolean;
+
   @IsOptional()
   @Matches(META_ID, { message: META_ID_MESSAGE })
   app_id?: string;

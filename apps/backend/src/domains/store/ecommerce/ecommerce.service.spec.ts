@@ -15,7 +15,9 @@ describe('EcommerceService.updateSettings — slider profile logo (QUI-1310)', (
 
   function build(existingEcommerce?: Record<string, unknown>): void {
     upsert = jest.fn().mockResolvedValue({});
-    const prisma = {
+    const prisma: any = {
+      $queryRaw: jest.fn(),
+      $transaction: jest.fn((run: any) => run(prisma)),
       store_settings: {
         findFirst: jest
           .fn()
@@ -127,6 +129,8 @@ describe('EcommerceService.updateRules', () => {
 
   function build(settings?: Record<string, unknown>): void {
     prisma = {
+      $queryRaw: jest.fn(),
+      $transaction: jest.fn((run: any) => run(prisma)),
       store_settings: {
         findFirst: jest
           .fn()
@@ -223,7 +227,9 @@ describe('EcommerceService.updateSettings — online icon', () => {
         Promise.resolve({ faviconKey: `${folder}/favicon-16.png`, sizes: [16] }),
       ),
     };
-    const prisma = {
+    const prisma: any = {
+      $queryRaw: jest.fn(),
+      $transaction: jest.fn((run: any) => run(prisma)),
       store_settings: {
         findFirst: jest
           .fn()
@@ -297,5 +303,27 @@ describe('EcommerceService.updateSettings — online icon', () => {
     const pending = save({ logo_url: 'https://cdn.example.com/new.webp' });
     expect((await pending).ecommerce.inicio.logo_url).toBeTruthy();
     expect(s3.generateAndUploadFaviconFromLogo).not.toHaveBeenCalled();
+  });
+});
+
+describe('EcommerceService — two saves almost at once', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('keeps the accounting entry another person has just switched off', async () => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(1);
+    const row = (payroll: boolean) => ({ settings: { module_flows: { accounting: { payroll } }, ecommerce: { enabled: true } } });
+    const upsert = jest.fn();
+    const tx = { $queryRaw: jest.fn(), store_settings: { findFirst: jest.fn().mockResolvedValue(row(false)), upsert } };
+    const prisma = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(row(true)) },
+      $transaction: jest.fn((run: any) => run(tx)),
+    };
+    const none = {} as never;
+    const service = new EcommerceService(prisma as never, none, none, none, none);
+    await service.updateAvailability({ store_available: false });
+    const { settings } = upsert.mock.calls[0][0].update;
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(settings.module_flows.accounting.payroll).toBe(false);
+    expect(settings.ecommerce.general.store_available).toBe(false);
   });
 });
