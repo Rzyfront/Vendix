@@ -216,4 +216,49 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
     t.page.order.set(seated(5));
     expect(t.page.assignTableSource()!.id).toBe(5);
   });
+
+  /** QUI-1396 — el tope de 5 UVT se pide una vez y solo si puede haber aviso. */
+  describe('aviso de 5 UVT', () => {
+    const big = (over: Record<string, unknown> = {}) => order(false, { grand_total: 300000, ...over });
+    const limit = { enforced: true, uvt_value: 50000, uvt_limit: 5, limit_cop: 250000, year: 2026 };
+
+    function visit(value: Record<string, unknown>, isLive: boolean) {
+      const t = open();
+      const http = TestBed.inject(HttpTestingController);
+      t.page.order.set(value as never);
+      http
+        .match((r) => r.url.includes('emission-status'))
+        .forEach((r) => r.flush({ success: true, data: { is_live: isLive } }));
+      t.paint();
+      return { ...t, asked: () => http.match((r) => r.url.includes('uvt-threshold')) };
+    }
+
+    it('una venta sin factura sobre el tope avisa, con una sola consulta', () => {
+      const t = visit(big(), true);
+      const asked = t.asked();
+      expect(asked.length).toBe(1);
+      expect(t.page.uvtInvoiceNotice()).toBeFalse();
+      asked[0].flush({ success: true, data: limit });
+      expect(t.page.uvtInvoiceNotice()).toBeTrue();
+      t.page.order.set(big({ grand_total: 250000 }) as never);
+      t.paint();
+      expect(t.page.uvtInvoiceNotice()).toBeFalse();
+      expect(t.asked().length).toBe(0);
+    });
+
+    it('sin facturación en vivo no consulta', () => {
+      expect(visit(big(), false).asked().length).toBe(0);
+    });
+
+    it('cancelada o ya facturada no consulta hasta que el aviso pueda salir', () => {
+      const t = visit(big({ state: 'cancelled' }), true);
+      expect(t.asked().length).toBe(0);
+      t.page.order.set(big({ invoices: [{ id: 1, status: 'accepted' }] }) as never);
+      t.paint();
+      expect(t.asked().length).toBe(0);
+      t.page.order.set(big() as never);
+      t.paint();
+      expect(t.asked().length).toBe(1);
+    });
+  });
 });
