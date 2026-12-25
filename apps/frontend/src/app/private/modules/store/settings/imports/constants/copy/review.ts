@@ -366,6 +366,11 @@ export function importDecisionText(
         title: `Tienes ${importThousands(Number(decision.details?.['live_rows'] ?? 0))} filas en importaciones abiertas; termina o descarta una para analizar esta`,
         name: 'Importaciones abiertas',
       };
+    case 'document_total':
+      return {
+        title: typeof decision.details?.['reason'] === 'string' ? (decision.details['reason'] as string) : 'El total impreso no coincide con la suma de las líneas',
+        name: 'Total del documento',
+      };
     default:
       return { title: 'Necesitamos que elijas cómo seguir', name: 'Decisión' };
   }

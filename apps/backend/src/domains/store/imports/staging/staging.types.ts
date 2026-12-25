@@ -68,6 +68,15 @@ export interface StagingRaw {
   layout_dropped?: boolean;
   /** Set by the extractor; survives revalidation (only `errors` is rebuilt). */
   doubt?: StagingRowDoubt;
+  /** Cells (by index of `cells`) the model said it could not read clearly. */
+  uncertain?: number[];
+  /** Cells (by index of `cells`) with a value that could not be put back (`doubt`). */
+  unrecovered?: number[];
+  /**
+   * Every doubt of the row as it is now, by column ref (`null` = the whole
+   * row): written by the check of the document after each change (u4-03).
+   */
+  doubts?: { column: string | null; code: string; message: string }[];
 }
 
 // ─── import_tables.column_map ───────────────────────────────────────────────
@@ -265,6 +274,8 @@ export interface StagingRowUpdate {
   matched_by?: string | null;
   errors?: ImportRowIssue[];
   excluded?: boolean;
+  /** `null` clears it: the row has no doubts. */
+  extraction_confidence?: number | null;
 }
 
 /** Statuses (and reasons) in which the preview can be edited (§7.6). */

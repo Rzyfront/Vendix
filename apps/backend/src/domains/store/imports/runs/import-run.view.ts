@@ -29,6 +29,9 @@ export interface ImportRunRow {
   needs_input_reason?: string | null;
   /** Not null = the run already wrote (a `partial` continuation, §13.2). */
   completed_at?: Date | null;
+  /** «Dividir en 2» (§12.1): group and part of the run; `null` when it is whole. */
+  split_group_id?: string | null;
+  split_part?: number | null;
   revision: number;
   stage_progress: unknown;
   ai_usage: unknown;

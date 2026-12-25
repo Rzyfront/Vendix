@@ -146,13 +146,19 @@ export async function clearRowOutcomes(tx: Db, run: Run): Promise<void> {
 /** Rows of a sheet that does not load written per statement: about half a second each. */
 export const OUTCOME_STRETCH_ROWS = 20_000;
 
-/** Every row of the ledger already has its result. A retry counts its staging instead. */
+/**
+ * Every row of the ledger already has its result, the ones of the other part of
+ * «Dividir» aside. A retry counts its staging instead.
+ */
 const isCovered = (run: Run): Prisma.Sql => Prisma.sql`(NOT ${isRetry} AND (
     SELECT COUNT(*) FROM "import_row_outcomes" c
     WHERE c."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'c')}
       AND c."source_id" = t."source_id" AND c."table_key" = t."table_key" AND c."outcome" <> 'pending'
       AND c."row_number" BETWEEN (t."row_ledger" ->> 'first_row')::int AND (t."row_ledger" ->> 'last_row')::int
-  ) = (t."row_ledger" ->> 'last_row')::int - (t."row_ledger" ->> 'first_row')::int + 1)`;
+  ) = (t."row_ledger" ->> 'last_row')::int - (t."row_ledger" ->> 'first_row')::int + 1 - (
+    SELECT COALESCE(SUM((p.range ->> 'to')::int - (p.range ->> 'from')::int + 1), 0)
+    FROM jsonb_array_elements(COALESCE(t."row_ledger" -> 'other_part', '[]'::jsonb)) AS p(range)
+  ))`;
 
 /**
  * Writes the results of the sheets that do not load BEFORE the transaction of
@@ -202,10 +208,15 @@ async function insertReceivedRows(db: Db, run: Run, only?: { table_id: bigint; f
         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t."row_ledger" -> 'discarded', '[]'::jsonb)) AS d(range)
         CROSS JOIN LATERAL generate_series(${from(Prisma.sql`(d.range ->> 'from')::int`)}, ${to(Prisma.sql`(d.range ->> 'to')::int`)}) AS g(n)
       ), received AS MATERIALIZED (
-        SELECT t."id" AS table_id, g.n AS row_number
+        (SELECT t."id" AS table_id, g.n AS row_number
         FROM tables t
         CROSS JOIN LATERAL generate_series(${from(Prisma.sql`(t."row_ledger" ->> 'first_row')::int`)}, ${to(Prisma.sql`(t."row_ledger" ->> 'last_row')::int`)}) AS g(n)
         WHERE NOT t.retry
+        EXCEPT ALL
+        SELECT t."id", g.n
+        FROM tables t
+        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t."row_ledger" -> 'other_part', '[]'::jsonb)) AS p(range)
+        CROSS JOIN LATERAL generate_series(${from(Prisma.sql`(p.range ->> 'from')::int`)}, ${to(Prisma.sql`(p.range ->> 'to')::int`)}) AS g(n))
         UNION ALL
         SELECT t."id", s."row_number"
         FROM tables t
@@ -253,6 +264,17 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
           AND o."row_number" BETWEEN (t."row_ledger" ->> 'first_row')::int AND (t."row_ledger" ->> 'last_row')::int)`,
   );
   await saveStagedRows(tx, run);
+  // Rows that count in the other part of «Dividir» (u2-10): here their numbers
+  // can only be of rows written by hand.
+  await importScopedExecuteRaw(
+    tx,
+    importScopedSql`DELETE FROM "import_row_outcomes" o
+      USING "import_tables" t
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t."row_ledger" -> 'other_part', '[]'::jsonb)) AS p(range)
+      WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND t."run_id" = o."run_id" AND ${tenantSql(store, 't')}
+        AND t."source_id" = o."source_id" AND t."table_key" = o."table_key"
+        AND o."row_number" BETWEEN (p.range ->> 'from')::int AND (p.range ->> 'to')::int`,
+  );
   // What the file brought: every row of a retry is in its staging; of the
   // rest, every number between the first and the last one. The sheets that do
   // not load come already written ({@link writeOutcomesOutsideTheLoad}).

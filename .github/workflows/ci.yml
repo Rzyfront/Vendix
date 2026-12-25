@@ -1021,6 +1021,8 @@ jobs:
           src/domains/store/imports/accounting/import-stock-entry.check.spec.ts
           src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts
           src/domains/store/imports/ingest/import-source-remove.service.spec.ts
+          src/domains/store/imports/split/import-split.service.spec.ts
+          src/domains/store/imports/split/import-split.load.postgres.spec.ts
       # QUI-1261: validar la factura de una orden numera y guarda desde varias
       # conexiones; solo con el trigger real se ve si se espera a sí misma.
       - name: Jest — numeración de facturas de orden contra Postgres

@@ -1480,6 +1480,8 @@ export const IMPORT_DECISION_KINDS = [
   'puc_leaf_mapped',
   'reactivate_inactive',
   'fiscal_not_ready',
+  /** The printed total of a document is not the sum of its lines (§7.5, u4-03). */
+  'document_total',
 ] as const;
 
 export type ImportDecisionKind = (typeof IMPORT_DECISION_KINDS)[number];
@@ -1970,6 +1972,42 @@ export interface ImportTableNotice {
   params?: Record<string, string>;
 }
 
+/** Charge a document prints apart from its lines. */
+export type ImportDocumentAdjustmentKind = 'tax' | 'discount' | 'freight' | 'charge' | 'withholding';
+
+/** Printed total of a document against the sum of its lines (§7.2 E4, §7.5). */
+export interface ImportDocumentTotalCheck {
+  /** `subtotal` when the document prints no total. */
+  against: 'total' | 'subtotal';
+  balanced: boolean;
+  printed: number;
+  /** Sum of the lines that stay in the load, and how many they are. */
+  lines: number;
+  line_count: number;
+  /** Charges counted to compare; discounts and withholdings are negative. */
+  adjustments: { kind: ImportDocumentAdjustmentKind; amount: number }[];
+  /** `lines` plus `adjustments`. */
+  expected: number;
+  /** `printed - expected`; 0 when it is balanced. */
+  difference: number;
+  /** «El total impreso (…) no coincide con la suma de las líneas (…)…»; `null` when balanced. */
+  message: string | null;
+}
+
+/** What the check of a table read from a document found (u4-03). */
+export interface ImportDocumentCheckView {
+  /** Rows of «Solo filas con dudas» (`GET …/rows?doubtful=true`). */
+  doubtful_rows: number;
+  /** Refs of the columns without a value in any row. */
+  empty_columns: string[];
+  /** Data of the document that could not be read, by its `document_header` key. */
+  header_doubts: { key: string; code: string; message: string }[];
+  /** The same in every table of the document. Absent without a total or lines to compare. */
+  total?: ImportDocumentTotalCheck;
+  /** Journals only: debits against credits. */
+  debit_credit?: { balanced: boolean; debit: number; credit: number; difference: number; message: string | null };
+}
+
 export interface ImportTableView {
   table_id: string;
   source_id: number;
@@ -1984,6 +2022,8 @@ export interface ImportTableView {
     fields: ImportDocumentHeaderField[];
     match?: { id: number; label: string };
   };
+  /** Only a table read from a document (PDF, photo, pasted text). */
+  document_check?: ImportDocumentCheckView;
   /** text+image pages (§3.3). */
   can_improve_with_ai?: boolean;
   ignored_reason?: 'totals' | 'empty' | 'duplicate';

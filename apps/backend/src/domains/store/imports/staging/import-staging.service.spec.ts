@@ -5,6 +5,7 @@ import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { ImportSplitService } from '../split/import-split.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease } from './import-run-access.service';
 import { ImportRunLifecycleService } from './import-run-lifecycle.service';
@@ -2277,6 +2278,48 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     withRows(10_000);
     await confirm(w, run);
     expect(fresh(w, run).status).toBe('queued');
+  });
+
+  describe('varios archivos que juntos pasan de 50.000 filas (u2-10)', () => {
+    /** What «Analizar» answers, and the files the screen shows with a notice. */
+    const both = async (files: Record<string, unknown>[]) => {
+      const w = build();
+      const run = seedRun(w, AUTHOR, { status: 'uploaded' });
+      const ids: number[] = [];
+      for (const file of files) {
+        const { replaces, ...data } = file;
+        ids.push(seedSource(w, run, { ...data, ...(replaces !== undefined ? { origin_ref: `replaces_source:${ids[replaces as number]}` } : {}) }).id);
+      }
+      const split = new ImportSplitService(w.prisma, w.access, w.lifecycle, w.decisions, w.validation, w.registry, {} as any);
+      const refused = await asUser(AUTHOR, () => split.assertAnalyzeRowLimit(run.public_id)).then(() => null, (e) => e);
+      const shown = (await at(w, run)).sources.flatMap((s) => (s.row_limit ? [[ids.indexOf(s.source_id), s.row_limit]] : []));
+      return { refused: refused && [refused.errorCode, refused.getResponse().details.row_limit], message: refused?.getResponse().message, shown };
+    };
+    const rows = (n: number, extra: Record<string, unknown> = {}) => ({ row_count_estimate: n, ...extra });
+
+    for (const [when, scope, can_split] of [['hoy', {}, false], ['en O5', { max_rows: 50_000 }, null]] as const) {
+      describe(when, () => {
+        useImportScope(scope, []);
+
+        it('dos CSV de 30.000: «Analizar» responde 409 y el aviso, con la suma, está en un archivo', async () => {
+          const { refused, message, shown } = await both([rows(30_000), rows(30_001)]);
+          expect(refused).toEqual(['IMPORT_RUN_ROW_LIMIT', expect.objectContaining({ rows: 60_001, max: 50_000, can_split })]);
+          expect(message).toContain('Tus 2 archivos suman 60.001 filas');
+          expect(shown).toEqual([[1, refused?.[1]]]);
+        });
+
+        it('uno que ya pasa solo más otro: el aviso cuenta los dos, como el servidor', async () => {
+          const { refused, shown } = await both([rows(45_000), rows(60_000)]);
+          expect(refused?.[1]).toMatchObject({ rows: 105_000, can_split: false });
+          expect(shown).toEqual([[1, refused?.[1]]]);
+        });
+
+        it('si caben, o el grande ya se reemplazó por uno corregido, ni 409 ni aviso', async () => {
+          expect(await both([rows(20_000), rows(30_000)])).toMatchObject({ refused: null, shown: [] });
+          expect(await both([rows(60_000), rows(100, { replaces: 0 })])).toMatchObject({ refused: null, shown: [] });
+        });
+      });
+    }
   });
 
   it('tables y target: un módulo apagado se rechaza; un kardex no pasa a ajustes', async () => {

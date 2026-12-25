@@ -29,6 +29,7 @@ import {
   type ImportScopedSql,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { importSplitOtherParts } from '../common/import-split-runs';
 import {
   type ImportDecisionOption,
   IMPORT_TARGET_PERMISSIONS,
@@ -330,7 +331,7 @@ export interface ProductRef {
   product_id: number;
   variant_id: number | null;
   name: string;
-  /** Created by the run that asks. */
+  /** Created by the run that asks, or by the other part of its file. */
   by_run: boolean;
 }
 
@@ -719,7 +720,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * As the rule of the repeated rows, capitals and outer spaces do not matter;
    * the SKU written exactly the same wins, and without one several SKUs that
    * only differ in that are nobody's. `runId`: marks what that run created, or
-   * brought back after an undo had archived it (u6-17).
+   * brought back after an undo had archived it (u6-17), it or the other part
+   * of its same file («Dividir»).
    */
   protected async loadCatalog(
     db: Pick<Db, '$queryRaw'>,
@@ -731,11 +733,14 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const products = new Map<string, ProductRef | ProductRefusal>();
     const keys = [...new Set(skus.map((sku) => textKey(sku)).filter((key): key is string => !!key))];
     if (keys.length > 0) {
+      // The parts of «Dividir» are one file: the products go in part 1 and
+      // their stock may come in part 2 (§12.1).
+      const runIds = runId === null ? [] : [runId, ...(await importSplitOtherParts(db, storeId, runId)).map((part) => part.id)];
       const createdByRun = (entity: string, id: Prisma.Sql): Prisma.Sql =>
         runId === null
           ? Prisma.sql`false`
           : Prisma.sql`EXISTS (SELECT 1 FROM "import_run_items" own
-              WHERE own."run_id" = ${runId} AND ${tenantSql(store, 'own')}
+              WHERE own."run_id" = ANY(${runIds}::int[]) AND ${tenantSql(store, 'own')}
                 AND ((own."entity" = ${entity} AND own."entity_id" = ${id} AND own."action" = 'created')
                   OR (own."entity" = 'products' AND own."entity_id" = p."id" AND own."action" = 'updated'
                     AND own."before" ->> 'state' = 'archived')))`;
@@ -1072,6 +1077,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         seen.set(key, row.row_number);
       }
       result.existing_id = at.product_id;
+      // Part 2 of «Dividir»: only the file knows the cost of a variant part 1 created.
+      const fileCost = facts?.owners.get(textKey(parsed.sku) ?? '')?.cost ?? 0;
+      if (parsed.unit_cost === null && fileCost > 0) result.data = { ...row.data, unit_cost: money(fileCost) };
       const current = await this.runningStock(running, db, organizationId, at, loc.id);
       const emits = !initial || scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value;
       const plan = await this.planRow(db, catalog, { parsed, movement, product: at, location: loc, current, emits });
