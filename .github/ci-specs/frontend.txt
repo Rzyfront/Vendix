@@ -353,6 +353,7 @@
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
+**/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
 **/pos/services/pos-api.service.spec.ts
