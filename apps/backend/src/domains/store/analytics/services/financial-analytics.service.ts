@@ -1489,7 +1489,7 @@ export class FinancialAnalyticsService {
 
   /**
    * Refunded money whose sale is ALREADY OUT of the period's order totals, so
-   * subtracting it again would count it twice. Three cases:
+   * subtracting it again would count it twice. Four cases:
    *
    * - CANCELLED lines (refund before delivery): the line left the order's
    *   subtotal, tax and `grand_total`, while `refunds` keeps the full amount.
@@ -1499,6 +1499,8 @@ export class FinancialAnalyticsService {
    *   `grand_total`. Its refund carries no subtotal nor tax, so only `amount` counts.
    * - CANCELLED orders (QUI-1311, a refunded order can be cancelled): absent
    *   from {@link REVENUE_STATES}, so the whole refund counts, freight included.
+   * - Money never booked as a sale (QUI-1397, `UNBOOKED_REFUND_KEY`): it was never
+   *   in the totals. A refund that returned no sale has no `subtotal_refund` to lower.
    *
    * Same states and instant as the P&L refund aggregate. `shipping_base` is the
    * freight without its tax, on the same ratio as `aggregateRefundShippingTax`.
@@ -1519,9 +1521,10 @@ export class FinancialAnalyticsService {
     >`
       SELECT
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN r.amount
-          ELSE COALESCE(line.amount, 0) + COALESCE(r.order_discount_amount, 0) END), 0) AS cancelled_amount,
+          ELSE COALESCE(line.amount, 0) + unsold.amount + COALESCE(r.order_discount_amount, 0) END), 0) AS cancelled_amount,
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.subtotal_refund, 0)
-          ELSE COALESCE(line.amount, 0) - COALESCE(line.tax, 0) END), 0) AS cancelled_subtotal,
+          ELSE COALESCE(line.amount, 0) - COALESCE(line.tax, 0)
+            + LEAST(unsold.amount, COALESCE(r.subtotal_refund, 0)) END), 0) AS cancelled_subtotal,
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.tax_refund, 0)
           ELSE COALESCE(line.tax, 0) END), 0) AS cancelled_tax,
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.shipping_refund, 0)
@@ -1537,6 +1540,9 @@ export class FinancialAnalyticsService {
         WHERE ri.refund_id = r.id
           AND oi.cancelled_at IS NOT NULL
       ) line ON TRUE
+      CROSS JOIN LATERAL (
+        SELECT COALESCE((r.gateway_response->>${UNBOOKED_REFUND_KEY}::text)::numeric, 0) AS amount
+      ) unsold
       WHERE o.store_id = ${storeId}
         AND r.state IN (${states})
         AND r.created_at >= ${startDate}

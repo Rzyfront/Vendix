@@ -651,6 +651,8 @@ describe('FinancialAnalyticsService', () => {
       ['el envío devuelto se sigue restando', { subtotal: 56, tax: 14, shipping: 10 }, { subtotal: 24, tax: 6, shipping: 3 }, { amount: 30, tax: 6 }, 77, 63, 14],
       // QUI-1311: la orden cancelada ya no suma venta ni envío; su reembolso completo no se resta.
       ['orden devuelta con envío y luego cancelada: queda 0', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20, shipping: 10 }, { amount: 110, tax: 20, shipping: 10 }, 0, 0, 0],
+      // QUI-1397: venta de 100 pagada con 105 y devuelta completa; los 5 de más nunca fueron venta.
+      ['devuelta con dinero de más: queda 0, no −5', { subtotal: 80, tax: 20 }, { subtotal: 85, tax: 20 }, { amount: 5, tax: 0 }, 0, 0, 0],
     ])('%s', async (_name, order, refund, cancelled, balance, revenue, netTax) => {
       arrange(order, refund, cancelled);
 
@@ -676,9 +678,12 @@ describe('FinancialAnalyticsService', () => {
         .find((s: string) => /AS cancelled_amount/.test(s));
       expect(sql).toContain('oi.cancelled_at IS NOT NULL');
       // QUI-1397: lo que quedó como descuento ya bajó el total de la orden.
-      expect(sql).toContain('COALESCE(line.amount, 0) + COALESCE(r.order_discount_amount, 0)');
+      expect(sql).toContain('COALESCE(line.amount, 0) + unsold.amount + COALESCE(r.order_discount_amount, 0)');
       expect(sql).toContain('o.store_id =');
       expect(sql).toContain('r.created_at >=');
+      // QUI-1397: lo que nunca fue venta tampoco se resta, sin pasar del subtotal devuelto.
+      expect(sql).toContain('COALESCE(line.amount, 0) + unsold.amount');
+      expect(sql).toContain('LEAST(unsold.amount, COALESCE(r.subtotal_refund, 0))');
     });
 
     it('panel: la venta cobrada conserva el impuesto y el total de la línea reembolsada', async () => {
