@@ -505,9 +505,9 @@ describe('FinancialAnalyticsService', () => {
         .map((call: unknown[]) => sqlOf(call))
         .filter((sql: string) => /AS cogs/.test(sql));
 
-      // aggregateCogs (actual + anterior) y aggregateCashIncome (actual,
-      // anterior y acumulado).
-      expect(cogsSql.length).toBeGreaterThanOrEqual(5);
+      // aggregateCogs y aggregateCashIncome, cada uno actual + anterior. El
+      // acumulado no usa costo y no lo calcula (QUI-1396).
+      expect(cogsSql.length).toBe(4);
       for (const sql of cogsSql) {
         expect(sql).toContain(
           '(COALESCE(oi.stock_units_consumed, oi.quantity) * COALESCE(oi.cost_price, 0))',
@@ -523,7 +523,8 @@ describe('FinancialAnalyticsService', () => {
         .map((call: unknown[]) => sqlOf(call))
         .filter((sql: string) => /AS cogs|AS restocked_cogs/.test(sql));
 
-      expect(costSql.length).toBeGreaterThanOrEqual(8);
+      // Los cuatro de arriba y el costo repuesto (causación, caja y caja anterior).
+      expect(costSql.length).toBe(7);
       for (const sql of costSql) {
         expect(sql).toMatch(/oi\.cancelled_at IS NULL\)?\s+OR EXISTS \(\s+SELECT 1 FROM order_events oe/);
         expect(sql).toContain("oe.payload->>'refunded' = 'true'");
@@ -685,7 +686,8 @@ describe('FinancialAnalyticsService', () => {
       const cash = prisma.$queryRaw.mock.calls
         .map((call: unknown[]) => sqlOf(call))
         .filter((s: string) => /paid_per_order/.test(s));
-      expect(cash.length).toBe(3);
+      // Actual y anterior.
+      expect(cash.length).toBe(2);
       for (const sql of cash) {
         expect(sql).toContain('o.grand_total + COALESCE(cr.amount, 0)');
         expect(sql).toContain('+ COALESCE(cr.tax, 0)');
@@ -833,9 +835,16 @@ describe('FinancialAnalyticsService', () => {
         if (/paid_per_order/.test(sql)) {
           return Promise.resolve([{ income: 30000, passthrough_tax: 0, cogs: 4000 }]);
         }
+        if (/AS accumulated_income/.test(sql)) {
+          return Promise.resolve([{ accumulated_income: 70000 }]);
+        }
         if (/cash_out\.amount/.test(sql)) {
           return Promise.resolve([
-            { amount: 20000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_count: 1 },
+            {
+              amount: 20000, tax_refund: 0, refund_count: 1,
+              previous_amount: 5000, previous_tax_refund: 0,
+              accumulated_amount: 25000,
+            },
           ]);
         }
         return Promise.resolve([]);
@@ -848,15 +857,30 @@ describe('FinancialAnalyticsService', () => {
       expect(cash.refunds).toBe(20000);
       expect(cash.net_profit).toBe(6000);
       expect(cash.balance).toBe(10000);
-      expect(cash.balance_accumulated).toBe(10000);
+      // Cada ventana usa lo suyo: 70.000 − 25.000 y 30.000 − 5.000.
+      expect(cash.balance_accumulated).toBe(45000);
+      expect(cash.comparison.balance).toBe(25000);
+    });
+
+    it('QUI-1396: el acumulado suma lo saldado de la tienda, sin fecha de inicio', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      const sqls = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /AS accumulated_income/.test(sql));
+      expect(sqls).toHaveLength(1);
+      expect(sqls[0]).toContain('SUM(p.amount + p.withheld_amount)');
+      expect(sqls[0]).toContain('o.store_id = ');
+      expect(sqls[0]).toContain('COALESCE(p.paid_at, p.created_at) <= ');
+      expect(sqls[0]).not.toContain('>=');
     });
 
     it('se busca en los pagos de la tienda, en su fecha, y sin lo abonado a otra venta', async () => {
       await service.getProfitLossSummary(QUERY as any);
 
-      // período actual + anterior + acumulado
+      // período actual, anterior y acumulado salen de una sola lectura
       const sqls = cashOutSql();
-      expect(sqls).toHaveLength(3);
+      expect(sqls).toHaveLength(1);
       for (const sql of sqls) {
         const surplus = sql.split('UNION ALL')[1];
         expect(surplus).toContain("p.gateway_response -> 'surplus_resolutions'");
@@ -865,7 +889,8 @@ describe('FinancialAnalyticsService', () => {
         expect(surplus).toContain('surplus.returned_at <= ');
       }
       // Solo el acumulado va sin fecha de inicio.
-      expect(sqls.filter((sql: string) => sql.includes('surplus.returned_at >= '))).toHaveLength(2);
+      expect(sqls[0].match(/FILTER \(WHERE cash_out\.at >= /g)).toHaveLength(5);
+      expect(sqls[0]).toContain('COALESCE(SUM(cash_out.amount), 0) AS accumulated_amount');
     });
 
     it('lo devuelto no pagó la venta: no trae impuesto ni costo', async () => {
@@ -874,7 +899,7 @@ describe('FinancialAnalyticsService', () => {
       const income = prisma.$queryRaw.mock.calls
         .map((call: unknown[]) => sqlOf(call))
         .filter((sql: string) => /paid_per_order/.test(sql));
-      expect(income).toHaveLength(3);
+      expect(income).toHaveLength(2);
       for (const sql of income) {
         expect(sql).toContain('(ppo.paid_in_window - ppo.surplus_returned) / NULLIF(');
         expect(sql).toContain('COALESCE(SUM(paid_in_window), 0) AS income');
