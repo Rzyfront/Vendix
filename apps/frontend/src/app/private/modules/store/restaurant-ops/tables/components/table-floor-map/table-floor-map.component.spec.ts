@@ -59,6 +59,38 @@ describe('TableFloorMapComponent auto-layout', () => {
     expect(clicked).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 15 }));
   });
 
+  it('el «⋯» pide el menú sin abrir la cuenta ni mover el plano (QUI-1389)', () => {
+    const map = fixture.componentInstance;
+    fixture.componentRef.setInput('tables', [table(1, 0, 0), table(2, 200, 0)]);
+    fixture.componentRef.setInput('actionTableIds', new Set([1]));
+    fixture.detectChanges();
+    const buttons = fixture.nativeElement.querySelectorAll('.cell-actions') as NodeListOf<HTMLElement>;
+    expect(Array.from(buttons).map((b) => b.getAttribute('aria-label'))).toEqual(['Opciones de Mesa 1']);
+
+    const clicked = jasmine.createSpy('tableClicked');
+    const actions = jasmine.createSpy('tableActions');
+    map.tableClicked.subscribe(clicked);
+    map.tableActions.subscribe(actions);
+    const pan = [map.panX(), map.panY()];
+    const pointer = (type: string, clientX: number) =>
+      buttons[0].dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX }));
+    pointer('pointerdown', 10);
+    pointer('pointermove', 90);
+    pointer('pointerup', 90);
+    buttons[0].click();
+    expect(clicked).not.toHaveBeenCalled();
+    expect([map.panX(), map.panY()]).toEqual(pan);
+    expect(actions).toHaveBeenCalledOnceWith({ table: jasmine.objectContaining({ id: 1 }), anchor: buttons[0] });
+  });
+
+  it('en la edición del plano no hay «⋯» (QUI-1389)', () => {
+    fixture.componentRef.setInput('tables', [table(1, 0, 0)]);
+    fixture.componentRef.setInput('actionTableIds', new Set([1]));
+    fixture.componentRef.setInput('editable', true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.cell-actions')).toBeNull();
+  });
+
   it('places multiple null-position tables in distinct grid slots with a gap', () => {
     fixture.componentRef.setInput('tables', [
       table(2, 0, 0),

@@ -65,7 +65,7 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
-        { provide: AuthFacade, useValue: { user: signal({ id: 7 }) } },
+        { provide: AuthFacade, useValue: { user: signal({ id: 7 }), userPermissions: signal([]), userRoles: signal([]) } },
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
         {

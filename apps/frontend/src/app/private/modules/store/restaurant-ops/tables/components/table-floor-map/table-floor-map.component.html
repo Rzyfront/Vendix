@@ -64,6 +64,7 @@
             [class.is-reserved]="cell.displayStatus === 'reserved'"
             [class.is-cleaning]="cell.displayStatus === 'cleaning'"
             [class.is-editable]="editable()"
+            [class.has-actions]="showsActions(cell)"
             [style.--cell-color]="cell.statusColor"
             [style.left.px]="cell.x"
             [style.top.px]="cell.y"
@@ -173,6 +174,22 @@
                   </span>
                 }
               </div>
+            }
+
+            <!-- QUI-1389 — acciones de la mesa: no arrastra el plano ni abre la cuenta. -->
+            @if (showsActions(cell)) {
+              <button
+                type="button"
+                class="cell-actions"
+                aria-haspopup="menu"
+                [class.is-open]="openActionsTableId() === cell.table.id"
+                [attr.aria-expanded]="openActionsTableId() === cell.table.id"
+                [attr.aria-label]="'Opciones de ' + cell.table.name"
+                (pointerdown)="$event.stopPropagation()"
+                (click)="openActions($event, cell)"
+              >
+                <app-icon name="more-horizontal" [size]="18"></app-icon>
+              </button>
             }
           </div>
         }

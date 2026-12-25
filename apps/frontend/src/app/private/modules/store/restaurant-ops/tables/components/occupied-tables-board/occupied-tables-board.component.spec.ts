@@ -246,14 +246,22 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     const find = (selector: string) => el().querySelector(selector) as HTMLElement;
 
     beforeEach(async () => {
-      await show(TABLES);
+      await show(TABLES, { actionTableIds: new Set([2, 3]) });
       opened = [];
       options = [];
       fixture.componentInstance.tableClicked.subscribe((t) => opened.push(t.id));
-      fixture.componentInstance.tableOptions.subscribe((t) => options.push(t.id));
+      fixture.componentInstance.tableOptions.subscribe(({ table: t, anchor }) => {
+        options.push(t.id);
+        expect(anchor.getAttribute('aria-label')).toBe(`Opciones de ${t.name}`);
+      });
     });
 
-    it('el pie lleva «Ver cuenta» y el engranaje de opciones', () => {
+    it('sin acciones permitidas la tarjeta no lleva «⋯» (QUI-1389)', () => {
+      expect(find('[aria-label="Ver cuenta de Mesa 4"]')).not.toBeNull();
+      expect(find('[aria-label="Opciones de Mesa 4"]')).toBeNull();
+    });
+
+    it('el pie lleva «Ver cuenta» y el menú «⋯»', () => {
       const buttons = find('[data-testid="occupied-card"]').querySelectorAll('button');
       expect(Array.from(buttons).map((b) => b.getAttribute('aria-label'))).toEqual([
         'Ver cuenta de Mesa 2',
@@ -275,7 +283,7 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
       expect(options).toEqual([]);
     });
 
-    it('el engranaje pide las opciones y no abre la cuenta', () => {
+    it('el «⋯» pide las opciones y no abre la cuenta', () => {
       find('[aria-label="Opciones de Mesa 2"]').click();
       expect(options).toEqual([2]);
       expect(opened).toEqual([]);

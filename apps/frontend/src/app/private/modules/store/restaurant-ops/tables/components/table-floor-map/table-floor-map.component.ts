@@ -21,6 +21,7 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { Table, TableStatus } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
+import type { TableActionsRequest } from '../../utils/table-actions.util';
 import { AdminTablesSseService, type AdminTablesLivePayload } from '../../services/admin-tables-sse.service';
 
 interface TableCell {
@@ -151,6 +152,11 @@ export class TableFloorMapComponent {
    * gestiona internamente con `setTimeout` (signals, sin NgZone).
    */
   readonly callingTableId = input<number | null>(null);
+  /** Mesas con «⋯» (QUI-1389): las que tienen alguna acción permitida. */
+  readonly actionTableIds = input<ReadonlySet<number>>(new Set<number>());
+  /** Mesa cuyo menú está abierto. */
+  readonly openActionsTableId = input<number | null>(null);
+  readonly tableActions = output<TableActionsRequest>();
   readonly tableClicked = output<Table>();
   readonly tableMoved = output<TableMovedEvent>();
   /**
@@ -388,6 +394,16 @@ export class TableFloorMapComponent {
     }
     (ev.target as HTMLElement).setPointerCapture?.(ev.pointerId);
     ev.preventDefault();
+  }
+
+  /** En la edición del plano no hay menú. */
+  showsActions(cell: TableCell): boolean {
+    return !this.editable() && this.actionTableIds().has(cell.table.id);
+  }
+
+  openActions(ev: Event, cell: TableCell): void {
+    ev.stopPropagation();
+    this.tableActions.emit({ table: cell.table, anchor: ev.currentTarget as HTMLElement });
   }
 
   /** True si la píldora de estado de esta celda marca la mesa disponible. */
