@@ -65,6 +65,15 @@ Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver t
 - WhatsApp of Vendix (QUI-1380) is another exit of the same outbox, only for staff with a linked phone (`channel: 'whatsapp'` + `address: user:<id>`). A provider offers it by declaring `vendix_whatsapp` (template, permission, path); `VendixWhatsappNoticeChannel` checks link, permission and quiet hours when sending. Never add a second queue for it.
 - Show an address only through `visibleNoticeAddress`: without `store:settings:update` (the cashier reads settings and closes) it goes masked.
 
+## Quiet Hours And Pause Of A Person (QUI-1395)
+
+- `notifications/silence/`: `NoticeSilenceService` is the only place that decides whether a staff member is in quiet hours or paused. Saved in `user_settings.config.notice_silence`, written only by `auth/settings/notices` (`PUT auth/settings` keeps the stored key).
+- Applied by each channel before sending: device (`NotificationDispatcher` for targeted notices, `NotificationsPushService.sendToStore` for broadcasts) is dropped; e-mail (`NotificationDeliveriesJob`) and WhatsApp of Vendix wait until the end (`HELD_BY_SILENCE`, no attempt spent). The bell row is always written; the live event reaches the panel with `sound: { id: null }`. A new channel must ask it too.
+- `ALWAYS_DELIVERED_NOTICE_TYPES` lists the notices never silenced; a flow with the `critical` lock must be there (spec). Codes and account security e-mails go straight through `EmailService`, outside the notices.
+- Hours are in the time zone of the store of the notice; overnight hours belong to the day they start. Never applied to customers nor to recipients the store wrote (`external/`), except staff who get it on their own WhatsApp.
+- `platform_whatsapp_links.quiet_*` is a mirror: it only counts (for WhatsApp alone) while the person has no schedule in `notice_silence`.
+- Sound is per person and device (`NoticeSoundPreferenceService`, `localStorage`). The store wins: muted stays muted and a flow with its own tone keeps it.
+
 ## Delivery Channels
 
 | Channel | Behavior |

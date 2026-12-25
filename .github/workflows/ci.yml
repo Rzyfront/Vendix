@@ -623,6 +623,11 @@ jobs:
           npx jest --ci --runInBand --config jest.isolated.config.js
           --runTestsByPath
           src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+          src/domains/store/notifications/silence/notice-silence.spec.ts
+          src/domains/store/notifications/notifications-push.service.spec.ts
+          src/domains/store/notifications/notification-dispatcher.service.spec.ts
+          src/domains/store/notifications/notification-deliveries.job.spec.ts
+          src/domains/auth/auth.service.banner-dismissals.spec.ts
           src/domains/store/notifications/external/notice-links.service.spec.ts
           src/domains/store/notifications/external/notice-recipients.service.spec.ts
           src/domains/store/notifications/external/notice-deliveries.service.spec.ts
@@ -1354,6 +1359,7 @@ jobs:
           --include='**/store/settings/security/security-settings.component.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
+          --include='**/core/store/notifications/notification-sound-choice.spec.ts'
           --include='**/core/services/environment-switch.service.spec.ts'
           --include='**/core/services/ui-scale.service.spec.ts'
           --include='**/core/services/ui-scale.mobile.spec.ts'
@@ -1369,6 +1375,7 @@ jobs:
           --include='**/selector/selector.ui-scale.spec.ts'
           --include='**/store/my-notifications/my-notifications.component.spec.ts'
           --include='**/store/my-notifications/my-whatsapp.component.spec.ts'
+          --include='**/store/my-notifications/my-notice-rules.component.spec.ts'
           --include='**/core/utils/store-scoped-cache.spec.ts'
           --include='**/core/utils/color-contrast.spec.ts'
           --include='**/core/services/theme.service.readable-tones.spec.ts'
