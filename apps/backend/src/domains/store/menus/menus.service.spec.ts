@@ -21,6 +21,28 @@ describe('MenusService / MenuSectionsService — ownership & uniqueness', () => 
   let prismaMock: any;
   let s3Mock: { signUrl: jest.Mock };
 
+  /** `findFull` lee la carta, sus productos y sus fotos por separado (QUI-1396). */
+  const mockFullMenu = (menu: any) => {
+    const items = menu.sections.flatMap((section: any) =>
+      section.items.map((item: any) => ({ ...item, menu_section_id: section.id })),
+    );
+    prismaMock.menus.findFirst.mockResolvedValueOnce({
+      ...menu,
+      sections: menu.sections.map(({ items: _items, ...section }: any) => section),
+    });
+    prismaMock.menu_section_items.findMany = jest.fn(({ select }: any) =>
+      Promise.resolve(
+        items.map((item: any) => {
+          if (!item.product) return select ? { product: null } : item;
+          const { product_images, ...product } = item.product;
+          return select
+            ? { product: { id: product.id, product_images } }
+            : { ...item, product };
+        }),
+      ),
+    );
+  };
+
   const buildMenusModule = (
     menus: Record<number, { id: number; store_id: number; name: string }>,
     sections: Record<
@@ -288,7 +310,7 @@ describe('MenusService / MenuSectionsService — ownership & uniqueness', () => 
       {},
       {},
     );
-    prismaMock.menus.findFirst.mockResolvedValueOnce({
+    mockFullMenu({
       id: 1,
       store_id: STORE_ID,
       name: 'Lunch',
@@ -330,6 +352,37 @@ describe('MenusService / MenuSectionsService — ownership & uniqueness', () => 
     expect(s3Mock.signUrl).toHaveBeenCalledWith(
       'stores/1/products/99/main.webp',
     );
+    // Las dos lecturas de productos quedan acotadas a la carta y a la tienda.
+    for (const [args] of prismaMock.menu_section_items.findMany.mock.calls) {
+      expect(args.where).toEqual({
+        menu_section: { menu_id: 1, store_id: STORE_ID },
+      });
+    }
+  });
+
+  it('findFull keeps each item in its section and signs a repeated product once (QUI-1396)', async () => {
+    const mod: TestingModule = await buildMenusModule({}, {}, {});
+    const dish = {
+      id: 99,
+      name: 'Arroz',
+      base_price: '1000',
+      product_tax_assignments: [],
+      product_images: [{ image_url: 'a.webp' }],
+    };
+    mockFullMenu({
+      id: 1,
+      store_id: STORE_ID,
+      availability_windows: [],
+      sections: [
+        { id: 10, availability_windows: [], items: [{ id: 1, product: dish }] },
+        { id: 11, availability_windows: [], items: [] },
+        { id: 12, availability_windows: [], items: [{ id: 2, product: dish }] },
+      ],
+    });
+    const full: any = await mod.get(MenusService).findFull(1);
+    expect(full.sections.map((x: any) => x.items.map((i: any) => i.id))).toEqual([[1], [], [2]]);
+    expect(full.sections[2].items[0].product.image_url).toContain('a.webp');
+    expect(s3Mock.signUrl).toHaveBeenCalledTimes(1);
   });
 
   // QUI-862: el builder no mostraba precio. `findFull` ahora entrega el
@@ -369,7 +422,7 @@ describe('MenusService / MenuSectionsService — ownership & uniqueness', () => 
         ...overrides,
       },
     });
-    prismaMock.menus.findFirst.mockResolvedValueOnce({
+    mockFullMenu({
       id: 1,
       store_id: STORE_ID,
       name: 'Lunch',

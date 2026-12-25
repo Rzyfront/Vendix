@@ -71,6 +71,7 @@ import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-
 import {
   applyOptionNotes,
   OptionPricingService,
+  OptionResolveMemo,
   ResolvedOptions,
 } from '../product-options/option-pricing.service';
 import { PromotionEngineService } from '../promotions/promotion-engine/promotion-engine.service';
@@ -716,7 +717,13 @@ export class TableSessionsService {
     const { storeId, userId } = this.requireContext();
 
     // 1. Verify table exists, is not already occupied.
-    const table = await this.tablesService.getById(dto.table_id);
+    //    QUI-1396: la mesa y los ajustes no dependen entre sí.
+    const [table, settings] = await Promise.all([
+      this.tablesService.getById(dto.table_id),
+      dto.customer_id == null || dto.seller_code
+        ? this.settingsService.getSettings()
+        : null,
+    ]);
     if (table.status === 'occupied') {
       const existing = await this.tablesService.getActiveSession(
         dto.table_id,
@@ -744,9 +751,8 @@ export class TableSessionsService {
     //    `allow_alias_sales=true` y `allow_anonymous_sales=false` no puede
     //    abrir mesa con alias y la feature queda inalcanzable.
     if (dto.customer_id == null) {
-      const settings = await this.settingsService.getSettings();
-      const allowAnonymous = settings.pos?.allow_anonymous_sales === true;
-      const allowAlias = settings.pos?.allow_alias_sales === true;
+      const allowAnonymous = settings?.pos?.allow_anonymous_sales === true;
+      const allowAlias = settings?.pos?.allow_alias_sales === true;
       const hasAlias = !!dto.customer_alias;
       if (!allowAnonymous && !(allowAlias && hasAlias)) {
         throw new VendixHttpException(
@@ -759,7 +765,7 @@ export class TableSessionsService {
     const sellerUserId = dto.seller_code
       ? await resolvePosSellerUserId(this.prisma, {
           storeId,
-          policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+          policy: readSellerCodePolicy(settings),
           sellerCode: dto.seller_code,
           isDraft: true,
         })
@@ -959,7 +965,7 @@ export class TableSessionsService {
     // already gated by @Permissions('store:table_sessions:update') (auth).
     const { storeId } = this.requireStoreContext();
 
-    const session = await this.findOne(sessionId);
+    const session = await this.loadSessionRef(sessionId);
     if (session.closed_at) {
       throw new VendixHttpException(ErrorCodes.TABLE_SESSION_CLOSED);
     }
@@ -967,9 +973,6 @@ export class TableSessionsService {
       throw new VendixHttpException(
         ErrorCodes.TABLE_SESSION_ORDER_NOT_DRAFT,
       );
-    }
-    if (!session.order) {
-      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
     }
 
     // 1. Resolve product details (name, unit_price, base_price).
@@ -981,44 +984,45 @@ export class TableSessionsService {
           .filter((id): id is number => typeof id === 'number'),
       ),
     );
-    const products = await this.prisma.products.findMany({
-      where: { id: { in: productIds } },
-      select: {
-        id: true,
-        name: true,
-        base_price: true,
-        // P2-2 — oferta del producto base: tercer peldaño de la escalera de
-        // precio del POS (`resolveCatalogUnitBasePrice`), tras la oferta y el
-        // override de la variante.
-        is_on_sale: true,
-        sale_price: true,
-        is_sellable: true,
-        usage_nature: true,
-        state: true,
-        product_type: true,
-        // QUI-1090 (r3 P1-A): precio por hora × horas.
-        service_pricing_type: true,
-        service_duration_minutes: true,
-        track_inventory: true,
-        // QUI-648 / ADR-08 commit 5 (F-038/F-080) — escala de precio del
-        // catálogo, para snapshotear `price_unit_quantity` en la línea igual
-        // que `buildOrderItemSnapshot`. Ausente hasta ahora: la línea de
-        // mesa nunca declaraba su propia escala.
-        price_unit_quantity: true,
-        // ERR-07 — basta saber SI el producto tiene variantes, no cuáles.
-        // `take: 1` evita traer el catálogo completo de variantes por línea.
-        product_variants: { select: { id: true }, take: 1 },
-      },
-    });
     // F-038/F-050/F-093/F-094 (ADR-08 commit 5) — UN batch de
     // `product_tax_assignments`, ANTES de abrir la transacción (F-094 punto 1:
     // el fix original hacía esta consulta -o algo peor- por LÍNEA dentro del
     // `$transaction`, sobre un endpoint `@OptionalAuth` sin cota de tamaño).
     // Con esto `addItems` dejó de escribir `tax_amount_item = NULL` — el
     // defecto de origen de ADR-08 (base inflada + IVA 0 en inclusivos, IVA
-    // ausente en exclusivos).
-    const taxRowsByProductId =
-      await this.resolveFullTaxRowsByProductId(productIds);
+    // ausente en exclusivos). QUI-1396: va junto con el catálogo.
+    const [products, taxRowsByProductId] = await Promise.all([
+      this.prisma.products.findMany({
+        where: { id: { in: productIds } },
+        select: {
+          id: true,
+          name: true,
+          base_price: true,
+          // P2-2 — oferta del producto base: tercer peldaño de la escalera de
+          // precio del POS (`resolveCatalogUnitBasePrice`), tras la oferta y el
+          // override de la variante.
+          is_on_sale: true,
+          sale_price: true,
+          is_sellable: true,
+          usage_nature: true,
+          state: true,
+          product_type: true,
+          // QUI-1090 (r3 P1-A): precio por hora × horas.
+          service_pricing_type: true,
+          service_duration_minutes: true,
+          track_inventory: true,
+          // QUI-648 / ADR-08 commit 5 (F-038/F-080) — escala de precio del
+          // catálogo, para snapshotear `price_unit_quantity` en la línea igual
+          // que `buildOrderItemSnapshot`. Ausente hasta ahora: la línea de
+          // mesa nunca declaraba su propia escala.
+          price_unit_quantity: true,
+          // ERR-07 — basta saber SI el producto tiene variantes, no cuáles.
+          // `take: 1` evita traer el catálogo completo de variantes por línea.
+          product_variants: { select: { id: true }, take: 1 },
+        },
+      }),
+      this.resolveFullTaxRowsByProductId(productIds),
+    ]);
     type ProductRow = (typeof products)[number];
     const productMap = new Map<number, ProductRow>(
       products.map((p: ProductRow) => [p.id, p]),
@@ -1064,8 +1068,12 @@ export class TableSessionsService {
     // renglón conserva las suyas: dos pizzas con adiciones distintas quedan en
     // dos líneas. Un grupo obligatorio sin elegir rechaza todo el lote.
     const lineOptions: ResolvedOptions[] = [];
+    // QUI-1396: el ajuste de la tienda se lee una vez por petición, no por línea.
+    const optionsMemo: OptionResolveMemo = {};
     for (const item of dto.items) {
-      lineOptions.push(await this.resolveLineOptions(storeId, item, options.channel));
+      lineOptions.push(
+        await this.resolveLineOptions(storeId, item, options.channel, optionsMemo),
+      );
     }
 
     // 2. Persist lines + re-derive totals in a single transaction.
@@ -1249,6 +1257,9 @@ export class TableSessionsService {
               priceUnitQuantity > 1 ? priceUnitQuantity : null,
             item_type: product.product_type ?? 'physical',
             cost_price: null,
+            // QUI-1396: la recotización de abajo exige 0 explícito; nace así
+            // para no reescribir la línea recién creada.
+            ...(this.openOrderPromotion ? { discount_amount: 0 } : {}),
             is_price_overridden: false,
             inventory_consumed_at_fire: false,
             // QUI-999: the matrix decision owns `skip_kds`; without one
@@ -1560,6 +1571,7 @@ export class TableSessionsService {
     storeId: number,
     item: AddItemsToTableSessionDto['items'][number],
     channel?: 'ecommerce',
+    memo?: OptionResolveMemo,
   ): Promise<ResolvedOptions> {
     if (!this.optionPricing) {
       if (item.option_ids?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
@@ -1570,7 +1582,7 @@ export class TableSessionsService {
       item.product_id,
       item.option_ids,
       item.quantity,
-      { channel },
+      { channel, memo },
     );
     return applyOptionNotes(resolved, item.option_notes);
   }
@@ -3539,6 +3551,41 @@ export class TableSessionsService {
   }
 
   // ---------------------------------------------------------------- read
+  /**
+   * QUI-1396 — lo mínimo de la sesión para validar una acción, sin armar la
+   * cuenta (líneas, cocina, impuestos y fotos firmadas). Mismo alcance por
+   * tienda y mismo 404 que `findOne`. Con `orderItemId` trae esa línea solo si
+   * pertenece a la cuenta.
+   */
+  private async loadSessionRef(id: number, orderItemId?: number) {
+    const session = await this.prisma.table_sessions.findFirst({
+      where: { id },
+      select: {
+        id: true,
+        order_id: true,
+        closed_at: true,
+        order: {
+          select: {
+            id: true,
+            state: true,
+            ...(orderItemId != null
+              ? {
+                  order_items: {
+                    where: { id: orderItemId },
+                    select: { id: true },
+                  },
+                }
+              : {}),
+          },
+        },
+      },
+    });
+    if (!session) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
+    }
+    return session;
+  }
+
   /** `signImages: false` para quien no usa la foto de cada línea (la cuenta del comensal firma las suyas). */
   async findOne(
     id: number,
@@ -3730,10 +3777,18 @@ export class TableSessionsService {
         promotion_label?: string;
       }
     >();
-    if (order && !this.isKitchenRole()) {
-      const ratesByProductId = await this.resolveLineRatesByProductId(
-        order.order_items,
-      );
+    const forStaff = !!order && !this.isKitchenRole();
+    // QUI-1396 — lecturas independientes entre sí, en un solo viaje.
+    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId] =
+      await Promise.all([
+        forStaff
+          ? this.resolveLineRatesByProductId(order.order_items)
+          : new Map<number, TypedTaxRate[]>(),
+        forStaff ? this.loadPromotionLabels(order) : new Map<number, string>(),
+        forStaff ? withCreditReceivable(this.prisma, order) : null,
+        this.signLineImages(signImages ? (order?.order_items ?? []) : []),
+      ]);
+    if (forStaff) {
       for (const it of order.order_items) {
         const rates =
           it.product_id != null
@@ -3779,37 +3834,11 @@ export class TableSessionsService {
           ...discounted,
         });
       }
-      // Etiqueta de la promo por línea (display-only, ADITIVO): `order_items`
-      // guarda el descuento, no qué promoción lo produjo. Solo se etiquetan
-      // líneas con descuento; un fallo del motor no rompe la cuenta.
-      try {
-        const labels = await loadLinePromotionLabels(
-          this.prisma as any,
-          order.id,
-          order.order_items.map((it) => ({
-            id: it.id,
-            product_id: it.product_id ?? null,
-            discount_amount: it.discount_amount,
-            unit_price: it.unit_price,
-          })),
-          this.promotionEngine
-            ? (products) =>
-                this.promotionEngine!.findActiveAutoPromotionsForProducts(
-                  products,
-                )
-            : null,
-        );
-        for (const [itemId, label] of labels) {
-          const entry = finalsByItemId.get(itemId);
-          if (entry) entry.promotion_label = label;
-        }
-      } catch {
-        // Cosmético: la cuenta sigue mostrando precio y descuento.
+      for (const [itemId, label] of promotionLabels) {
+        const entry = finalsByItemId.get(itemId);
+        if (entry) entry.promotion_label = label;
       }
     }
-    const imageUrlByItemId = await this.signLineImages(
-      signImages ? (order?.order_items ?? []) : [],
-    );
     return {
       ...rest,
       table: session.table
@@ -3852,11 +3881,11 @@ export class TableSessionsService {
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
             // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
-            ...(this.isKitchenRole()
+            ...(!creditOrder
               ? {}
               : {
                   balance_due: tableOrderBalanceDue(
-                    await withCreditReceivable(this.prisma, order),
+                    creditOrder,
                     order.payments,
                   ),
                   // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
@@ -3916,6 +3945,40 @@ export class TableSessionsService {
           }
         : undefined,
     };
+  }
+
+  /**
+   * Etiqueta de la promo por línea (display-only, ADITIVO): `order_items`
+   * guarda el descuento, no qué promoción lo produjo. Solo se etiquetan líneas
+   * con descuento; un fallo del motor no rompe la cuenta (sale sin etiqueta).
+   */
+  private async loadPromotionLabels(order: {
+    id: number;
+    order_items: Array<{
+      id: number;
+      product_id: number | null;
+      discount_amount: Prisma.Decimal | null;
+      unit_price: Prisma.Decimal;
+    }>;
+  }): Promise<Map<number, string>> {
+    try {
+      return await loadLinePromotionLabels(
+        this.prisma as any,
+        order.id,
+        order.order_items.map((it) => ({
+          id: it.id,
+          product_id: it.product_id ?? null,
+          discount_amount: it.discount_amount,
+          unit_price: it.unit_price,
+        })),
+        this.promotionEngine
+          ? (products) =>
+              this.promotionEngine!.findActiveAutoPromotionsForProducts(products)
+          : null,
+      );
+    } catch {
+      return new Map();
+    }
   }
 
   /**
@@ -3987,7 +4050,7 @@ export class TableSessionsService {
     sessionId: number,
     orderItemId: number,
   ): Promise<TableSessionView> {
-    const session = await this.findOne(sessionId);
+    const session = await this.loadSessionRef(sessionId, orderItemId);
     if (session.closed_at) {
       throw new VendixHttpException(ErrorCodes.TABLE_SESSION_CLOSED);
     }
@@ -3997,8 +4060,7 @@ export class TableSessionsService {
     // y que esa orden sea de la tienda del contexto, pero una mesa puede
     // tener varios items en la misma orden — la pertenencia a la sesion es
     // un check local a este servicio.
-    const item = session.order?.order_items.find((it) => it.id === orderItemId);
-    if (!item) {
+    if (!session.order?.order_items?.length) {
       throw new VendixHttpException(
         ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
         `El item #${orderItemId} no pertenece a esta cuenta`,
@@ -4006,12 +4068,13 @@ export class TableSessionsService {
     }
 
     // Delegar al seam compartido: idempotencia + compuerta prepared/ready
-    // + stamp de `delivered_at` / `delivered_by_user_id`. Su return es la
-    // vista de la orden (forma `getOrder`), que descartamos — al caller de
-    // mesa le interesa la vista de la sesion, que recargamos con
-    // `findOne(sessionId)` para que vea el `order_items[].delivered_at`
-    // nuevo.
-    await this.orderFlowService.deliverOrderItem(session.order_id, orderItemId);
+    // + stamp de `delivered_at` / `delivered_by_user_id`. La vista de la
+    // orden no se pide (`returnOrder: false`): al caller de mesa le interesa
+    // la vista de la sesion, que recargamos con `findOne(sessionId)` para que
+    // vea el `order_items[].delivered_at` nuevo.
+    await this.orderFlowService.deliverOrderItem(session.order_id, orderItemId, {
+      returnOrder: false,
+    });
 
     return this.findOne(sessionId);
   }
@@ -4254,7 +4317,7 @@ export class TableSessionsService {
    * so the POS UI can show "Efectivo $X" / "Transferencia $Y" badges
    * without a follow-up round-trip per row.
    *
-   * Tenant-guard: `findOne(sessionId)` is store-scoped via
+   * Tenant-guard: `loadSessionRef(sessionId)` is store-scoped via
    * `StorePrismaService`, so a session id from another store surfaces as
    * `TABLE_SESSION_NOT_FOUND` before we touch the payments table.
    */
@@ -4268,7 +4331,7 @@ export class TableSessionsService {
   }
 
   private async listSessionPayments(sessionId: number, states: readonly string[]) {
-    const session = await this.findOne(sessionId);
+    const session = await this.loadSessionRef(sessionId);
 
     const rows = await this.prisma.payments.findMany({
       where: {
