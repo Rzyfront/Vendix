@@ -1,6 +1,8 @@
 import {
   LEGACY_INDUSTRY_GATED_KEYS,
   MODULE_INDUSTRIES,
+  industryAllowsKey,
+  isIndustryAlwaysEnforced,
 } from './module-industries';
 
 export const STORE_INDUSTRIES = [
@@ -160,6 +162,36 @@ export function getModulesHiddenByIndustries(
   );
 }
 
+/**
+ * Whether the access gate closes an entry because of the industry: none of its
+ * keys is allowed and, in audit mode, all of them are always enforced
+ * (`flows`, `documents`…). `enforce` is the gate mode of the store.
+ */
+export function industryGateCloses(
+  keys: readonly string[],
+  industries: readonly string[] | null | undefined,
+  enforce: boolean,
+): boolean {
+  return (
+    keys.length > 0 &&
+    keys.every((key) => !industryAllowsKey(key, industries)) &&
+    (enforce || keys.every(isIndustryAlwaysEnforced))
+  );
+}
+
+/**
+ * Every key the menu leaves out because of the industry: the panel layer plus
+ * the access gate, the two `MenuFilterService` applies.
+ */
+export function getModulesClosedByIndustries(
+  industries: string[],
+  enforce: boolean,
+): string[] {
+  const gated = Object.keys(MODULE_INDUSTRIES).filter((key) =>
+    industryGateCloses([key], industries, enforce),
+  );
+  return [...new Set([...getModulesHiddenByIndustries(industries), ...gated])];
+}
 
 /**
  * Capability resolver: returns true when at least one of the given store

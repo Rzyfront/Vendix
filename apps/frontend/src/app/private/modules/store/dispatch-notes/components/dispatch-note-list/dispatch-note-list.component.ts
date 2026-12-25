@@ -408,7 +408,9 @@ export class DispatchNoteListComponent {
       icon: 'trash-2',
       action: (dn: DispatchNote) => this.deleteDispatchNote(dn),
       variant: 'danger',
-      show: (dn: DispatchNote) => dn.status === 'draft',
+      // En una ruta no se puede eliminar: primero se quita su parada.
+      show: (dn: DispatchNote) =>
+        dn.status === 'draft' && !dn.dispatch_route_stops?.length,
     },
   ];
 

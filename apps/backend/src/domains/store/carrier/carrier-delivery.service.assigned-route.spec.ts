@@ -149,9 +149,11 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
         expectedDriverUserId: USER_ID,
       });
       await service.dispatch();
-      expect(routeFlow.dispatch).toHaveBeenCalledWith(300, {
-        expectedDriverUserId: USER_ID,
-      });
+      expect(routeFlow.dispatch).toHaveBeenCalledWith(
+        300,
+        { expectedDriverUserId: USER_ID },
+        undefined,
+      );
     });
 
     it('con route_id resuelve solo rutas activas donde soy el conductor', async () => {
@@ -186,8 +188,13 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       prisma.dispatch_routes.findFirst.mockResolvedValue(
         assignedRoute({ status: 'draft' }),
       );
-      await service.dispatch(300);
-      expect(routeFlow.dispatch).toHaveBeenCalledWith(300, { expectedDriverUserId: USER_ID });
+      const item_serials = [{ dispatch_note_item_id: 1, serial_ids: [9] }];
+      await service.dispatch(300, item_serials);
+      expect(routeFlow.dispatch).toHaveBeenCalledWith(
+        300,
+        { expectedDriverUserId: USER_ID },
+        item_serials,
+      );
     });
 
     it('startStop con route_id y parada de la ruta → delega', async () => {

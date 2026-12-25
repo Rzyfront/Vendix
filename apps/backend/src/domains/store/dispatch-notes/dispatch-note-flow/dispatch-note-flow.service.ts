@@ -21,6 +21,7 @@ import {
   DeliverDispatchNoteDto,
   VoidDispatchNoteDto,
 } from '../dto';
+import { ConfirmDispatchNoteItemSerialsDto } from '../dto/confirm-dispatch-note.dto';
 import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -398,60 +399,13 @@ export class DispatchNoteFlowService {
           );
         }
 
-        const input = serialsByItem.get(item.id);
-
-        // Resolve free text into real pool rows (no-op for non-serialized; here
-        // always serialized), then merge with any explicit ids.
-        const freeTextIds =
-          input?.serial_numbers && input.serial_numbers.length > 0
-            ? await this.serialEnforcement.resolveOrCreateFromFreeText(
-                item.product_id,
-                location_id,
-                input.serial_numbers,
-                tx,
-                item.product_variant_id ?? undefined,
-              )
-            : [];
-        const serialIds = Array.from(
-          new Set([...(input?.serial_ids ?? []), ...freeTextIds]),
-        );
-
-        // Strict: exactly dispatched_quantity valid in_stock/reserved serials.
-        await this.serialEnforcement.requireConfirmedSerials(
-          item.product_id,
-          item.dispatched_quantity,
-          serialIds,
+        await this.assignLineSerialsInTx(
           tx,
+          item,
+          location_id,
+          item.dispatched_quantity,
+          serialsByItem.get(item.id),
         );
-
-        // Reserve each serial + bind it to this dispatch line. Collect the
-        // human-readable serial_number for the CSV snapshot.
-        const serialNumbers: string[] = [];
-        for (const serial_id of serialIds) {
-          const reserved = await this.serials.transition(
-            serial_id,
-            serial_status_enum.reserved,
-            tx,
-          );
-          if (reserved?.serial_number) {
-            serialNumbers.push(reserved.serial_number);
-          }
-          await this.serials.linkToDocument(
-            serial_id,
-            sales_document_item_type_enum.dispatch_note_item,
-            item.id,
-            tx,
-          );
-        }
-
-        // Persist the readable snapshot on the line (printed on the PDF). Cap to
-        // the lot_serial VarChar(100) budget so the write never truncates-fail.
-        if (serialNumbers.length > 0) {
-          await tx.dispatch_note_items.update({
-            where: { id: item.id },
-            data: { lot_serial: this.buildLotSerialCsv(serialNumbers) },
-          });
-        }
       }
 
       return tx.dispatch_notes.update({
@@ -476,6 +430,67 @@ export class DispatchNoteFlowService {
 
     this.logger.log(`Dispatch note #${id} confirmed (serials reserved)`);
     return updated;
+  }
+
+  /**
+   * Binds to ONE line the units that go out: resolves free text into the pool,
+   * requires exactly `quantity` valid serials, moves them to `target` and links
+   * them. Shared by {@link confirm} and the dispatch route, so both ask for and
+   * validate serials with the same rules.
+   */
+  async assignLineSerialsInTx(
+    tx: Prisma.TransactionClient,
+    item: { id: number; product_id: number; product_variant_id?: number | null },
+    location_id: number,
+    quantity: number,
+    input?: ConfirmDispatchNoteItemSerialsDto,
+    target: serial_status_enum = serial_status_enum.reserved,
+  ): Promise<void> {
+    // Resolve free text into real pool rows, then merge with any explicit ids.
+    const freeTextIds =
+      input?.serial_numbers && input.serial_numbers.length > 0
+        ? await this.serialEnforcement.resolveOrCreateFromFreeText(
+            item.product_id,
+            location_id,
+            input.serial_numbers,
+            tx,
+            item.product_variant_id ?? undefined,
+          )
+        : [];
+    const serialIds = Array.from(
+      new Set([...(input?.serial_ids ?? []), ...freeTextIds]),
+    );
+
+    // Strict: exactly `quantity` valid in_stock/reserved serials.
+    await this.serialEnforcement.requireConfirmedSerials(
+      item.product_id,
+      quantity,
+      serialIds,
+      tx,
+    );
+
+    // Move each serial + bind it to this dispatch line. Collect the
+    // human-readable serial_number for the CSV snapshot.
+    const serialNumbers: string[] = [];
+    for (const serial_id of serialIds) {
+      const moved = await this.serials.transition(serial_id, target, tx);
+      if (moved?.serial_number) serialNumbers.push(moved.serial_number);
+      await this.serials.linkToDocument(
+        serial_id,
+        sales_document_item_type_enum.dispatch_note_item,
+        item.id,
+        tx,
+      );
+    }
+
+    // Persist the readable snapshot on the line (printed on the PDF). Cap to
+    // the lot_serial VarChar(100) budget so the write never truncates-fail.
+    if (serialNumbers.length > 0) {
+      await tx.dispatch_note_items.update({
+        where: { id: item.id },
+        data: { lot_serial: this.buildLotSerialCsv(serialNumbers) },
+      });
+    }
   }
 
   /**

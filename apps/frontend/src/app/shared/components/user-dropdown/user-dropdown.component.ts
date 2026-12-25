@@ -22,6 +22,7 @@ import { UserMenuShortcutService } from './user-menu-shortcut.service';
 import { UserUiService } from '../../services/user-ui.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AuthService } from '../../../core/services/auth.service';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
@@ -49,7 +50,7 @@ export interface UserMenuOption {
   action: () => void;
   type?: 'default' | 'danger';
   condition?: () => boolean;
-  /** Shows the "new modules" counter (they are activated in «Mi perfil»). */
+  /** Shows the "new modules" counter. */
   showsNewModulesBadge?: boolean;
   /** Mismo punto de la foto, para saber a qué opción se refiere. */
   pending?: boolean;
@@ -151,8 +152,11 @@ export interface UserMenuOption {
                 count === 1
                   ? 'módulo nuevo disponible'
                   : 'módulos nuevos disponibles'
-              }}. Actívalos en <strong>Mi perfil</strong>, sección
-              <strong>Apariencia</strong>.
+              }}.
+              @if (canActivateModules()) {
+                Actívalos en
+                <strong>Configuración › Equipo y acceso › Usuarios › Gestionar › Módulos</strong>.
+              }
             </span>
           </div>
         }
@@ -235,6 +239,7 @@ export class UserDropdownComponent implements OnInit {
   readonly isFullscreen = signal(false);
   private authFacade = inject(AuthFacade);
   private authService = inject(AuthService);
+  private menuFilter = inject(MenuFilterService);
   private globalFacade = inject(GlobalFacade);
   private environmentSwitchService = inject(EnvironmentSwitchService);
   private environmentContextService = inject(EnvironmentContextService);
@@ -263,6 +268,12 @@ export class UserDropdownComponent implements OnInit {
   // Signal-based properties from facades
   readonly hasNewModules = this.authFacade.hasNewModules;
   readonly newModuleCount = this.authFacade.newModuleCount;
+  /** Los activa quien abre Usuarios, que solo existe en el panel de la tienda. */
+  protected readonly canActivateModules = computed(
+    () =>
+      this.authFacade.selectedAppType() === 'STORE_ADMIN' &&
+      this.menuFilter.canOpenFiscalRoute('/admin/settings/users', 'store'),
+  );
 
   /** Lo que publicó un módulo del panel (p. ej. marcar asistencia). */
   protected readonly shortcut = inject(UserMenuShortcutService).shortcut;
