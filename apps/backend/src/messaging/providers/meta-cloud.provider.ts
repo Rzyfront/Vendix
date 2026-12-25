@@ -352,6 +352,23 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
     }
 
     if (!message.body?.trim()) return { error: 'Message body is empty' };
+    if (message.interactive) {
+      const { interactive } = message;
+      return {
+        body: {
+          ...base,
+          type: 'interactive',
+          interactive: {
+            type: interactive.type === 'buttons' ? 'button' : 'list',
+            body: { text: message.body },
+            action:
+              interactive.type === 'buttons'
+                ? { buttons: interactive.buttons.map((reply) => ({ type: 'reply', reply })) }
+                : { button: interactive.button, sections: [{ rows: interactive.rows }] },
+          },
+        },
+      };
+    }
     return {
       body: {
         ...base,

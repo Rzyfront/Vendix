@@ -17,18 +17,22 @@ export class VendixWhatsappStoresService {
   ) {}
 
   async state(store_id: number) {
-    const [available, settings, store] = await Promise.all([
-      this.config.isOn(),
+    const [runtime, settings, store] = await Promise.all([
+      this.config.runtime(),
       this.prisma.platform_whatsapp_store_settings.findUnique({ where: { store_id } }),
       this.prisma.stores.findUnique({ where: { id: store_id }, select: { is_active: true } }),
     ]);
     const blocked = settings?.blocked ?? false;
     const enabled = settings?.enabled ?? false;
+    const available = runtime.enabled && runtime.configured && !blocked && store?.is_active === true;
     return {
       /** Vendix ofrece el canal a esta tienda. */
-      available: available && !blocked && store?.is_active === true,
+      available,
       enabled,
       blocked,
+      /** Consultas por el chat: Vendix las ofrece y la tienda las encendió. */
+      assistant_available: available && runtime.assistant_enabled,
+      assistant_enabled: settings?.assistant_enabled ?? false,
     };
   }
 
@@ -43,6 +47,18 @@ export class VendixWhatsappStoresService {
       throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
     }
     await this.save(store_id, { enabled }, user_id);
+    return this.view(store_id);
+  }
+
+  /** Consultas por el chat: van sobre el canal, que debe estar encendido. */
+  async setAssistant(store_id: number, assistant_enabled: boolean, user_id: number) {
+    if (assistant_enabled) {
+      const state = await this.state(store_id);
+      if (!state.assistant_available || !state.enabled) {
+        throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
+      }
+    }
+    await this.save(store_id, { assistant_enabled }, user_id);
     return this.view(store_id);
   }
 
@@ -102,6 +118,7 @@ export class VendixWhatsappStoresService {
           name: store.name,
           enabled: settings?.enabled ?? false,
           blocked: settings?.blocked ?? false,
+          assistant_enabled: settings?.assistant_enabled ?? false,
           monthly_limit: settings?.monthly_limit ?? null,
           effective_limit: settings?.monthly_limit ?? runtime.default_monthly_limit,
           messages: usage?.messages ?? 0,
@@ -113,7 +130,7 @@ export class VendixWhatsappStoresService {
 
   private async save(
     store_id: number,
-    data: { enabled?: boolean; blocked?: boolean; monthly_limit?: number | null },
+    data: { enabled?: boolean; assistant_enabled?: boolean; blocked?: boolean; monthly_limit?: number | null },
     user_id: number | null,
   ): Promise<void> {
     await this.prisma.platform_whatsapp_store_settings.upsert({

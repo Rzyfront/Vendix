@@ -128,7 +128,7 @@ import {
   TURN_INTERRUPTED_MESSAGE,
   carriesConsent,
 } from './chat-turn-journal.service';
-import { buildActiveUserRolesWhere } from '../../../common/utils/role-scope.util';
+import { loadActiveUserRoles } from '../../../common/utils/user-store-permissions.util';
 import { resumeReferenceBlock } from './resume-reference';
 import {
   ConversationPurgePreview,
@@ -509,6 +509,9 @@ interface VexTurnCollection {
   plan: { plan_id: string; steps: unknown[] } | null;
 }
 
+/** `metadata.surface` de los hilos que se siguen por WhatsApp (QUI-1380). */
+export const VEX_WHATSAPP_CONVERSATION_SURFACE = 'whatsapp';
+
 @Injectable()
 export class AIChatService {
   private readonly logger = new Logger(AIChatService.name);
@@ -740,6 +743,18 @@ export class AIChatService {
           },
         ],
       },
+      // Tampoco los de WhatsApp (QUI-1380): se siguen en el celular.
+      {
+        OR: [
+          { metadata: { equals: Prisma.AnyNull } },
+          { metadata: { path: ['surface'], equals: Prisma.AnyNull } },
+          {
+            NOT: {
+              metadata: { path: ['surface'], equals: VEX_WHATSAPP_CONVERSATION_SURFACE },
+            },
+          },
+        ],
+      },
     ];
 
     const [data, total] = await Promise.all([
@@ -769,6 +784,120 @@ export class AIChatService {
         totalPages: Math.ceil(total / limit),
       },
     };
+  }
+
+  /**
+   * QUI-1380 — Vex sin pantalla y solo de consulta. Mismo acceso (rol,
+   * interruptor y plan), misma bolsa de IA y mismo guardarraíl que el chat.
+   * `tools` cierra lo que puede usar: el motor rechaza cualquier otra, y sin
+   * aprobación de planes ni objetivos durables no hay cómo aplicar un cambio.
+   */
+  async askReadOnly(input: {
+    question: string;
+    surface: string;
+    tools: string[];
+    /** Reglas del canal, pegadas a la pregunta. */
+    channel_rules: string;
+    /** Sin preguntas en este tiempo, el hilo empieza de cero. */
+    idle_ms: number;
+    max_iterations: number;
+    timeout_seconds: number;
+  }): Promise<{ reply: string; out_of_scope: boolean }> {
+    await this.assertReadOnlyAccess();
+    if (input.tools.length === 0) {
+      // Una lista vacía significa «todas» para el motor: aquí nunca.
+      throw new VendixHttpException(ErrorCodes.AI_AGENT_004);
+    }
+    const recent = await this.prisma.ai_conversations.findFirst({
+      where: {
+        user_id: RequestContextService.getUserId(),
+        status: 'active',
+        metadata: { path: ['surface'], equals: input.surface },
+        updated_at: { gt: new Date(Date.now() - input.idle_ms) },
+      },
+      orderBy: { updated_at: 'desc' },
+      select: { id: true },
+    });
+    const { id } =
+      recent ??
+      (await this.createConversation(
+        { title: input.question.slice(0, 80), agent_key: VEX_AGENT_KEY },
+        { surface: input.surface },
+      ));
+    let conversation = await this.getConversation(id);
+    const guardCut = await this.guardTurn(conversation, input.question, VEX_AGENT_KEY, 'text');
+    if (!guardCut) {
+      conversation = (await this.compactVexHistory(conversation, VEX_AGENT_KEY)).conversation;
+    }
+    await this.prisma.ai_messages.create({
+      data: { conversation_id: id, role: 'user', content: input.question },
+    });
+
+    let reply: string;
+    let tokens_used: number;
+    let cost_usd: number;
+    let execution: AgentExecutionSummary | undefined;
+    if (guardCut) {
+      reply = guardCut.reply;
+      tokens_used = guardCut.tokens;
+      cost_usd = guardCut.cost_usd;
+    } else {
+      const agent = await this.resolveChatAgent(VEX_AGENT_KEY);
+      if (!agent) throw new VendixHttpException(ErrorCodes.AI_AGENT_004);
+      const {
+        plan_approval: _plan_approval,
+        block_sink: _block_sink,
+        ...loop
+      } = this.resolveAgentLoopArgs(agent, conversation, null);
+      const result = await this.aiAgent.runAgent({
+        ...loop,
+        goal: input.question,
+        tools: input.tools,
+        max_iterations: Math.min(loop.max_iterations ?? input.max_iterations, input.max_iterations),
+        agent_timeout_seconds: input.timeout_seconds,
+        messages: [
+          ...this.buildContextWindow(conversation),
+          { role: 'system', content: input.channel_rules },
+        ],
+        variables: await this.buildVexVariables(id),
+      });
+      reply = result.degenerate ? '' : result.content.trim();
+      tokens_used = result.total_tokens;
+      cost_usd = result.cost_usd ?? 0;
+      execution = result.execution && clientSafeExecution(result.execution);
+    }
+
+    if (reply) {
+      await this.prisma.ai_messages.create({
+        data: {
+          conversation_id: id,
+          role: 'assistant',
+          content: reply,
+          tokens_used,
+          cost_usd,
+          metadata: {
+            ...(guardCut ? { guardrail: guardrailMark(guardCut) } : {}),
+            ...(execution ? { execution } : {}),
+          } as unknown as Prisma.InputJsonValue,
+        },
+      });
+    }
+    await this.prisma.ai_conversations.update({
+      where: { id },
+      data: { updated_at: new Date() },
+    });
+    this.eventEmitter.emit('ai.message.sent', {
+      conversation_id: id,
+      store_id: conversation.store_id,
+      user_id: conversation.user_id,
+    });
+    return { reply, out_of_scope: guardCut !== null };
+  }
+
+  /** Vex disponible para la persona del contexto y con cupo de IA. */
+  async assertReadOnlyAccess(): Promise<void> {
+    await this.assertVexTurnAccess(VEX_AGENT_KEY);
+    await this.assertTurnAiPool();
   }
 
   async sendMessage(conversationId: number, dto: SendMessageDto) {
@@ -1959,14 +2088,7 @@ export class AIChatService {
         where: { id: context.user_id },
         select: { state: true, locked_until: true },
       }),
-      this.globalPrisma.user_roles.findMany({
-        where: buildActiveUserRolesWhere(context.user_id, context.store_id),
-        include: {
-          roles: {
-            include: { role_permissions: { include: { permissions: true } } },
-          },
-        },
-      }),
+      loadActiveUserRoles(this.globalPrisma, context.user_id, context.store_id),
     ]);
     const roles = new Set<string>();
     const permissions = new Set<string>();

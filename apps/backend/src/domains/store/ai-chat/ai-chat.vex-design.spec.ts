@@ -7,7 +7,7 @@ import { WA_TEMPLATE_DESIGN_TOOL_NAMES } from '../customers/crm/templates/vex-de
 import { VEX_EMAIL_DESIGN_TOOL_NAMES } from '../email-vex-design/email-vex-design.types';
 import { VEX_FLOW_DESIGN_TOOL_NAMES } from '../workflows/vex-design/workflow-vex-design.types';
 import { VEX_DESIGN_CONVERSATION_SURFACE } from '../apps/vex-design/vex-design.types';
-import { AIChatService } from './ai-chat.service';
+import { AIChatService, VEX_WHATSAPP_CONVERSATION_SURFACE } from './ai-chat.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   PRINT_TEMPLATE_DESIGN_TOOL_NAMES,
@@ -428,21 +428,16 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
       await h.service.listConversations({ agent_key: 'vex' } as any);
       const where = h.prisma.ai_conversations.findMany.mock.calls[0][0].where;
       expect(where.metadata).toEqual({ path: ['agent_key'], equals: 'vex' });
+      const without = (surface: string) => ({
+        OR: [
+          { metadata: { equals: Prisma.AnyNull } },
+          { metadata: { path: ['surface'], equals: Prisma.AnyNull } },
+          { NOT: { metadata: { path: ['surface'], equals: surface } } },
+        ],
+      });
       expect(where.AND).toEqual([
-        {
-          OR: [
-            { metadata: { equals: Prisma.AnyNull } },
-            { metadata: { path: ['surface'], equals: Prisma.AnyNull } },
-            {
-              NOT: {
-                metadata: {
-                  path: ['surface'],
-                  equals: VEX_DESIGN_CONVERSATION_SURFACE,
-                },
-              },
-            },
-          ],
-        },
+        without(VEX_DESIGN_CONVERSATION_SURFACE),
+        without(VEX_WHATSAPP_CONVERSATION_SURFACE),
       ]);
     });
   });
