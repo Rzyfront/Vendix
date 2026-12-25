@@ -99,7 +99,8 @@ type PaidOrder = Partial<Pick<Order, 'tip_amount' | 'payments' | 'refunds'>>;
 
 /**
  * Lo devuelto por la pasarela sin quitar productos: ese cobro ya no paga la venta.
- * No cuentan el envío, la propina ni lo que no salió de un cobro vigente.
+ * No cuentan el envío, la propina, lo que quedó como descuento (ya salió del total)
+ * ni lo que no salió de un cobro vigente.
  */
 export function returnedChargesAmount(order: PaidOrder | null | undefined): number {
   const charges = new Set(
@@ -118,14 +119,21 @@ export function returnedChargesAmount(order: PaidOrder | null | undefined): numb
           !(Number(refund.shipping_refund ?? 0) > 0 && Number(refund.subtotal_refund ?? 0) === 0) &&
           !isTipOnlyRefundRow(refund, order?.tip_amount),
       )
-      .reduce((sum, refund) => sum + (toFiniteNumber(refund.amount) ?? 0), 0),
+      .reduce(
+        (sum, refund) =>
+          sum +
+          (toFiniteNumber(refund.amount) ?? 0) -
+          (toFiniteNumber(refund.order_discount_amount) ?? 0),
+        0,
+      ),
   );
 }
 
 /**
  * Lo que de verdad paga la venta. Espejo de `getPaidTowardSale` del servidor: a lo
  * recibido le quita lo devuelto por líneas que salieron antes de entregarse (el
- * total ya bajó) y los cobros devueltos sin quitar productos.
+ * total ya bajó), los descuentos de dinero devuelto y los cobros devueltos sin quitar
+ * productos.
  */
 export function paidTowardSale(order: PaidOrder | null | undefined): number {
   const beforeDelivery = (order?.refunds ?? [])
@@ -133,8 +141,14 @@ export function paidTowardSale(order: PaidOrder | null | undefined): number {
     .flatMap((refund) => refund.refund_items ?? [])
     .filter((item) => item.order_items?.cancelled_at)
     .reduce((sum, item) => sum + (toFiniteNumber(item.refund_amount) ?? 0), 0);
+  const discounts = (order?.refunds ?? [])
+    .filter((refund) => refund.state === 'completed')
+    .reduce((sum, refund) => sum + (toFiniteNumber(refund.order_discount_amount) ?? 0), 0);
   return round2(
-    sumSettledPayments(order?.payments) - beforeDelivery - returnedChargesAmount(order),
+    sumSettledPayments(order?.payments) -
+      beforeDelivery -
+      discounts -
+      returnedChargesAmount(order),
   );
 }
 

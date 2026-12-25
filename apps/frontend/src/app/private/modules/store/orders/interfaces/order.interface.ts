@@ -304,6 +304,9 @@ export interface Order {
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
+    order_effect?: string | null;
+    /** QUI-1397 — parte de la devolución que quedó como descuento: ya salió del total. */
+    order_discount_amount?: number | string | null;
     refund_items?: {
       refund_amount: number | string | null;
       order_items?: { cancelled_at?: string | null } | null;
@@ -1506,6 +1509,8 @@ export type OrderEventType =
   | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
+  // QUI-1397 — una devolución que dejó deuda pasó a ser descuento.
+  | 'refund_discounted'
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
   | 'balance_adjusted'
   | 'customer_changed'
@@ -1746,6 +1751,11 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
+  /** QUI-1397 — lo que eligió la persona; `null` = nadie eligió. */
+  order_effect?: 'owed' | 'discount' | null;
+  /** Parte que bajó el valor del pedido. */
+  order_discount_amount?: number | string | null;
+  order_effect_reason?: string | null;
   gateway_response?: {
     /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
     manual_payout_required?: boolean;
@@ -1840,6 +1850,60 @@ export interface RefundCoverageResult {
    * usan el banner FE→NC y la sugerencia por reembolso.
    */
   pending_nc_refund_ids: number[];
+}
+
+/** QUI-1397 — qué pasa con el pedido al devolver dinero sin que vuelva el producto. */
+export type RefundOrderEffect = 'owed' | 'discount';
+
+export interface OrderMoney {
+  total: number;
+  paid: number;
+  balance: number;
+}
+
+export interface MoneyRefundMethod {
+  value: RefundMethod;
+  label: string;
+  icon: string;
+  available: boolean;
+  reason_unavailable?: string;
+}
+
+export interface MoneyRefundPayment {
+  id: number;
+  label: string;
+  available: number;
+  /** «Pago original» solo devuelve el pago completo. */
+  original_whole_only: boolean;
+  methods: MoneyRefundMethod[];
+}
+
+/** `GET /store/orders/:orderId/flow/refund/money` */
+export interface MoneyRefundOptions {
+  now: OrderMoney;
+  payments: MoneyRefundPayment[];
+  blocked_reason: string | null;
+  /** Devoluciones que dejaron deuda y se pueden dejar como descuento. */
+  debts: { refund_id: number; amount: number; blocked_reason: string | null }[];
+}
+
+/** `POST /store/orders/:orderId/flow/refund/money/preview` */
+export interface MoneyRefundPreview {
+  now: OrderMoney;
+  owed: OrderMoney;
+  discount: OrderMoney;
+  cash: number;
+  discount_blocked_reason: string | null;
+  discount_closes_order: boolean;
+}
+
+export interface CreateMoneyRefundRequest {
+  amount: number;
+  payment_id: number;
+  refund_method: RefundMethod;
+  order_effect: RefundOrderEffect;
+  reason: string;
+  expected_paid: number;
 }
 
 /**

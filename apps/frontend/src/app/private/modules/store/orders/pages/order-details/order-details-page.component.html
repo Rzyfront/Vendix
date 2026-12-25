@@ -2914,6 +2914,39 @@
                         {{ refundStateLabel(refund.state) }}
                       </span>
                     </div>
+                    @if (refund.order_effect && refund.state === 'completed') {
+                      <app-badge
+                        [variant]="refund.order_effect === 'discount' ? 'info' : 'warning'"
+                        size="sm"
+                        data-testid="refund-order-effect"
+                      >
+                        {{ refund.order_effect === 'discount' ? 'Quedó como descuento' : 'El cliente lo sigue debiendo' }}
+                      </app-badge>
+                    }
+                    @if (moneyRefundDebts().get(refund.id); as debt) {
+                      <div class="mt-2">
+                        @if (debt.blocked_reason) {
+                          <app-tooltip [content]="debt.blocked_reason" color="default" size="sm">
+                            <span
+                              tabindex="0"
+                              class="oi-focus inline-block rounded-xl"
+                              [attr.aria-label]="'Dejar como descuento: ' + debt.blocked_reason"
+                            >
+                              <app-button variant="outline" size="xsm" [disabled]="true">Dejar como descuento</app-button>
+                            </span>
+                          </app-tooltip>
+                        } @else {
+                          <app-button
+                            variant="outline"
+                            size="xsm"
+                            data-testid="refund-as-discount"
+                            (clicked)="openMoneyRefund(debt)"
+                          >
+                            Dejar como descuento
+                          </app-button>
+                        }
+                      </div>
+                    }
                     @if (
                       refund.state === "requested" ||
                       refund.state === "pending_approval" ||
@@ -5212,6 +5245,16 @@
         (isOpenChange)="showRefundModal.set($event)"
         (closed)="showRefundModal.set(false)"
         (refundSubmitted)="onRefundSubmitted($event)"
+        (orderStale)="loadData()"
+      />
+    }
+
+    @defer (when showMoneyRefundModal()) {
+      <app-order-money-refund-modal
+        [(isOpen)]="showMoneyRefundModal"
+        [orderId]="orderData.id"
+        [debt]="moneyRefundDebt()"
+        (finished)="onMoneyRefundFinished($event)"
         (orderStale)="loadData()"
       />
     }

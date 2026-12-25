@@ -239,6 +239,13 @@ describe('order-settlement.util — un cobro devuelto sin quitar productos ya no
     expect(paid([charge(1, 30000), charge(2, 30000)], [back(30000)])).toBe(30000);
   });
 
+  it('QUI-1397 — lo que quedó como descuento ya salió del total y no se cuenta dos veces', () => {
+    const discount = back(20000, { order_effect: 'discount', order_discount_amount: 20000 });
+    // Pedido de 100.000 que baja a 80.000: los 100.000 cobrados pagan 80.000 y no debe nada.
+    expect(paid([charge(1, 100000)], [discount])).toBe(80000);
+    expect(paid([charge(1, 100000)], [discount, back(10000, { order_effect: 'owed' })])).toBe(70000);
+  });
+
   it('no descuenta envío, productos entregados ni un cobro ya anulado', () => {
     const line = (cancelled_at: string | null) => ({ refund_items: [{ refund_amount: 40000, order_items: { cancelled_at } }] });
     expect(paid([charge(1, 100000)], [back(10000, { subtotal_refund: 0, shipping_refund: 10000 })])).toBe(100000);

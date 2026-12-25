@@ -1,0 +1,40 @@
+# Devolver dinero sin producto: deuda o descuento (QUI-1397)
+
+## Specs
+
+**Historia.** Como dueño o cajero, quiero elegir qué pasa con el pedido cuando devuelvo dinero
+sin que el cliente devuelva el producto, para que no quede debiendo una plata que le perdoné.
+
+**Pasos.** Orden pagada de $100.000 → «Devolver solo dinero» → $20.000 → medio y motivo → elegir → confirmar.
+
+**Criterios.**
+- «El cliente lo sigue debiendo»: total $100.000, pagado $80.000, saldo $20.000.
+- «Dejarlo como descuento»: total $80.000, pagado $80.000, saldo $0.
+- No se confirma sin elegir. Antes de confirmar se ven total, pagado y saldo.
+- Una devolución que dejó deuda se puede marcar después como descuento: motivo, quién y cuándo.
+- Quien llame sin elegir conserva lo de hoy.
+
+**Notas técnicas.**
+- Una sola regla en el servidor: `orders/shared/returned-money.util.ts`. Toda devolución sin
+  productos se completa igual que hoy (queda debiendo, regla de saldo de #2161) y, si es
+  descuento, en la misma transacción baja el total. Marcar después usa el mismo paso.
+- El descuento sigue el contrato de descuentos vigente (base por línea e impuesto recalculado).
+- `refundedOnCancelledLines` («lo que ya salió del total») incluye esos descuentos: así ningún
+  lector resta la misma plata dos veces.
+- Sin opción guardada (`order_effect` en NULL) nada cambia.
+
+## Tasks
+
+- [x] Migración aditiva y regla compartida
+- [x] Pasarela, cierre manual y devolución de solo dinero desde la orden
+- [x] Marcar después como descuento
+- [x] Contabilidad, reportes, nota crédito
+- [x] Vex
+- [x] Pantalla y capturas
+
+## Log
+
+- 2026-12-25: regla compartida, endpoints `refund/money` y `refunds/:id/discount`, contabilidad,
+  reportes, caja, nota crédito, Vex y pantalla. Migraciones `20270605120000` y `20270605120100`.
+- Un cobro parcial que no guardó su porción de venta puede dejar 1 centavo de redondeo entre base
+  e IVA; el dinero y el total cuadran exactos.
