@@ -824,9 +824,219 @@ describe('TableFloorMapComponent información y movimiento', () => {
       const inside = (r: DOMRect) =>
         r.left >= view.left && r.top >= view.top && r.right <= view.right && r.bottom <= view.bottom;
       expect(inside(box(tiles()[0]))).toBeTrue();
+      reduceMotion(true);
       map().resetView();
       fixture.detectChanges();
       expect(tiles().every((tile) => inside(box(tile)))).toBeTrue();
+    });
+  });
+
+  describe('buscador (QUI-1390)', () => {
+    let frames: FrameRequestCallback[];
+    let time: number;
+    const run = (count: number) => {
+      for (let i = 0; i < count && frames.length; i++) frames.shift()!((time += 16));
+      fixture.detectChanges();
+    };
+    const field = () => fixture.nativeElement.querySelector('app-table-floor-search input') as HTMLInputElement;
+    const rows = () =>
+      Array.from(fixture.nativeElement.querySelectorAll('app-table-floor-search .row') as NodeListOf<HTMLElement>);
+    const focused = () => tiles().filter((tile) => tile.classList.contains('is-focused')).map((t) => t.dataset['tableId']);
+    const write = (value: string, wait = 300) => {
+      field().focus();
+      field().value = value;
+      field().dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      jasmine.clock().tick(wait);
+      fixture.detectChanges();
+    };
+    const key = (el: EventTarget, name: string) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+      fixture.detectChanges();
+    };
+    const view = () => ({ x: map().panX(), y: map().panY(), zoom: map().zoom() });
+    const centerOf = (id: number) => {
+      const box = tiles().find((tile) => tile.dataset['tableId'] === String(id))!.getBoundingClientRect();
+      const area = viewport().getBoundingClientRect();
+      return { x: box.left + box.width / 2 - area.left, y: box.top + box.height / 2 - area.top, box, area };
+    };
+    const salon = (count: number) =>
+      Array.from({ length: count }, (_, i) => table(i + 1, (i % 10) * 174, Math.floor(i / 10) * 140));
+
+    beforeEach(() => {
+      frames = [];
+      time = performance.now();
+      spyOn(window, 'requestAnimationFrame').and.callFake((cb) => frames.push(cb));
+      spyOn(window, 'cancelAnimationFrame').and.callFake(() => { frames = []; });
+    });
+
+    it('«12» viaja a la Mesa 12, la resalta y deja la 112 y la 120 en la lista', () => {
+      reduceMotion(false);
+      render(salon(120), 0.6);
+      const before = view();
+      write('12', 100);
+      expect(rows().map((row) => text(row.querySelector('b')))).toEqual(['Mesa 12', 'Mesa 112', 'Mesa 120']);
+      run(5);
+      expect(view()).toEqual(before);
+
+      jasmine.clock().tick(300);
+      fixture.detectChanges();
+      expect(focused()).toEqual(['12']);
+      run(60);
+      expect(frames.length).toBe(0);
+      expect(map().isMoving()).toBeFalse();
+      expect(map().zoom()).toBeGreaterThanOrEqual(0.6);
+      const { x, box, area } = centerOf(12);
+      expect(Math.abs(x - area.width / 2)).toBeLessThan(area.width / 2);
+      expect(box.top).toBeGreaterThanOrEqual(area.top);
+      expect(box.bottom).toBeLessThanOrEqual(area.bottom);
+      const panel = fixture.nativeElement.querySelector('app-table-floor-search').getBoundingClientRect() as DOMRect;
+      expect(box.left >= panel.right || box.top >= panel.bottom).toBeTrue();
+    });
+
+    it('de viaje solo mueve la capa; tocar el mapa lo detiene ahí sin abrir la mesa', () => {
+      reduceMotion(false);
+      render(salon(100), 0.6);
+      const clicked = jasmine.createSpy('tableClicked');
+      map().tableClicked.subscribe(clicked);
+      const layer = fixture.nativeElement.querySelector('.floor-layer') as HTMLElement;
+      const start = layer.style.transform;
+      write('88');
+      // Las señales ya tienen el destino: en el camino la plantilla no se revisa.
+      const goal = view();
+      expect(layer.style.transform).toBe(start);
+      run(6);
+      expect(layer.style.transform).not.toBe(start);
+      expect(view()).toEqual(goal);
+      fire(tiles()[0], 'pointerdown', 50, 50, 10);
+      fire(tiles()[0], 'pointerup', 50, 50, 20);
+      const stopped = view();
+      expect(stopped).not.toEqual(goal);
+      expect(stopped.zoom).toBeGreaterThan(0.6);
+      run(30);
+      expect(view()).toEqual(stopped);
+      expect(clicked).not.toHaveBeenCalled();
+      expect(focused()).toEqual(['88']);
+    });
+
+    it('la X y Escape devuelven la vista de antes', () => {
+      reduceMotion(true);
+      render(salon(100), 0.6);
+      const before = view();
+      write('45');
+      expect(view()).not.toEqual(before);
+      key(document, 'Escape');
+      expect(view()).toEqual(before);
+      expect(focused()).toEqual([]);
+      expect(field().value).toBe('');
+
+      write('45');
+      write('46');
+      (fixture.nativeElement.querySelector('app-table-floor-search .clear') as HTMLElement).click();
+      fixture.detectChanges();
+      expect(view()).toEqual(before);
+    });
+
+    it('con una ventana abierta Escape no cierra la búsqueda', () => {
+      reduceMotion(true);
+      render(salon(20), 0.6);
+      write('4');
+      const dialog = document.createElement('div');
+      dialog.setAttribute('aria-modal', 'true');
+      document.body.appendChild(dialog);
+      key(document, 'Escape');
+      dialog.remove();
+      expect(focused()).toEqual(['4']);
+    });
+
+    it('sin coincidencias lo dice y el mapa no se mueve', () => {
+      reduceMotion(true);
+      render(salon(20), 0.6);
+      const before = view();
+      write('zzz');
+      expect(text(fixture.nativeElement.querySelector('app-table-floor-search .none'))).toBe('Ninguna mesa coincide');
+      expect(view()).toEqual(before);
+    });
+
+    it('por mesero salen sus mesas con estado y saldo; flechas y Enter llevan a una y otro Enter la abre', () => {
+      reduceMotion(true);
+      const ana = { waiter: { id: 9, first_name: 'Ana', last_name: '' } };
+      render([
+        occupied(12, account(), {}, ana),
+        occupied(4, account({}, { balance_due: 0, payment_state: 'paid' }), {}, ana),
+        occupied(7, account()),
+        table(9, 0, 300),
+      ]);
+      const before = view();
+      write('ana');
+      expect(rows().map((row) => ['b', '.who > span', 'strong'].map((part) => text(row.querySelector(part))))).toEqual([
+        ['Mesa 4', 'Pagada · mesero Ana', 'Pagada'],
+        ['Mesa 12', 'Para cobrar · mesero Ana', '$48.000'],
+      ]);
+      expect(view()).toEqual(before);
+      expect(focused()).toEqual([]);
+
+      const clicked = jasmine.createSpy('tableClicked');
+      map().tableClicked.subscribe(clicked);
+      key(field(), 'ArrowDown');
+      expect(rows()[1].getAttribute('aria-selected')).toBe('true');
+      expect(view()).toEqual(before);
+      key(field(), 'Enter');
+      expect(focused()).toEqual(['12']);
+      expect(clicked).not.toHaveBeenCalled();
+      const tile = tiles().find((t) => t.classList.contains('is-focused'))!;
+      expect(document.activeElement).toBe(tile);
+      key(tile, 'Enter');
+      expect(clicked).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 12 }));
+    });
+
+    it('sin permiso para ver montos la lista no los muestra', () => {
+      reduceMotion(true);
+      render([occupied(1, account({}, null)), occupied(2, account({}, null))]);
+      write('mesa');
+      expect(rows().length).toBe(2);
+      expect(fixture.nativeElement.querySelector('app-table-floor-search strong')).toBeNull();
+      expect(text(rows()[0])).not.toContain('$');
+    });
+
+    it('la mesa enfocada cambia de estado sin perder el enfoque ni mover el mapa', () => {
+      reduceMotion(true);
+      const tables = salon(30);
+      render(tables, 0.6);
+      write('17');
+      const at = view();
+      fixture.componentRef.setInput('tables', tables.map((t) => (t.id === 17 ? { ...t, status: 'cleaning' as const } : { ...t })));
+      fixture.detectChanges();
+      expect(focused()).toEqual(['17']);
+      expect(view()).toEqual(at);
+      expect(rows()[0].dataset['tone']).toBe('cleaning');
+    });
+
+    it('al editar el plano encuentra la mesa sin moverla de lugar', () => {
+      reduceMotion(true);
+      fixture.componentRef.setInput('editable', true);
+      const moved = jasmine.createSpy('tableMoved');
+      map().tableMoved.subscribe(moved);
+      render(salon(30), 0.6);
+      write('17');
+      expect(focused()).toEqual(['17']);
+      expect(map().cells()[16]).toEqual(jasmine.objectContaining({ x: 6 * 174, y: 140 }));
+      expect(moved).not.toHaveBeenCalled();
+    });
+
+    it('«Encuadrar» viaja con el mismo movimiento', () => {
+      reduceMotion(false);
+      render(salon(100), 1);
+      const layer = fixture.nativeElement.querySelector('.floor-layer') as HTMLElement;
+      const start = layer.style.transform;
+      map().resetView();
+      run(3);
+      const midway = layer.style.transform;
+      expect(midway).not.toBe(start);
+      run(60);
+      expect(layer.style.transform).not.toBe(midway);
+      expect(map().zoom()).toBeLessThan(0.6);
+      expect(map().isMoving()).toBeFalse();
     });
   });
 });

@@ -26,7 +26,15 @@ export const FLOOR_MOTION = {
 
   /** Pausa tras la que un gesto de rueda se da por terminado. */
   wheelIdleMs: 160,
+
+  /** Viaje a otra vista (flechas, buscador, «Encuadrar»); la curva está en `travelEase`. */
+  travelMs: 320,
+  /** Pausa al escribir tras la que el buscador mueve el mapa. */
+  typingIdleMs: 280,
 } as const;
+
+/** Encuadre: aire a cada lado (arriba caben el buscador y la barra) y acercamiento mínimo. */
+export const FLOOR_FIT = { paddingX: 20, paddingTop: 72, paddingBottom: 20, minZoom: 0.15 } as const;
 
 /** Acercamiento desde el que se ve cada nivel; el margen evita el parpadeo. */
 export const FLOOR_DETAIL = {
