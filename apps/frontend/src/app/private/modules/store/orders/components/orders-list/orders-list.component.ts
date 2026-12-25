@@ -607,11 +607,11 @@ export class OrdersListComponent {
     const hasTables = this.isRestaurant() && this.tables().length > 0;
     const hasStations = this.isServiceIndustry() && this.hasStations();
     const base: TableColumn[] = [
-      { key: 'order_number', label: 'Order ID', sortable: true, priority: 1 },
+      { key: 'order_number', label: 'Orden', sortable: true, priority: 1 },
       {
         // Dato calculado, no columna de `orders`: el backend no puede ordenarlo.
         key: 'customer_name',
-        label: 'Customer',
+        label: 'Cliente',
         sortable: false,
         priority: 2,
       },
@@ -636,7 +636,7 @@ export class OrdersListComponent {
       },
       {
         key: 'list_state',
-        label: 'Status',
+        label: 'Estado',
         sortable: true,
         badge: true,
         priority: 1,
@@ -667,14 +667,14 @@ export class OrdersListComponent {
       },
       {
         key: 'created_at',
-        label: 'Date',
+        label: 'Fecha',
         sortable: true,
         priority: 3,
         transform: (value: any) => {
           if (!value) return 'N/A';
           const date = new Date(value);
           return isNaN(date.getTime())
-            ? 'Invalid Date'
+            ? 'Fecha inválida'
             : date.toLocaleDateString();
         },
       },
@@ -872,7 +872,7 @@ export class OrdersListComponent {
         if (!value) return 'N/A';
         const date = new Date(value);
         return isNaN(date.getTime())
-          ? 'Invalid Date'
+          ? 'Fecha inválida'
           : date.toLocaleDateString();
       },
     });
@@ -2326,7 +2326,7 @@ export class OrdersListComponent {
 
   // Helper methods for formatting
   formatStatus(status: string | undefined): string {
-    if (!status) return 'Unknown';
+    if (!status) return 'Sin estado';
     const statusMap: Record<string, string> = {
       draft: 'Borrador',
       created: 'Creada',

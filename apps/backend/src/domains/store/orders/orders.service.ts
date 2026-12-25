@@ -68,9 +68,13 @@ import { RequestContextService } from '@common/context/request-context.service';
 import {
   DEFAULT_STORE_TIMEZONE,
   isLocalRangeEnd,
+  localCivil,
   localInstantFilter,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
+  zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
+import { computeGrowth } from '../analytics/analytics-metrics.contract';
 import { OrderStatsDto } from './dto/order-stats.dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import { buildReportFilename } from '@common/reports/report-response.util';
@@ -8511,6 +8515,35 @@ export class OrdersService {
     return `${prefix}${sequence.toString().padStart(4, '0')}`;
   }
 
+  /**
+   * Órdenes creadas en lo corrido del mes contra el mismo tramo del mes anterior
+   * (días en la zona de la tienda). Dos conteos por el índice
+   * `(store_id, created_at)`. `null` si el mes anterior no tuvo órdenes.
+   */
+  private async ordersMonthGrowth(): Promise<number | null> {
+    const tz = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      RequestContextService.getContext()?.store_id,
+    );
+    const now = new Date();
+    const { year, month } = localCivil(now, tz);
+    const monthStart = zonedWallClockToUtc(year, month, 1, 0, 0, 0, 0, tz);
+    // `Date.UTC` normaliza el mes 0 a diciembre del año anterior.
+    const previousStart = zonedWallClockToUtc(year, month - 1, 1, 0, 0, 0, 0, tz);
+    // Un mes anterior más corto termina donde empieza este.
+    const previousEnd = new Date(
+      Math.min(
+        previousStart.getTime() + (now.getTime() - monthStart.getTime()),
+        monthStart.getTime(),
+      ),
+    );
+    const [current, previous] = await Promise.all([
+      this.prisma.orders.count({ where: { created_at: { gte: monthStart, lte: now } } }),
+      this.prisma.orders.count({ where: { created_at: { gte: previousStart, lt: previousEnd } } }),
+    ]);
+    return computeGrowth(current, previous);
+  }
+
   async getStats(): Promise<OrderStatsDto> {
     // Auto-scoped
     const where: Prisma.ordersWhereInput = {};
@@ -8522,6 +8555,7 @@ export class OrdersService {
       completedOrders,
       cancelledOrders,
       refundedOrders,
+      ordersGrowthRate,
     ] =
       await Promise.all([
         this.prisma.orders.count({ where }),
@@ -8566,6 +8600,7 @@ export class OrdersService {
             state: 'refunded' as order_state_enum,
           },
         }),
+        this.ordersMonthGrowth(),
       ]);
 
     const averageOrderValue =
@@ -8579,6 +8614,7 @@ export class OrdersService {
       cancelled_orders: cancelledOrders,
       refunded_orders: refundedOrders,
       average_order_value: averageOrderValue,
+      orders_growth_rate: ordersGrowthRate,
     };
   }
 
