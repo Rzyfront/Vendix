@@ -1,0 +1,30 @@
+# Temporal: capturas del PR de QUI-1402. Se retira antes de unir.
+name: Capturas QUI-1402
+on:
+  push:
+    branches: [todo/dev-decision]
+permissions:
+  contents: read
+jobs:
+  capturas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - working-directory: apps/frontend
+        run: npx ng build --configuration development --browser src/capDecision.ts --ts-config tsconfig.cap.json --output-path "$RUNNER_TEMP/cap"
+      - run: npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright-core@1.56.0
+      - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node qui1402-capturas/cap.cjs "$RUNNER_TEMP/cap/browser" "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas
+          path: ${{ runner.temp }}/shots
+          retention-days: 3
