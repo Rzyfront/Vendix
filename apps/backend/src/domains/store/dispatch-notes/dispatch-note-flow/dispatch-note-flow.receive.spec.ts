@@ -1,4 +1,4 @@
-import { DispatchNoteFlowService } from './dispatch-note-flow.service';
+import { DispatchNoteFlowService, MAX_RECEIPTS_AT_ONCE } from './dispatch-note-flow.service';
 import { RequestContextService } from '@common/context/request-context.service';
 
 /** QUI-1396 — dos toques en «Recibir» no meten la mercancía dos veces. */
@@ -56,5 +56,25 @@ describe('DispatchNoteFlowService.receive — un solo ingreso por remisión', ()
 
     expect(eventEmitter.emitAsync).not.toHaveBeenCalled();
     expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+  });
+
+  it('muchas a la vez no ocupan todas las conexiones: las demás esperan turno y entran', async () => {
+    const { service, prisma, eventEmitter } = build(true);
+    let open = 0;
+    let most = 0;
+    prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => {
+      most = Math.max(most, ++open);
+      await new Promise((resolve) => setImmediate(resolve));
+      try {
+        return await fn(prisma);
+      } finally {
+        open--;
+      }
+    });
+
+    await Promise.all(Array.from({ length: 25 }, () => service.receive(7)));
+
+    expect(most).toBe(MAX_RECEIPTS_AT_ONCE);
+    expect(eventEmitter.emitAsync).toHaveBeenCalledTimes(25);
   });
 });
