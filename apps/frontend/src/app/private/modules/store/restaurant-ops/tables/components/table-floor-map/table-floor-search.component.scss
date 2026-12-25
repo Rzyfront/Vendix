@@ -1,0 +1,183 @@
+/*! ui-scale: off — acompaña al plano, que tiene medidas propias en px. */
+:host {
+  // Se distingue de la superficie en claro y en oscuro.
+  --search-tint: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface, #fff));
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 6;
+  display: block;
+  width: 320px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--color-surface, #fff);
+  color: var(--color-text-primary);
+  box-shadow: 0 18px 40px -14px rgba(15, 23, 42, 0.35), 0 0 0 1px var(--color-border, rgba(15, 23, 42, 0.07));
+}
+
+.bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 46px;
+  padding: 0 13px;
+  color: var(--color-text-secondary);
+}
+
+.glass { display: inline-flex; flex-shrink: 0; }
+
+// Los estilos globales de los campos dibujan recuadro, fondo y halo propios.
+.bar input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0 !important;
+  outline: none;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--color-text-primary);
+  caret-color: var(--color-primary);
+  // Menos de 16 px hace que el celular acerque la página.
+  font-size: 16px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+
+  &::placeholder {
+    color: var(--color-text-secondary);
+    font-size: 14px;
+    font-weight: 500;
+  }
+}
+
+// Con mouse o toque basta el cursor del campo; con teclado, también el contorno.
+:host-context([data-ui-keyboard]):focus-within {
+  box-shadow: 0 18px 40px -14px rgba(15, 23, 42, 0.35), 0 0 0 2px var(--color-ring, #3b82f6);
+}
+
+.count {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  &:empty { display: none; }
+}
+
+.clear {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 99px;
+  background: var(--search-tint);
+  color: inherit;
+  cursor: pointer;
+
+  // Área de toque de 44 px.
+  &::after {
+    content: '';
+    position: absolute;
+    inset: -10px;
+  }
+  &.is-empty { display: none; }
+}
+
+.list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.row {
+  --row-color: var(--color-error);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  border-top: 1px solid var(--color-border, #f1f5f9);
+  cursor: pointer;
+
+  // Los mismos colores de la mesa en el plano.
+  &[data-tone='available'] { --row-color: var(--color-success); }
+  &[data-tone='reserved'] { --row-color: var(--color-warning); }
+  &[data-tone='cleaning'] { --row-color: rgb(var(--color-muted-rgb)); }
+  &[data-tone='deliver'] { --row-color: var(--color-purple-500, #a855f7); }
+  &[data-tone='charge'] { --row-color: var(--color-info); }
+  &[data-tone='paid'] { --row-color: #14b8a6; }
+  &[data-tone='credit'] { --row-color: var(--color-text-secondary); }
+
+  &:hover,
+  &.is-active { background: var(--search-tint); }
+
+  strong {
+    flex-shrink: 0;
+    margin-left: auto;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tone {
+  flex-shrink: 0;
+  width: 11px;
+  height: 30px;
+  border-radius: 99px;
+  background: var(--row-color);
+}
+
+.who {
+  min-width: 0;
+  line-height: 1.25;
+
+  b,
+  span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  b { font-size: 14.5px; font-weight: 700; }
+  span { color: var(--color-text-secondary); font-size: 12px; font-weight: 550; }
+}
+
+.none {
+  margin: 0;
+  padding: 12px 13px;
+  border-top: 1px solid var(--color-border, #f1f5f9);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+// En un plano angosto (celular, media pantalla) es una lupa hasta que se toca.
+@container floor (max-width: 599px) {
+  :host {
+    top: 12px;
+    left: 10px;
+    width: calc(100% - 20px);
+  }
+
+  :host(.is-open) .clear.is-empty { display: inline-flex; }
+
+  :host(:not(.is-open)) {
+    width: 46px;
+
+    .bar { justify-content: center; padding: 0; }
+    .count { display: none; }
+    // Invisible pero encima de la lupa: tocarla es tocar el campo.
+    input[type='text'] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+    }
+  }
+}
