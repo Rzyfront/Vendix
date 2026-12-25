@@ -59,6 +59,8 @@ const READERS = {
   ],
   // Lanza el ejecutor de su misma carpeta.
   [`${AI}/sandbox/sandbox-client.service.ts`]: [`${AI}/sandbox/**`],
+  // Arma los Excel grandes en otro hilo, con el ejecutor de su misma carpeta.
+  'apps/backend/src/common/reports/report-worker.ts': ['apps/backend/src/common/reports/**'],
   // Certificados temporales del equipo, nada del repositorio.
   'apps/backend/src/domains/store/invoicing/providers/dian-direct/dian-soap.client.ts': [],
   // Importador.
