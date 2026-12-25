@@ -330,7 +330,7 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
 
     const workbook = await sheetsOf(file.buffer);
     const rows = rowsOf(workbook, 'Filas con error');
-    expect(rows[0]).toEqual(['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado']);
+    expect(rows[0]).toEqual(['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código para soporte', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado']);
     expect(rows).toHaveLength(4);
     expect(rows[1].slice(0, 8)).toEqual([
       'Inventario', 'inventario-****.xlsx · Ajustes · fila 5', '77:s1:5', 'SKU', `'=HYPERLINK("http://x")`,
@@ -338,10 +338,10 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     ]);
     expect(rows[1][9]).toBe('Con error');
     // A code without a text of its own leaves «Detalle» empty: «Mensaje» already says it.
-    expect(rows[2].slice(2, 6)).toEqual(['77:s1:5', 'quantity', -5, 'IMPORT_ROW_RELATION_MISSING']);
+    expect(rows[2].slice(2, 6)).toEqual(['77:s1:5', 'Cantidad', -5, 'IMPORT_ROW_RELATION_MISSING']);
     expect(rows[2][6] ?? null).toBeNull();
     expect(workbook.getWorksheet('Filas con error')!.getCell('E3').type).toBe(ValueType.Number);
-    expect(rows[3].slice(0, 6)).toEqual(['Clientes', 'clientes.xlsx · Hoja1 · fila 3', '91:s1:3', 'email', "'@SUM(", 'IMPORT_ROW_INVALID']);
+    expect(rows[3].slice(0, 6)).toEqual(['Clientes', 'clientes.xlsx · Hoja1 · fila 3', '91:s1:3', 'Correo', "'@SUM(", 'IMPORT_ROW_INVALID']);
     expect(rows[3][9]).toBe('Excluida');
     for (const row of rows.slice(1)) {
       expect(row[2]).toEqual(expect.any(String));
@@ -386,6 +386,8 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
       'Revisa este registro: la carga se interrumpió mientras se creaba',
       null,
     ]);
+    // The only code of the file is the one of the catalog, in its own column and named as such (u2-08).
+    expect(rows.every((r) => /^IMPORT_/.test(r[5]))).toBe(true);
     for (const row of rows) for (const cell of [row[3], row[6], row[7]]) expect(String(cell ?? '')).not.toMatch(/^[a-z]+(_[a-z]+)*$|^IMPORT_/);
   });
 

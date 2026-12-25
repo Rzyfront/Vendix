@@ -8,7 +8,7 @@ import { importOutcomeReasonText, importRowIssueText, importStockReasonText } fr
 describe('motivos de una fila (u5-04a)', () => {
   const GENERIC = 'La fila tenía un error y no se cargó.';
 
-  it.each(['price_invalid', 'invalid_price', 'barcode_in_use', 'IMPORT_ROW_INTERRUPTED', 'required', 'email_in_use', 'not_found'])(
+  it.each(['price_invalid', 'invalid_price', 'invalid_type', 'invalid_row', 'barcode_in_use', 'tax_id_other_supplier', 'tax_id_repeated_in_file', 'IMPORT_ROW_INTERRUPTED', 'required', 'email_in_use', 'not_found'])(
     '%s tiene texto propio, no el genérico',
     (code) => {
       const text = importOutcomeReasonText('error', code);
@@ -17,6 +17,10 @@ describe('motivos de una fila (u5-04a)', () => {
       expect(text).not.toContain(code);
     },
   );
+
+  it('un precio negativo es un número: el motivo dice desde cuánto vale', () => {
+    expect(importOutcomeReasonText('error', 'invalid_price')).toContain('mayor o igual a 0');
+  });
 
   it('un registro interrumpido dice lo mismo que su fila', () => {
     expect(importOutcomeReasonText('error', 'IMPORT_ROW_INTERRUPTED')).toBe(IMPORT_APPLY_INTERRUPTED.message);

@@ -30,7 +30,7 @@ const STORE = 7;
 const AUTHOR = 42;
 const PUBLIC_ID = '0b1e8a52-6a3c-4c7e-9d3a-2f1c7c1d9e01';
 
-function build(run: Record<string, any> = {}) {
+function build(run: Record<string, any> = {}, repeated: string[] = []) {
   const row = {
     id: 500,
     public_id: PUBLIC_ID,
@@ -50,6 +50,12 @@ function build(run: Record<string, any> = {}) {
     import_runs: {
       updateMany: jest.fn(async () => ({ count: 1 })),
       findFirst: jest.fn(async ({ where }: any) => (where.id === row.id && where.store_id === row.store_id ? { ...row } : null)),
+    },
+    /** Codes of the repeated rows of the run. */
+    import_row_outcomes: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        where.run_id === row.id && where.store_id === row.store_id && repeated.some((code) => where.failure_code.in.includes(code)) ? { run_id: row.id } : null,
+      ),
     },
     // `SET vex_row_reservation = NULL … RETURNING prev` of the real statement.
     $queryRaw: jest.fn(async () => {
@@ -258,6 +264,14 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
     const [sent] = dispatcher.notify.mock.calls[0] as any[];
     expect(sent.body).toBe('No había nada nuevo: todo ya estaba en tu tienda.');
+  });
+
+  it.each(['possible_duplicate', 'exists_other_store'])('con filas %s no dice que todo ya estaba en la tienda (u5-04a)', async (code) => {
+    const tally = { total: { received: 40, outcomes: { existing: 40 } } };
+    const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 40, errors: 0 }, tally }, ['already_exists', code]);
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe('No se cargó nada: lo que trae el archivo ya existe, está en otra tienda tuya o es un posible repetido.');
   });
 
   it('con 0 cargados: «todo ya estaba» solo cuando de verdad estaba todo', () => {

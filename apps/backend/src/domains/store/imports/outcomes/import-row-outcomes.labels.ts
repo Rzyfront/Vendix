@@ -24,7 +24,7 @@ export const IMPORT_TALLY_NEEDS_ANALYSIS =
 const ERROR_TEXTS: Readonly<Record<string, string>> = {
   // Precio y cantidades
   price_invalid: 'El precio no es un número válido.',
-  invalid_price: 'El precio no es un número válido.',
+  invalid_price: 'El precio no es válido: debe ser un número mayor o igual a 0.',
   price_required: 'La fila no trae precio.',
   invalid_cost: 'El costo no es un número válido.',
   invalid_stock: 'La cantidad en inventario no es válida.',
@@ -44,10 +44,14 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   name_or_document_required: 'Falta el nombre o el documento.',
   invalid_dv: 'El dígito de verificación no es válido.',
   nit_dv_mismatch: 'El dígito de verificación no corresponde al NIT.',
+  // Proveedores
+  tax_id_other_supplier: 'El NIT ya es de otro proveedor de la tienda.',
+  tax_id_repeated_in_file: 'Otra fila del archivo trae el mismo NIT con otro código.',
   // Cualquier columna
   required: 'Falta un dato obligatorio.',
   invalid: 'Un dato de la fila no es válido.',
-  invalid_type: 'Un dato de la fila no es del tipo que pide la columna.',
+  invalid_row: 'La fila tenía datos por corregir en Revisar.',
+  invalid_type: 'Un dato no es del tipo que pide su columna: por ejemplo, un precio o una cantidad con letras.',
   invalid_enum: 'Un dato de la fila no es una de las opciones permitidas.',
   too_long: 'Un texto de la fila es más largo de lo permitido.',
   // Durante la carga

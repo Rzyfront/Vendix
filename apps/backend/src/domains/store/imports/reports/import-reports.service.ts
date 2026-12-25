@@ -289,7 +289,7 @@ export class ImportReportsService {
     const sheets: ImportReportSheet[] = [
       {
         name: 'Filas con error',
-        headers: ['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado'],
+        headers: ['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código para soporte', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado'],
         widths: [20, 36, 24, 18, 20, 28, 26, 48, 36, 22],
         rows,
       },
