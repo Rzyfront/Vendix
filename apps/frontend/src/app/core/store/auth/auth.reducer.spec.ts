@@ -147,3 +147,32 @@ describe('authReducer · asistencia de la tienda (QUI-1375)', () => {
     expect(again.store_settings?.attendance?.enabled).toBeTrue();
   });
 });
+
+describe('authReducer startMenuSynced (QUI-1395)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const preference = { home: '/admin/pos', favorites: ['/admin/products'] };
+
+  it('cambia solo inicio y favoritos, y queda guardado en la sesión', () => {
+    const next = authReducer(
+      {
+        ...initialAuthState,
+        user: { id: 1 } as any,
+        tokens: { access_token: 'a', refresh_token: 'r' } as any,
+        user_settings: { app_type: 'STORE_ADMIN', config: { panel_ui: { x: 1 } } },
+      },
+      AuthActions.startMenuSynced({ preference }),
+    );
+    const expected = {
+      app_type: 'STORE_ADMIN',
+      config: { panel_ui: { x: 1 }, start_menu: { STORE_ADMIN: preference } },
+    };
+    expect(next.user_settings).toEqual(expected);
+    expect(JSON.parse(localStorage.getItem('vendix_auth_state')!).user_settings).toEqual(expected);
+  });
+
+  it('sin sesión no hace nada', () => {
+    expect(authReducer(initialAuthState, AuthActions.startMenuSynced({ preference }))).toBe(initialAuthState);
+  });
+});

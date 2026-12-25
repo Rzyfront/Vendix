@@ -31,6 +31,14 @@ Authorization prefilters (entries without own key: `/admin/settings/users`, `/ad
 
 Unmapped leaf (no `moduleKeyMap`, no children) is dropped by `filterItemsRecursive` while `diagnose()` reports it visible. Intentionally key-less entries: `alwaysVisible: true` + gate in `passesAuthorizationGates()` (as `/admin/settings/vexi`).
 
+## Home screen, favorites and compact menu (QUI-1395)
+
+Per person, never permissions. `user_settings.config.start_menu.STORE_ADMIN` (`PUT auth/settings/start-menu`; `PUT auth/settings` ignores the key) holds routes of the menu. `StartMenuService` + pure functions in `core/utils/start-menu.util.ts` read the ALREADY FILTERED tree (`filteredTree$`), so they never show or open a hidden module.
+
+- Only landing on `/admin` uses the home screen (`firstActiveModuleRedirectGuard`); the target then runs its own guards. Guard fallbacks keep using `firstActiveModuleRoute`. A home refused by its guard falls back after 3 attempts.
+- The sidebar gets favorites in its own input (`[favorites]`), outside `menuItems`.
+- `MenuCompactService` (localStorage, per user and device) drives `[collapsed]` in the three admin layouts; opening a group uses `expandForNow()` and does not change the choice.
+
 ## Module catalog — key, not label
 
 The sidebar joins `allMenuItems` ↔ `APP_MODULES` ↔ `PANEL_UI_FALLBACK` by Spanish label, and labels collide ("Inventario", "Productos", "Clientes", "Reseñas", "Compras", "Ventas", "Resumen", "Financiero", "Contabilidad", "Nómina"). `resolveStoreModule()`: exact key → exact label (single hit) → single substring hit → `null` on ambiguity (intended).

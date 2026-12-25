@@ -12,6 +12,7 @@ import type {
   OrganizationFiscalScope,
   OrganizationOperatingScope,
 } from '../../models/organization.model';
+import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { resolveFiscalScope, type FiscalArea } from '../../models/fiscal-status.model';
 
 import { industriesSupportIngredients } from '../../../shared/constants/industry-modules.constant';
@@ -706,6 +707,11 @@ export class AuthFacade {
 
   setDefaultPanelUi(default_panel_ui: Record<string, Record<string, boolean>>): void {
     this.store.dispatch(AuthActions.setDefaultPanelUi({ default_panel_ui }));
+  }
+
+  /** QUI-1395: pantalla de inicio y favoritos de la cuenta. */
+  startMenuSynced(preference: StartMenuPreference): void {
+    this.store.dispatch(AuthActions.startMenuSynced({ preference }));
   }
 
   /**

@@ -15,6 +15,7 @@ import {
 } from '../../../shared/components/sidebar/sidebar.component';
 import { HeaderComponent } from '../../../shared/components/header/header.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { MenuCompactService } from '../../../core/services/menu-compact.service';
 // S1.2 — SubscriptionBannerComponent removed from ORG_ADMIN. The banner is
 // store-scoped only; org-level renders would either flash stale data or show
 // the wrong tienda's status.
@@ -93,7 +94,7 @@ export { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-menu-items';
         [showVlink]="showPublicLink()"
         [domainHostname]="organizationDomainHostname()"
         [collapsed]="sidebarCollapsed()"
-        (expandSidebar)="toggleSidebar()"
+        (expandSidebar)="menuCompact.expandForNow()"
       >
       </app-sidebar>
 
@@ -199,7 +200,9 @@ export class OrganizationAdminLayoutComponent {
   );
 
   // --- Local state signals ---
-  readonly sidebarCollapsed = signal(false);
+  /** QUI-1395: amplio o compacto, recordado en este equipo. */
+  protected readonly menuCompact = inject(MenuCompactService);
+  readonly sidebarCollapsed = this.menuCompact.collapsed;
   readonly stores = signal<StoreListItem[]>([]);
   readonly isLoadingStores = signal(false);
 
@@ -405,7 +408,7 @@ export class OrganizationAdminLayoutComponent {
     if (this.sidebarRef?.isMobile()) {
       this.sidebarRef.toggleSidebarState();
     } else {
-      this.sidebarCollapsed.update((v) => !v);
+      this.menuCompact.toggle();
     }
   }
 

@@ -510,6 +510,21 @@ export const authReducer = createReducer(
 
   on(AuthActions.markPanelUiSeenFailure, (state) => state),
 
+  // QUI-1395: solo cambia inicio y favoritos; el resto de la config queda.
+  on(AuthActions.startMenuSynced, (state, { preference }) => {
+    if (!state.user) return state;
+    const currentSettings = state.user_settings || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: { ...(currentSettings.config || {}), start_menu: { STORE_ADMIN: preference } },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   // QUI-1286: solo reemplaza el mapa de banners; el resto de la config queda.
   on(AuthActions.bannerDismissalsSynced, (state, { banner_dismissals }) => {
     const currentSettings = state.user_settings || {};

@@ -372,6 +372,7 @@ jobs:
           src/domains/auth/strategies/jwt.strategy.spec.ts
           src/domains/auth/auth.service.spec.ts
           src/domains/auth/auth.controller.session-limit.spec.ts
+          src/domains/auth/auth.service.start-menu.spec.ts
           src/domains/auth/services/concurrent-sessions.service.spec.ts
           src/domains/store/security/store-security.service.spec.ts
           src/testing/permission-decorator-scan.spec.ts
@@ -1924,6 +1925,12 @@ jobs:
           --include='**/address-map-picker/address-map-picker.component.spec.ts'
           --include='**/settings/users/components/store-user-edit-modal.component.spec.ts'
           --include='**/my-profile/my-profile-sections.spec.ts'
+          --include='**/my-profile/my-profile-modal.component.spec.ts'
+          --include='**/my-profile/my-profile-start-menu.component.spec.ts'
+          --include='**/shared/components/sidebar/sidebar.favorites.spec.ts'
+          --include='**/core/utils/start-menu.util.spec.ts'
+          --include='**/core/services/start-menu.service.spec.ts'
+          --include='**/core/services/menu-compact.service.spec.ts'
           --include='**/store/settings/shipping/**/*.spec.ts'
           --include='**/settings/general/components/notice-recipients/notice-recipients.component.spec.ts'
           --include='**/store/pos/components/pos-session-detail-modal.component.spec.ts'

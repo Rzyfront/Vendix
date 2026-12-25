@@ -1,5 +1,6 @@
 import { createAction, props } from '@ngrx/store';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
+import type { StartMenuPreference } from '../../utils/start-menu.util';
 
 export const login = createAction(
   '[Auth] Login',
@@ -344,6 +345,12 @@ export const markPanelUiSeen = createAction(
 export const markPanelUiSeenSuccess = createAction(
   '[Auth] Mark Panel UI Seen Success',
   props<{ config: any }>(),
+);
+
+/** QUI-1395 · Pantalla de inicio y favoritos de la cuenta, solo en la sesión. */
+export const startMenuSynced = createAction(
+  '[Auth] Start Menu Synced',
+  props<{ preference: StartMenuPreference }>(),
 );
 
 /**
