@@ -1887,10 +1887,24 @@ export class TableSessionsService {
    * agrega un test que documente la decisión.
    */
   async closeSession(sessionId: number) {
-    const session = await this.findOne(sessionId);
+    // Solo lo que el cierre decide y avisa: la cuenta completa se arma una vez,
+    // al final, para la respuesta.
+    const session = await this.prisma.table_sessions.findFirst({
+      where: { id: sessionId },
+      select: {
+        store_id: true,
+        table_id: true,
+        order_id: true,
+        paid_at: true,
+        closed_at: true,
+      },
+    });
+    if (!session) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
+    }
     if (session.closed_at) {
       // Idempotent — return the existing closed session.
-      return session;
+      return this.findOne(sessionId);
     }
 
     // QUI-1313 — «No permitir cerrar mesa sin pago»: with the store flag on,
@@ -1926,15 +1940,18 @@ export class TableSessionsService {
       session.table_id,
       session.order_id,
     );
-    // QUI-1366 — sin mesa abierta, la barra vuelve a poder entregar lo ya listo.
-    if (session.order_id != null) {
-      await this.kitchenFireService.emitOpenDeliveryTicketsOfOrder(session.order_id);
-    }
+    const [view] = await Promise.all([
+      this.findOne(sessionId),
+      // QUI-1366 — sin mesa abierta, la barra vuelve a poder entregar lo ya listo.
+      session.order_id != null
+        ? this.kitchenFireService.emitOpenDeliveryTicketsOfOrder(session.order_id)
+        : undefined,
+    ]);
 
     this.logger.log(
       `Table session closed: session=${sessionId} table=${session.table_id} order=${session.order_id} (order state unchanged — see docblock)`,
     );
-    return this.findOne(sessionId);
+    return view;
   }
 
   /**
@@ -4294,6 +4311,8 @@ export class TableSessionsService {
         payload: { from_customer_id: priorCustomerId, to_customer_id: customerId },
       });
     }
+    // El plano muestra el nombre del cliente en la mesa.
+    this.tablesService.announceTableChanged(storeId, session.table_id);
 
     this.logger.log(
       `Table session customer ${

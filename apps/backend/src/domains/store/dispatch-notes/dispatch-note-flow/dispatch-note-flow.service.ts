@@ -583,7 +583,14 @@ export class DispatchNoteFlowService {
    * transfer_in, return for customer_return).
    */
   async receive(id: number) {
-    const dispatch_note = await this.getDispatchNote(id);
+    // QUI-1396 — aquí solo se usan columnas de la remisión; el detalle completo
+    // lo devuelve el `update` del final.
+    const dispatch_note = await this.prisma.dispatch_notes.findFirst({
+      where: { id },
+    });
+    if (!dispatch_note) {
+      throw new NotFoundException(`Remisión #${id} no encontrada`);
+    }
 
     this.validateTransition(
       dispatch_note.status as DispatchNoteStatus,

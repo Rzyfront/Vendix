@@ -81,6 +81,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
           provide: TablesService,
           useValue: {
             floorTables,
+            isReadingFloor: () => false,
             getFloorMap: () => of(null).pipe(tap(() => floorTables.set(floor))),
             getSession: () =>
               of({ id: 20, table_id: 2, order_id: 200, closed_at: null, order: { id: 200, order_items: [] } }),

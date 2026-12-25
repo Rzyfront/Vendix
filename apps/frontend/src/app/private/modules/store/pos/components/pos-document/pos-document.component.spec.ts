@@ -628,17 +628,32 @@ describe('Venta en tabla (QUI-1224)', () => {
     expect(localStorage.getItem(DOCUMENT_TIER_KEY)).toBeNull();
   });
 
+  /**
+   * El detector separa lector y persona por el tiempo entre teclas. Las pruebas
+   * marcan ese tiempo ellas mismas: con el real, un equipo cargado se pasaba de
+   * los 50 ms y la lectura parecía escrita a mano.
+   */
+  let keyClock = 0;
+  function readerKey(key: string): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    keyClock += 5;
+    Object.defineProperty(event, 'timeStamp', { value: keyClock });
+    return event;
+  }
   /** Teclea como un lector: seguido, y cada tecla escribe solo si el campo la deja. */
   function readInto(cell: HTMLInputElement, text: string): void {
     for (const key of [...text, 'Enter']) {
-      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      const event = readerKey(key);
       const allowed = cell.dispatchEvent(event);
       if (!allowed || key.length > 1) continue;
       cell.setRangeText(key, cell.selectionStart ?? 0, cell.selectionEnd ?? 0, 'end');
       cell.dispatchEvent(new Event('input', { bubbles: true }));
     }
   }
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 80));
+  const pause = () => {
+    keyClock += 80;
+    return new Promise((resolve) => setTimeout(resolve, 80));
+  };
 
   it('F8, 3 y Enter guarda la cantidad y suelta la celda; una lectura dentro no la cambia', async () => {
     const fixture = await mount(SaleHost);

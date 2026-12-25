@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { order_state_enum, Prisma } from '@prisma/client';
-import { Observable } from 'rxjs';
+import { Observable, ReplaySubject, type Subject } from 'rxjs';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -294,6 +294,11 @@ export const BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES: readonly string[] = [
   'cash_out',
 ];
 
+/** Sin respuesta de la IA en este tiempo, el intento se da por colgado. */
+const AI_SUMMARY_STALL_MS = 60_000;
+const AI_SUMMARY_STALLED_MESSAGE =
+  'La IA tardó demasiado en responder. Toca «Reintentar» para empezar de nuevo.';
+
 const isManualMovement = (movement: { type: string }): boolean =>
   BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES.includes(movement.type);
 
@@ -323,6 +328,8 @@ export interface CashRegisterClosedEvent {
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
+  /** QUI-1396 — resúmenes con IA generándose ahora, por tienda, caja y huella. */
+  private readonly liveSummaries = new Map<string, ReplaySubject<MessageEvent>>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -1245,7 +1252,40 @@ export class SessionsService {
   }
 
   async getSessionReport(session_id: number) {
-    const session = await this.findOne(session_id);
+    return this.buildSessionReport(await this.loadReportSession(session_id));
+  }
+
+  /**
+   * QUI-1396 — la sesión con lo que el reporte usa de verdad: de cada
+   * movimiento bastan tipo, valor y método (`findOne` trae además la persona y
+   * la orden de cada uno).
+   */
+  private async loadReportSession(session_id: number) {
+    const user = { select: { id: true, first_name: true, last_name: true } };
+    const session = await this.prisma.cash_register_sessions.findFirst({
+      where: { id: session_id },
+      // El cliente la omite por defecto: solo le sirve al resumen con IA.
+      omit: { ai_summary_fingerprint: false },
+      include: {
+        register: true,
+        opened_by_user: user,
+        closed_by_user: user,
+        movements: {
+          select: { type: true, amount: true, payment_method: true },
+          // El `id` desempata: con el mismo instante, la huella no puede variar.
+          orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+        },
+      },
+    });
+    if (!session) {
+      throw new NotFoundException('Sesión de caja no encontrada');
+    }
+    return session;
+  }
+
+  private async buildSessionReport(
+    session: Awaited<ReturnType<SessionsService['loadReportSession']>>,
+  ) {
     // QUI-1171 — con el cierre ciego activo, las ventas y totales por método
     // de una caja no cerrada no salen (cubre `GET :id/report` y el resumen IA
     // por SSE). Las sesiones cerradas se ven completas.
@@ -1984,7 +2024,18 @@ export class SessionsService {
     return this.prisma.withoutScope() as unknown as SessionProductSalesDb;
   }
 
-  streamClosingSummary(sessionId: number): Observable<MessageEvent> {
+  /**
+   * Resumen con IA del cierre, en vivo.
+   *
+   * QUI-1396 — si el cierre no cambió y ya hay uno guardado, se muestra ese sin
+   * llamar a la IA; `regenerate` pide uno nuevo. Mientras uno se genera, otra
+   * conexión a la misma caja (reconexión, doble toque) se une a él en vez de
+   * empezar otro. La generación sigue y se guarda aunque la persona cierre.
+   */
+  streamClosingSummary(
+    sessionId: number,
+    options: { regenerate?: boolean } = {},
+  ): Observable<MessageEvent> {
     // Capture request context before entering the Observable async callback,
     // because AsyncLocalStorage is lost inside the Observable's IIFE.
     const context = RequestContextService.getContext();
@@ -1992,99 +2043,41 @@ export class SessionsService {
     return new Observable<MessageEvent>((subscriber) => {
       const run = async () => {
         try {
-          const report = await this.getSessionReport(sessionId);
-          const variables = this.buildAISummaryVariables(report);
+          const session = await this.loadReportSession(sessionId);
+          const report = await this.buildSessionReport(session);
+          const fingerprint = this.aiSummaryFingerprint(report);
 
-          try {
-            // Try streaming first
-            let accumulatedText = '';
-            for await (const chunk of this.aiEngine.runStream(
-              'cash_register_closing_summary',
-              variables,
-            )) {
-              if (chunk.type === 'text' && chunk.content) {
-                accumulatedText += chunk.content;
-              }
+          const key = `${session.store_id}:${sessionId}:${fingerprint}`;
+          let live = this.liveSummaries.get(key);
 
-              if (chunk.type === 'done') {
-                const pendingOrdersSection =
-                  this.pendingOrdersSummarySection(report);
-                const fullSummary = `${accumulatedText}${pendingOrdersSection}`;
-                if (fullSummary) {
-                  await this.saveAiSummary(sessionId, fullSummary);
-                }
-                if (pendingOrdersSection) {
-                  subscriber.next({
-                    data: JSON.stringify({
-                      type: 'text',
-                      content: pendingOrdersSection,
-                    }),
-                    type: 'ai-chunk',
-                  } as MessageEvent);
-                }
-                subscriber.next({
-                  data: JSON.stringify(withoutClientCost(chunk)),
-                  type: 'ai-chunk',
-                } as MessageEvent);
-                subscriber.complete();
-                return;
-              }
-
-              if (chunk.type === 'error') {
-                subscriber.next({
-                  data: JSON.stringify(withoutClientCost(chunk)),
-                  type: 'ai-chunk',
-                } as MessageEvent);
-                subscriber.complete();
-                return;
-              }
-
-              subscriber.next({
-                data: JSON.stringify(withoutClientCost(chunk)),
-                type: 'ai-chunk',
-              } as MessageEvent);
-            }
+          // Si se está generando otro, manda ese: el guardado es el que reemplaza.
+          if (
+            !live &&
+            !options.regenerate &&
+            session.ai_summary &&
+            session.ai_summary_fingerprint === fingerprint
+          ) {
+            subscriber.next(
+              this.aiChunk({ type: 'text', content: session.ai_summary }),
+            );
+            subscriber.next(this.aiChunk({ type: 'done' }));
             subscriber.complete();
-          } catch {
-            // Fallback to non-streaming
-            try {
-              const result = await this.aiEngine.run(
-                'cash_register_closing_summary',
-                variables,
-              );
-              const pendingOrdersSection =
-                this.pendingOrdersSummarySection(report);
-              const fullSummary = `${result.content ?? ''}${pendingOrdersSection}`;
-              if (fullSummary) {
-                await this.saveAiSummary(sessionId, fullSummary);
-              }
-              subscriber.next({
-                data: JSON.stringify({ type: 'text', content: fullSummary }),
-                type: 'ai-chunk',
-              } as MessageEvent);
-              subscriber.next({
-                data: JSON.stringify(
-                  withoutClientCost({ type: 'done', usage: result.usage }),
-                ),
-                type: 'ai-chunk',
-              } as MessageEvent);
-              subscriber.complete();
-            } catch (fallbackError: any) {
-              subscriber.next({
-                data: JSON.stringify({
-                  type: 'error',
-                  error: fallbackError.message,
-                }),
-                type: 'ai-chunk',
-              } as MessageEvent);
-              subscriber.complete();
-            }
+            return;
           }
+
+          if (!live) {
+            live = new ReplaySubject<MessageEvent>();
+            this.liveSummaries.set(key, live);
+            void this.generateClosingSummary(
+              sessionId,
+              report,
+              fingerprint,
+              live,
+            ).finally(() => this.liveSummaries.delete(key));
+          }
+          subscriber.add(live.subscribe(subscriber));
         } catch (error: any) {
-          subscriber.next({
-            data: JSON.stringify({ type: 'error', error: error.message }),
-            type: 'ai-chunk',
-          } as MessageEvent);
+          subscriber.next(this.aiChunk({ type: 'error', error: error.message }));
           subscriber.complete();
         }
       };
@@ -2098,6 +2091,141 @@ export class SessionsService {
         run();
       }
     });
+  }
+
+  private aiChunk(chunk: Record<string, unknown>): MessageEvent {
+    return { data: JSON.stringify(chunk), type: 'ai-chunk' } as MessageEvent;
+  }
+
+  /** Huella de todo lo que decide el texto del resumen. */
+  private aiSummaryFingerprint(report: any): string {
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          this.buildAISummaryVariables(report),
+          this.pendingOrdersSummarySection(report),
+        ]),
+      )
+      .digest('hex');
+  }
+
+  /**
+   * Espera a la IA con plazo. Al vencerse aborta la llamada y falla enseguida,
+   * aunque el proveedor no atienda la cancelación.
+   */
+  private async withStallLimit<T>(
+    work: Promise<T>,
+    abort: AbortController,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(AI_SUMMARY_STALLED_MESSAGE));
+        abort.abort();
+      }, AI_SUMMARY_STALL_MS);
+    });
+    try {
+      return await Promise.race([work, stalled]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** El mismo flujo, con el plazo contado de nuevo en cada fragmento. */
+  private async *withoutStalls<T>(
+    source: AsyncGenerator<T>,
+    abort: AbortController,
+  ): AsyncGenerator<T> {
+    try {
+      while (true) {
+        const next = await this.withStallLimit(source.next(), abort);
+        if (next.done) return;
+        yield next.value;
+      }
+    } finally {
+      // Sin esperar: un proveedor colgado tampoco responde al cierre.
+      void source.return(undefined).catch(() => undefined);
+    }
+  }
+
+  /** Genera, guarda y publica en `live`. Nunca lanza: el error va en el canal. */
+  private async generateClosingSummary(
+    sessionId: number,
+    report: any,
+    fingerprint: string,
+    live: Subject<MessageEvent>,
+  ): Promise<void> {
+    const pendingOrdersSection = this.pendingOrdersSummarySection(report);
+    // Sin texto de la IA no hay resumen que reutilizar: se guarda sin huella.
+    const save = async (aiText: string) => {
+      const fullSummary = `${aiText}${pendingOrdersSection}`;
+      if (fullSummary) {
+        await this.saveAiSummary(
+          sessionId,
+          fullSummary,
+          aiText.trim() ? fingerprint : null,
+        );
+      }
+      return fullSummary;
+    };
+
+    const abort = new AbortController();
+    try {
+      const variables = this.buildAISummaryVariables(report);
+      try {
+        // Try streaming first
+        let accumulatedText = '';
+        for await (const chunk of this.withoutStalls(
+          this.aiEngine.runStream(
+            'cash_register_closing_summary',
+            variables,
+            undefined,
+            { signal: abort.signal },
+          ),
+          abort,
+        )) {
+          if (chunk.type === 'text' && chunk.content) {
+            accumulatedText += chunk.content;
+          }
+
+          if (chunk.type === 'done') {
+            await save(accumulatedText);
+            if (pendingOrdersSection) {
+              live.next(
+                this.aiChunk({ type: 'text', content: pendingOrdersSection }),
+              );
+            }
+          }
+
+          live.next(this.aiChunk({ ...withoutClientCost(chunk) }));
+          if (chunk.type === 'done' || chunk.type === 'error') break;
+        }
+      } catch (error) {
+        // Colgada: se avisa ya, sin otra espera.
+        if (abort.signal.aborted) throw error;
+        // Fallback to non-streaming
+        const result = await this.withStallLimit(
+          this.aiEngine.run(
+            'cash_register_closing_summary',
+            variables,
+            undefined,
+            { signal: abort.signal },
+          ),
+          abort,
+        );
+        const fullSummary = await save(result.content ?? '');
+        live.next(this.aiChunk({ type: 'text', content: fullSummary }));
+        live.next(
+          this.aiChunk({
+            ...withoutClientCost({ type: 'done', usage: result.usage }),
+          }),
+        );
+      }
+    } catch (error: any) {
+      live.next(this.aiChunk({ type: 'error', error: error.message }));
+    } finally {
+      live.complete();
+    }
   }
 
   private pendingOrdersSummarySection(report: any): string {
@@ -2536,6 +2664,7 @@ export class SessionsService {
   private async saveAiSummary(
     sessionId: number,
     summary: string,
+    fingerprint: string | null,
   ): Promise<void> {
     try {
       const context = RequestContextService.getContext();
@@ -2544,7 +2673,7 @@ export class SessionsService {
           id: sessionId,
           ...(context?.store_id ? { store_id: context.store_id } : {}),
         },
-        data: { ai_summary: summary },
+        data: { ai_summary: summary, ai_summary_fingerprint: fingerprint },
       });
       if (result.count !== 1) {
         this.logger.warn(

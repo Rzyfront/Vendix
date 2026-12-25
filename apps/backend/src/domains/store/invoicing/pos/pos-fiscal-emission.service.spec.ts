@@ -442,6 +442,99 @@ describe('PosFiscalEmissionService', () => {
     expect(writes).toBe(1);
   });
 
+  // QUI-1396: dos emisores piden la factura de la misma venta a la vez.
+  describe('el segundo toque', () => {
+    const draft = {
+      id: 88,
+      invoice_number: null,
+      status: 'draft',
+      transmission_status: null,
+      cufe: null,
+      pdf_url: null,
+      contingency_deadline: null,
+      created_at: new Date(),
+    };
+    const conflict = (code: any) => new VendixHttpException(code, 'otro emisor');
+    const expectNoFailureTrace = (ctx: ReturnType<typeof createService>) => {
+      expect(ctx.prisma.fiscal_operation_events.create).not.toHaveBeenCalled();
+      expect(ctx.retry_queue.recordBlocked).not.toHaveBeenCalled();
+    };
+
+    beforeEach(() => mockRequestContext({ organization_id: 10, store_id: 20 }));
+
+    it.each([
+      ['pending', draft],
+      ['issued', { ...draft, status: 'accepted', invoice_number: 'FE-88', cufe: 'abc' }],
+    ])('la factura nació en medio: responde `%s`, sin constancia de fallo ni alerta', async (state, winner) => {
+      const ctx = createService();
+      ctx.prisma.invoices.findFirst.mockResolvedValueOnce(null).mockResolvedValue(winner);
+      ctx.invoicing.createFromOrder.mockRejectedValue(conflict(ErrorCodes.INVOICING_CREATE_002));
+
+      const result = await ctx.service.emitForOrder(1);
+      await ctx.service.markAutoSendFailedAlert(1, result);
+
+      expect(result).toMatchObject({ state, invoice_id: 88 });
+      expect(result.created_invoice_id).toBeUndefined();
+      expect(ctx.invoice_flow.validate).not.toHaveBeenCalled();
+      expect(ctx.invoice_flow.send).not.toHaveBeenCalled();
+      expectNoFailureTrace(ctx);
+      expect(ctx.prisma.orders.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' } }),
+      );
+    });
+
+    it('otro emisor validó el borrador primero: responde cómo va', async () => {
+      const ctx = createService({
+        invoicing: { refreshOrderDraftPaymentMeans: jest.fn() },
+      });
+      ctx.prisma.invoices.findFirst
+        .mockResolvedValueOnce(draft)
+        .mockResolvedValueOnce(draft)
+        .mockResolvedValue({ ...draft, status: 'sent', invoice_number: 'FE-88' });
+      ctx.invoice_flow.validate.mockRejectedValue(conflict(ErrorCodes.INVOICING_STATUS_001));
+
+      expect((await ctx.service.emitForOrder(1)).state).toBe('pending');
+      expect(ctx.invoice_flow.send).not.toHaveBeenCalled();
+      expectNoFailureTrace(ctx);
+    });
+
+    it('otro emisor la está enviando a la DIAN: sigue en camino', async () => {
+      const ctx = createService();
+      ctx.invoice_flow.send.mockRejectedValue(conflict(ErrorCodes.FISCAL_SEND_IN_PROGRESS));
+
+      expect((await ctx.service.emitForOrder(1)).state).toBe('pending');
+      expectNoFailureTrace(ctx);
+    });
+
+    it.each([
+      ['pending', { transmission_status: 'accepted' }],
+      ['failed', { transmission_status: 'cancelled' }],
+      ['failed', { fiscal_transmission_id: 9 }],
+    ])('conflicto de envío: responde `%s` con %j', async (state, details) => {
+      const ctx = createService();
+      ctx.invoice_flow.send.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT, undefined, details),
+      );
+
+      expect((await ctx.service.emitForOrder(1)).state).toBe(state);
+      if (state === 'pending') expectNoFailureTrace(ctx);
+    });
+  });
+
+  it('la tienda que no emite se responde sin leer la venta', async () => {
+    const { service, prisma, invoicing } = createService();
+    prisma.invoices.findFirst.mockResolvedValue(null);
+    invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+      eligible: false,
+      reason: 'No emite',
+    });
+
+    expect((await service.getStatusForOrder(1)).state).toBe('not_applicable');
+    expect(invoicing.orderHasBillableLines).not.toHaveBeenCalled();
+    expect(prisma.fiscal_operation_events.findFirst).not.toHaveBeenCalled();
+    expect(invoicing.getPosInvoicingSettings).not.toHaveBeenCalled();
+  });
+
   it('(b) getStatusForOrder reporta `failed` leyendo la constancia, en vez de «Emitiendo…» para siempre', async () => {
     mockRequestContext({ organization_id: 10, store_id: 20 });
     const { service, prisma } = createService();
@@ -903,6 +996,33 @@ describe('PosFiscalEmissionService', () => {
       expect(invoicing.refreshOrderDraftPaymentMeans).toHaveBeenCalledWith(7, 1);
       expect(calls.slice(0, 2)).toEqual(['refresh', 'validate']);
       expect(invoice_flow.validate).toHaveBeenCalledWith(7);
+    });
+
+    it('does not recalculate the draft created in this same call, and reuses what validate() returned', async () => {
+      const validated = { ...draft, status: 'validated', invoice_number: 'FE-7' };
+      const getEmitReadiness = jest.fn().mockResolvedValue({ blockers: [] });
+      const { service, prisma, invoicing, invoice_flow } = createService({
+        invoicing: {
+          createFromOrder: jest.fn().mockResolvedValue({ id: 7 }),
+          refreshOrderDraftPaymentMeans: jest.fn(),
+        },
+        invoice_flow: {
+          validate: jest.fn().mockResolvedValue(validated),
+          getEmitReadiness,
+        },
+      });
+      prisma.invoices.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(draft)
+        .mockResolvedValueOnce(validated)
+        .mockResolvedValue({ ...validated, status: 'accepted' });
+
+      const result = await service.emitForOrder(1);
+
+      expect(result.state).toBe('issued');
+      expect(invoicing.refreshOrderDraftPaymentMeans).not.toHaveBeenCalled();
+      expect(getEmitReadiness).toHaveBeenCalledWith(7, validated);
+      expect(invoice_flow.send).toHaveBeenCalledTimes(1);
     });
 
     it('a refresh failure never stops the emission', async () => {

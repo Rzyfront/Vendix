@@ -160,8 +160,8 @@ describe('OrdersService', () => {
     dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
     lodging_folios: { findMany: jest.fn().mockResolvedValue([]) },
     // Release-854 follow-up — `findOne` expone `active_sales_invoice` vía
-    // `findActiveSalesInvoice` (helper compartido con la guarda de `update`).
-    // Default `null` en el beforeEach: ninguna orden de prueba tiene factura
+    // `loadOrderInvoiceFacts` (una lectura); la guarda de `update` usa `findFirst`.
+    // Default vacío en el beforeEach: ninguna orden de prueba tiene factura
     // de venta vigente salvo que un spec lo sobrescriba.
     invoices: { findFirst: jest.fn(), findMany: jest.fn() },
     order_financial_accounts: { findMany: jest.fn() },
@@ -2233,6 +2233,7 @@ describe('OrdersService', () => {
       mockPrismaService.invoices.findMany.mockResolvedValue([
         {
           id: 9,
+          invoice_type: 'sales_invoice',
           invoice_number: 'SETT9',
           status: 'draft',
           dian_status: 'not_applicable',
@@ -2248,12 +2249,8 @@ describe('OrdersService', () => {
       const include = mockPrismaService.orders.findFirst.mock.calls.at(-1)![0]
         .include;
       expect(include.invoices.where).toEqual({ financial_account_id: null });
-      // La guarda de titular ignora facturas de cuenta.
-      expect(mockPrismaService.invoices.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ financial_account_id: null }),
-        }),
-      );
+      // La factura de una cuenta no es la del titular.
+      expect(result.active_sales_invoice).toBeNull();
       expect(result.account_invoices).toEqual([
         {
           id: 9,
@@ -2881,6 +2878,37 @@ describe('OrdersService', () => {
       expect(mockPrismaService.audit_logs.findMany).toHaveBeenCalled();
       expect(result.legacy).toBe(true);
       expect(result.events).toBe(legacyLogs);
+    });
+
+    it('QUI-1396 — no arma el detalle completo y ancla la lectura a la tienda', async () => {
+      const ctx = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, user_id: 1, roles: ['owner'],
+      } as any);
+      const findOne = jest.spyOn(service, 'findOne');
+      (service as any).orderHistoryService = { listForOrder: jest.fn().mockResolvedValue([]) };
+      mockPrismaService.audit_logs.findMany.mockResolvedValue([]);
+
+      await service.getTimeline(700);
+
+      expect(findOne).not.toHaveBeenCalled();
+      const args = mockPrismaService.orders.findFirst.mock.calls.at(-1)![0];
+      expect(args.where).toEqual({ id: 700, store_id: 1 });
+      expect(Object.keys(args.select)).toEqual(['id', 'lodging_folio']);
+      expect(
+        args.select.lodging_folio.select.reservation.select.deposits.where,
+      ).toEqual({ store_id: 1 });
+      findOne.mockRestore();
+      ctx.mockRestore();
+    });
+
+    it('QUI-1396 — una orden que no es de la tienda se rechaza igual que en el detalle', async () => {
+      (service as any).orderHistoryService = {
+        listForOrder: jest.fn().mockResolvedValue([{ id: 1, event_type: 'order_created' }]),
+      };
+      mockPrismaService.orders.findFirst.mockResolvedValue(null);
+      await expect(service.getTimeline(404)).rejects.toMatchObject({
+        errorCode: 'ORD_FIND_001',
+      });
     });
 
     it('falls back to legacy when OrderHistoryService did not resolve (@Optional with no DI provider)', async () => {

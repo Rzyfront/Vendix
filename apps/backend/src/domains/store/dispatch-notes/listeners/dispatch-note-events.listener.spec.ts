@@ -426,6 +426,9 @@ describe('DispatchNoteEventsListener — handleReceived → recepción de OC por
           typeof row[key] === 'string' && row[key].includes(cond.contains)
         );
       }
+      if (cond && typeof cond === 'object' && 'gte' in cond) {
+        return row[key] != null && row[key] >= cond.gte;
+      }
       return row[key] === cond;
     });
 
@@ -751,6 +754,7 @@ describe('DispatchNoteEventsListener — handleReceived → recepción de OC por
     // parte del contrato.
     prismaMock.inventory_movements.rows.push({
       id: 77,
+      organization_id: 1,
       notes: 'Purchase receipt remisión #12 [DN-RCP#12]',
     });
     prismaMock.purchase_order_items.rows.push(poLine(501, 1));
@@ -777,6 +781,27 @@ describe('DispatchNoteEventsListener — handleReceived → recepción de OC por
       items: [{ id: 501, quantity_received: 3 }],
       notes: RECEIPT_NOTES,
     });
+  });
+
+  it.each([
+    ['del mismo día', new Date('2026-12-20T15:00:00Z')],
+    ['sin fecha', null],
+  ])('(j2) QUI-1396: re-disparo con un movimiento propio %s ⇒ no vuelve a mover stock', async (_label, created_at) => {
+    prismaMock.inventory_movements.rows.push({
+      id: 78,
+      organization_id: 1,
+      created_at,
+      notes: `Purchase receipt remisión #${NOTE_ID} [DN-RCP#${NOTE_ID}]`,
+    });
+    const note = buildPoReceiptNote([buildItem()], {
+      purchase_order_id: null,
+      created_at: new Date('2026-12-20T14:00:00Z'),
+    });
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+
+    await listener.handleReceived(receivedEvent(note));
+
+    expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
   });
 
   it('(k) colisión de substring en purchase_order_receptions (`remisión #12`) NO salta la delegación de la remisión #1', async () => {
