@@ -46,6 +46,18 @@ export function cashSessionRefundsWhere(
   };
 }
 
+/** How the note of a refund left by cancelling its order begins. */
+export const CANCELLATION_REFUND_NOTES = [
+  'Cancelación; pagos en efectivo',
+  'Cancelación ADR-13;',
+] as const;
+
+/** Cash movement of a cancelled order. Its refund does not say the session. */
+export const CANCELLATION_CASH_OUT = {
+  reference: 'order_cancelled',
+  payment_method: 'cash',
+} as const;
+
 /** QUI-1171 — mensaje al pedir el reporte de una caja abierta en cierre ciego. */
 export const BLIND_CLOSE_OPEN_REPORT_MESSAGE =
   'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';

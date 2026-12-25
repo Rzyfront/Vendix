@@ -202,6 +202,11 @@ describe('QUI-1378 · bloque del cierre', () => {
     expect(block(true).in_both).toBe(1);
     // One product cancelled and another one refunded: nothing is repeated.
     expect(block(false).in_both).toBe(0);
+    // Refunded in full and then cancelled: the cancellation is worth $0.
+    const refunded_first = buildCloseReversals(
+      { rows: [row({ whole_order: true, amount: 0 }), row({ key: 'refund:1', kind: 'refund' })], sales: sales() }, [], true,
+    )!;
+    expect(refunded_first.in_both).toBe(0);
   });
 
   it('un motivo larguísimo se recorta', () => {

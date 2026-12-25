@@ -272,7 +272,10 @@ export function buildCloseReversals(
       ...moneyOut(movements, cancellations, refunds),
       never_entered: neverEntered(cancellations, data.sales),
     },
-    in_both: countOrders(cancellations.filter((r) => r.whole_order && refunded.has(r.order_id))),
+    // Refunded first and then cancelled adds nothing: there is nothing to repeat.
+    in_both: countOrders(
+      cancellations.filter((r) => r.whole_order && r.amount !== 0 && refunded.has(r.order_id)),
+    ),
     unexplained: {
       count: unexplained.length,
       total: total(unexplained.map((r) => r.amount)),

@@ -272,6 +272,9 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
         text-underline-offset: 2px;
         cursor: pointer;
       }
+      @media (max-width: 639px) {
+        .crv-link { display: inline-flex; align-items: center; min-height: 44px; }
+      }
       .crv-underline { text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
       .crv-alert,
       .crv-toggle {

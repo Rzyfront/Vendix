@@ -10,6 +10,8 @@ export interface SessionWindow {
 /** Cash sessions an order went through. */
 export interface OrderSessions {
   origin: number | null;
+  /** Session the cash of the cancellation left from, even if it opened later. */
+  paid_out_in: number | null;
   /** Sessions that gave money back because of the cancellation. */
   cancelled_in: number[];
   collected_in: number[];
@@ -18,21 +20,24 @@ export interface OrderSessions {
 /**
  * QUI-1378 — cash session a cancellation belongs to; `null` = nothing says so.
  *
- * Always a session that was open at that moment, and only one, so the closings
- * of a day never count the same cancellation twice. In order: where the money
- * went out, the one of the person who cancelled, the one the order comes from,
- * the only one open. With several open and no link it is not guessed.
+ * Only one, so the closings of a day never count the same cancellation twice.
+ * The cash can leave in a later session, when nobody had one open to give it
+ * back: the order goes there, next to its money. Otherwise it is always a
+ * session open at that moment. In order: where the money went out, the one of
+ * the person who cancelled, the one the order comes from, the only one open. With several open and no link it is not guessed.
  */
 export function sessionOfCancellation(
   row: Pick<ReversalRow, 'at' | 'order_id' | 'person' | 'tags' | 'whole_order'>,
   sessions: readonly SessionWindow[],
   orders: ReadonlyMap<number, OrderSessions>,
 ): number | null {
+  const order = orders.get(row.order_id);
+  if (row.whole_order && order?.paid_out_in != null) return order.paid_out_in;
+
   const open = sessions.filter(
     (s) => s.opened_at <= row.at && (!s.closed_at || row.at <= s.closed_at),
   );
   const isOpen = (id: number | null) => id !== null && open.some((s) => s.id === id);
-  const order = orders.get(row.order_id);
 
   if (row.whole_order) {
     const paidOut = order?.cancelled_in.find(isOpen);

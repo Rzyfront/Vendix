@@ -11,7 +11,7 @@ const row = (extra: object = {}) => ({
   at: t('12:00'), order_id: 1, person: support, tags: [], whole_order: false, ...extra,
 });
 const links = (extra: Partial<OrderSessions>) =>
-  new Map([[1, { origin: null, cancelled_in: [], collected_in: [], ...extra }]]);
+  new Map([[1, { origin: null, paid_out_in: null, cancelled_in: [], collected_in: [], ...extra }]]);
 const none = new Map<number, OrderSessions>();
 
 /** Two cashiers at the same time. */
@@ -21,6 +21,15 @@ describe('QUI-1378 · a qué sesión de caja pertenece una cancelación', () => 
   it('una orden cobrada y cancelada va a la caja de donde salió el dinero', () => {
     const paidOut = links({ origin: 1, collected_in: [1], cancelled_in: [2] });
     expect(sessionOfCancellation(row({ whole_order: true, person: ana }), both, paidOut)).toBe(2);
+  });
+
+  it('si el efectivo salió en un turno que abrió después, la orden va a ese turno', () => {
+    const shifts = [session(1, 7, '08:00', '18:00'), session(2, 99, '17:00', null)];
+    const order = links({ origin: 1, collected_in: [1], cancelled_in: [2], paid_out_in: 2 });
+    expect(sessionOfCancellation(row({ whole_order: true }), shifts, order)).toBe(2);
+    expect(sessionOfCancellation(row({ whole_order: true }), [shifts[0]], order)).toBe(2);
+    // A product cancelled earlier, by itself, stays in the shift it happened in.
+    expect(sessionOfCancellation(row(), shifts, order)).toBe(1);
   });
 
   it('un producto cancelado va a la caja de quien lo canceló', () => {
