@@ -178,7 +178,8 @@ export class OauthEngine {
   private asIssuer(req: IncomingMessage): IncomingMessage {
     const { protocol, host } = new URL(this.options.issuer);
     req.headers['x-forwarded-proto'] = protocol.slice(0, -1);
-    req.headers['x-forwarded-host'] = host;
+    // No lee el tenant: escribe un valor fijo.
+    req.headers['x-forwarded-host'] = host; // host-audit:ignore QUI-1385
     return req;
   }
 
