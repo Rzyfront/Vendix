@@ -34,6 +34,7 @@ import {
   planWorkday,
   scheduleProblems,
   StaffMember,
+  WorkdayPlan,
 } from './attendance-rules';
 import {
   CreateExclusionDto,
@@ -262,7 +263,14 @@ export class AttendanceSettingsService {
     return this.exclusions(actor);
   }
 
-  /** Lleva las reglas nuevas a la jornada abierta, sin tocar las pasadas. */
+  /**
+   * Lleva las reglas nuevas a la jornada abierta, sin tocar las pasadas.
+   *
+   * Pasada la hora de entrada, el día ya se califica con el horario y la
+   * tolerancia que regían: un cambio no vuelve «a tiempo» a quien iba tarde. Si
+   * cambia la hora de entrada o el día laboral, a quien falta por marcar no se
+   * le juzga; lo ya calificado, ausencias incluidas, se conserva.
+   */
   private async applyToCurrent(
     tx: AttendanceTx,
     after: AttendanceStore,
@@ -270,12 +278,20 @@ export class AttendanceSettingsService {
     now: Date,
   ): Promise<void> {
     if (!after.config) return;
+    // Se cerró la entrada: quien no marcó ya aparece ausente.
+    const settled =
+      !workday.is_partial &&
+      !!workday.roster_at &&
+      !!workday.mark_until_at &&
+      now > workday.mark_until_at;
     if (!after.enabled) {
       // Apagada a mitad de jornada: ese día no deja ausencias.
-      await tx.attendance_workdays.update({
-        where: { id: workday.id },
-        data: { is_partial: true },
-      });
+      if (!settled) {
+        await tx.attendance_workdays.update({
+          where: { id: workday.id },
+          data: { is_partial: true },
+        });
+      }
       return;
     }
     const date = dateOnlyString(workday.work_date);
@@ -286,24 +302,47 @@ export class AttendanceSettingsService {
     } = planWorkday(date, after.config.rules, after.tz);
     // Si con las reglas nuevas esta jornada ya habría terminado, sigue como
     // estaba y las reglas nuevas empiezan en la siguiente.
-    if (plan.ends_at > now) {
-      const expected = plan.expected_start_at;
-      const sameStart =
-        !workday.is_partial &&
-        workday.expected_start_at?.getTime() === expected?.getTime();
-      await tx.attendance_workdays.update({
-        where: { id: workday.id },
-        data: {
-          ...plan,
-          // Se cambió la hora de entrada y la nueva ya pasó: a quien falta
-          // por marcar no se le juzga el día.
-          is_partial: !!expected && now > expected && !sameStart,
-          // Si aún no llega, la lista se toma cuando llegue.
-          ...(!!expected && expected > now && { roster_at: null }),
-        },
-      });
-      await this.rescheduleClosings(tx, workday.id, plan, now);
+    if (plan.ends_at <= now) return;
+    await tx.attendance_workdays.update({
+      where: { id: workday.id },
+      data: this.rulesForToday(workday, plan, settled, now),
+    });
+    await this.rescheduleClosings(tx, workday.id, plan, now);
+  }
+
+  private rulesForToday(
+    workday: attendance_workdays,
+    plan: Omit<WorkdayPlan, 'work_date' | 'starts_at'>,
+    settled: boolean,
+    now: Date,
+  ): Prisma.attendance_workdaysUpdateInput {
+    const expected = plan.expected_start_at;
+    // `roster_at` recuerda que ya hubo una hora de entrada hoy, aunque después
+    // se haya movido. En un día parcial sin ella, la hora guardada no calificó a
+    // nadie: corregirla a tiempo devuelve la calificación del día.
+    const started =
+      !!workday.roster_at ||
+      (!workday.is_partial &&
+        !!workday.expected_start_at &&
+        workday.expected_start_at <= now);
+    if (!started) {
+      return { ...plan, is_partial: !!expected && now > expected };
     }
+    const sameStart =
+      !workday.is_partial &&
+      workday.expected_start_at?.getTime() === expected?.getTime();
+    if (sameStart) {
+      return { ...plan, tolerance_minutes: workday.tolerance_minutes };
+    }
+    if (settled) {
+      const { ends_at, auto_close_hours } = plan;
+      return { ends_at, auto_close_hours };
+    }
+    return {
+      ...plan,
+      is_partial: true,
+      roster_at: workday.roster_at ?? now,
+    };
   }
 
   private async rescheduleClosings(

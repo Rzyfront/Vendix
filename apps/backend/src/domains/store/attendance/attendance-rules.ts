@@ -404,6 +404,149 @@ export function isScored(
 }
 
 // ---------------------------------------------------------------------------
+// ¿Llegó a tiempo?
+// ---------------------------------------------------------------------------
+
+export type RowStatus = 'on_time' | 'late' | 'absent' | 'pending' | 'unscored';
+
+/** Por qué una entrada no se calificó. */
+export type UnscoredReason =
+  | 'excluded'
+  | 'not_workday'
+  | 'activated_late'
+  | 'partial_day'
+  | 'new_person'
+  | 'not_listed';
+
+export interface Judgement {
+  status: RowStatus;
+  /** 0 si no se calificó, aunque la marca guarde otro valor. */
+  late_minutes: number;
+  unscored_reason: UnscoredReason | null;
+}
+
+/**
+ * Única respuesta a «¿llegó a tiempo?», para la ventana, el perfil, el tablero,
+ * el reporte y el Excel: «a tiempo» solo si la entrada se comparó con una hora.
+ */
+export function judge(input: {
+  record: {
+    user_id: number;
+    check_in_at: Date | null;
+    expected_start_at: Date | null;
+    late_minutes: number;
+  };
+  workday: {
+    is_workday: boolean;
+    is_partial: boolean;
+    expected_start_at: Date | null;
+    roster_at: Date | null;
+    roster_user_ids: number[];
+    starts_at: Date;
+    ends_at: Date;
+  };
+  excluded: boolean;
+  person_created_at: Date | null;
+  /** Último encendido de la asistencia. */
+  enabled_at: Date | null;
+}): Judgement {
+  const { record, workday, enabled_at, person_created_at } = input;
+  if (!record.check_in_at) {
+    return { status: 'absent', late_minutes: 0, unscored_reason: null };
+  }
+  const unscored = (unscored_reason: UnscoredReason): Judgement => ({
+    status: 'unscored',
+    late_minutes: 0,
+    unscored_reason,
+  });
+  if (input.excluded) return unscored('excluded');
+  if (record.expected_start_at) {
+    const { late_minutes } = record;
+    return {
+      status: late_minutes > 0 ? 'late' : 'on_time',
+      late_minutes,
+      unscored_reason: null,
+    };
+  }
+  if (!workday.is_workday) return unscored('not_workday');
+  const expected = workday.expected_start_at;
+  if (workday.is_partial) {
+    // Un encendido de otro día, o posterior a la marca, no la explica: se da el
+    // motivo general.
+    const activatedLate =
+      !!enabled_at &&
+      !!expected &&
+      enabled_at > expected &&
+      enabled_at >= workday.starts_at &&
+      enabled_at < workday.ends_at &&
+      enabled_at <= record.check_in_at;
+    return unscored(activatedLate ? 'activated_late' : 'partial_day');
+  }
+  if (person_created_at && expected && person_created_at > expected) {
+    return unscored('new_person');
+  }
+  // Sí debía marcar: lo hizo antes de que se corrigiera la hora de entrada.
+  const person = { id: record.user_id, created_at: person_created_at };
+  return unscored(isScored(person, workday) ? 'partial_day' : 'not_listed');
+}
+
+/** «a la 1:33 p. m.», «a las 8:00 a. m.». */
+function atTime(at: Date, tz: string): string {
+  const time = new Intl.DateTimeFormat('es-CO', {
+    timeZone: tz,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(at);
+  return `${/^1:/.test(time) ? 'a la' : 'a las'} ${time}`;
+}
+
+function reasonText(
+  reason: UnscoredReason,
+  enabledAt: Date | null,
+  tz: string,
+): string {
+  switch (reason) {
+    case 'excluded':
+      return 'hay una exclusión de asistencia en esa fecha.';
+    case 'not_workday':
+      return 'no es un día laboral.';
+    case 'activated_late':
+      return enabledAt
+        ? `la asistencia se activó ${atTime(enabledAt, tz)}`
+        : 'la asistencia se activó después de la hora de entrada.';
+    case 'partial_day':
+      return 'la asistencia no estaba disponible a la hora de entrada o el horario cambió ese día.';
+    case 'new_person':
+      return 'la cuenta se creó después de la hora de entrada.';
+    case 'not_listed':
+      return 'a la hora de entrada no estaba en la lista de quienes marcan.';
+  }
+}
+
+/** El motivo para el reporte, el Excel, el tablero y el perfil. */
+export function unscoredNote(
+  reason: UnscoredReason | null,
+  enabledAt: Date | null,
+  tz: string,
+): string | null {
+  return reason && `No cuenta: ${reasonText(reason, enabledAt, tz)}`;
+}
+
+/** El motivo que lee la persona al marcar hoy. */
+export function unscoredTodayNote(
+  reason: UnscoredReason | null,
+  enabledAt: Date | null,
+  tz: string,
+): string | null {
+  if (!reason) return null;
+  const note = `Hoy no cuenta: ${reasonText(reason, enabledAt, tz)}`;
+  return reason === 'excluded'
+    ? note
+    : `${note} Desde mañana se registra si llegas a tiempo o tarde.`;
+}
+
+// ---------------------------------------------------------------------------
 // ¿Debo marcar?
 // ---------------------------------------------------------------------------
 

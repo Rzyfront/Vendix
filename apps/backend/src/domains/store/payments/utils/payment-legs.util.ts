@@ -116,6 +116,7 @@ function assertDirectMethod(
   storePaymentMethodId: number,
   method: PaymentLegMethodInfo | undefined,
   allowWallet: boolean,
+  isCombined: boolean,
 ): asserts method is PaymentLegMethodInfo {
   const detail = { store_payment_method_id: storePaymentMethodId };
   if (!method) {
@@ -133,7 +134,9 @@ function assertDirectMethod(
   ) {
     throw new VendixHttpException(
       ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
-      'Solo se aceptan métodos de pago directos en un cobro multimétodo de contado.',
+      isCombined
+        ? 'Solo se aceptan métodos de pago directos en un cobro multimétodo de contado.'
+        : 'Este método no sirve para registrar este cobro. Elige efectivo, transferencia o tarjeta.',
       { ...detail, method_type: method.type },
     );
   }
@@ -160,7 +163,7 @@ export function normalizePaymentLegs(
 
   const legs: NormalizedLeg[] = rawLegs.map((raw) => {
     const method = methodsById[raw.store_payment_method_id];
-    assertDirectMethod(raw.store_payment_method_id, method, options.allowWallet === true);
+    assertDirectMethod(raw.store_payment_method_id, method, options.allowWallet === true, rawLegs.length > 1);
     // Una venta de total $0 (cupón 100 %) es válida: su único tramo puede ser
     // 0. Cualquier otro tramo — o un 0 con saldo por cobrar — se rechaza.
     const isZeroSale = toCents(payableAmount) === 0 && rawLegs.length === 1;
