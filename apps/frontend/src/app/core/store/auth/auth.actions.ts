@@ -1,6 +1,6 @@
+import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { createAction, props } from '@ngrx/store';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
-import type { StartMenuPreference } from '../../utils/start-menu.util';
 
 export const login = createAction(
   '[Auth] Login',
