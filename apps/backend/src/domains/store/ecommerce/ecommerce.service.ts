@@ -586,7 +586,7 @@ export class EcommerceService {
       await lockStoreSettings(tx, store_id);
       const row = await this.findStoreSettings(store_id, tx);
       // The stored JSON as it is, so no default is written along with the change.
-      const stored = this.isRecord(row?.settings)
+      const stored: Record<string, unknown> = this.isRecord(row?.settings)
         ? row.settings
         : { ...mergeStoreSettingsWithDefaults(null) };
       const ecommerce = deepMergeSettings(
