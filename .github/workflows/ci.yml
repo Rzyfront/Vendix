@@ -373,6 +373,7 @@ jobs:
           src/common/audit/audit.interceptor.spec.ts
           src/domains/superadmin/monitoring/interceptors/performance.interceptor.spec.ts
           src/domains/auth/auth.service.spec.ts
+          src/domains/auth/auth.service.owner-registration.spec.ts
           src/domains/auth/auth.controller.session-limit.spec.ts
           src/domains/auth/services/concurrent-sessions.service.spec.ts
           src/domains/store/security/store-security.service.spec.ts

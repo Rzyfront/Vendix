@@ -1160,15 +1160,26 @@ export class AuthService {
     );
 
     // Generar tokens — registro de owner es ORG_ADMIN (consistente con user_settings.app_type)
+    // Con llave, como el ingreso: así Seguridad reconoce «Esta sesión» y cambiar
+    // de panel reutiliza la misma fila.
+    const session_scope = {
+      store_id: null,
+      app_type: 'ORG_ADMIN' as const,
+      session_key: this.concurrentSessions.newSessionKey(),
+    };
     const tokens = await this.generateTokens(userWithRoles, {
       organization_id: result.organization.id,
-      store_id: null,
-      app_type: 'ORG_ADMIN',
+      ...session_scope,
     });
-    await this.createUserSession(userWithRoles.id, tokens.refresh_token, {
-      ip_address: client_info?.ip_address || '127.0.0.1',
-      user_agent: client_info?.user_agent || 'Registration-Device',
-    });
+    await this.createUserSession(
+      userWithRoles.id,
+      tokens.refresh_token,
+      {
+        ip_address: client_info?.ip_address || '127.0.0.1',
+        user_agent: client_info?.user_agent || 'Registration-Device',
+      },
+      session_scope,
+    );
 
     // Registrar intento de login exitoso
     await this.logLoginAttempt(userWithRoles.id, true);

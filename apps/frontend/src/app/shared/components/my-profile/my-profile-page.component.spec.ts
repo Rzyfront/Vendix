@@ -48,16 +48,25 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
   let confirm: jasmine.Spy;
   let logout: jasmine.Spy;
   const authenticated = signal(true);
+  /** Turning the tablet, or making the window wider or narrower. */
+  let resize: (wide: boolean) => Promise<void>;
 
   async function open(
     url: string,
     { wide = true, appType = 'STORE_ADMIN', attendance = false, role = 'manager' } = {},
   ) {
-    spyOn(window, 'matchMedia').and.returnValue({
+    let notify: () => void = () => undefined;
+    const media = {
       matches: wide,
-      addEventListener: () => undefined,
+      addEventListener: (_type: string, listener: () => void) => (notify = listener),
       removeEventListener: () => undefined,
-    } as unknown as MediaQueryList);
+    };
+    spyOn(window, 'matchMedia').and.returnValue(media as unknown as MediaQueryList);
+    resize = async (matches) => {
+      media.matches = matches;
+      notify();
+      await harness.fixture.whenStable();
+    };
     back = jasmine.createSpy('back');
     confirm = jasmine.createSpy('confirm').and.resolveTo(false);
     logout = jasmine.createSpy('logout');
@@ -196,6 +205,30 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     confirm.and.resolveTo(true);
     await router.navigateByUrl('/admin/mi-perfil/seguridad');
     expect(router.url).toBe('/admin/mi-perfil/seguridad');
+  });
+
+  it('al girar la tableta sigue la misma sección, con lo que se estaba escribiendo', async () => {
+    const host = await open('/admin/mi-perfil');
+    expect(router.url).toBe('/admin/mi-perfil/datos');
+    const form = host.querySelector('app-my-profile-data');
+    expect(form).not.toBeNull();
+    unsaved = true;
+
+    await resize(false);
+    expect(host.querySelector('app-my-profile-data')).toBe(form);
+    expect(host.querySelector('nav')).toBeNull();
+    await resize(true);
+    expect(host.querySelector('app-my-profile-data')).toBe(form);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('de la lista en vertical a horizontal abre Mis datos, y ya no se pierde al volver', async () => {
+    const host = await open('/admin/mi-perfil', { wide: false });
+    expect(router.url).toBe('/admin/mi-perfil');
+    await resize(true);
+    expect(router.url).toBe('/admin/mi-perfil/datos');
+    await resize(false);
+    expect(body(host)?.textContent).toContain('DATOS');
   });
 
   it('las salidas desde la foto preguntan mientras la vista está abierta', async () => {

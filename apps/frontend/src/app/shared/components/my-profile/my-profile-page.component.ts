@@ -3,8 +3,10 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -264,6 +266,13 @@ export class MyProfilePageComponent {
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(() => media.removeEventListener('change', update));
     destroyRef.onDestroy(inject(UserUiService).registerLeaveCheck(() => this.canLeave()));
+    // On a computer the first section opens by itself. It goes to the URL, so
+    // turning the tablet keeps it (and what was typed) instead of the list.
+    effect(() => {
+      if (!this.wide() || this.requested() !== null) return;
+      const section = untracked(this.section);
+      if (section) void this.router.navigate([this.base, section], { replaceUrl: true });
+    });
   }
 
   hasUnsavedChanges(): boolean {

@@ -108,7 +108,7 @@ describe('QUI-1394 · «Seguridad» de Mi perfil', () => {
     expect(toast.success).toHaveBeenCalledWith('Contraseña actualizada');
     expect(host.querySelector('form')).toBeNull();
     // The server closed them all, this one included.
-    expect(host.textContent).toContain('tendrás que volver a entrar con la contraseña nueva');
+    expect(host.textContent).toContain('tendrán que volver a entrar con la contraseña nueva, también este');
     expect(host.textContent).not.toContain('No hay otras sesiones abiertas');
   });
 

@@ -97,7 +97,8 @@ function passwordsMatch(group: AbstractControl): ValidationErrors | null {
           />
           <app-password-requirements [control]="form.controls.new_password" />
           <p class="text-xs text-text-secondary">
-            Se cerrará tu sesión en todos los dispositivos. En este también tendrás que volver a entrar.
+            Tendrás que volver a entrar en todos tus dispositivos, también en este. Puede tardar cerca de una hora:
+            si quieres sacar uno ya, ciérralo antes en la lista.
           </p>
           <div class="flex flex-wrap justify-end gap-2 pt-1">
             <app-button variant="outline" [disabled]="saving()" (clicked)="cancel()">Cancelar</app-button>
@@ -152,7 +153,7 @@ function passwordsMatch(group: AbstractControl): ValidationErrors | null {
             <li class="px-4 pb-4 text-sm text-text-secondary md:px-6">
               {{
                 passwordChanged()
-                  ? 'Cerramos todas tus sesiones. En este dispositivo tendrás que volver a entrar con la contraseña nueva.'
+                  ? 'Tus dispositivos tendrán que volver a entrar con la contraseña nueva, también este. Puede tardar cerca de una hora.'
                   : 'No hay otras sesiones abiertas.'
               }}
             </li>

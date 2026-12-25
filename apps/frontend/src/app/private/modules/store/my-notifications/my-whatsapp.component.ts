@@ -72,7 +72,7 @@ export class MyWhatsappComponent {
   /** Nothing started: the card of «Notificaciones» offers to connect. */
   readonly unconnected = computed(() => {
     const view = this.view();
-    return !!view && !view.link && !view.pending && !this.code() && !this.asking();
+    return !!view && !view.link && !view.pending && !view.waiting && !this.code() && !this.asking();
   });
   protected readonly quiet = computed(() => this.view()?.link?.quiet_hours ?? null);
   protected readonly shownHours = computed(

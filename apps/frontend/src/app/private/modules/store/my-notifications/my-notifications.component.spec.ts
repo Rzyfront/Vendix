@@ -217,6 +217,16 @@ describe('MyNotificationsComponent', () => {
     fixture.detectChanges();
     expect(card()!.textContent).toContain('Conecta tu celular para hablar con Vex.');
 
+    // A code from before still waits for the message: it shows, to send or cancel it.
+    whatsapp.view.set({ ...view, waiting: { expires_in: 60 } });
+    fixture.detectChanges();
+    expect(card()!.textContent).toContain('Termina de conectar tu celular aquí abajo.');
+    expect(card()!.querySelector('button')).toBeNull();
+    expect(block().classList).not.toContain('hidden');
+    expect(block().textContent).toContain('código que ya generaste');
+    whatsapp.view.set(view);
+    fixture.detectChanges();
+
     Array.from(card()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Conectar')!.click();
     fixture.detectChanges();
     expect(block().classList).not.toContain('hidden');

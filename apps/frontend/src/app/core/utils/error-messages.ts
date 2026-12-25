@@ -194,7 +194,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AUTH_SESSION_CLOSED_001:
     'El dueño de la tienda cerró tu sesión para entrar. Inicia sesión de nuevo cuando haya un cupo libre.',
   AUTH_SESSION_CLOSED_002:
-    'Cerraron tu sesión desde Seguridad. Inicia sesión de nuevo.',
+    'Tu sesión se cerró desde Seguridad. Inicia sesión de nuevo.',
   STORE_SECURITY_SESSION_NOT_FOUND_001: 'Esta sesión ya no está abierta.',
   STORE_SECURITY_CURRENT_SESSION_001:
     'Esta es tu sesión actual. Para salir usa «Cerrar sesión».',
