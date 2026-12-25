@@ -487,6 +487,25 @@ describe('PaymentGatewayService', () => {
       expect(result.transactionId).toBe('txn_1234567890_abc123');
     });
 
+    it.each(['cash', 'voucher'])(
+      '%s ya devuelto: responde lo guardado, no «confirmado»',
+      async (type) => {
+        const paid_at = new Date('2026-12-01T15:00:00Z');
+        jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+          state: 'refunded',
+          amount: 50000,
+          paid_at,
+          store_payment_method: { system_payment_method: { type } },
+        } as any);
+        expect(await service.getPaymentStatus('txn_m')).toEqual({
+          status: 'refunded',
+          transactionId: 'txn_m',
+          amount: 50000,
+          paidAt: paid_at,
+        });
+      },
+    );
+
     it('should throw error for non-existent payment', async () => {
       jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue(null);
 

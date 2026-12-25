@@ -1,10 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   Prisma,
   membership_status_enum,
   membership_kind_enum,
 } from '@prisma/client';
+import Redis from 'ioredis';
 import { RequestContextService } from '@common/context/request-context.service';
+import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { PaymentsService } from '../payments/payments.service';
@@ -23,6 +26,11 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Vida máxima del turno de cobro, por si el proceso muere a mitad de camino. */
+const RENEWAL_LOCK_MS = 120_000;
+const RELEASE_LOCK_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
 /**
  * MembershipsService
  *
@@ -35,8 +43,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Renewal delegates the charge to `PaymentsService.processPaymentWithOrder`
  * (which creates an order and processes payment); the accounting entry is
  * inherited from the `payment.received` event — NOT re-implemented here. That
- * charge does not announce itself, so every renewal confirmed at the counter
- * announces it (`announceCounterPayment`), with or without tax. On a
+ * charge is asked not to announce itself: every confirmed renewal, whatever
+ * its method, announces it here (`announceCounterPayment`). On a
  * confirmed charge the period is extended one cycle and status set to `active`.
  *
  * Payment invariant (fix H3): a membership is BORN `pending_payment` with a
@@ -57,6 +65,7 @@ export class MembershipsService {
     private readonly paymentsService: PaymentsService,
     private readonly orderFlow: OrderFlowService,
     private readonly customersService: CustomersService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   // ------------------------------------------------------------------ Helpers
@@ -525,8 +534,45 @@ export class MembershipsService {
    * For asynchronous methods that settle later (e.g. online gateway pending),
    * the period is NOT extended synchronously — the membership stays as-is until
    * the payment confirms.
+   *
+   * Dos equipos no cobran la misma renovación: mientras uno cobra, el otro recibe
+   * 409; y si ya terminó, `expected_period_end` delata que su pantalla quedó vieja.
    */
   async renew(id: number, dto: RenewMembershipDto, user: any) {
+    const lockKey = `membership-renewal:${this.requireStoreId()}:${id}`;
+    const owner = randomUUID();
+    const turn = await this.redis
+      .set(lockKey, owner, 'PX', RENEWAL_LOCK_MS, 'NX')
+      .catch((error) => {
+        this.logger.error(
+          `renew: lock of membership ${id} not taken: ${String(error)}`,
+        );
+        throw new VendixHttpException(
+          ErrorCodes.SYS_BUSY_001,
+          'No se cobró: el sistema no está disponible en este momento. Intenta de nuevo en unos segundos.',
+        );
+      });
+    if (turn !== 'OK') {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Esta membresía se está cobrando en otro equipo. Espera un momento y actualiza la página.',
+      );
+    }
+    try {
+      return await this.chargeRenewal(id, dto, user);
+    } finally {
+      // Nunca lanza: el dinero pudo haber entrado y un error invitaría a repetir.
+      await this.redis
+        .eval(RELEASE_LOCK_SCRIPT, 1, lockKey, owner)
+        .catch((error) =>
+          this.logger.warn(
+            `renew: lock of membership ${id} not released: ${String(error)}`,
+          ),
+        );
+    }
+  }
+
+  private async chargeRenewal(id: number, dto: RenewMembershipDto, user: any) {
     const storeId = this.requireStoreId();
 
     const membership = await this.memberships.findFirst({
@@ -536,6 +582,19 @@ export class MembershipsService {
       throw new VendixHttpException(
         ErrorCodes.SYS_NOT_FOUND_001,
         'Membresía no encontrada',
+      );
+    }
+
+    if (
+      dto.expected_period_end !== undefined &&
+      (membership.period_end?.getTime() ?? null) !==
+        (dto.expected_period_end
+          ? new Date(dto.expected_period_end).getTime()
+          : null)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'La vigencia de esta membresía cambió desde que abriste la página. Actualízala antes de cobrar.',
       );
     }
 
@@ -612,28 +671,27 @@ export class MembershipsService {
     const paymentResult: any = await this.paymentsService.processPaymentWithOrder(
       payload as any,
       user,
-      ...(charge
-        ? [
+      {
+        announcedByCaller: true,
+        ...(charge && {
+          lineTaxes: [
             {
-              lineTaxes: [
+              final_unit_price: charge.total,
+              order_item_taxes: [
                 {
-                  final_unit_price: charge.total,
-                  order_item_taxes: [
-                    {
-                      tax_rate_id: charge.row.tax_rate_id,
-                      tax_name: charge.row.name,
-                      tax_rate: charge.row.rate,
-                      tax_amount: charge.tax,
-                      tax_type: charge.row.tax_type,
-                      is_compound: false,
-                      is_inclusive: charge.row.is_inclusive,
-                    },
-                  ],
+                  tax_rate_id: charge.row.tax_rate_id,
+                  tax_name: charge.row.name,
+                  tax_rate: charge.row.rate,
+                  tax_amount: charge.tax,
+                  tax_type: charge.row.tax_type,
+                  is_compound: false,
+                  is_inclusive: charge.row.is_inclusive,
                 },
               ],
             },
-          ]
-        : []),
+          ],
+        }),
+      },
     );
 
     const status: string | undefined = paymentResult?.data?.status;
