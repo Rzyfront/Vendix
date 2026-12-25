@@ -640,7 +640,13 @@ describe('PaymentsService', () => {
         orderId: 9, customerId: 1, amount: 30000, currency: 'COP',
         storePaymentMethodId: 1, storeId: 1,
       };
-      const tx = { marker: 'tx' } as any;
+      const tx = {
+        orders: {
+          findUnique: jest.fn(async () => ({ id: 9, payment_form: '1', grand_total: 90000, remaining_balance: 90000, tip_amount: 0, refunds: [] })),
+          update: jest.fn(),
+        },
+        payments: { findMany: jest.fn(async () => [{ id: 321, state: 'succeeded', amount: 30000 }]) },
+      } as any;
 
       // El gateway real invoca `onSucceeded` dentro de la tx que confirma el pago.
       const arrange = (methodType: string | null, processingMode: string | null = null) => {
@@ -664,6 +670,10 @@ describe('PaymentsService', () => {
       it('efectivo: crea el sale con payment_id y la tx del pago', async () => {
         arrange('cash');
         await service.processPayment(dto as any, mockUser);
+        // El abono baja el saldo del pedido en la misma tx.
+        expect(tx.orders.update).toHaveBeenCalledWith({
+          where: { id: 9 }, data: expect.objectContaining({ total_paid: 30000, remaining_balance: 60000 }),
+        });
         expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
           5,
           expect.objectContaining({

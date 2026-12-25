@@ -2,7 +2,8 @@ import type { Prisma, payments_state_enum } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
-import { getSettledOrderAmount } from '../services/payment-validator.service';
+import { getPaidTowardSale, returnedCharges, type getSettledOrderAmount } from '../services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { creditMoneyCents, fromCents, toCents } from './credit-payment-legs.util';
 
 type SalePayment = Parameters<typeof creditMoneyCents>[0] &
@@ -137,6 +138,57 @@ export async function creditAbonoRefund(
 }
 
 /**
+ * A charge returned without its products is owed again: the stored balance grows
+ * by what this refund gave back. Added on top of the stored one, not recomputed,
+ * so what a route wrote off stays written off. Credit sales keep their own debt, a
+ * split check is charged by account and a voided order owes nothing. `refund` is
+ * already completed in `order.refunds`; the caller holds the order lock.
+ */
+export async function addReturnedChargeToBalance(
+  tx: Pick<Prisma.TransactionClient, 'orders'>,
+  order: Omit<Parameters<typeof getPaidTowardSale>[0], 'refunds'> & {
+    id: number;
+    state: string;
+    grand_total: Prisma.Decimal;
+    total_paid?: Prisma.Decimal | null;
+    remaining_balance?: Prisma.Decimal | null;
+    payment_form?: string | null;
+    active_financial_split_id?: number | null;
+    refunds: ReadonlyArray<
+      NonNullable<Parameters<typeof getPaidTowardSale>[0]['refunds']>[number] & { id: number }
+    >;
+  },
+  refundId: number,
+): Promise<void> {
+  if (
+    order.payment_form === '2' ||
+    order.active_financial_split_id != null ||
+    ['cancelled', 'refunded'].includes(order.state)
+  ) {
+    return;
+  }
+  const [returned] = returnedCharges({
+    ...order,
+    refunds: order.refunds.filter((row) => row.id === refundId),
+  }).values();
+  if (!returned) return;
+  const returnedCents = toCents(returned);
+  const owedCents = Math.max(toCents(order.grand_total) - toCents(getPaidTowardSale(order)), 0);
+  const remainingCents = toCents(order.remaining_balance);
+  await tx.orders.update({
+    where: { id: order.id },
+    data: {
+      total_paid: fromCents(Math.max(toCents(order.total_paid) - returnedCents, 0)),
+      // Never above what is owed, and never below what was already on record.
+      remaining_balance: fromCents(
+        Math.max(remainingCents, Math.min(remainingCents + returnedCents, owedCents)),
+      ),
+      updated_at: new Date(),
+    },
+  });
+}
+
+/**
  * QUI-1360 — a payment confirmed by hand cannot take more than the credit sale
  * owes: Cuentas por cobrar rejects it and the order would count it anyway.
  */
@@ -166,10 +218,15 @@ export function assertWithinCreditBalance(
  * QUI-1360 — in a credit sale the abonos received from Cuentas por cobrar are
  * not in `payments`: they are added, and what is owed is the current debt
  * (interest and forgiven installments included), not the order total.
+ *
+ * `received`: the payment just settled, when the order may come from a route that
+ * wrote off what it did not deliver. A stored balance below what was owed is kept
+ * and only goes down by that payment; recomputing it would charge the write-off.
  */
 export async function syncOrderBalanceFromPayments(
   tx: Prisma.TransactionClient,
   orderId: number,
+  { received = 0 }: { received?: number } = {},
 ): Promise<number> {
   const order = await tx.orders.findUnique({
     where: { id: orderId },
@@ -180,6 +237,8 @@ export async function syncOrderBalanceFromPayments(
       store_id: true,
       total_paid: true,
       remaining_balance: true,
+      tip_amount: true,
+      refunds: COMPLETED_REFUNDS_NET_SELECT,
     },
   });
   if (!order) return 0;
@@ -189,6 +248,7 @@ export async function syncOrderBalanceFromPayments(
       state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
     },
     select: {
+      id: true,
       state: true,
       amount: true,
       withheld_amount: true,
@@ -197,7 +257,7 @@ export async function syncOrderBalanceFromPayments(
     },
   });
   const isCredit = order.payment_form === '2';
-  let totalPaid = getSettledOrderAmount({ payments }).toNumber();
+  let totalPaid = Math.max(getPaidTowardSale({ ...order, payments }).toNumber(), 0);
   let owed = Number(order.grand_total ?? 0);
   if (isCredit) {
     const abonos = await tx.ar_payments.findMany({
@@ -229,7 +289,11 @@ export async function syncOrderBalanceFromPayments(
       owed = pending > 0 ? pending + receivable.total_paid : 0;
     }
   }
-  const remaining = Math.round(Math.max(owed - totalPaid, 0) * 100) / 100;
+  let remaining = Math.round(Math.max(owed - totalPaid, 0) * 100) / 100;
+  const stored = toCents(order.remaining_balance);
+  if (!isCredit && received > 0 && stored > 0 && stored < toCents(remaining) + toCents(received)) {
+    remaining = fromCents(Math.max(stored - toCents(received), 0));
+  }
   await tx.orders.update({
     where: { id: orderId },
     data: {

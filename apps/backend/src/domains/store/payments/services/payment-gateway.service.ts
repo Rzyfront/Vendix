@@ -16,7 +16,8 @@ import {
   ResolvedBankAccount,
 } from '../interfaces';
 import { currentCollectorUserId } from '../../sellers/payment-collector.util';
-import { PaymentValidatorService } from './payment-validator.service';
+import { getCommittedAmount, isOrderFullyPaid, PaymentValidatorService } from './payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT, REFUND_ITEMS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { PaymentError, PaymentErrorCodes } from '../utils';
 import { BasePaymentProcessor } from '../interfaces/base-processor.interface';
 import type { WompiProcessor } from '../processors/wompi/wompi.processor';
@@ -33,7 +34,7 @@ import {
 } from '../utils/gateway-refund-claim.util';
 import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-transaction-id.util';
 import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
-import { creditAbonoRefund } from '../utils/order-balance-sync.util';
+import { addReturnedChargeToBalance, creditAbonoRefund } from '../utils/order-balance-sync.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import type { ChargeLineTaxes } from '../interfaces/charge-line-taxes.interface';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -183,6 +184,7 @@ export class PaymentGatewayService {
       if (settled && options?.onSucceeded) {
         const onSucceeded = options.onSucceeded;
         await this.prisma.$transaction(async (tx) => {
+          await lockOrderLifecycle(tx, paymentData.orderId, paymentData.storeId);
           await this.updatePaymentRecord(payment.id, result, tx);
           await onSucceeded({
             tx,
@@ -194,6 +196,13 @@ export class PaymentGatewayService {
             orderId: paymentData.orderId,
             storeId: paymentData.storeId,
           });
+        }).catch(async (error: unknown) => {
+          await this.releaseUnrecordedCharge(
+            payment,
+            paymentMethod.system_payment_method?.type,
+            error,
+          );
+          throw error;
         });
       } else {
         await this.updatePaymentRecord(payment.id, result);
@@ -213,6 +222,36 @@ export class PaymentGatewayService {
       }
       throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, error.message);
     }
+  }
+
+  /**
+   * El cobro de mostrador que no se pudo registrar (la caja se cerró a mitad de la
+   * venta) queda anulado: pendiente ocuparía el saldo y la orden no se podría
+   * cobrar otra vez. Monedero y pasarelas no se tocan: ese dinero ya se movió.
+   */
+  private async releaseUnrecordedCharge(
+    payment: { id: number; order_id: number; gateway_response?: unknown },
+    methodType: string | null | undefined,
+    cause: unknown,
+  ): Promise<void> {
+    if (!['cash', 'card', 'bank_transfer'].includes(methodType ?? '')) return;
+    await this.prisma.payments
+      .updateMany({
+        where: { id: payment.id, state: 'pending' },
+        data: {
+          state: 'cancelled',
+          gateway_response: {
+            ...((payment.gateway_response as Prisma.JsonObject | null) ?? {}),
+            cancel_reason: cause instanceof VendixHttpException ? cause.errorCode : 'charge_not_recorded',
+          },
+          updated_at: new Date(),
+        },
+      })
+      .catch((error: unknown) =>
+        this.logger.error(
+          `Payment #${payment.id} (order #${payment.order_id}) was not recorded and is still pending: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
   }
 
   /** Execute the one pending row created by flow/pay ONLINE. Never create a second row. */
@@ -235,6 +274,7 @@ export class PaymentGatewayService {
           orders: { include: {
             users: { select: { email: true } },
             payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+            refunds: COMPLETED_REFUNDS_NET_SELECT,
           } },
           store_payment_method: { include: { system_payment_method: true } },
         },
@@ -242,10 +282,10 @@ export class PaymentGatewayService {
       const methodType = payment?.store_payment_method?.system_payment_method?.type;
       const marker = payment?.gateway_response as Record<string, unknown> | null;
       const isPending = payment?.state === 'pending';
-      const otherCommitted = (payment?.orders.payments ?? [])
-        .filter((row) => row.id !== paymentId &&
-          ['succeeded', 'captured', 'pending', 'authorized'].includes(row.state))
-        .reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+      const otherCommitted = getCommittedAmount({
+        ...payment?.orders,
+        payments: (payment?.orders.payments ?? []).filter((row) => row.id !== paymentId),
+      });
       if (!payment || payment.orders.store_id !== storeId ||
           payment.orders.channel !== 'pos' || payment.orders.active_financial_split_id ||
           (methodType !== 'wallet' && methodType !== 'wompi') ||
@@ -1080,6 +1120,7 @@ export class PaymentGatewayService {
       where: { id: orderId },
       include: {
         payments: true,
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
         stores: { select: { organization_id: true } },
       },
     });
@@ -1093,7 +1134,7 @@ export class PaymentGatewayService {
     const previousState = order.state;
     let newState = order.state;
 
-    if (totalPaid >= Number(order.grand_total)) {
+    if (isOrderFullyPaid(order)) {
       if (order.state === 'created' || order.state === 'pending_payment') {
         newState = 'processing';
       }
@@ -1445,7 +1486,7 @@ export class PaymentGatewayService {
       where: { id: orderId },
       include: {
         payments: true,
-        refunds: true,
+        refunds: { include: { refund_items: REFUND_ITEMS_NET_SELECT } },
         stores: { select: { organization_id: true } },
       },
     });
@@ -1553,6 +1594,8 @@ export class PaymentGatewayService {
         fromState: previousState,
         toState: 'refunded',
       });
+    } else if (refund?.state === refunds_state_enum.completed) {
+      await addReturnedChargeToBalance(db, order, refund.id);
     }
   }
 

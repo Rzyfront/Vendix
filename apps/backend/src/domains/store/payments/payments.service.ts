@@ -214,7 +214,8 @@ import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { getSettledOrderAmount } from './services/payment-validator.service';
+import { getPaidTowardSale } from './services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import {
   creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
@@ -470,7 +471,8 @@ export class PaymentsService {
    * B06: un cobro de mostrador confirmado por `POST /store/payments` (o IA)
    * deja su `sale` en la caja de quien cobra, en la misma tx que el pago.
    * Misma política que el POS y `flow/pay` (`shouldRecordCashMovement`); las
-   * pasarelas y el contra entrega no mueven el cajón.
+   * pasarelas y el contra entrega no mueven el cajón. Ahí mismo deja al día lo
+   * pagado y lo que falta de la orden.
    */
   private counterSaleOptions() {
     return {
@@ -484,6 +486,8 @@ export class PaymentsService {
         storeId: number;
       }) => {
         if (!(ctx.amount > 0)) return;
+        // El abono baja el saldo del pedido en la misma tx que confirma el pago.
+        await syncOrderBalanceFromPayments(ctx.tx, ctx.orderId, { received: ctx.amount });
         if (!shouldRecordCashMovement(ctx.methodType, ctx.processingMode)) {
           return;
         }
@@ -6790,7 +6794,10 @@ export class PaymentsService {
       where: { id: tableSessionId },
       include: {
         order: {
-          include: { stores: { select: { organization_id: true } } },
+          include: {
+            stores: { select: { organization_id: true } },
+            refunds: COMPLETED_REFUNDS_NET_SELECT,
+          },
         },
       },
     });
@@ -6833,7 +6840,10 @@ export class PaymentsService {
       select: { id: true, state: true, amount: true, withheld_amount: true },
     });
     const hasPriorPayments = priorPayments.length > 0;
-    const priorSettled = getSettledOrderAmount({ payments: priorPayments }).toNumber();
+    const priorSettled = getPaidTowardSale({
+      ...session.order,
+      payments: priorPayments,
+    }).toNumber();
     // QUI-1361 — the abonos from Cuentas por cobrar are not in `payments`, and a
     // credit sale returned and reactivated owes nothing: neither owes the total.
     if (

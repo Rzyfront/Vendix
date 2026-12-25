@@ -95,7 +95,7 @@ import {
   type GatewayVoidNoticedEvent,
   paymentFullyReturned,
 } from '../../../payments/utils/gateway-refund-claim.util';
-import { creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
+import { addReturnedChargeToBalance, creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
@@ -126,6 +126,7 @@ import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util'
 import { assertOrderNotInvoiceLocked } from '../../utils/invoice-lock.util';
 import { assertNoActiveFinancialSplit } from '../../shared/financial-split-policy';
 import {
+  COMPLETED_REFUNDS_NET_SELECT,
   REFUND_ITEMS_NET_SELECT,
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
@@ -635,20 +636,22 @@ export class RefundFlowService {
   /** QUI-1210 S4.5 — before delivery the refund needs the order fully paid. */
   private assertPreDeliveryRefundFullyPaid(order: {
     grand_total: Prisma.Decimal | number | string | null;
-    payments?: ReadonlyArray<{ state: string; amount?: unknown; withheld_amount?: unknown }>;
+    tip_amount?: Prisma.Decimal | number | string | null;
+    payments?: ReadonlyArray<{ id?: number; state: string; amount?: unknown; withheld_amount?: unknown }>;
     refunds?: ReadonlyArray<{ state: string; amount?: unknown; refund_items?: unknown }>;
   }): void {
     const paid = isOrderFullyPaid({
       grand_total: order.grand_total,
+      tip_amount: order.tip_amount,
       payments: (order.payments ?? []).map((p) => ({
+        id: p.id,
         state: p.state,
         amount: (p.amount ?? 0) as Prisma.Decimal,
         withheld_amount: (p.withheld_amount ?? 0) as Prisma.Decimal,
       })),
       refunds: (order.refunds ?? []).map((r) => ({
-        state: r.state,
+        ...r,
         amount: (r.amount ?? 0) as Prisma.Decimal,
-        refund_items: r.refund_items,
       })),
     } as any);
     if (!paid) {
@@ -1587,6 +1590,7 @@ export class RefundFlowService {
         id: true,
         state: true,
         grand_total: true,
+        tip_amount: true,
         payments: {
           select: {
             id: true, state: true, transaction_id: true, amount: true, withheld_amount: true,
@@ -1596,8 +1600,7 @@ export class RefundFlowService {
         },
         refunds: {
           select: {
-            state: true, amount: true, payment_id: true, refund_method: true,
-            refund_items: REFUND_ITEMS_NET_SELECT,
+            ...COMPLETED_REFUNDS_NET_SELECT.select, refund_method: true,
           },
         },
         order_items: { where: { cancelled_at: null }, select: { id: true, delivered_at: true } },
@@ -1692,7 +1695,7 @@ export class RefundFlowService {
           },
         },
         refunds: {
-          select: { state: true, amount: true, refund_method: true, refund_items: REFUND_ITEMS_NET_SELECT },
+          select: { ...COMPLETED_REFUNDS_NET_SELECT.select, refund_method: true },
         },
       },
     });
@@ -1966,14 +1969,14 @@ export class RefundFlowService {
           select: {
             state: true,
             grand_total: true,
+            tip_amount: true,
             active_financial_split_id: true,
             payments: {
               select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
             },
             refunds: {
               select: {
-                state: true, amount: true, payment_id: true, refund_method: true,
-                refund_items: REFUND_ITEMS_NET_SELECT,
+                ...COMPLETED_REFUNDS_NET_SELECT.select, refund_method: true,
               },
             },
           },
@@ -4918,13 +4921,16 @@ export class RefundFlowService {
 
           // QUI-1359 — la devolución de un abono (sin productos) que se cierra a mano
           // deja la venta a crédito igual que si la pasarela confirmara al momento.
-          const creditOrder = refund.refund_items.length === 0
+          const itemlessOrder = refund.refund_items.length === 0
             ? await tx.orders.findFirst({
                 where: { id: orderId },
-                include: { payments: true, refunds: true },
+                include: {
+                  payments: true,
+                  refunds: { include: { refund_items: REFUND_ITEMS_NET_SELECT } },
+                },
               })
             : null;
-          const abono = creditOrder ? await creditAbonoRefund(tx, creditOrder, refund) : null;
+          const abono = itemlessOrder ? await creditAbonoRefund(tx, itemlessOrder, refund) : null;
           if (abono) {
             isFullRefund = false;
             willPromoteOrder = false;
@@ -4971,6 +4977,8 @@ export class RefundFlowService {
               fromState: order.state,
               toState: 'refunded',
             });
+          } else if (itemlessOrder) {
+            await addReturnedChargeToBalance(tx, itemlessOrder, refundId);
           }
         } else {
           // Release-853 (paso 7) — rama `failed`: el refund sale del ledger

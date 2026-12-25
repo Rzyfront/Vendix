@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   PaymentValidatorService,
+  getPaidTowardSale,
   getSettledOrderAmount,
   isOrderFullyPaid,
 } from './services/payment-validator.service';
@@ -494,5 +495,35 @@ describe('PaymentValidatorService', () => {
     expect(isOrderFullyPaid(order([['partially_refunded', 60000], ['succeeded', 40000]]))).toBe(true);
     // Anulado el cobro de 40.000 solo quedan 10.000 en la tienda.
     expect(isOrderFullyPaid(order([['partially_refunded', 60000], ['cancelled', 40000]]))).toBe(false);
+  });
+
+  describe('un cobro devuelto sin quitar productos', () => {
+    const charge = (id: number, amount: number, state = 'succeeded') => ({ id, state, amount, withheld_amount: 0 });
+    const back = (amount: number, extra = {}) => ({
+      state: 'completed', amount, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [], ...extra,
+    });
+    const line = (amount: number, cancelled_at: Date | null) => ({
+      payment_id: 1, refund_items: [{ refund_amount: amount, tax_amount: 0, order_items: { cancelled_at } }],
+    });
+    const sale = (payments: ReturnType<typeof charge>[], refunds: any[], extra = {}) =>
+      ({ grand_total: 100000, tip_amount: 0, payments, refunds, ...extra });
+
+    it.each([
+      ['30.000 + 30.000 con uno devuelto', sale([charge(1, 30000), charge(2, 30000)], [back(30000)]), 30000, false],
+      ['pagada y devuelta una parte', sale([charge(1, 100000)], [back(20000)]), 80000, false],
+      ['pagada dos veces y devuelto el repetido', sale([charge(1, 100000), charge(2, 100000)], [back(100000)]), 100000, true],
+      ['solo el envío', sale([charge(1, 100000)], [back(10000, { shipping_refund: 10000 })]), 100000, true],
+      ['solo la propina', sale([charge(1, 100000)], [back(5000)], { tip_amount: 5000 }), 100000, true],
+      ['productos ya entregados', sale([charge(1, 100000)], [back(40000, line(40000, null))]), 100000, true],
+      ['producto que salió antes de entregarse', sale([charge(1, 140000)], [back(40000, line(40000, new Date()))]), 100000, true],
+      // Límite 3 de #2090: 60.000 + 40.000, vuelven 50.000 en productos entregados y se anulan los 40.000.
+      ['entregados por más de lo anulado', sale([charge(1, 60000, 'partially_refunded'), charge(2, 40000, 'cancelled')],
+        [back(50000, line(50000, null))]), 60000, false],
+      ['la devolución de un cobro ya anulado', sale([charge(1, 100000, 'cancelled'), charge(2, 100000)], [back(100000)]), 100000, true],
+      ['una devolución que sigue en proceso', sale([charge(1, 100000)], [back(20000, { state: 'processing' })]), 100000, true],
+    ])('%s', (_name, order, paid, fullyPaid) => {
+      expect(getPaidTowardSale(order).toNumber()).toBe(paid);
+      expect(isOrderFullyPaid(order)).toBe(fullyPaid);
+    });
   });
 });

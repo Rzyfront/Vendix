@@ -1074,6 +1074,7 @@ jobs:
           src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
           src/domains/store/payments/payments.service.spec.ts
           src/domains/store/payments/payment-validator.service.spec.ts
+          src/domains/store/payments/counter-charge-balance.spec.ts
           src/domains/store/orders/orders.service.seller.spec.ts
           src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
           src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
