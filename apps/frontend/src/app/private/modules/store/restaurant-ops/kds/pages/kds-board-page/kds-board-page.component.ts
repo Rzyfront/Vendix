@@ -118,6 +118,12 @@ export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string 
   { id: 'deliver', label: 'Por entregar' },
 ];
 
+interface TapPoint {
+  x: number;
+  y: number;
+  at: number;
+}
+
 @Component({
   selector: 'app-kds-board-page',
   standalone: true,
@@ -449,9 +455,15 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   >();
   /** Tiempo máximo que el spinner espera al SSE antes de auto-liberarse. */
   private static readonly MUTATION_SSE_TIMEOUT_MS = 5_000;
-  /** Un «Entregar» tan pegado a un «Listo» es el segundo toque de un doble toque. */
+  /** Dos toques tan seguidos en lo mismo son un doble toque: solo cuenta el primero. */
   private static readonly DOUBLE_TAP_MS = 700;
-  private lastReadyTap: { ticketId: number; itemId?: number; at: number } | null = null;
+  /** Cuánto se corre el dedo entre los dos toques; menos que medio renglón de plato (48 px). */
+  private static readonly DOUBLE_TAP_PX = 24;
+  /** El último «Iniciar», «Listo» o plato tocado. */
+  private lastTap: { ticketId: number; itemId?: number; at: number } | null = null;
+  /** Dónde fue el clic en curso, y dónde el último que envió un cambio. */
+  private currentPoint: TapPoint | null = null;
+  private sentPoint: TapPoint | null = null;
 
   // ─── Restaurant Suite — Fase K Gap 4: detail modal state ───────
   /** id of the ticket currently shown in the detail modal (null = closed). */
@@ -807,6 +819,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   constructor() {
     this.watchFullscreenChanges();
+    this.ignoreRepeatedTaps();
 
     // QUI-1272 — la voz mira lo MISMO que se ve: los tickets de la estación y
     // del día que muestra el tablero. Los cambios los deduce `KdsVoiceService`;
@@ -1222,6 +1235,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     // el modal de confirmación de recetas. El gate del servidor sigue igual
     // (receta activa, turno abierto, etc.). El modal de recetas sigue disponible
     // para otros flujos que lo usen.
+    this.lastTap = { ticketId: ticket.id, at: Date.now() };
     this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id), { kind: 'start' });
   }
 
@@ -1345,6 +1359,34 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     });
   }
 
+  /**
+   * QUI-1396 — al tocar, la tarjeta sale de su columna y la del siguiente cliente
+   * sube a su lugar: el segundo toque de un doble toque caería en ella. Se ignora
+   * el clic que repite el MISMO punto; otra tarjeta u otro plato responden ya.
+   * Escucha en el documento porque el detalle no vive dentro del tablero.
+   */
+  private ignoreRepeatedTaps(): void {
+    const onClick = (event: MouseEvent) => {
+      const { clientX: x, clientY: y, timeStamp: at } = event;
+      const sent = this.sentPoint;
+      if (
+        sent &&
+        at - sent.at < KdsBoardPageComponent.DOUBLE_TAP_MS &&
+        Math.hypot(x - sent.x, y - sent.y) <= KdsBoardPageComponent.DOUBLE_TAP_PX
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      // Un clic sin puntero (teclado, lector de pantalla) puede venir en 0,0.
+      this.currentPoint = x || y ? { x, y, at } : null;
+    };
+    document.addEventListener('click', onClick, { capture: true });
+    this.destroyRef.onDestroy(() =>
+      document.removeEventListener('click', onClick, { capture: true }),
+    );
+  }
+
   // ---------------------------------------------------- resumen del turno
   readonly sessionSummaryOpen = signal(false);
   readonly sessionSummary = signal<KdsConsumptionSummary | null>(null);
@@ -1430,12 +1472,14 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   }
 
   markTicketReady(ticket: KitchenTicket): void {
-    this.lastReadyTap = { ticketId: ticket.id, at: Date.now() };
+    // En el detalle, «Listo» aparece donde estaba «Iniciar». Tras marcar un plato sí responde ya.
+    if (this.lastTap?.itemId === undefined && this.isDoubleTap(ticket.id)) return;
+    this.lastTap = { ticketId: ticket.id, at: Date.now() };
     this.runMutation(ticket.id, () => this.ticketsService.markReady(ticket.id), { kind: 'ready' });
   }
 
   markTicketDelivered(ticket: KitchenTicket): void {
-    if (this.isReadyDoubleTap(ticket.id)) return;
+    if (this.isDoubleTap(ticket.id)) return;
     this.runMutation(ticket.id, () =>
       this.ticketsService.markDelivered(ticket.id),
     );
@@ -1447,18 +1491,19 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     const unconfirmed = this.pendingTouches().some(
       ({ touch }) => touch.kind === 'item' && touch.itemId === item.id,
     );
-    if (unconfirmed || this.isReadyDoubleTap(item.kitchen_ticket_id, item.id)) return;
+    if (unconfirmed || this.isDoubleTap(item.kitchen_ticket_id, item.id)) return;
     this.runMutation(item.kitchen_ticket_id, () =>
       this.ticketsService.deliverItem(item.id),
     );
   }
 
   /**
-   * «Entregar» aparece donde estaba «Listo». Si el servidor responde entre los dos
-   * toques de un doble toque, el segundo caería ahí: se ignora.
+   * Cada paso aparece donde estaba el anterior («Iniciar», «Listo», «Entregar»). Si el
+   * servidor responde entre los dos toques de un doble toque, el segundo caería en el
+   * paso siguiente: se ignora.
    */
-  private isReadyDoubleTap(ticketId: number, itemId?: number): boolean {
-    const tap = this.lastReadyTap;
+  private isDoubleTap(ticketId: number, itemId?: number): boolean {
+    const tap = this.lastTap;
     return (
       tap?.ticketId === ticketId &&
       (itemId === undefined || tap.itemId === undefined || tap.itemId === itemId) &&
@@ -1474,7 +1519,9 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     const ready = item.status !== 'ready';
     const request = () => this.ticketsService.setItemReady(item.id, ready);
     const touch: KdsTouch = { kind: 'item', itemId: item.id, ready };
-    if (ready) this.lastReadyTap = { ticketId, itemId: item.id, at: Date.now() };
+    // El segundo toque de un doble toque no deshace el primero.
+    if (this.lastTap?.itemId === item.id && this.isDoubleTap(ticketId, item.id)) return;
+    if (ready) this.lastTap = { ticketId, itemId: item.id, at: Date.now() };
     // El primer plato de un ticket pendiente también lo inicia: ahí se bloquea
     // el ticket entero para no iniciarlo dos veces.
     if (status === 'pending') {
@@ -1509,6 +1556,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       return;
     }
     if (this.mutatingItemIds().has(item.id)) return;
+    this.sentPoint = this.currentPoint;
     this.mutatingItemIds.update((ids) => new Set(ids).add(item.id));
     const releaseItem = () =>
       this.mutatingItemIds.update((ids) => new Set([...ids].filter((id) => id !== item.id)));
@@ -1827,6 +1875,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     }
     // Doble toque: la primera petición ya va en camino.
     if (this.mutatingIds().has(ticketId)) return;
+    this.sentPoint = this.currentPoint;
     this.beginMutation(ticketId);
     const forgetTouch = touch ? this.showTouch(ticketId, touch) : () => undefined;
     obsFactory()
