@@ -12,7 +12,7 @@ import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto
 import { PaymentLinksService } from '../../../payment-links/payment-links.service';
 import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
 import { isStoreCustomer } from '../../../customers/crm/shared/crm-access';
-import { getUnpaidBalanceForFinish } from '../../../orders/order-flow/order-action-policy.util';
+import { orderBalanceDue } from '../../../orders/shared/pending-balance.util';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../../orders/shared/refund-cancelled-lines.util';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { RegisterArPaymentInput } from '../../../accounts-receivable/dto/register-ar-payment.dto';
@@ -56,7 +56,7 @@ type VariantRow = VariantLike & { name: string | null };
  * domain service as the screen, as the publisher of the flow.
  */
 /** Fields of a sale the canonical unpaid-balance rule reads. */
-type UnpaidBalanceOrder = Parameters<typeof getUnpaidBalanceForFinish>[0];
+type UnpaidBalanceOrder = Parameters<typeof orderBalanceDue>[0];
 
 @Injectable()
 export class WorkflowSalesActions implements WorkflowActionGroup {
@@ -264,16 +264,18 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * none, and never more than it, so a flow or the AI cannot tie a link of
    * any value to the sale. `remaining_balance` alone is not the balance: POS
    * and «Vender» sales are born with the schema default 0 while unpaid
-   * (review r3 H1), so the canonical rule `getUnpaidBalanceForFinish` decides
-   * (no settled payment → grand total). A credit sale is collected through
-   * CxC, which that rule skips, so its `remaining_balance` (the receivable)
-   * is charged. The service still checks the sale is of the store; here
-   * `orders` is scoped too, so a foreign sale is simply not found.
+   * (review r3 H1), so the canonical rule `orderBalanceDue` decides, the same
+   * balance the order screen shows: no settled payment → grand total; credit
+   * sale → its `remaining_balance` (the receivable); cancelled or fully
+   * refunded → 0, even though the column is kept for «Reactivar». The service
+   * still checks the sale is of the store; here `orders` is scoped too, so a
+   * foreign sale is simply not found.
    */
   private async orderCharge(orderId: number, amount: number | undefined): Promise<number> {
     const order = (await this.prisma.orders.findFirst({
       where: { id: orderId },
       select: {
+        state: true,
         grand_total: true,
         tip_amount: true,
         remaining_balance: true,
@@ -285,11 +287,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     if (!order) {
       throw new WorkflowActionInputError('La venta del link de pago no existe en esta tienda.');
     }
-    const unpaid =
-      order.payment_form === '2'
-        ? Number(order.remaining_balance ?? 0)
-        : getUnpaidBalanceForFinish(order);
-    const balance = Math.round(unpaid * 100) / 100;
+    const balance = orderBalanceDue(order);
     if (!(balance > 0)) {
       throw new WorkflowActionInputError(`La venta ${orderId} no tiene saldo pendiente por cobrar.`);
     }
