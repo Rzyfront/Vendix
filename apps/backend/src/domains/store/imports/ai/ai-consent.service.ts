@@ -380,7 +380,9 @@ export class AiConsentService {
       if ((fitsPages ?? 0) >= 1) out.push('read_range');
       // u4-05: with the balance at 0, «Leer cuando vuelva tu saldo» only
       // while that renewal fits the draft's life (§8.4 punto 2).
-      if (AiConsentService.canReadAtReset(balance, createdAt)) out.push('read_at_reset');
+      // It accepts everything pending, so over the per-run limits (7.4)
+      // `ai-read` would answer 422 `over_limit`: a range must be chosen.
+      if (!this.overLimits(sources) && AiConsentService.canReadAtReset(balance, createdAt)) out.push('read_at_reset');
       if ((balance.blocking_cap ?? 0) > 0) out.push('buy_topup');
     }
     out.push('skip_ai', 'manual_entry');

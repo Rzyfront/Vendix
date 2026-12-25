@@ -584,6 +584,20 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       expect(w.queue.add).not.toHaveBeenCalled();
     });
 
+    it('u4-08: saldo 0 con más de 50 páginas o más de 20 fotos → sin read_at_reset («todo» daría 422): hay que elegir', async () => {
+      const resets = new Date(Date.now() + 3_600_000).toISOString();
+      const empty = { windows: windows({ free: 0, resetsAt: resets }), topup: 0 };
+      const { view } = await viewWith(empty, 51);
+      expect(view.available_actions).toEqual(['buy_topup', 'skip_ai', 'manual_entry']);
+      expect((await viewWith(empty, 50)).view.available_actions).toContain('read_at_reset');
+
+      const w = build(empty);
+      const run = seedRun(w);
+      for (let i = 0; i < 21; i++) seedPhoto(w, run);
+      const photos = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(photos.available_actions).not.toContain('read_at_reset');
+    });
+
     it('no alcanza → read_range con N precalculado, buy_topup y skip_ai', async () => {
       // 100.000 libres / 5.400 por página con margen → 18 páginas.
       const { consent, view } = await viewWith({ windows: windows({ free: 100_000 }), topup: 0 });
