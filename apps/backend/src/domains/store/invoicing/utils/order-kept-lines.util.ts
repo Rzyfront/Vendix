@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import {
+  mergeReturnedRows,
   undeliveredRows,
   type OrderRouteReturns,
 } from '../../dispatch-routes/utils/route-returned-units.util';
@@ -96,7 +97,8 @@ function keptTotalPrice(line: KeptLineSource, kept: number, quantity: number) {
  * - refunded shipping leaves `shipping_cost`, with its share of tax.
  *
  * QUI-1376 — units a route brought back without charging them («recaudar solo lo
- * entregado») leave the invoice the same way (`ORDER_ROUTE_RETURNS`).
+ * entregado») leave the invoice the same way (`ORDER_ROUTE_RETURNS`). When an
+ * advance had paid them and they were refunded later, they leave only once.
  *
  * A projection that fails is returned untouched: `createFromOrder` reports it.
  */
@@ -104,7 +106,7 @@ export function keepUnrefundedOrderUnits<T extends KeptOrderSource>(order: T): T
   const undelivered = undeliveredRows(order, order.order_items ?? []);
   const items = (order.order_items ?? []).map((line) => {
     const rows = line.id != null ? undelivered.get(line.id) : undefined;
-    return rows ? { ...line, refund_items: [...(line.refund_items ?? []), ...rows] } : line;
+    return rows ? { ...line, refund_items: mergeReturnedRows(line.refund_items ?? [], rows) } : line;
   });
   const shipping_refunds = (order.refunds ?? [])
     .map((refund) => cents(refund.shipping_refund))

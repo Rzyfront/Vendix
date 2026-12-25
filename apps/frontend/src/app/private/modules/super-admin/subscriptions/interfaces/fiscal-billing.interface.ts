@@ -504,6 +504,13 @@ export interface VendorSupportDocumentPayload {
   description?: string | null;
 }
 
+export interface VendorSupportClosedDeclaration {
+  id: number;
+  declaration_type: string;
+  period_start: string;
+  period_end: string;
+}
+
 export interface VendorSupportDocument {
   id: number;
   status: 'pending' | 'approved' | 'paid' | 'void';
@@ -540,6 +547,8 @@ export interface VendorSupportDocument {
   has_pdf: boolean;
   approved_journal_entry_id?: number | null;
   paid_journal_entry_id?: number | null;
+  /** Solo en el detalle: aprobadas o presentadas que ya incluyen la compra. */
+  closed_declarations?: VendorSupportClosedDeclaration[];
   /** Solo al aprobar: por qué el envío automático no arrancó. */
   send_error?: string | null;
   fiscal_outcome: VendorSupportFiscalOutcome;
