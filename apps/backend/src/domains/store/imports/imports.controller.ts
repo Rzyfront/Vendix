@@ -145,7 +145,7 @@ export class ImportsController {
     if (dto.context?.module) assertImportTargetOn(dto.context.module);
     if (dto.context?.movement) assertImportMovementOn(dto.context.movement);
     const organization = dto.context?.scope === 'organization';
-    if (organization) this.assertOrganizationScope(dto.context.module);
+    if (organization && dto.context) this.assertOrganizationScope(dto.context.module);
     const view = await this.runs.create({
       context: dto.context
         ? {

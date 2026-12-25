@@ -2,7 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Optional } from '@nestjs/common';
 import type { JobType, Queue } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
-import { withJobOrigin } from '@common/queue/job-origin';
+import { withJobOrigin, type JobOriginSource } from '@common/queue/job-origin';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_ANALYZE_AI_QUEUE,
@@ -462,7 +462,7 @@ export class ImportAiLaneDispatcher {
     data: ImportAnalyzeAiJobData,
     delay: number,
     actor: ImportAiLaneActor | undefined,
-    requestOrigin = 'http:importador/ai-resume',
+    requestOrigin: JobOriginSource = 'http:importador/ai-resume',
   ): Promise<void> {
     const existing = await this.queue.getJob(jobId);
     if (existing) {
