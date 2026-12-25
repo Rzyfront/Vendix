@@ -1470,6 +1470,7 @@ export const IMPORT_DECISION_KINDS = [
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',
+  'puc_nature_conflict',
   'puc_leaf_with_entries',
   'puc_leaf_mapped',
   'reactivate_inactive',

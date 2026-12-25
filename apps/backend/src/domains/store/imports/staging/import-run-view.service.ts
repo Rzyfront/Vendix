@@ -7,6 +7,7 @@ import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
 import {
+  IMPORT_ALL_OR_NOTHING_TARGETS,
   IMPORT_LIMITS,
   importCanContinueUntil,
   importRunCanExtend,
@@ -704,6 +705,10 @@ export class ImportRunViewService {
     // A file added or corrected after the analysis waits for «Analizar».
     if (importPendingAnalysis(run).length > 0) return false;
     if (open.some((d) => d.table_id === null)) return false;
+    // D9: an accounting table loads whole or not at all. A row with an error
+    // has to be fixed or excluded (or its table left out) first.
+    const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
+    if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
     const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
