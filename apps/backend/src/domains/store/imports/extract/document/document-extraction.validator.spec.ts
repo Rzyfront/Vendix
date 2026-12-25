@@ -565,13 +565,12 @@ describe('u4-03 · validateDocumentExtraction', () => {
       const row = check(table(LINES, [...TWO_LINES, ['Subtotal', '', '', '1.500.000'], ['Total', '', '', '1.205.000']]));
       expect(row.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.other_total]);
       // Lines with their VAT, a VAT that was not read, or a base that leaves goods out: nothing to look at.
-      for (const pairs of [
+      const fine: Record<string, string>[] = [
         { Subtotal: '1.012.605', IVA: '192.395', Total: '1.205.000' },
         { Subtotal: '1.012.605', Total: '1.205.000' },
         { 'Base gravable': '500.000', IVA: '95.000', Total: '1.300.000' },
-      ]) {
-        expect(of(pairs as Record<string, string>).view().header_doubts).toEqual([]);
-      }
+      ];
+      for (const pairs of fine) expect(of(pairs).view().header_doubts).toEqual([]);
     });
 
     it('lee el total como se escribe a mano; el que llegó sin cifra lo dice', () => {
