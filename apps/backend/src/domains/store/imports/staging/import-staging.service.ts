@@ -21,7 +21,7 @@ import {
   type RelationSpec,
 } from '../contracts/imports-contract';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { isDocumentTable } from '../extract/document/document-extraction.validator';
+import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -310,11 +310,12 @@ export class ImportStagingService {
           });
           cursor = ids[ids.length - 1];
           updated += rows.length;
-          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
+          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id), { documents: false });
           if (rows.length < PAGE) break;
         }
       }
       if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
+      else if (updated > 0 && isDocumentTable(table)) await this.validation.validateDocuments(bumped, table.source_id);
       await this.decisions.settle(bumped);
       return { updated, revision: bumped.revision };
     });
@@ -692,7 +693,7 @@ export class ImportStagingService {
         {
           source_id: source.id,
           table_key: `m${manualCount + 1}`,
-          locator: body.page !== undefined ? `pág. ${body.page} · a mano` : 'a mano',
+          locator: body.page !== undefined ? manualPageLocator(body.page) : 'a mano',
           layout: 'grid',
           is_manual: true,
           target_key: target,

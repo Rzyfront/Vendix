@@ -1917,7 +1917,7 @@ export interface ImportTableNotice {
 }
 
 /** Charge a document prints apart from its lines. */
-export type ImportDocumentAdjustmentKind = 'tax' | 'discount' | 'freight' | 'withholding';
+export type ImportDocumentAdjustmentKind = 'tax' | 'discount' | 'freight' | 'charge' | 'withholding';
 
 /** Printed total of a document against the sum of its lines (§7.2 E4, §7.5). */
 export interface ImportDocumentTotalCheck {

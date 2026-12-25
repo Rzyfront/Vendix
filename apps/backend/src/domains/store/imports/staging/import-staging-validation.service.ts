@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { isDeepStrictEqual } from 'util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
@@ -199,6 +200,9 @@ const keyText = (value: unknown): string | null => {
   return text ? text : null;
 };
 
+/** Equal as stored: whatever the order `jsonb` gives the keys back in. */
+const sameJson = (a: unknown, b: unknown): boolean => isDeepStrictEqual(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
+
 const dataOf = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
@@ -225,7 +229,7 @@ export class ImportStagingValidationService {
   async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
     const table = await this.validateTable(run, tableId, checkpoint);
     await this.revalidateStockSheets(run, table, checkpoint);
-    if (isDocumentTable(table)) await this.validateDocuments(run, table.source_id);
+    if (isDocumentTable(table)) await this.validateDocuments(run, table.source_id, checkpoint);
   }
 
   /** {@link revalidateTable} without the stock sheets that depend on the table. */
@@ -275,9 +279,10 @@ export class ImportStagingValidationService {
 
   /**
    * An edited subset and its siblings (rows that share an old or new match
-   * key): «editar una celda revalida la fila y sus hermanas».
+   * key): «editar una celda revalida la fila y sus hermanas». `documents:
+   * false` when the caller checks the document once, after its last page.
    */
-  async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[]): Promise<void> {
+  async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[], { documents = true } = {}): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
     if (this.comparesWholeTable(ctx.table)) {
@@ -290,7 +295,7 @@ export class ImportStagingValidationService {
     if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
     await this.syncLocationCard(ctx);
     if (ctx.table.target_key === 'products' || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
-    if (isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+    if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
   }
 
   /**
@@ -298,16 +303,17 @@ export class ImportStagingValidationService {
    * §7.2, u4-03): leaves in each row its doubts and its confidence, in each
    * table what the check found, and asks about a printed total that is not the
    * sum of the lines. By whole file, because a document goes on from one page
-   * (and table) to the next.
+   * (and table) to the next. The lines written by hand for a page of the file
+   * count too.
    */
-  async validateDocuments(run: StagingRunRecord, sourceId?: number): Promise<void> {
+  async validateDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void> {
     const tables = ((await this.prisma.import_tables.findMany({
       where: { run_id: run.id, ...(sourceId !== undefined ? { source_id: sourceId } : {}) },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[]).filter((table) => isDocumentTable(table) && !isStagingTableReplaced(table));
     if (!tables.length) return;
-    const pageOf = (table: StagingTableRecord) => documentTablePage(table.table_key) ?? 0;
+    const pageOf = (table: StagingTableRecord) => documentTablePage(table) ?? 0;
     for (const id of new Set(tables.map((table) => table.source_id))) {
       const mine = tables.filter((table) => table.source_id === id).sort((a, b) => pageOf(a) - pageOf(b) || (a.id < b.id ? -1 : 1));
       const source = (await this.prisma.import_sources.findFirst({
@@ -316,16 +322,21 @@ export class ImportStagingValidationService {
       })) as { format_class: string | null } | null;
       const rows = new Map<string, StagingRowRecord>();
       const read: DocumentCheckTable[] = [];
-      for (const table of mine) read.push(await this.documentTable(run, table, source?.format_class === 'image', rows));
+      for (const table of mine) read.push(await this.documentTable(run, table, source?.format_class === 'image', rows, checkpoint));
       const result = validateDocumentExtraction(read);
       await this.saveDocumentDoubts(run, rows, result);
       for (const table of mine) {
         const stored = table.document_header;
-        const header = Array.isArray(stored) ? { detected: stored } : dataOf(stored);
+        const header: Record<string, unknown> = Array.isArray(stored) ? { detected: stored } : { ...dataOf(stored) };
+        delete header.check;
+        const check = result.tables.get(table.id.toString());
+        const document_header = { ...header, ...(check ? { check } : {}) };
+        // An edit reads every table of the file; most of them stay the same.
+        if (sameJson(document_header, stored ?? {})) continue;
         await this.prisma.import_tables.updateMany({
           where: { id: table.id, run_id: run.id },
           // With the header of the document, which is purged with the staging (D15).
-          data: { document_header: { ...header, check: result.tables.get(table.id.toString()) } as unknown as Prisma.InputJsonValue },
+          data: { document_header: document_header as unknown as Prisma.InputJsonValue },
         });
       }
       await this.syncDocumentTotalCards(run, mine, result);
@@ -514,14 +525,16 @@ export class ImportStagingValidationService {
     table: StagingTableRecord,
     photo: boolean,
     seen: Map<string, StagingRowRecord>,
+    checkpoint?: () => Promise<void>,
   ): Promise<DocumentCheckTable> {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const map = readColumnMap(table.column_map);
-    const tablePage = documentTablePage(table.table_key) ?? 1;
+    const tablePage = documentTablePage(table) ?? 1;
     const rows: DocumentCheckRow[] = [];
     let width = map.reduce((max, e) => (typeof e.column_index === 'number' ? Math.max(max, e.column_index + 1) : max), 0) + layout.merges.length;
     let headerCells: string[] | null = null;
     for (let last = 0; ; ) {
+      await checkpoint?.();
       const page = (await this.prisma.import_staging_rows.findMany({
         where: { run_id: run.id, table_id: table.id, row_number: { gt: last } },
         orderBy: { row_number: 'asc' },
@@ -555,6 +568,7 @@ export class ImportStagingValidationService {
       page: tablePage,
       included: !STAGING_IGNORED_TABLE_STATUSES.includes(table.status),
       photo,
+      manual: table.is_manual,
       columns: tableColumns(width, map, layout, headerCells).map(({ ref, header, field }) => ({ ref, header, field })),
       rows,
       header: table.document_header,

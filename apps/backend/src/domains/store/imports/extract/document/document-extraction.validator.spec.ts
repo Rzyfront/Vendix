@@ -25,6 +25,7 @@ import {
   documentFigure,
   documentTotalDigest,
   isDocumentTable,
+  manualPageLocator,
   summaryKind,
   validateDocumentExtraction,
   type DocumentCheckRow,
@@ -238,7 +239,127 @@ describe('u4-03 · validateDocumentExtraction', () => {
       expect(check(table(LINES, TWO_LINES, { header: h, included: false })).total()).toBeUndefined();
     });
 
-    it('la huella de la diferencia cambia con las cifras y no las deja ver', () => {
+    describe('qué cifra de la fila «TOTAL» es dinero', () => {
+      const stock = [['Arroz', '10', '2.000'], ['Sal', '5', '1.000']];
+      const of = (headers: string[], total: string[], rows = stock) => check(table(headers, [...rows, total]));
+
+      it('un total de unidades no se compara con el valor de las líneas', () => {
+        const r = of(['Producto', 'Cantidad', 'Costo unitario'], ['TOTAL', '15', '']);
+        expect(r.total()).toBeUndefined();
+        expect(r.totals).toEqual([]);
+        // Still not a line: it asks to be taken out.
+        expect(r.doubts(2).map((d) => [d.column, d.code])).toEqual([[null, DOCUMENT_DOUBT_CODES.summary]]);
+        expect(of(['Producto', 'Existencia', 'Precio'], ['TOTAL', '15', '']).total()).toBeUndefined();
+        expect(of(['Producto', 'Cantidad', 'Costo unitario'], ['TOTAL', '15', '3.000']).total()).toBeUndefined();
+        const withValue = stock.map((r2, i) => [...r2, ['20.000', '5.000'][i]]);
+        expect(of(['Producto', 'Cantidad', 'Costo unitario', 'Valor total'], ['TOTAL', '15', '', ''], withValue).total()).toBeUndefined();
+        expect(of(['Producto', 'Peso', 'Cantidad', 'Precio'], ['TOTAL', '35', '', ''], [['Arroz', '20', '10', '2.000'], ['Sal', '15', '5', '1.000']]).total()).toBeUndefined();
+      });
+
+      it('el valor sí se compara, aunque lo impriman bajo el precio o al lado de las unidades', () => {
+        const headers = ['Producto', 'Cantidad', 'Costo unitario'];
+        expect(of(headers, ['TOTAL', '', '25.000']).total()).toMatchObject({ balanced: true });
+        expect(of(headers, ['TOTAL', '15', '26.000']).total()).toMatchObject({ balanced: false, printed: 26_000, difference: 1000 });
+        expect(of(headers, ['TOTAL', '$ 26.000', '']).total()).toMatchObject({ balanced: false, printed: 26_000 });
+      });
+
+      it('«Total: 1» en los datos es el conteo de registros', () => {
+        const one = (value: string) => check(table(['Cliente', 'Valor'], [['Ana', '50.000']], { header: header({ Total: value }) })).total();
+        expect(one('1')).toBeUndefined();
+        expect(one('$ 1')).toMatchObject({ balanced: false });
+        expect(one('60.000')).toMatchObject({ balanced: false, difference: 10_000 });
+      });
+    });
+
+    it('la propina y otros cargos explican el total', () => {
+      const rows = [['Almuerzo', '2', '15.000']];
+      const total = (pairs: Record<string, string>) => check(table(['Plato', 'Cantidad', 'Precio'], rows, { header: header(pairs) })).total();
+      expect(total({ 'Propina voluntaria (10%)': '3.000', Total: '33.000' })).toMatchObject({ balanced: true, adjustments: [{ kind: 'charge', amount: 3000 }] });
+      // Suggested, but not charged.
+      expect(total({ 'Propina sugerida': '3.000', Total: '30.000' })).toMatchObject({ balanced: true, adjustments: [] });
+    });
+
+    it('otro total impreso que nada explica queda con duda, sin bloquear', () => {
+      const r = check(table(LINES, TWO_LINES, { header: header({ 'Total a pagar': '1.500.000', 'Valor total': '1.205.000' }) }));
+      expect(r.total()).toMatchObject({ balanced: true });
+      expect(r.view().header_doubts).toEqual([expect.objectContaining({ key: 'Total a pagar', code: DOCUMENT_DOUBT_CODES.other_total })]);
+      const row = check(table(LINES, [...TWO_LINES, ['TOTAL', '', '', '1.205.000']], { header: header({ Total: '9.000.000' }) }));
+      expect(row.total()).toMatchObject({ balanced: true });
+      expect(row.view().header_doubts.map((d) => d.key)).toEqual(['Total']);
+    });
+
+    describe('varias facturas leídas como una', () => {
+      const PLAIN = ['Producto', 'Cantidad', 'Valor unitario', 'Valor total'];
+      const one = ['Arroz', '1', '1.000', '1.000'];
+      const two = ['Sal', '2', '1.000', '2.000'];
+      const flat = (a: string, b: string) => [...header({ 'Factura No.': 'FE-1', Total: a }), ...header({ 'Factura No.': 'FE-2', Total: b })];
+
+      it('un solo encabezado con las dos: cada tabla se compara con su total', () => {
+        const [first, second] = [table(PLAIN, [one], { page: 1, header: flat('1.000', '2.000') }), table(PLAIN, [two], { page: 2 })];
+        const r = check(first, second);
+        expect(r.totals.map((t) => [t.table_ids, t.total.balanced, t.total.printed])).toEqual([[[first.id], true, 1000], [[second.id], true, 2000]]);
+      });
+
+      it('la que no cuadra se dice sola, sin culpar a la otra', () => {
+        const [first, second] = [table(PLAIN, [one], { page: 1, header: flat('1.000', '2.500') }), table(PLAIN, [two], { page: 2 })];
+        const r = check(first, second);
+        expect(r.total(first)).toMatchObject({ balanced: true });
+        expect(r.total(second)).toMatchObject({ balanced: false, printed: 2500, lines: 2000, difference: 500 });
+      });
+
+      it('en una sola tabla se comparan los totales sumados', () => {
+        expect(check(table(PLAIN, [one, two], { header: flat('1.000', '2.000') })).total()).toMatchObject({ balanced: true });
+        const wrong = check(table(PLAIN, [one, two], { header: flat('1.000', '2.500') })).total()!;
+        expect(wrong.message).toBe('La suma de los totales impresos (3.500) no coincide con la suma de las líneas (3.000). Diferencia: 500.');
+      });
+
+      it('si no se sabe de cuál es el total, no afirma una diferencia y deja la duda', () => {
+        const pairs = [...header({ 'Factura No.': 'FE-1' }), ...header({ 'Factura No.': 'FE-2', Total: '2.000' })];
+        const r = check(table(PLAIN, [one, two], { header: pairs }));
+        expect(r.totals).toEqual([]);
+        expect(r.view().header_doubts).toEqual([expect.objectContaining({ key: 'Total', code: DOCUMENT_DOUBT_CODES.unassigned_total })]);
+      });
+
+      it('recibos sin número: cada uno con su total, en la tabla o en los datos, aunque sean iguales', () => {
+        const receipt = (line: string[], page: number, total: string) => table(PLAIN, [line, ['Total', '', '', total]], { page });
+        expect(check(receipt(one, 1, '1.000'), receipt(two, 2, '2.000')).totals.map((t) => t.total.balanced)).toEqual([true, true]);
+        expect(check(receipt(one, 1, '1.000'), receipt(two, 2, '2.300')).totals.map((t) => t.total.difference)).toEqual([0, 300]);
+        const same = (page: number) => table(PLAIN, [one], { page, header: header({ Total: '1.000' }) });
+        expect(check(same(1), same(2)).totals.map((t) => t.total.balanced)).toEqual([true, true]);
+      });
+
+      it('una factura de dos páginas que repite su encabezado sigue siendo una', () => {
+        const page = (n: number, line: string[]) => table(PLAIN, [line], { page: n, header: header({ 'Factura No.': 'FE-1', Total: '3.500' }) });
+        const r = check(page(1, one), page(2, two));
+        expect(r.totals).toHaveLength(1);
+        expect(r.totals[0].total).toMatchObject({ balanced: false, printed: 3500, lines: 3000 });
+      });
+    });
+
+    describe('página escrita a mano', () => {
+      it('sus líneas suman en el total del documento, sin dudas propias', () => {
+        const read = table(LINES, [TWO_LINES[0]], { page: 1, header: header({ Total: '1.205.000' }) });
+        const manual = table(LINES, [TWO_LINES[1], TWO_LINES[1]], { page: 2, manual: true, row: (i) => ({ excluded: i === 1 }) });
+        const r = check(read, manual);
+        expect(r.total(read)).toMatchObject({ balanced: true, line_count: 2 });
+        expect(r.doubts(0, manual)).toEqual([]);
+      });
+
+      it('si no traen valor, el mensaje dice que no están sumadas', () => {
+        const read = table(LINES, [TWO_LINES[0]], { page: 1, header: header({ Total: '1.205.000' }) });
+        const manual = table(['Nombre', 'Precio de venta'], [['Aceite', '41.000']], { page: 2, manual: true });
+        manual.columns = [{ ref: '0', header: 'Nombre', field: 'name' }, { ref: '1', header: 'Precio de venta', field: 'base_price' }];
+        const total = check(read, manual).total(read)!;
+        expect(total).toMatchObject({ balanced: false, lines: 1_000_000, difference: 205_000 });
+        expect(total.message).toMatch(/Las filas escritas a mano sin cantidad o sin valor no están sumadas\.$/);
+      });
+
+      it('sola, no hay lectura que revisar', () => {
+        expect(check(table(LINES, TWO_LINES, { manual: true, header: header({ Total: '9' }) })).totals).toEqual([]);
+      });
+    });
+
+    it('la huella de la diferencia cambia con las cifras', () => {
       const of = (value: string) => documentTotalDigest(check(table(LINES, TWO_LINES, { header: header({ Total: value }) })).total()!);
       expect(of('1.250.000')).toBe(of('$ 1.250.000'));
       expect(of('1.250.000')).not.toBe(of('1.260.000'));
@@ -320,9 +441,10 @@ describe('u4-03 · validateDocumentExtraction', () => {
   });
 
   it('solo mira tablas leídas de un documento', () => {
-    const of = (table_key: string, is_manual = false) => isDocumentTable({ table_key, is_manual });
+    const of = (table_key: string, is_manual = false, locator?: string) => isDocumentTable({ table_key, is_manual, locator });
     expect(['ai-p1', 'ai-p12-t2', 'p3', 'p3t2'].map((k) => of(k))).toEqual([true, true, true, true]);
-    expect([of('s1'), of('productos'), of('p3', true)]).toEqual([false, false, false]);
+    expect([of('s1'), of('productos'), of('p3', true), of('m1', true, 'a mano')]).toEqual([false, false, false, false]);
+    expect(of('m1', true, manualPageLocator(2))).toBe(true);
   });
 });
 
@@ -462,6 +584,36 @@ describe('u4-03 · factura leída con IA en Revisar', () => {
       const view = await seen(w, run);
       expect(view).toMatchObject({ status: 'needs_input', can_confirm: false });
       expect(view.tables[0].document_check!.total).toMatchObject({ difference: 250_000 });
+    }));
+
+  it('la página que se escribe a mano suma en el total de su factura', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables, source } = await read(w, [{ rows: [TWO_LINES[0]], header: header({ Total: '1.205.000' }) }]);
+      Object.assign(w.db.rows('import_sources', { id: source.id })[0], { pages_total: 2 });
+      expect(await seen(w, run)).toMatchObject({ status: 'needs_input', can_confirm: false });
+      const created = await w.staging.createManualTable(run.public_id, { revision: await revision(w, run), target_key: 'products', source_id: source.id, page: 2 });
+      const manual = BigInt(created.table_id);
+      Object.assign(w.db.rows('import_tables', { id: manual })[0], { column_map: COLUMN_MAP });
+      const { row_refs } = await w.staging.addRows(run.public_id, manual, { revision: await revision(w, run) });
+      const write = async (cells: Record<string, string>) =>
+        w.staging.editRow(run.public_id, manual, row_refs[0], { revision: await revision(w, run), cells } as any);
+      await write({ '0': 'Aceite Premier', '1': '5', '2': '41.000', '3': '205.000' });
+      const view = await seen(w, run);
+      expect(view).toMatchObject({ status: 'ready', can_confirm: true });
+      expect(view.tables.find((t) => t.table_id === String(tables[0]))!.document_check!.total).toMatchObject({ balanced: true, line_count: 2 });
+
+      await write({ '3': '200.000' });
+      expect(await seen(w, run)).toMatchObject({ status: 'needs_input', can_confirm: false });
+    }));
+
+  it('una edición que no cambia el control no vuelve a escribir las tablas', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables, source } = await read(w, wrong);
+      const stored = w.db.rows('import_tables', { id: tables[0] })[0].document_header;
+      await w.staging.editRow(run.public_id, tables[0], `${source.id}:p1:f1`, { revision: await revision(w, run), cells: { '0': 'Arroz 500 g' } } as any);
+      expect(w.db.rows('import_tables', { id: tables[0] })[0].document_header).toBe(stored);
     }));
 
   it('una sola tarjeta por documento, que pasa a la tabla que queda', () =>
