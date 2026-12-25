@@ -1547,8 +1547,8 @@ export class TaxDeclarationDraftService {
     // QUI-1377: compras de Vendix con documento soporte. Como el de una tienda,
     // su IVA solo es descontable cuando la DIAN lo aceptó.
     const platformSupport = await this.platformSupportDocuments(context, period);
-    const supportWithVat = platformSupport.filter((document) =>
-      document.tax_amount.gt(0),
+    const supportWithVat = platformSupport.filter(
+      (document) => !document.tax_amount.isZero(),
     );
     for (const document of supportWithVat) {
       if (!document.dian_accepted) continue;
@@ -1557,11 +1557,11 @@ export class TaxDeclarationDraftService {
       lines.push({
         declaration_id: 0,
         line_type: 'vat_deductible',
-        source_type: 'vendor_support_document',
+        source_type: document.source_type,
         source_id: document.id,
         third_party_name: document.vendor_name,
         third_party_tax_id: document.vendor_nit,
-        description: `Documento soporte ${document.invoice_number}`,
+        description: `${document.label} ${document.invoice_number}`,
         base_amount: this.moneyNumber(document.base_amount),
         tax_amount: this.moneyNumber(document.tax_amount),
         metadata: {
@@ -2415,12 +2415,12 @@ export class TaxDeclarationDraftService {
       ({ document, line }): Prisma.tax_declaration_linesCreateManyInput => ({
         declaration_id: 0,
         line_type: 'withholding_practiced',
-        source_type: 'vendor_support_document',
+        source_type: document.source_type,
         source_id: document.id,
         third_party_name: document.vendor_name,
         third_party_tax_id: document.vendor_nit,
         concept_code: line.concept_code,
-        description: `${line.concept_code} - ${line.name ?? 'Retención'} · Documento soporte ${document.invoice_number}`,
+        description: `${line.concept_code} - ${line.name ?? 'Retención'} · ${document.label} ${document.invoice_number}`,
         base_amount: line.base,
         withholding_amount: line.amount,
         metadata: {
@@ -2494,7 +2494,14 @@ export class TaxDeclarationDraftService {
         withholding_calculation_count: filtered.length,
         withholding_calculation_ids: filtered.map((item) => item.id),
         vendor_support_document_ids: [
-          ...new Set(platformSupport.map(({ document }) => document.id)),
+          ...new Set(
+            platformSupport
+              .filter(
+                ({ document }) =>
+                  document.source_type === 'vendor_support_document',
+              )
+              .map(({ document }) => document.id),
+          ),
         ],
       },
       validation_summary: {

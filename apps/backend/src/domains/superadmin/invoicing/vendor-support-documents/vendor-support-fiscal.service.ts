@@ -294,9 +294,28 @@ export class VendorSupportFiscalService {
     if ('skipped' in claim) return claim;
     const { transmission, provider_data, was_uncertain } = claim;
 
+    await this.deliver(transmission, was_uncertain, () =>
+      this.dianProvider.sendSupportDocument({ ...provider_data, control }),
+    );
+
+    return this.prisma.withoutScope().fiscal_transmissions.findUnique({
+      where: { id: transmission.id },
+    });
+  }
+
+  /**
+   * Envía algo ya reservado y guarda el resultado. Si el envío anterior no tuvo
+   * respuesta clara, primero consulta: lo que la DIAN ya aceptó no se repite.
+   * Lo usan el documento soporte y su nota de ajuste.
+   */
+  async deliver(
+    transmission: ClaimedTransmission['transmission'],
+    was_uncertain: boolean,
+    send: () => Promise<ProviderResponse>,
+  ): Promise<void> {
     await RequestContextService.run(
       {
-        organization_id: platform.organization_id,
+        organization_id: transmission.organization_id,
         store_id: undefined,
         user_id: RequestContextService.getUserId(),
         is_super_admin: true,
@@ -318,18 +337,15 @@ export class VendorSupportFiscalService {
                   cuds: transmission.cuds,
                   qr_code: transmission.qr_code ?? undefined,
                   xml_document: transmission.xml_document ?? undefined,
-                  message: 'Documento soporte aceptado por la DIAN',
+                  message: 'Aceptado por la DIAN',
                   provider_data: transmission.provider_response ?? {},
                 } as ProviderResponse)
-              : await this.dianProvider.sendSupportDocument({
-                  ...provider_data,
-                  control,
-                });
+              : await send();
         } catch (error) {
           // El proveedor solo lanza antes de enviar (XML, firma, certificado).
           await this.markError(transmission.id, error, was_uncertain);
           this.logger.warn(
-            `Vendor support fiscal transmit failed doc=${vendorSupportDocId} transmission=${transmission.id}: ${
+            `Vendor support fiscal transmit failed ${transmission.source_type}=${transmission.source_id} transmission=${transmission.id}: ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
@@ -338,10 +354,6 @@ export class VendorSupportFiscalService {
         await this.settleSafely(transmission.id, response);
       },
     );
-
-    return this.prisma.withoutScope().fiscal_transmissions.findUnique({
-      where: { id: transmission.id },
-    });
   }
 
   /**
@@ -531,7 +543,7 @@ export class VendorSupportFiscalService {
     return docs.length ? [{ source_id: { in: docs.map((d) => d.id) } }] : [];
   }
 
-  private async getSettings(): Promise<VendorSupportFiscalSettings> {
+  async getSettings(): Promise<VendorSupportFiscalSettings> {
     const row = await this.prisma.withoutScope().platform_settings.findUnique({
       where: { key: SETTINGS_KEY },
     });
@@ -661,7 +673,7 @@ export class VendorSupportFiscalService {
     return cloned.id;
   }
 
-  private async getActiveConfig(settings: VendorSupportFiscalSettings) {
+  async getActiveConfig(settings: VendorSupportFiscalSettings) {
     if (!settings.dian_configuration_id) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_CONFIG_INCOMPLETE,

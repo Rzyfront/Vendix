@@ -35,6 +35,11 @@ import {
   invalidDocument,
 } from './vendor-support-document.rules';
 import {
+  applyAcceptedAdjustments,
+  isAcceptedAdjustment,
+  loadAdjustments,
+} from './vendor-support-adjustment.records';
+import {
   vendorSupportActions,
   vendorSupportTransmissionOutcome,
 } from './vendor-support-transmission-state';
@@ -343,7 +348,21 @@ export class VendorSupportDocumentsService {
     docs: Pick<VendorSupportDocument, 'id' | 'organization_id' | 'status'>[],
   ): Promise<Map<number, SupportDocumentStep[]>> {
     const missing = new Map<number, SupportDocumentStep[]>();
-    const voided = docs.filter((doc) => doc.status === 'void');
+    let voided = docs.filter((doc) => doc.status === 'void');
+    if (!voided.length) return missing;
+    // Los que anuló una nota de ajuste los reversa la nota, no el asiento entero.
+    const by_note = new Set(
+      (
+        await loadAdjustments(
+          this.prisma.withoutScope(),
+          voided[0].organization_id,
+          voided.map((doc) => doc.id),
+        )
+      )
+        .filter(isAcceptedAdjustment)
+        .map((note) => note.document_id),
+    );
+    voided = voided.filter((doc) => !by_note.has(doc.id));
     if (!voided.length) return missing;
     const kinds = Object.entries(SUPPORT_DOCUMENT_ENTRIES) as [
       SupportDocumentStep,
@@ -804,9 +823,13 @@ export class VendorSupportDocumentsService {
     } else {
       await this.emitAccounting('expense.paid', {
         ...base,
-        // Al proveedor se le paga el total menos lo que se le retuvo.
-        amount: new Prisma.Decimal(doc.total)
-          .minus(doc.withholding_amount ?? 0)
+        // Al proveedor se le paga el total menos lo que se le retuvo y menos
+        // las notas de ajuste que ya bajaron la deuda.
+        amount: (await this.unpaidAdjustments(doc))
+          .reduce(
+            (left, note) => left.minus(note.snapshot.net_amount),
+            new Prisma.Decimal(doc.total).minus(doc.withholding_amount ?? 0),
+          )
           .toNumber(),
       });
     }
@@ -826,8 +849,32 @@ export class VendorSupportDocumentsService {
     });
   }
 
+  /** Notas aceptadas antes del pago: bajaron lo que se debía. */
+  private async unpaidAdjustments(
+    doc: Pick<VendorSupportDocument, 'id' | 'organization_id'>,
+  ) {
+    const notes = await loadAdjustments(
+      this.prisma.withoutScope(),
+      doc.organization_id,
+      [doc.id],
+    );
+    return notes.filter(
+      (note) => isAcceptedAdjustment(note) && !note.snapshot.applied?.paid,
+    );
+  }
+
   async markPaid(id: number, userId: number | null) {
     const ctx = await this.requirePlatformContext();
+    const pending = await this.unpaidAdjustments({
+      id,
+      organization_id: ctx.organization_id,
+    });
+    // Una nota aceptada que no alcanzó a aplicarse (reinicio) va antes del pago.
+    if (pending.some((note) => !note.snapshot.applied)) {
+      await this.withLockedDocument(id, ctx.organization_id, (tx, doc) =>
+        applyAcceptedAdjustments(tx, doc),
+      );
+    }
     const claimed = await this.prisma
       .withoutScope()
       .vendor_support_documents.updateMany({

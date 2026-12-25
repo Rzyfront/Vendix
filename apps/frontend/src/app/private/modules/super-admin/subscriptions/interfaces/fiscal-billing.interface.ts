@@ -304,7 +304,8 @@ export type PlatformResolutionDocumentType =
   | 'sales_invoice'
   | 'support_document'
   | 'credit_note'
-  | 'debit_note';
+  | 'debit_note'
+  | 'support_adjustment_note';
 
 export interface PlatformResolution {
   id: number;
