@@ -1407,6 +1407,7 @@ jobs:
           --include='**/pos/components/pos-option-selector/pos-option-selector.component.spec.ts'
           --include='**/pos/services/pos-cash-register.service.spec.ts'
           --include='**/pos/services/pos-ticket.service.spec.ts'
+          --include='**/pos/pos.component.settings-read.spec.ts'
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/invoicing-not-configured/invoicing-not-configured.component.spec.ts'
