@@ -214,7 +214,7 @@ describe('las consultas directas, con los datos personales ocultos', () => {
     JSON.parse(
       (await tools
         .find((tool) => tool.name === name)!
-        .handler(args, { store_id: 1 } as never)) as string,
+        .handler!(args, { store_id: 1 } as never)) as string,
     );
   const answer = (raw: unknown) =>
     JSON.parse(renderMcpData(raw, { personalData: false })!).datos;

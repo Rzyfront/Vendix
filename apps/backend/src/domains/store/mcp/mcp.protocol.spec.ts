@@ -363,7 +363,8 @@ describe('conexión de una IA externa', () => {
     it('inventar muchas llaves deja de consultar la base, sin cerrar las que ya entraron', async () => {
       const invented = (n: number) =>
         bearer(`vdx_mcp_abc123_${String(n).padStart(43, '0')}`);
-      expect((await post(bearer(world.key(STORE_A)))).status).toBe(200);
+      const known = bearer(world.key(STORE_A));
+      expect((await post(known)).status).toBe(200);
       for (let n = 0; n < MCP_IP_FAILURES_PER_MINUTE; n += 50) {
         await Promise.all(
           Array.from({ length: 50 }, (_, i) => post(invented(n + i))),
@@ -375,7 +376,7 @@ describe('conexión de una IA externa', () => {
       const before = lookups();
       expect((await post(invented(999_999))).status).toBe(429);
       expect(lookups()).toBe(before);
-      expect((await post(bearer(world.key(STORE_A)))).status).toBe(200);
+      expect((await post(known)).status).toBe(200);
     });
 
     it('no fabrica una sesión del panel ni super administrador', async () => {

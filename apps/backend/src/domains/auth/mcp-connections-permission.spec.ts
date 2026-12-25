@@ -11,7 +11,7 @@ const CONNECT = 'store:integrations:mcp';
 const MANAGE = 'store:integrations:mcp:manage';
 const MIGRATION = resolve(
   __dirname,
-  '../../../prisma/migrations/20270603110100_mcp_permissions/migration.sql',
+  '../../../prisma/migrations/20270604110100_mcp_permissions/migration.sql',
 );
 
 describe('permisos de la conexión con IA', () => {
