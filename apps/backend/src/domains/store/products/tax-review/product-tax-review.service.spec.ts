@@ -186,6 +186,19 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
         expect(item.doubt).toContain('franquicia');
       });
 
+      it('sin ser franquicia, recibe consumo del 8 % sin otra pregunta', async () => {
+        const { items } = await dish().review.evaluateProposals([
+          {
+            product_id: 1,
+            fiscal_category_code: 'RESTAURANTE',
+            confidence: 'media',
+            not_franchise: true,
+          },
+        ]);
+        expect(items[0]).toMatchObject({ doubt: null, asks_business: false });
+        expect(items[0].change?.after.assignments[0].tax_category_id).toBe(INC_8.id);
+      });
+
       it('confirmado, recibe consumo del 8 %', async () => {
         const { items } = await dish().review.evaluateProposals([
           {
@@ -201,6 +214,67 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
         ]);
       });
     });
+  });
+
+  describe('cafetería y bar: la franquicia es del negocio; «solo lo preparado», del producto', () => {
+    const ask = async (
+      fiscal_category_code: string,
+      answers: { condition_ok?: boolean; not_franchise?: boolean } = {},
+    ) =>
+      (
+        await fakeStore(
+          [product(1, 'Zxqwv', null, { product_type: 'prepared' })],
+          { industries: ['restaurant'] },
+        ).review.evaluateProposals([
+          { product_id: 1, fiscal_category_code, confidence: 'media', ...answers },
+        ])
+      ).items[0];
+
+    it('una cafetería pregunta las dos cosas y no cambia con una sola respuesta', async () => {
+      expect(await ask('CAFETERIA')).toMatchObject({
+        change: null,
+        asks_business: true,
+        asks_product: true,
+        doubt: expect.stringContaining('Solo lo preparado'),
+      });
+      // Confirmar que se prepara aquí no dice si el negocio es franquicia.
+      expect(await ask('CAFETERIA', { condition_ok: true })).toMatchObject({
+        change: null,
+        asks_business: true,
+        asks_product: false,
+      });
+      expect(await ask('CAFETERIA', { not_franchise: true })).toMatchObject({
+        change: null,
+        asks_business: false,
+        asks_product: true,
+      });
+      const both = await ask('CAFETERIA', { condition_ok: true, not_franchise: true });
+      expect(both.change?.after.assignments[0].tax_category_id).toBe(INC_8.id);
+    });
+
+    it('un bar solo pregunta por la franquicia: que cobra consumo ya se comprobó', async () => {
+      const item = await ask('BAR');
+      expect(item).toMatchObject({ asks_business: true, asks_product: false });
+      expect(item.doubt).toContain('franquicia');
+      expect(item.doubt).toContain('IVA 19 %');
+      expect((await ask('BAR', { not_franchise: true })).change).not.toBeNull();
+    });
+  });
+
+  it('avisa si cobra IVA sin que la tienda figure como responsable', async () => {
+    const flags = async (responsibilities: string[]) =>
+      (
+        await fakeStore(
+          [
+            product(1, 'Camisas', IVA_19),
+            product(2, 'Queso campesino', EXENTO),
+            product(3, 'Camisas'),
+          ],
+          { responsibilities },
+        ).review.review()
+      ).items.map((item) => item.vat_not_allowed);
+    expect(await flags(['O-49'])).toEqual([true, false, false]);
+    expect(await flags(['O-48'])).toEqual([false, false, false]);
   });
 
   describe('un producto gravado no pierde el IVA por parecerse a otro', () => {

@@ -8,7 +8,7 @@ import {
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { computeCashCollected } from '../../../domains/store/analytics/analytics-metrics.contract';
 import { readBack } from './read-back';
-import { stillExists } from './read-back-existence';
+import { confirmGone, stillExists } from './read-back-existence';
 import { DispatchRoutesService } from '../../../domains/store/dispatch-routes/dispatch-routes.service';
 import { RouteFlowService } from '../../../domains/store/dispatch-routes/route-flow/route-flow.service';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
@@ -794,7 +794,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: planilla eliminada.`,
               route_id: routeId,
-              ...(await readBack(
+              ...confirmGone(await readBack(
                 () => stillExists(() => dispatchRoutesService.findOne(routeId)),
                 (fresh) => fresh,
                 'list_dispatch_routes',
@@ -2154,7 +2154,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 return JSON.stringify({
                   remision: note.dispatch_number ?? noteId,
                   eliminada: true,
-                  ...(await readBack(
+                  ...confirmGone(await readBack(
                     () =>
                       stillExists(() => dispatchNotesService.findOne(noteId)),
                     (fresh) => fresh,
@@ -2684,7 +2684,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: vehículo retirado de la flota.`,
               vehicle_id: vehicleId,
-              ...(await readBack(
+              ...confirmGone(await readBack(
                 () => stillExists(() => vehiclesService.findOne(vehicleId)),
                 (fresh) => fresh,
                 'list_dispatch_routes',

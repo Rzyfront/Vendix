@@ -18,7 +18,12 @@ import { NoteRefundAnswer, NoteRefundOption } from '../../interfaces/invoice.int
   template: `
     <fieldset class="min-w-0" [disabled]="disabled()" data-testid="note-refund-question">
       <legend class="mb-1.5 text-xs font-medium text-text-secondary">
-        Esta venta ya tiene reembolsos. ¿La nota incluye alguno?
+        @if (fullInvoice()) {
+          Esta nota es por el total de la factura. Marca los reembolsos que incluye; para otra
+          devolución, crea una nota parcial desde la tienda.
+        } @else {
+          Esta venta ya tiene reembolsos. ¿La nota incluye alguno?
+        }
       </legend>
       <div class="divide-y divide-border rounded-lg border border-border bg-[var(--color-surface)]">
         @for (row of rows(); track row.id) {
@@ -44,16 +49,18 @@ import { NoteRefundAnswer, NoteRefundOption } from '../../interfaces/invoice.int
             </span>
           </label>
         }
-        <label class="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2">
-          <input
-            type="checkbox"
-            class="h-5 w-5 shrink-0 accent-[var(--color-primary)]"
-            [checked]="isOther()"
-            data-testid="note-refund-other"
-            (change)="toggleOther()"
-          />
-          <span class="text-sm font-medium text-text-primary">Es otra devolución</span>
-        </label>
+        @if (!fullInvoice()) {
+          <label class="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2">
+            <input
+              type="checkbox"
+              class="h-5 w-5 shrink-0 accent-[var(--color-primary)]"
+              [checked]="isOther()"
+              data-testid="note-refund-other"
+              (change)="toggleOther()"
+            />
+            <span class="text-sm font-medium text-text-primary">Es otra devolución</span>
+          </label>
+        }
       </div>
     </fieldset>
   `,
@@ -64,6 +71,8 @@ export class NoteRefundQuestionComponent {
 
   readonly options = input.required<readonly NoteRefundOption[]>();
   readonly disabled = input(false);
+  /** The note can only be for the whole invoice: it cannot be another return. */
+  readonly fullInvoice = input(false);
   readonly answers = model<NoteRefundAnswer[] | null>(null);
 
   private readonly included = computed(

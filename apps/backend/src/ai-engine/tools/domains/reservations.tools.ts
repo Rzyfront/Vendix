@@ -26,6 +26,7 @@ import { CreateProviderExceptionDto } from '../../../domains/store/reservations/
 import { UpsertBusinessHoursDto } from '../../../domains/store/reservations/business-hours/dto/upsert-business-hours.dto';
 import { booking_status_enum, order_channel_enum } from '@prisma/client';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   dayLongServiceMinutes,
@@ -2798,7 +2799,7 @@ export function createReservationsTools(
           return JSON.stringify({
             excepcion_eliminada: { exception_id: exceptionId },
             nota: 'El día vuelve a regirse por el horario semanal normal.',
-            ...(await readSavedProvider(providerId, (saved) => ({
+            ...confirmGone(await readSavedProvider(providerId, (saved) => ({
               exception_id: exceptionId,
               existe: (saved.exceptions ?? []).some(
                 (row: any) => row.id === exceptionId,

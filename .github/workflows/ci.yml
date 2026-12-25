@@ -934,6 +934,15 @@ jobs:
           src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
           src/domains/store/analytics/sale-reversals-report.spec.ts
           src/domains/store/analytics/services/sale-reversals/sale-reversals.signals.spec.ts
+          src/domains/store/analytics/services/sale-reversals/refund-split.util.spec.ts
+          src/domains/store/analytics/services/sale-reversals/cash-session-attribution.spec.ts
+          src/domains/store/cash-registers/sessions/cash-session-reversals.util.spec.ts
+          src/domains/store/cash-registers/sessions/session-reversals.service.spec.ts
+          src/domains/store/cash-registers/sessions/sessions.products.spec.ts
+          src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.ts
+          src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
+          src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
+          src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
           src/domains/store/analytics/utils/reversal-reason.util.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
           src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
@@ -974,6 +983,9 @@ jobs:
           src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
           src/ai-engine/tools/domains/writes.tools.spec.ts
           src/ai-engine/tools/domains/write-readback.spec.ts
+          src/ai-engine/tools/applied-output.spec.ts
+          src/ai-engine/tools/domains/exogenous-vex.tools.spec.ts
+          src/domains/store/vexi/vexi-activity.service.spec.ts
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/domains/store-list.factory.spec.ts
           src/ai-engine/tools/domains/store-lists.tools.spec.ts
@@ -1373,6 +1385,8 @@ jobs:
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/invoicing-not-configured/invoicing-not-configured.component.spec.ts'
           --include='**/pos/components/pos-session-open-modal.component.spec.ts'
+          --include='**/pos/components/cash-session-reversals.component.spec.ts'
+          --include='**/pos/components/pos-session-detail-modal.component.spec.ts'
           --include='**/pos/components/pos-cash-movement-modal.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
           --include='**/core/utils/layout-mode.util.spec.ts'

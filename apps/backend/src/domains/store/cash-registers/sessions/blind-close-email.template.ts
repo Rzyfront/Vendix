@@ -92,6 +92,77 @@ export function formatBlindCloseMoney(
   return `${n < 0 ? '-' : ''}${symbol}${abs}`;
 }
 
+/** QUI-1378 — cobrada y cancelada: su valor sale en «Canceladas» y en «Devueltas». */
+export const inBothGroupsNote = (count: number): string =>
+  count === 1
+    ? '1 orden está en los dos grupos: no la sumes dos veces'
+    : `${count} órdenes están en los dos grupos: no las sumes dos veces`;
+
+/** QUI-1378 — canceladas o devueltas en el turno que no se pudieron asignar a una caja. */
+export const unassignedNote = (count: number): string =>
+  count === 1
+    ? '1 cancelación o devolución de este turno no tiene caja identificada: está en el reporte por período'
+    : `${count} cancelaciones o devoluciones de este turno no tienen caja identificada: están en el reporte por período`;
+
+export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
+
+/** QUI-1378 — mismas cifras y mismo listado corto que el tiquete. */
+function reversalLines(
+  { reversals: rv, reversals_failed }: CashSessionCloseReport,
+  money: (n: number) => string,
+): string[] {
+  if (reversals_failed) return ['', REVERSALS_FAILED_NOTE];
+  if (!rv) return [];
+  const group = (
+    label: string,
+    kind: 'cancellation' | 'refund',
+    { count, total, tax }: { count: number; total: number; tax: number },
+  ) =>
+    count > 0
+      ? [
+          `${label} (${count}): ${money(total)} · Impuesto: ${money(tax)}`,
+          ...(rv.show_detail
+            ? rv.rows
+                .filter((o) => o.kind === kind)
+                .map(
+                  (o) =>
+                    `- #${o.order_number}: ${money(o.total)} · ${singleLine(o.reason ?? 'Sin motivo')}${o.unexplained > 0 ? ' · Sin explicación' : ''}`,
+                )
+            : []),
+        ]
+      : [];
+  return [
+    '',
+    'CANCELADAS Y DEVUELTAS',
+    ...group('Canceladas', 'cancellation', rv.cancellations),
+    ...group('Devueltas', 'refund', rv.refunds),
+    ...(rv.show_detail && rv.more > 0 ? [`y ${rv.more} más`] : []),
+    ...(rv.in_both > 0 ? [inBothGroupsNote(rv.in_both)] : []),
+    ...(rv.unassigned > 0 ? [unassignedNote(rv.unassigned)] : []),
+    ...(rv.money.cash_out > 0
+      ? [`Salió de la caja en efectivo: ${money(rv.money.cash_out)}`]
+      : []),
+    ...(rv.money.other_out > 0
+      ? [`Devuelto por otros medios: ${money(rv.money.other_out)}`]
+      : []),
+    ...(rv.money.cash_due > 0
+      ? [`Efectivo por salir de caja: ${money(rv.money.cash_due)}`]
+      : []),
+    ...(rv.money.to_return > 0
+      ? [`Pendiente por devolver: ${money(rv.money.to_return)}`]
+      : []),
+    ...(rv.money.unrecorded_cash > 0
+      ? [`Efectivo devuelto sin salida de caja registrada: ${money(rv.money.unrecorded_cash)}`]
+      : []),
+    ...(rv.money.never_entered > 0
+      ? [`Cancelado sin cobrar (nunca entró): ${money(rv.money.never_entered)}`]
+      : []),
+    ...(rv.unexplained.count > 0
+      ? [`Entregados sin explicación (${rv.unexplained.count}): ${money(rv.unexplained.total)}`]
+      : []),
+  ];
+}
+
 export function buildBlindCloseEmail(
   input: BlindCloseEmailInput,
 ): BlindCloseEmailContent {
@@ -154,10 +225,16 @@ export function buildBlindCloseEmail(
     ...productLines(r, money),
     ...discountLines(r, money),
     'DEVOLUCIONES Y CANCELACIONES',
-    `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
-    `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
+    // «Devueltas» ya las trae, con su impuesto: dos cifras se contradirían.
+    ...(r.reversals
+      ? []
+      : [
+          `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
+          `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
+        ]),
     `Pagos anulados (${r.returns.payments_cancelled_count}): ${money(r.returns.payments_cancelled_total)}`,
-    `Órdenes canceladas (${r.sales_summary?.cancelled?.count ?? 0}): ${money(r.sales_summary?.cancelled?.total)}`,
+    `${r.reversals ? 'Cobradas y luego anuladas' : 'Órdenes canceladas'} (${r.sales_summary?.cancelled?.count ?? 0}): ${money(r.sales_summary?.cancelled?.total)}`,
+    ...reversalLines(r, money),
     '',
     'MOVIMIENTOS DE CAJA',
     ...(r.inflows.length + r.outflows.length > 0

@@ -25,6 +25,7 @@ import { RequestSplitDto } from '../../../domains/ecommerce/tables/dto/request-s
 import { describeToolError } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 
 export interface TablesToolDeps {
   tablesService: TablesService;
@@ -552,7 +553,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
               resumen: `Mesa "${(current as any)?.name ?? `#${tableId}`}" eliminada`,
               table_id: tableId,
               // Borrado físico: se confirma contra la lista, no contra un error.
-              ...(await readBack(
+              ...confirmGone(await readBack(
                 () =>
                   tablesService.findAll({
                     search: (current as any)?.name,

@@ -105,6 +105,17 @@ describe('order-history-audit.util', () => {
       ).toBeNull();
     });
 
+    it('QUI-1378: lo aclarado dice producto, resultado y nota', () => {
+      const label = (payload: object) =>
+        auditEventLabel(evt({ event_type: 'item_outcome_explained', payload: payload as never }), orderStateLabel);
+      expect(label({ product_name: 'Hamburguesa', quantity: 1, outcome: 'lost', note: 'Se cayó' })).toBe(
+        'Aclaró qué pasó con Hamburguesa — Se dio de baja o se perdió: Se cayó',
+      );
+      expect(label({ product_name: 'Jugo', outcome: 'returned', note: null })).toBe(
+        'Aclaró qué pasó con Jugo — Volvió a inventario',
+      );
+    });
+
     it('los tipos previos conservan su título de siempre', () => {
       expect(auditEventLabel(evt({ event_type: 'payment_registered' }), orderStateLabel)).toBeNull();
       expect(orderEventLabel(evt({ event_type: 'customer_changed' }), money)).toBe('Cliente cambiado');

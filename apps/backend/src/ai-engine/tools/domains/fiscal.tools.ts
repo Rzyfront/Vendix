@@ -25,6 +25,7 @@ import { refusedWrite, toolFailure } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
 import { givenArg } from '../tool-args.validator';
 import { readBack } from './read-back';
+import { FISCAL_STATUS_LABELS, statusLabel } from './status-labels';
 
 /**
  * Familia fiscal de Vexi (fiscal-ops): 7 reads + 7 writes.
@@ -342,7 +343,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       (saved) => ({
         draft_id: saved.id,
         tipo: saved.declaration_type,
-        estado: saved.status,
+        estado: statusLabel(FISCAL_STATUS_LABELS, saved.status),
         total_a_pagar: savedMoney(saved.total_payable),
         saldo_a_favor: savedMoney(saved.balance_favor),
         presentada_el: isoDate(saved.submitted_at),
@@ -923,6 +924,16 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             resolved.fiscalCtx,
             validated.dto,
           );
+          // Sin obligaciones no hay nada que releer: no cuenta como comprobado.
+          if (!created.length) {
+            return {
+              accounting_entity: entityTag(resolved.fiscalCtx),
+              summary: 'No se generó ninguna obligación para ese periodo.',
+              obligations: [],
+              next_step:
+                'Di que no se generó ninguna. Revisa las que ya existen con list_fiscal_obligations y las responsabilidades del NIT.',
+            };
+          }
           return {
             accounting_entity: entityTag(resolved.fiscalCtx),
             summary: `${created.length} obligación(es) generada(s)/verificada(s)`,
@@ -945,7 +956,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
                 obligaciones: saved.map((o: any) => ({
                   id: o.id,
                   tipo: o.type,
-                  estado: o.status,
+                  estado: statusLabel(FISCAL_STATUS_LABELS, o.status),
                   periodo_ano: o.period_year,
                   periodo_mes: o.period_month ?? null,
                   vence: isoDate(o.due_date),

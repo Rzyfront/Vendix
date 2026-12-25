@@ -764,7 +764,9 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: stillThere
                 ? `La devolución #${returnId} sigue existiendo: no quedó eliminada`
-                : `Devolución #${returnId} eliminada`,
+                : deleted.verificado
+                  ? `Devolución #${returnId} eliminada`
+                  : `Se envió la eliminación de la devolución #${returnId}, pero no pude comprobarla`,
               return_id: returnId,
               ...deleted,
             });
