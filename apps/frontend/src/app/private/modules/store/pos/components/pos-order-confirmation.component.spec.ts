@@ -345,7 +345,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     fixture.componentRef.setInput('orderData', order);
     fixture.detectChanges();
     expect(shipping()?.textContent).toContain('Envío:');
-    expect((component as any).derivedOrderShipping?.()).toBe(5000);
+    expect(component.derivedOrderShipping()).toBe(5000);
 
     // El subtotal de la factura ya lo trae sumado.
     fixture.componentRef.setInput('orderData', { ...order, invoice: { subtotal_amount: 105000, total_amount: 105000 } });

@@ -716,11 +716,11 @@ describe('PosTicketService — S7 abono: ABONO / SALDO / ABONADA en el tiquete',
   });
 
   it('muestra el envío para que subtotal y total sumen; sin envío no hay renglón', async () => {
-    const html = await render({ subtotal: 100000, shipping: 5000, total: 105000 } as any);
+    const html = await render({ subtotal: 100000, shipping: 5000, total: 105000 });
     expect(html).toMatch(/Envío:<\/td>\s*<td[^>]*>\$5000</);
     expect(html.indexOf('Subtotal:')).toBeLessThan(html.indexOf('Envío:'));
     expect(html.indexOf('Envío:')).toBeLessThan(html.indexOf('TOTAL:'));
-    expect(await render({ shipping: 0 } as any)).not.toContain('Envío:');
+    expect(await render({ shipping: 0 })).not.toContain('Envío:');
     expect(await render()).not.toContain('Envío:');
   });
 

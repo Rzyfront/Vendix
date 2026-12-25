@@ -73,7 +73,7 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
       difference$ = total;
       TestBed.resetTestingModule();
       const component = create();
-      return [(component as any).total_difference_display(), (component as any).total_difference_note?.()];
+      return [component.total_difference_display(), component.total_difference_note()];
     };
     expect(card(of(-22552826))).toEqual(['$-22552826', 'Falta · todos los cierres']);
     expect(card(of(5000))).toEqual(['+$5000', 'Sobra · todos los cierres']);
