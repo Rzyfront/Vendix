@@ -87,6 +87,10 @@ export class DispatchNoteSerialsModalComponent {
   readonly isOpen = model<boolean>(false);
   /** Serialized lines that need serials assigned before confirm. */
   readonly items = input<DispatchNoteSerialLine[]>([]);
+  /** Text over the lines. */
+  readonly hint = input(
+    'Esta remisión incluye productos serializados. Asigna a cada línea exactamente la cantidad de seriales despachados antes de confirmar.',
+  );
 
   /** Emitted with the assembled `item_serials[]` when the operator confirms. */
   readonly confirmed = output<ConfirmDispatchNoteItemSerialsDto[]>();

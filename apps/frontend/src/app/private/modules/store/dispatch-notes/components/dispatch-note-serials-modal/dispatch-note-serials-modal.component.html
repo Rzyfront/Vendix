@@ -8,8 +8,7 @@
 
   <div class="space-y-4">
     <p class="text-[12px] text-[var(--color-text-secondary)]">
-      Esta remisión incluye productos serializados. Asigna a cada línea
-      exactamente la cantidad de seriales despachados antes de confirmar.
+      {{ hint() }}
     </p>
 
     @for (state of lineStates(); track state.line.dispatch_note_item_id) {
