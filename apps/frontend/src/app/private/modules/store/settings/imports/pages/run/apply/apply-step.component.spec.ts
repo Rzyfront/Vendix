@@ -7,6 +7,7 @@ import { Subject } from 'rxjs';
 import { environment } from '../../../../../../../../../environments/environment';
 import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/import-decisions';
 import {
   IMPORT_ROW_OUTCOMES,
   type ImportProgressEvent,
@@ -16,9 +17,14 @@ import {
   type ImportStockEntryView,
   type ImportTableTallyView,
 } from '../../../../../../../../shared/constants/imports-contract';
+import {
+  importRevertBlockedFixture,
+  importRevertPreviewFixture,
+} from '../../../components/import-revert-dialog/import-revert.testing';
 import { IMPORT_APPLY_COPY, IMPORT_CONFIRM_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
 import { ImportRunStore } from '../../../state/import-run.store';
+import { rememberImportRevert } from '../../../services/revert.api';
 import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
 import { importReviewProviders, importTableFixture } from '../review/review.testing';
 import { nextApplyProgress, recallApplyProgress, rememberApplyProgress } from './apply-progress';
@@ -101,11 +107,13 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
   let downloaded: string[];
   /** Filas que responde `GET …/outcomes`. */
   let rows: Record<string, unknown>[];
+  let permissions: string[];
 
   beforeEach(() => {
     sessionStorage.clear();
     stream = new Subject();
     rows = [];
+    permissions = ['store:imports:use', 'store:imports:archive:read'];
     downloaded = [];
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['error', 'info', 'success', 'warning']);
     spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
@@ -120,7 +128,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         ImportRunStore,
         { provide: ImportProgressSse, useValue: { watch: () => stream } },
         { provide: ToastService, useValue: toast },
-        ...importReviewProviders(() => ['store:imports:use', 'store:imports:archive:read']),
+        ...importReviewProviders(() => permissions),
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -578,6 +586,187 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       rememberApplyProgress(view, next);
       expect(recallApplyProgress(view)).toEqual(next);
       expect(recallApplyProgress({ ...view, revision: 6 }).percent).toBe(0);
+    });
+  });
+
+  // ─── Deshacer (u5-06a) ────────────────────────────────────────────────────
+
+  describe('Deshacer', () => {
+    const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+    beforeEach(() => {
+      scope.undo = true;
+      permissions.push('store:imports:revert');
+    });
+    afterEach(() => void (scope.undo = false));
+
+    const counters = (patch: Partial<ImportRunView['counters']>): ImportRunView['counters'] => ({
+      ...importRunViewFixture().counters,
+      created: 398,
+      ...patch,
+    });
+    const loaded = (patch: Partial<ImportRunView> = {}): ImportRunView => done({ counters: counters({}), ...patch });
+    const undone = (patch: Partial<ImportRunView> = {}): ImportRunView =>
+      loaded({ status: 'partially_reverted', counters: counters({ reverted: 384, blocked: 14 }), ...patch });
+    const blocked14 = { to_revert: 0, blocked: importRevertBlockedFixture(14), blocked_total: 14 };
+    const preview = async (patch: Parameters<typeof importRevertPreviewFixture>[0]): Promise<unknown> => {
+      const request = http.expectOne(`${RUN}/revert/preview`);
+      request.flush(ok(importRevertPreviewFixture(patch)));
+      await settle(2);
+      fixture.detectChanges();
+      return request.request.body;
+    };
+    const status = (patch: Record<string, unknown> = {}) => ({
+      public_id: 'rev-1',
+      run_public_id: 'imp_test_1',
+      status: 'partial',
+      counts: { total: 398, reverted: 384, already_reverted: 0, blocked: 14, failed: 0, not_applicable: 0 },
+      finished_at: '2026-12-25T11:00:00.000Z',
+      run_status: 'partially_reverted',
+      stop: null,
+      unrecognised: 0,
+      ...patch,
+    });
+
+    it('de principio a fin: 384 y 14 antes de aceptar, el avance, y después lo mismo', async () => {
+      await open(loaded());
+      expect(part('undo-until')).toBe('Puedes deshacer hasta el 31 dic. 2099');
+      button('Deshacer importación')!.click();
+      fixture.detectChanges();
+      http.expectOne(RUN).flush(ok(loaded()));
+      fixture.detectChanges();
+      await preview({ ...blocked14, to_revert: 384 });
+      const dialog = el().querySelector('app-import-revert-dialog')!;
+      expect(clean(dialog)).toContain('Se desharán 384 registros');
+      expect(clean(dialog)).toContain('14 no se pueden deshacer');
+
+      button('Deshacer 384 registros', dialog)!.click();
+      http.expectOne(`${RUN}/revert`).flush(ok(status({ status: 'queued', finished_at: null })));
+      await settle(2);
+      http.expectOne(RUN).flush(ok(loaded({ status: 'reverting' })));
+      await settle(2);
+      fixture.detectChanges();
+      expect(h1()).toBe('Deshaciendo la importación');
+      expect(el().querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('0');
+
+      const event = { type: 'import.progress', public_id: 'imp_test_1', status: 'reverting', needs_input_reason: null, stage: 'revert', percent: 60, counters: counters({}), eta_range: null, message_key: 'imports.progress.revert', target: 'products' };
+      stream.next({ kind: 'progress', event });
+      await settle(2);
+      fixture.detectChanges();
+      expect(part('undoing')).toBe('Deshaciendo Productos');
+      expect(el().querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('60');
+      expect(part('counters')).toBe('');
+      expect(part('stop')).toBe('');
+
+      stream.next({ kind: 'progress', event: { ...event, status: 'partially_reverted', percent: 100 } });
+      http.expectOne(RUN).flush(ok(undone()));
+      await settle(2);
+      fixture.detectChanges();
+      http.expectOne(`${RUN}/reverts/rev-1`).flush(ok(status()));
+      await preview(blocked14);
+      await answerRows();
+      expect(h1()).toBe('Deshiciste una parte');
+      expect(part('revert-summary')).toBe('Se deshicieron 384 registros · 14 bloqueados');
+      expect(stats()[0]).toContain('Deshechos384');
+      expect(stats()[1]).toContain('Bloqueados14');
+      expect(part('blocked')).toContain('14 no se pueden deshacer');
+      // Nothing of what stayed can be undone now: no button that does nothing.
+      expect(button('Reintentar los')).toBeUndefined();
+      expect(button('Deshacer lo que queda')).toBeUndefined();
+      expect(solids().length).toBe(1);
+    });
+
+    it('sin botón: pasados los 7 días, sin permiso, de otra persona sin poder ver lo de todos, sin nada cargado o apagado', async () => {
+      const cases: [string, () => ImportRunView][] = [
+        ['vencida', () => loaded({ undo_until: '2020-01-01T00:00:00.000Z' })],
+        ['de otra persona', () => loaded({ actor: { name: 'Ana', is_me: false } })],
+        ['nada cargado', () => loaded({ counters: counters({ created: 0 }) })],
+        ['deshecha', () => loaded({ status: 'reverted', counters: counters({ reverted: 398 }) })],
+        ['sin permiso', () => (permissions.pop(), loaded())],
+        ['apagado', () => (permissions.push('store:imports:revert'), (scope.undo = false), loaded())],
+      ];
+      for (const [name, run] of cases) {
+        store.reset();
+        fixture?.destroy();
+        await open(run());
+        expect(part('undo-until')).withContext(name).toBe('');
+        expect(button('Deshacer')).withContext(name).toBeUndefined();
+      }
+    });
+
+    it('quien puede ver lo de todos deshace lo de otra persona, y ve que está en curso sin un porcentaje inventado', async () => {
+      permissions.push('store:imports:read');
+      await open(loaded({ actor: { name: 'Ana', is_me: false } }));
+      expect(button('Deshacer importación')).toBeDefined();
+      store.reset();
+      fixture.destroy();
+      await open(loaded({ status: 'reverting', actor: { name: 'Ana', is_me: false } }));
+      expect(part('undoing')).toBe('Deshaciendo la importación');
+      expect(el().querySelector('[role="progressbar"]')).toBeNull();
+    });
+
+    it('con aprobados, «Reintentar los bloqueados»; con fallidos, los suyos; con módulos sin deshacer, «lo que queda»', async () => {
+      await open(undone());
+      expect(await preview({ ...blocked14, to_revert: 10 })).toEqual({ scope: 'all' });
+      expect(await preview({ to_revert: 3 })).toEqual({ scope: 'all', retry: 'blocked' });
+      expect(await preview({ to_revert: 2 })).toEqual({ scope: 'all', retry: 'failed' });
+      expect(button('Deshacer lo que queda')).toBeDefined();
+      expect(part('revert-summary')).toContain('2 fallidos');
+      button('Reintentar los bloqueados')!.click();
+      fixture.detectChanges();
+      http.expectOne(RUN).flush(ok(undone()));
+      fixture.detectChanges();
+      expect(await preview({ to_revert: 3 })).toEqual({ scope: 'all', retry: 'blocked' });
+      expect(button('Deshacer 3 registros')).toBeDefined();
+      expect(button('Reintentar los fallidos')).toBeDefined();
+    });
+
+    it('lo que espera aprobación se cuenta aparte y se puede solicitar desde el resultado', async () => {
+      await open(undone());
+      await preview({
+        to_revert: 0,
+        blocked: importRevertBlockedFixture(4, 'approval_required'),
+        blocked_total: 14,
+        approval: { required: 4, requested: 0, approved: 0, rejected: 0, pending: 0 },
+      });
+      expect(part('revert-summary')).toBe('Se deshicieron 384 registros · 10 bloqueados · 4 esperan aprobación');
+      button('Solicitar aprobación de la reversión')!.click();
+      http.expectOne(`${RUN}/revert/approval`).flush(ok({}));
+      await settle(1);
+      fixture.detectChanges();
+      await preview(blocked14);
+    });
+
+    it('un deshacer que se detuvo sin cambiar nada lo dice con su motivo y deja intentar de nuevo', async () => {
+      rememberImportRevert({ public_id: 'rev-1', run_public_id: 'imp_test_1' });
+      await open(loaded());
+      http.expectOne(`${RUN}/reverts/rev-1`).flush(ok(status({ status: 'failed', stop: 'lock_wait_exhausted', unrecognised: 2 })));
+      fixture.detectChanges();
+      expect(h1()).toBe('Importación completada');
+      expect(part('revert-summary')).toBe('No se deshizo ningún registro');
+      expect(part('revert-stop')).toContain('otra importación ocupaba la tienda');
+      expect(part('revert-unrecognised')).toContain('2 filas quedan para revisar a mano');
+      expect(button('Deshacer importación')).toBeDefined();
+    });
+
+    it('pasados 7 días queda el resultado, sin preguntar qué falta', async () => {
+      await open(undone({ undo_until: '2020-01-01T00:00:00.000Z', detail_level: 'summary' }));
+      expect(part('revert-summary')).toBe('Se deshicieron 384 registros · 14 bloqueados');
+      expect(part('undo-until')).toBe('');
+    });
+
+    it('los textos vuelven a prometer el deshacer cuando se enciende', async () => {
+      expect(IMPORT_CONFIRM_COPY.notUndone).toContain('Podrás deshacerlo');
+      expect(IMPORT_CONFIRM_COPY.stockEntriesStay).toContain('también se anulan');
+      expect(IMPORT_APPLY_COPY.stopText).toBe('Lo ya cargado se queda: podrás deshacerlo o continuar después');
+      await open(loaded({ status: 'partial', can_continue_until: '2099-12-31T09:00:00.000Z' }));
+      expect(part('undo-until')).toBe('Lo que cargues ahora también se podrá deshacer hasta el 31 dic. 2099');
+      expect(solids()).toEqual(['Continuar']);
+    });
+
+    it('el avance del deshacer no hereda el de la carga', () => {
+      const load = { public_id: 'imp_test_1', revision: 5, status: 'applying' as const };
+      rememberApplyProgress(load, { percent: 100, current: 'products', done: [] });
+      expect(recallApplyProgress({ ...load, status: 'reverting' }).percent).toBe(0);
     });
   });
 

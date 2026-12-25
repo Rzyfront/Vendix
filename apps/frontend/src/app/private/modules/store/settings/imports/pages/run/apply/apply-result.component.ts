@@ -21,6 +21,7 @@ import { ToastService } from '../../../../../../../../shared/components/toast/to
 import {
   IMPORT_ROW_OUTCOMES,
   type ImportRowOutcome,
+  type ImportRunCounters,
   type ImportTableTallyView,
 } from '../../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
@@ -31,12 +32,14 @@ import { importOriginalNotices } from '../../../components/import-original-file/
 import { IMPORT_APPLY_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
 import { IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
+import { IMPORT_REVERT_COPY } from '../../../constants/copy/revert';
 import { IMPORT_REVIEW_COPY } from '../../../constants/copy/review';
 import { IMPORTS_BASE_ROUTE, IMPORTS_HISTORY_ROUTE, parseImportReturn } from '../../../constants/import-return';
 import { ImportApplyApi } from '../../../services/apply.api';
 import type { ImportReviewTable } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
+import { ApplyRevertComponent } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
 
 type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
@@ -69,6 +72,7 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
   imports: [
     AlertBannerComponent,
     ApplyOutcomeRowsComponent,
+    ApplyRevertComponent,
     ButtonComponent,
     IconComponent,
     ImportOriginalFileComponent,
@@ -116,6 +120,10 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle" data-testid="notice">{{
             notice.message
           }}</app-alert-banner>
+        }
+
+        @if (undone()) {
+          <app-import-apply-revert />
         }
 
         @if (stats().length > 0) {
@@ -228,6 +236,10 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           </p>
         }
 
+        @if (!undone()) {
+          <app-import-apply-revert />
+        }
+
         <div class="flex flex-wrap items-center justify-end gap-2">
           @if (canDownloadErrors()) {
             <app-button variant="outline" [loading]="busy() === 'errors'" (clicked)="downloadErrors()">
@@ -303,6 +315,7 @@ export class ApplyResultComponent {
         return view?.close_reason === 'auto_closed' ? 'closed' : 'done';
     }
   });
+  readonly undone = computed(() => this.kind() === 'reverted' || this.kind() === 'partially_reverted');
   readonly icon = computed(() => KIND_ICONS[this.kind()]);
 
   readonly title = computed(() => {
@@ -356,6 +369,7 @@ export class ApplyResultComponent {
   readonly stats = computed(() => {
     const view = this.view();
     if (!view || this.kind() === 'saved') return [];
+    if (this.undone()) return this.undoneStats(view.counters);
     const outcomes = view.tally?.total.outcomes;
     const created = outcomes?.created ?? view.counters.created;
     const updated = outcomes?.updated ?? view.counters.updated;
@@ -402,6 +416,28 @@ export class ApplyResultComponent {
       .filter((stat) => stat.always || stat.count > 0)
       .map((stat) => ({ ...stat, value: importThousands(stat.count) }));
   });
+
+  private undoneStats({ reverted, blocked }: ImportRunCounters) {
+    const texts = IMPORT_REVERT_COPY.stats;
+    return [
+      {
+        title: texts.reverted,
+        hint: texts.revertedHint,
+        icon: 'rotate-ccw',
+        background: 'bg-primary/10',
+        color: 'text-primary',
+        value: importThousands(reverted),
+      },
+      {
+        title: texts.blocked,
+        hint: texts.blockedHint,
+        icon: 'lock',
+        background: 'bg-text-secondary/10',
+        color: 'text-text-secondary',
+        value: importThousands(blocked),
+      },
+    ];
+  }
 
   readonly tables = computed(() =>
     (this.view()?.tally?.tables ?? []).map((table) => ({
