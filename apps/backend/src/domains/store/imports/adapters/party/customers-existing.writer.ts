@@ -117,15 +117,18 @@ export async function withdrawConsents(effects: readonly ImportRunEffect[], stor
   if (ids.length === 0) return;
   const events = await ctx.tx.crm_consent_events.findMany({ where: { id: { in: ids }, store_id }, orderBy: { id: 'desc' } });
   for (const event of events) {
+    const { customer_id } = event;
+    // The customer was deleted afterwards: there are no permissions to give back.
+    if (customer_id === null) continue;
     const kind = event.consent as ConsentKind;
     const link = await ctx.tx.store_users.findFirst({
-      where: { store_id, user_id: event.customer_id },
+      where: { store_id, user_id: customer_id },
       select: CONSENT_SELECT,
     });
     if (!link || link[CONSENT_COLUMNS[kind]] !== event.new_value) continue;
     await recordConsentChanges(ctx.tx as never, {
       store_id,
-      customer_id: event.customer_id,
+      customer_id,
       changes: { [kind]: (event.previous_value ?? 'unknown') as ConsentValue },
       source: 'import',
       note: 'Importación deshecha',

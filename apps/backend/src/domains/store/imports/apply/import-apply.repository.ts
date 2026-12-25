@@ -162,7 +162,7 @@ const toStagingRow = (r: StagingRecord): ImportMatchRow => ({
   status: r.status as ImportStagingRow['status'],
   existing_id: r.existing_id,
   matched_by: r.matched_by,
-  existing_choice: r.existing_choice,
+  existing_choice: r.existing_choice as ImportStagingRow['existing_choice'],
   issues: Array.isArray(r.errors) ? (r.errors as unknown as ImportStagingRow['issues']) : [],
   group_key: r.group_key,
   match_key: r.match_key,
