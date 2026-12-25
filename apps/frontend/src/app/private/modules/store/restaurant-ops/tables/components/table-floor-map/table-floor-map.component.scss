@@ -332,8 +332,12 @@
     padding-right: 32px;
   }
 
-  .footer-meta {
-    min-width: 0;
+  // Mesero y reservas suben a la línea de personas: abajo ya no caben.
+  .footer-meta,
+  .reservation-tag {
+    position: absolute;
+    right: 0;
+    bottom: 100%;
   }
 
   .status {
