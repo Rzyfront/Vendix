@@ -1,3 +1,4 @@
+import type { BadgeVariant } from '../../../../shared/components/badge/badge.component';
 import type { AttendancePlace, RowFilter, RowStatus } from './attendance.models';
 import { panelHour } from '../../../../shared/utils/panel-reading.util';
 
@@ -7,6 +8,14 @@ export const STATUS_LABELS: Record<RowStatus, string> = {
   absent: 'Ausente',
   pending: 'Sin marcar',
   unscored: 'Sin evaluar',
+};
+
+export const STATUS_BADGE: Record<RowStatus, BadgeVariant> = {
+  on_time: 'success',
+  late: 'warning',
+  absent: 'error',
+  pending: 'neutral',
+  unscored: 'neutral',
 };
 
 /** Los mismos nombres que usa el Excel. */
@@ -32,6 +41,24 @@ export function clock(iso: string | number | null | undefined, tz: string): stri
 export function duration(minutes: number | null | undefined): string {
   if (minutes === null || minutes === undefined) return '';
   return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/** `12` → «12 min», `334` → «5 h 34 min». */
+export function delay(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours && `${hours} h`, (rest || !hours) && `${rest} min`].filter(Boolean).join(' ');
+}
+
+/** Lo que decidió el servidor: «5 h 34 min tarde», «A tiempo», «Sin evaluar». */
+export function resultText({
+  status,
+  late_minutes,
+}: {
+  status: RowStatus;
+  late_minutes: number;
+}): string {
+  return status === 'late' ? `${delay(late_minutes)} tarde` : STATUS_LABELS[status];
 }
 
 /** `YYYY-MM-DD` → «03/05/2027»: es un día, no un instante. */

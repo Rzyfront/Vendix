@@ -613,6 +613,11 @@ export class AccountsPayableService {
     source_id: number; // purchase_order_id
     reception_id: number;
     gross_reception_share: number; // gross amount contributed by THIS reception
+    /**
+     * Solo en la recepción que cierra la orden: lo que se debe por toda ella.
+     * Esa recepción aporta el resto contra lo ya cargado, haya o no asientos.
+     */
+    order_payable_total?: number;
     document_number?: string;
     currency?: string;
     due_date?: Date;
@@ -621,7 +626,6 @@ export class AccountsPayableService {
   }) {
     const due_date =
       data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-    const contribution = Math.max(Number(data.gross_reception_share), 0);
 
     return this.prisma.$transaction(async (tx) => {
       // QUI-714 — bloqueo de la orden ANTES de leer nada: un pago de la OC que
@@ -647,6 +651,8 @@ export class AccountsPayableService {
           source_id: data.source_id,
         },
       });
+
+      const contribution = await this.receptionContribution(tx, data, ap?.id);
 
       let result_ap: { id: number; original_amount: any; balance: any };
       if (!ap) {
@@ -754,20 +760,27 @@ export class AccountsPayableService {
           });
         }
       } else {
-        // 3. Increment gross / balance, but NEVER below `paid_amount` (a
-        // partial payment has already shrunk the balance; a subsequent
-        // reception cannot underflow that).
-        const newOriginal = Number(ap.original_amount) + contribution;
-        const projectedBalance = Number(ap.balance) + contribution;
-        const newBalance = Math.max(projectedBalance, 0);
+        // 3. Increment gross / balance. Si ya se había pagado más de lo recibido
+        // (la orden se pagó completa antes de la última recepción), ese
+        // excedente cubre primero lo que entra ahora: el saldo estaba en 0 y
+        // sumarle la recepción cobraría otra vez algo ya pagado.
+        const cents = (n: number) => Math.round(n * 100) / 100;
+        const paid = Number(ap.paid_amount);
+        const prepaid = Math.max(paid - Number(ap.original_amount), 0);
+        const newBalance = Math.max(
+          cents(Number(ap.balance) + contribution - prepaid),
+          0,
+        );
+        let status = ap.status;
+        if (Number(ap.balance) <= 0) status = paid > 0 ? 'partial' : 'open';
+        if (ap.status === 'written_off') status = ap.status;
+        else if (newBalance <= 0 && paid > 0) status = 'paid';
         result_ap = await tx.accounts_payable.update({
           where: { id: ap.id },
           data: {
-            original_amount: newOriginal,
+            original_amount: cents(Number(ap.original_amount) + contribution),
             balance: newBalance,
-            // status moves back to open/partial if it had been marked paid by a
-            // prior interim balance, but typically it's still open/partial here.
-            status: Number(ap.balance) <= 0 ? 'open' : ap.status,
+            status,
           },
         });
       }
@@ -783,6 +796,54 @@ export class AccountsPayableService {
 
       return result_ap;
     });
+  }
+
+  /**
+   * Cuánto suma esta recepción a la deuda de la orden. Corre con la orden
+   * bloqueada, así que lo cargado no cambia mientras se calcula.
+   *
+   * Lo ya cargado sale de las cuentas y no de `ap_reception_links`: las órdenes
+   * recibidas antes de que existieran esos vínculos (jul-2026) no los tienen, y
+   * podían tener una cuenta por cada recepción.
+   *
+   * La que cierra la orden completa el total; si la de una recepción anterior
+   * llega DESPUÉS (los avisos no garantizan orden), ya está incluida y suma 0.
+   */
+  private async receptionContribution(
+    tx: any,
+    data: {
+      source_id: number;
+      reception_id: number;
+      gross_reception_share: number;
+      order_payable_total?: number;
+    },
+    ap_id?: number,
+  ): Promise<number> {
+    if (data.order_payable_total != null) {
+      const charged = await tx.accounts_payable.aggregate({
+        where: { source_type: 'purchase_order', source_id: data.source_id },
+        _sum: { original_amount: true },
+      });
+      const remaining =
+        Number(data.order_payable_total) -
+        Number(charged._sum.original_amount ?? 0);
+      return Math.max(Math.round(remaining * 100) / 100, 0);
+    }
+
+    if (ap_id) {
+      const closing = await tx.purchase_order_receptions.findFirst({
+        where: {
+          purchase_order_id: data.source_id,
+          purchase_order: { status: 'received' },
+        },
+        orderBy: { id: 'desc' },
+        select: { id: true, ap_reception_link: { select: { id: true } } },
+      });
+      if (closing?.ap_reception_link && closing.id !== data.reception_id) {
+        return 0;
+      }
+    }
+    return Math.max(Number(data.gross_reception_share), 0);
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -917,23 +978,27 @@ export class AccountsPayableService {
 
       let seeded = 0;
       for (const o of orphans) {
-        // 1. Upsert la fila espejo en ap_payments (idempotente por el unique
-        // parcial sobre ap_payments.purchase_order_payment_id).
-        const mirror = await tx.ap_payments.upsert({
-          where: { purchase_order_payment_id: o.id },
-          create: {
-            accounts_payable_id: params.accounts_payable_id,
-            amount: o.amount,
-            payment_date: o.payment_date,
-            payment_method: o.payment_method,
-            reference: o.reference,
-            notes: o.notes,
-            created_by: o.created_by_user_id,
-            purchase_order_payment_id: o.id,
-            source: 'advance_backfill',
-          },
-          update: {}, // ya existe, no tocar
-        });
+        // 1. Fila espejo en ap_payments. El índice único de
+        // `purchase_order_payment_id` es parcial y Prisma no lo conoce: un
+        // `upsert` por esa columna falla y la CxP no llegaba a crearse.
+        const mirror =
+          (await tx.ap_payments.findFirst({
+            where: { purchase_order_payment_id: o.id },
+            select: { id: true },
+          })) ??
+          (await tx.ap_payments.create({
+            data: {
+              accounts_payable_id: params.accounts_payable_id,
+              amount: o.amount,
+              payment_date: o.payment_date,
+              payment_method: o.payment_method,
+              reference: o.reference,
+              notes: o.notes,
+              created_by: o.created_by_user_id,
+              purchase_order_payment_id: o.id,
+              source: 'advance_backfill',
+            },
+          }));
         // 2. Enlazar el lado PO con el id del espejo (unique parcial garantiza
         // que no se duplica). Si ya estaba enlazado, el set es no-op.
         await tx.purchase_order_payments.update({
