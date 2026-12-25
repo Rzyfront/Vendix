@@ -136,6 +136,10 @@ class MemoryRevertStore extends ImportRevertStore {
     return new Map(this.tablesMap);
   }
 
+  async affectedStoreIds() {
+    return [];
+  }
+
   async liveItems(
     _db: ImportApplyDb,
     run: ImportRevertRunRow,

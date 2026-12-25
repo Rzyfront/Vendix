@@ -1013,6 +1013,7 @@ jobs:
           src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.spec.ts
           src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
           src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
+          src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
           src/domains/store/imports/match/import-existing.postgres.spec.ts
           src/domains/store/imports/cleanup/import-store-purge.spec.ts
           src/domains/store/imports/runs/import-run-control.service.spec.ts

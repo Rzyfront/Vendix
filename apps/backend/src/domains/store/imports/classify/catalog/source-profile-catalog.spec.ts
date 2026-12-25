@@ -138,10 +138,10 @@ describe('catálogo de perfiles de origen · contrato', () => {
     }
   });
 
-  it('ningún destino de relleno (PUC, saldos iniciales) tiene ya un handler real: si aparece, se borra el relleno y los perfiles se validan contra el real', () => {
-    // «cada campo mapeado existe…» compares chart_of_accounts / opening_balances
-    // against placeholders of this unit; this tripwire fails the day u3-09 /
-    // u3-10 (or anyone) declare the real handler, so a key drift cannot hide.
+  it('ningún destino de relleno (saldos iniciales) tiene ya un handler real: si aparece, se borra el relleno y los perfiles se validan contra el real', () => {
+    // «cada campo mapeado existe…» compares opening_balances against a
+    // placeholder of this unit; this tripwire fails the day u3-10 (or anyone)
+    // declares the real handler, so a key drift cannot hide.
     expect(placeholderKeysWithRealHandler(join(__dirname, '../../../../..'))).toEqual([]);
   });
 

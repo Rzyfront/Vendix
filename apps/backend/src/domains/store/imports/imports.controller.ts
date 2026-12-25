@@ -19,7 +19,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
-import { assertImportMovementOn, assertImportTargetOn } from './common/import-scope';
+import { assertImportMovementOn, assertImportTargetOn, assertImportVexOn } from './common/import-scope';
 import { IMPORT_LIMITS } from './contracts/import-decisions';
 import { IMPORT_PERMISSIONS } from './contracts/imports-contract';
 import { CreateImportRunDto } from './dto/create-import-run.dto';
@@ -219,6 +219,7 @@ export class ImportsController {
   @Post(':public_id/sources/vex-attachment')
   @Permissions(IMPORT_PERMISSIONS.use)
   async attachVex(@Param('public_id') publicId: string, @Body() dto: ImportVexAttachmentDto) {
+    assertImportVexOn();
     return this.responseService.success(await this.lifecycle.attachVex(publicId, dto), 'Archivo agregado');
   }
 

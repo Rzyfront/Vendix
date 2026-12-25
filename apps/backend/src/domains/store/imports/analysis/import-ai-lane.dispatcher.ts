@@ -1,11 +1,12 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
 import { withJobOrigin } from '@common/queue/job-origin';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_ANALYZE_AI_QUEUE,
+  IMPORT_ANALYZE_QUEUE,
   importAiResumeJobId,
   importAiResumeNowJobId,
   importRunRequestId,
@@ -14,9 +15,11 @@ import { hasRegisteredAiConsent } from './ai-consent';
 import {
   IMPORT_ANALYZE_AI_JOB_NAME,
   IMPORT_ANALYZE_AI_JOB_RETENTION_SECONDS,
+  importAnalyzeAfterAiJobId,
   importAnalyzeAiJobId,
   type ImportAnalyzeAiJobData,
 } from './import-analyze-ai.types';
+import { importAnalyzeJobId } from './import-analyze.types';
 
 /** Who enqueues: the request's user, or the run snapshot of a job (u4-05). */
 export interface ImportAiLaneActor {
@@ -55,6 +58,17 @@ export type ImportAiResumeQueueResult =
       reason: 'not_found' | 'no_consent' | 'not_paused' | 'not_analyzing';
     };
 
+/**
+ * Who is behind an `analyzing` run according to BullMQ (u4-08):
+ * - `alive`: some job of this reading runs or will run (either lane).
+ * - `fast_lane`: the only jobs are finished ones of the fast lane at this
+ *   revision; the AI lane does not own the run.
+ * - `finished`: a job of the AI lane for this revision existed and will never
+ *   run again.
+ * - `none`: no job of this reading exists.
+ */
+export type ImportAiLaneJobs = 'alive' | 'fast_lane' | 'finished' | 'none';
+
 /** Row of `import_runs` the dispatcher reads. */
 interface DispatchRunRow {
   id: number;
@@ -91,6 +105,8 @@ export class ImportAiLaneDispatcher {
   constructor(
     private readonly prisma: StorePrismaService,
     @InjectQueue(IMPORT_ANALYZE_AI_QUEUE) private readonly queue: Queue,
+    /** Only read by {@link jobsOf}; nothing is queued here. */
+    @Optional() @InjectQueue(IMPORT_ANALYZE_QUEUE) private readonly fastLane?: Queue,
   ) {}
 
   async enqueue(
@@ -236,6 +252,52 @@ export class ImportAiLaneDispatcher {
     if (!UNSTARTED_JOB_STATES.has(state)) return false;
     await job.remove();
     return true;
+  }
+
+  /**
+   * Jobs behind the reading of an `analyzing` run at its current revision,
+   * pause and acceptance (u4-08). Throws when BullMQ cannot be read: the
+   * caller must not guess.
+   */
+  async jobsOf(run: {
+    public_id: string;
+    revision: number;
+    ai_pause_seq: number;
+    accepted_at: string;
+  }): Promise<ImportAiLaneJobs> {
+    const ai = await this.statesOf(this.queue, [
+      importAnalyzeAiJobId(run.public_id, run.revision, run.ai_pause_seq, run.accepted_at),
+      importAiResumeJobId(run.public_id, run.ai_pause_seq),
+      importAiResumeNowJobId(run.public_id, run.ai_pause_seq),
+    ]);
+    const fast = this.fastLane
+      ? await this.statesOf(this.fastLane, [
+          importAnalyzeJobId(run.public_id, run.revision),
+          importAnalyzeAfterAiJobId(run.public_id, run.revision, run.ai_pause_seq, run.accepted_at),
+        ])
+      : [];
+    if ([...ai, ...fast].some((job) => !SPENT_JOB_STATES.has(job.state))) return 'alive';
+    if (fast.length) return 'fast_lane';
+    // The resume ids do not say the revision: a finished one of an earlier
+    // analysis is not a job of this reading.
+    return ai.some((job) => job.revision === run.revision) ? 'finished' : 'none';
+  }
+
+  /** `true` while the deferred resume of that pause runs or will run. */
+  async hasLiveResume(publicId: string, pauseSeq: number): Promise<boolean> {
+    const jobs = await this.statesOf(this.queue, [importAiResumeJobId(publicId, pauseSeq)]);
+    return jobs.some((job) => !SPENT_JOB_STATES.has(job.state));
+  }
+
+  /** State and revision of the jobs that exist. */
+  private async statesOf(queue: Queue, ids: string[]): Promise<{ state: string; revision: number | undefined }[]> {
+    const out: { state: string; revision: number | undefined }[] = [];
+    for (const id of ids) {
+      const job = await queue.getJob(id);
+      if (!job) continue;
+      out.push({ state: await job.getState(), revision: (job.data as { revision?: number } | undefined)?.revision });
+    }
+    return out;
   }
 
   private async readRun(runId: number): Promise<DispatchRunRow | null> {

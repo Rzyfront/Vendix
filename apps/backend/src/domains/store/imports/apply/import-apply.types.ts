@@ -214,6 +214,11 @@ export interface ImportApplyPageCtx extends ApplyCtx {
     movement: MovementKind | null;
     /** Resolved decision cards of the table, by kind. */
     decisions: Partial<Record<string, string>>;
+    /**
+     * Stores whose locks and permissions the run holds for this table: its
+     * own and, in an organization run, the ones of `affectedStoreIds`.
+     */
+    store_ids?: readonly number[];
   };
 }
 
