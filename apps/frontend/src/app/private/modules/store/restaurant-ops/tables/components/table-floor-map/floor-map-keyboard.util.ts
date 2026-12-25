@@ -62,7 +62,10 @@ export function floorOwnsKey(ev: KeyboardEvent, viewport: HTMLElement): boolean 
     if ((ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && ev.target.closest('[role="tab"]')) return false;
     if (scrollsElsewhere(ev.key, ev.target, viewport)) return false;
   }
-  const layers = Array.from(document.querySelectorAll<HTMLElement>(OPEN_LAYERS));
+  // La lista del buscador del plano sigue abierta al elegir una mesa: no lo frena.
+  const layers = Array.from(document.querySelectorAll<HTMLElement>(OPEN_LAYERS)).filter(
+    (layer) => !layer.closest('app-table-floor-search'),
+  );
   if (layers.some((layer) => layer.checkVisibility({ visibilityProperty: true }))) return false;
   return isInSight(viewport);
 }
