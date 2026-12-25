@@ -9,7 +9,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Subject, forkJoin, of } from 'rxjs';
+import { EMPTY, Subject, forkJoin, of } from 'rxjs';
 import { catchError, concatMap, map } from 'rxjs/operators';
 import {
   ButtonComponent,
@@ -42,6 +42,7 @@ import {
   type TablesRepositionedEvent,
 } from '../../components/table-floor-map/table-floor-map.component';
 import { TableFormModalComponent } from '../../components/table-form-modal/table-form-modal.component';
+import { invadesSpace } from '../../utils/floor-layout.util';
 import { TableQrModalComponent } from '../../components/table-qr-modal/table-qr-modal.component';
 import { TransferTableModalComponent } from '../../components/transfer-table-modal/transfer-table-modal.component';
 
@@ -621,6 +622,8 @@ export class TablesManagePageComponent implements OnInit {
 
   /** Guardados del plano, uno tras otro y en el orden en que se hicieron. */
   private readonly positionSaves = new Subject<TablesRepositionedEvent>();
+  /** Guardados sin respuesta; los que se descartan no se envían. */
+  private readonly unsavedMoves = new Set<TablesRepositionedEvent>();
   /** Último lugar confirmado por el servidor de cada mesa. */
   private readonly savedPositions = new Map<number, SavedPosition>();
 
@@ -631,6 +634,7 @@ export class TablesManagePageComponent implements OnInit {
   onTablesRepositioned(event: TablesRepositionedEvent): void {
     if (event.positions.length === 0) return;
     this.applyPositions(event.positions);
+    this.unsavedMoves.add(event);
     this.positionSaves.next(event);
   }
 
@@ -640,15 +644,18 @@ export class TablesManagePageComponent implements OnInit {
     this.positionSaves
       .pipe(
         concatMap((event) =>
-          this.tablesService.updatePositions(event.positions).pipe(
-            map(() => ({ event, saved: true, reason: null as unknown })),
-            catchError((reason: unknown) =>
-              of({ event, saved: false, reason }),
-            ),
-          ),
+          this.unsavedMoves.has(event)
+            ? this.tablesService.updatePositions(event.positions).pipe(
+                map(() => ({ event, saved: true, reason: null as unknown })),
+                catchError((reason: unknown) =>
+                  of({ event, saved: false, reason }),
+                ),
+              )
+            : EMPTY,
         ),
       )
       .subscribe(({ event, saved, reason }) => {
+        this.unsavedMoves.delete(event);
         if (!saved) {
           this.restorePositions(event.positions);
           this.toastService.error(
@@ -675,18 +682,43 @@ export class TablesManagePageComponent implements OnInit {
     );
   }
 
-  /** Devuelve a su lugar guardado las mesas que nadie movió después. */
+  /**
+   * Devuelve a su lugar guardado las mesas que nadie movió después. Si otra se
+   * soltó mientras tanto en ese lugar, también vuelve al suyo: nunca quedan
+   * encimadas.
+   */
   private restorePositions(failed: TablePosition[]): void {
     const current = new Map(this.tables().map((t) => [t.id, t]));
-    this.applyPositions(
-      failed.flatMap((tried) => {
-        const now = current.get(tried.id);
-        const saved = this.savedPositions.get(tried.id);
-        return saved && now?.pos_x === tried.pos_x && now.pos_y === tried.pos_y
-          ? [saved]
-          : [];
+    const restored = failed.flatMap((tried) => {
+      const now = current.get(tried.id);
+      const saved = this.savedPositions.get(tried.id);
+      return saved && now?.pos_x === tried.pos_x && now.pos_y === tried.pos_y
+        ? [saved]
+        : [];
+    });
+    const later = [...this.unsavedMoves].flatMap((move) => move.positions);
+    const taken = restored.some((back) =>
+      later.some((moved) => {
+        const now = current.get(moved.id);
+        return (
+          moved.id !== back.id &&
+          now?.pos_x === moved.pos_x &&
+          now.pos_y === moved.pos_y &&
+          back.pos_x != null &&
+          back.pos_y != null &&
+          invadesSpace(
+            { x: back.pos_x, y: back.pos_y },
+            { x: moved.pos_x, y: moved.pos_y },
+          )
+        );
       }),
     );
+    if (taken) {
+      this.unsavedMoves.clear();
+      this.applyPositions([...this.savedPositions.values()]);
+      return;
+    }
+    this.applyPositions(restored);
   }
 
   statusLabel(s: TableStatus): string {

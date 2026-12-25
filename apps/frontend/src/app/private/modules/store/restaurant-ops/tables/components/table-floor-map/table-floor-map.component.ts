@@ -227,6 +227,8 @@ export class TableFloorMapComponent {
   /** Resultado de alinear, visible pero sin guardar. */
   private readonly alignPreview = signal<Map<number, XY> | null>(null);
   readonly isPreviewing = computed(() => this.alignPreview() != null);
+  /** Acercamiento y lugar de la vista antes de mostrar el resultado. */
+  private viewBeforeAlign: { zoom: number; x: number; y: number } | null = null;
   private readonly lastAlign = signal<{
     before: TablePosition[];
     after: TablePosition[];
@@ -780,6 +782,12 @@ export class TableFloorMapComponent {
         .map((c) => ({ id: c.table.id, x: c.x, y: c.y })),
       cells.filter((c) => !ids.has(c.table.id)),
     );
+    if (!aligned) {
+      this.toastService.warning(
+        'No hay espacio para alinear estas mesas sin mover las demás. Incluye las mesas vecinas o alinea todo el plano.',
+      );
+      return;
+    }
     const next = new Map<number, XY>(
       cells.map((c) => [c.table.id, { x: c.x, y: c.y }]),
     );
@@ -790,16 +798,29 @@ export class TableFloorMapComponent {
       next.set(id, { x, y });
     }
     if (!moved) {
-      this.toastService.info('Las mesas ya están alineadas');
+      this.toastService.info(
+        ids.size > 1
+          ? 'Las mesas ya están alineadas'
+          : 'Se necesitan al menos dos mesas para alinear',
+      );
       return;
     }
+    this.viewBeforeAlign = {
+      zoom: this.zoom(),
+      x: this.panX(),
+      y: this.panY(),
+    };
     this.alignPreview.set(next);
     this.resetView();
   }
 
   cancelAlign(): void {
     this.alignPreview.set(null);
-    this.resetView();
+    const view = this.viewBeforeAlign;
+    if (!view) return;
+    this.zoom.set(view.zoom);
+    this.panX.set(view.x);
+    this.panY.set(view.y);
   }
 
   saveAlign(): void {
@@ -820,7 +841,8 @@ export class TableFloorMapComponent {
   undoAlign(): void {
     const last = this.lastAlign();
     if (!last || !this.canUndo()) return;
-    this.lastAlign.set(null);
+    // `lastAlign` se conserva: si no se pudo guardar, las mesas vuelven a donde
+    // las dejó la alineación y «Deshacer» aparece otra vez.
     this.localPositions.update((m) => {
       const next = new Map(m);
       for (const p of last.before) next.set(p.id, { x: p.pos_x, y: p.pos_y });

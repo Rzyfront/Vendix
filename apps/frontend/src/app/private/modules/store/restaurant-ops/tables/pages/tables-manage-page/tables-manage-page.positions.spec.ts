@@ -93,6 +93,30 @@ describe('TablesManagePageComponent posiciones del plano', () => {
     expect(places()[0]).toEqual([0, 0]);
   });
 
+  it('si falla y otra mesa ya ocupa su lugar, las dos vuelven al suyo', () => {
+    page.onTablesRepositioned({
+      positions: [{ id: 1, pos_x: 900, pos_y: 0 }, { id: 2, pos_x: 400, pos_y: 0 }],
+      source: 'drag',
+    });
+    answer(0);
+    page.onTablesRepositioned({ positions: [{ id: 1, pos_x: 0, pos_y: 500 }], source: 'drag' });
+    page.onTablesRepositioned({ positions: [{ id: 2, pos_x: 890, pos_y: 10 }], source: 'drag' });
+    requests[1].reply.error('sin conexión');
+    expect(places()).toEqual([[900, 0], [400, 0]]);
+    expect(requests.length).withContext('no guarda la que volvió').toBe(2);
+
+    page.onTablesRepositioned({ positions: [{ id: 2, pos_x: 500, pos_y: 300 }], source: 'drag' });
+    expect(requests[2].positions).toEqual([{ id: 2, pos_x: 500, pos_y: 300 }]);
+  });
+
+  it('si falla y su lugar sigue libre, no toca las demás', () => {
+    page.onTablesRepositioned({ positions: [{ id: 1, pos_x: 600, pos_y: 0 }], source: 'drag' });
+    page.onTablesRepositioned({ positions: [{ id: 2, pos_x: 400, pos_y: 300 }], source: 'drag' });
+    requests[0].reply.error('sin conexión');
+    expect(places()).toEqual([[0, 0], [400, 300]]);
+    expect(requests[1].positions).toEqual([{ id: 2, pos_x: 400, pos_y: 300 }]);
+  });
+
   it('salir de la página no cancela lo que ya se soltó', () => {
     page.onTablesRepositioned({ positions: [{ id: 1, pos_x: 10, pos_y: 0 }], source: 'drag' });
     TestBed.resetTestingModule();

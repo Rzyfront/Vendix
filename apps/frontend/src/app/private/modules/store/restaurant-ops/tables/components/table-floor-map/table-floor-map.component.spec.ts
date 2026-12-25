@@ -388,7 +388,7 @@ describe('TableFloorMapComponent edición del plano', () => {
   beforeEach(async () => {
     permissions.set(['store:tables:update']);
     saved = [];
-    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
     await TestBed.configureTestingModule({
       imports: [TableFloorMapComponent],
       providers: [
@@ -515,6 +515,60 @@ describe('TableFloorMapComponent edición del plano', () => {
     click('Cancelar');
     expect(places()).toEqual([[0, 0], [180, 20]]);
     expect(saved).toEqual([]);
+  });
+
+  it('cancelar conserva el acercamiento que tenía la persona', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    const map = fixture.componentInstance;
+    map.zoom.set(1.8);
+    map.panX.set(-120);
+    map.panY.set(35);
+    click('Alinear mesas');
+    click('Cancelar');
+    expect([map.zoom(), map.panX(), map.panY()]).toEqual([1.8, -120, 35]);
+  });
+
+  it('si no se pudo guardar «Deshacer», se puede intentar otra vez', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    click('Alinear mesas');
+    click('Guardar');
+    const aligned = places();
+    const alignedTables = aligned.map(([x, y], i) => table(i + 1, x, y));
+    render(alignedTables);
+    click('Deshacer');
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+    expect(button('Deshacer')).toBeUndefined();
+
+    // El guardado falla: la página devuelve las mesas a lo último guardado.
+    render(alignedTables.map((t) => ({ ...t })));
+    click('Deshacer');
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+    expect(saved.map((s) => s.source)).toEqual(['align', 'undo', 'undo']);
+  });
+
+  it('avisa y no mueve nada si una zona no cabe sin cambiar de lado', () => {
+    const plan = [
+      [0, 0], [160, 6], [320, 0], [0, 140], [160, 146], [320, 140],
+      [494, 0], [668, 0], [494, 140], [668, 140],
+    ];
+    render(plan.map(([x, y], i) => ({ ...table(i + 1, x, y), zone: i < 6 ? 'A' : 'B' })));
+    fixture.componentInstance.setScope('zone:A');
+    fixture.detectChanges();
+    click('Alinear mesas');
+    expect(toast.warning).toHaveBeenCalledOnceWith(
+      jasmine.stringMatching('No hay espacio para alinear estas mesas sin mover las demás'),
+    );
+    expect(places()).toEqual(plan);
+    expect(fixture.componentInstance.isPreviewing()).toBeFalse();
+  });
+
+  it('con una sola mesa elegida pide al menos dos', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    fixture.componentInstance.setScope('picked');
+    fixture.detectChanges();
+    drag(1, 0, 0);
+    click('Alinear mesas');
+    expect(toast.info).toHaveBeenCalledOnceWith('Se necesitan al menos dos mesas para alinear');
   });
 
   it('en la vista previa no se arrastran las mesas', () => {

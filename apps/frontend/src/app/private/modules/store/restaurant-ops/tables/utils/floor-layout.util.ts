@@ -29,11 +29,13 @@ export interface XY {
 const ROW_TOLERANCE = STEP_Y * 0.5;
 /** Menor que medio paso, para no fundir columnas de un plano en zigzag. */
 const COLUMN_TOLERANCE = STEP_X * 0.4;
-/** Desde aquí una separación deja de ser «la normal» y es un pasillo. */
-const AISLE_RATIO = 1.35;
+/** Un pasillo tiene más del doble del espacio normal y al menos esto de más. */
+const AISLE_EXTRA = 44;
 /** Separaciones con menos diferencia que esta son la misma. */
 const SAME_RATIO = 1.15;
 const MAX_PASSES = 40;
+/** Una fila o columna de mesas que no se mueven atrae a la que está así de cerca. */
+const SNAP_RATIO = 0.25;
 
 /** ¿Las mesas se tocan o invaden el espacio propio de la otra? */
 export function invadesSpace(a: XY, b: XY): boolean {
@@ -191,35 +193,192 @@ export function snapToNeighbors(
 /**
  * Empareja filas, columnas y separaciones de `tables` conservando su
  * distribución: cada mesa sigue en su fila y en su orden, y los pasillos y
- * grupos separados se mantienen. `fixed` son las mesas que no se alinean: no se
- * mueven y el resultado respeta su espacio.
+ * grupos separados se mantienen.
+ *
+ * `fixed` son las mesas que no se alinean: no se mueven, y cada mesa alineada
+ * sigue del mismo lado de ellas y fuera de su espacio. Si así no caben, devuelve
+ * `null`.
  *
  * Es estable: alinear un resultado ya alineado devuelve las mismas posiciones.
  */
+export function alignTables(tables: TablePoint[]): TablePoint[];
+export function alignTables(
+  tables: TablePoint[],
+  fixed: XY[],
+): TablePoint[] | null;
 export function alignTables(
   tables: TablePoint[],
   fixed: XY[] = [],
-): TablePoint[] {
+): TablePoint[] | null {
   if (tables.length === 0) return [];
-  let current = spreadStacks(
-    tables.map((t) => ({ id: t.id, x: Math.round(t.x), y: Math.round(t.y) })),
+  const start = tables.map((t) => ({
+    id: t.id,
+    x: Math.round(t.x),
+    y: Math.round(t.y),
+  }));
+  // Una mesa encimada en otra que no se mueve no tiene lado que conservar: parte
+  // del hueco más cercano.
+  let current = spreadStacks(start).map((t) =>
+    fixed.some((f) => isOnTop(t, f)) ? { ...t, ...nearestFreeSpot(t, fixed) } : t,
   );
   // Emparejar puede acercar dos columnas hasta volverlas la misma, así que se
   // repite hasta que una pasada no mueve nada.
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const next = alignPass(current);
+    const aligned = alignPass(current);
+    const next = fixed.length ? fitAround(current, aligned, fixed) : aligned;
+    if (!next) return null;
     const stable = next.every(
       (t, i) => t.x === current[i].x && t.y === current[i].y,
     );
     current = next;
     if (stable) break;
   }
-  const offset = nearestFreeOffset(current, fixed);
-  return current.map((t) => ({
-    id: t.id,
-    x: t.x + offset.x,
-    y: t.y + offset.y,
-  }));
+  return keepsSides(start, current, fixed) ? current : null;
+}
+
+/** Tan encimadas que ninguna está claramente a un lado de la otra. */
+function isOnTop(a: XY, b: XY): boolean {
+  return (
+    Math.abs(a.x - b.x) < STEP_X / 2 && Math.abs(a.y - b.y) < STEP_Y / 2
+  );
+}
+
+/** ¿Cada mesa sigue al mismo lado, arriba o abajo de las que no se mueven? */
+function keepsSides(before: XY[], after: XY[], fixed: XY[]): boolean {
+  const keeps = (was: number, is: number, step: number): boolean => {
+    const wasFar = Math.abs(was);
+    const isFar = Math.abs(is);
+    if (was * is < 0 && Math.max(wasFar, isFar) >= step / 2) return false;
+    // Tampoco pasa de estar al lado a estar una fila (o columna) más allá.
+    return !(
+      (wasFar < step / 2 && isFar >= step) ||
+      (isFar < step / 2 && wasFar >= step)
+    );
+  };
+  return before.every((b, i) =>
+    fixed.every(
+      (f) =>
+        isOnTop(b, f) ||
+        (keeps(b.x - f.x, after[i].x - f.x, STEP_X) &&
+          keeps(b.y - f.y, after[i].y - f.y, STEP_Y)),
+    ),
+  );
+}
+
+/**
+ * Acomoda las filas y columnas de `aligned` entre las mesas que no se mueven,
+ * lo más cerca posible de donde quedaron. `null` si no caben.
+ */
+function fitAround(
+  current: TablePoint[],
+  aligned: TablePoint[],
+  fixed: XY[],
+): TablePoint[] | null {
+  // Tramo permitido de cada mesa: se aparta de cada fija por el eje en que ya
+  // están más separadas, y así no cambia de lado.
+  const limits = current.map((t) => {
+    const limit = {
+      x: [Math.min(0, t.x), Infinity],
+      y: [Math.min(0, t.y), Infinity],
+    };
+    for (const f of fixed) {
+      const axis = isStacked(t, f) ? 'y' : 'x';
+      const step = axis === 'x' ? STEP_X : STEP_Y;
+      if (t[axis] < f[axis]) {
+        limit[axis][1] = Math.min(limit[axis][1], f[axis] - step);
+      } else {
+        limit[axis][0] = Math.max(limit[axis][0], f[axis] + step);
+      }
+    }
+    return limit;
+  });
+
+  const place = (axis: 'x' | 'y'): number[] | null => {
+    const cross = axis === 'x' ? 'y' : 'x';
+    const step = axis === 'x' ? STEP_X : STEP_Y;
+    const near = (axis === 'x' ? STEP_Y : STEP_X) * 1.6;
+    const lines = [...new Set(aligned.map((t) => t[axis]))].sort((a, b) => a - b);
+    const lineOf = aligned.map((t) => lines.indexOf(t[axis]));
+
+    // Las filas guardan su separación; las columnas, solo entre mesas de una fila.
+    const links = lines
+      .slice(1)
+      .map((_, i) => ({ from: i, to: i + 1, gap: axis === 'y' ? STEP_Y : 0 }));
+    if (axis === 'x') {
+      const order = aligned
+        .map((_, i) => i)
+        .sort((a, b) => aligned[a].y - aligned[b].y || aligned[a].x - aligned[b].x);
+      for (let i = 1; i < order.length; i++) {
+        if (aligned[order[i]].y !== aligned[order[i - 1]].y) continue;
+        links.push({ from: lineOf[order[i - 1]], to: lineOf[order[i]], gap: STEP_X });
+      }
+    }
+    links.sort((a, b) => a.to - b.to);
+
+    const low = lines.map(() => -Infinity);
+    const high = lines.map(() => Infinity);
+    lineOf.forEach((line, i) => {
+      low[line] = Math.max(low[line], limits[i][axis][0]);
+      high[line] = Math.min(high[line], limits[i][axis][1]);
+    });
+    for (const { from, to, gap } of links) {
+      low[to] = Math.max(low[to], low[from] + gap);
+    }
+    for (const { from, to, gap } of [...links].sort((a, b) => b.from - a.from)) {
+      high[from] = Math.min(high[from], high[to] - gap);
+    }
+    if (low.some((value, i) => value > high[i])) return null;
+
+    // Se corre todo junto, para no perder la separación pareja. Si así no cabe,
+    // cada fila o columna solo se endereza donde está.
+    const back = Math.max(...lines.map((line, i) => low[i] - line));
+    const ahead = Math.min(...lines.map((line, i) => high[i] - line));
+    const shift = Math.min(Math.max(0, back), ahead);
+    let wanted =
+      back <= ahead
+        ? lines.map((line) => line + shift)
+        : lines.map((_, line) => {
+            const members = current.filter((_t, i) => lineOf[i] === line);
+            const total = members.reduce((sum, t) => sum + t[axis], 0);
+            return Math.round(total / members.length);
+          });
+
+    // Si todas tienen al lado una fila (o columna) recta que no se mueve, la siguen.
+    const straight = fixed.filter((f, i) =>
+      fixed.some((g, j) => i !== j && f[axis] === g[axis]),
+    );
+    const snapped = wanted.map((value, line) => {
+      const targets = straight
+        .filter(
+          (f) =>
+            Math.abs(f[axis] - value) <= step * SNAP_RATIO &&
+            current.some(
+              (t, i) => lineOf[i] === line && Math.abs(t[cross] - f[cross]) <= near,
+            ),
+        )
+        .map((f) => f[axis]);
+      return targets.length
+        ? targets.reduce((a, b) =>
+            Math.abs(b - value) < Math.abs(a - value) ? b : a,
+          )
+        : null;
+    });
+    if (snapped.every((value) => value != null)) wanted = snapped as number[];
+
+    const placed: number[] = [];
+    wanted.forEach((value, line) => {
+      const from = links
+        .filter((link) => link.to === line)
+        .reduce((min, l) => Math.max(min, placed[l.from] + l.gap), low[line]);
+      placed.push(Math.min(Math.max(value, from), high[line]));
+    });
+    return lineOf.map((line) => placed[line]);
+  };
+
+  const xs = place('x');
+  const ys = place('y');
+  if (!xs || !ys) return null;
+  return aligned.map((t, i) => ({ id: t.id, x: xs[i], y: ys[i] }));
 }
 
 /**
@@ -286,7 +445,7 @@ function placeRows(tables: TablePoint[], rowOf: number[]): number[] {
   const gaps = rows
     .slice(1)
     .map((row, i) => Math.max(STEP_Y, Math.round(row.mean - rows[i].mean)));
-  const even = evenGaps(gaps);
+  const even = evenGaps(gaps, TABLE_H);
   const result = new Array<number>(tables.length).fill(0);
   let y = Math.round(rows[0].mean);
   rows.forEach((row, i) => {
@@ -334,11 +493,25 @@ function placeColumns(tables: TablePoint[], rowOf: number[]): number[] {
       });
     }
   }
-  const even = evenGaps(neighbors.map((n) => n.gap));
+  // Entre dos columnas cuenta la separación media de sus filas: una mesa torcida
+  // no debe tapar ni inventar un pasillo.
+  const pairs = new Map<string, number[]>();
+  for (const { left, right, gap } of neighbors) {
+    const key = `${left}:${right}`;
+    pairs.set(key, [...(pairs.get(key) ?? []), gap]);
+  }
+  for (const n of neighbors) {
+    const gaps = pairs.get(`${n.left}:${n.right}`)!;
+    n.gap = Math.round(gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length);
+  }
+  const even = evenGaps(
+    neighbors.map((n) => n.gap),
+    TABLE_W,
+  );
   const step = even.size ? Math.min(...even.values()) : STEP_X;
   // Si las únicas vecinas están a un pasillo de distancia, ese pasillo no sirve
   // de medida para ubicar las columnas que no tienen vecina en su fila.
-  const unit = step > STEP_X * AISLE_RATIO ? STEP_X : step;
+  const unit = isAisle(step, STEP_X, TABLE_W) ? STEP_X : step;
 
   const xs: number[] = [];
   columns.forEach((column, c) => {
@@ -364,9 +537,9 @@ function placeColumns(tables: TablePoint[], rowOf: number[]): number[] {
       const gap =
         distance < unit * 0.75
           ? Math.round(unit / 2)
-          : distance <= unit * AISLE_RATIO
-            ? unit
-            : Math.round(distance);
+          : isAisle(distance, unit, TABLE_W)
+            ? Math.round(distance)
+            : unit;
       x = Math.max(x, xs[c - 1] + gap);
     }
     // Una columna nunca pasa al otro lado de la anterior ni se funde con ella.
@@ -378,10 +551,18 @@ function placeColumns(tables: TablePoint[], rowOf: number[]): number[] {
 }
 
 /**
+ * ¿Hay un pasillo? Compara el espacio que se ve entre las mesas, no la distancia
+ * entre sus orígenes, que incluye el tamaño de la mesa.
+ */
+function isAisle(distance: number, normal: number, size: number): boolean {
+  return distance - normal > Math.max(AISLE_EXTRA, normal - size);
+}
+
+/**
  * Agrupa separaciones parecidas y asigna a cada una la menor de su grupo. El
  * primer grupo es la separación normal; los demás son pasillos.
  */
-function evenGaps(gaps: number[]): Map<number, number> {
+function evenGaps(gaps: number[], size: number): Map<number, number> {
   const result = new Map<number, number>();
   const sorted = [...new Set(gaps)].sort((a, b) => a - b);
   let start = sorted[0];
@@ -389,7 +570,7 @@ function evenGaps(gaps: number[]): Map<number, number> {
   let isNormal = true;
   for (const gap of sorted) {
     const breaks = isNormal
-      ? gap > start * AISLE_RATIO && gap > previous * SAME_RATIO
+      ? isAisle(gap, start, size) && gap > previous * SAME_RATIO
       : gap > start * SAME_RATIO;
     if (breaks) {
       start = gap;

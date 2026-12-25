@@ -133,15 +133,81 @@ describe('alignTables (QUI-1387)', () => {
     expect(alignTables(grid)).toEqual(grid);
   });
 
-  it('al alinear una parte respeta las demás mesas', () => {
-    const fixed = points([200, 0], [374, 0]);
-    const result = alignTables(points([0, 0], [150, 12]), fixed);
-    expect(result[0].y).toBe(result[1].y);
-    expect(result[1].x - result[0].x).toBe(STEP_X);
-    for (const table of result) {
-      expect(fixed.some((f) => invadesSpace(table, f))).toBeFalse();
+  it('conserva un pasillo mediano entre columnas y entre filas', () => {
+    const columns = points([0, 0], [174, 0], [404, 0], [578, 0]);
+    expect(alignTables(columns)).toEqual(columns);
+    const rows = points([0, 0], [0, 140], [0, 326], [0, 466]);
+    expect(alignTables(rows)).toEqual(rows);
+  });
+
+  it('conserva un pasillo mediano aunque las mesas estén torcidas', () => {
+    const random = seeded(33);
+    for (let round = 0; round < 50; round++) {
+      const crooked = Array.from({ length: 24 }, (_, i) => ({
+        id: i + 1,
+        x: Math.round(40 + (i % 6) * 184 + (i % 6 > 2 ? 66 : 0) + random() * 30),
+        y: Math.round(40 + Math.floor(i / 6) * 150 + random() * 30),
+      }));
+      const [, b, c, d] = alignTables(crooked);
+      expect(d.x - c.x).toBeGreaterThan(c.x - b.x + 40);
     }
-    expect(alignTables(result, fixed)).toEqual(result);
+  });
+
+  describe('al alinear una parte', () => {
+    const zoneA = points([0, 0], [160, 6], [320, 0], [0, 140], [160, 146], [320, 140]);
+    const zoneB = points([494, 0], [668, 0], [494, 140], [668, 140]);
+    const moveX = (list: TablePoint[], dx: number) => list.map((t) => ({ ...t, x: t.x + dx }));
+
+    it('no la manda al otro lado de las demás si no cabe', () => {
+      expect(alignTables(zoneA, zoneB)).toBeNull();
+      const below = points([0, 284], [174, 284], [348, 284], [522, 284]);
+      expect(alignTables(zoneA, [...zoneB, ...below])).toBeNull();
+      expect(alignTables(points([0, 0], [150, 12]), points([200, 0], [374, 0]))).toBeNull();
+    });
+
+    it('la corre un poco si así cabe del mismo lado', () => {
+      const fixed = moveX(zoneB, 100);
+      const result = alignTables(moveX(zoneA, 100), fixed)!;
+      expect(xy(result)).toEqual([[72, 0], [246, 0], [420, 0], [72, 140], [246, 140], [420, 140]]);
+      expect(alignTables(result, fixed)).toEqual(result);
+    });
+
+    it('la mesa elegida sigue la columna recta de las demás', () => {
+      const fixed = points([408, 170], [408, 310], [582, 30], [582, 310], [234, 30], [234, 170]);
+      expect(xy(alignTables(points([400, 28], [590, 172]), fixed)!)).toEqual([[408, 30], [582, 170]]);
+    });
+
+    it('la que está encimada en una fija pasa al hueco más cercano', () => {
+      const fixed = points([10, 10]);
+      const result = alignTables(points([0, 0], [600, 5]), fixed)!;
+      expect(result).not.toBeNull();
+      expect(result.some((t) => invadesSpace(t, fixed[0]))).toBeFalse();
+    });
+
+    it('unas mesas al azar no saltan de fila, de columna ni de lado', () => {
+      const random = seeded(20);
+      let aligned = 0;
+      for (let round = 0; round < 400; round++) {
+        const plan = Array.from({ length: 20 }, (_, i) => ({
+          id: i + 1,
+          x: Math.round(20 + (i % 5) * 195 + random() * 30),
+          y: Math.round(20 + Math.floor(i / 5) * 165 + random() * 30),
+        }));
+        const picked = new Set(Array.from({ length: 4 }, () => 1 + Math.floor(random() * 20)));
+        const moving = plan.filter((t) => picked.has(t.id));
+        const fixed = plan.filter((t) => !picked.has(t.id));
+        const result = alignTables(moving, fixed);
+        if (!result) continue;
+        aligned++;
+        expectClear([...result, ...fixed]);
+        expect(alignTables(result, fixed)).toEqual(result);
+        result.forEach((t, i) => {
+          expect(Math.abs(t.x - moving[i].x)).toBeLessThan(STEP_X / 2);
+          expect(Math.abs(t.y - moving[i].y)).toBeLessThan(STEP_Y / 2);
+        });
+      }
+      expect(aligned).toBeGreaterThan(380);
+    });
   });
 
   it('en cualquier plano no encima, no invierte filas y es estable', () => {
