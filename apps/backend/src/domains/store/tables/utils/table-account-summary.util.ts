@@ -5,7 +5,7 @@ import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellati
 
 /**
  * QUI-1326 — resumen de la cuenta abierta para las tarjetas de «Ocupadas».
- * Viaja en `GET /store/tables/floor-map` (una sola lectura, sin N+1).
+ * Viaja en `GET /store/tables/floor-map` (sin N+1).
  */
 
 /** Orden de la sesión abierta, con lo justo para el resumen. */
@@ -19,26 +19,61 @@ export const TABLE_ACCOUNT_ORDER_SELECT = {
   payment_form: true,
   payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
   refunds: COMPLETED_REFUNDS_NET_SELECT,
-  order_items: {
-    where: { cancelled_at: null },
-    select: {
-      quantity: true,
-      item_type: true,
-      skip_kds: true,
-      fulfillment_destination: true,
-      delivered_at: true,
-      kitchen_ticket_items: {
-        orderBy: { id: 'desc' },
-        take: 1,
-        select: { status: true },
-      },
-    },
-  },
 } satisfies Prisma.ordersSelect;
 
 export type TableAccountOrder = Prisma.ordersGetPayload<{
   select: typeof TABLE_ACCOUNT_ORDER_SELECT;
 }>;
+
+/**
+ * Unidades vigentes de una cuenta que están en la misma situación. La base las
+ * suma: una mesa de 60 líneas llega en unas pocas filas y no línea por línea.
+ */
+export interface TableAccountLineGroup {
+  session_id: number;
+  quantity: number;
+  item_type: string | null;
+  skip_kds: boolean | null;
+  fulfillment_destination: string | null;
+  delivered: boolean;
+  /** Estado de la última fila del KDS; `null` si nunca fue a cocina. */
+  kitchen_status: string | null;
+}
+
+/**
+ * Líneas de las cuentas abiertas de una tienda (`tableIds`: solo esas mesas).
+ * SQL directo: no pasa por el filtro automático, así que la tienda va siempre.
+ */
+export function tableAccountLinesQuery(
+  storeId: number,
+  tableIds?: number[],
+): Prisma.Sql {
+  const onlyTables = tableIds
+    ? Prisma.sql`AND ts.table_id = ANY(${tableIds}::int[])`
+    : Prisma.empty;
+  return Prisma.sql`
+    SELECT ts.id AS session_id,
+           SUM(oi.quantity)::int AS quantity,
+           oi.item_type::text AS item_type,
+           oi.skip_kds,
+           oi.fulfillment_destination::text AS fulfillment_destination,
+           (oi.delivered_at IS NOT NULL) AS delivered,
+           kti.status::text AS kitchen_status
+    FROM table_sessions ts
+    JOIN order_items oi ON oi.order_id = ts.order_id AND oi.cancelled_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT k.status
+      FROM kitchen_ticket_items k
+      WHERE k.order_item_id = oi.id
+      ORDER BY k.id DESC
+      LIMIT 1
+    ) kti ON true
+    WHERE ts.store_id = ${storeId}
+      AND ts.closed_at IS NULL
+      ${onlyTables}
+    GROUP BY ts.id, oi.item_type, oi.skip_kds, oi.fulfillment_destination,
+             (oi.delivered_at IS NOT NULL), kti.status`;
+}
 
 export type TableAccountPaymentState = 'unpaid' | 'partial' | 'paid' | 'credit';
 
@@ -83,6 +118,7 @@ function moneyOf(order: TableAccountOrder): TableAccountMoney {
  */
 export function buildTableAccountSummary(
   order: TableAccountOrder,
+  lines: readonly TableAccountLineGroup[],
   options: { includeMoney: boolean },
 ): TableAccountSummary {
   const summary: TableAccountSummary = {
@@ -92,12 +128,12 @@ export function buildTableAccountSummary(
     to_deliver_count: 0,
     money: options.includeMoney ? moneyOf(order) : null,
   };
-  for (const item of order.order_items) {
-    const status = item.kitchen_ticket_items[0]?.status ?? null;
+  for (const item of lines) {
+    const status = item.kitchen_status;
     const quantity = Number(item.quantity) || 0;
     summary.item_count += quantity;
     // Cancelada en cocina: puede reenviarse, pero no está en ninguna fase.
-    if (item.delivered_at || status === 'delivered' || status === 'cancelled') {
+    if (item.delivered || status === 'delivered' || status === 'cancelled') {
       continue;
     }
     if (status === 'pending' || status === 'in_preparation') {

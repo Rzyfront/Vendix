@@ -1,6 +1,42 @@
+import type { invoice_status_enum, invoice_type_enum } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { findUncreditedInvoices } from './uncredited-invoices.util';
+
+/** Documentos que llevan el titular de la venta. */
+const TITULAR_INVOICE_TYPES = [
+  'sales_invoice',
+  'export_invoice',
+  'pos_equivalent_document',
+] satisfies invoice_type_enum[];
+const LOCKING_INVOICE_STATUSES = [
+  'validated',
+  'sent',
+  'accepted',
+  'rejected',
+] satisfies invoice_status_enum[];
+
+type InvoiceRow = {
+  invoice_type: string;
+  status: string;
+  financial_account_id: number | null;
+};
+
+/** Factura del titular; las de una cuenta dividida no cuentan. */
+export function isTitularInvoice(row: InvoiceRow): boolean {
+  return (
+    row.financial_account_id == null &&
+    (TITULAR_INVOICE_TYPES as string[]).includes(row.invoice_type)
+  );
+}
+
+/** Mismo criterio que {@link isOrderInvoiceLocked}, sobre una fila ya leída. */
+export function isLockingInvoice(row: InvoiceRow): boolean {
+  return (
+    isTitularInvoice(row) &&
+    (LOCKING_INVOICE_STATUSES as string[]).includes(row.status)
+  );
+}
 
 /**
  * Bloqueo por factura — con un documento de venta VIGENTE (`validated`,
@@ -38,10 +74,8 @@ function findOrderInvoiceLock(
   return prisma.invoices.findFirst({
     where: {
       order_id: orderId,
-      invoice_type: {
-        in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
-      },
-      status: { in: ['validated', 'sent', 'accepted', 'rejected'] },
+      invoice_type: { in: TITULAR_INVOICE_TYPES },
+      status: { in: LOCKING_INVOICE_STATUSES },
       financial_account_id: null,
     },
     select: { id: true, status: true },
