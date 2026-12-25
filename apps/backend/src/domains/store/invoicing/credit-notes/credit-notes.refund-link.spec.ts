@@ -460,6 +460,22 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
     expect(duplicateWhere.OR).toEqual(LIVE_REFUND_CREDIT_NOTE_WHERE.OR);
   });
 
+  it('QUI-1370: un reembolso que ya incluye una nota manual no recibe otra nota guiada', async () => {
+    const { service, prisma } = createService();
+    prisma.invoices.findFirst.mockImplementation(async ({ where }: any) =>
+      where.refund_answers ? { id: 20, invoice_number: 'NC-20', status: 'draft' } : null,
+    );
+    await expect(resolve(service, guidedDto(), 'credit_note', invoiceOf(1))).rejects.toMatchObject({
+      errorCode: 'INVOICING_NOTE_REFUND_003',
+    });
+    expect(prisma.invoices.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        refund_answers: { some: { refund_id: 55, is_included: true } },
+        OR: LIVE_REFUND_CREDIT_NOTE_WHERE.OR,
+      }),
+    }));
+  });
+
   describe('QUI-1261 — reembolso anterior a la factura', () => {
     // Orden de 3 cafés; el reembolso #55 devolvió 1 antes de facturar.
     const before = new Date('2026-12-10T10:00:00Z');
