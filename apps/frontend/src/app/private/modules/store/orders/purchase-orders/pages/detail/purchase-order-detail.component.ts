@@ -54,6 +54,10 @@ import {
 } from '../../../../inventory/pop/interfaces';
 // QUI-431: reusable bulk serial-load modal in `collect` mode (no API call).
 import { SerialBulkLoadModalComponent } from '../../../../serial-numbers/components/serial-bulk-load-modal/serial-bulk-load-modal.component';
+import {
+  buildReceiptSerialsBody,
+  missingSerialsMessage,
+} from '../../../../inventory/pop/utils/receipt-serials.util';
 import { BulkBackfillItem } from '../../../../serial-numbers/services/serial-numbers.service';
 import { WorkflowEntityLinkComponent } from '../../../../workflows/components/workflow-entity-link/workflow-entity-link.component';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
@@ -453,15 +457,11 @@ interface ReceiveLine {
                                       <app-icon name="barcode" [size]="12" />
                                       Capturar seriales
                                     </button>
-                                    @if (serialCountFor(line.id) > 0) {
-                                      <span class="text-[10px] font-medium px-1.5 py-0.5 rounded bg-muted"
-                                        [class.text-success]="serialCountFor(line.id) >= line.receive_quantity"
-                                        [class.text-amber-600]="serialCountFor(line.id) < line.receive_quantity">
-                                        {{ serialCountFor(line.id) }}/{{ line.receive_quantity }} seriales
-                                      </span>
-                                    } @else {
-                                      <span class="text-[10px] text-amber-600">Se autogenerarán</span>
-                                    }
+                                    <span class="text-[10px] font-medium px-1.5 py-0.5 rounded bg-muted"
+                                      [class.text-success]="serialCountFor(line.id) >= line.receive_quantity"
+                                      [class.text-amber-600]="serialCountFor(line.id) < line.receive_quantity">
+                                      {{ serialCountFor(line.id) }}/{{ line.receive_quantity }} seriales
+                                    </span>
                                   }
                                 </div>
                               } @else {
@@ -1173,6 +1173,7 @@ export class StorePurchaseOrderDetailComponent {
           this.payments.set((res.payments as any)?.data ?? []);
           this.attachments.set((res.attachments as any)?.data ?? []);
           this.buildReceiveLines(order);
+          this.resumePendingReceipt(order);
           // La valoración se pide DESPUÉS de armar las líneas: el preview se
           // calcula sobre lo pendiente, que sale justamente de ellas.
           this.loadCostPreview(order);
@@ -1183,6 +1184,33 @@ export class StorePurchaseOrderDetailComponent {
           this.errorMessage.set(typeof err === 'string' ? err : 'No se pudo cargar la orden.');
           this.loading.set(false);
         },
+      });
+  }
+
+  /**
+   * «Crear + Recibir» falló con la remisión ya creada y se eligió «Ver orden»:
+   * el detalle sigue sobre esa misma remisión en vez de crear otra. Se relee
+   * porque el dato del historial sobrevive a una recarga de la página.
+   */
+  private resumePendingReceipt(order: PurchaseOrder | null): void {
+    const receiptId = Number(window.history.state?.pendingReceiptId) || 0;
+    if (!order || !receiptId) return;
+    this.receiveSaving.set(true);
+    this.dispatchNotesService
+      .getDispatchNote(receiptId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (note: any) => {
+          this.receiveSaving.set(false);
+          const open = note?.status === 'draft' || note?.status === 'confirmed';
+          if (!open || note.purchase_order_id !== order.id) return;
+          this.pendingReceiptNote.set(note);
+          this.pendingReceiptStage.set(note.status === 'draft' ? 'confirm' : 'receive');
+          this.pendingReceiptId.set(note.id);
+          const resumed = new Map(this.pendingReceiptLines().map((l) => [l.id, l]));
+          this.receiveLines.update((lines) => lines.map((l) => resumed.get(l.id) ?? l));
+        },
+        error: () => this.receiveSaving.set(false),
       });
   }
 
@@ -1582,7 +1610,9 @@ export class StorePurchaseOrderDetailComponent {
     // Reintento sobre una remisión ya creada: las cantidades viven en ella, no
     // en la tabla. Validar contra `receive_quantity` bloquearía el reintento.
     if (this.pendingReceiptId()) {
-      this.receiveViaDispatchNote(po, this.receiveLines().filter((l) => l.receive_quantity > 0));
+      const pendingLines = this.pendingReceiptLines();
+      if (this.pendingReceiptStage() !== 'receive' && this.askMissingSerials(pendingLines)) return;
+      this.receiveViaDispatchNote(po, pendingLines);
       return;
     }
 
@@ -1597,8 +1627,42 @@ export class StorePurchaseOrderDetailComponent {
       return;
     }
 
+    if (this.askMissingSerials(lines)) return;
+
     // Toda recepción genera una remisión de entrada (inbound purchase_receipt).
     this.receiveViaDispatchNote(po, lines);
+  }
+
+  /** Líneas de la remisión ya creada, con las cantidades que quedaron en ella. */
+  private pendingReceiptLines(): ReceiveLine[] {
+    const noteItems: any[] = this.pendingReceiptNote()?.dispatch_note_items ?? [];
+    const quantities = new Map<number, number>(
+      noteItems.map((item) => [item.purchase_order_item_id, Number(item.dispatched_quantity) || 0]),
+    );
+    return this.receiveLines()
+      .filter((l) => quantities.has(l.id))
+      .map((l) => ({ ...l, receive_quantity: quantities.get(l.id)! }));
+  }
+
+  /**
+   * El servidor exige un serial por unidad al confirmar la remisión: se piden
+   * antes de crearla. Avisa qué falta, abre la captura y devuelve true.
+   */
+  private askMissingSerials(lines: ReceiveLine[]): boolean {
+    const serialized = lines.filter((l) => l.requires_serial);
+    const message = missingSerialsMessage(
+      serialized.map((l) => ({
+        name: l.product_name,
+        needed: l.receive_quantity,
+        captured: this.serialCountFor(l.id),
+      })),
+    );
+    if (!message) return false;
+    this.toast.warning(message);
+    this.openSerialCapture(
+      serialized.find((l) => this.serialCountFor(l.id) < l.receive_quantity)!,
+    );
+    return true;
   }
 
   private receiveViaDispatchNote(po: PurchaseOrder, lines: ReceiveLine[]): void {
@@ -1651,7 +1715,7 @@ export class StorePurchaseOrderDetailComponent {
         // `confirm` ya se aplicó en un intento previo → no repetirlo.
         if (resumeStage === 'receive') return of(dn);
         this.pendingReceiptStage.set('confirm');
-        const confirmBody = this.buildConfirmSerialsBody(dn, lines, serialsByLine);
+        const confirmBody = buildReceiptSerialsBody(dn?.dispatch_note_items, serialsByLine) ?? {};
         return this.dispatchNotesService.confirm(dn.id, confirmBody).pipe(map(() => dn));
       }),
       switchMap((dn) => {
@@ -1668,29 +1732,6 @@ export class StorePurchaseOrderDetailComponent {
         this.toast.error(noteId ? `Remisión #${noteId}: ${message}` : message);
       },
     });
-  }
-
-  /**
-   * Best-effort map captured serials → the created dispatch-note lines by
-   * product (+variant). Only emitted when serials were captured; otherwise
-   * the confirm body is `{}` and the backend confirms normally.
-   */
-  private buildConfirmSerialsBody(dn: any, lines: ReceiveLine[], serialsByLine: Map<number, string[]>): any {
-    const dnItems: any[] = dn?.dispatch_note_items || [];
-    if (dnItems.length === 0 || serialsByLine.size === 0) return {};
-    const itemSerials: any[] = [];
-    for (const line of lines) {
-      const serials = serialsByLine.get(line.id);
-      if (!serials || serials.length === 0) continue;
-      const dnItem = dnItems.find(
-        (di) => di.product_id === line.product_id &&
-          (di.product_variant_id ?? null) === (line.product_variant_id ?? null),
-      );
-      if (dnItem) {
-        itemSerials.push({ dispatch_note_item_id: dnItem.id, serial_numbers: serials.slice(0, Math.min(line.receive_quantity, line.pending)) });
-      }
-    }
-    return itemSerials.length > 0 ? { item_serials: itemSerials } : {};
   }
 
   private onReceptionSuccess(): void {
