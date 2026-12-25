@@ -185,6 +185,33 @@ describe('BookingConfirmationService.processToken (double-validation)', () => {
     expect(emits.map((e) => e.name)).toEqual(['booking.cancelled']);
   });
 
+  it('QUI-1396: cancelar por el enlace avisa la mesa tras guardar; sin mesa o si falla el aviso, la cancelación sigue', async () => {
+    const tokenFor = (tableId: number | null) => ({
+      id: 1, token: 'tkn', booking_id: 42, used: false, expires_at: new Date(Date.now() + 60_000), action: 'cancel',
+      booking: { id: 42, store_id: 1, table_id: tableId, booking_number: 'BKG-42', date: new Date('2026-07-18T00:00:00Z'), start_time: '10:00', end_time: '11:00', customer: { first_name: 'Juan', last_name: 'Pérez' }, product: { name: 'Corte' } },
+    });
+    const run = async (tableId: number | null, announceTableChanged: jest.Mock) => {
+      const { service, rawClient } = buildService({ slotAvailable: true });
+      (service as any).tablesService = { announceTableChanged };
+      rawClient.booking_confirmation_tokens.findUnique = jest.fn().mockResolvedValue(tokenFor(tableId));
+      await expect(service.processToken('tkn')).resolves.toMatchObject({ action: 'cancel' });
+      return rawClient;
+    };
+
+    const announce = jest.fn();
+    const rawClient = await run(8, announce);
+    expect(announce.mock.calls).toEqual([[1, 8]]);
+    expect(announce.mock.invocationCallOrder[0]).toBeGreaterThan(rawClient.$transaction.mock.invocationCallOrder[0]);
+
+    const none = jest.fn();
+    await run(null, none);
+    expect(none).not.toHaveBeenCalled();
+
+    await run(8, jest.fn(() => {
+      throw new Error('sse');
+    }));
+  });
+
   it('QUI-1060: cancelling a plan booking by token gives its seats back in the same transaction', async () => {
     const { service, rawClient, updateCalls } = buildService({ slotAvailable: true });
     rawClient.bookings.findFirst.mockResolvedValue({ store_id: 1, departure_id: 3, pax_adults: 2, pax_children: 2 });

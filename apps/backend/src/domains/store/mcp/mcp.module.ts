@@ -19,12 +19,16 @@ import { McpConnectionsService } from './connections/mcp-connections.service';
 import { McpLimitsService } from './limits/mcp-limits.service';
 import { McpToolsService } from './mcp-tools.service';
 import { McpController } from './mcp.controller';
+import { McpAuthorizationController } from './oauth/mcp-authorization.controller';
+import { McpAuthorizationService } from './oauth/mcp-authorization.service';
+import { McpOauthService } from './oauth/mcp-oauth.service';
+import { McpOauthStore } from './oauth/mcp-oauth.store';
 import { McpAdminController } from './settings/mcp-admin.controller';
 import { McpSettingsService } from './settings/mcp-settings.service';
 
 /**
- * QUI-1385 — una IA externa consulta la tienda con la llave de una persona y
- * propone cambios que esa persona aprueba.
+ * QUI-1385 — una IA externa consulta la tienda con la llave o el inicio de
+ * sesión de una persona, y propone cambios que esa persona aprueba.
  * `AIEngineModule` (catálogo), Redis, auditoría y suscripciones son globales.
  */
 @Module({
@@ -45,6 +49,7 @@ import { McpSettingsService } from './settings/mcp-settings.service';
     McpChangesController,
     McpConnectionsController,
     McpAdminController,
+    McpAuthorizationController,
   ],
   providers: [
     McpPrincipalService,
@@ -55,6 +60,9 @@ import { McpSettingsService } from './settings/mcp-settings.service';
     McpConnectionsService,
     McpChangesService,
     McpChangeNoticesService,
+    McpOauthStore,
+    McpOauthService,
+    McpAuthorizationService,
   ],
   // El WhatsApp de Vendix también responde estos cambios.
   exports: [McpChangesService],

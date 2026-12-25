@@ -332,7 +332,7 @@ export class McpPanelComponent {
   async disconnect(row: McpConnection): Promise<void> {
     const accepted = await this.dialog.confirm({
       title: 'Desconectar',
-      message: `«${row.name}» dejará de consultar la tienda de inmediato. Para usarla otra vez hay que crear otra llave.`,
+      message: `«${row.name}» dejará de consultar la tienda de inmediato. Para usarla otra vez hay que conectarla de nuevo.`,
       confirmText: 'Desconectar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

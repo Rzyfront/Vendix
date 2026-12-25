@@ -801,15 +801,19 @@ export const ERROR_MESSAGES: Record<string, string> = {
   MCP_CHANGES_DISABLED:
     'Esta tienda no permite que una inteligencia artificial proponga cambios.',
   MCP_CONNECTION_LIMIT_USER:
-    'Ya tienes 5 conexiones activas en esta tienda. Desconecta una para crear otra.',
+    'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
   MCP_CONNECTION_LIMIT_STORE:
     'Esta tienda llegó al máximo de 50 conexiones activas.',
   MCP_PASSWORD_INVALID: 'La contraseña no es correcta.',
+  MCP_AUTHORIZATION_EXPIRED:
+    'Esta solicitud venció o ya se respondió. Vuelve al programa e intenta conectar de nuevo.',
   MCP_TOO_MANY_ATTEMPTS:
     'Demasiados intentos con la contraseña. Espera 15 minutos.',
 
   // Dispatch Notes (Remisiones)
   DSP_FIND_001: 'Remisión no encontrada',
+  DSP_RECEIVE_IN_PROGRESS_001:
+    'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.',
   DSP_VALIDATE_001: 'Transición de estado no válida para esta remisión',
   DSP_VALIDATE_002: 'Stock insuficiente para confirmar la remisión',
   DSP_VALIDATE_003: 'El cliente no está activo',

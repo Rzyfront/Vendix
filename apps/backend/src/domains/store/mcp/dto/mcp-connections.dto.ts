@@ -1,3 +1,4 @@
+import { OmitType } from '@nestjs/mapped-types';
 import { Transform } from 'class-transformer';
 import {
   IsBoolean,
@@ -48,6 +49,16 @@ export class CreateMcpConnectionDto {
     message: 'Acepta el texto vigente para conectar la inteligencia artificial.',
   })
   consent_version!: string;
+}
+
+/** Lo que la persona decide cuando una IA le pide conectarse. */
+export class ApproveMcpAuthorizationDto extends OmitType(
+  CreateMcpConnectionDto,
+  ['name'] as const,
+) {
+  @IsInt()
+  @Min(1)
+  store_id!: number;
 }
 
 export class UpdateMcpSettingsDto {

@@ -682,6 +682,9 @@ const REQUIRED_TABLES = [
   'mcp_activity',
   // QUI-1385 — cambios propuestos por una IA externa (20270604140100).
   'mcp_change_requests',
+  // QUI-1385 — conectar una IA iniciando sesión (20270604130000).
+  'mcp_oauth_clients',
+  'mcp_oauth_records',
   // QUI-1380 — cambios aprobados por WhatsApp (20270602110000).
   'platform_whatsapp_approvals',
 ];

@@ -17,18 +17,22 @@ interface StockLevelIdentity {
   location_id: number;
 }
 
-/** Espera su turno sobre el saldo. Llamar ANTES de leerlo. */
+/**
+ * Espera su turno sobre el saldo. Llamar ANTES de leerlo. Responde si la fila
+ * existía: sin fila no hay nada tomado y el saldo se leería sin bloqueo.
+ */
 export async function lockStockLevel(
   tx: any,
   { product_id, product_variant_id, location_id }: StockLevelIdentity,
-): Promise<void> {
-  await tx.$queryRaw`
+): Promise<boolean> {
+  const rows: unknown[] | undefined = await tx.$queryRaw`
     SELECT id FROM stock_levels
     WHERE product_id = ${product_id}
       AND location_id = ${location_id}
       AND product_variant_id IS NOT DISTINCT FROM ${product_variant_id || null}::int
     ORDER BY id FOR UPDATE
   `;
+  return (rows?.length ?? 0) > 0;
 }
 
 /** Espera su turno sobre las reservas activas de un documento. */

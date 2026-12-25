@@ -173,6 +173,9 @@ export class ReorderTablesDto {
   @ArrayMaxSize(1000)
   @ArrayUnique()
   @IsInt({ each: true })
+  @Min(1, { each: true })
+  // Tope del entero de la base: más grande sería un error del servidor, no un 400.
+  @Max(2147483647, { each: true })
   @Type(() => Number)
   table_ids!: number[];
 }
@@ -309,5 +312,6 @@ export class FloorMapQueryDto {
   @ArrayMaxSize(FLOOR_MAP_PARTIAL_MAX)
   @IsInt({ each: true })
   @Min(1, { each: true })
+  @Max(2147483647, { each: true })
   table_ids?: number[];
 }

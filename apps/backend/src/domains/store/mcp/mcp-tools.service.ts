@@ -59,7 +59,7 @@ const CHANGE_STATUS = 'vendix_estado_cambio';
 const SEARCH_RESULTS = 8;
 const TITLE_MAX = 80;
 const UNAVAILABLE = 'Vendix no pudo responder en este momento. Intenta de nuevo.';
-const HAS_CREDENTIAL = /vdx_(?:live|test|mcp)_/;
+const HAS_CREDENTIAL = /vdx_(?:live|test|mcp|mcpat|mcprt)_/;
 
 const FROM = {
   type: 'integer',

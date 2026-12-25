@@ -10807,6 +10807,8 @@ export class OrderFlowService {
     // QUI-1089 r2 P2-4: bookings kept because they hold a deposit; the
     // response tells the operator to cancel them from Reservations.
     let keptBookingsWithDeposit: Array<{ id: number; booking_number: string }> = [];
+    // QUI-1396 — sus mesas se avisan al plano después de guardar.
+    let cancelledBookingIds: number[] = [];
     const updatedTicketIds: number[] = [];
     const preparedStockAfterCommit: Array<() => void> = [];
     const preparedDispositions: Array<{
@@ -10965,6 +10967,7 @@ export class OrderFlowService {
         orderNumber: freshOrder.order_number,
       });
       keptBookingsWithDeposit = bookingOutcome?.keptWithDeposit ?? [];
+      cancelledBookingIds = bookingOutcome?.cancelled ?? [];
       if (options.autoReleaseReason && bookingOutcome?.cancelled.length) {
         await this.orderHistoryService?.record(tx, {
           orderId,
@@ -11190,6 +11193,9 @@ export class OrderFlowService {
       // rush hour while cancelling a table order with fired dishes.
     }, { timeout: 20_000, maxWait: 5_000 });
 
+    if (cancelledBookingIds.length > 0) {
+      await this.orderLineBookings?.announceCancelledTables(cancelledBookingIds, this.prisma);
+    }
     for (const publish of preparedStockAfterCommit) publish();
     for (const entry of preparedDispositions) {
       await this.postPreparedDispositionAfterCommit(

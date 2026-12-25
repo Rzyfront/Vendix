@@ -2054,6 +2054,15 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         ]);
       });
 
+      it('QUI-1396: las líneas de una petición comparten la lectura del ajuste', async () => {
+        await service.addItems(1, {
+          items: [{ product_id: 70, quantity: 1, option_ids: [11] }, { product_id: 70, quantity: 1, option_ids: [12] }],
+        } as any);
+        const [first, second] = resolve.mock.calls.map((call) => call[4].memo);
+        expect(first).toBeDefined();
+        expect(second).toBe(first);
+      });
+
       it('con impuesto incluido (INC 8 %) el precio final sigue siendo 55.000 y la línea cuadra', async () => {
         prismaMock.product_tax_assignments.findMany.mockResolvedValue([
           { product_id: 70, is_inclusive: true, tax_categories: { tax_type: 'inc', tax_rates: [{ id: 1, name: 'INC', rate: 0.08, is_inclusive: true }] } },
@@ -2272,6 +2281,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
           data: expect.objectContaining({
             total_price: new Prisma.Decimal(55555.56),
             final_unit_price: new Prisma.Decimal(30000),
+            // QUI-1396 — nace en 0: el recotizador no la reescribe sin promo.
+            discount_amount: 0,
           }),
         }),
       );
@@ -2342,6 +2353,18 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         errorCode: 'TABLE_SESSION_ADD_ITEMS_INVALID',
       });
       expect(deliver).not.toHaveBeenCalled();
+    });
+
+    it('entregar desde la mesa no arma además la vista del pedido', async () => {
+      const deliver = jest.fn().mockResolvedValue(undefined);
+      (service as any).orderFlowService.deliverOrderItem = deliver;
+      prismaMock.table_sessions.findFirst.mockResolvedValue({
+        id: 1, order_id: 100, closed_at: null, order: { id: 100, state: 'draft', order_items: [{ id: 55 }] },
+      });
+      const view = { id: 1 } as any;
+      jest.spyOn(service, 'findOne').mockResolvedValue(view);
+      await expect(service.markItemDelivered(1, 55)).resolves.toBe(view);
+      expect(deliver).toHaveBeenCalledWith(100, 55, { returnOrder: false });
     });
 
     it('una cuenta cerrada no entrega', async () => {
@@ -3933,6 +3956,16 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       await service.cancelOrderItem(83, 501, 'cliente se arrepintió');
 
       expect(repriceInTx).toHaveBeenCalledWith(prismaMock, 9001);
+      // QUI-1396 — la orden se bloquea (con su tienda) antes de leer la cabecera y las líneas.
+      const lock = prismaMock.$queryRaw.mock.calls.findIndex((c: any[]) =>
+        /FROM orders[\s\S]*store_id[\s\S]*FOR UPDATE/.test((c[0] as string[]).join('?')),
+      );
+      expect(lock).toBeGreaterThanOrEqual(0);
+      expect(prismaMock.$queryRaw.mock.calls[lock]).toContain(9001);
+      const lockedAt = prismaMock.$queryRaw.mock.invocationCallOrder[lock];
+      const header = prismaMock.orders.findFirst.mock.calls.findIndex(([args]: any[]) => args?.select?.shipping_cost);
+      expect(lockedAt).toBeLessThan(prismaMock.orders.findFirst.mock.invocationCallOrder[header]);
+      expect(lockedAt).toBeLessThan(repriceInTx.mock.invocationCallOrder[0]);
       expect(repriceInTx.mock.invocationCallOrder[0]).toBeGreaterThan(
         (orderFlowService as any).cancelOrderItem.mock.invocationCallOrder[0],
       );

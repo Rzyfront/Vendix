@@ -20,6 +20,7 @@
 **/core/app-update/*.spec.ts
 **/core/app-update/unsaved-work.service.spec.ts
 **/core/guards/auth.guard.spec.ts
+**/core/guards/landing-only.guard.spec.ts
 **/core/guards/panel-ui.guard.spec.ts
 **/core/guards/store-dashboard.guard.spec.ts
 **/core/interceptors/image-sizes.interceptor.spec.ts
@@ -54,6 +55,7 @@
 **/core/services/vex-turn-activity.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
+**/core/store/auth/auth.effects.ai-connect.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
 **/core/store/notifications/notification-sound-choice.spec.ts
@@ -128,6 +130,7 @@
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
+**/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
@@ -414,6 +417,7 @@
 **/products/utils/variant-stock-requirements.util.spec.ts
 **/provider-day-agenda/provider-day-agenda.component.spec.ts
 **/public/app-page/app-page-view.component.spec.ts
+**/public/auth/components/connect-ai/connect-ai.component.spec.ts
 **/public/booking-page/booking-page-home.component.spec.ts
 **/public/comparisons/comparison-page.component.spec.ts
 **/public/dynamic-landing/**/*.spec.ts

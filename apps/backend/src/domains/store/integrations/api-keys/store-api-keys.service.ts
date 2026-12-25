@@ -105,6 +105,8 @@ export class StoreApiKeysService {
     dto: CreateApiKeyDto,
     now = new Date(),
     family: ApiKeyFamily = 'integration',
+    /** Only `mcp`: the person signed in instead of copying a key. */
+    oauth?: { grant_id: string; client_name: string },
   ) {
     const isMcp = family === 'mcp';
     const scopes = [...new Set(dto.scopes ?? [])];
@@ -181,6 +183,13 @@ export class StoreApiKeysService {
           expires_at: dto.expires_in_days
             ? new Date(now.getTime() + dto.expires_in_days * DAY_MS)
             : null,
+          ...(isMcp && oauth
+            ? {
+                auth_method: 'oauth',
+                client_name: oauth.client_name,
+                oauth_grant_id: oauth.grant_id,
+              }
+            : {}),
         },
         select: PUBLIC_SELECT,
       });

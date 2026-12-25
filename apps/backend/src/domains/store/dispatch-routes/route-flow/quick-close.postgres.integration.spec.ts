@@ -1398,8 +1398,15 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       void closeFast(shop, DECISIONS, -2_000);
       await death;
       spy.mockRestore();
-      // Los listeners de ese proceso murieron con él.
+      // Los listeners de ese proceso murieron con él, y la base le cerró la
+      // conexión: así suelta el candado de la devolución que estaba recibiendo.
       running = [];
+      await db.$queryRaw`
+        SELECT pg_terminate_backend(pid, 5000)::text FROM (
+          SELECT DISTINCT l.pid FROM pg_locks l
+          JOIN pg_database d ON d.oid = l.database AND d.datname = current_database()
+          WHERE l.locktype = 'advisory' AND l.pid <> pg_backend_pid()
+        ) dead`;
     }
 
     it.each<[string, () => [any, string, number, string?]]>([

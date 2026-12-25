@@ -11,7 +11,7 @@ type Row = Record<string, any>;
 function table(
   rows: Row[],
   relations: (row: Row) => Row = (row) => row,
-  defaults: Row = {},
+  defaults: () => Row = () => ({}),
 ) {
   const find = (where: Row) => rows.filter((r) => matchesWhere(relations(r), where));
   return {
@@ -28,7 +28,7 @@ function table(
     ),
     count: jest.fn(async ({ where }: Row = {}) => find(where).length),
     create: jest.fn(async ({ data }: Row) => {
-      const row = { id: rows.length + 1, created_at: new Date(), ...defaults, ...data };
+      const row = { id: rows.length + 1, created_at: new Date(), ...defaults(), ...data };
       rows.push(row);
       return { ...relations(row) };
     }),
@@ -40,7 +40,7 @@ function table(
     upsert: jest.fn(async ({ where, create, update }: Row) => {
       const row = find(where)[0];
       if (row) return Object.assign(row, update);
-      rows.push({ ...create });
+      rows.push({ ...defaults(), ...create });
       return create;
     }),
     deleteMany: jest.fn(async ({ where }: Row) => {
@@ -123,6 +123,8 @@ export function mcpWorld() {
     ] as Row[],
     platform_whatsapp_links: [] as Row[],
     platform_whatsapp_messages: [] as Row[],
+    mcp_oauth_clients: [] as Row[],
+    mcp_oauth_records: [] as Row[],
   };
 
   const prisma: Row = Object.fromEntries(
@@ -131,6 +133,10 @@ export function mcpWorld() {
   prisma.store_api_keys = table(rows.store_api_keys, (row) => ({
     ...row,
     acting_user: rows.users.find((u) => u.id === row.acting_user_id),
+  }), () => ({ revoked_at: null, last_used_at: null }));
+  prisma.mcp_oauth_clients = table(rows.mcp_oauth_clients, undefined, () => ({
+    last_used_at: null,
+    created_at: new Date(),
   }));
   prisma.mcp_change_requests = table(
     rows.mcp_change_requests,
@@ -139,7 +145,12 @@ export function mcpWorld() {
       store: rows.stores.find((s) => s.id === row.store_id),
       api_key: rows.store_api_keys.find((k) => k.id === row.api_key_id),
     }),
-    { status: 'pending', result: null, approved_via: null, approved_at: null, finished_at: null },
+    () => ({ status: 'pending', result: null, approved_via: null, approved_at: null, finished_at: null }),
+  );
+  prisma.mcp_oauth_records = table(
+    rows.mcp_oauth_records,
+    (row) => ({ ...row, kind_id_hash: { kind: row.kind, id_hash: row.id_hash } }),
+    () => ({ consumed_at: null, created_at: new Date() }),
   );
   prisma.withoutScope = () => prisma;
   prisma.$queryRaw = jest.fn(async () => []);
@@ -212,5 +223,24 @@ export class FakeCounterRedis {
       exec: async () => steps.map((step) => step()),
     };
     return chain;
+  }
+}
+
+/** Cupos y permisos de un solo uso, con la misma regla de comparar y borrar. */
+export class FakeRedis extends FakeCounterRedis {
+  readonly tokens = new Map<string, string>();
+
+  override async set(key: string, value: any, ...options: unknown[]) {
+    if (!key.startsWith('vexi:confirm')) return super.set(key, value, ...options);
+    this.tokens.set(key, String(value));
+    return 'OK';
+  }
+
+  async eval(_script: string, _keys: number, key: string, fingerprint: string) {
+    const stored = this.tokens.get(key);
+    if (!stored) return 0;
+    if (stored !== fingerprint) return -1;
+    this.tokens.delete(key);
+    return 1;
   }
 }

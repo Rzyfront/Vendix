@@ -22,6 +22,7 @@ describe('DispatchNoteFlowService.deliver — dispatch_note.delivered contract (
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(NOTE),
         update: jest.fn().mockResolvedValue({ ...NOTE, status: 'delivered' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       dispatch_route_stops: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -140,5 +141,21 @@ describe('DispatchNoteFlowService.deliver — dispatch_note.delivered contract (
     expect(prisma.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
     expect(prisma.dispatch_route_stop_history.create).not.toHaveBeenCalled();
     expect(prisma.dispatch_routes.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1396: el segundo de dos toques simultáneos se rechaza y no saca existencias', async () => {
+    const { service, prisma, eventEmitter } = build();
+    prisma.dispatch_notes.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.deliver(900, {} as never)).rejects.toThrow(
+      /Transición de estado inválida/,
+    );
+
+    expect(prisma.dispatch_notes.updateMany).toHaveBeenCalledWith({
+      where: { id: 900, status: 'confirmed' },
+      data: { status: 'delivered' },
+    });
+    expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 });

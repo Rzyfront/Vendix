@@ -42,6 +42,8 @@ import { isMcpOpen, McpSettingsService } from '../settings/mcp-settings.service'
 
 const CONNECTION_SELECT = {
   ...PUBLIC_SELECT,
+  auth_method: true,
+  client_name: true,
   acting_user: { select: { id: true, first_name: true, last_name: true } },
 } as const;
 
@@ -55,6 +57,8 @@ interface ConnectionRow {
   name: string;
   prefix: string;
   scopes: string[];
+  auth_method?: string;
+  client_name?: string | null;
   acting_user_id: number;
   last_used_at: Date | null;
   last_used_ip: string | null;
@@ -149,6 +153,21 @@ export class McpConnectionsService {
   /** El secreto viaja una sola vez, en esta respuesta. */
   async create(dto: CreateMcpConnectionDto, now = new Date()) {
     const { owner } = this.session();
+    const { secret, ...row } = await this.connect(owner, dto, undefined, now);
+    return { ...toView(row, owner.user_id, now), secret };
+  }
+
+  /**
+   * Único punto donde nace una conexión, con llave o iniciando sesión: mismos
+   * interruptores, permiso, contraseña, tope, registro y aviso. Con `oauth` el
+   * secreto devuelto no se usa ni se muestra: nadie lo conoce.
+   */
+  async connect(
+    owner: ApiKeyOwnerScope,
+    dto: CreateMcpConnectionDto,
+    oauth?: { grant_id: string; client_name: string },
+    now = new Date(),
+  ) {
     const switches = await this.settings.switches(owner.store_id);
     if (!isMcpOpen(switches)) throw mcpException('MCP_DISABLED');
     if (dto.can_propose && !switches.changes_enabled) {
@@ -167,7 +186,7 @@ export class McpConnectionsService {
     }
     await this.assertPassword(owner.user_id, dto.password);
 
-    const { secret, ...row } = await this.keys.createFor(
+    const created = await this.keys.createFor(
       owner,
       {
         name: dto.name,
@@ -180,6 +199,7 @@ export class McpConnectionsService {
       },
       now,
       'mcp',
+      oauth,
     );
     await this.audit.log({
       userId: owner.user_id,
@@ -187,16 +207,17 @@ export class McpConnectionsService {
       organizationId: owner.organization_id,
       action: 'MCP_CONNECTION_CREATED',
       resource: AuditResource.SETTINGS,
-      resourceId: row.id,
+      resourceId: created.id,
       newValues: {
-        name: row.name,
-        scopes: row.scopes,
-        expires_at: row.expires_at,
+        name: created.name,
+        scopes: created.scopes,
+        expires_at: created.expires_at,
+        auth_method: oauth ? 'oauth' : 'key',
         consent_version: dto.consent_version,
       },
     });
-    await this.notify(owner, row.name, dto.can_propose === true);
-    return { ...toView(row, owner.user_id, now), secret };
+    await this.notify(owner, created.name, dto.can_propose === true);
+    return created;
   }
 
   /** Corta al instante: la llave se lee de la base en cada petición. */
@@ -363,6 +384,8 @@ function toView(row: ConnectionRow, viewer: number, now: Date) {
     id: row.id,
     name: row.name,
     prefix: row.prefix,
+    auth_method: row.auth_method ?? 'key',
+    client_name: row.client_name ?? null,
     status,
     personal_data: row.scopes.includes(MCP_PERSONAL_DATA_SCOPE),
     can_propose: row.scopes.includes(MCP_PROPOSE_SCOPE),

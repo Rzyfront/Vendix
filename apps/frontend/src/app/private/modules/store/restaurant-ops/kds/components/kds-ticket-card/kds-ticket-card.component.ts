@@ -166,6 +166,8 @@ export class KdsTicketCardComponent {
   readonly isMutating = input<boolean>(false);
   /** QUI-1327 — platos con una marca en vuelo: solo se bloquea ese plato. */
   readonly mutatingItemIds = input<ReadonlySet<number>>(new Set<number>());
+  /** Líneas cuyo «Listo» aún no se confirma: «Entregar» espera. */
+  readonly deliverLockedItemIds = input<ReadonlySet<number>>(new Set<number>());
   readonly showDelivered = input<boolean>(true);
 
   readonly startClicked = output<KitchenTicket>();
@@ -420,8 +422,12 @@ export class KdsTicketCardComponent {
     this.toggleItemClicked.emit(item);
   }
 
+  isDeliverLocked(item: KitchenTicketItem): boolean {
+    return this.isItemBusy(item) || this.deliverLockedItemIds().has(item.id);
+  }
+
   onDeliverItem(item: KitchenTicketItem): void {
-    if (this.isItemBusy(item) || !this.canDeliverItem(item)) return;
+    if (this.isDeliverLocked(item) || !this.canDeliverItem(item)) return;
     this.deliverItemClicked.emit(item);
   }
 

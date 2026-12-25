@@ -78,7 +78,7 @@ const NUMBER_KEY =
   /(^|_)(total|subtotal|amount|monto|price|precio|cost|costo|revenue|ingresos|balance|saldo|debit|debito|credit|credito|sku|barcode|order_number|invoice_number)($|_)/;
 const PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
 
-const VENDIX_KEY = /vdx_(?:live|test|mcp)_[\w-]+/g;
+const VENDIX_KEY = /vdx_(?:live|test|mcp|mcpat|mcprt)_[\w-]+/g;
 const JWT = /\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g;
 const SIGNED_URL =
   /https?:\/\/\S*(?:X-Amz-Signature|X-Amz-Credential|Signature=|[?&](?:token|sig|signature|key)=)\S*/gi;

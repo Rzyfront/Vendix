@@ -287,12 +287,25 @@ describe('conexiones de IA de la tienda', () => {
     });
   });
 
-  it('la guía trae la dirección, solo programas que aceptan llave y ninguna llave', () => {
+  it('la guía trae la dirección de cada programa y ninguna llave', () => {
     const guide = service.guide();
-    expect(guide.programs.map(({ id }) => id)).toEqual(['claude', 'claude-code']);
+    expect(guide.programs.map(({ id }) => id)).toEqual([
+      'claude',
+      'claude-team',
+      'chatgpt',
+      'claude-code',
+    ]);
     const text = JSON.stringify(guide);
-    expect(text).toContain(McpSettingsService.endpoint());
-    expect(text).not.toMatch(/vdx_|chatgpt/i);
+    for (const { steps } of guide.programs) {
+      expect(JSON.stringify(steps)).toContain(McpSettingsService.endpoint());
+    }
+    expect(text).not.toMatch(/vdx_/i);
+    // Los que inician sesión nunca mandan a crear ni pegar una llave.
+    for (const id of ['claude-team', 'chatgpt']) {
+      const steps = JSON.stringify(guide.programs.find((p) => p.id === id)?.steps);
+      expect(steps).toContain('Autorizar');
+      expect(steps).not.toMatch(/llave/i);
+    }
     // En Claude, el conector se activa en cada chat antes de preguntar.
     const claude = guide.programs[0].steps.map((step) => step.text);
     expect(claude.at(-2)).toContain('«+» › «Connectors»');

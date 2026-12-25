@@ -17,6 +17,7 @@ import { McpLimitsService } from './limits/mcp-limits.service';
 import { McpToolsService } from './mcp-tools.service';
 import { MCP_MAX_BATCH, MCP_MAX_BODY_BYTES } from './mcp.constants';
 import { McpHttpError } from './mcp-error';
+import { mcpAuthenticateHeader } from './oauth/mcp-oauth.metadata';
 import { createMcpEndpoint, McpEndpoint } from './protocol/mcp-sdk.adapter';
 
 const BROWSER_ORIGINS = [
@@ -102,7 +103,14 @@ export class McpController {
     }
     const known =
       error instanceof McpHttpError ? error : McpHttpError.of('MCP_UNAVAILABLE');
-    if (known.status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
+    if (known.status === 401) {
+      res.setHeader(
+        'WWW-Authenticate',
+        mcpAuthenticateHeader(
+          Boolean(res.req?.headers.authorization ?? res.req?.headers['x-api-key']),
+        ),
+      );
+    }
     if (known.retryAfterSeconds) {
       res.setHeader('Retry-After', String(known.retryAfterSeconds));
     }
