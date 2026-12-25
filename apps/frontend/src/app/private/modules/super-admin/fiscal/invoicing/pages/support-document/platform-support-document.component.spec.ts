@@ -10,6 +10,7 @@ import {
 } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import type {
+  VendorSupportAdjustmentPreview,
   VendorSupportAdjustmentNote,
   VendorSupportAdjustments,
   VendorSupportDocument,
@@ -456,9 +457,10 @@ describe('Documento soporte de la plataforma', () => {
 
   describe('nota de ajuste (QUI-1381)', () => {
     const accepted = doc({ fiscal_outcome: 'accepted' });
-    const preview = {
+    const preview: VendorSupportAdjustmentPreview = {
       ...adjustments().remaining,
       version: 'approved:0:0:0',
+      withholdings: [],
       remaining: { ...adjustments().remaining, total: '0.00' },
       refund_due: '100000.00',
       accounting: [{ account: '220505 Nacionales', debit: '100000.00', credit: '0.00' }],
@@ -540,7 +542,7 @@ describe('Documento soporte de la plataforma', () => {
     });
 
     it('antes de enviar muestra lo que cambia; dos toques envían una vez', async () => {
-      api.previewVendorSupportAdjustment.and.returnValue(of(preview as never));
+      api.previewVendorSupportAdjustment.and.returnValue(of(preview));
       const pending = new Subject<VendorSupportAdjustments>();
       api.sendVendorSupportAdjustment.and.returnValue(pending);
       const fixture = await openModal();
@@ -567,7 +569,7 @@ describe('Documento soporte de la plataforma', () => {
     });
 
     it('si cambió en otro equipo, vuelve a pedir la revisión', async () => {
-      api.previewVendorSupportAdjustment.and.returnValue(of(preview as never));
+      api.previewVendorSupportAdjustment.and.returnValue(of(preview));
       api.sendVendorSupportAdjustment.and.returnValue(
         throwError(() => ({ error: { message: 'Cambió mientras lo revisabas.' } })),
       );
