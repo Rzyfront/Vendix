@@ -398,6 +398,7 @@
 **/private/layouts/store-admin/settings-menu.util.spec.ts
 **/private/layouts/store-admin/store-admin-accountant-menu.spec.ts
 **/private/layouts/store-admin/store-admin-employee-menu.spec.ts
+**/private/layouts/store-admin/store-admin-landing.spec.ts
 **/private/layouts/store-admin/store-admin-menu-items.spec.ts
 **/private/layouts/store-admin/store-admin-supervisor-menu.spec.ts
 **/private/layouts/store-admin/store-admin-tools-menu.spec.ts
