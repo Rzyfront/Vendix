@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import type Redis from 'ioredis';
+import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { AuditResource, AuditService } from '@common/audit/audit.service';
 import {
   RequestContext,
@@ -23,7 +24,9 @@ import {
 } from '../../integrations/api-keys/store-api-keys.service';
 import { McpActivityService } from '../activity/mcp-activity.service';
 import type { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
+import { buildMcpGuide, McpGuide } from '../guide/mcp-guide';
 import { mcpException } from '../mcp-error';
+import { mcpActionTitle } from '../mcp-tools.service';
 import {
   MCP_CONNECT_PERMISSION,
   MCP_CONSENT_TEXT,
@@ -39,6 +42,9 @@ const CONNECTION_SELECT = {
   ...PUBLIC_SELECT,
   acting_user: { select: { id: true, first_name: true, last_name: true } },
 } as const;
+
+/** Desconectadas y vencidas que se muestran; las activas salen todas. */
+const PAST_CONNECTIONS = 50;
 
 type ConnectionStatus = 'active' | 'expired' | 'revoked';
 
@@ -77,6 +83,7 @@ export class McpConnectionsService {
     private readonly audit: AuditService,
     private readonly email: EmailService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly registry: AIToolRegistry,
   ) {}
 
   async getSettings() {
@@ -89,23 +96,46 @@ export class McpConnectionsService {
     };
   }
 
+  /** Lo mismo que `getSettings`, para que la pantalla no pierda datos. */
   async setEnabled(enabled: boolean) {
-    return this.settings.setEnabled(this.session().owner, enabled);
+    await this.settings.setEnabled(this.session().owner, enabled);
+    return this.getSettings();
+  }
+
+  /** `session()` deja por fuera a quien no entra con su sesión del panel. */
+  guide(): McpGuide {
+    this.session();
+    return buildMcpGuide(McpSettingsService.endpoint());
   }
 
   async list(now = new Date()) {
     const { owner, manages } = this.session();
-    const rows = await this.prisma.store_api_keys.findMany({
-      where: {
-        store_id: owner.store_id,
-        ...MCP_KEYS_WHERE,
-        ...(manages ? {} : { acting_user_id: owner.user_id }),
-      },
-      select: CONNECTION_SELECT,
-      orderBy: { id: 'desc' },
-      take: 200,
-    });
-    return rows.map((row) => toView(row, owner.user_id, now));
+    const mine = {
+      store_id: owner.store_id,
+      ...MCP_KEYS_WHERE,
+      ...(manages ? {} : { acting_user_id: owner.user_id }),
+    };
+    const [active, past] = await Promise.all([
+      this.prisma.store_api_keys.findMany({
+        where: {
+          ...mine,
+          revoked_at: null,
+          OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+        },
+        select: CONNECTION_SELECT,
+        orderBy: { id: 'desc' },
+      }),
+      this.prisma.store_api_keys.findMany({
+        where: {
+          ...mine,
+          OR: [{ revoked_at: { not: null } }, { expires_at: { lte: now } }],
+        },
+        select: CONNECTION_SELECT,
+        orderBy: { id: 'desc' },
+        take: PAST_CONNECTIONS,
+      }),
+    ]);
+    return [...active, ...past].map((row) => toView(row, owner.user_id, now));
   }
 
   /** El secreto viaja una sola vez, en esta respuesta. */
@@ -187,7 +217,19 @@ export class McpConnectionsService {
   async activityOf(id: number, page: number, limit: number) {
     const { owner, manages } = this.session();
     const row = await this.find(id, owner, manages);
-    return this.activity.list(owner.store_id, row.id, page, limit);
+    const { data, total } = await this.activity.list(
+      owner.store_id,
+      row.id,
+      page,
+      limit,
+    );
+    return {
+      total,
+      data: data.map((entry) => ({
+        ...entry,
+        title: mcpActionTitle(this.registry, entry.action),
+      })),
+    };
   }
 
   /** Una conexión ajena o de otra tienda «no existe» para quien no administra. */

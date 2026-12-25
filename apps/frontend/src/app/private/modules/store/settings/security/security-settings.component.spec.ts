@@ -77,7 +77,7 @@ describe('Seguridad de la tienda', () => {
     security.audit.and.returnValue(of({ data: [], meta: { total: 45 } }));
     security.people.and.returnValue(of([{ id: 3, name: 'Laura Gómez' }]));
     dialog = jasmine.createSpyObj<DialogService>('dialog', ['confirm']);
-    toast = jasmine.createSpyObj<ToastService>('toast', ['success', 'error']);
+    toast = jasmine.createSpyObj<ToastService>('toast', ['success', 'error', 'info', 'warning']);
   });
 
   it('cancelar la confirmación no cierra nada', async () => {
@@ -113,6 +113,50 @@ describe('Seguridad de la tienda', () => {
     expect(toast.success).toHaveBeenCalledOnceWith(
       '2 sesiones cerradas. Sigue abierta 1 de alguien con un rol superior al tuyo.',
     );
+  });
+
+  it('dice cuántas inteligencias artificiales se desconectaron', async () => {
+    dialog.confirm.and.resolveTo(true);
+    const page = create(SecuritySessionsComponent);
+    security.closeOtherSessions.and.returnValue(of({ closed: 0, skipped: 0, disconnected: 1 }));
+    await page.closeOthers();
+    expect(toast.success).toHaveBeenCalledWith('1 inteligencia artificial desconectada');
+    security.closeOtherSessions.and.returnValue(of({ closed: 1, skipped: 0, disconnected: 2 }));
+    await page.closeOthers();
+    expect(toast.success).toHaveBeenCalledWith(
+      '1 sesión cerrada y 2 inteligencias artificiales desconectadas',
+    );
+  });
+
+  it('avisa si sigue conectada la inteligencia artificial de un rol superior', async () => {
+    dialog.confirm.and.resolveTo(true);
+    const page = create(SecuritySessionsComponent);
+    security.closeOtherSessions.and.returnValue(
+      of({ closed: 0, skipped: 0, disconnected: 0, still_connected: 1 }),
+    );
+    await page.closeOthers();
+    expect(toast.warning).toHaveBeenCalledWith(
+      'No se cerró nada. Sigue conectada la inteligencia artificial de 1 persona con un rol superior al tuyo.',
+    );
+    security.closeOtherSessions.and.returnValue(
+      of({ closed: 2, skipped: 1, disconnected: 0, still_connected: 2 }),
+    );
+    await page.closeOthers();
+    expect(toast.warning).toHaveBeenCalledWith(
+      '2 sesiones cerradas. Sigue abierta 1 de alguien con un rol superior al tuyo. Siguen conectadas las inteligencias artificiales de 2 personas con un rol superior al tuyo.',
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('si no había nada que cerrar, lo dice y no sale en verde', async () => {
+    dialog.confirm.and.resolveTo(true);
+    security.closeOtherSessions.and.returnValue(
+      of({ closed: 0, skipped: 0, disconnected: 0, still_connected: 0 }),
+    );
+    const page = create(SecuritySessionsComponent);
+    await page.closeOthers();
+    expect(toast.info).toHaveBeenCalledOnceWith('No había nada más que cerrar');
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('las acciones salen solo donde el servidor deja cerrar', () => {

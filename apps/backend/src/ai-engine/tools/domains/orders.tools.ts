@@ -2,6 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { ErrorCodes } from '../../../common/errors';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import {
   OrdersService,
   SORTABLE_COLUMNS,
@@ -826,7 +827,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Detalle completo de una orden. Úsala para «qué traía ese pedido» o «cuánto debe». No la uses para buscar la orden (find_order) ni para ver sus cambios en el tiempo (get_order_timeline). Requiere el order_id: si solo tienes el número o el cliente, usa antes find_order. Devuelve renglones con cantidades y precios (máximo 30, avisa si hay más), totales (subtotal, descuento, impuesto, envío, propina), pagos y saldo, cliente, dirección, método de envío y factura electrónica si ya se emitió; el correo del cliente, solo con detail=true. Ejemplo: order_id 412.',
+        'Detalle completo de una orden. Úsala para «qué traía ese pedido» o «cuánto debe». No la uses para buscar la orden (find_order) ni para ver sus cambios en el tiempo (get_order_timeline). Requiere el order_id: si solo tienes el número o el cliente, usa antes find_order. Devuelve renglones con cantidades y precios (avisa si no van todos), totales (subtotal, descuento, impuesto, envío, propina), pagos y saldo, cliente, dirección, método de envío y factura electrónica si ya se emitió; el correo del cliente, solo con detail=true. Ejemplo: order_id 412.',
       parameters: {
         type: 'object',
         properties: {
@@ -856,8 +857,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         try {
           const order: any = await ordersService.findOne(orderId);
 
-          const items = (order.order_items ?? []).slice(0, MAX_DETAIL_ITEMS);
-          const truncated = (order.order_items?.length ?? 0) - items.length;
+          // Una IA externa sigue la lista por páginas: aquí no se le corta nada.
+          const all_items: any[] = order.order_items ?? [];
+          const items =
+            RequestContextService.getContext()?.external_ai === true
+              ? all_items
+              : all_items.slice(0, MAX_DETAIL_ITEMS);
+          const truncated = all_items.length - items.length;
 
           const shipping =
             order.addresses_orders_shipping_address_idToaddresses ??
@@ -908,7 +914,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             })),
             ...(truncated > 0 && {
               items_omitidos: truncated,
-              items_nota: `La orden tiene ${order.order_items.length} renglones; se muestran los primeros ${MAX_DETAIL_ITEMS}. Dile al usuario que hay más en vez de afirmar que estos son todos.`,
+              items_nota: `La orden tiene ${all_items.length} renglones; se muestran los primeros ${MAX_DETAIL_ITEMS}. Dile al usuario que hay más en vez de afirmar que estos son todos.`,
             }),
             pagos: (order.payments ?? []).map((p: any) => ({
               payment_id: p.id,
