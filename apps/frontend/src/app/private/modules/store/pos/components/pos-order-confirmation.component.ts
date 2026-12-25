@@ -55,6 +55,7 @@ import {
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import {
   DispatchMethodSelectorModalComponent,
@@ -224,6 +225,12 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
               <div class="confirm-sum-row confirm-sum-discount">
                 <span>Descuento total:</span>
                 <span>-{{ formatCurrency(orderDiscount) }}</span>
+              </div>
+            }
+            @if (derivedOrderShipping() > 0) {
+              <div class="confirm-sum-row" data-testid="confirm-shipping">
+                <span>Envío:</span>
+                <span>{{ formatCurrency(derivedOrderShipping()) }}</span>
               </div>
             }
             @if (printsVatBreakdown()) {
@@ -947,6 +954,11 @@ export class PosOrderConfirmationComponent {
       state !== 'draft' &&
       state !== 'created';
   });
+  /** Recoger en la tienda pasa por el flujo de envío, pero no va a domicilio. */
+  private readonly isPickupSale = computed(() => {
+    const order = this.orderData();
+    return order?.isPickupSale === true || order?.delivery_type === 'pickup';
+  });
   /** Con las cinco acciones (abono con envío) el tamaño normal corta los textos. */
   readonly footerRowSize = computed<'sm' | 'md'>(() =>
     this.derivedIsShippingSale() && this.isPartialOrder() ? 'sm' : 'md',
@@ -980,12 +992,17 @@ export class PosOrderConfirmationComponent {
     );
   });
   readonly derivedModalTitle = computed(() => {
-    if (this.derivedIsShippingSale()) return '¡Pedido con Envío!';
+    if (this.derivedIsShippingSale()) {
+      return this.isPickupSale() ? '¡Pedido para Recoger!' : '¡Pedido con Envío!';
+    }
     return this.derivedIsPaid()
       ? '¡Venta Completada!'
       : '¡Orden Guardada!';
   });
   readonly derivedModalSubtitle = computed(() => {
+    if (this.derivedIsShippingSale() && this.isPickupSale()) {
+      return `Pedido #${this.derivedOrderNumber()} registrado para recoger en la tienda.`;
+    }
     if (this.derivedIsShippingSale()) {
       return `Pedido #${this.derivedOrderNumber()} registrado con envío a domicilio. Listo para despacho.`;
     }
@@ -1146,6 +1163,12 @@ export class PosOrderConfirmationComponent {
   readonly derivedOrderDiscount = computed(() => {
     const d = this.orderData();
     return Number(d?.invoice?.discount_amount ?? d?.discount_amount ?? d?.discount ?? 0);
+  });
+  /** Con factura, el subtotal ya incluye el envío: no se repite. */
+  readonly derivedOrderShipping = computed(() => {
+    const d = this.orderData();
+    if (d?.invoice?.subtotal_amount != null) return 0;
+    return Number(d?.shipping_cost ?? 0) || 0;
   });
   readonly derivedInvoiceDataToken = computed(() => this.orderData()?.invoiceDataToken ?? this.orderData()?.invoice_data_token);
   readonly derivedInvoiceDataQrUrl = computed(() => {
@@ -1820,6 +1843,7 @@ private authFacade = inject(AuthFacade);
       subtotal: this.derivedOrderSubtotal() ?? this.orderSubtotal,
       tax: this.derivedOrderTax() ?? this.orderTax,
       discount: this.derivedOrderDiscount() ?? this.orderDiscount,
+      ...(this.derivedOrderShipping() > 0 ? { shipping: this.derivedOrderShipping() } : {}),
       total: this.derivedOrderTotal() ?? this.orderTotal,
       paymentMethod: this.paymentInfo?.method || 'Pago',
       paymentBreakdown: this.paymentBreakdown ?? undefined,
@@ -2716,6 +2740,7 @@ private authFacade = inject(AuthFacade);
         productName: item.product_name || item.name || 'Producto',
         orderedQty: Number(item.quantity || 0),
         dispatchedQty: Number(item.quantity || 0),
+        ...(item.dispatch_texts ?? dispatchTicketLineTexts(item)),
       }),
     );
 

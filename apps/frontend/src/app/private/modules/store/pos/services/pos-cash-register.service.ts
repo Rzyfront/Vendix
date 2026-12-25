@@ -301,6 +301,13 @@ export interface CashCloseReversals {
   more: number;
 }
 
+/** Qué significa la diferencia de un cierre; `null` = cuadra. */
+export const cashDifferenceWord = (difference: number): 'falta' | 'sobra' | null => {
+  const cents = Math.round(difference * 100);
+  if (cents === 0) return null;
+  return cents < 0 ? 'falta' : 'sobra';
+};
+
 /** Mismo texto en pantalla, tiquete y correo (`blind-close-email.template.ts`). */
 export const inBothGroupsNote = (count: number): string =>
   count === 1
@@ -808,6 +815,13 @@ export class PosCashRegisterService {
     return this.http
       .get<any>(`${this.baseUrl}/sessions`, { params })
       .pipe(map((res) => ({ data: res.data || [], meta: res.meta || {} })));
+  }
+
+  /** Suma con signo de las diferencias de todos los cierres de la tienda. */
+  getDifferenceTotal(): Observable<number> {
+    return this.http
+      .get<{ data: { total: number } }>(`${this.baseUrl}/sessions/difference-total`)
+      .pipe(map((res) => Number(res.data.total)));
   }
 
   /** Get session detail with movements */

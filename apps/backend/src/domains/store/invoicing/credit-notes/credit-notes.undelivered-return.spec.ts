@@ -125,9 +125,23 @@ describe('nota hecha desde la factura por lo que volvió de la ruta', () => {
 
 describe('returnNoteOfRefund (QUI-1383)', () => {
   const note = { id: 5, invoice_number: 'NC-5', status: 'draft' };
-  const prisma = (earlier: number, stops = 1, abono?: number) => ({
+  const prisma = (earlier: number, stops = 1, abono?: number, replaced = 0) => ({
+    dispatch_notes: {
+      findMany: async () =>
+        replaced
+          ? [
+              {
+                related_dispatch_id: 50,
+                dispatch_note_items: [
+                  { product_id: 3, product_variant_id: null, dispatched_quantity: replaced },
+                ],
+              },
+            ]
+          : [],
+    },
     // Venta de 5 × 100: se entregaron 3 y se cobró solo lo entregado.
     orders: {
+      findMany: async () => [],
       findFirst: async () => ({
         dispatch_notes: [
           {
@@ -175,6 +189,17 @@ describe('returnNoteOfRefund (QUI-1383)', () => {
 
   it('si reembolsa más, la nota solo cubre una parte', async () => {
     await expect(check(3)).resolves.toMatchObject({ id: 5, whole: false });
+  });
+
+  it('la unidad repuesta no está en la nota: la tiene el cliente', async () => {
+    const covered = (quantity: number) =>
+      returnNoteOfRefund(prisma(0, 1, undefined, 1) as never, {
+        id: 55,
+        order_id: 1,
+        refund_items: [{ order_item_id: 11, quantity }],
+      });
+    await expect(covered(1)).resolves.toMatchObject({ id: 5, whole: true });
+    await expect(covered(2)).resolves.toMatchObject({ id: 5, whole: false });
   });
 
   it('QUI-1376: la nota solo cubre las que volvieron con la ruta', async () => {

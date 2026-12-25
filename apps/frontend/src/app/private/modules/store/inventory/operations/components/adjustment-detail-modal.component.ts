@@ -50,9 +50,15 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                   : 'bg-warning/10 text-warning'
               "
             >
-              {{ adjustment()!.approved_at ? 'Aprobado' : 'Pendiente' }}
+              {{ adjustment()!.approved_at ? 'Aprobado' : 'Por aprobar' }}
             </div>
           </div>
+
+          @if (isPending) {
+            <p class="text-sm text-text-secondary">
+              Las existencias ya cambiaron. Solo falta la aprobación.
+            </p>
+          }
 
           <!-- Product Section -->
           <div class="space-y-3">

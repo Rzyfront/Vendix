@@ -35,7 +35,7 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
 };
 
 const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
-  pending: 'Pendiente',
+  pending: 'Por aprobar',
   approved: 'Aprobado',
   cancelled: 'Cancelado',
 };
@@ -170,7 +170,7 @@ export class OrgAdjustmentListComponent {
       type: 'select',
       options: [
         { value: '', label: 'Todos' },
-        { value: 'pending', label: 'Pendiente' },
+        { value: 'pending', label: 'Por aprobar' },
         { value: 'approved', label: 'Aprobado' },
       ],
     },

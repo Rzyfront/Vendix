@@ -1,17 +1,35 @@
-import { clampPan, FLOOR_MOTION, floorDetailOf, releaseVelocity, wheelZoomFactor } from './floor-map-motion.util';
+import { clampPan, FLOOR_CARD, FLOOR_DETAIL, FLOOR_DRAW_SCALE, FLOOR_FIT, FLOOR_MOTION, floorDetailOf, releaseVelocity, wheelZoomFactor } from './floor-map-motion.util';
 
 describe('floor-map-motion.util (QUI-1388)', () => {
   it('cambia de nivel solo al pasar el margen del límite', () => {
     expect(floorDetailOf(0.5)).toBe('far');
-    expect(floorDetailOf(0.8)).toBe('mid');
+    expect(floorDetailOf(0.6)).toBe('mid');
     expect(floorDetailOf(1)).toBe('full');
-    expect(floorDetailOf(0.78, 'far')).toBe('far');
-    expect(floorDetailOf(0.74, 'mid')).toBe('mid');
-    expect(floorDetailOf(0.84, 'full')).toBe('full');
-    expect(floorDetailOf(0.8, 'full')).toBe('mid');
+    expect(floorDetailOf(0.58, 'far')).toBe('far');
+    expect(floorDetailOf(0.56, 'mid')).toBe('mid');
+    expect(floorDetailOf(0.65, 'full')).toBe('full');
+    expect(floorDetailOf(0.63, 'full')).toBe('mid');
     // Encuadrar salta de un extremo al otro sin quedarse en el medio.
     expect(floorDetailOf(1, 'far')).toBe('full');
     expect(floorDetailOf(0.4, 'full')).toBe('far');
+  });
+
+  it('la vista con la que abre el plano nunca es la lejana, venga del nivel que venga', () => {
+    for (const previous of [undefined, 'far', 'mid', 'full'] as const) {
+      expect(floorDetailOf(FLOOR_DETAIL.readableZoom, previous)).withContext(`${previous}`).toBe('mid');
+      // Ni siquiera con una centésima menos.
+      expect(floorDetailOf(FLOOR_DETAIL.readableZoom - 0.01, previous)).withContext(`${previous}`).toBe('mid');
+    }
+  });
+
+  it('la mesa, su separación y el plano completo crecen juntos: el salón conserva su forma', () => {
+    // Medidas anteriores: mesa de 216 × 172, factor 1,44 y acercamiento mínimo de 0,15.
+    const growth = FLOOR_DRAW_SCALE / 1.44;
+    expect(growth).toBeCloseTo(1.3, 5);
+    expect(FLOOR_CARD.width / 216).toBeCloseTo(growth, 1);
+    expect(FLOOR_CARD.height / 172).toBeCloseTo(growth, 1);
+    // «Encuadrar» sigue alcanzando a mostrar los salones más grandes.
+    expect(FLOOR_FIT.minZoom * growth).toBeLessThanOrEqual(0.15);
   });
 
   it('normaliza la rueda en px, líneas y páginas, y limita cada evento', () => {
