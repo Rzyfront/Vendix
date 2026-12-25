@@ -3670,6 +3670,69 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
     expect(tenPct.total).toBe(75330);
   });
 
+  describe('V10: la promoción baja solo el IVA de sus productos', () => {
+    const rate = (r: number) => [{ tax_categories: { tax_rates: [{ rate: r }] } }];
+    const soap: any = {
+      id: 'a', product: { id: '1', name: 'Jabón', category_ids: [1], tax_assignments: rate(0.19) },
+      quantity: 3, unitPrice: 10000, finalPrice: 11900, totalPrice: 35700, taxAmount: 5700,
+    };
+    const cookie: any = {
+      id: 'b', product: { id: '2', name: 'Galleta', category_ids: [2], tax_assignments: [] },
+      quantity: 1, unitPrice: 5000, finalPrice: 5000, totalPrice: 5000, taxAmount: 0,
+    };
+    const cookiePromo = {
+      id: 5, name: 'Galleta', priority: 0, is_auto_apply: true, state: 'active', rule_type: 'flat',
+      type: 'fixed_amount', value: 1000, scope: 'product', promotion_products: [{ product_id: 2 }],
+    };
+    beforeEach(() => {
+      service.cartState.set({ ...service.getCurrentState(), items: [soap, cookie], appliedDiscounts: [] });
+    });
+    const summary = () => service.getCurrentState().summary;
+
+    it('promoción automática de un producto', async () => {
+      await firstValueFrom(service.applyPromotions([cookiePromo]));
+      expect(summary()).toEqual(jasmine.objectContaining({
+        subtotal: 35000, discountAmount: 1000, taxAmount: 5700, total: 39700,
+      }));
+      // Base de la propina sugerida, la misma del recibo.
+      expect(summary().subtotal + summary().taxAmount).toBe(40700);
+    });
+
+    it('promoción automática de una categoría', async () => {
+      await firstValueFrom(service.applyPromotions([
+        { ...cookiePromo, scope: 'category', promotion_products: [], promotion_categories: [{ category_id: 2 }] },
+      ]));
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
+    });
+
+    it('promoción puesta con un código', async () => {
+      service.setActivePromotions([{ ...cookiePromo, is_auto_apply: false }]);
+      await firstValueFrom(service.applyCouponDiscount({
+        kind: 'promotion', promotion_id: 5, code: 'GALLETA', discount_type: 'FIXED',
+        discount_value: 1000, discount_amount: 1000,
+      }));
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
+    });
+
+    it('sin descuentos todo queda como siempre', async () => {
+      await firstValueFrom(service.applyPromotions([]));
+      expect(summary()).toEqual(jasmine.objectContaining({
+        subtotal: 35000, discountAmount: 0, taxAmount: 5700, total: 40700,
+      }));
+    });
+
+    it('orden guardada: la promoción se limita a los productos que quedaron con descuento', () => {
+      const order = {
+        order_items: [{ product_id: 1, discount_amount: '0' }, { product_id: 2, discount_amount: '1000' }],
+      };
+      const row = { promotions: { scope: 'product' } };
+      const scopeOf = (o: unknown, r: unknown) => (service as any).savedPromotionScope(o, r);
+      expect(scopeOf(order, row)).toEqual({ product_ids: [2] });
+      expect(scopeOf({ ...order, coupon_id: 3 }, row)).toBeUndefined();
+      expect(scopeOf(order, { promotions: { scope: 'order' } })).toBeUndefined();
+    });
+  });
+
   it('59.000 / 18.500 / 10.000 IVA incluido con cupón 10%: el total es bruto − descuento = 78.750,00 (igual al cierre a centavo del backend)', () => {
     const items: any[] = [
       { quantity: 1, unitPrice: 49579.83, totalPrice: 59000, taxAmount: 9420.17 },

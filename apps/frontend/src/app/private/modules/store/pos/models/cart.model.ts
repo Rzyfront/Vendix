@@ -194,6 +194,14 @@ export interface StationLineCharge {
   accumulates_consumption?: boolean;
 }
 
+/** Líneas a las que se limita el descuento de una promoción de producto o categoría. */
+export interface PromotionLineScope {
+  product_ids?: number[];
+  category_ids?: number[];
+  /** Escala en porcentaje: el descuento se redondea línea por línea. */
+  tier_percentage?: number;
+}
+
 export interface CartDiscount {
   id: string;
   type: 'percentage' | 'fixed';
@@ -231,6 +239,8 @@ export interface CartDiscount {
    * shoppers see the same UX.
    */
   affected_products?: string[];
+  /** Ausente = promoción de toda la orden: el descuento se reparte entre todas las líneas. */
+  line_scope?: PromotionLineScope;
 }
 
 export interface CartSummary {

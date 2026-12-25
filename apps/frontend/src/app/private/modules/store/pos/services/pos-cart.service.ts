@@ -34,6 +34,7 @@ import {
   PendingBooking,
   ShippingContext,
   FulfillmentChoice,
+  PromotionLineScope,
   isProducibleProduct,
 } from '../models/cart.model';
 
@@ -81,6 +82,7 @@ import {
   resolvePromotionTierQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
+import { discountedCartTotals, promotionLineScope } from '../utils/pos-discount-tax.util';
 import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
@@ -182,6 +184,7 @@ export class PosCartService {
   private static readonly EDIT_STASH_TTL_MS = 3 * 60 * 1000;
 
   readonly cartState = signal<CartState>(this.getInitialState());
+  private activePromotions: any[] = [];
   readonly loading = signal<boolean>(false);
   /** Listas de precios que esperan los precios del servidor (`applyTierToCartItems`). */
   private readonly pendingTiers = signal(0);
@@ -1653,7 +1656,23 @@ export class PosCartService {
         amount: Number(row.discount_amount ?? 0),
         promotion_id: row.promotion_id ?? row.id ?? null,
         is_auto_applied: row.is_auto_applied === true,
+        line_scope: this.savedPromotionScope(order, row),
       }));
+  }
+
+  /**
+   * Orden guardada: los productos que quedaron con descuento son los de la
+   * promoción. Con cupón todas las líneas lo tienen y no se pueden distinguir.
+   */
+  private savedPromotionScope(order: any, row: any): PromotionLineScope | undefined {
+    const scope = row.promotions?.scope;
+    const hasCoupon =
+      order?.coupon_id != null || !!order?.coupon_code || (order?.coupon_uses?.length ?? 0) > 0;
+    if ((scope !== 'product' && scope !== 'category') || hasCoupon) return undefined;
+    const productIds = (order?.order_items ?? [])
+      .filter((item: any) => item.product_id != null && Number(item.discount_amount ?? 0) > 0)
+      .map((item: any) => Number(item.product_id));
+    return productIds.length > 0 ? { product_ids: productIds } : undefined;
   }
 
   /**
@@ -2831,6 +2850,7 @@ export class PosCartService {
    * Flat-rule behaviour remains untouched: same flat branch as before.
    */
   applyPromotions(activePromotions: any[]): Observable<CartState> {
+    this.setActivePromotions(activePromotions);
     return of(activePromotions).pipe(
       map((promotions) => {
         const currentState = this.cartState();
@@ -2996,6 +3016,7 @@ export class PosCartService {
                 promo,
                 applicableItems,
               ),
+              line_scope: this.tieredLineScope(promo, matchedTier),
             };
             if (
               winner === null ||
@@ -3059,6 +3080,7 @@ export class PosCartService {
               promo,
               flatApplicableItems,
             ),
+            line_scope: promotionLineScope(promo),
           };
           if (
             winner === null ||
@@ -3093,6 +3115,24 @@ export class PosCartService {
       }),
       tap((newState) => this.cartState.set(newState)),
     );
+  }
+
+  /** Promociones vigentes de la tienda: dicen a qué líneas va la de un código. */
+  setActivePromotions(promotions: any[]): void {
+    this.activePromotions = promotions ?? [];
+  }
+
+  private tieredLineScope(promo: any, tier: any): PromotionLineScope | undefined {
+    const scope = promotionLineScope(promo);
+    return scope && tier?.type === 'percentage'
+      ? { ...scope, tier_percentage: Number(tier.value) }
+      : scope;
+  }
+
+  /** Alcance de la promoción de un código escrito en la casilla de cupón. */
+  private codePromotionScope(promotionId: number): PromotionLineScope | undefined {
+    const promo = this.activePromotions.find((p) => Number(p.id) === promotionId);
+    return promo ? promotionLineScope(promo) : undefined;
   }
 
   /**
@@ -3319,7 +3359,10 @@ export class PosCartService {
         : `Cupón ${code}`,
       amount: Number(couponValidation.discount_amount),
       ...(isPromotionCode
-        ? { code_promotion_id: Number(couponValidation.promotion_id) }
+        ? {
+            code_promotion_id: Number(couponValidation.promotion_id),
+            line_scope: this.codePromotionScope(Number(couponValidation.promotion_id)),
+          }
         : { coupon_id: couponValidation.coupon_id }),
       coupon_code: code,
     };
@@ -4453,14 +4496,13 @@ export class PosCartService {
     );
 
     // Regla del dueño (2026-09-28): el cupón/promoción descuenta sobre la base
-    // SIN impuesto y el impuesto se recalcula sobre esa base. Reducir el bruto
-    // en la fracción f equivale a reducir la base y el impuesto en esa misma
-    // f (bruto = base × (1 + tarifa)), así que el descuento en bruto que
-    // producen promos/cupón se convierte a base-only y el impuesto sale
-    // post-descuento. Cupón 100% => impuesto 0 y total 0.
-    const fraction = grossTotal > 0 ? grossDiscount / grossTotal : 0;
-    const discountAmount = this.roundMoney(subtotal * fraction);
-    const taxAmount = this.roundMoney(preDiscountTax * (1 - fraction));
+    // SIN impuesto y el impuesto se recalcula sobre esa base. Se calcula línea
+    // por línea, como el servidor: la promoción de un producto no toca el
+    // impuesto de los demás. Cupón 100% => impuesto 0 y total 0.
+    const totals =
+      grossDiscount > 0
+        ? discountedCartTotals(items, discounts)
+        : { subtotal, discountAmount: 0, taxAmount: this.roundMoney(preDiscountTax) };
 
     // Total = bruto − descuento en bruto (== subtotal − descuento base + impuesto).
     const total = this.roundMoney(grossTotal - grossDiscount);
@@ -4473,9 +4515,7 @@ export class PosCartService {
     const previousSummary = this.cartState().summary;
 
     return {
-      subtotal,
-      taxAmount,
-      discountAmount,
+      ...totals,
       total,
       itemCount,
       totalItems,

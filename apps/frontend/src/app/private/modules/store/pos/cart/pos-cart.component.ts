@@ -1049,6 +1049,7 @@ protected cartService = inject(PosCartService);
       .subscribe(({ tick, promos }) => {
         if (promos === null) return;
         this.activePromotions.set(promos);
+        this.cartService.setActivePromotions(promos);
         if (tick > 0 && this.cartService.cartState().items.length > 0) {
           this.cartService
             .applyPromotions(promos)

@@ -379,6 +379,7 @@
 **/pos/utils/manual-weigh.util.spec.ts
 **/pos/utils/phone-format-hint.util.spec.ts
 **/pos/utils/pos-date-time.util.spec.ts
+**/pos/utils/pos-discount-tax.util.spec.ts
 **/pos/utils/register-stock-gate.util.spec.ts
 **/price-tier-form-page/price-tier-form-page.component.spec.ts
 **/price-tiers/services/price-tier-cache.service.spec.ts
