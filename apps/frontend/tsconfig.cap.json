@@ -1,1 +1,0 @@
-{ "extends": "./tsconfig.app.json", "files": ["src/capDecision.ts"], "include": ["src/**/*.d.ts"] }
