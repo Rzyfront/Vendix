@@ -1092,6 +1092,8 @@ describe('PaymentsService', () => {
           errorCode: 'REFUND_GATEWAY_REJECTED_001',
           message: expect.stringContaining('Motivo: Transacción ya liquidada'),
         });
+        // QUI-1383: libera la nota de una entrega parcial que esperaba este reembolso.
+        expect(emitMock).toHaveBeenCalledWith('refund.failed', expect.objectContaining({ store_id: 1 }));
       });
 
       // Wompi puede contestar `pending` con `success` en true o en false.
@@ -1985,6 +1987,7 @@ describe('PaymentsService', () => {
       );
       expect(sessionsService.assertSessionForSales).toHaveBeenCalledWith(
         posUser.id,
+        expect.anything(),
       );
       expect(sessionsService.assertSessionForSales).toHaveBeenCalledTimes(1);
       expect((prisma as any).$transaction).not.toHaveBeenCalled();
@@ -1999,6 +2002,7 @@ describe('PaymentsService', () => {
 
       expect(sessionsService.assertSessionForSales).toHaveBeenCalledWith(
         posUser.id,
+        expect.anything(),
       );
       expect((prisma as any).$transaction).toHaveBeenCalledTimes(1);
     });
@@ -6147,12 +6151,9 @@ describe('PaymentsService', () => {
       tx.products = { findMany: jest.fn().mockResolvedValue([
         { id: 501, name: 'MODELO', track_inventory: true, product_type: 'physical' },
       ]) };
-      tx.stock_reservations = { aggregate: jest.fn().mockResolvedValue({ _sum: { quantity: 0 } }) };
+      tx.stock_reservations = { findMany: jest.fn().mockResolvedValue([]) };
       const afterReserve = new Error('stop-after-reserve');
-      tx.$executeRawUnsafe = jest.fn(async (sql: string) => {
-        if (sql === 'RELEASE SAVEPOINT stock_reserve_sp') throw afterReserve;
-        return 0;
-      });
+      reserveStockMock.mockRejectedValueOnce(afterReserve);
       allocateForLineMock.mockResolvedValueOnce({
         slices: [{ location_id: 77, quantity: 1 }], allocated: 1,
         available: 1, shortfall: 0,
@@ -7300,6 +7301,7 @@ describe('PaymentsService', () => {
           findFirst: jest.fn().mockResolvedValue({ id: 5 }),
         },
         cash_register_movements: { create: jest.fn().mockResolvedValue({}) },
+        stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
         $queryRaw: jest.fn().mockResolvedValue([{ id: 5 }]),
         payments: {
           create: jest.fn(async ({ data, include }: any) => {
@@ -8927,6 +8929,11 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
         update: jest.fn(async () => createdOrders[0]),
         count: jest.fn().mockResolvedValue(0),
       },
+      order_items: {
+        createManyAndReturn: jest.fn(async ({ data }: any) =>
+          data.map((line: any, index: number) => ({ ...line, id: 61 + index })),
+        ),
+      },
       products: {
         findMany: jest.fn(async ({ where }: any) =>
           where?.requires_station ? [{ id: 10 }].filter((p) => (where.id?.in ?? []).includes(p.id)) : [],
@@ -8981,9 +8988,12 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
     jest.spyOn(service, 'orderHasSerializedItems').mockResolvedValue(false);
     jest.spyOn(service, 'generateOrderNumber').mockResolvedValue('POS-900');
     jest.spyOn(service, 'buildPosOrderItem').mockImplementation(async (_tx: any, item: any) => ({
+      // Forma real para varias líneas (`connect`); la de una línea lee `product_id`.
+      ...(item.product_id ? { products: { connect: { id: item.product_id } } } : {}),
       product_id: item.product_id, product_variant_id: null, product_name: 'Servicio',
       quantity: 1, unit_price: 50000, total_price: 50000, tax_amount_item: 0,
     }));
+    service.taxes_service = { loadProductTaxAssignments: jest.fn().mockResolvedValue(new Map()) };
     jest.spyOn(service, 'calculatePosPromotionQuote').mockResolvedValue({
       total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
     });
@@ -9110,7 +9120,8 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
         user,
       );
       expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-        lines: [{ orderItemId: 62, productId: 10, productVariantId: null, booking: stationBooking }],
+        // La última línea se guarda primero, como en el `create` anidado.
+        lines: [{ orderItemId: 61, productId: 10, productVariantId: null, booking: stationBooking }],
       }));
     });
 

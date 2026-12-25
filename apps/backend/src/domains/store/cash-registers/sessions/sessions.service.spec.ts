@@ -1010,8 +1010,8 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
 
   describe('QUI-1171 — Cierre de caja ciego', () => {
     const blindSettings = (blind_close: unknown) =>
-      (service as any).settingsService.getSettings.mockResolvedValue({
-        pos: { cash_register: { enabled: true, blind_close } },
+      prismaMock.store_settings.findUnique.mockResolvedValue({
+        settings: { pos: { cash_register: { enabled: true, blind_close } } },
       });
 
     it('solo `blind_close: true` activa el cierre ciego (apagado por defecto)', async () => {
@@ -1108,12 +1108,10 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
 
     it('con el flag activo, el reporte de una sesión cerrada sigue completo (Cajas y correo)', async () => {
       blindSettings(true);
-      const getSettings = (service as any).settingsService.getSettings;
-      getSettings.mockClear();
       await expect(
         service.assertCloseReportAvailable('closed'),
       ).resolves.toBeUndefined();
-      expect(getSettings).not.toHaveBeenCalled();
+      expect(prismaMock.store_settings.findUnique).not.toHaveBeenCalled();
       await expect(
         service.assertCloseReportAvailable('suspended'),
       ).rejects.toMatchObject({ errorCode: 'CASH_SESSION_BLIND_CLOSE_001' });
@@ -1156,6 +1154,71 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       await expect(
         service.visibleMovements('open', movements),
       ).resolves.toBe(movements);
+    });
+
+    describe('movimientos de la sesión (QUI-1396)', () => {
+      const MOVEMENTS = [
+        { id: 1, type: 'opening_balance' },
+        { id: 2, type: 'sale' },
+        { id: 3, type: 'cash_in' },
+        { id: 4, type: 'cash_out' },
+      ];
+      const session = (status: string | null) =>
+        prismaMock.cash_register_sessions.findFirst.mockResolvedValue(
+          status && { status },
+        );
+      beforeEach(() => {
+        (service as any).movements_service = {
+          findBySession: jest.fn().mockResolvedValue(MOVEMENTS),
+        };
+      });
+
+      it.each(['open', 'suspended'])(
+        'caja %s con cierre ciego: solo los manuales',
+        async (status) => {
+          blindSettings(true);
+          session(status);
+          const rows = await service.getVisibleSessionMovements(SESSION_ID);
+          expect(rows.map((m) => m.id)).toEqual([3, 4]);
+        },
+      );
+
+      it('caja cerrada o cierre normal: todos, en el mismo orden', async () => {
+        blindSettings(true);
+        session('closed');
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).resolves.toEqual(MOVEMENTS);
+        blindSettings(false);
+        session('open');
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).resolves.toEqual(MOVEMENTS);
+      });
+
+      it('sesión de otra tienda: 404, sin entregar movimientos', async () => {
+        session(null);
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).rejects.toMatchObject({ status: 404 });
+      });
+
+      it('si no se puede leer la regla, no se entrega nada', async () => {
+        session('open');
+        prismaMock.store_settings.findUnique.mockRejectedValue(new Error('db'));
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).rejects.toThrow('db');
+      });
+
+      it('mira el interruptor sin armar toda la configuración', async () => {
+        blindSettings(true);
+        session('open');
+        await service.getVisibleSessionMovements(SESSION_ID);
+        expect(
+          (service as any).settingsService.getSettings,
+        ).not.toHaveBeenCalled();
+      });
     });
 
     it('con el flag apagado, el resumen de efectivo sigue disponible', async () => {
