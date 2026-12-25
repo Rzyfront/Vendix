@@ -5225,7 +5225,7 @@ describe('PaymentsService', () => {
             }),
           },
         };
-        const taxes = new TaxesService({} as any);
+        const taxes = new TaxesService({} as any, {} as any);
         (service as any).priceResolverService = new PriceResolverService();
         (service as any).taxes_service = {
           resolveLineTotals: taxes.resolveLineTotals.bind(taxes),
