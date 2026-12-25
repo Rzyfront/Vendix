@@ -1153,7 +1153,8 @@ export class ReconciliationAdjustmentsService {
 
   /**
    * Comisiones que Vendix registró sola al cobrar (gasto contra «Comisiones
-   * por pagar») y que todavía no se han pagado desde el banco.
+   * por pagar») y que todavía no se han pagado desde el banco. Solo las del
+   * medio de pago: las demás reglas son de vendedores.
    */
   private async cardCommissions(
     reconciliation: ReconciliationRow,
@@ -1183,7 +1184,15 @@ export class ReconciliationAdjustmentsService {
       if (source_id !== null) sale_of.set(source_id, supportKey('entry', id));
     }
     const store_id = this.statement.recordsStoreId(reconciliation, policy);
-    const entries = await all.accounting_entries.findMany({
+    // El banco puede cobrar en un mes las ventas del anterior.
+    const from = new Date(
+      Math.min(
+        ...lines.map((line) => Date.parse(line.date)),
+        reconciliation.period_start.getTime(),
+      ),
+    );
+    from.setUTCMonth(from.getUTCMonth() - 1, 1);
+    const found = await all.accounting_entries.findMany({
       where: {
         organization_id,
         status: 'posted',
@@ -1194,13 +1203,7 @@ export class ReconciliationAdjustmentsService {
             ? [
                 {
                   entry_date: {
-                    gte: new Date(
-                      Math.min(
-                        ...lines.map((line) => Date.parse(line.date)),
-                        reconciliation.period_start.getTime(),
-                      ) -
-                        NEIGHBOR_DAYS * DAY_MS,
-                    ),
+                    gte: from,
                     lte: new Date(
                       reconciliation.period_end.getTime() +
                         NEIGHBOR_DAYS * DAY_MS,
@@ -1224,6 +1227,12 @@ export class ReconciliationAdjustmentsService {
         },
       },
     });
+    const by_method = await this.paymentMethodCommissions(
+      found.flatMap((entry) => entry.source_id ?? []),
+    );
+    const entries = found.filter(
+      ({ source_id }) => source_id !== null && by_method.has(source_id),
+    );
     if (entries.length === 0) return undefined;
     const [spent, card_payments] = await Promise.all([
       this.spentCosts(db),
@@ -1273,6 +1282,35 @@ export class ReconciliationAdjustmentsService {
       if (by_card.has(entry.source_id!)) card.push(cost);
     }
     return { by_sale, card };
+  }
+
+  /** De esos pagos, los que generaron comisión por el medio de pago. */
+  private async paymentMethodCommissions(
+    payment_ids: number[],
+  ): Promise<Set<number>> {
+    if (payment_ids.length === 0) return new Set();
+    const rows = await this.prisma
+      .withoutScope()
+      .commission_calculations.findMany({
+        where: { source_type: 'payment', source_id: { in: payment_ids } },
+        select: {
+          source_id: true,
+          calculation_detail: true,
+          commission_rule: { select: { rule_type: true } },
+        },
+      });
+    return new Set(
+      rows
+        .filter(({ calculation_detail, commission_rule }) => {
+          // La regla se puede editar después: vale la que se aplicó.
+          const applied = (calculation_detail ?? {}) as { rule_type?: string };
+          return (
+            (applied.rule_type ?? commission_rule.rule_type) ===
+            'payment_method'
+          );
+        })
+        .map((row) => row.source_id),
+    );
   }
 
   /** Lo que otros ajustes vigentes ya pasaron al banco, por asiento. */

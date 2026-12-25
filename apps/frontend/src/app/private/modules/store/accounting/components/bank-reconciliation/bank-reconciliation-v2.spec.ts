@@ -1577,6 +1577,75 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       ]);
     });
 
+    describe('E3 · quién retuvo en un abono ya revisado no cambia por otro', () => {
+      const bancolombia = { name: 'Bancolombia', tax_id: '890.903.938-8' };
+      const redeban = { name: 'Redeban', tax_id: '830070527' };
+      const names = (list: ReconciliationAdjustmentsComponent) =>
+        list.cards().map((card) => card.withheld_by?.name);
+      const open = () => {
+        renderAdjustments({
+          proposals: [1, 2, 3].map((id) =>
+            fee({
+              key: `card_fee:${id}`,
+              concept: 'card_fee',
+              amount: -30,
+              bank_transaction_ids: [id],
+              account: null,
+              parts: [
+                {
+                  concept: 'withholding_source',
+                  label: 'Retención en la fuente',
+                  account: { id: 60, code: '135515', name: 'Retención' },
+                },
+              ] as any,
+            }),
+          ),
+        });
+        tab('Ajustes (3)');
+        return child(ReconciliationAdjustmentsComponent);
+      };
+      const withhold = (list: ReconciliationAdjustmentsComponent, id: number) =>
+        list.setPart(`card_fee:${id}`, 'withholding_source', 30);
+
+      it('abono por abono', async () => {
+        const list = open();
+        withhold(list, 1);
+        list.setWithheldBy('card_fee:1', bancolombia);
+        withhold(list, 2);
+        withhold(list, 3);
+        list.setWithheldBy('card_fee:3', redeban);
+        expect(names(list)).toEqual(['Bancolombia', 'Bancolombia', 'Redeban']);
+
+        dialog.confirm.and.resolveTo(true);
+        await list.approve(list.cards());
+        const [, items] = service.approveAdjustments.calls.mostRecent().args as any;
+        expect(items.map((item: any) => item.withheld_by)).toEqual([
+          bancolombia,
+          bancolombia,
+          redeban,
+        ]);
+      });
+
+      it('con todas las retenciones escritas primero', () => {
+        const list = open();
+        [1, 2, 3].forEach((id) => withhold(list, id));
+        list.setWithheldBy('card_fee:1', { name: bancolombia.name });
+        list.setWithheldBy('card_fee:1', { tax_id: bancolombia.tax_id });
+        expect(names(list)).toEqual(['Bancolombia', 'Bancolombia', 'Bancolombia']);
+        list.setWithheldBy('card_fee:3', redeban);
+        expect(names(list)).toEqual(['Bancolombia', 'Bancolombia', 'Redeban']);
+      });
+
+      it('si ya se eligió, tampoco al corregir el primero', () => {
+        const list = open();
+        [1, 2, 3].forEach((id) => withhold(list, id));
+        list.setWithheldBy('card_fee:1', bancolombia);
+        list.toggle('card_fee:2');
+        list.setWithheldBy('card_fee:1', redeban);
+        expect(names(list)).toEqual(['Redeban', 'Bancolombia', 'Redeban']);
+      });
+    });
+
     it('E3 · en bloque dice aparte lo que entra y lo que sale', async () => {
       renderAdjustments({
         proposals: [fee(), fee({ key: 'interest', amount: 12, bank_transaction_ids: [2] })],

@@ -107,7 +107,11 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
         findFirst: jest.fn().mockResolvedValue(entry),
         findMany: jest.fn().mockResolvedValue([]),
       },
-      accounting_entry_lines: { updateMany: jest.fn() },
+      accounting_entry_lines: {
+        updateMany: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([{ id: 61 }, { id: 62 }]),
+      },
+      tax_declaration_drafts: { findMany: jest.fn().mockResolvedValue([]) },
       fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
       fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
@@ -396,7 +400,10 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
 
   const rejected = {
     transmission_status: 'rejected',
-    provider_response: { dian_status_code: '99' },
+    provider_response: {
+      dian_status_code: '99',
+      dian_errors: [{ code: 'DSAJ01', message: 'nombre' }],
+    },
   };
   const uncertain = {
     transmission_status: 'error',
@@ -512,6 +519,19 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
         /Se está enviando/,
       ],
       ['por confirmar', uncertain, /No sabemos si la DIAN/],
+      ...['98', '66'].map(
+        (code): [string, Record<string, unknown>, RegExp] => [
+          `con respuesta ${code} de la DIAN`,
+          {
+            transmission_status: 'rejected',
+            provider_response: {
+              dian_status_code: code,
+              dian_errors: [{ code: 'X', message: 'x' }],
+            },
+          },
+          /No sabemos si la DIAN/,
+        ],
+      ),
     ])('bloquea uno %s y dice por qué', async (_name, transmission, message) => {
       const { service, db, emitAsync } = build(
         { status: 'approved' },
@@ -521,8 +541,35 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
       expect((await service.findOne(7)).actions.void_blocked_reason).toMatch(
         message,
       );
+      expect((await service.findOne(7)).actions.can_correct).toBe(false);
       expect(db.vendor_support_documents.update).not.toHaveBeenCalled();
       expect(emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('avisa las declaraciones cerradas que ya la incluyen, sin bloquear', async () => {
+      const { service, db } = build({ status: 'approved' }, rejected);
+      const closed = [{ id: 4, declaration_type: 'withholding' }];
+      db.tax_declaration_drafts.findMany.mockResolvedValue(closed);
+      expect((await service.findOne(7)).closed_declarations).toEqual(closed);
+      // Las del asiento son las que guarda el pre-cierre de renta.
+      expect(
+        db.tax_declaration_drafts.findMany.mock.calls[0][0].where,
+      ).toEqual({
+        organization_id: 1,
+        status: { in: ['approved', 'submitted', 'accepted', 'paid'] },
+        lines: {
+          some: {
+            OR: [
+              { source_type: 'vendor_support_document', source_id: 7 },
+              {
+                source_type: 'accounting_entry_line',
+                source_id: { in: [61, 62] },
+              },
+            ],
+          },
+        },
+      });
+      expect((await service.void(7, 9)).status).toBe('void');
     });
 
     it('anula un rechazado, cierra su envío y reversa el asiento', async () => {

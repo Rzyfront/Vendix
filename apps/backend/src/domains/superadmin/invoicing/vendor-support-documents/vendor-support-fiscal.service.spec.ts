@@ -594,6 +594,32 @@ describe('VendorSupportFiscalService', () => {
       });
     });
 
+    it.each([
+      ['98 («en proceso»)', '98', []],
+      ['66 («no encontrado»)', '66', []],
+      ['98 con errores', '98', [{ code: 'X', message: 'x' }]],
+      ['99 sin errores', '99', []],
+    ])('respuesta %s: queda por confirmar, no rechazado', async (_name, code, dian_errors) => {
+      const { service, mocks } = createService({
+        sendResult: {
+          ...noAnswer,
+          provider_data: {
+            dian_status_code: code,
+            dian_status_description: 'En proceso de validación',
+            dian_errors,
+          },
+        },
+      });
+      await service.transmit(42, { manual: true });
+      expect(mocks.dianProvider.sendSupportDocument).toHaveBeenCalledTimes(1);
+      expect(lastUpdate(mocks)).toMatchObject({
+        transmission_status: 'error',
+        error_code: 'VENDOR_SUPPORT_FISCAL_UNCERTAIN',
+        error_message: expect.stringContaining('En proceso de validación'),
+        cuds: 'CUDS-1',
+      });
+    });
+
     it('un error de certificado queda por confirmar y muestra su motivo', async () => {
       const { service, mocks } = createService({
         sendResult: {
@@ -615,7 +641,11 @@ describe('VendorSupportFiscalService', () => {
       const { service, mocks } = createService({
         sendResult: {
           ...noAnswer,
-          provider_data: { dian_status_code: '99', already_processed: true },
+          provider_data: {
+            dian_status_code: '99',
+            dian_errors: [{ code: '90', message: 'procesado anteriormente' }],
+            already_processed: true,
+          },
         },
         status: 'accepted',
       });

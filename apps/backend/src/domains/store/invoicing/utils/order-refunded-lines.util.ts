@@ -2,8 +2,10 @@ import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import {
   ORDER_ROUTE_RETURNS,
+  mergeReturnedRows,
   undeliveredRows,
   type OrderRouteReturns,
+  type UndeliveredRow,
 } from '../../dispatch-routes/utils/route-returned-units.util';
 import { VOID_REFUND_STATES } from './order-kept-lines.util';
 
@@ -29,6 +31,8 @@ interface OrderLineRow {
   total_price: unknown;
   cancelled_at: Date | null;
   refund_items: Array<{ quantity: number; refund_id?: number }>;
+  /** What a route brought back uncharged (QUI-1376); see `readKeptLines`. */
+  returned?: UndeliveredRow[];
 }
 
 interface InvoiceLine {
@@ -54,7 +58,7 @@ export function billsOrderLines(invoice: {
   );
 }
 
-/** The lines with what a route brought back uncharged (QUI-1376) also out. */
+/** The lines with what a route brought back uncharged (QUI-1376). */
 async function readKeptLines(
   client: OrderLinesReader,
   order_id: number,
@@ -63,10 +67,7 @@ async function readKeptLines(
     orders: { select: { dispatch_notes: ORDER_ROUTE_RETURNS } },
   })) as Array<OrderLineRow & { orders?: OrderRouteReturns | null }>;
   const undelivered = undeliveredRows(lines[0]?.orders ?? {}, lines);
-  return lines.map((line) => ({
-    ...line,
-    refund_items: [...line.refund_items, ...(undelivered.get(line.id) ?? [])],
-  }));
+  return lines.map((line) => ({ ...line, returned: undelivered.get(line.id) }));
 }
 
 function readOrderLines(
@@ -93,8 +94,15 @@ function readOrderLines(
   }) as Promise<OrderLineRow[]>;
 }
 
-const refundedUnits = (line: OrderLineRow): number =>
-  line.refund_items.reduce((sum, row) => sum + Number(row.quantity), 0);
+/** Units out of the line, counting only the refunds `counts` accepts. */
+const refundedUnits = (
+  line: OrderLineRow,
+  counts: (refund_id: number | undefined) => boolean = () => true,
+): number =>
+  mergeReturnedRows(
+    line.refund_items.filter((row) => counts(row.refund_id)),
+    line.returned,
+  ).reduce((sum, row) => sum + Number(row.quantity), 0);
 
 // `invoice_items` keeps no link to the order line: product + variant identify
 // it, and a line without product goes by the name `createFromOrder` copies.
@@ -219,6 +227,9 @@ export async function assertNoRefundedOrderLines(
  * QUI-1261 — an invoice created after a refund already leaves those units out
  * (`keepUnrefundedOrderUnits`). A credit note for that refund would discount
  * them a second time. An older invoice that did bill them keeps its credit note.
+ *
+ * QUI-1376 — the same holds for a refund made AFTER the invoice, when it covers
+ * units an advance had paid and the route brought back: they were never billed.
  */
 export async function assertRefundBilledInInvoice(
   client: OrderLinesReader,
@@ -235,7 +246,7 @@ export async function assertRefundBilledInInvoice(
   },
 ): Promise<void> {
   if (!invoice.created_at || !refund.created_at) return;
-  if (refund.created_at >= invoice.created_at) return;
+  const is_later = refund.created_at >= invoice.created_at;
 
   const items = invoice.invoice_items ?? [];
   const lines = await readKeptLines(client, invoice.order_id);
@@ -247,15 +258,39 @@ export async function assertRefundBilledInInvoice(
     const billed = items
       .filter((i) => keyOf(i.product_id, i.product_variant_id, i.description) === key)
       .reduce((sum, i) => sum + Number(i.quantity ?? 0), 0);
+    const own = lines.filter(
+      (line) => keyOfLine(line) === key && Number(line.total_price) > 0,
+    );
+    const unitsLeft = (counts: (refund_id: number) => boolean) =>
+      own.reduce(
+        (sum, line) =>
+          sum +
+          Math.max(
+            0,
+            Number(line.quantity) -
+              refundedUnits(line, (id) => id == null || counts(id)),
+          ),
+        0,
+      );
     // Units left once this refund and the earlier ones are out.
-    const left = lines
-      .filter((line) => keyOfLine(line) === key && Number(line.total_price) > 0)
-      .reduce((sum, line) => {
-        const out = line.refund_items
-          .filter((row) => row.refund_id == null || row.refund_id <= refund.id)
-          .reduce((units, row) => units + Number(row.quantity), 0);
-        return sum + Math.max(0, Number(line.quantity) - out);
-      }, 0);
+    const left = unitsLeft((id) => id <= refund.id);
+    if (is_later) {
+      if (!own.some((line) => line.returned?.some((row) => row.paid))) continue;
+      const left_before = unitsLeft((id) => id < refund.id);
+      const units = own
+        .flatMap((line) => line.refund_items)
+        .filter((row) => row.refund_id === refund.id)
+        .reduce((sum, row) => sum + Number(row.quantity), 0);
+      // Billed before the route, or every refunded unit was billed.
+      if (billed > left_before || left_before - left >= units) continue;
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_CREDIT_NOTE_001,
+        left_before === left
+          ? 'Este reembolso es de productos que volvieron con la ruta y la factura no los cobró. No necesita nota crédito.'
+          : 'Este reembolso incluye productos que volvieron con la ruta y que la factura no cobró. Haz la nota crédito a mano solo por los que sí se facturaron.',
+        { refund_id: refund.id, related_invoice_id: invoice.id, reason: 'refund_already_out_of_invoice' },
+      );
+    }
     if (billed > left) continue;
     throw new VendixHttpException(
       ErrorCodes.INVOICING_CREDIT_NOTE_001,
