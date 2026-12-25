@@ -73,6 +73,7 @@ import {
   ANY_POSTABLE_ACCOUNT_RULE,
   EntityAccountRule,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
+  VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
   FIXED_ASSET_COST_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
@@ -6570,6 +6571,9 @@ export class AutoEntryService {
   /**
    * Support document acceptance: debit purchase/expense and deductible VAT,
    * credit supplier payable and withholding payable when applicable.
+   *
+   * QUI-1382: an adjustment note returns part of the purchase, so its entry is
+   * the same one with debits and credits swapped.
    */
   async onSupportDocumentAccepted(data: {
     invoice_id: number;
@@ -6583,16 +6587,26 @@ export class AutoEntryService {
     withholding_breakdown?: WithholdingLine[];
     total: number;
     user_id?: number;
+    is_adjustment_note?: boolean;
+    /** Expense account chosen on the document; empty uses the mapping. */
+    expense_account_code?: string | null;
   }) {
     // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
     data = {
       ...data,
       withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
     };
+    // The stored subtotal is already net of line discounts: the base comes from
+    // the total so the entry balances with and without them.
     const purchase_base = Math.max(
       0,
-      Number(data.subtotal || 0) - Number(data.discount_amount || 0),
+      roundCents(Number(data.total || 0) - Number(data.tax_amount || 0)),
     );
+    const debit = (amount: number): [number, number] =>
+      data.is_adjustment_note ? [0, amount] : [amount, 0];
+    const credit = (amount: number): [number, number] =>
+      data.is_adjustment_note ? [amount, 0] : [0, amount];
+    const [expense_debit, expense_credit] = debit(purchase_base);
 
     // Typed breakdown (Block C1) takes precedence over the scalar amount: it
     // splits the single 2365 credit into per-type liability lines (2365/2367/
@@ -6610,20 +6624,23 @@ export class AutoEntryService {
       : Math.max(0, Number(data.withholding_amount || 0));
     const accounts_payable = Math.max(0, Number(data.total || 0) - withholding);
     const lines: (AutoEntryLine | null)[] = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'support_document.accepted.expense',
-        'Support Document Purchase/Expense',
-        purchase_base,
-        0,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: data.expense_account_code,
+        accounting_entity_id: data.accounting_entity_id,
+        rule: VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+        mapping_key: 'support_document.accepted.expense',
+        description: 'Support Document Purchase/Expense',
+        debit_amount: expense_debit,
+        credit_amount: expense_credit,
+        store_id: data.store_id,
+        source_id: data.invoice_id,
+      }),
       this.resolveAccountLine(
         data.organization_id,
         'support_document.accepted.accounts_payable',
         'Accounts Payable',
-        0,
-        accounts_payable,
+        ...credit(accounts_payable),
         data.store_id,
       ),
     ]);
@@ -6634,8 +6651,7 @@ export class AutoEntryService {
           data.organization_id,
           'support_document.accepted.vat_deductible',
           'Deductible VAT',
-          data.tax_amount,
-          0,
+          ...debit(data.tax_amount),
           data.store_id,
         ),
       );
@@ -6648,7 +6664,7 @@ export class AutoEntryService {
           organization_id: data.organization_id,
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
-          side: 'credit',
+          side: data.is_adjustment_note ? 'debit' : 'credit',
           source_id: data.invoice_id,
         })),
       );
@@ -6659,8 +6675,7 @@ export class AutoEntryService {
           data.organization_id,
           'support_document.accepted.withholding_payable',
           'Withholding Payable',
-          0,
-          withholding,
+          ...credit(withholding),
           data.store_id,
         ),
       );
@@ -6671,7 +6686,10 @@ export class AutoEntryService {
       source_id: data.invoice_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      accounting_entity_id: data.accounting_entity_id,      description: `Support document accepted #${data.invoice_id}`,
+      accounting_entity_id: data.accounting_entity_id,
+      description: data.is_adjustment_note
+        ? `Support document adjustment note accepted #${data.invoice_id}`
+        : `Support document accepted #${data.invoice_id}`,
       lines,
       user_id: data.user_id,
     });

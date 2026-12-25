@@ -217,6 +217,7 @@ export class AccountingEventsListener {
     withholding_breakdown?: WithholdingLine[];
     total_amount: number;
     supplier_id?: number;
+    expense_account_code?: string;
     user_id?: number;
   }) {
     try {
@@ -240,6 +241,8 @@ export class AccountingEventsListener {
         withholding_breakdown: event.withholding_breakdown,
         total: Number(event.total_amount),
         user_id: event.user_id,
+        is_adjustment_note: event.invoice_type === 'support_adjustment_note',
+        expense_account_code: event.expense_account_code,
       });
       this.logger.log(
         `Auto-entry created for support_document.accepted #${event.invoice_id}`,
