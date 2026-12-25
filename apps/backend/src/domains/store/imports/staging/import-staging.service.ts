@@ -25,6 +25,7 @@ import {
   type ImportSetExistingChoicesRequest,
   type RelationSpec,
 } from '../contracts/imports-contract';
+import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, isChangingChoice } from '../match/import-existing-choice';
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
@@ -157,6 +158,39 @@ export class ImportStagingService {
     if (cards.length === 0) return active.length > 0;
     const ids = new Set(active.map((l) => String(l.id)));
     return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
+  }
+
+  /**
+   * «Reintentar filas con error»: the rows that were fine and only missed
+   * their turn (another operation had the record, the time ran out) are read
+   * again, so they are ready to load, with the choice they had and what they
+   * change TODAY. The other ones keep their error until the person corrects
+   * them. A failure here leaves the retry as it was; asking again repeats it.
+   */
+  async reviewRetried(publicId: string): Promise<void> {
+    try {
+      const run = await this.access.authored(publicId);
+      if (!this.access.isEditable(run) || stagingEditLease(run)) return;
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: {
+          run_id: run.id,
+          status: 'error',
+          excluded: false,
+          OR: IMPORT_MISSED_TURN_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })),
+        },
+        select: { id: true, table_id: true },
+        orderBy: { id: 'asc' },
+      })) as Pick<StagingRowRecord, 'id' | 'table_id'>[];
+      if (rows.length === 0) return;
+      await this.access.edit(run, run.revision, async (bumped) => {
+        for (const tableId of new Set(rows.map((row) => row.table_id))) {
+          await this.validation.revalidateRows(bumped, tableId, rows.filter((row) => row.table_id === tableId).map((row) => row.id));
+        }
+        await this.decisions.settle(bumped);
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${publicId}: retried rows not read again: ${(error as Error)?.message}`);
+    }
   }
 
   // ─── Rows ───────────────────────────────────────────────────────────────

@@ -163,7 +163,9 @@ export class ImportsController {
   @Permissions(IMPORT_PERMISSIONS.use)
   async retryErrors(@Param('public_id') publicId: string) {
     await this.lifecycle.assertRetryInScope(publicId);
-    return this.responseService.success(await this.control.retryErrors(publicId), 'Importación de reintento creada');
+    const child = await this.control.retryErrors(publicId);
+    await this.staging.reviewRetried(child.public_id);
+    return this.responseService.success(child, 'Importación de reintento creada');
   }
 
   @ApiOperation({ summary: 'Confirmar la importación (congela la revisión)' })

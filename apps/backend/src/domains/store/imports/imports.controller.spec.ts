@@ -28,6 +28,8 @@ describe('ImportsController', () => {
     'extend',
     'continue',
     'retryErrors',
+    'setExistingChoice',
+    'setExistingChoices',
     'analyze',
     'uploadUrl',
     'uploadSmall',
@@ -131,6 +133,16 @@ describe('ImportsController', () => {
     const controller = new ImportsController({} as any, {} as any, {} as any, {} as any, {} as any, lifecycle as any, control as any, {} as any);
     await expect(controller.retryErrors('p')).rejects.toThrow('off');
     expect(control.retryErrors).not.toHaveBeenCalled();
+  });
+
+  it('retry-errors vuelve a leer en el hijo las filas que solo perdieron su turno (u6-17)', async () => {
+    const control = { retryErrors: jest.fn(async () => ({ public_id: 'hijo', number: 2 })) };
+    const staging = { reviewRetried: jest.fn(async () => undefined) };
+    const response = { success: (data: unknown) => data };
+    const lifecycle = { assertRetryInScope: jest.fn(async () => undefined) };
+    const controller = new ImportsController({} as any, response as any, {} as any, {} as any, staging as any, lifecycle as any, control as any, {} as any);
+    await expect(controller.retryErrors('p')).resolves.toEqual({ public_id: 'hijo', number: 2 });
+    expect(staging.reviewRetried).toHaveBeenCalledWith('hijo');
   });
 
   it('un adjunto del chat de Vex se rechaza sin copiarlo hasta O5; con el alcance completo entra', async () => {
