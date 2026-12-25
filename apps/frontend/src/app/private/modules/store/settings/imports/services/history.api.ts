@@ -29,7 +29,7 @@ interface ImportHistoryRowBase {
   available_actions: ('discard' | 'revert')[];
 }
 
-/** One import: the row with `public_id`, whatever its «Vía». */
+/** One import: the row with `public_id`, whatever its «Vía» (`vex` when it was started in the chat). */
 export interface ImportHistoryImportRow extends ImportHistoryRowBase {
   via: ImportHistoryVia;
   number: number;

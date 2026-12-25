@@ -115,7 +115,7 @@ describe('«Continuar» al final de la ventana (u2-11)', () => {
       const service: ImportRunLifecycleService = Object.assign(Object.create(ImportRunLifecycleService.prototype), {
         prisma: { import_runs: { updateMany } },
         access: { authored: async () => ({ id: 1, public_id: 'x', status: 'partial', undo_until }) },
-        view: { scopedTablesOf: async () => [], stockEntryOnContinue: async () => ({ block: null }) },
+        view: { scopedTablesOf: async () => [], erasedDocument: async () => null, stockEntryOnContinue: async () => ({ block: null }) },
         launcher: { launch },
       });
       return { service, updateMany, launch };
@@ -612,6 +612,42 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
       // Sin cerrar no pierde las filas; la siguiente pasada lo cierra y lo purga.
       expect(await stagingOf(h, stuck)).toBe(4);
       expect(await retention.sweep(NOW)).toMatchObject({ runs_closed: 1, runs_purged: 1, errors: [] });
+    });
+  });
+
+  it('una página cortada se reconoce antes de borrar sus filas; si eso falla, la importación queda igual hasta la siguiente pasada (u6-32)', async () => {
+    await withTwoStores(async (h) => {
+      const { env, retention } = await build(h);
+      const cut = await seed(h, h.a, { status: 'partial' });
+      const plain = await seed(h, h.b, { status: 'partial' });
+      const [row] = await h.tx.import_staging_rows.findMany({ where: { run_id: cut.id, store_id: h.a.store_id }, orderBy: { id: 'asc' } });
+      const page_mark = { last_row_id: null, at: [ago(8 * DAY).toISOString()], missing: [Number(row.id)], keyless: [] };
+      await h.tx.import_tables.updateMany({ where: { id: cut.table_id, store_id: h.a.store_id }, data: { page_mark } });
+      const real = env.interrupted.adopt.bind(env.interrupted);
+      const seen: number[] = [];
+      jest
+        .spyOn(env.interrupted, 'adopt')
+        .mockRejectedValueOnce(new Error('sin conexión'))
+        .mockImplementation(async (...args) => {
+          seen.push(await stagingOf(h, cut));
+          return real(...args);
+        });
+
+      const first = await retention.sweep(NOW);
+      expect(first).toMatchObject({ runs_closed: 1, runs_purged: 1, errors: [`close run=${cut.public_id}: sin conexión`] });
+      expect(await runRow(h, plain.id)).toMatchObject({ status: 'completed', close_reason: 'auto_closed' });
+      expect((await runRow(h, cut.id)).status).toBe('partial');
+      expect(await stagingOf(h, cut)).toBe(4);
+      expect((await tableOf(h, cut)).page_mark).toEqual(page_mark);
+
+      // Los encabezados ya se borraron en esa pasada: reconocer no los necesita.
+      expect(await retention.sweep(NOW)).toMatchObject({ runs_closed: 1, runs_purged: 1, errors: [] });
+      expect(seen).toEqual([4]);
+      expect(await stagingOf(h, cut)).toBe(0);
+      expect((await tableOf(h, cut)).page_mark).toBeNull();
+      const [outcome] = await h.tx.import_row_outcomes.findMany({ where: { run_id: cut.id, store_id: h.a.store_id }, orderBy: { row_number: 'asc' } });
+      expect(outcome).toMatchObject({ row_number: 2, outcome: 'error', failure_code: 'IMPORT_ROW_INTERRUPTED' });
+      expect(await leaks(h, PERSONAL)).toEqual([]);
     });
   });
 

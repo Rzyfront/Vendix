@@ -2694,6 +2694,8 @@ class RereadJob extends ReadJob {
   private providerErrors = 0;
   /** Tables to validate again once the batch is recorded. */
   private readonly touched = new Set<bigint>();
+  /** With the last table of a batch, the other pages of the documents it changed (u4-07). */
+  private readonly regrouped = new Map<bigint, readonly bigint[]>();
   /** Something written could not be put in order here: the rescue does it from what is stored. */
   private unclosed = false;
 
@@ -2936,7 +2938,7 @@ class RereadJob extends ReadJob {
     const run = this.runRow as unknown as StagingRunRecord;
     for (const id of [...this.touched]) {
       try {
-        await this.d.staging.prepareTable(run, id);
+        await this.d.staging.prepareTable(run, id, undefined, this.regrouped.get(id));
         this.touched.delete(id);
       } catch (error) {
         if (error instanceof StopReading) throw error;
@@ -3203,6 +3205,10 @@ class RereadJob extends ReadJob {
     const back = this.snapshot(source, entry);
     const pages = swaps.map((s) => s.page);
     const created = swaps.flatMap((s) => s.created);
+    const replaced = swaps.flatMap((s) => s.old.map(({ table }) => table.id));
+    const regrouped = await this.steady('documents', () =>
+      this.d.staging.documentTables(this.runRow as unknown as StagingRunRecord, replaced),
+    );
     let done: true | undefined;
     try {
       done = await this.steady('batch', async () => {
@@ -3243,6 +3249,10 @@ class RereadJob extends ReadJob {
       const { header, page } = swap;
       if (header) await this.steady(`page=${page} header`, () => this.attachHeader(source, page, header));
     }
+    // Once per batch, after all its pages changed places. Not known (the base
+    // failed): the document its new table says.
+    const last = created[created.length - 1];
+    if (last !== undefined && (!regrouped || regrouped.length)) this.regrouped.set(last, regrouped ?? []);
   }
 
   /** The old rows of a page leave and what was decided about them follows its new table. */

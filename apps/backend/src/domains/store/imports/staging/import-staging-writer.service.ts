@@ -213,10 +213,28 @@ export class ImportStagingWriterService {
    * `suggested_by`, applied here like the manual ones —, resolves relations by batches,
    * finds in-file duplicates in SQL and validates in pages of 500. A table read
    * from a document is not checked here but once per file, with
-   * {@link checkDocuments}, when all of them are ready.
+   * {@link checkDocuments}, when all of them are ready. `regrouped`: the
+   * {@link documentTables} read before a page was read again.
    */
-  async prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
-    await this.validation.revalidateTable(run, tableId, checkpoint, { documents: false });
+  async prepareTable(
+    run: StagingRunRecord,
+    tableId: bigint,
+    checkpoint?: () => Promise<void>,
+    regrouped?: readonly bigint[],
+  ): Promise<void> {
+    await this.validation.revalidateTable(run, tableId, checkpoint, { documents: false, ...(regrouped ? { regrouped } : {}) });
+  }
+
+  /** The other pages of the documents of `tableIds`, while these still say which ones (u4-07). */
+  async documentTables(run: StagingRunRecord, tableIds: readonly bigint[]): Promise<bigint[]> {
+    if (tableIds.length === 0) return [];
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, id: { in: [...tableIds] } },
+      omit: { row_ledger: true },
+    })) as StagingTableRecord[];
+    const found = new Set<bigint>();
+    for (const table of tables) (await this.validation.documentTables(run, table)).forEach((id) => found.add(id));
+    return [...found];
   }
 
   /** Checks what the AI read so far (E4, u4-03): also when the read stops half way. */
@@ -332,6 +350,7 @@ export class ImportStagingWriterService {
       });
     }
     const kept = await this.carryRows(run, oldTable, newTable);
+    const regrouped = await this.validation.documentTables(run, oldTable);
     await this.validation.revalidateTable(run, newTableId, checkpoint, { documents: false });
 
     // The old table leaves the run: its rows go (they would weigh twice in the
@@ -348,6 +367,8 @@ export class ImportStagingWriterService {
       },
     });
     await this.decisions.obsoleteTable(run.id, oldTableId);
+    // The document was validated with both versions of the table in the run.
+    await this.validation.revalidateDocuments(run, [newTableId, ...regrouped], checkpoint);
     return kept;
   }
 

@@ -6,6 +6,8 @@ import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { isRereadablePage } from '../extract/document/reread-pages';
+import { EXPENSE_DOCUMENT_ERASED_MESSAGE, ExpensesImportTarget } from '../adapters/expenses/expenses.import-target';
+import { anonymousImportColumnMap } from '../cleanup/import-retention.service';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease } from './import-run-access.service';
@@ -844,6 +846,73 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(cards().find((c: any) => c.kind === 'puc_existing_conflict')).toMatchObject({ status: 'resolved' });
       expect(cards().find((c: any) => c.kind === 'puc_intermediate')?.status ?? 'obsolete').toBe('obsolete');
       expect(fresh(w, run).status).toBe('ready');
+    });
+
+    it('tarjeta con otro asunto: la respuesta anterior deja de valer (u4-07)', async () => {
+      let subject = '900123456';
+      const decisionCards = jest.fn(async () => [
+        { kind: 'supplier', impact: 'low', message: '¿Quién es el proveedor?', options: [{ value: '7', label: 'ABC' }], details: {}, subject },
+      ]);
+      const w = build({ handlers: [products, { ...accounts, decisionKinds: ['supplier'], decisionCards } as any] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja general']], {
+        target_key: 'chart_of_accounts',
+        movement: 'chart_upsert',
+        column_map: ACCOUNT_MAP,
+      });
+      const card = () => w.db.rows('import_decisions', { run_id: run.id })[0];
+      await asUser(AUTHOR, () => w.staging.decide(run.public_id, card().id, { revision: fresh(w, run).revision, value: '7' }));
+      expect(card()).toMatchObject({ status: 'resolved', chosen: { value: '7' } });
+      const again = () => asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), tableId));
+      await again();
+      expect(card().status).toBe('resolved');
+      subject = '800999888';
+      await again();
+      expect(card()).toMatchObject({ status: 'open', suggested: { subject: '800999888' } });
+    });
+
+    describe('tablas que forman un solo documento (u4-07)', () => {
+      /** Two pages of one file; the module says which tables go together. */
+      async function pages() {
+        const documentTables = jest.fn(async (_scope: { table_id: string; regroup?: boolean }): Promise<string[]> => []);
+        const invoice = { ...fakeHandler({ key: 'suppliers', fields: suppliers.fields, matchKeys: [] }), documentTables };
+        const w = build({ handlers: [products, invoice as any] });
+        const first = await analyzed(w, AUTHOR, [['1', 'Uno']], { target_key: 'suppliers', column_map: SUPPLIER_MAP });
+        // The analysis writes both pages; the run is in review once it ends.
+        w.db.rows('import_runs', { id: first.run.id })[0].status = 'analyzing';
+        const second = await asUser(AUTHOR, async () => {
+          const id = (await w.writer.ensureTable(first.run, { source_id: first.source.id, table_key: 's2', locator: 'Hoja 2', layout: 'grid' }))!;
+          Object.assign(w.db.rows('import_tables', { id })[0], { target_key: 'suppliers', movement: 'upsert', column_map: SUPPLIER_MAP, status: 'ready' });
+          await w.writer.writeRows(first.run, { id, source_id: first.source.id, table_key: 's2' }, [{ row_number: 1, cells: ['2', 'Dos'] }]);
+          await w.writer.prepareTable(first.run, id);
+          return id;
+        });
+        w.db.rows('import_runs', { id: first.run.id })[0].status = 'ready';
+        documentTables.mockImplementation(async ({ table_id }) => [first.tableId, second].map(String).filter((id) => id !== table_id));
+        invoice.validateRows.mockClear();
+        const validated = () => (invoice.validateRows.mock.calls as any[]).map(([, scope]) => scope.table_id);
+        return { w, run: first.run, first: first.tableId, second, documentTables, validated };
+      }
+
+      it('validar una página valida las otras, una vez cada una', async () => {
+        const { w, run, first, second, validated } = await pages();
+        await asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), first));
+        expect(validated()).toEqual([String(first), String(second)]);
+      });
+
+      it.each([null, 'products'])('sacar una página (a «%s») valida las que quedan, leídas antes de moverla', async (target_key) => {
+        const { w, run, first, second, documentTables, validated } = await pages();
+        await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, second, { revision: fresh(w, run).revision, target_key }));
+        expect(documentTables).toHaveBeenCalledWith(expect.objectContaining({ table_id: String(second), regroup: true }));
+        expect(validated()).toEqual([String(first)]);
+      });
+
+      it('un módulo sin documentos no valida ninguna otra tabla', async () => {
+        const w = build();
+        const { run, tableId } = await analyzed(w, AUTHOR, [['A', 'Uno', '1', 'X']]);
+        products.validateRows.mockClear();
+        await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: fresh(w, run).revision, target_key: null }));
+        expect(products.validateRows).not.toHaveBeenCalled();
+      });
     });
 
     describe('plan de cuentas: cada fila depende de las demás (planificador real)', () => {
@@ -2713,5 +2782,76 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     const { run } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
     Object.assign(fresh(w, run), { status: 'completed', completed_at: new Date(), undo_until: new Date(Date.now() + 86_400_000) });
     expect((await at(w, run)).available_actions.filter((a) => /revert|undo/.test(a))).toEqual([]);
+  });
+});
+
+/**
+ * Como dueño de una tienda, al tocar «Continuar» en una factura de gastos a
+ * medio cargar cuya fecha y total ya se borraron, quiero que me digan por qué
+ * no se puede, para no terminar con gastos incompletos (u5-19, §4.4).
+ */
+describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
+  useImportScope();
+  const HEADER = [
+    { key: 'Establecimiento', value: 'Papelería El Cid' },
+    { key: 'Fecha', value: '05/12/2026' },
+    { key: 'Total', value: '$ 45.000' },
+  ];
+  const LINES = [
+    { column_index: 0, header: 'Descripción', field: 'description', decided_by: 'rule' },
+    { column_index: 1, header: 'Valor', field: 'amount', decided_by: 'rule' },
+  ];
+  /** The real adapter of Gastos: it is the one that says when a receipt lost its header. */
+  const expenses = new ExpensesImportTarget({} as never, {} as never, {} as never);
+
+  async function partial(table: { document_header: unknown; column_map: unknown }, data: Record<string, unknown> = {}) {
+    const w = build({ handlers: [products, expenses as any] });
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], { movement: 'create' });
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'expenses', movement: 'create', status: 'ready', ...table, ...data });
+    Object.assign(fresh(w, run), {
+      status: 'partial',
+      created_at: new Date(Date.now() - 8 * 86_400_000),
+      undo_until: new Date(Date.now() + 2 * 86_400_000),
+    });
+    return { w, run, go: () => asUser(AUTHOR, () => w.lifecycle.continuePartial(run.public_id)) };
+  }
+  /** What retention leaves at `min(undo_until, created_at + 7 d)`. */
+  const erased = { document_header: null, column_map: anonymousImportColumnMap(LINES, 'headers') };
+
+  it('responde 409 con su texto, no manda nada a cargar y la importación sigue como estaba', async () => {
+    const { w, run, go } = await partial(erased);
+    const error = await expectHttp(go(), 409, 'IMPORT_RUN_STATE_CONFLICT');
+    expect(JSON.stringify(error.getResponse())).toContain(EXPENSE_DOCUMENT_ERASED_MESSAGE);
+    expect((error.getResponse() as any).details.reason).toBe('document_header_erased');
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+    expect(fresh(w, run).status).toBe('partial');
+  });
+
+  it('con su encabezado todavía guardado, continúa', async () => {
+    const { w, run, go } = await partial({ document_header: HEADER, column_map: LINES });
+    await go();
+    expect(w.launcher.launch).toHaveBeenCalledTimes(1);
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
+  it('una lista de gastos con su columna de fecha continúa aunque se borren los encabezados', async () => {
+    const { run, w, go } = await partial({
+      document_header: null,
+      column_map: anonymousImportColumnMap([...LINES, { column_index: 2, header: 'Fecha', field: 'expense_date' }], 'headers'),
+    });
+    await go();
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
+  it('una factura ya cargada, o que nadie va a cargar, no frena el resto', async () => {
+    for (const status of ['applied', 'failed', 'skipped']) {
+      const { run, w, go } = await partial(erased, { status });
+      await go();
+      expect([status, fresh(w, run).status]).toEqual([status, 'queued']);
+    }
+    const { run, w, go } = await partial(erased);
+    w.db.rows('import_staging_rows', { run_id: run.id }).forEach((row) => (row.action = 'error'));
+    await go();
+    expect(fresh(w, run).status).toBe('queued');
   });
 });

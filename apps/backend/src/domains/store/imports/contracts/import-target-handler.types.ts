@@ -195,6 +195,14 @@ export interface ImportTargetHandler {
   headerCoveredFields?(table: { document_header: unknown; column_map: unknown }): readonly string[];
 
   /**
+   * Why a confirmed table can no longer be continued, or `null`. The header of
+   * a document is erased 7 days after the run was created (§4.4), which may be
+   * before «Continuar» closes: its lines would then load as a list. Only for
+   * handlers with `headerCoveredFields`; «Continuar» answers 409 with this text.
+   */
+  documentHeaderErased?(table: { document_header: unknown; column_map: unknown }): string | null;
+
+  /**
    * Revalidates an edited subset of staging rows (pages of ≤ 500), plus the
    * sibling rows that share an old or new match key, to recompute in-file
    * duplicates. Rows with `status: 'excluded'` get no entry; siblings may be

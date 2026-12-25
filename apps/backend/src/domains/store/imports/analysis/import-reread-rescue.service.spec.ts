@@ -133,7 +133,7 @@ function build(consent: unknown = null) {
     prisma,
     repo as never,
     { tenantOf: () => ({ store_id: STORE, organization_id: ORG }) } as never,
-    { revalidateTable: validate, validateDocuments: async () => undefined } as never,
+    { revalidateTable: validate, documentTables: async () => [], validateDocuments: async () => undefined } as never,
     decisions,
   );
   const hooks = { afterMove: jest.fn(async () => undefined) };

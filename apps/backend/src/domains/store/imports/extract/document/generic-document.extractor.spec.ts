@@ -246,11 +246,12 @@ function setup(
   };
   const repo = new MemoryStagingRepository(db);
   const revalidateTable = jest.fn(async () => undefined);
+  const documentTables = jest.fn(async (_run: unknown, _table: { id: bigint; status: string }): Promise<bigint[]> => []);
   const staging = new ImportStagingWriterService(
     prisma,
     repo as never,
     { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
-    { revalidateTable, validateDocuments: opts.validateDocuments ?? jest.fn(async () => undefined) } as never,
+    { revalidateTable, documentTables, validateDocuments: opts.validateDocuments ?? jest.fn(async () => undefined) } as never,
     new ImportStagingDecisionsService(prisma),
   );
   const runWriter = new ImportAnalysisRunWriter(prisma);
@@ -294,6 +295,7 @@ function setup(
     db,
     prisma,
     revalidateTable,
+    documentTables,
     reader,
     ctx,
     run,
@@ -2094,6 +2096,24 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       await read();
       expect(lines.document_header).toMatchObject([{ key: 'Total', value: '5.000' }]);
       expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+    });
+
+    it('una página de una factura: las otras páginas se leen antes del cambio y se validan una vez después (u4-07)', async () => {
+      const { h, table, read } = rereading([batch([1, 2])], ok());
+      const old = [table('p1', 1, [['Arroz', '1.000']]), table('p2', 2, [['Sal', '2.000']])];
+      const other = table('p3', 3, [['Azúcar', '3.000']], { status: 'pending' });
+      const seen: [bigint, string][] = [];
+      h.documentTables.mockImplementation(async (_run, t) => {
+        seen.push([t.id, t.status]);
+        return [other.id];
+      });
+      await read();
+      expect(seen).toEqual(old.map((t) => [t.id, 'rereading']));
+      const [first, second] = ['ai-p1', 'ai-p2'].map((key) => h.tables().find((t) => t.table_key === key)!.id);
+      expect((h.revalidateTable.mock.calls as unknown[][]).map(([, id, , o]) => [id, o])).toEqual([
+        [first, { documents: false }],
+        [second, { documents: false, regrouped: [other.id] }],
+      ]);
     });
 
     describe('el cambio de filas es de todo el lote o de nada', () => {

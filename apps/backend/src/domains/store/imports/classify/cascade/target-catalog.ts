@@ -51,6 +51,8 @@ export const IMPORT_TARGET_SPECIALIZES: Partial<Record<ImportTargetKey, ImportTa
  */
 export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readonly string[]>> = {
   document_lines: ['order_ref'],
+  // «SKU · Producto · Cantidad · Costo» alone is a catalogue or a count (u4-07).
+  purchase_orders: ['invoice_number', 'nit'],
   // A stock sheet without its store is of ONE store (u3-19).
   org_inventory_adjustments: ['store'],
   // «Correo» or «Documento» alone is any list of people (u3-20).

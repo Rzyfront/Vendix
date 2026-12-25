@@ -138,7 +138,10 @@ const END_SQL = Prisma.sql`COALESCE(r."completed_at", GREATEST(r."applied_at", r
  *
  * - `undo_until` reached: an inactive `partial` is closed (`auto_closed`) and
  *   every run loses its staging rows and the data of its items (`before`,
- *   `after`, `after_hash`, `normalized_row`, `receipt`).
+ *   `after`, `after_hash`, `normalized_row`, `receipt`). The close recognises
+ *   first what a page cut in the middle left in the store (u6-32); it reads
+ *   the staging, so a run it fails on stays `partial`, keeps its rows and is
+ *   tried again by the next sweep.
  * - `classifier_payload`, `document_header`, the headers of `column_map` and
  *   the name in `locator` go at `min(undo_until, created_at + 7 d)`. Only the
  *   sha256 of the payload stays, in `audit_logs.metadata`.
@@ -175,7 +178,7 @@ export class ImportRetentionService {
       cache_deleted: 0,
       errors: [],
     };
-    // Closed first: this same pass purges them.
+    // Closed first: this same pass purges them, and closing needs their staging.
     await this.eachRun(this.closableSql(now), 'close', summary, (run) => this.close(run, now, summary));
 
     // In rows, so many small runs do not spend it; the next sweep continues.
@@ -290,7 +293,7 @@ export class ImportRetentionService {
 
   // ─── What each run loses ──────────────────────────────────────────────────
 
-  /** Through the transition of u2-07 and its hooks, with the tenant of the run (§4.5). */
+  /** Through the transition of u2-07 (with its cut pages) and its hooks, with the tenant of the run (§4.5). */
   private async close(run: RunRef, now: Date, summary: ImportRetentionSummary): Promise<void> {
     const control = this.moduleRef.get(ImportRunControlService, { strict: false });
     const closed = await RequestContextService.runIsolated(

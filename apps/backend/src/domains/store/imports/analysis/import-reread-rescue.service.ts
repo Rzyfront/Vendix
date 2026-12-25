@@ -231,7 +231,8 @@ export class ImportRereadRescueService {
         const rows = await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: table.id } });
         if (previous === undefined || rows !== table.row_count) {
           try {
-            await this.staging.prepareTable(run, table.id);
+            // A page already replaced may have left the document of the others.
+            await this.staging.prepareTable(run, table.id, undefined, []);
           } catch (error) {
             this.warn(run, `table=${table.id} not validated`, error);
             await this.staging.askTarget(run, table.id, undefined, table.target_key !== null);
