@@ -30,7 +30,12 @@ interface OrderLineRow {
   quantity: number;
   total_price: unknown;
   cancelled_at: Date | null;
-  refund_items: Array<{ quantity: number; refund_id?: number }>;
+  refund_items: Array<{
+    quantity: number;
+    refund_id?: number;
+    route_returned_quantity?: number | null;
+    created_at?: Date | null;
+  }>;
   /** What a route brought back uncharged (QUI-1376); see `readKeptLines`. */
   returned?: UndeliveredRow[];
 }
@@ -87,7 +92,12 @@ function readOrderLines(
       cancelled_at: true,
       refund_items: {
         where: { refunds: { state: { notIn: [...VOID_REFUND_STATES] } } },
-        select: { quantity: true, refund_id: true },
+        select: {
+          quantity: true,
+          refund_id: true,
+          route_returned_quantity: true,
+          created_at: true,
+        },
       },
       ...extra,
     },

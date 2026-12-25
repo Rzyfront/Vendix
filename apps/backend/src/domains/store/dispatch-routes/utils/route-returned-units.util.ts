@@ -158,6 +158,8 @@ function paidReturns(order: OrderRouteReturns) {
 export interface UndeliveredRow {
   /** El cliente las había pagado: un reembolso por unidades es de estas. */
   paid: boolean;
+  /** Cuándo volvieron: un reembolso anterior no puede ser de ellas. */
+  settled_at: Date | null;
   quantity: number;
   refund_amount: number;
   tax_amount: number;
@@ -186,6 +188,7 @@ export function undeliveredRows(
         ...(rows.get(line_id) ?? []),
         {
           paid: paid.has(stop),
+          settled_at: stop.settled_at ?? null,
           quantity: Number(item.dispatched_quantity),
           refund_amount: (cents(item.total_price) + adjust) / 100,
           tax_amount: Number(item.tax_amount ?? 0),
@@ -197,21 +200,65 @@ export function undeliveredRows(
   return rows;
 }
 
+/** Fila de reembolso de una línea, para saber de cuáles unidades es. */
+export interface RefundedRow {
+  quantity: unknown;
+  /** Las que la persona dijo que habían vuelto con la ruta. */
+  route_returned_quantity?: number | null;
+  created_at?: Date | null;
+}
+
+/**
+ * De cada reembolso, cuántas unidades son de las que volvieron con la ruta ya
+ * pagadas. Vale lo que se guardó al reembolsar. Sin ese dato (reembolsos viejos)
+ * son primero las de la ruta, si el reembolso es posterior a ella.
+ */
+export function routeUnitsRefunded(
+  returned: ReadonlyArray<{ settled_at?: Date | null; quantity: number }>,
+  refunds: ReadonlyArray<RefundedRow>,
+): number[] {
+  const time = (date: Date | null | undefined) => date?.getTime() ?? 0;
+  const taken = refunds.map(() => 0);
+  const order = refunds
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => time(a.row.created_at) - time(b.row.created_at));
+  let used = 0;
+  for (const { row, index } of order) {
+    const back = returned
+      .filter((r) => !row.created_at || time(r.settled_at) <= time(row.created_at))
+      .reduce((sum, r) => sum + r.quantity, 0);
+    taken[index] = Math.max(
+      0,
+      Math.min(row.route_returned_quantity ?? Infinity, Number(row.quantity), back - used),
+    );
+    used += taken[index];
+  }
+  return taken;
+}
+
 /**
  * Lo que salió de una línea: lo reembolsado más lo que volvió por la ruta sin
  * cobrarse. Lo que volvió ya pagado y luego se reembolsó son las MISMAS
  * unidades: se cuentan una vez.
  */
-export function mergeReturnedRows<R extends { quantity: unknown }>(
+export function mergeReturnedRows<R extends RefundedRow>(
   refunded: ReadonlyArray<R>,
   returned: ReadonlyArray<UndeliveredRow> = [],
 ): Array<R | UndeliveredRow> {
   const paid = returned.filter((row) => row.paid);
   const unpaid = returned.filter((row) => !row.paid);
   if (paid.length === 0) return [...refunded, ...unpaid];
-  const units = (rows: ReadonlyArray<{ quantity: unknown }>) =>
-    rows.reduce((sum, row) => sum + Number(row.quantity), 0);
-  if (units(refunded) < units(paid)) return [...paid, ...unpaid];
+  const units = (rows: ReadonlyArray<{ quantity: number }>) =>
+    rows.reduce((sum, row) => sum + row.quantity, 0);
+  const taken = routeUnitsRefunded(paid, refunded);
+  if (taken.reduce((sum, n) => sum + n, 0) < units(paid)) {
+    // Lo de la ruta sale completo; del reembolso, solo las que tenía el cliente.
+    return [
+      ...paid,
+      ...refunded.flatMap((row, i) => keptByCustomer(row, taken[i])),
+      ...unpaid,
+    ];
+  }
   // El reembolso no guarda los seriales que ya habían vuelto con la ruta.
   const serials = paid.map((row) => ({
     ...row,
@@ -222,10 +269,29 @@ export function mergeReturnedRows<R extends { quantity: unknown }>(
   return [...refunded, ...serials, ...unpaid];
 }
 
+/** La fila de reembolso sin las unidades que ya habían vuelto con la ruta. */
+function keptByCustomer<R extends RefundedRow>(row: R, by_route: number): R[] {
+  if (by_route === 0) return [row];
+  const quantity = Number(row.quantity);
+  const left = quantity - by_route;
+  if (left <= 0) return [];
+  const money = row as { refund_amount?: unknown; tax_amount?: unknown };
+  const share = (value: unknown) =>
+    value == null ? value : Math.round((cents(value) * left) / quantity) / 100;
+  return [
+    {
+      ...row,
+      quantity: left,
+      ...('refund_amount' in row ? { refund_amount: share(money.refund_amount) } : {}),
+      ...('tax_amount' in row ? { tax_amount: share(money.tax_amount) } : {}),
+    },
+  ];
+}
+
 /** Unidades de una línea que ya volvieron por la ruta. */
 export interface LineRouteReturns {
-  /** Pagadas: son las primeras que cubre un reembolso. */
-  paid: { restocked: number; discarded: number };
+  /** Pagadas, por parada: un reembolso posterior puede ser de ellas. */
+  paid: Array<{ settled_at: Date | null; restocked: number; discarded: number }>;
   /** Nunca pagadas: solo las alcanza un reembolso de toda la línea. */
   unpaid: { restocked: number; discarded: number };
 }
@@ -271,11 +337,20 @@ export async function loadRouteReturnedUnits(
       const line_id = orderLineOf(item, args.lines);
       if (line_id == null) continue;
       const line = units.get(line_id) ?? {
-        paid: { restocked: 0, discarded: 0 },
+        paid: [],
         unpaid: { restocked: 0, discarded: 0 },
       };
-      line[kind][item.return_disposition === 'discard' ? 'discarded' : 'restocked'] +=
-        Number(item.dispatched_quantity);
+      const quantity = Number(item.dispatched_quantity);
+      const discard = item.return_disposition === 'discard';
+      if (kind === 'paid') {
+        line.paid.push({
+          settled_at: stop.settled_at ?? null,
+          restocked: discard ? 0 : quantity,
+          discarded: discard ? quantity : 0,
+        });
+      } else {
+        line.unpaid[discard ? 'discarded' : 'restocked'] += quantity;
+      }
       units.set(line_id, line);
     }
   }
@@ -321,32 +396,78 @@ async function replacedReturnIds(
 
 /**
  * De las `quantity` unidades que se reembolsan ahora, cuántas ya volvieron por
- * la ruta. Orden: primero lo pagado que ya volvió, luego lo que tiene el
- * cliente y al final lo que nunca se cobró. `before` son las ya reembolsadas.
+ * la ruta. `asked` es lo que respondió la persona; sin respuesta, primero lo
+ * pagado que ya volvió, luego lo que tiene el cliente y al final lo que nunca se
+ * cobró. `before` son los reembolsos anteriores de la línea.
+ *
+ * `min` y `max` son las respuestas posibles: si son iguales no hay qué preguntar.
  */
 export function unitsBackByRoute(
   back: LineRouteReturns | undefined,
-  args: { sold: number; before: number; quantity: number },
-): { restocked: number; discarded: number } {
-  if (!back) return { restocked: 0, discarded: 0 };
-  const { paid, unpaid } = back;
-  const held = Math.max(
-    0,
-    args.sold - paid.restocked - paid.discarded - unpaid.restocked - unpaid.discarded,
-  );
-  const from = args.before;
-  const to = args.before + args.quantity;
-  let start = 0;
-  const overlap = (size: number) => {
-    const units = Math.max(0, Math.min(to, start + size) - Math.max(from, start));
-    start += size;
-    return units;
+  args: {
+    sold: number;
+    before: ReadonlyArray<RefundedRow>;
+    quantity: number;
+    asked?: number | null;
+  },
+): {
+  restocked: number;
+  discarded: number;
+  /** Pagadas y ya devueltas por la ruta, dentro de este reembolso. */
+  paid: number;
+  min: number;
+  max: number;
+} {
+  if (!back) return { restocked: 0, discarded: 0, paid: 0, min: 0, max: 0 };
+  const sum = (rows: ReadonlyArray<number>) => rows.reduce((total, n) => total + n, 0);
+  const paid = {
+    restocked: sum(back.paid.map((p) => p.restocked)),
+    discarded: sum(back.paid.map((p) => p.discarded)),
   };
-  const paid_restocked = overlap(paid.restocked);
-  const paid_discarded = overlap(paid.discarded);
-  overlap(held);
+  const never_paid = back.unpaid.restocked + back.unpaid.discarded;
+  const refunded = sum(args.before.map((row) => Number(row.quantity)));
+  const refunded_by_route = sum(
+    routeUnitsRefunded(
+      back.paid.map((p) => ({
+        settled_at: p.settled_at,
+        quantity: p.restocked + p.discarded,
+      })),
+      args.before,
+    ),
+  );
+  const held_and_unpaid = Math.max(
+    0,
+    args.sold - paid.restocked - paid.discarded - (refunded - refunded_by_route),
+  );
+  const held = Math.max(0, held_and_unpaid - never_paid);
+  const max = Math.max(
+    0,
+    Math.min(args.quantity, paid.restocked + paid.discarded - refunded_by_route),
+  );
+  const min = Math.min(max, Math.max(0, args.quantity - held));
+  const from_route =
+    args.asked == null ? max : Math.min(max, Math.max(min, args.asked));
+
+  /** Unidades de un grupo que caen entre las posiciones `from` y `to`. */
+  const overlap = (start: number, size: number, from: number, to: number) =>
+    Math.max(0, Math.min(to, start + size) - Math.max(from, start));
+  const to = refunded_by_route + from_route;
+  // Lo que tenía el cliente va antes de lo que nunca se cobró.
+  const rest_from = refunded - refunded_by_route;
+  const rest_to = rest_from + args.quantity - from_route;
+  const customers = Math.max(
+    0,
+    args.sold - paid.restocked - paid.discarded - never_paid,
+  );
   return {
-    restocked: paid_restocked + overlap(unpaid.restocked),
-    discarded: paid_discarded + overlap(unpaid.discarded),
+    restocked:
+      overlap(0, paid.restocked, refunded_by_route, to) +
+      overlap(customers, back.unpaid.restocked, rest_from, rest_to),
+    discarded:
+      overlap(paid.restocked, paid.discarded, refunded_by_route, to) +
+      overlap(customers + back.unpaid.restocked, back.unpaid.discarded, rest_from, rest_to),
+    paid: from_route,
+    min,
+    max,
   };
 }

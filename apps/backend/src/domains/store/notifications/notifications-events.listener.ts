@@ -494,11 +494,29 @@ export class NotificationsEventsListener {
     }
   }
 
+  /** Is the notice of this payment already in the bell? */
+  private async paymentNoticeSent(
+    event: { store_id: number; payment_id?: number | null },
+    type: 'payment_received' | 'installment_paid',
+  ): Promise<boolean> {
+    if (!event.payment_id) return false;
+    const sent = await this.global_prisma.notifications.findFirst({
+      where: {
+        store_id: event.store_id,
+        type,
+        data: { path: ['payment_id'], equals: event.payment_id },
+      },
+      select: { id: true },
+    });
+    return sent != null;
+  }
+
   @OnEvent('payment.received')
   async handlePaymentReceived(event: PaymentReceivedEvent) {
     const received = event.received_amount ?? event.amount;
     // Parada saldada solo con la retención del cliente: no entró dinero que avisar.
     if (event.source_type === 'dispatch_route' && !(Number(received) > 0)) return;
+    if (event.replayed && (await this.paymentNoticeSent(event, 'payment_received'))) return;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
@@ -506,7 +524,13 @@ export class NotificationsEventsListener {
       event.order_number
         ? `Pago de $${received} ${event.currency} para orden #${event.order_number}`
         : `Pago de $${received} ${event.currency}`,
-      { order_id: event.order_id, payment_method: event.payment_method },
+      {
+        order_id: event.order_id,
+        payment_method: event.payment_method,
+        ...(event.source_type === 'dispatch_route' && event.payment_id
+          ? { payment_id: event.payment_id }
+          : {}),
+      },
     );
 
     await this.notifyOrderCustomer(
@@ -779,7 +803,9 @@ export class NotificationsEventsListener {
     payment_id: number;
     amount: number;
     customer_id: number;
+    replayed?: boolean;
   }) {
+    if (event.replayed && (await this.paymentNoticeSent(event, 'installment_paid'))) return;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'installment_paid',

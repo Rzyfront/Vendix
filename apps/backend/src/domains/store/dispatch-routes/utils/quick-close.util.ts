@@ -185,6 +185,8 @@ export interface QuickCloseItemRow {
   /** Line value, and the part of it that comes back. */
   total: number;
   undelivered_amount: number;
+  /** Serials of the line; missing when it has none. */
+  serials?: Array<{ id: number; serial_number: string }>;
 }
 
 export interface QuickCloseRow {

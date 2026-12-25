@@ -7,6 +7,12 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
+import { StoreContextRunner } from '@common/context/store-context-runner.service';
+import { AccountsReceivableService } from '../../accounts-receivable/accounts-receivable.service';
+import { ArEventsListener } from '../../accounts-receivable/listeners/ar-events.listener';
+import { CommissionCalculatorService } from '../../commissions/services/commission-calculator.service';
+import { CommissionEventsListener } from '../../commissions/services/commission-events.listener';
+import { NotificationsEventsListener } from '../../notifications/notifications-events.listener';
 import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchFulfillmentListener } from '../../dispatch-notes/listeners/dispatch-fulfillment.listener';
 import { DispatchNoteEventsListener } from '../../dispatch-notes/listeners/dispatch-note-events.listener';
@@ -23,6 +29,7 @@ import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import type { QuickCloseStopDto } from '../dto/quick-close.dto';
 import { CashSettlementService } from './cash-settlement.service';
+import { RouteEffectsJob } from './route-effects.job';
 import { RouteFlowService } from './route-flow.service';
 
 /**
@@ -131,6 +138,30 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
   on('dispatch_note.delivered', (e) => notes.handleDelivered(e));
   on('dispatch_note.delivered', (e) => fulfillment.handleFulfillmentChange(e));
   on('dispatch_note.received', (e) => notes.handleReceived(e));
+  const commissions = new CommissionEventsListener(
+    new CommissionCalculatorService(prisma),
+    events,
+  );
+  const receivables = new ArEventsListener(
+    new AccountsReceivableService(prisma, events, {} as any, {} as any),
+    prisma,
+  );
+  const bell = new NotificationsEventsListener(
+    {
+      createAndBroadcast: (store_id: number, type: any, title: string, body: string, data: any) =>
+        db.notifications.create({ data: { store_id, type, title, body, data } }),
+    } as any,
+    globalPrisma,
+    {} as any,
+    {} as any,
+    {} as any,
+    events,
+    {} as any,
+  );
+  on('payment.received', (e) => commissions.handlePaymentReceived(e));
+  on('payment.received', (e) => bell.handlePaymentReceived(e));
+  on('installment_payment.received', (e) => receivables.handleInstallmentPaymentReceived(e));
+  on('installment_payment.received', (e) => bell.handleInstallmentPaymentReceived(e));
   events.onAny((name, payload) => {
     emitted.push({ name: String(name), payload });
   });
@@ -393,7 +424,8 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       if (typeof value.toFixed === 'function') return Number(value).toFixed(2);
       return Object.fromEntries(
         Object.entries(value)
-          .filter(([k]) => !/^id$|_id$|_ids$|_number$|^correlation_key$/.test(k))
+          // La nota de efectos es interna: dice lo mismo por otro camino.
+          .filter(([k]) => !/^effects$|^id$|_id$|_ids$|_number$|^correlation_key$/.test(k))
           .map(([k, v]) => [k, comparable(v)]),
       );
     }
@@ -1015,7 +1047,7 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       ]);
     });
 
-    it('con datáfono pendiente dice cuánto cobrar de verdad y no toca ese pago', async () => {
+    it('con datáfono pendiente dice cuánto cobrar y baja ese pago por lo que volvió', async () => {
       const lines: Array<[number, number]> = [[5, 20_000]];
       const shop = await openRoute([
         { order: 'a', lines, terminal: true }, // vuelven 2 de 5
@@ -1056,20 +1088,125 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
           s.delivered_amount, s.card_due_amount, s.card_undiscounted, s.refund_due, s.already_paid,
         ]),
       ).toEqual([
-        [60_000, 60_000, 40_000, 0, 0],
+        [60_000, 60_000, 0, 0, 0],
         [100_000, 100_000, 0, 0, 0],
         [0, 0, 100_000, 0, 0],
-        [20_000, 0, 70_000, 10_000, 30_000],
+        [20_000, 0, 0, 10_000, 30_000],
         [0, 0, 60_000, 0, 0],
         [40_000, 10_000, 0, 0, 30_000],
-        [80_000, 80_000, 20_000, 0, 0],
+        [80_000, 80_000, 0, 0, 0],
       ]);
       expect(preview.summary.expected_total).toBe(0);
-      // El aviso es cierto: el pago de la orden sigue pendiente por el total.
-      const pending = await db.payments.findMany({
-        where: { order_id: shop.orderIds[0] },
+      const terminal = async (order: number) =>
+        (
+          await db.payments.findMany({
+            where: {
+              order_id: shop.orderIds[order],
+              store_payment_method_id: { not: null },
+            },
+          })
+        ).map((p) => [p.state, Number(p.amount)]);
+      expect(await terminal(0)).toEqual([['pending', 60_000]]);
+      expect(await terminal(1)).toEqual([['pending', 100_000]]);
+      // Rechazada: puede volver a salir, así que se sigue debiendo.
+      expect(await terminal(2)).toEqual([['pending', 100_000]]);
+      // El abono cubre lo entregado: no queda nada por cobrar.
+      expect(await terminal(3)).toEqual([['cancelled', 0]]);
+      expect(await terminal(5)).toEqual([['pending', 80_000]]);
+    });
+
+    /** «Registrar pago» de la orden con datáfono; sin monto, el que se debe. */
+    const chargeCard = async (shop: Shop, order_id: number, amount?: number) => {
+      const method = await db.store_payment_methods.findFirstOrThrow({
+        where: {
+          store_id: shop.storeId,
+          system_payment_method: { type: 'voucher' },
+        },
       });
-      expect(pending.map((p) => [p.state, Number(p.amount)])).toEqual([['pending', 100_000]]);
+      const shipping = await db.shipping_methods.create({
+        data: { store_id: shop.storeId, name: 'Propio', type: 'own_fleet' },
+      });
+      await db.orders.update({
+        where: { id: order_id },
+        data: { shipping_method_id: shipping.id },
+      });
+      return asStaff(shop, () =>
+        orderFlow.payOrder(order_id, {
+          store_payment_method_id: method.id,
+          payment_type: 'direct',
+          ...(amount === undefined ? {} : { amount }),
+        } as never),
+      );
+    };
+    const paidOf = async (order_id: number) => {
+      const order = await db.orders.findUniqueOrThrow({
+        where: { id: order_id },
+        include: { payments: true },
+      });
+      return {
+        paid: Number(order.total_paid),
+        balance: Number(order.remaining_balance),
+        payments: order.payments.map((p) => [p.state, Number(p.amount)]),
+      };
+    };
+
+    it.each(['rápido', 'detallado'])(
+      'cierre %s: con datáfono se cobra y se asienta solo lo entregado',
+      async (kind) => {
+        const shop = await openRoute([
+          { order: 'a', lines: [[5, 20_000]], terminal: true },
+        ]);
+        const back = { 0: { action: 'deliver' as const, back: [2] } };
+        if (kind === 'rápido') await closeFast(shop, back);
+        else {
+          await asStaff(shop, () =>
+            routes.settleStop(shop.routeId, shop.stopIds[0], {
+              result: 'partial',
+              collected_amount: 0,
+              change_amount: 0,
+              payment_method: 'prepaid',
+              partial_items: [
+                {
+                  dispatch_note_item_id: shop.itemIds[0][0],
+                  undelivered_quantity: 2,
+                  reason: 'rejected_by_customer',
+                  disposition: 'restock',
+                },
+              ],
+            }),
+          );
+        }
+        await drain();
+        emitted.length = 0;
+        await chargeCard(shop, shop.orderIds[0]);
+        await drain();
+        expect(await paidOf(shop.orderIds[0])).toEqual({
+          paid: 60_000,
+          balance: 0,
+          payments: [['succeeded', 60_000]],
+        });
+        const [sale] = emitted.filter((e) => e.name === 'payment.received');
+        expect(Number(sale.payload.amount)).toBe(60_000);
+        expect(Number(sale.payload.subtotal_amount)).toBe(60_000);
+        // Ya está pagada: no se le puede cobrar lo que volvió.
+        await expect(chargeCard(shop, shop.orderIds[0])).rejects.toThrow();
+      },
+    );
+
+    it('rechazada una de dos remisiones, se registra lo cobrado y queda debiendo la otra', async () => {
+      const shop = await openRoute([
+        { order: 'a', lines: [[1, 60_000]], terminal: true },
+        { order: 'a', lines: [[1, 40_000]], product: 1 },
+      ]);
+      await closeFast(shop, { 0: { action: 'reject' } });
+      await drain();
+      await chargeCard(shop, shop.orderIds[0], 40_000);
+      await drain();
+      expect(await paidOf(shop.orderIds[0])).toEqual({
+        paid: 40_000,
+        balance: 60_000,
+        payments: [['succeeded', 40_000]],
+      });
     });
 
     it('con abono y dos remisiones, rechazar una avisa lo que la otra cobra de más', async () => {
@@ -1148,6 +1285,230 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
         data: { order_id: shop.orderIds[0], amount: 50, state: 'completed', requested_at: new Date() },
       });
       expect((await money(shop, {})).map(([refund]) => refund)).toEqual([0, 30, 0, 0, 0]);
+    });
+  });
+
+  /**
+   * Como encargado de despacho, quiero que un reinicio del servidor justo al
+   * cerrar la ruta no deje cobros, inventario ni devoluciones a medias.
+   *
+   * El corte se simula con una promesa que nunca termina: lo que seguía en ese
+   * proceso no llega a correr. La ruta retomada debe quedar igual que otra que
+   * cerró sin corte, y un segundo repaso no debe cambiar nada.
+   */
+  describe('el servidor se reinicia después de guardar el cierre', () => {
+    const job = new RouteEffectsJob(globalPrisma, new StoreContextRunner(globalPrisma), routes);
+    const MINUTE = 60_000;
+    let clock = Date.now();
+    const sweep = async () => {
+      clock += 16 * MINUTE;
+      await job.run(new Date(clock));
+      await drain();
+    };
+
+    /** Comisión de $100 por recaudo y la cartera de la venta a cuotas. */
+    async function openShop() {
+      const shop = await openRoute(SEEDS);
+      await db.commission_rules.create({
+        data: {
+          store_id: shop.storeId,
+          name: 'Por recaudo',
+          rule_type: 'custom',
+          conditions: {},
+          commission_type: 'fixed',
+          value: 100,
+        },
+      });
+      await db.accounts_receivable.create({
+        data: {
+          store_id: shop.storeId,
+          organization_id: organizationId,
+          customer_id: customerId,
+          source_type: 'credit_sale',
+          source_id: shop.orderIds[5],
+          original_amount: 100_000,
+          balance: 100_000,
+          issue_date: new Date('2026-12-24'),
+          due_date: new Date('2027-01-24'),
+        },
+      });
+      await settleFirst(shop);
+      return shop;
+    }
+
+    /** Lo que mira la persona, más comisión, cartera y campana. */
+    async function everything(shop: Shop) {
+      const store = { where: { store_id: shop.storeId } };
+      return {
+        ...(await snapshot(shop)),
+        commissions: sorted(await db.commission_calculations.findMany(store)),
+        receivables: sorted(
+          await db.accounts_receivable.findMany({ ...store, include: { ar_payments: true } }),
+        ),
+        bell: sorted(await db.notifications.findMany(store)),
+      };
+    }
+
+    /** Los avisos distintos: contabilidad reconoce los repetidos por su llave. */
+    const distinctEvents = () => [
+      ...new Set(
+        eventsSeen().map((row) => {
+          const { replayed: _, ...event } = JSON.parse(row);
+          // Postgres devuelve la venta guardada con las llaves en otro orden.
+          return JSON.stringify(Object.entries(event).sort(([a], [b]) => (a < b ? -1 : 1)));
+        }),
+      ),
+    ];
+
+    const pending = (shop: Shop) =>
+      db.dispatch_route_stop_history.count({
+        where: {
+          stop: { route_id: shop.routeId },
+          metadata: { path: ['effects', 'state'], equals: 'pending' },
+        },
+      });
+
+    let control: Awaited<ReturnType<typeof everything>>;
+    let controlEvents: string[];
+    beforeAll(async () => {
+      emitted = [];
+      const shop = await openShop();
+      await closeFast(shop, DECISIONS, -2_000);
+      await drain();
+      control = await everything(shop);
+      controlEvents = distinctEvents();
+      expect(await pending(shop)).toBe(0);
+      expect(control.commissions.length).toBeGreaterThan(8);
+      expect(control.receivables[0]).toContain('30000.00');
+    });
+
+    /** Cierra y «apaga el servidor» cuando `target.method` se llama la vez `nth`. */
+    async function closeAndDie(shop: Shop, target: any, method: string, nth: number, match?: string) {
+      const original = target[method].bind(target);
+      let calls = 0;
+      let died!: () => void;
+      const death = new Promise<void>((resolve) => (died = resolve));
+      const spy = jest.spyOn(target, method).mockImplementation((...args: any[]) => {
+        if (match && args[0] !== match) return original(...args);
+        calls += 1;
+        if (calls < nth) return original(...args);
+        died();
+        return new Promise(() => undefined);
+      });
+      void closeFast(shop, DECISIONS, -2_000);
+      await death;
+      spy.mockRestore();
+      // Los listeners de ese proceso murieron con él.
+      running = [];
+    }
+
+    it.each<[string, () => [any, string, number, string?]]>([
+      ['sin aplicar nada', () => [routes, 'runQuickCloseEffects', 1]],
+      ['con un pago guardado sin avisar', () => [cash, 'emitPaymentReceived', 2]],
+      ['con la cuota pagada y sin avisar', () => [cash, 'emitPaymentReceived', 4]],
+      ['con la retención sin anotar', () => [cash, 'emitWithholding', 1]],
+      ['con el inventario afuera y sin su costo', () => [notes, 'emitAndWait', 3]],
+      ['con las paradas listas y sin terminar el cierre', () => [routes, 'emitCloseSideEffects', 1]],
+      [
+        'con una devolución en bodega y sin su asiento',
+        () => [notes, 'emitAndWait', 1, 'dispatch_note.accounting.received'],
+      ],
+    ])('%s: el repaso termina lo que faltó y no repite nada', async (_name, cut) => {
+      const shop = await openShop();
+      emitted = [];
+      const [target, method, nth, match] = cut();
+      await closeAndDie(shop, target, method, nth, match);
+      expect(await pending(shop)).toBeGreaterThan(0);
+
+      await sweep();
+      expect(await pending(shop)).toBe(0);
+      expect(await everything(shop)).toEqual(control);
+      const events = distinctEvents();
+      // Cada recaudo sale con su pago: así contabilidad no lo asienta dos veces.
+      expect(
+        emitted
+          .filter((e) => e.name === 'payment.received' && e.payload.replayed)
+          .every((e) => e.payload.payment_id != null),
+      ).toBe(true);
+
+      emitted = [];
+      await sweep();
+      expect(emitted).toEqual([]);
+      expect(await everything(shop)).toEqual(control);
+      expect(events.filter((e) => !controlEvents.includes(e))).toEqual([]);
+    });
+
+    it('parada por parada: lo liquidado y el cierre también se retoman', async () => {
+      const shop = await openRoute([{ order: 'a', lines: [[3, 10_000]] }]);
+      const effects = jest.spyOn(routes as any, 'emitSettleSideEffects').mockResolvedValue(false);
+      await asStaff(shop, () =>
+        routes.settleStop(shop.routeId, shop.stopIds[0], {
+          result: 'partial',
+          collected_amount: 20_000,
+          change_amount: 0,
+          payment_method: 'cash',
+          partial_items: [
+            {
+              dispatch_note_item_id: shop.itemIds[0][0],
+              undelivered_quantity: 1,
+              reason: 'rejected_by_customer',
+              disposition: 'restock',
+            },
+          ],
+          partial_collection_mode: 'delivered_only',
+        } as any),
+      );
+      effects.mockRestore();
+      const closing = jest.spyOn(routes as any, 'emitCloseSideEffects').mockResolvedValue(undefined);
+      await asStaff(shop, () =>
+        routes.close(shop.routeId, {
+          declared_cash: 20_000,
+          cash_register_session_id: shop.sessionId,
+        }),
+      );
+      closing.mockRestore();
+      expect(await db.payments.count({ where: { order_id: shop.orderIds[0] } })).toBe(0);
+
+      // Recién guardado lo sigue haciendo el servidor: el repaso espera.
+      await job.run(new Date());
+      expect(await db.payments.count({ where: { order_id: shop.orderIds[0] } })).toBe(0);
+
+      // Dos procesos a la vez: solo uno toma la ruta.
+      clock += 16 * MINUTE;
+      await Promise.all([job.run(new Date(clock)), job.run(new Date(clock))]);
+      await drain();
+
+      const order = await db.orders.findUniqueOrThrow({
+        where: { id: shop.orderIds[0] },
+        include: { payments: true },
+      });
+      expect(order).toMatchObject({ state: 'finished' });
+      expect(order.payments.map((p) => Number(p.amount))).toEqual([20_000]);
+      expect(Number(order.remaining_balance)).toBe(0);
+      const levels = await db.stock_levels.findMany({
+        where: { products: { store_id: shop.storeId } },
+        orderBy: { id: 'asc' },
+      });
+      // Salieron 3 y volvió 1.
+      expect(Number(levels[0].quantity_on_hand)).toBe(998);
+    });
+
+    it('si la orden se canceló antes del repaso, no le registra el recaudo', async () => {
+      const shop = await openRoute([{ order: 'a', lines: [[1, 10_000]] }]);
+      const effects = jest.spyOn(routes as any, 'emitSettleSideEffects').mockResolvedValue(false);
+      await asStaff(shop, () =>
+        routes.settleStop(shop.routeId, shop.stopIds[0], {
+          result: 'delivered',
+          collected_amount: 10_000,
+          change_amount: 0,
+          payment_method: 'cash',
+        }),
+      );
+      effects.mockRestore();
+      await db.orders.update({ where: { id: shop.orderIds[0] }, data: { state: 'cancelled' } });
+      await sweep();
+      expect(await db.payments.count({ where: { order_id: shop.orderIds[0] } })).toBe(0);
+      expect(await pending(shop)).toBe(0);
     });
   });
 

@@ -1083,6 +1083,10 @@ jobs:
           src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
           src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
           src/domains/store/dispatch-routes/utils/route-stop-calc.spec.ts
+          src/domains/store/dispatch-routes/utils/card-terminal-due.spec.ts
+          src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
+          src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
+          src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
           src/domains/store/commissions/services/commission-events.listener.spec.ts
           src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
@@ -1430,6 +1434,7 @@ jobs:
           --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.component.spec.ts'
           --include='**/orders/pages/order-details/order-seller.util.spec.ts'
           --include='**/orders/services/order-ticket.service.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
