@@ -35,6 +35,7 @@ import {
 import { FiscalAuditService } from './fiscal-audit.service';
 import { FiscalRulesService } from './fiscal-rules.service';
 import { PlatformOrgService } from '@common/services/platform-org.service';
+import { LOCKED_DECLARATION_STATUSES } from './fiscal-declaration-status.util';
 import { loadPlatformSupportDocuments } from './platform-support-documents.util';
 import {
   BLOCKED_FORMAT_NOTICE,
@@ -60,13 +61,6 @@ interface PreparedDeclarationCalculation {
   period: ReturnType<typeof resolveFiscalPeriodRange>;
   calculation: DeclarationCalculation;
 }
-
-const LOCKED_DECLARATION_STATUSES: tax_declaration_status_enum[] = [
-  'approved',
-  'submitted',
-  'accepted',
-  'paid',
-];
 
 const DEFAULT_FISCAL_JURISDICTION_KEY = 'CO-DIAN';
 
