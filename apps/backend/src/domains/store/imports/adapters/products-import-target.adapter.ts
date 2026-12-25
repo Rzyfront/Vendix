@@ -259,6 +259,9 @@ export const PRODUCTS_PRICE_CHANGE_WARN_RATIO = 0.5;
 /** Writer chunk (same as the legacy handler). */
 const WRITER_CHUNK = 100;
 
+/** Parent SKUs per query: a whole table may name more than the 32.767 parameters Postgres takes. */
+const PARENT_LOOKUP_CHUNK = 5_000;
+
 /** Variant axis columns (one variant per value; «S; M; L» splits on ; and |). */
 const VARIANT_AXIS_FIELDS = ['variant_size', 'variant_color', 'variant_diameter', 'variant_material'] as const;
 const VARIANT_ATTR_INDEXES = [1, 2, 3] as const;
@@ -1010,13 +1013,18 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     ];
     const out = new Map<string, StoreProductRef>();
     if (skus.length === 0) return out;
-    const found = (await this.prisma.products.findMany({
-      where: {
-        state: { not: 'archived' },
-        OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })),
-      },
-      select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
-    })) as StoreProductRow[];
+    const found: StoreProductRow[] = [];
+    for (let i = 0; i < skus.length; i += PARENT_LOOKUP_CHUNK) {
+      found.push(
+        ...((await this.prisma.products.findMany({
+          where: {
+            state: { not: 'archived' },
+            OR: skus.slice(i, i + PARENT_LOOKUP_CHUNK).map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })),
+          },
+          select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
+        })) as StoreProductRow[]),
+      );
+    }
     for (const p of found) {
       const sku = keyValue(p.sku);
       if (sku && !out.has(sku)) {
