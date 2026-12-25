@@ -4969,6 +4969,7 @@ export class RefundFlowService {
           isFullRefund &&
           REFUNDABLE_STATES.includes(order.state);
         // El dinero ya salió: sin desglose se cierra igual y su asiento queda por revisar.
+        // Si lo que falló fue la base, la transacción ya no sirve: no se cierra y se puede repetir.
         const notSplit = (error: unknown): null => {
           this.logger.error(`Refund #${refundId}: its sale could not be split: ${errorText(error)}`);
           return null;

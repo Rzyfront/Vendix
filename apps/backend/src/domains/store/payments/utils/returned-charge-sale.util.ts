@@ -1,10 +1,14 @@
 import { Prisma } from '@prisma/client';
-import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
+import { buildTaxBreakdown, scaleBreakdownToTotal } from '@common/interfaces/tax-breakdown.interface';
 import {
   REFUND_TIP_KEY,
   UNBOOKED_REFUND_KEY,
 } from '../../accounting/auto-entries/manual-refund-accounting.util';
-import { COMPLETED_REFUNDS_NET_SELECT, isTipOnlyRefund } from '../../orders/shared/refund-cancelled-lines.util';
+import {
+  COMPLETED_REFUNDS_NET_SELECT,
+  isShippingOnlyRefund,
+  isTipOnlyRefund,
+} from '../../orders/shared/refund-cancelled-lines.util';
 import {
   proportionalShippingTaxCents,
   prorateShippingTaxRefundCents,
@@ -12,45 +16,31 @@ import {
 import { getPaidTowardSale } from '../services/payment-validator.service';
 import { customerCreditAmount, fromCents, toCents } from './credit-payment-legs.util';
 import {
-  type PaymentReceivedSaleFields,
   readRecognizedSale,
   resolvePaymentReceivedSaleFields,
   saleShareMatches,
   unbookedPaymentAmount,
 } from './payment-sale-share.util';
 import { settledPaymentAmount, type SettledPaymentRow } from './payment-settled-amount.util';
+import {
+  type Cents,
+  RETURNED_CHARGE_KEY,
+  type ReturnedChargeSale,
+  type ReturnedSaleParts,
+  UNTYPED,
+  centsOf,
+  centsOfParts,
+  isValid,
+  minus,
+  partsOf,
+  plus,
+  readReturnedCharge,
+  slice,
+  takeFrom,
+  total,
+} from './returned-charge-parts.util';
 
-/** QUI-1397 — clave de `refunds.gateway_response` con el `ReturnedChargeSale`. */
-export const RETURNED_CHARGE_KEY = 'returned_charge';
-
-/** Parte de la venta que lleva un monto. `subtotal` y `shipping`, sin impuesto. */
-export interface ReturnedSaleParts {
-  amount: number;
-  subtotal: number;
-  tax_amount: number;
-  tax_breakdown: TaxBreakdownItem[];
-  shipping: number;
-  tip_amount: number;
-}
-
-/** Lo que devolvió un reembolso sin productos, para su asiento. */
-export interface ReturnedChargeSale extends ReturnedSaleParts {
-  payment_id: number;
-  /** El pedido vuelve a deber este valor: se cobrará otra vez. */
-  left_debt: boolean;
-  /**
-   * Al cerrar la venta: lo que ya se debía por devoluciones anteriores (sin
-   * propina), que tampoco se cobrará.
-   */
-  uncollected?: ReturnedSaleParts;
-}
-
-export function readReturnedCharge(gateway_response: unknown): ReturnedChargeSale | null {
-  const saved = (gateway_response as Record<string, unknown> | null | undefined)?.[
-    RETURNED_CHARGE_KEY
-  ];
-  return saved && typeof saved === 'object' ? (saved as ReturnedChargeSale) : null;
-}
+export { type ReturnedChargeSale, readReturnedCharge } from './returned-charge-parts.util';
 
 interface RefundRow {
   id: number;
@@ -78,73 +68,6 @@ export function returnsChargeOnly(refund: Omit<RefundRow, 'id' | 'order_id' | 'a
     )
   );
 }
-
-/** Centavos por concepto; los impuestos, por tipo (`tax:`). */
-type Cents = Record<string, number>;
-const UNTYPED = 'tax:';
-
-function centsOf(sale: PaymentReceivedSaleFields): Cents {
-  const cents: Cents = {
-    subtotal: toCents(sale.subtotal_amount) - toCents(sale.discount_amount),
-    shipping: toCents(sale.shipping_amount),
-    tip: toCents(sale.tip_amount),
-  };
-  const rows = sale.tax_breakdown ?? [];
-  const typed = rows.reduce((sum, row) => sum + toCents(row.tax_amount), 0);
-  if (rows.length && typed === toCents(sale.tax_amount)) {
-    for (const row of rows) {
-      const key = `${UNTYPED}${row.tax_type}`;
-      cents[key] = (cents[key] ?? 0) + toCents(row.tax_amount);
-    }
-  } else if (toCents(sale.tax_amount) > 0) {
-    cents[UNTYPED] = toCents(sale.tax_amount);
-  }
-  return cents;
-}
-
-const total = (cents: Cents) => Object.values(cents).reduce((sum, value) => sum + value, 0);
-
-function minus(a: Cents, b: Cents): Cents {
-  return Object.fromEntries(
-    [...new Set([...Object.keys(a), ...Object.keys(b)])].map((key) => [
-      key,
-      (a[key] ?? 0) - (b[key] ?? 0),
-    ]),
-  );
-}
-
-function partsOf(cents: Cents): ReturnedSaleParts {
-  const taxes = Object.entries(cents).filter(([key, value]) => key.startsWith(UNTYPED) && value > 0);
-  return {
-    amount: fromCents(total(cents)),
-    subtotal: fromCents(cents.subtotal ?? 0),
-    tax_amount: fromCents(taxes.reduce((sum, [, value]) => sum + value, 0)),
-    tax_breakdown: taxes
-      .filter(([key]) => key !== UNTYPED)
-      .map(([key, value]) => ({
-        tax_type: key.slice(UNTYPED.length) as TaxBreakdownItem['tax_type'],
-        tax_amount: fromCents(value),
-      })),
-    shipping: fromCents(cents.shipping ?? 0),
-    tip_amount: fromCents(cents.tip ?? 0),
-  };
-}
-
-/** Parte de `whole` que ocupan `value` centavos después de `prior`; Σ partes = todo. */
-function slice(whole: Cents, prior: number, value: number): Cents {
-  const base = total(whole);
-  const upTo = (key: string, cents: number) =>
-    Math.round(((whole[key] ?? 0) * Math.min(cents, base)) / base);
-  const part = Object.fromEntries(
-    Object.keys(whole)
-      .filter((key) => key !== 'subtotal')
-      .map((key) => [key, upTo(key, prior + value) - upTo(key, prior)]),
-  );
-  return { ...part, subtotal: value - total(part) };
-}
-
-const isValid = (cents: Cents, value: number) =>
-  total(cents) === value && Object.values(cents).every((part) => part >= 0);
 
 /** Lo que el pedido debe y la venta que asentaría su cobro. */
 export interface OwedSale {
@@ -181,25 +104,149 @@ export async function readOwedSale(
   return { cents, sale: saleShareMatches(sale, amount) ? centsOf(sale) : null };
 }
 
-/** La venta completa de la orden, o la que reconoció el cobro si ya no tiene total. */
-async function wholeSale(
+/** La venta completa de la orden, como está hoy. `null`: ya no tiene total. */
+async function orderSale(
   tx: Prisma.TransactionClient,
   order: { id: number; grand_total: unknown },
-  payment: { amount: unknown; withheld_amount?: unknown; gateway_response: unknown } | undefined,
 ): Promise<Cents | null> {
   const amount = fromCents(toCents(order.grand_total));
-  if (amount > 0) {
-    const sale = await resolvePaymentReceivedSaleFields(
-      { orders: tx.orders, payments: { findMany: async () => [] } },
-      { order_id: order.id, payment_id: 0, amount },
+  if (amount <= 0) return null;
+  const sale = await resolvePaymentReceivedSaleFields(
+    { orders: tx.orders, payments: { findMany: async () => [] } },
+    { order_id: order.id, payment_id: 0, amount },
+  );
+  return saleShareMatches(sale, amount) ? centsOf(sale) : null;
+}
+
+const SETTLE_SELECT = {
+  id: true,
+  state: true,
+  payment_form: true,
+  active_financial_split_id: true,
+  grand_total: true,
+  tax_amount: true,
+  tip_amount: true,
+  shipping_cost: true,
+  shipping_tax_amount: true,
+  shipping_tax_type: true,
+  order_items: { select: { order_item_taxes: { select: { tax_amount: true } } } },
+  payments: {
+    select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+  },
+  refunds: {
+    where: { state: 'completed' },
+    orderBy: { id: 'asc' },
+    select: {
+      id: true, state: true, amount: true, payment_id: true, notes: true, gateway_response: true,
+      subtotal_refund: true, tax_refund: true, shipping_refund: true,
+      refund_items: {
+        select: {
+          refund_amount: true,
+          tax_amount: true,
+          order_items: {
+            select: {
+              cancelled_at: true,
+              order_item_taxes: { select: { tax_type: true, tax_amount: true } },
+            },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ordersSelect;
+type SettledOrder = Prisma.ordersGetPayload<{ select: typeof SETTLE_SELECT }>;
+type SettledRefund = SettledOrder['refunds'][number];
+
+/** Un reembolso de productos quitados antes de entregar: ya no están en el total. */
+const leftOrder = (row: SettledRefund) => {
+  const items = row.refund_items.filter((item) => item.order_items?.cancelled_at);
+  const sum = (key: 'refund_amount' | 'tax_amount') =>
+    items.reduce((acc, item) => acc + toCents(item[key]), 0);
+  return { amount: sum('refund_amount'), tax: sum('tax_amount') };
+};
+
+/** Lo que un reembolso con desglose se llevó de la venta que hoy tiene la orden. */
+function partsOfRow(
+  order: SettledOrder,
+  row: SettledRefund,
+  whole: Cents,
+  priorShipping: readonly number[],
+): Cents {
+  const gone = leftOrder(row);
+  const tax = toCents(row.tax_refund) - gone.tax;
+  const shipping = toCents(row.shipping_refund);
+  const shippingTax = prorateShippingTaxRefundCents(
+    toCents(order.shipping_cost), toCents(order.shipping_tax_amount), priorShipping, shipping,
+  );
+  const untyped = UNTYPED in whole;
+  let typed: Cents = {};
+  for (const item of row.refund_items) {
+    if (untyped || item.order_items?.cancelled_at) continue;
+    const taxes = scaleBreakdownToTotal(
+      buildTaxBreakdown(item.order_items?.order_item_taxes ?? []),
+      Number(item.tax_amount ?? 0),
     );
-    if (saleShareMatches(sale, amount)) return centsOf(sale);
+    typed = taxes.reduce(
+      (acc, { tax_type, tax_amount }) => plus(acc, { [`${UNTYPED}${tax_type}`]: toCents(tax_amount) }),
+      typed,
+    );
   }
-  const recognized = payment
-    ? readRecognizedSale(payment.gateway_response, settledPaymentAmount(payment as SettledPaymentRow))
-    : null;
-  const cents = recognized && centsOf(recognized);
-  return cents && total(cents) > 0 ? cents : null;
+  // Sin líneas (una cancelación) o sin su impuesto: en la proporción de la venta.
+  if (total(typed) === 0) {
+    typed = Object.fromEntries(Object.entries(whole).filter(([key]) => key.startsWith(UNTYPED)));
+  }
+  const productTax: Cents =
+    tax <= 0
+      ? {}
+      : untyped || total(typed) === 0
+        ? { [UNTYPED]: tax }
+        : slice(typed, 0, tax);
+  return [
+    productTax,
+    shippingTax > 0
+      ? { [untyped ? UNTYPED : `${UNTYPED}${order.shipping_tax_type ?? 'iva'}`]: shippingTax }
+      : {},
+  ].reduce((acc, part) => plus(acc, part), {
+    subtotal: toCents(row.subtotal_refund) - (gone.amount - gone.tax),
+    shipping: shipping - shippingTax,
+    tip: Math.max(
+      toCents(row.amount) - toCents(row.subtotal_refund) - toCents(row.tax_refund) - shipping,
+      0,
+    ),
+  });
+}
+
+/**
+ * Lo que queda por devolver de cada concepto: la venta, menos lo que se llevaron los
+ * reembolsos de productos, envío o propina, menos lo que el pedido ya debe (`owed`).
+ * Sin saldo propio (a crédito o cuenta dividida) nada se cobra otra vez: cuenta cada
+ * devolución anterior.
+ */
+function leftToReturn(
+  order: SettledOrder,
+  others: readonly SettledRefund[],
+  whole: Cents,
+  owed: Cents | null,
+): Cents {
+  const priorShipping: number[] = [];
+  let left = owed ? minus(whole, owed) : whole;
+  for (const row of others) {
+    const itemized =
+      row.refund_items.length > 0 ||
+      isShippingOnlyRefund(row) ||
+      isTipOnlyRefund(row, order.tip_amount);
+    if (itemized || !owed) {
+      const saved = readReturnedCharge(row.gateway_response);
+      const parts = saved
+        ? centsOfParts(saved)
+        : itemized || !returnsChargeOnly(row)
+          ? partsOfRow(order, row, whole, priorShipping)
+          : slice(whole, 0, toCents(row.amount));
+      left = minus(left, parts);
+    }
+    if (toCents(row.shipping_refund) > 0) priorShipping.push(toCents(row.shipping_refund));
+  }
+  return left;
 }
 
 /**
@@ -210,6 +257,8 @@ async function wholeSale(
  *    sigue siendo la misma y los reportes no la restan.
  *  - Si no, la venta se devolvió: escribe también las columnas del reembolso, como
  *    `flow/refund`, para que reportes e impuestos digan lo mismo que los libros.
+ *
+ * `null`: no se sabe qué impuesto devolvió. No se inventa: su asiento queda por revisar.
  */
 export async function settleReturnedCharge(
   tx: Prisma.TransactionClient,
@@ -218,34 +267,14 @@ export async function settleReturnedCharge(
 ): Promise<ReturnedChargeSale | null> {
   const order = await tx.orders.findUnique({
     where: { id: refund.order_id },
-    select: {
-      id: true,
-      state: true,
-      payment_form: true,
-      active_financial_split_id: true,
-      grand_total: true,
-      tip_amount: true,
-      shipping_cost: true,
-      shipping_tax_amount: true,
-      payments: { select: { id: true, amount: true, withheld_amount: true, gateway_response: true } },
-      refunds: {
-        where: { state: 'completed' },
-        orderBy: { id: 'asc' },
-        select: {
-          id: true, amount: true, payment_id: true, notes: true, gateway_response: true,
-          subtotal_refund: true, tax_refund: true, shipping_refund: true,
-          refund_items: { select: { id: true } },
-        },
-      },
-    },
+    select: SETTLE_SELECT,
   });
   if (!order) return null;
   const payment = order.payments.find((row) => row.id === refund.payment_id);
   const refunded = toCents(refund.amount);
   const others = order.refunds.filter((row) => row.id !== refund.id);
-  const earlierHere = others
-    .filter((row) => row.payment_id === refund.payment_id)
-    .reduce((sum, row) => sum + toCents(row.amount), 0);
+  const sameCharge = others.filter((row) => row.payment_id === refund.payment_id);
+  const earlierHere = sameCharge.reduce((sum, row) => sum + toCents(row.amount), 0);
 
   // Dinero que no es de la venta: el que nunca se asentó sale primero; el
   // sobrante de un crédito solo sale con el pago completo y tiene su asiento.
@@ -262,33 +291,52 @@ export async function settleReturnedCharge(
     order.tip_amount,
   );
   const sells = order.payment_form !== '2' && order.active_financial_split_id == null;
+  const closed = ['cancelled', 'refunded'].includes(order.state);
   const after = await readOwedSale(tx, order.id);
-  const returnsToDebt = sells && value > 0 && after.cents - before.cents === value;
+  const left_debt = sells && value > 0 && !closed && after.cents - before.cents === value;
 
-  let cents: Cents | null = tipOnly ? { tip: value } : null;
-  if (!cents && returnsToDebt && after.sale && before.sale) {
+  const whole = await orderSale(tx, order);
+  let available: Cents | null = null;
+  if (whole) {
+    available = leftToReturn(order, others, whole, sells ? before.sale : null);
+  } else if (payment) {
+    // La orden ya no tiene total: cuenta la venta que reconoció este cobro.
+    const own = readRecognizedSale(
+      payment.gateway_response,
+      settledPaymentAmount(payment as SettledPaymentRow),
+    );
+    if (own) available = leftToReturn(order, sameCharge, centsOf(own), null);
+  }
+
+  let cents: Cents | null = null;
+  // El próximo cobro asienta exactamente esta diferencia. Con productos ya devueltos
+  // sale de lo que queda, y ese cobro la lee de aquí (`returnedSaleFields`).
+  if (left_debt && after.sale && before.sale && !others.some(returnsProducts)) {
     const difference = minus(after.sale, before.sale);
     if (isValid(difference, value)) cents = difference;
   }
-  if (!cents && value > 0) {
-    const whole = await wholeSale(tx, order, payment);
-    if (whole) {
-      const prior = others
-        .filter((row) => !row.refund_items.length)
-        .reduce((sum, row) => sum + toCents(row.amount), 0);
-      const part = slice(whole, prior, value);
-      if (isValid(part, value)) cents = part;
-    }
+  if (!cents && tipOnly) {
+    const tip = available ? Math.min(Math.max(available.tip ?? 0, 0), value) : value;
+    const rest = takeFrom({ ...available, tip: 0 }, value - tip);
+    cents = rest && plus(rest, { tip });
   }
-  cents ??= { subtotal: value };
+  if (!cents && !tipOnly && (available || value === 0)) cents = takeFrom(available ?? {}, value);
+  if (!cents) {
+    const taxed =
+      toCents(order.tax_amount) + toCents(order.shipping_tax_amount) > 0 ||
+      order.order_items.some((item) =>
+        item.order_item_taxes.some((row) => toCents(row.tax_amount) > 0),
+      );
+    if (taxed) return null;
+    cents = { subtotal: value };
+  }
 
-  const left_debt = returnsToDebt && !['cancelled', 'refunded'].includes(order.state);
   const { tip: _tip, ...uncollected } = before.sale ?? {};
   const sale: ReturnedChargeSale = {
     ...partsOf(cents),
     payment_id: refund.payment_id,
     left_debt,
-    ...(sells && !left_debt && total(uncollected) > 0 ? { uncollected: partsOf(uncollected) } : {}),
+    ...(sells && closed && total(uncollected) > 0 ? { uncollected: partsOf(uncollected) } : {}),
   };
 
   const current = order.refunds.find((row) => row.id === refund.id)?.gateway_response;
@@ -307,19 +355,11 @@ export async function settleReturnedCharge(
       } as unknown as Prisma.InputJsonObject,
     },
   });
-  if (left_debt) return sale;
+  // Una propina devuelta con la orden abierta sigue sin columnas: así la reconoce el saldo.
+  if (left_debt || (tipOnly && !closed)) return sale;
 
-  // Cierra la venta: también se devolvió lo que las anteriores dejaron debiendo y
-  // nadie volvió a pagar (las más recientes).
-  let owed = order.state === 'refunded' ? before.cents : 0;
-  const closing: { id: number; amount: number; sale: ReturnedChargeSale }[] = [];
-  for (const row of [...others].reverse()) {
-    const saved = readReturnedCharge(row.gateway_response);
-    const amount = toCents(row.amount);
-    if (!saved?.left_debt || !returnsChargeOnly(row) || amount > owed) continue;
-    owed -= amount;
-    closing.unshift({ id: row.id, amount, sale: saved });
-  }
+  const closing =
+    order.state === 'refunded' ? closingRows(others, before.cents, whole, cents) : [];
   const priorShipping = others.map((row) => toCents(row.shipping_refund)).filter((row) => row > 0);
   for (const row of [...closing, { id: refund.id, amount: refunded, sale }]) {
     if (toCents(row.sale.amount) <= toCents(row.sale.tip_amount)) continue;
@@ -335,6 +375,55 @@ export async function settleReturnedCharge(
     });
   }
   return sale;
+}
+
+const returnsProducts = (row: Parameters<typeof isShippingOnlyRefund>[0]): boolean =>
+  !!row.refund_items?.length || isShippingOnlyRefund(row);
+
+/**
+ * Al cerrar la venta también se devolvió lo que las anteriores dejaron debiendo y nadie
+ * volvió a pagar (las más recientes; de una pagada en parte, solo el resto). Entre todas
+ * nunca restan más que la venta: `sold` sin propina, que no va en las columnas.
+ */
+function closingRows(
+  others: readonly SettledRefund[],
+  owedCents: number,
+  sold: Cents | null,
+  current: Cents,
+): { id: number; amount: number; sale: ReturnedSaleParts }[] {
+  const withoutTip = (cents: Cents) => total(cents) - (cents.tip ?? 0);
+  let owed = owedCents;
+  let room = sold
+    ? others.reduce((left, row) => {
+        const columns =
+          toCents(row.subtotal_refund) + toCents(row.tax_refund) + toCents(row.shipping_refund);
+        const unbooked = toCents(
+          (row.gateway_response as Prisma.JsonObject | null)?.[UNBOOKED_REFUND_KEY],
+        );
+        return left - Math.max(columns - unbooked, 0) + leftOrder(row).amount;
+      }, withoutTip(sold) - withoutTip(current))
+    : Infinity;
+  const rows: { id: number; amount: number; sale: ReturnedSaleParts }[] = [];
+  for (const row of [...others].reverse()) {
+    const saved = readReturnedCharge(row.gateway_response);
+    if (!saved?.left_debt || !returnsChargeOnly(row) || owed <= 0 || room <= 0) continue;
+    const whole = centsOfParts(saved);
+    const size = total(whole);
+    let amount = Math.min(toCents(row.amount), owed);
+    owed -= amount;
+    let part = whole;
+    if (amount < toCents(row.amount) || withoutTip(whole) > room) {
+      amount = Math.min(amount, size);
+      part = slice(whole, size - amount, amount);
+      if (withoutTip(part) > room) {
+        amount = Math.floor((amount * room) / withoutTip(part));
+        part = slice(whole, size - amount, amount);
+      }
+    }
+    room -= withoutTip(part);
+    rows.unshift({ id: row.id, amount, sale: partsOf(part) });
+  }
+  return rows;
 }
 
 /**

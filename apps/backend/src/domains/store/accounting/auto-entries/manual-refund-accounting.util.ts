@@ -5,6 +5,7 @@ import {
   type TaxBreakdownItem,
 } from '../../../../common/interfaces/tax-breakdown.interface';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
+import { readReturnedCharge } from '../../payments/utils/returned-charge-parts.util';
 import {
   proportionalShippingTaxCents,
   prorateShippingTaxRefundCents,
@@ -102,6 +103,10 @@ export function buildManualRefundFiscalPayload(
     throw new UnexplainedRefundAmountError('negative or empty refund component');
   }
   const tipAllocation = (row: ManualRefundFiscalRow): number => {
+    // QUI-1397 — devolvió un cobro sin productos: su propina está en su desglose. Si el
+    // pedido la volvió a deber, se cobra otra vez y no gasta la de la orden.
+    const charge = readReturnedCharge(row.gateway_response);
+    if (charge) return charge.left_debt ? 0 : cents(charge.tip_amount);
     const paid = cents(row.amount);
     const base = cents(row.subtotal_refund);
     const tax = cents(row.tax_refund);

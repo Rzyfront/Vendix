@@ -4,6 +4,7 @@ import { ManualRefundDeliveryService } from '../../accounting/auto-entries/manua
 import { RefundPayoutChannel } from '../../orders/order-flow/dto/resolve-refund.dto';
 import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
 import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
+import { resolvePaymentReceivedSaleFields, withRecognizedSale } from '../utils/payment-sale-share.util';
 import { PaymentGatewayService } from './payment-gateway.service';
 import { WebhookHandlerService } from './webhook-handler.service';
 
@@ -80,6 +81,8 @@ const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
 
 interface Sale {
   items: { base: number; tax: number; type: 'iva' | 'inc'; rate: number }[];
+  /** Total de la orden cuando no coincide con sus partes. */
+  total?: number;
   discount?: number;
   shipping?: number;
   shipping_tax?: number;
@@ -104,7 +107,7 @@ function build(sold: Sale = SIMPLE) {
   const subtotal = sum((i) => i.base);
   const tax = sum((i) => i.tax);
   const discount = sold.discount ?? 0;
-  const total = (cents(subtotal) - cents(discount) + cents(tax) + cents(sold.shipping) + cents(sold.tip)) / 100;
+  const total = sold.total ?? (cents(subtotal) - cents(discount) + cents(tax) + cents(sold.shipping) + cents(sold.tip)) / 100;
   const withheld = sold.withheld ?? 0;
   let t: Record<string, Row[]> = {
     orders: [{
@@ -169,7 +172,10 @@ function build(sold: Sale = SIMPLE) {
       create: jest.fn(async ({ data }: any) => {
         const row = {
           id: name === 'refunds' ? 900 + list(name).length : list(name).length + 1,
-          created_at: new Date(), attempt_count: 1, resolved_at: null, ...data,
+          created_at: new Date(), attempt_count: 1, resolved_at: null,
+          // Valores por defecto de la tabla.
+          ...(name === 'refunds' ? { subtotal_refund: 0, tax_refund: 0, shipping_refund: 0 } : {}),
+          ...data,
         };
         list(name).push(row);
         return { ...row };
@@ -279,13 +285,13 @@ function build(sold: Sale = SIMPLE) {
     if (problems.length) throw problems[0];
   };
 
-  const answer = { status: 'succeeded', reports: true };
+  const answer: { status: string; reports: boolean; amount?: number } = { status: 'succeeded', reports: true };
   const processor = {
     refundPayment: jest.fn(async (_id: string, amount?: number) => {
       if (answer.status === 'throws') throw new Error('sin conexión');
       return {
         success: answer.status === 'succeeded', status: answer.status, refundId: 're_1',
-        amount: answer.reports ? (amount ?? list('payments')[0].amount) : 0, gatewayResponse: { id: 're_1' },
+        amount: answer.reports ? (amount ?? answer.amount ?? list('payments')[0].amount) : 0, gatewayResponse: { id: 're_1' },
       };
     }),
   };
@@ -403,6 +409,67 @@ function build(sold: Sale = SIMPLE) {
         gateway_response: {}, currency: 'COP', store_payment_method_id: 1,
       });
       await book(id);
+    },
+    /** Varios pagos por la venta completa (99, 100, 101…); cada uno asienta su parte. */
+    chargeIn: async (...amounts: number[]) => {
+      const [first] = list('payments');
+      list('payments').length = 0;
+      for (const [index, amount] of amounts.entries()) {
+        const id = 99 + index;
+        list('payments').push({ ...first, id, amount, transaction_id: `tx-${id}` });
+        const sale = await resolvePaymentReceivedSaleFields(prisma, { order_id: ORDER, payment_id: id, amount });
+        if (list('invoices').length) {
+          list('payments').at(-1)!.gateway_response = withRecognizedSale({}, sale);
+          await book(id);
+          continue;
+        }
+        const typed = (type: string) =>
+          (sale.tax_breakdown ?? []).filter((r) => r.tax_type === type).reduce((acc, r) => acc + cents(r.tax_amount), 0) / 100;
+        post({
+          source_type: 'payment.received', source_id: id, description: `Venta POS #${id}`,
+          lines: [
+            { account_code: '111005', debit_amount: amount, credit_amount: 0 },
+            { account_code: '413505', description: 'Ingreso', debit_amount: 0, credit_amount: (cents(sale.subtotal_amount) - cents(sale.discount_amount)) / 100 },
+            { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: typed('iva') },
+            { account_code: '243605', description: 'INC', debit_amount: 0, credit_amount: typed('inc') },
+            { account_code: '414505', description: 'Flete', debit_amount: 0, credit_amount: sale.shipping_amount ?? 0 },
+            { account_code: '238005', description: 'Propina', debit_amount: 0, credit_amount: sale.tip_amount },
+          ].filter((line) => line.debit_amount || line.credit_amount),
+        });
+      }
+    },
+    /** Devolución de un producto desde la orden, en efectivo, con su asiento. */
+    returnItem: (index: number, state = 'partially_refunded') => {
+      const item = sold.items[index];
+      const amount = (cents(item.base) + cents(item.tax)) / 100;
+      const line = list('order_items')[index];
+      const id = 900 + list('refunds').length;
+      list('refunds').push({
+        id, order_id: ORDER, payment_id: 99, state: 'completed', amount, notes: null, refund_method: 'cash',
+        subtotal_refund: item.base, tax_refund: item.tax, shipping_refund: 0, gateway_response: null,
+        refund_items: [{
+          order_item_id: line.id, quantity: 1, refund_amount: amount, tax_amount: item.tax,
+          order_items: { cancelled_at: null, order_item_taxes: line.order_item_taxes },
+        }],
+      });
+      list('payments')[0].state = state;
+      post({
+        source_type: 'refund.completed', source_id: id, description: `Devolución #${id}`,
+        lines: [
+          { account_code: '417505', description: 'Devolución en ventas', debit_amount: item.base, credit_amount: 0 },
+          { account_code: item.type === 'iva' ? '240802' : '243605', description: 'Impuesto', debit_amount: item.tax, credit_amount: 0 },
+          { account_code: '111005', description: 'Reembolso', debit_amount: 0, credit_amount: amount },
+        ].filter((row) => row.debit_amount || row.credit_amount),
+      });
+    },
+    /** Devuelve en línea, sin productos, un pago cualquiera. */
+    directOf: async (payment_id: number, amount?: number) => {
+      const row = list('payments').find((payment) => payment.id === payment_id)!;
+      answer.amount = amount ?? row.amount;
+      const result = await gateway.refundPayment(row.transaction_id, amount, 'Vex').catch((error) => error);
+      answer.amount = undefined;
+      await settled();
+      return result;
     },
     entries: (source = 'refund.completed') =>
       list('accounting_entries').filter((entry) => entry.source_type === source),
@@ -649,5 +716,151 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     await h.delivery.deliver(h.retries[0]);
     expect(h.entries()).toHaveLength(1);
     expect(h.balance()).toEqual({});
+  });
+
+  /** Lo que restan los reportes: las columnas de todas las devoluciones. */
+  const reported = (h: Harness) =>
+    h.rows('refunds').reduce(
+      (sum, row) => sum + cents(row.subtotal_refund) + cents(row.tax_refund) + cents(row.shipping_refund), 0,
+    ) / 100;
+  const EXEMPT_AND_VAT: Sale = {
+    items: [
+      { base: 59500, tax: 0, type: 'iva', rate: 0 },
+      { base: 50000, tax: 9500, type: 'iva', rate: 0.19 },
+    ],
+  };
+  const VAT_AND_INC: Sale = {
+    items: [
+      { base: 33333.33, tax: 6333.33, type: 'iva', rate: 0.19 },
+      { base: 20000, tax: 1600, type: 'inc', rate: 0.08 },
+    ],
+  };
+  const WITH_SHIPPING: Sale = {
+    items: [
+      { base: 50000, tax: 9500, type: 'iva', rate: 0.19 },
+      { base: 50000, tax: 9500, type: 'iva', rate: 0.19 },
+    ],
+    shipping: 11900, shipping_tax: 1900,
+  };
+
+  describe.each([['sin factura', false], ['con factura', true]])('después de devolver un producto (%s)', (_n, invoiced) => {
+    // El producto devuelto en efectivo y los pagos en línea que devuelven el resto.
+    it.each([
+      ['exento + IVA', EXEMPT_AND_VAT, 0, [59500], { tax_refund: 9500, shipping_refund: 0 }],
+      ['IVA + impuesto al consumo', VAT_AND_INC, 0, [21600], { tax_refund: 1600, shipping_refund: 0 }],
+      ['con envío', WITH_SHIPPING, 0, [71400], { tax_refund: 9500, shipping_refund: 11900 }],
+      ['exento + IVA, el resto en dos pagos', EXEMPT_AND_VAT, 0, [29750, 29750], null],
+      ['queda solo el exento, en dos pagos', EXEMPT_AND_VAT, 1, [20000, 39500], null],
+      ['con envío, el resto en dos pagos', WITH_SHIPPING, 1, [33333.33, 38066.67], null],
+    ])('devolver en línea el resto deja todo en cero: %s', async (_case, sold, item, online, columns) => {
+      for (const state of ['partially_refunded', 'succeeded']) {
+        const h = build(sold);
+        if (invoiced) h.invoice();
+        const cash = (cents(h.total) - online.reduce((sum, value) => sum + cents(value), 0)) / 100;
+        await h.chargeIn(cash, ...online);
+        h.returnItem(item, state);
+        for (const [index] of online.entries()) await h.directOf(100 + index);
+        expect(h.rows('orders')[0].state).toBe('refunded');
+        expect(h.balance()).toEqual({});
+        expect(reported(h)).toBe(h.total);
+        const taxes = h.rows('refunds').reduce((sum, row) => sum + cents(row.tax_refund), 0) / 100;
+        expect(taxes).toBe(h.tax);
+        if (columns) expect(h.rows('refunds')[1]).toMatchObject(columns);
+      }
+    });
+
+    it('si el pedido vuelve a deber, el nuevo cobro asienta lo mismo que se deshizo', async () => {
+      const h = build(EXEMPT_AND_VAT);
+      if (invoiced) h.invoice();
+      await h.chargeIn(59500, 20000, 39500);
+      h.returnItem(1, 'succeeded');
+      const once = h.balance();
+      expect(once).toEqual({ banco: 59500, venta: -59500 });
+      await h.directOf(100);
+      // Lo que queda no tiene IVA: devolverlo no lo toca.
+      expect(h.balance().iva).toBeUndefined();
+      await h.pay(12000.01, 102);
+      await h.pay(7999.99, 103);
+      expect(h.balance()).toEqual(once);
+    });
+  });
+
+  it('primero un pago en línea y después el producto: cierra en cero, o avisa si el impuesto ya se devolvió de más', async () => {
+    const run = async (item: number) => {
+      const h = build(EXEMPT_AND_VAT);
+      await h.chargeIn(59500, 29750, 29750);
+      await h.directOf(100);
+      h.returnItem(item, 'succeeded');
+      return h;
+    };
+    const exempt = await run(0);
+    await exempt.directOf(101);
+    expect(exempt.balance()).toEqual({});
+    // El primer pago ya se llevó parte del IVA y el producto se lo llevó completo.
+    const taxed = await run(1);
+    await expect(taxed.directOf(101)).rejects.toThrow(/REF_TAX_BREAKDOWN_MISSING_001/);
+    expect(taxed.rows('refunds').at(-1)!.state).toBe('completed');
+    expect(deliveries(taxed).at(-1)!.resolved_at ?? null).toBeNull();
+  });
+
+  it('devolver solo la propina con el pedido debiendo no borra la deuda ni devuelve propina de más', async () => {
+    const h = build({ ...SIMPLE, tip: 5000 });
+    h.invoice();
+    await h.chargeIn(60000, 64000);
+    await h.directOf(99);
+    expect(h.balance().cartera).toBe(57580.65);
+    await h.directOf(100, 5000);
+    expect(h.rows('orders')[0].state).not.toBe('refunded');
+    expect(h.balance().cartera).toBe(57580.65);
+    expect(h.balance().propina).toBeUndefined();
+    // Y al devolver lo demás, todo queda en cero.
+    h.rows('payments')[1].state = 'succeeded';
+    await h.directOf(100, 59000);
+    expect(h.rows('orders')[0].state).toBe('refunded');
+    expect(h.balance()).toEqual({});
+  });
+
+  it('un producto devuelto después por la pasarela y cerrado a mano también queda registrado', async () => {
+    const h = build(WITH_SHIPPING);
+    await h.chargeIn(65450, 65450);
+    await h.directOf(99);
+    const line = h.rows('order_items')[0];
+    h.rows('refunds').push({
+      id: 901, order_id: ORDER, payment_id: 100, state: 'processing', amount: 59500, notes: null,
+      refund_method: 'original_payment', subtotal_refund: 50000, tax_refund: 9500, shipping_refund: 0,
+      gateway_response: { awaiting_gateway: true },
+      refund_items: [{
+        order_item_id: line.id, quantity: 1, refund_amount: 59500, tax_amount: 9500,
+        order_items: { cancelled_at: null, order_item_taxes: line.order_item_taxes },
+      }],
+    });
+    expect(await h.resolve('completed', 901)).not.toBeInstanceOf(Error);
+    expect(h.entries()).toHaveLength(2);
+    const [entry] = h.entries().filter((row) => row.source_id === 901);
+    const debit = (code: string) => entry.accounting_entry_lines
+      .filter((row: Row) => row.account.code === code).reduce((sum: number, row: Row) => sum + row.debit_amount, 0);
+    expect([debit('417505'), debit('240802')]).toEqual([50000, 9500]);
+  });
+
+  it('los reportes nunca restan más que la venta, aunque el cliente repague una parte', async () => {
+    const h = build();
+    await h.chargeIn(60000, 59000);
+    await h.directOf(99);
+    h.rows('payments')[0].state = 'refunded';
+    await h.pay(20000);
+    await h.directOf(100);
+    expect(h.rows('orders')[0].state).toBe('refunded');
+    await h.directOf(101);
+    expect(h.balance()).toEqual({});
+    expect(reported(h)).toBe(119000);
+  });
+
+  it('si los totales no dicen qué impuesto se devolvió, el asiento queda por revisar', async () => {
+    const h = build({ ...SIMPLE, total: 118000 });
+    // La orden ya no cuadra con sus partes: 100.000 + 19.000 ≠ 118.000.
+    await expect(h.direct()).rejects.toThrow(/REF_TAX_BREAKDOWN_MISSING_001/);
+    expect(h.rows('refunds')[0].state).toBe('completed');
+    expect(h.entries()).toHaveLength(0);
+    expect(deliveries(h)[0].resolved_at ?? null).toBeNull();
   });
 });

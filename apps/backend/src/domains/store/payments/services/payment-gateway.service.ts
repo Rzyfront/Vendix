@@ -1443,6 +1443,7 @@ export class PaymentGatewayService {
           async (tx) => {
             await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
             // Sin desglose se completa igual (el dinero ya salió): su asiento queda por revisar.
+            // Si lo que falló fue la base, la transacción ya no sirve: sigue «En proceso» con su constancia.
             const notSplit = (error: unknown): null => {
               this.logger.error(
                 `Refund #${claim.id} (order #${claim.order_id}): its sale could not be split: ${error instanceof Error ? error.message : String(error)}`,
