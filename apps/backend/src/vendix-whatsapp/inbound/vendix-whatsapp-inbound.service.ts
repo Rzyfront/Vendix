@@ -42,6 +42,7 @@ const TEXT = {
   started: 'Listo, vuelves a recibir tus avisos por WhatsApp. Escribe BAJA cuando quieras parar.',
   unlinked: 'Listo, este celular ya no está conectado a Vendix.',
   too_many: 'Llevas muchas preguntas en poco tiempo. Vuelve a escribirme en una hora.',
+  approval_cancelled: 'Listo, no se aplicó nada.',
   cancelled: 'Listo, este celular no se conectará a esa cuenta.',
 };
 
@@ -101,6 +102,10 @@ export class VendixWhatsappInboundService {
         const cancelled = await this.links.cancelByPhone(job.from);
         if (link && job.intent.kind === 'not_me') await this.links.close(link, 'not_me', null);
         else if (!cancelled) {
+          // Con un cambio por aprobar, CANCELAR es para ese cambio.
+          if (link && (await this.cancelApproval(link))) {
+            return this.answer(job, 'approval_cancelled', TEXT.approval_cancelled, link);
+          }
           // La otra persona ya tocó «Sí, es mío»: CANCELAR deshace esa conexión.
           if (!link || Date.now() - link.created_at.getTime() > LINK_CANCEL_HOURS * HOUR_MS) {
             return this.help(job, link, sender_key);
@@ -128,6 +133,15 @@ export class VendixWhatsappInboundService {
         if (link && (await this.ask(job, link, sender_key))) return;
         return this.help(job, link, sender_key);
     }
+  }
+
+  private async cancelApproval(link: platform_whatsapp_links): Promise<boolean> {
+    const now = new Date();
+    const { count } = await this.prisma.platform_whatsapp_approvals.updateMany({
+      where: { link_id: link.id, status: { in: ['pending', 'awaiting_amount'] }, expires_at: { gt: now } },
+      data: { status: 'cancelled', finished_at: now },
+    });
+    return count > 0;
   }
 
   /**

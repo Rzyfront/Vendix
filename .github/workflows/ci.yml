@@ -1188,7 +1188,8 @@ jobs:
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/attendance/attendance.postgres.integration.spec.ts
       # QUI-1380: código de un solo uso, un celular por persona, tope con envíos
-      # simultáneos y avisos sin repetir; Meta es un doble, no sale ningún mensaje.
+      # simultáneos, avisos sin repetir y cambios aprobados que se aplican una sola
+      # vez; Meta es un doble, no sale ningún mensaje.
       - name: Jest — WhatsApp propio de Vendix contra Postgres
         working-directory: apps/backend
         run: >-

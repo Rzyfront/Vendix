@@ -27,6 +27,10 @@ export const LINK_CANCEL_HOURS = 24;
 export const LINK_STALE_DAYS = 180;
 /** Preguntas por persona y hora antes de pedirle que espere. */
 export const ASSISTANT_QUESTIONS_PER_HOUR = 60;
+/** Vida de un cambio propuesto por el chat. */
+export const APPROVAL_TTL_MINUTES = 10;
+/** Valores mal escritos antes de descartar el cambio. */
+export const APPROVAL_AMOUNT_ATTEMPTS = 3;
 /** Persona de soporte de Vendix: el mismo número que publica la web. */
 export const VENDIX_SUPPORT_WHATSAPP_URL = 'https://wa.me/573234668500';
 /** Vida de los botones de un mensaje. */
@@ -38,6 +42,6 @@ export const MY_NOTIFICATIONS_PATH = '/admin/my-notifications';
  * Texto que la persona acepta. Cambiarlo exige una versión nueva: la prueba
  * guarda el texto y la versión (Ley 1581 de 2012, Decreto 1377 de 2013).
  */
-export const CONSENT_VERSION = '2026-12-24.2';
+export const CONSENT_VERSION = '2026-12-24.3';
 export const CONSENT_TEXT =
-  'Autorizo a Vendix a enviarme por WhatsApp los avisos de mis tiendas que yo elija y las respuestas a lo que yo pregunte por el chat, y a tratar mi número de celular solo para eso. Los mensajes viajan por WhatsApp, un servicio de Meta fuera de Colombia. Puedo dejar de recibirlos cuando quiera: escribo BAJA en el chat o los apago en Mis notificaciones.';
+  'Autorizo a Vendix a enviarme por WhatsApp los avisos de mis tiendas que yo elija y las respuestas a lo que yo pregunte o apruebe por el chat, y a tratar mi número de celular solo para eso. Los mensajes viajan por WhatsApp, un servicio de Meta fuera de Colombia. Puedo dejar de recibirlos cuando quiera: escribo BAJA en el chat o los apago en Mis notificaciones.';

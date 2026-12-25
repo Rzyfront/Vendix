@@ -4,8 +4,10 @@ import { VendixWhatsappModule } from '../../../vendix-whatsapp/vendix-whatsapp.m
 import { AIChatModule } from '../ai-chat/ai-chat.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { CashRegistersModule } from '../cash-registers/cash-registers.module';
+import { PaymentRequestsModule } from '../payment-requests/payment-requests.module';
 import { SettingsModule } from '../settings/settings.module';
 import { VexiModule } from '../vexi/vexi.module';
+import { VendixWhatsappApprovalsService } from './approvals.service';
 import { FixedQueriesService } from './fixed-queries.service';
 import { VendixWhatsappAssistantProcessor } from './vendix-whatsapp-assistant.processor';
 import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.service';
@@ -18,9 +20,15 @@ import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.serv
     AIChatModule,
     AnalyticsModule,
     CashRegistersModule,
+    PaymentRequestsModule,
     SettingsModule,
     VexiModule,
   ],
-  providers: [FixedQueriesService, VendixWhatsappAssistantService, VendixWhatsappAssistantProcessor],
+  providers: [
+    FixedQueriesService,
+    VendixWhatsappApprovalsService,
+    VendixWhatsappAssistantService,
+    VendixWhatsappAssistantProcessor,
+  ],
 })
 export class VendixWhatsappAssistantModule {}

@@ -787,12 +787,13 @@ export class AIChatService {
   }
 
   /**
-   * QUI-1380 — Vex sin pantalla y solo de consulta. Mismo acceso (rol,
-   * interruptor y plan), misma bolsa de IA y mismo guardarraíl que el chat.
-   * `tools` cierra lo que puede usar: el motor rechaza cualquier otra, y sin
-   * aprobación de planes ni objetivos durables no hay cómo aplicar un cambio.
+   * QUI-1380 — Vex sin pantalla. Mismo acceso (rol, interruptor y plan), misma
+   * bolsa de IA y mismo guardarraíl que el chat. `tools` cierra lo que puede
+   * usar: el motor rechaza cualquier otra. Aquí nunca se aplica un cambio: si
+   * la lista trae herramientas de escritura, el turno termina en `proposal` y
+   * quien llama debe pedir la aprobación.
    */
-  async askReadOnly(input: {
+  async askFromChannel(input: {
     question: string;
     /** Título del hilo en el Historial de la tienda. */
     title: string;
@@ -804,8 +805,13 @@ export class AIChatService {
     idle_ms: number;
     max_iterations: number;
     timeout_seconds: number;
-  }): Promise<{ reply: string; out_of_scope: boolean }> {
-    await this.assertReadOnlyAccess();
+  }): Promise<{
+    reply: string;
+    out_of_scope: boolean;
+    conversation_id: number;
+    proposal: { tool: string; arguments: Record<string, unknown> } | null;
+  }> {
+    await this.assertChannelAccess();
     if (input.tools.length === 0) {
       // Una lista vacía significa «todas» para el motor: aquí nunca.
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004);
@@ -840,6 +846,7 @@ export class AIChatService {
     let tokens_used: number;
     let cost_usd: number;
     let execution: AgentExecutionSummary | undefined;
+    let proposal: { tool: string; arguments: Record<string, unknown> } | null = null;
     if (guardCut) {
       reply = guardCut.reply;
       tokens_used = guardCut.tokens;
@@ -862,9 +869,11 @@ export class AIChatService {
           ...this.buildContextWindow(conversation),
           { role: 'system', content: input.channel_rules },
         ],
-        variables: await this.readOnlyVariables(id),
+        variables: await this.channelVariables(id),
       });
       reply = result.degenerate ? '' : result.content.trim();
+      const step = result.pending_plan?.steps[0];
+      if (step) proposal = { tool: step.tool, arguments: step.arguments };
       tokens_used = result.total_tokens;
       cost_usd = result.cost_usd ?? 0;
       execution = result.execution && clientSafeExecution(result.execution);
@@ -894,11 +903,11 @@ export class AIChatService {
       store_id: conversation.store_id,
       user_id: conversation.user_id,
     });
-    return { reply, out_of_scope: guardCut !== null };
+    return { reply, out_of_scope: guardCut !== null, conversation_id: id, proposal };
   }
 
   /** Sin permiso de analíticas, el resumen de ventas tampoco llega al modelo. */
-  private async readOnlyVariables(conversation_id: number): Promise<Record<string, string>> {
+  private async channelVariables(conversation_id: number): Promise<Record<string, string>> {
     const variables = await this.buildVexVariables(conversation_id);
     return RequestContextService.getContext()?.permissions?.includes('store:analytics:read')
       ? variables
@@ -906,9 +915,14 @@ export class AIChatService {
   }
 
   /** Vex disponible para la persona del contexto y con cupo de IA. */
-  async assertReadOnlyAccess(): Promise<void> {
-    await this.assertVexTurnAccess(VEX_AGENT_KEY);
+  async assertChannelAccess(): Promise<void> {
+    await this.assertVexAccess();
     await this.assertTurnAiPool();
+  }
+
+  /** Rol, interruptor y plan de Vex para la persona del contexto. */
+  async assertVexAccess(): Promise<void> {
+    await this.assertVexTurnAccess(VEX_AGENT_KEY);
   }
 
   async sendMessage(conversationId: number, dto: SendMessageDto) {

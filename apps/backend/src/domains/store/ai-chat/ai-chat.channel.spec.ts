@@ -48,13 +48,18 @@ function build(cut: object | null = null, recent: object | null = { id: 11 }) {
     }),
     buildVexVariables: jest.fn().mockResolvedValue({ business_metrics: 'Ingresos: $9', store_memory: 'm' }),
   });
-  return { service, runAgent, rows, ask: (over = {}, permissions = context.permissions) => RequestContextService.run({ ...context, permissions } as never, () => service.askReadOnly({ ...ASK, ...over })) };
+  return { service, runAgent, rows, ask: (over = {}, permissions = context.permissions) => RequestContextService.run({ ...context, permissions } as never, () => service.askFromChannel({ ...ASK, ...over })) };
 }
 
-describe('AIChatService.askReadOnly', () => {
+describe('AIChatService.askFromChannel', () => {
   it('corre con la lista cerrada, sin aprobación de planes ni tarea durable', async () => {
     const t = build();
-    expect(await t.ask()).toEqual({ reply: 'Vendiste $1', out_of_scope: false });
+    expect(await t.ask()).toEqual({
+      reply: 'Vendiste $1',
+      out_of_scope: false,
+      conversation_id: 11,
+      proposal: null,
+    });
     const params = t.runAgent.mock.calls[0][0];
     expect(params).toMatchObject({ goal: ASK.question, tools: ['get_sales_report'], max_iterations: 10, agent_key: 'vex' });
     for (const key of ['plan_approval', 'block_sink', 'durable', 'plan', 'stream_id']) expect(params).not.toHaveProperty(key);
@@ -63,6 +68,13 @@ describe('AIChatService.askReadOnly', () => {
       ['user', ASK.question, undefined],
       ['assistant', 'Vendiste $1', 0.01],
     ]);
+  });
+
+  it('un cambio propuesto se devuelve sin aplicar', async () => {
+    const t = build();
+    const step = { step_id: 's1', tool: 'update_product', arguments: { product_id: 1 } };
+    t.runAgent.mockResolvedValue({ content: '', total_tokens: 1, tools_used: [], pending_plan: { steps: [step] } });
+    expect(await t.ask()).toMatchObject({ proposal: { tool: 'update_product', arguments: { product_id: 1 } } });
   });
 
   it('sin permiso de analíticas el modelo no recibe el resumen de ventas', async () => {
@@ -81,7 +93,12 @@ describe('AIChatService.askReadOnly', () => {
 
   it('fuera de tema no llama al modelo', async () => {
     const t = build({ action: 'redirect', verdict: 'off_topic', reply: 'Solo tu negocio.', tokens: 5, cost_usd: 0 });
-    expect(await t.ask()).toEqual({ reply: 'Solo tu negocio.', out_of_scope: true });
+    expect(await t.ask()).toEqual({
+      reply: 'Solo tu negocio.',
+      out_of_scope: true,
+      conversation_id: 11,
+      proposal: null,
+    });
     expect(t.runAgent).not.toHaveBeenCalled();
   });
 

@@ -159,19 +159,26 @@ export class FixedQueriesService {
     ];
   }
 
-  private async moneyFormat(): Promise<(value: number) => string> {
+  /** Con los centavos que tenga: la persona debe escribir ese mismo valor. */
+  exactMoney(): Promise<(value: number) => string> {
+    return this.moneyFormat(true);
+  }
+
+  private async moneyFormat(exact = false): Promise<(value: number) => string> {
     const code = await this.settings.getStoreCurrency();
     const currency = await this.global_prisma.currencies.findUnique({
       where: { code },
       select: { symbol: true, decimal_places: true },
     });
     const symbol = currency?.symbol ?? '$';
-    const digits = currency?.decimal_places ?? 2;
-    return (value) =>
-      `${value < 0 ? '-' : ''}${symbol}${Math.abs(value).toLocaleString('es-CO', {
+    const decimals = currency?.decimal_places ?? 2;
+    return (value) => {
+      const digits = exact && !Number.isInteger(value) ? Math.max(decimals, 2) : decimals;
+      return `${value < 0 ? '-' : ''}${symbol}${Math.abs(value).toLocaleString('es-CO', {
         minimumFractionDigits: digits,
         maximumFractionDigits: digits,
       })}`;
+    };
   }
 }
 

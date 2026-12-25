@@ -1,3 +1,5 @@
+import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { SalesAnalyticsService } from '../analytics/services/sales-analytics.service';
 import { InventoryAnalyticsService } from '../analytics/services/inventory-analytics.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
@@ -14,14 +16,17 @@ import {
   ASSISTANT_QUESTIONS_PER_HOUR,
   VENDIX_WHATSAPP_SETTINGS_KEY,
 } from '../../../vendix-whatsapp/vendix-whatsapp.constants';
+import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
+import { ApprovalReply, VendixWhatsappApprovalsService } from './approvals.service';
 import { CHOICE } from './assistant-commands';
 import { FixedQueriesService } from './fixed-queries.service';
 import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.service';
 
 /**
- * QUI-1380, entrega 2 (S16 a S19) contra Postgres real: lo que un doble no
- * prueba, que las cifras sean de la tienda elegida y que un permiso quitado
- * corte en el mensaje siguiente. Ni Meta ni la IA se llaman.
+ * QUI-1380, entregas 2 y 3 (S16 a S24) contra Postgres real: lo que un doble
+ * no prueba, que las cifras sean de la tienda elegida, que un permiso quitado
+ * corte en el mensaje siguiente y que un cambio se aplique una sola vez. Ni
+ * Meta ni la IA se llaman.
  *
  * Corre SOLO con `VENDIX_DESTRUCTIVE_E2E=1` contra una base desechable.
  */
@@ -32,18 +37,22 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
   const scoped = new StorePrismaService();
   const db = prisma.withoutScope();
   const run = Date.now();
+  let sequence = 0;
   const PERMISSIONS = [
     'store:analytics:read',
     'store:cash_registers:read',
     'store:payment_requests:read',
     'store:orders:read',
+    'store:payment_requests:manage',
+    'store:products:update',
+    'store:expenses:create',
   ];
 
   const encryption = { isEnabled: true, encrypt: (value: string) => value, decrypt: (value: string) => value };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const cache = { get: async () => undefined, set: async () => undefined };
   const reply = jest.fn();
-  const askReadOnly = jest.fn();
+  const askFromChannel = jest.fn();
   const sender = { reply };
   const jobs: VendixWhatsappAssistantJob[] = [];
 
@@ -59,22 +68,96 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     new SessionsService(scoped, {} as never, {} as never, {} as never, {} as never),
     { getStoreCurrency: async () => 'COP' } as never,
   );
+  // El registro de herramientas es el de Vendix; la llave de un solo uso, un doble.
+  const tokens = new Set<string>();
+  const confirmations = {
+    issue: async () => {
+      const token = `token-${++sequence}`;
+      tokens.add(token);
+      return token;
+    },
+    redeem: async (token: string) => (tokens.delete(token) ? 'ok' : 'missing'),
+  };
+  const tools = new AIToolRegistry(confirmations as never);
+  const paid = jest.fn();
+  tools.register({
+    name: 'update_product',
+    domain: 'products',
+    description: 'x',
+    requiredPermissions: ['store:products:update'],
+    requiresConfirmation: true,
+    parameters: { type: 'object', properties: { product_id: { type: 'number' }, name: { type: 'string' } } },
+    preview: async ({ product_id, name }: any) => {
+      const product = await scoped.products.findFirst({ where: { id: product_id } });
+      return product
+        ? { status: 'ok', target: product.name, changes: [{ field: 'name', label: 'Nombre', from: product.name, to: name }] }
+        : { status: 'error', target: 'Producto', changes: [], message: 'El producto no existe.' };
+    },
+    handler: async ({ product_id, name }: any) => {
+      await scoped.products.updateMany({ where: { id: product_id }, data: { name, description: `${name}+` } });
+      paid('producto');
+      return JSON.stringify({ success: true, summary: 'Cambié el nombre.' });
+    },
+  } as never);
+  tools.register({
+    name: 'create_expense',
+    domain: 'expenses',
+    description: 'x',
+    requiredPermissions: ['store:expenses:create'],
+    requiresConfirmation: true,
+    parameters: { type: 'object', properties: { amount: { type: 'number' } } },
+    preview: async ({ amount }: any) => ({
+      status: 'ok',
+      target: 'Gasto de aseo',
+      changes: [{ field: 'amount', label: 'Monto', from: null, to: amount }],
+    }),
+    handler: async ({ amount }: any) => {
+      paid(amount, RequestContextService.getStoreId(), RequestContextService.getUserId());
+      return JSON.stringify({ success: true, summary: 'Registré el gasto.' });
+    },
+  } as never);
+  const assertVexAccess = jest.fn();
+  const canUseModule = jest.fn();
+  const moneyEvents = { emit: jest.fn() };
+  const approvals = new VendixWhatsappApprovalsService(
+    prisma,
+    scoped,
+    access,
+    tools,
+    confirmations as never,
+    { assertVexAccess } as never,
+    { recordApplied: jest.fn(), recordAppliedNarration: jest.fn() } as never,
+    new PaymentRequestsService(
+      scoped,
+      moneyEvents as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { success: (data: unknown) => data } as never,
+      { get: () => ({ assertSessionForSales: async () => undefined }) } as never,
+    ),
+    queries,
+    { canUseModule, consumeAIQuota: jest.fn() } as never,
+    { isEnforce: () => true } as never,
+  );
   const assistant = new VendixWhatsappAssistantService(
     prisma,
     access,
     sender as never,
     {} as never,
     queries,
-    { askReadOnly } as never,
-    { get: () => ({ readOnly: true }) } as never,
+    { askFromChannel } as never,
+    tools,
     {} as never,
     {} as never,
+    approvals,
   );
   const inbound = new VendixWhatsappInboundService(
     prisma,
     {
       findBySender: async ({ phone }: { phone: string }) =>
         prisma.platform_whatsapp_links.findFirst({ where: { phone, status: 'active' } }),
+      cancelByPhone: async () => false,
     } as never,
     sender as never,
     {} as never,
@@ -89,7 +172,6 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
   let sur: number;
   let laura: number;
   let phone: string;
-  let sequence = 0;
 
   async function createStore(name: string) {
     const { id } = await db.stores.create({
@@ -191,8 +273,9 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    askReadOnly.mockResolvedValue({ reply: 'Respuesta de Vex', out_of_scope: false });
-    await config.update({ enabled: true, assistant_enabled: true }, null);
+    askFromChannel.mockResolvedValue({ reply: 'Respuesta de Vex', out_of_scope: false, proposal: null });
+    canUseModule.mockResolvedValue({ allowed: true, mode: 'allow' });
+    await config.update({ enabled: true, assistant_enabled: true, approvals_enabled: true }, null);
     // Un rol «admin» propio por caso: quitarle permisos no toca a los demás.
     org = (
       await db.organizations.create({
@@ -241,7 +324,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
 
     await say('tienda sur');
     expect((await say('¿Cuánto vendí hoy?')).body).toContain('Ventas sin impuestos: $7.000');
-    expect(askReadOnly).not.toHaveBeenCalled();
+    expect(askFromChannel).not.toHaveBeenCalled();
   });
 
   it('productos, cajas, pagos y pedidos de esa tienda y de ninguna otra (S18)', async () => {
@@ -364,14 +447,281 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     });
     expect((await say('¿Cuánto vendí ayer?')).kind).toBe('ask_limit');
     expect(await say('¿Cuánto vendí ayer?')).toBeUndefined();
-    expect(askReadOnly).not.toHaveBeenCalled();
+    expect(askFromChannel).not.toHaveBeenCalled();
   });
 
   it('el texto de la pregunta no queda en el registro de mensajes', async () => {
     await say('tienda norte');
     await say('¿Cuánto vendí ayer con la palabra zanahoria?');
-    expect(askReadOnly).toHaveBeenCalledTimes(1);
+    expect(askFromChannel).toHaveBeenCalledTimes(1);
     const rows = await db.platform_whatsapp_messages.findMany({ where: { kind: 'in:ask' } });
     expect(JSON.stringify(rows)).not.toContain('zanahoria');
+  });
+
+  describe('aprobar cambios (S21 a S24)', () => {
+    const LATE = 11 * 60_000;
+    let product: number;
+
+    const vexProposes = (tool: string, args: Record<string, unknown>) =>
+      askFromChannel.mockResolvedValue({
+        reply: '',
+        out_of_scope: false,
+        conversation_id: null,
+        proposal: { tool, arguments: args },
+      });
+    const last = () => db.platform_whatsapp_approvals.findFirstOrThrow({ where: { user_id: laura }, orderBy: { id: 'desc' } });
+    const name = async () => (await db.products.findUniqueOrThrow({ where: { id: product } })).name;
+    const button = (sent: any, title: string): string =>
+      sent.interactive.buttons.find((option: { title: string }) => option.title === title).id;
+    const rename = async (to = 'Café 500 g') => {
+      vexProposes('update_product', { product_id: product, name: to });
+      return say('cambia el nombre del café');
+    };
+    const spend = async (amount = 150_000) => {
+      vexProposes('create_expense', { amount });
+      return tap(button(await say('registra un gasto de aseo'), 'Aprobar'));
+    };
+
+    beforeEach(async () => {
+      assertVexAccess.mockResolvedValue(undefined);
+      await stores.setApprovals(norte, true, 0);
+      await stores.setApprovals(sur, true, 0);
+      product = (
+        await db.products.create({
+          data: { store_id: norte, name: 'Café', slug: `cafe-${++sequence}`, base_price: 1, state: 'active' } as never,
+          select: { id: true },
+        })
+      ).id;
+      await say('tienda norte');
+    });
+
+    it('muestra el resumen, aplica al tocar «Aprobar» y deja quién aprobó qué (S21, S24)', async () => {
+      const asked = await rename();
+      expect(asked.body).toBe('*Tienda Norte*\nCafé\n• Nombre: Café → Café 500 g\n¿Lo aprobamos? Tienes 10 minutos.');
+      expect(await name()).toBe('Café');
+      expect((await tap(button(asked, 'Aprobar'))).body).toBe('✅ Cambié el nombre.');
+      expect(await name()).toBe('Café 500 g');
+      expect(await last()).toMatchObject({
+        user_id: laura,
+        store_id: norte,
+        action: 'update_product',
+        summary: asked.body,
+        status: 'applied',
+        result: '✅ Cambié el nombre.',
+        approved_at: expect.any(Date),
+        finished_at: expect.any(Date),
+      });
+      // Un segundo toque, más tarde, no lo repite.
+      expect((await tap(button(asked, 'Aprobar'))).body).toBe('Ese cambio ya se aplicó.');
+      expect(paid).toHaveBeenCalledTimes(1);
+    });
+
+    it('dos toques a la vez aplican una sola vez (S24)', async () => {
+      await rename();
+      const { id, link_id } = await last();
+      const who = { link_id: link_id as number, user_id: laura };
+      const replies = await Promise.all(Array.from({ length: 6 }, () => approvals.approve(who, id)));
+      expect(paid).toHaveBeenCalledTimes(1);
+      expect(replies.filter(({ body }: ApprovalReply) => body.startsWith('✅'))).toHaveLength(1);
+    });
+
+    it('dos veces el valor a la vez paga una sola vez', async () => {
+      await spend();
+      const row = await last();
+      const who = { link_id: row.link_id as number, user_id: laura };
+      await Promise.all(Array.from({ length: 6 }, () => approvals.typeAmount(who, row, '150000')));
+      expect(paid).toHaveBeenCalledTimes(1);
+    });
+
+    it('el dinero exige escribir el valor (S22)', async () => {
+      const second = await spend();
+      expect(second.body).toBe('Mueve dinero o una factura, así que falta un paso. Escribe el valor para aprobar: *$150.000*');
+      expect((await say('sí')).body).toContain('Escribe el valor');
+      expect(paid).not.toHaveBeenCalled();
+      expect((await say('15.000')).body).toBe('Ese no es el valor. Para aprobar, escribe *$150.000*');
+      expect((await say('$150.000')).body).toBe('✅ Registré el gasto.');
+      expect(paid.mock.calls).toEqual([[150_000, norte, laura]]);
+    });
+
+    it('tres valores mal escritos lo descartan', async () => {
+      await spend();
+      await say('1');
+      await say('2');
+      expect((await say('3')).body).toBe('El valor no coincide. Descarté el cambio y no se aplicó nada.');
+      expect((await last()).status).toBe('cancelled');
+      expect(paid).not.toHaveBeenCalled();
+    });
+
+    it('vencido no se aplica, ni con el botón ni con el valor (S23)', async () => {
+      const asked = await rename();
+      const late = () => db.platform_whatsapp_approvals.updateMany({
+        where: { user_id: laura },
+        data: { expires_at: new Date(Date.now() - LATE) },
+      });
+      await late();
+      expect((await tap(button(asked, 'Aprobar'))).body).toBe('Ese cambio venció y no se aplicó. Pídelo otra vez.');
+      await spend();
+      await late();
+      await say('150000');
+      expect(paid).not.toHaveBeenCalled();
+    });
+
+    it('si los datos cambiaron desde el resumen, no se aplica (S23)', async () => {
+      const asked = await rename();
+      await db.products.update({ where: { id: product }, data: { name: 'Café molido' } });
+      expect((await tap(button(asked, 'Aprobar'))).body).toContain('Los datos cambiaron después del resumen');
+      expect(await name()).toBe('Café molido');
+      expect((await last()).status).toBe('changed');
+    });
+
+    it.each<[string, () => Promise<unknown>, string]>([
+      [
+        'pierde el permiso',
+        () => db.role_permissions.deleteMany({ where: { role_id: admin, permissions: { name: 'store:products:update' } } }),
+        'Ya no tienes permiso para ese cambio. No se aplicó nada.',
+      ],
+      [
+        'pierde la tienda',
+        () => db.user_roles.deleteMany({ where: { user_id: laura, store_id: norte } }),
+        'Ya no tienes acceso a esa tienda. No se aplicó nada.',
+      ],
+      ['la tienda apaga los cambios', () => stores.setApprovals(norte, false, 0), 'están apagados en *Tienda Norte*'],
+      ['Vendix apaga los cambios', () => config.update({ approvals_enabled: false }, null), 'están apagados en *Tienda Norte*'],
+      [
+        'se bloquea la suscripción',
+        async () => canUseModule.mockResolvedValue({ allowed: false, mode: 'block' }),
+        'La suscripción de *Tienda Norte* no permite hacer cambios ahora. No se aplicó nada.',
+      ],
+      [
+        'se borra el producto',
+        () => db.products.delete({ where: { id: product } }),
+        'No se aplicó nada: El producto no existe.',
+      ],
+    ])('si %s antes de aprobar, no se aplica nada (S23)', async (_case, lose, expected) => {
+      const asked = await rename();
+      await lose();
+      expect((await tap(button(asked, 'Aprobar'))).body).toContain(expected);
+      expect(paid).not.toHaveBeenCalled();
+    });
+
+    it('un celular desconectado ya no aprueba lo pendiente (S23)', async () => {
+      const asked = await rename();
+      const { id, link_id } = await last();
+      await db.platform_whatsapp_links.updateMany({ where: { user_id: laura }, data: { status: 'closed' } });
+      await tap(button(asked, 'Aprobar'));
+      expect(jobs).toEqual([]);
+      // Ni aunque el toque ya estuviera en camino.
+      const reply = await approvals.approve({ link_id: link_id as number, user_id: laura }, id);
+      expect(reply.body).toBe('Este celular ya no está conectado a Vendix. No se aplicó nada.');
+      expect(paid).not.toHaveBeenCalled();
+    });
+
+    it('otra persona de la misma tienda no aprueba lo que no pidió', async () => {
+      const asked = await rename();
+      const other = await createPerson([norte]);
+      const reply = await send({ type: 'choice', id: button(asked, 'Aprobar') }, other.phone);
+      expect(reply.body).toBe('Ese cambio ya no está disponible.');
+      expect(paid).not.toHaveBeenCalled();
+      expect((await last()).status).toBe('pending');
+    });
+
+    it('un producto de otra tienda no se puede proponer', async () => {
+      await say('tienda sur');
+      const refused = await rename();
+      expect(refused.body).toBe('No se puede hacer ese cambio: El producto no existe.');
+      expect(await db.platform_whatsapp_approvals.count({ where: { user_id: laura } })).toBe(0);
+    });
+
+    it('cambiar de tienda no cambia dónde se aplica', async () => {
+      const second = await spend();
+      expect(second.store_id).toBe(norte);
+      await say('tienda sur');
+      await say('150000');
+      expect(paid.mock.calls).toEqual([[150_000, norte, laura]]);
+    });
+
+    it('pedir otro cambio deja sin efecto el anterior', async () => {
+      const first = await rename('Uno');
+      const second = await rename('Dos');
+      expect((await tap(button(first, 'Aprobar'))).body).toBe('Ese cambio ya no está disponible y no se aplicó.');
+      await tap(button(second, 'Aprobar'));
+      expect(await name()).toBe('Dos');
+    });
+
+    it('el botón «Cancelar» y la palabra CANCELAR descartan el cambio y no desconectan el celular', async () => {
+      const asked = await rename();
+      expect((await tap(button(asked, 'Cancelar'))).body).toBe('Listo, no se aplicó nada.');
+      await rename();
+      await inbound.process(
+        {
+          type: 'message',
+          message_id: `wamid.w3.${run}.${++sequence}`,
+          from: { phone, meta_user_id: null },
+          intent: { kind: 'cancel' },
+        },
+        false,
+      );
+      expect(reply.mock.calls.at(-1)?.[0].body).toBe('Listo, no se aplicó nada.');
+      expect((await last()).status).toBe('cancelled');
+      expect(await db.platform_whatsapp_links.count({ where: { user_id: laura, status: 'active' } })).toBe(1);
+      expect(paid).not.toHaveBeenCalled();
+    });
+
+    it('confirma una transferencia con su valor, una sola vez', async () => {
+      const { id } = await db.payment_requests.create({
+        data: {
+          store_id: norte,
+          public_token_hash: `${run}-${++sequence}`,
+          purpose: 'other',
+          amount: 45_000,
+          description: 'Pedido',
+          status: 'awaiting_confirmation',
+        },
+      });
+      const { interactive } = await say('pagos por confirmar');
+      expect(interactive.rows[0]).toMatchObject({ id: CHOICE.transfer(id), title: '$45.000' });
+      const asked = await tap(interactive.rows[0].id);
+      expect(asked.body).toContain('Valor: *$45.000*');
+      await tap(button(asked, 'Aprobar'));
+      expect((await say('45000')).body).toBe('✅ Pago de $45.000 confirmado.');
+      expect(await db.payment_requests.findUniqueOrThrow({ where: { id } })).toMatchObject({
+        status: 'paid',
+        confirmed_by_user_id: laura,
+      });
+      expect(moneyEvents.emit).toHaveBeenCalledTimes(1);
+      expect((await tap(CHOICE.transfer(id))).body).toBe('Ese pago ya no está por confirmar.');
+    });
+
+    it('no ofrece la transferencia de otra tienda ni sin permiso', async () => {
+      const { id } = await db.payment_requests.create({
+        data: {
+          store_id: sur,
+          public_token_hash: `${run}-${++sequence}`,
+          purpose: 'other',
+          amount: 1_000,
+          description: 'Pedido',
+          status: 'awaiting_confirmation',
+        },
+      });
+      expect((await tap(CHOICE.transfer(id))).body).toBe('Ese pago ya no está por confirmar.');
+      await db.role_permissions.deleteMany({
+        where: { role_id: admin, permissions: { name: 'store:payment_requests:manage' } },
+      });
+      await say('tienda sur');
+      expect((await say('pagos por confirmar')).interactive.type).toBe('buttons');
+      expect((await tap(CHOICE.transfer(id))).body).toBe('No tienes permiso para confirmar pagos en *Tienda Sur*.');
+    });
+
+    it('nace apagado, y apagado no hay nada que aprobar', async () => {
+      await config.update({ approvals_enabled: false }, null);
+      await say('cambia el nombre del café');
+      expect(askFromChannel.mock.calls.at(-1)?.[0].tools).not.toContain('update_product');
+      const { id } = await db.stores.create({
+        data: { name: 'Tienda Nueva', slug: `wa4-nueva-${++sequence}-${run}`, organization_id: org, industries: ['retail'] },
+        select: { id: true },
+      });
+      expect(await stores.state(id)).toMatchObject({ approvals_available: false, approvals_enabled: false });
+      await expect(stores.setApprovals(id, true, 0)).rejects.toMatchObject({ errorCode: 'VENDIX_WHATSAPP_UNAVAILABLE' });
+    });
   });
 });

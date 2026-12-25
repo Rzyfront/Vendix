@@ -120,6 +120,17 @@ export class VendixWhatsappController {
     );
   }
 
+  /** Aprobar cambios de la tienda desde el chat (dueños y administradores). */
+  @Patch('store/approvals')
+  @Permissions('store:settings:update')
+  async setApprovals(@Body() dto: UpdateVendixWhatsappSwitchDto) {
+    const { store_id, user_id } = this.context();
+    return this.response.success(
+      await this.stores.setApprovals(store_id, dto.enabled, user_id),
+      'Tienda actualizada',
+    );
+  }
+
   @Get('people')
   @Permissions('store:users:update')
   async people() {

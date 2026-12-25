@@ -10,6 +10,8 @@ const AMOUNT_BEFORE =
   /(?:vend(?:iste|ieron|imos|ido)|ventas?|total(?:es)?|ingresos?|recaudaste|ganaste|impuestos|monto|valor|precio|costo|saldo)(?: (?:hoy|ayer|en total|un total de|por|de|es|son|fue|fueron))*\s*:?\s*$/i;
 const AMOUNT_AFTER = /^\s*(?:pesos|cop)\b/i;
 
+export const isHidden = (text: string): boolean => text.includes(HIDDEN);
+
 function hideNumber(match: string, offset: number, text: string): string {
   const before = text.slice(Math.max(0, offset - 60), offset);
   return PRODUCT_CODE.test(before) ? match : HIDDEN;
