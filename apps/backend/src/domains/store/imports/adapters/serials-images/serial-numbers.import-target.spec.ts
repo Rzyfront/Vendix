@@ -10,7 +10,7 @@ import { InventorySerialNumbersService } from '../../../inventory/serial-numbers
 import { IMPORT_TARGET_PERMISSIONS, importHandlerPermissionProblems, type ImportRunItem, type ImportStagingRow } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { SERIAL_PARITY_CODE, SerialNumbersImportTarget } from './serial-numbers.import-target';
-import { createProduct, forbidden, inStore, loadPage, revertCtx, setStock, stagingRow, stockUnits, unique } from './serials-images.fakes-spec';
+import { applyCtx, createProduct, forbidden, inStore, loadPage, revertCtx, setStock, stagingRow, stockUnits, unique } from './serials-images.fakes-spec';
 
 /**
  * u3-17 · seriales (odd/tasks/importador-universal.md §5.3.1 «Seriales»;
@@ -184,6 +184,24 @@ describeTwoStores('SerialNumbersImportTarget · dos tiendas (Postgres)', () => {
       expect(outcomes.map((o) => [o.status, o.reason])).toEqual([...expected.map((reason) => ['blocked', reason]), ['reverted', undefined]]);
       expect((await serialsOf(h, product.id)).map((s) => s.id).sort()).toEqual([sold, reserved, documented, moved, edited].sort());
       expect((await serialsOf(h, product.id)).some((s) => s.id === free)).toBe(false);
+    });
+  });
+
+  it('el servidor se cae, alguien vende uno de los seriales creados y luego se da «Continuar»: también se reconoce y su deshacer dice que se vendió', async () => {
+    await withTwoStores(async (h) => {
+      const product = await phone(h, h.a, 2);
+      const run = await h.createRun(h.a);
+      const handler = target(h);
+      const rows = rowsOf(product.sku, imeis(2), run.table_id, { location: await locationName(h, h.a) });
+      const { items } = await loadPage(h, h.a, run, handler, rows);
+      const [sold, free] = items.map((i) => i.entity_id as number);
+      await h.tx.inventory_serial_numbers.updateMany({ where: { id: sold }, data: { status: 'sold', sold_date: new Date() } });
+      const adopted = await inStore(h.a, () =>
+        handler.adoptCreated({ matched: [], unmatched: rows, createdByPage: async (_entity, ids) => new Set(ids) }, applyCtx(h, h.a, run)),
+      );
+      expect(rows.map((row) => adopted.get(row.id)?.entity_id)).toEqual([sold, free]);
+      const later = await inStore(h.a, () => handler.laterActivity(items, revertCtx(h)));
+      expect(later.map((l) => [l.item_id, l.reason])).toEqual([[items[0].id, 'used_downstream']]);
     });
   });
 

@@ -16,13 +16,13 @@ import {
   type LaterActivity,
   type MovementKind,
   type RelationSpec,
-  type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
 import type { ImportExistingHooks, ImportExistingVerdicts, ImportMatchRow } from '../../match/import-existing.types';
 import type { AdoptedRows, ImportAdoptionHook, InterruptedRows } from '../../match/import-interrupted';
 import { PosteriorActivityProbe, mergeLaterActivity, type ProbeEntityTable } from '../../revert/posterior-activity.probe';
 import { contextStoreId } from '../import-adapter.helpers';
+import { blockedOutcome } from './serials-images.outcomes';
 
 /**
  * Serial numbers target of the universal importer (odd/tasks/importador-
@@ -40,7 +40,9 @@ import { contextStoreId } from '../import-adapter.helpers';
  * - Its parity rule (serials in stock ≤ units on hand) is judged for the
  *   product (or variant) in its warehouse: when the file brings more serials
  *   than units, every row of that product and warehouse gets
- *   `SERIAL_PARITY_001` and none of its serials is created.
+ *   `SERIAL_PARITY_001` and none of its serials is created. If the units go
+ *   down in the middle of a load of more than one page, the serials of the
+ *   pages already committed stay and the remaining rows fail.
  * - Never touches stock. The undo deletes the serial while it is still in
  *   stock, where the load left it, in no document and unchanged.
  */
@@ -692,15 +694,18 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
     return new Map();
   }
 
-  /** Row → id of the serial stored with exactly its text, product and warehouse. */
-  private async storedSerials(db: unknown, storeId: number, rows: readonly SerialRow[]): Promise<Map<number, number>> {
+  /**
+   * Row → id of the serial stored with exactly its text, product and
+   * warehouse: in stock, or in any state with `anyState`.
+   */
+  private async storedSerials(db: unknown, storeId: number, rows: readonly SerialRow[], anyState = false): Promise<Map<number, number>> {
     if (rows.length === 0) return new Map();
     const found = await query<{ id: number; serial: string; product_id: number; variant_id: number | null; location_id: number | null }>(
       db,
       importScopedSql`
         SELECT n."id", n."serial_number" AS serial, n."product_id", n."product_variant_id" AS variant_id, n."location_id"
         FROM "inventory_serial_numbers" n JOIN "products" p ON p."id" = n."product_id"
-        WHERE ${tenantSql({ store_id: storeId }, 'p')} AND n."status"::text = 'in_stock'
+        WHERE ${tenantSql({ store_id: storeId }, 'p')} AND (${anyState} OR n."status"::text = 'in_stock')
           AND n."serial_number" = ANY(${rows.map((row) => row.serial)}::text[])`,
     );
     const bySerial = new Map(found.map((r) => [r.serial, r]));
@@ -716,7 +721,8 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
 
   /**
    * §13.4: the writer commits each call whole, so a serial with the text,
-   * product and warehouse of the row that the page created is that row's.
+   * product and warehouse of the row that the page created is that row's,
+   * also when it was sold before «Continuar».
    * Without one the row was not written: it goes to the writer like any other.
    */
   async adoptCreated({ unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
@@ -726,7 +732,7 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
       const resolution = this.resolve(row, catalog);
       return resolution.ok ? [resolution.value] : [];
     });
-    const stored = await this.storedSerials(ctx.tx, storeId, resolved);
+    const stored = await this.storedSerials(ctx.tx, storeId, resolved, true);
     const created = await createdByPage(this.key, [...stored.values()]);
     const refs = new Map(unmatched.map((row) => [row.id, row.row_ref]));
     const out: AdoptedRows = new Map();
@@ -856,13 +862,4 @@ function groupRows(rows: readonly SerialRow[]): Map<string, SerialRow[]> {
     else groups.set(groupOf(row), [row]);
   }
   return groups;
-}
-
-/** Outcome of an item that is not undone, as every other target reports it. */
-export function blockedOutcome(item: ImportRunItem, reason: RevertBlockReason, ref?: LaterActivity['ref']): RevertOutcome {
-  if (reason === 'not_found') {
-    return { item_id: item.id, status: 'not_applicable', reason, message_key: 'imports.revert.blocked.not_found' };
-  }
-  if (reason === 'already_reverted') return { item_id: item.id, status: 'reverted', reason };
-  return { item_id: item.id, status: 'blocked', reason, message_key: `imports.revert.blocked.${reason}`, ...(ref ? { ref } : {}) };
 }

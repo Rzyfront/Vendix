@@ -39,7 +39,8 @@ import type { AdoptedRows, ImportAdoptionHook, InterruptedRows } from '../../mat
 import { PosteriorActivityProbe, mergeLaterActivity, type ProbeEntityTable } from '../../revert/posterior-activity.probe';
 import { contextStoreId } from '../import-adapter.helpers';
 import { PRODUCT_IMAGES_ZIP_HEADERS, imageExtension, imagePathKey, readProductImagesZip } from '../../extract/tabular/product-images-zip.reader';
-import { blockedOutcome } from './serial-numbers.import-target';
+import { computeImportAfterHash } from '../bulk-import-target.adapter';
+import { blockedOutcome } from './serials-images.outcomes';
 
 /**
  * Product images target of the universal importer: a ZIP with one folder per
@@ -64,11 +65,15 @@ import { blockedOutcome } from './serial-numbers.import-target';
  *   it; its S3 object goes once that delete is committed. The product page
  *   saves its images by deleting and creating them again with the same
  *   object: an item without its row is undone only if its object is not in
- *   the product either.
+ *   the product either. When the main image goes, the next one takes its
+ *   place; that change is of the undo, so no import counts it as an edit.
  */
 
 /** Same cap as the writer (`MAX_IMAGES_PER_PRODUCT`). */
 export const PRODUCT_IMAGES_MAX = 5;
+
+/** ZIPs in memory at once (up to 100 MB each): the loads of several stores overlap. */
+const MAX_OPEN_ZIPS = 2;
 
 /** How long the ZIP of a load stays in memory without being used. */
 const ZIP_IDLE_MS = 60_000;
@@ -138,6 +143,7 @@ const isFolderName = (sku: string): boolean => !/[\\/]/.test(sku) && !sku.starts
 interface ProductRef {
   id: number;
   sku: string;
+  slug: string;
   state: string;
   images: number;
   /** SKU of the product the writer would pick for this folder, when it is another one. */
@@ -151,6 +157,11 @@ interface ImageRow {
 }
 
 type Resolution = { ok: true; value: ImageRow; issues: ImportRowIssue[] } | { ok: false; issues: ImportRowIssue[] };
+
+interface CachedZip {
+  opened: Promise<OpenZip>;
+  timer?: NodeJS.Timeout;
+}
 
 interface OpenZip {
   source_id: number;
@@ -190,7 +201,8 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
   /** The writer commits on its own connection. */
   readonly undo = 'best_effort' as const;
 
-  private zip: { source_id: number; opened: Promise<OpenZip>; timer?: NodeJS.Timeout } | null = null;
+  /** By `source_id`, the least recently used first. */
+  private readonly zips = new Map<number, CachedZip>();
   private readonly cleaning = new Set<Promise<void>>();
 
   constructor(
@@ -230,7 +242,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     const found = await query<ProductRef>(
       db,
       importScopedSql`
-        SELECT p."id", p."sku", p."state"::text AS state,
+        SELECT p."id", p."sku", p."slug", p."state"::text AS state,
           (SELECT COUNT(*)::int FROM "product_images" i WHERE i."product_id" = p."id") AS images,
           CASE WHEN w."id" <> p."id" THEN w."sku" END AS taken_by
         FROM "products" p
@@ -280,6 +292,9 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
       );
     } else if (!isFolderName(product.sku)) {
       issues.push(issue('folder_sku', 'unsupported_sku', `El SKU «${product.sku}» no se puede usar como nombre de carpeta; sube sus imágenes desde la ficha del producto`));
+    } else if (product.slug.includes('.')) {
+      // `S3Service.uploadImage` cuts the key at the first dot: every image of the product would be the same object.
+      issues.push(issue('folder_sku', 'unsupported_slug', `La dirección web de «${product.sku}» («${product.slug}») tiene un punto y así no se cargan fotos por ZIP; quítale el punto o sube sus imágenes desde la ficha del producto`));
     }
     if (issues.length > 0 || !product) return { ok: false, issues };
     return {
@@ -449,7 +464,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     return [];
   }
 
-  /** The ZIP of the table, from the file of its run. One in memory at a time, only while a load uses it. */
+  /** The ZIP of the table, from the file of its run. In memory only while a load uses it, {@link MAX_OPEN_ZIPS} at most. */
   private async openZip(tableId: string, ctx: ApplyCtx): Promise<OpenZip> {
     const [source] = await query<{ id: number; sha256: string; s3_key: string | null; archive_key: string | null }>(
       ctx.tx,
@@ -462,22 +477,22 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     );
     if (!source) throw new ZipUnavailableError('the table has no source');
     const source_id = Number(source.id);
-    if (this.zip?.source_id !== source_id) {
-      clearTimeout(this.zip?.timer);
-      const opened = this.readZip(source_id, source);
-      this.zip = { source_id, opened };
-      opened.catch(() => {
-        if (this.zip?.opened === opened) this.zip = null;
-      });
-    }
-    const open = this.zip as NonNullable<typeof this.zip>;
+    const known = this.zips.get(source_id);
+    const open: CachedZip = known ?? { opened: this.readZip(source_id, source) };
+    this.zips.delete(source_id);
+    this.zips.set(source_id, open);
+    if (!known) open.opened.catch(() => this.forgetZip(source_id, open));
+    for (const [id, other] of [...this.zips].slice(0, -MAX_OPEN_ZIPS)) this.forgetZip(id, other);
     const zip = await open.opened;
     clearTimeout(open.timer);
-    open.timer = setTimeout(() => {
-      if (this.zip === open) this.zip = null;
-    }, ZIP_IDLE_MS);
+    open.timer = setTimeout(() => this.forgetZip(source_id, open), ZIP_IDLE_MS);
     open.timer.unref();
     return zip;
+  }
+
+  private forgetZip(sourceId: number, open: CachedZip): void {
+    clearTimeout(open.timer);
+    if (this.zips.get(sourceId) === open) this.zips.delete(sourceId);
   }
 
   private async readZip(source_id: number, source: { sha256: string; s3_key: string | null; archive_key: string | null }): Promise<OpenZip> {
@@ -821,36 +836,43 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
       this.deleteObjectAfterCommit(id, image.image_url, { store_id, organization_id });
       outcomes.push({ item_id: item.id, status: 'reverted', message_key: PRODUCT_IMAGES_REVERT_MESSAGE_KEYS.removed });
     }
-    if (probe) for (const productId of touched) await this.keepMain(productId, items, probe.run, ctx);
+    if (probe) for (const productId of touched) await this.keepMain(productId, probe.run.store_id, ctx);
     return outcomes;
   }
 
   /**
    * The lists, the POS and the e-commerce only show the main image: a product
    * left with images and no main one gets the first (as `ProductsService`
-   * does). The ones this undo still has to delete do not count: changing them
-   * would block them.
+   * does).
    */
-  private async keepMain(productId: number, items: readonly ImportRunItem[], run: { run_id: number; store_id: number }, ctx: RevertCtx): Promise<void> {
+  private async keepMain(productId: number, store_id: number, ctx: RevertCtx): Promise<void> {
     const images = await ctx.tx.product_images.findMany({
-      where: { product_id: productId, products: { store_id: run.store_id } },
-      select: { id: true, is_main: true },
+      where: { product_id: productId, products: { store_id } },
+      select: { id: true, product_id: true, image_url: true, is_main: true, sort_order: true },
       orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
     });
-    if (images.length === 0 || images.some((image) => image.is_main)) return;
-    const waiting = await ctx.tx.import_run_items.findMany({
-      where: {
-        run_id: run.run_id,
-        store_id: run.store_id,
-        entity: this.key,
-        entity_id: { in: images.map((image) => image.id) },
-        revert_status: 'pending',
-        id: { notIn: items.map((item) => BigInt(item.id)) },
-      },
-      select: { entity_id: true },
+    const [next] = images;
+    if (!next || images.some((image) => image.is_main)) return;
+    await ctx.tx.product_images.updateMany({ where: { id: next.id, products: { store_id } }, data: { is_main: true } });
+    await this.expectMain(next, store_id, ctx);
+  }
+
+  /**
+   * The items (of this import or another one) that still have to undo `image`
+   * expect it as {@link keepMain} left it: nobody edited it. One that a person
+   * had already changed keeps its hash, so it is still `changed_after_import`.
+   */
+  private async expectMain(image: { id: number } & Record<string, unknown>, store_id: number, ctx: RevertCtx): Promise<void> {
+    const items = await ctx.tx.import_run_items.findMany({
+      where: { store_id, entity: this.key, entity_id: image.id, action: 'created', revert_status: { in: ['pending', 'blocked', 'failed'] } },
+      select: { id: true, after: true, after_hash: true },
     });
-    const next = images.find((image) => !waiting.some((item) => item.entity_id === image.id));
-    if (next) await ctx.tx.product_images.updateMany({ where: { id: next.id, products: { store_id: run.store_id } }, data: { is_main: true } });
+    for (const item of items) {
+      const fields = Object.keys(item.after ?? {});
+      if (!fields.includes('is_main') || computeImportAfterHash(image, fields) !== item.after_hash) continue;
+      const after = { ...(item.after as Prisma.JsonObject), is_main: true };
+      await ctx.tx.import_run_items.updateMany({ where: { id: item.id, store_id }, data: { after, after_hash: computeImportAfterHash(after, fields) } });
+    }
   }
 
   // ── S3 objects of the undone images ───────────────────────────────────────

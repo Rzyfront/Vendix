@@ -6,6 +6,10 @@ jest.mock('../../../notifications/notifications.module', () => ({
 jest.mock('../../../inventory/adjustments/inventory-adjustments.module', () => ({
   InventoryAdjustmentsModule: class InventoryAdjustmentsModule {},
 }));
+// The ledger and its queues: neither target writes stock nor entries.
+jest.mock('../../../accounting/accounting.module', () => ({
+  AccountingModule: class AccountingModule {},
+}));
 
 import * as fs from 'fs';
 import * as path from 'path';

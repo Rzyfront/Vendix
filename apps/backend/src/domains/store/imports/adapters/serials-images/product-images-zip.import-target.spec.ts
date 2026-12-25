@@ -197,20 +197,82 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
     });
   });
 
-  it('se quita la principal importada y queda otra foto: esa pasa a ser la principal, sin tocar las que faltan por deshacer', async () => {
+  /** The items as the undo engine reads them again in each transaction. */
+  const fresh = async (h: TwoStoreHarness, items: ImportRunItem[]): Promise<ImportRunItem[]> => {
+    const stored = await h.tx.import_run_items.findMany({ where: { id: { in: items.map((i) => BigInt(i.id)) } }, select: { id: true, after: true, after_hash: true } });
+    return items.map((item) => {
+      const now = stored.find((x) => Number(x.id) === Number(item.id));
+      return { ...item, after: now?.after as ImportRunItem['after'], after_hash: now?.after_hash ?? null };
+    });
+  };
+
+  it('se quita la principal importada y queda otra foto: esa pasa a ser la principal, y las que faltan por deshacer se deshacen', async () => {
     await withTwoStores(async (h) => {
       const { s3, target } = setup(h);
       const product = await createProduct(h, h.a);
       const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${product.sku}/1.png`]: await photo(1), [`${product.sku}/2.png`]: await photo(2) }));
       const { items } = await loadPage(h, h.a, run, target, rows);
       const later = (await h.insert('product_images', { product_id: product.id, image_url: 'despues.webp', is_main: false, sort_order: 5 })) as number;
-      // It came in another import: what THAT one has to undo does not hold it.
-      await itemOf(h, await h.createRun(h.a), 'product_images_zip', '1:s1:1', later, { image_url: 'despues.webp' });
 
       expect((await undo(h, h.a, target, [items[0]])).map((o) => o.status)).toEqual(['reverted']);
-      expect((await imagesOf(h, product.id)).map((i) => [i.id, i.is_main])).toEqual([[items[1].entity_id, false], [later, true]]);
-      expect((await undo(h, h.a, target, [items[1]])).map((o) => o.status)).toEqual(['reverted']);
+      expect((await imagesOf(h, product.id)).map((i) => [i.id, i.is_main])).toEqual([[items[1].entity_id, true], [later, false]]);
+      expect((await undo(h, h.a, target, await fresh(h, [items[1]]))).map((o) => o.status)).toEqual(['reverted']);
       expect((await imagesOf(h, product.id)).map((i) => [i.id, i.is_main])).toEqual([[later, true]]);
+    });
+  });
+
+  it('dos importaciones al mismo producto: deshacer la primera no bloquea la segunda; lo que cambió una persona sí', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const load = async (sku: string, seed: number) => {
+        const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${sku}/${seed}.png`]: await photo(seed) }));
+        return (await loadPage(h, h.a, run, target, rows)).items;
+      };
+      const product = await createProduct(h, h.a);
+      const first = await load(product.sku, 1);
+      const second = await load(product.sku, 2);
+      expect((await undo(h, h.a, target, first)).map((o) => o.status)).toEqual(['reverted']);
+      expect((await imagesOf(h, product.id)).map((i) => [i.id, i.is_main])).toEqual([[second[0].entity_id, true]]);
+      expect((await undo(h, h.a, target, await fresh(h, second))).map((o) => [o.status, o.reason])).toEqual([['reverted', undefined]]);
+      expect(await imagesOf(h, product.id)).toEqual([]);
+
+      // Someone moved the photo of the second one: it becomes the main one and its import still says it changed.
+      const edited = await createProduct(h, h.a);
+      const one = await load(edited.sku, 3);
+      const two = await load(edited.sku, 4);
+      await h.tx.product_images.updateMany({ where: { id: two[0].entity_id as number }, data: { sort_order: 9 } });
+      await undo(h, h.a, target, one);
+      expect((await imagesOf(h, edited.id)).map((i) => i.is_main)).toEqual([true]);
+      expect((await undo(h, h.a, target, await fresh(h, two))).map((o) => [o.status, o.reason])).toEqual([['blocked', 'changed_after_import']]);
+    });
+  });
+
+  it('un producto con punto en su dirección web: el servicio guardaría todas sus fotos en el mismo archivo, así que se dice en Revisar', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const product = await createProduct(h, h.a, { slug: unique('camisa-v1.5').toLowerCase() });
+      const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${product.sku}/1.png`]: await photo(1) }));
+      const { validations, results } = await loadPage(h, h.a, run, target, rows);
+      expect(validations[0].issues).toEqual([expect.objectContaining({ code: 'unsupported_slug', severity: 'error' })]);
+      expect(results[0].error?.code).toBe('unsupported_slug');
+      expect(await imagesOf(h, product.id)).toEqual([]);
+    });
+  });
+
+  it('dos cargas a la vez no se quitan el ZIP: cada una lo baja una sola vez', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const loads: { run: HarnessRun; rows: ImportStagingRow[] }[] = [];
+      for (const seed of [1, 3]) {
+        const [a, b] = [await createProduct(h, h.a), await createProduct(h, h.a)];
+        loads.push(await upload(h, h.a, s3, zipOf({ [`${a.sku}/1.png`]: await photo(seed), [`${b.sku}/1.png`]: await photo(seed + 1) })));
+      }
+      for (const page of [0, 1]) {
+        for (const { run, rows } of loads) {
+          expect((await loadPage(h, h.a, run, target, [rows[page]])).results.map((r) => r.status)).toEqual(['created']);
+        }
+      }
+      expect(s3.downloads).toHaveLength(2);
     });
   });
 
