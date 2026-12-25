@@ -190,6 +190,7 @@ src/domains/store/inventory/adjustments/product-reservations.service.spec.ts
 src/domains/store/inventory/movements/movement-origin.service.spec.ts
 src/domains/store/inventory/movements/movement-reason.util.spec.ts
 src/domains/store/inventory/movements/movements.safe-user-select.spec.ts
+src/domains/store/inventory/serial-numbers/serial-number-enforcement.service.spec.ts
 src/domains/store/inventory/shared/helpers/stock-lock.helper.spec.ts
 src/domains/store/inventory/shared/services/costing.service.spec.ts
 src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts
@@ -323,6 +324,7 @@ src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
+src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
 src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
@@ -355,6 +357,7 @@ src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts
 src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
 src/domains/store/tables/utils/table-order.util.spec.ts
+src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts

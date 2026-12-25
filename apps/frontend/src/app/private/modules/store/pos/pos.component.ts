@@ -141,6 +141,10 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
 import { KitchenTicketPrintService } from '../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { DispatchTicketPrintService } from '../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { DispatchTicketData } from '../dispatch-ticket/models/dispatch-ticket-data.model';
+import {
+  cartDispatchLineTexts,
+  dispatchTicketLineTexts,
+} from '../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { PaymentMethodsCatalogService } from '../../../../shared/services/payment-methods-catalog.service';
 import { OrderPaymentModalComponent } from '../orders/components/order-payment-modal/order-payment-modal.component';
 import type { Order } from '../orders/interfaces/order.interface';
@@ -2699,6 +2703,8 @@ export class PosComponent {
         option_ids: it.option_ids,
         option_labels: it.option_labels,
         option_notes: it.option_notes,
+        // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
+        dispatch_texts: cartDispatchLineTexts(it),
       })) ?? [],
     });
     this.showOrderConfirmation.set(true);
@@ -3681,6 +3687,8 @@ export class PosComponent {
             option_ids: item.option_ids,
             option_labels: item.option_labels,
             option_notes: item.option_notes,
+            // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
+            dispatch_texts: cartDispatchLineTexts(item),
           })),
         subtotal: paymentData.order?.subtotal || csm.subtotal,
         tax_amount: paymentData.order?.tax_amount || csm.taxAmount,
@@ -4762,6 +4770,8 @@ export class PosComponent {
             option_ids: item.option_ids,
             option_labels: item.option_labels,
             option_notes: item.option_notes,
+            // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
+            dispatch_texts: cartDispatchLineTexts(item),
           })),
         subtotal: shippingData.order?.subtotal || csm.subtotal,
         tax_amount: shippingData.order?.tax_amount || csm.taxAmount,
@@ -6045,7 +6055,10 @@ export class PosComponent {
     const counterEnabled =
       receipts?.print_dispatch_ticket_on_counter ?? false;
 
-    const items = (order.items || order.order_items || []).map(
+    // El cobro no devuelve las líneas: se toman de la venta recién cerrada.
+    const lines =
+      order.items || order.order_items || this.completedOrder()?.items || [];
+    const items = lines.map(
       (item: any) => ({
         sku:
           item.sku ||
@@ -6057,6 +6070,7 @@ export class PosComponent {
         productName: item.product_name || item.name || 'Producto',
         orderedQty: Number(item.quantity || 0),
         dispatchedQty: Number(item.quantity || 0),
+        ...(item.dispatch_texts ?? dispatchTicketLineTexts(item)),
       }),
     );
     const address =

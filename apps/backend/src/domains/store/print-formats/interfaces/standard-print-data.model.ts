@@ -90,6 +90,10 @@ export interface StandardPrintItem {
    * formatos que no la declaran.
    */
   dispatched_qty?: number;
+  /** Cantidad despachada con su unidad («750 g»); si viene, la columna la imprime. */
+  dispatched_qty_formatted?: string;
+  /** Línea vendida por caja: «2 cajas ×6 (12 unidades)». Vacío = no es caja. */
+  package_label?: string;
 }
 
 export interface StandardPrintTaxRow {
