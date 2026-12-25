@@ -100,11 +100,6 @@ interface MappingKeyCatalogEntry {
 
 const NO_PREFIXES: readonly string[] = [];
 
-/** Concepts whose event is their flow: the label reads the flow, not the raw key. */
-const CONCEPT_LABELS: Readonly<Record<string, string>> = {
-  'opening_balance.equity': 'Saldos y cartera de apertura · Apertura: patrimonio',
-};
-
 const GROUP_FLOW_MAP: Record<string, string> = {
   invoicing: 'invoicing',
   payments: 'payments',
@@ -332,7 +327,7 @@ export class AccountMappingsComponent {
         );
         this.concept_labels.set(
           Object.fromEntries(
-            entries.map((e) => [e.key, CONCEPT_LABELS[e.key] || e.label || e.description || e.key]),
+            entries.map((e) => [e.key, e.label || e.description || e.key]),
           ),
         );
         this.key_prefixes.set(
