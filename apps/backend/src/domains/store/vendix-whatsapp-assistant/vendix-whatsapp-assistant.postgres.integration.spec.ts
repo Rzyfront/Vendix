@@ -343,7 +343,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       },
       select: { id: true },
     });
-    await stores.setEnabled(id, true, 0);
+    // Los avisos siguen apagados: «Vex por WhatsApp» basta solo.
     await stores.setAssistant(id, true, 0);
     return id;
   }
@@ -580,12 +580,13 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     expect(reply.mock.calls.at(-1)?.[0].kind).toBe('help');
   });
 
-  it('las consultas nacen apagadas y no se encienden sin el canal', async () => {
+  it('las consultas nacen apagadas y no se encienden si Vendix no las ofrece', async () => {
     const { id } = await db.stores.create({
       data: { name: 'Tienda Nueva', slug: `wa3-nueva-${run}`, organization_id: org, industries: ['retail'] },
       select: { id: true },
     });
     expect(await stores.state(id)).toMatchObject({ enabled: false, assistant_enabled: false });
+    await config.update({ assistant_enabled: false }, null);
     await expect(stores.setAssistant(id, true, 0)).rejects.toMatchObject({ errorCode: 'VENDIX_WHATSAPP_UNAVAILABLE' });
   });
 
