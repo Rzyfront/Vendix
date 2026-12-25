@@ -14777,6 +14777,10 @@ export class AutoEntryService {
    *   CR 240810  IVA por Pagar - Liquidación   (si generado > descontable)
    *   DR 135520  Saldo a Favor en IVA          (si descontable > generado)
    *
+   * Descontable NEGATIVO (QUI-1381): si las notas de ajuste del período restan
+   * más IVA que el de sus compras, 240804 va al débito por ese valor y el neto
+   * a pagar sube, igual que en la declaración.
+   *
    * Ejemplo (generado=1900, descontable=1140): DR 240802 1900 / CR 240804 1140
    * / CR 240810 760 → SUM(debit)=1900 = SUM(credit)=1140+760.
    *
@@ -14793,7 +14797,7 @@ export class AutoEntryService {
    * re-aprueba, la deduplicación por `declaration_id` conservaría el asiento con
    * los montos VIEJOS. Para evitar el desfase, al re-aprobar reconstruimos el
    * generado/descontable VIEJOS leyendo las líneas del asiento original
-   * (determinista: DR 240802 = generado, CR 240804 = descontable) y, si difieren
+   * (determinista: DR 240802 = generado, CR − DR 240804 = descontable) y, si difieren
    * de los actuales, posteamos un asiento de CORRECCIÓN append-only
    * (source_type='vat_declaration_correction') cuyo neto = reversa-viejo +
    * aplica-nuevo. No mutamos el asiento original (los asientos son inmutables);
@@ -14819,12 +14823,12 @@ export class AutoEntryService {
     user_id?: number;
   }) {
     const generated = Math.max(0, Number(data.generated_tax_amount || 0));
-    const deductible = Math.max(0, Number(data.deductible_tax_amount || 0));
+    const deductible = Number(data.deductible_tax_amount || 0);
 
     // Sin IVA que liquidar (período sin ventas ni compras gravadas): nada que
     // contabilizar. createAutoEntry igual descartaría (<2 líneas), pero salimos
     // temprano para no emitir un warning ruidoso.
-    if (generated <= 0 && deductible <= 0) {
+    if (generated <= 0 && deductible === 0) {
       this.logger.warn(
         `Skipping VAT settlement for declaration #${data.declaration_id}: generado=0 y descontable=0`,
       );
@@ -14887,7 +14891,10 @@ export class AutoEntryService {
             .filter((l) => l.description === description)
             .reduce((sum, l) => sum + Number(l[side] ?? 0), 0);
         const old_generated = sumByRole(VAT_SETTLEMENT_LINE.generated, 'debit_amount');
-        const old_deductible = sumByRole(VAT_SETTLEMENT_LINE.deductible, 'credit_amount');
+        // Net credit: a negative deductible was posted on the debit side.
+        const old_deductible =
+          sumByRole(VAT_SETTLEMENT_LINE.deductible, 'credit_amount') -
+          sumByRole(VAT_SETTLEMENT_LINE.deductible, 'debit_amount');
 
         const changed =
           Math.abs(old_generated - generated) > 0.001 ||
@@ -15054,7 +15061,7 @@ export class AutoEntryService {
     );
     if (lines.length === 0) {
       const generated = Math.max(0, Number(data.generated_tax_amount || 0));
-      const deductible = Math.max(0, Number(data.deductible_tax_amount || 0));
+      const deductible = Number(data.deductible_tax_amount || 0);
       lines = await this.buildVatSettlementLines({
         organization_id: data.organization_id,
         store_id: data.store_id,
@@ -15120,8 +15127,11 @@ export class AutoEntryService {
       );
     }
 
-    // IVA descontable: normal CR 240804; reversed DR 240804.
-    if (deductible > 0) {
+    // IVA descontable: normal CR 240804; reversed DR 240804. Si es negativo,
+    // los lados se invierten: un asiento no lleva valores negativos.
+    if (deductible !== 0) {
+      const amount = Math.abs(deductible);
+      const on_debit = reversed === (deductible > 0);
       lines.push(
         await this.resolveAccountLine(
           organization_id,
@@ -15129,8 +15139,8 @@ export class AutoEntryService {
           reversed
             ? `Reversa ${VAT_SETTLEMENT_LINE.deductible}`
             : VAT_SETTLEMENT_LINE.deductible,
-          reversed ? deductible : 0,
-          reversed ? 0 : deductible,
+          on_debit ? amount : 0,
+          on_debit ? 0 : amount,
           store_id,
         ),
       );

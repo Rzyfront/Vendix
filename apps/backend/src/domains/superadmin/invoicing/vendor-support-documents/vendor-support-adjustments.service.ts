@@ -739,6 +739,7 @@ export class VendorSupportAdjustmentsService {
     const { row, snapshot, outcome } = note;
     const stale =
       Date.now() - (row.updated_at?.getTime() ?? 0) >= POSTING_STALE_MS;
+    const entry_missing = outcome === 'accepted' && !entry;
     const entry_date = entry?.entry_date.toISOString().slice(0, 10) ?? null;
     return {
       id: note.id,
@@ -755,7 +756,8 @@ export class VendorSupportAdjustmentsService {
       ...this.amounts(snapshot),
       withholdings: this.withholdings(snapshot),
       refund_due: snapshot.applied?.paid ? snapshot.net_amount : null,
-      can_post_entry: outcome === 'accepted' && !entry && stale,
+      entry_missing,
+      can_post_entry: entry_missing && stale,
       /** Su mes ya estaba cerrado: el asiento quedó en otro. */
       moved_entry_date:
         entry_date?.slice(0, 7) === snapshot.issue_date.slice(0, 7)

@@ -565,8 +565,11 @@ export class PlatformSupportDocumentComponent {
           NOTE_ENDPOINTS[action],
         ),
       );
+      const updated = current.notes.find((own) => own.id === note.id);
       if (action === 'confirm') {
-        this.announceNote(current.notes.find((own) => own.id === note.id));
+        this.announceNote(updated);
+      } else if (action === 'post-note' && updated?.entry_missing) {
+        this.toast.warning('Falta registrarla en la contabilidad.');
       } else {
         this.toast.success(
           action === 'discard-note'
@@ -604,13 +607,21 @@ export class PlatformSupportDocumentComponent {
 
   private announceNote(note: VendorSupportAdjustmentNote | undefined): void {
     switch (note?.outcome) {
-      case 'accepted':
-        this.toast.success(
+      case 'accepted': {
+        const accepted =
           note.type === 'void'
             ? 'La DIAN aceptó la nota y el documento soporte quedó anulado'
-            : 'La DIAN aceptó la nota de ajuste',
-        );
+            : 'La DIAN aceptó la nota de ajuste';
+        if (note.entry_missing) {
+          this.toast.warning(
+            `${accepted}. En unos minutos abre el documento y toca «Contabilizar».`,
+            'Falta registrarla en la contabilidad',
+          );
+        } else {
+          this.toast.success(accepted);
+        }
         return;
+      }
       case 'accepted_test':
         this.toast.success('La DIAN aceptó la prueba en Sandbox');
         return;

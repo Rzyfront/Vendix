@@ -595,7 +595,9 @@ export interface VendorSupportAdjustmentNote
   withholdings: { name: string; amount: string }[];
   /** Ya se le había pagado: lo que el proveedor debe devolver. */
   refund_due: string | null;
-  /** Aceptada, pero falta su asiento: se puede repetir. */
+  /** Aceptada en producción, pero falta su asiento. */
+  entry_missing: boolean;
+  /** Falta su asiento y ya se puede repetir. */
   can_post_entry: boolean;
   /** Fecha del asiento si quedó en otro mes que la nota. */
   moved_entry_date: string | null;

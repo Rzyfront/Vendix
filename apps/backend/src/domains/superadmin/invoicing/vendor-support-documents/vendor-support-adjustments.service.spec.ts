@@ -557,7 +557,7 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
     it('una prueba en Sandbox no anula ni toca los libros', async () => {
       const ctx = build({ original_environment: 'test', config_environment: 'test' });
       const result = await ctx.send();
-      expect(result.notes[0].outcome).toBe('accepted_test');
+      expect(result.notes[0]).toMatchObject({ outcome: 'accepted_test', entry_missing: false });
       expect(ctx.doc().status).toBe('approved');
       expect(ctx.emitAsync).not.toHaveBeenCalled();
     });
@@ -654,6 +654,8 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
     const ctx = build();
     ctx.emitAsync.mockResolvedValueOnce([]);
     const { notes } = await ctx.send();
+    // Se avisa de una vez, aunque todavía no se pueda repetir.
+    expect(notes[0]).toMatchObject({ entry_missing: true, can_post_entry: false });
     ctx.transmissions[1].updated_at = OLD;
     expect((await ctx.service.overview(7)).notes[0].can_post_entry).toBe(true);
     await Promise.all([
@@ -662,5 +664,6 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
     ]);
     expect(ctx.emitAsync).toHaveBeenCalledTimes(2);
     expect(Object.values(ctx.balance())).toEqual([0, 0, 0, 0, 0]);
+    expect((await ctx.service.overview(7)).notes[0].entry_missing).toBe(false);
   });
 });

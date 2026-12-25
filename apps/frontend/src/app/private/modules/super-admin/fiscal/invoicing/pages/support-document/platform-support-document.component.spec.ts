@@ -90,6 +90,7 @@ const note = (over: Partial<VendorSupportAdjustmentNote> = {}) =>
     net_amount: '500.00',
     withholdings: [],
     refund_due: null,
+    entry_missing: false,
     can_post_entry: false,
     moved_entry_date: null,
     missed_declarations: [],
@@ -641,6 +642,29 @@ describe('Documento soporte de la plataforma', () => {
       await view.run('mark-paid', accepted);
       expect(dialog.confirm).not.toHaveBeenCalled();
       expect(api.runVendorSupportDocumentAction).toHaveBeenCalledOnceWith(7, 'mark-paid');
+    });
+
+    it('aceptada sin asiento: avisa que falta la contabilidad en vez de dar todo por hecho', async () => {
+      const missing = adjustments({
+        notes: [note({ type: 'void', entry_missing: true })],
+      });
+      api.getVendorSupportAdjustments.and.returnValue(of(missing));
+      api.runVendorSupportAdjustmentAction.and.returnValue(of(missing));
+      const fixture = await render();
+      const view = fixture.componentInstance;
+      view.openDetail(accepted);
+      await fixture.whenStable();
+      expect(document.body.textContent).toContain(
+        'Falta registrarla en la contabilidad.',
+      );
+      await view.onAdjusted(missing);
+      expect(toast.warning).toHaveBeenCalledOnceWith(
+        jasmine.stringContaining('quedó anulado'),
+        'Falta registrarla en la contabilidad',
+      );
+      await view.runNote('post-note', missing.notes[0], accepted);
+      expect(toast.warning).toHaveBeenCalledTimes(2);
+      expect(toast.success).not.toHaveBeenCalled();
     });
 
     it('descartar una rechazada pregunta primero', async () => {
