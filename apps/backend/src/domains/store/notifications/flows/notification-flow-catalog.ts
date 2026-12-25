@@ -1126,6 +1126,12 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     delivery: 'targeted',
     module_keys: ['settings_imports'],
   }),
+  // u3-13: D-1 notice of the undo window (§9.5 «Ventana»), once per run.
+  admin('import_undo_expiring', 'vendix_account', 'Último día para deshacer una importación', 'Un día antes de que venza el plazo para deshacer una importación que iniciaste.', {
+    keywords: ['importación', 'importar', 'deshacer', 'plazo', 'archivo'],
+    delivery: 'targeted',
+    module_keys: ['settings_imports'],
+  }),
   admin('weekly_report', 'vendix_account', 'Reporte semanal', 'Cuando Vendix envía el reporte semanal de la tienda.', {
     keywords: ['reporte', 'semanal', 'resumen'],
   }),
@@ -1939,10 +1945,6 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
     reason: 'Hay listener, pero nadie emite el evento.',
     listener_event: 'appointment.checked_in',
   },
-  {
-    type: 'import_undo_expiring',
-    reason: 'El importador universal aún no emite este aviso: su emisor llega con u3-13 (aviso D-1 del deshacer).',
-  },
 ];
 
 /**
@@ -1953,6 +1955,7 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
 export const NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE: ReadonlySet<string> = new Set([
   'import_needs_review',
   'import_completed',
+  'import_undo_expiring',
 ]);
 
 const FLOWS_BY_KEY = new Map<string, NotificationFlowDefinition>();

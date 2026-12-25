@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -29,6 +29,8 @@ import {
   type ImportUploadUrlRequest,
   type ImportUploadUrlResponse,
 } from '../contracts/imports-contract';
+import { sha256Hex } from '../../bulk-uploads/bulk-file-fingerprint.util';
+import { ImportDuplicateFileCheck } from '../ingest/duplicate-file.check';
 import { ImportIngestService, type ImportIngestTarget, type ImportStoredObject } from '../ingest/import-ingest.service';
 import { ImportApplyLauncher } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
@@ -43,6 +45,8 @@ import {
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const STOCK_WITHOUT_LOCATION = 'Hay inventario sin bodega. Elige en Revisar a cuál entra antes de cargar.';
 
 /** Statuses in which files can be added (before confirming, §7.6). */
 const ADD_FILES_STATUSES: readonly string[] = ['uploaded', 'ready', 'needs_input'];
@@ -73,6 +77,8 @@ export class ImportRunLifecycleService {
     private readonly ingest: ImportIngestService,
     private readonly launcher: ImportApplyLauncher,
     private readonly archive: ImportSourceArchiveService,
+    /** u5-10: same file in another import, and its fingerprint (absent in unit specs). */
+    @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
   ) {}
 
   /**
@@ -119,7 +125,17 @@ export class ImportRunLifecycleService {
         });
       }
       // §18.4.2: read again with the view above, whatever the preview said.
-      if (view.stock_entry?.block) throw this.stockEntryRefusal(view.stock_entry.block);
+      const block = view.stock_entry?.block ?? null;
+      const without_location = view.stock_entry?.without_location ?? 0;
+      if (without_location > 0 && !block?.mapping_keys.length) {
+        // §5.3.2: the warehouses may have changed after the review. Opening the
+        // import again asks for the one that is missing.
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, block?.message ?? STOCK_WITHOUT_LOCATION, {
+          reason: 'stock_location',
+          without_location,
+        });
+      }
+      if (block) throw this.stockEntryRefusal(block);
     }
     if (view.missing_permissions.length > 0) {
       throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {
@@ -304,6 +320,7 @@ export class ImportRunLifecycleService {
     body: ImportUploadUrlRequest & { replaces_source_id?: number },
   ): Promise<ImportUploadUrlResponse> {
     const run = await this.addFilesRun(publicId, body.replaces_source_id);
+    await this.duplicates?.assertNotOpenElsewhere(run, body.sha256);
     const signed = await this.ingest.presignUpload(this.target(run), body);
     const source = await this.createSource(run, {
       s3_key: signed.s3_key,
@@ -326,6 +343,7 @@ export class ImportRunLifecycleService {
   ): Promise<{ source_id: number }> {
     if (!file?.buffer) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, 'Adjunta el archivo.');
     const run = await this.addFilesRun(publicId, body.replaces_source_id);
+    await this.duplicates?.assertNotOpenElsewhere(run, sha256Hex(file.buffer));
     const stored = await this.ingest.storeSmallSource(this.target(run), {
       buffer: file.buffer,
       mime: file.mimetype,
@@ -334,6 +352,11 @@ export class ImportRunLifecycleService {
     });
     const source = await this.createSource(run, {
       ...this.storedFields(stored),
+      content_fingerprint: await this.duplicates?.fingerprint({
+        buffer: file.buffer,
+        file_name: file.originalname,
+        mime: file.mimetype,
+      }),
       mime: file.mimetype,
       file_name: file.originalname,
       storage_status: 'stored',
@@ -346,9 +369,17 @@ export class ImportRunLifecycleService {
   /** `POST …/sources/vex-attachment`: copies a chat attachment into the run (§3.1). */
   async attachVex(publicId: string, body: { attachment_id: string }): Promise<{ source_id: number }> {
     const run = await this.addFilesRun(publicId);
-    const copied = await this.ingest.copyVexAttachment(this.target(run), body.attachment_id);
+    const copied = await this.ingest.copyVexAttachment(this.target(run), body.attachment_id, (sha256) =>
+      this.duplicates?.assertNotOpenElsewhere(run, sha256),
+    );
     const source = await this.createSource(run, {
       ...this.storedFields(copied),
+      content_fingerprint: await this.duplicates?.storedFingerprint({
+        s3_key: copied.s3_key,
+        size_bytes: copied.size_bytes,
+        file_name: copied.original_name,
+        mime: copied.mime,
+      }),
       mime: copied.mime,
       file_name: copied.original_name,
       storage_status: 'stored',
@@ -438,6 +469,7 @@ export class ImportRunLifecycleService {
       s3_key: string;
       s3_version_id?: string | null;
       sha256: string;
+      content_fingerprint?: string | null;
       size_bytes: number;
       mime: string;
       file_name: string;
@@ -454,6 +486,7 @@ export class ImportRunLifecycleService {
         s3_key: input.s3_key,
         s3_version_id: input.s3_version_id ?? null,
         sha256: input.sha256,
+        content_fingerprint: input.content_fingerprint ?? null,
         size_bytes: BigInt(input.size_bytes),
         mime: input.mime,
         file_name: importSourceFileName(input.file_name),

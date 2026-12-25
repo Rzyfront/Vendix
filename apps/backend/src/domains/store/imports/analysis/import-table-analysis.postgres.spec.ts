@@ -42,6 +42,7 @@ import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
+  IMPORT_RUN_ACTIVE_STATUSES,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportsModule } from '../imports.module';
@@ -424,8 +425,13 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     downloads.length = 0;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     jest.restoreAllMocks();
+    // Same files in every case: an import still open refuses them in the next one (§11.6, u5-10).
+    await db().import_runs.updateMany({
+      where: { store_id: { in: [a.store_id, b.store_id] }, status: { in: [...IMPORT_RUN_ACTIVE_STATUSES] } },
+      data: { status: 'cancelled' },
+    });
     // The cascade never asks the AI in this lane (`ai_disabled`).
     expect(aiCalls).toEqual([]);
   });
@@ -1136,6 +1142,18 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(noticesOf((await tablesOf(run))[0])).toEqual([]);
   });
 
+  it('hoja o CSV con más de 200 columnas: la tabla avisa que se leyeron las primeras 200; las demás tablas no', async () => {
+    const wide = (rows: unknown[][]) => rows.map((row, r) => [...row, ...Array.from({ length: 200 }, (_, c) => (r ? '' : `Extra ${c}`))]);
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({ Anchos: wide([PRODUCT_HEADERS, ...products(2)]), Normales: [PRODUCT_HEADERS, ...products(2, 50)] }),
+      'ancho.csv': csv(wide([PRODUCT_HEADERS, ...products(2, 90)])),
+    });
+    const view = await review(a, run);
+    const said = Object.fromEntries((view.tables as Row[]).map((t) => [t.locator, (t.notices ?? []).filter((n: Row) => n.key.endsWith('columns_truncated'))]));
+    const notice = { key: 'imports.notice.columns_truncated', params: { max: '200' } };
+    expect(said).toEqual({ Anchos: [notice], Normales: [], 'ancho.csv': [notice] });
+  });
+
   it('dos tiendas: cada una ve solo lo suyo y el trabajo de una no toca la otra', async () => {
     const [mine, other] = [
       await analyzed(a, { 'uno.csv': csv([PRODUCT_HEADERS, ...products(2)]) }),
@@ -1408,7 +1426,9 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const view = await review(a, run);
     expect(view).toMatchObject({ can_confirm: true, confirm_mode: 'load' });
     // The screen writes the name of that kind.
-    expect(view.tables[2]).toMatchObject({ unsupported_kind: 'hidden_sheet', target: null });
+    expect(view.tables[2]).toMatchObject({ unsupported_kind: 'hidden_sheet', target: null, received_rows: 30 });
+    // Only of what is not loaded: the rest has its `counts` (u5-03a).
+    expect((view.tables as Row[]).map((t) => t.received_rows)).toEqual([undefined, 100, 30]);
     expect(IMPORT_UNSUPPORTED_LABELS.hidden_sheet).toBe('Hoja oculta');
   });
 

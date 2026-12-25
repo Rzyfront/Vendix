@@ -41,6 +41,7 @@ import {
   IMPORT_TARGET_SIGNAL_FIELDS,
   IMPORT_TARGET_SIGNAL_NAMES,
   IMPORT_TARGET_SPECIALIZES,
+  IMPORT_TARGET_YIELDS_TO,
   type CascadeTargetSpec,
 } from './target-catalog';
 import { IMPORT_IGNORE_COLUMN } from './target-labels';
@@ -64,7 +65,7 @@ export interface RuleCandidate {
   columns: Map<number, string>;
   /** Column indexes matched by an exact label / synonym (not a word inside). */
   exact: Set<number>;
-  /** Set when a specialized target explains nothing its general target does not. */
+  /** Set when a specialized target explains nothing its general target does not, or gives way to it ({@link IMPORT_TARGET_YIELDS_TO}). */
   dominated_by?: ImportTargetKey;
   /**
    * Set when the target needs a signal ({@link IMPORT_TARGET_SIGNAL_FIELDS},
@@ -488,6 +489,15 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     if (signal && !signal.some((field) => mapped.has(field))) candidate.missing_signal = true;
     const named = IMPORT_TARGET_SIGNAL_NAMES[candidate.key];
     if (named && ![...headers, input.sheet_name ?? ''].some((name) => named.test(headerKey(name)))) candidate.missing_signal = true;
+  }
+  for (const candidate of scored) {
+    const yields = IMPORT_TARGET_YIELDS_TO[candidate.key];
+    if (!yields || options.contextHint === candidate.key) continue;
+    const mapped = [...candidate.columns.values()];
+    const general = scored.find((c) => c.key === yields.to);
+    if (general && isStrongCandidate(general) && mapped.some((field) => yields.fields.includes(field))) {
+      candidate.dominated_by = general.key;
+    }
   }
   // Demoted candidates go last: still offered to K, never a tie in R.
   scored.sort((a, b) => Number(isDemoted(a)) - Number(isDemoted(b)) || b.score - a.score);

@@ -585,7 +585,7 @@ describe('imports contracts v2 · catálogos (§5)', () => {
       expect.arrayContaining([
         'staging_capacity', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive', 'balance_sign',
         'opening_double_count', 'opening_overlap', 'opening_plug', 'opening_exists', 'fiscal_not_ready',
-        'approval', 'row_limit', 'price_change',
+        'approval', 'row_limit', 'price_change', 'segment',
       ]),
     );
     expect(IMPORT_RUN_ACTION_IDS).toEqual([

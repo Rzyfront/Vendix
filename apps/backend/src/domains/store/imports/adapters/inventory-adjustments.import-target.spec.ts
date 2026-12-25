@@ -1677,8 +1677,11 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         const p = await probe();
         const found = await p.costRule([product, stock], await p.loadCostEffects());
         expect(found).toEqual([]);
+        const gateInput = jest.spyOn(w.adjustments, 'adjustmentGateInput');
         const later = await w.as(() => w.target.laterActivity([stock], { tx: h.tx, revert_public_id: 'x', now: new Date() }));
         expect(later).toEqual([]);
+        // No flow governs the store: nothing asked item by item.
+        expect(gateInput).not.toHaveBeenCalled();
       });
     });
 

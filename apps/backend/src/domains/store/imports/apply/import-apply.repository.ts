@@ -977,7 +977,8 @@ export class ImportApplyRepository {
     current: StageProgress[],
     apply: StageProgress,
   ): Promise<StageProgress[]> {
-    const next = [...current.filter((s) => s.stage !== 'apply'), apply];
+    // A load after a stopped undo («Continuar»): the bar of that undo is history.
+    const next = [...current.filter((s) => s.stage !== 'apply' && s.stage !== 'revert'), apply];
     await db.import_runs.updateMany({
       where: tenantWhere(store(storeId), { id: runId, status }),
       data: { stage_progress: next as unknown as Prisma.InputJsonValue },

@@ -15,7 +15,7 @@ import {
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
-import type { TabularChunk } from '../extract/tabular/tabular-extract.types';
+import type { TabularChunk, TabularExtractWarning } from '../extract/tabular/tabular-extract.types';
 import type { ImportSourceVerification } from '../extract/tabular/tabular-source-verifier';
 import type {
   NormalizeDeclaredColumn,
@@ -100,6 +100,8 @@ interface TableLayout {
   rows: number;
   last_row_number: number;
   row_ledger: ImportRowLedger;
+  /** It has more columns than the ones read (`IMPORT_LIMITS.maxColumnsPerTable`). */
+  columns_truncated?: true;
   /** Only registered: a hidden sheet, or one whose every row was discarded. */
   set_aside?: CascadeTableInput['set_aside'];
 }
@@ -123,6 +125,7 @@ interface NormalizedPart {
   hidden?: true;
   /** `TabularChunk.value_rows` of the raw table, once it ended. */
   value_rows?: number;
+  columns_truncated?: true;
 }
 
 /** The analysis lost or repeated a row: nothing is shown, never a count that is not true (§18.1). */
@@ -135,6 +138,8 @@ export class ImportRowCountError extends Error {
   }
 }
 
+/** «Se leyeron las primeras 200 columnas. Las demás quedan en tu archivo guardado» (§14.9). */
+export const IMPORT_COLUMNS_TRUNCATED_NOTICE = 'imports.notice.columns_truncated';
 const EMPTY_FILE_MESSAGE = 'No encontramos una tabla con datos en este archivo.';
 /** Characters of the file the format signatures of R look at. */
 const HEAD_TEXT_CHARS = 4_096;
@@ -348,6 +353,7 @@ export class ImportTableAnalysisService {
           rows: entry.count,
           last_row_number: entry.last,
           row_ledger,
+          ...(part.columns_truncated ? { columns_truncated: true as const } : {}),
           ...(set_aside ? { set_aside } : {}),
         });
       }
@@ -382,10 +388,16 @@ export class ImportTableAnalysisService {
       locale: NORMALIZER_DEFAULT_LOCALE,
       today: new Date(run.created_at).toISOString().slice(0, 10),
     });
+    // The extractor says it before the last chunk of the table; inside a ZIP, without the name of the file.
+    const cut = new Set<string>();
+    const isCut = (locator: string) => [...cut].some((name) => locator === name || locator.endsWith(` · ${name}`));
+    const onWarning = (warning: TabularExtractWarning) => {
+      if (warning.code === 'columns_truncated' && warning.locator) cut.add(warning.locator);
+    };
     const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[]; hidden?: true }>();
     for await (const chunk of extractor.extract(
       { ...meta, buffer },
-      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden },
+      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden, onWarning },
     )) {
       // Free text inside a Word or a ZIP: only the AI lane reads it.
       if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
@@ -417,6 +429,7 @@ export class ImportTableAnalysisService {
         native: open.native,
         hidden: open.hidden,
         value_rows: chunk.value_rows,
+        ...(isCut(chunk.locator) ? { columns_truncated: true as const } : {}),
       };
     }
     for (const [raw_key, { session, locator, native, hidden }] of sessions) {
@@ -528,6 +541,7 @@ export class ImportTableAnalysisService {
       ai_disabled: !IMPORT_ENABLED_SCOPE.classifier,
       tables,
     });
+    await this.noticeCutColumns(run, layouts, result.table_ids);
     // «Más adelante», unsupported and what the person left out get no rows.
     const ids = [...result.table_ids.values()];
     const pending = (await this.prisma.import_tables.findMany({
@@ -540,6 +554,27 @@ export class ImportTableAnalysisService {
       const target = id === undefined ? undefined : live.get(id.toString());
       return id !== undefined && target !== undefined ? [{ ...layout, id, target_key: target }] : [];
     });
+  }
+
+  /** Columns past the cap are not read: the table says so, loaded or not (D21). */
+  private async noticeCutColumns(
+    run: StagingRunRecord,
+    layouts: readonly TableLayout[],
+    tableIds: ReadonlyMap<string, bigint>,
+  ): Promise<void> {
+    for (const layout of layouts.filter((t) => t.columns_truncated)) {
+      const id = tableIds.get(refOf(layout));
+      if (id === undefined) continue;
+      const table = await this.prisma.import_tables.findFirst({ where: { id, run_id: run.id }, select: { decided_by: true } });
+      const decided = (table?.decided_by ?? {}) as Record<string, unknown>;
+      const said = (Array.isArray(decided.notices) ? decided.notices : []) as { key?: string }[];
+      if (said.some((n) => n.key === IMPORT_COLUMNS_TRUNCATED_NOTICE)) continue;
+      const notice = { key: IMPORT_COLUMNS_TRUNCATED_NOTICE, params: { max: String(IMPORT_LIMITS.maxColumnsPerTable) } };
+      await this.prisma.import_tables.updateMany({
+        where: { id, run_id: run.id },
+        data: { decided_by: { ...decided, notices: [...said, notice] } as Prisma.InputJsonValue },
+      });
+    }
   }
 
   // ─── Staging ──────────────────────────────────────────────────────────────

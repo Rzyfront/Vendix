@@ -73,7 +73,7 @@ export class ImportRowsQueryDto {
 
   @ApiPropertyOptional({
     enum: IMPORT_MATCH_FILTERS,
-    description: '`existing`: «Ya existe» · `possible`: «Posible repetido» · `other_store`: cliente de otra tienda de la organización',
+    description: '`existing`: «Ya existe» · `possible`: «Posible repetido» · `other_store`: cliente de otra tienda de la organización · `none`: no repite nada',
   })
   @IsOptional()
   @IsIn(IMPORT_MATCH_FILTERS)
