@@ -79,7 +79,10 @@ import {
   countSummaryQuantity,
   formatSaleQuantity,
   isSaleUnitLine as isLineCapturedInSaleUnit,
+  PRESENTATION_ON_TABLE_MESSAGE,
+  isPresentationLine,
   resolveLineUnits,
+  scannedBarcodeOf,
 } from '../../utils/line-units.util';
 import {
   applyPosWithholding,
@@ -3000,6 +3003,7 @@ export class PosCheckoutShellComponent {
         tax_rate: typeof it.taxRate === 'number' ? it.taxRate : undefined,
         tax_category_id: it.taxCategoryId ?? undefined,
         applied_price_tier_id: it.applied_price_tier_id ?? undefined,
+        ...scannedBarcodeOf(it),
         // QUI-1357 — motivo del cambio de precio, igual que `pos.component.ts`.
         ...(it.isPriceOverridden === true && it.priceOverrideReason
           ? { price_override_reason: it.priceOverrideReason }
@@ -4186,6 +4190,12 @@ export class PosCheckoutShellComponent {
   }
 
   private appendToTableAndFire(state: CartState, session: any): void {
+    // La cuenta de la mesa guarda unidades sueltas: la caja se cobraría como una.
+    if (state.items.some(isPresentationLine)) {
+      this.submittingDraft.set(false);
+      this.toastService.warning(PRESENTATION_ON_TABLE_MESSAGE);
+      return;
+    }
     const items = state.items
       .filter((it) => it.itemType !== 'custom')
       .map((it) => ({

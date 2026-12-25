@@ -1126,6 +1126,7 @@ jobs:
           src/domains/store/accounting/bank-reconciliation/parsers/statement-reader.service.spec.ts
           src/domains/store/products/products-bulk.service.spec.ts
           src/domains/store/products/products.service.spec.ts
+          src/domains/store/products/services/scanned-presentation.util.spec.ts
           src/domains/store/products/services/product-variant.service.spec.ts
           src/domains/store/products/tax-review/product-tax-match.util.spec.ts
           src/domains/store/products/tax-review/product-tax-review.service.spec.ts
@@ -1404,6 +1405,7 @@ jobs:
           --include='**/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts'
           --include='**/pos/components/pos-category-pills/pos-category-pills.component.spec.ts'
           --include='**/pos/components/pos-product-selection.category-pills.spec.ts'
+          --include='**/pos/components/pos-product-selection.options.spec.ts'
           --include='**/pos/models/pos-line-option-ids.spec.ts'
           --include='**/reservation-form-modal/reservation-form-modal.price-edit.spec.ts'
           --include='**/shared/services/print/document-print.service.spec.ts'
