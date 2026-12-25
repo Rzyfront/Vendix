@@ -1002,6 +1002,34 @@ export function importRevertPreviewSummary(
   return `${head} · ${preview.blocked_total} ${noun}${labels.length > 0 ? ` (${labels.join(', ')})` : ''}${rest}`;
 }
 
+/**
+ * D17 notices (§9.5): the balance and what it already included, undone one
+ * without the other. `withoutEntry` = modules of this undo loaded without entry.
+ */
+export function importRevertNotices(
+  soft: ImportRevertPreview['soft_dependencies'],
+  withoutEntry: ReadonlySet<ImportRevertNode>,
+): string[] {
+  const portfolio = withoutEntry.has('receivables_opening') || withoutEntry.has('payables_opening');
+  const directions = new Set(soft.map((s) => s.direction));
+  const out: string[] = [];
+  if (directions.has('opening_only')) {
+    out.push(
+      'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+    );
+  }
+  if (directions.has('subledger_only')) {
+    const labels = [
+      ...(withoutEntry.has('inventory_adjustments') ? ['este inventario'] : []),
+      ...(portfolio ? ['esta cartera'] : []),
+    ];
+    out.push(
+      `Tus saldos iniciales ya incluyen ${labels.join(' y ')}: si no los deshaces también, el balance quedará distinto.`,
+    );
+  }
+  return out;
+}
+
 const isBlockReason = (value: unknown): value is RevertBlockReason =>
   typeof value === 'string' && (IMPORT_REVERT_BLOCK_REASONS as readonly string[]).includes(value);
 
@@ -1670,8 +1698,12 @@ async function call<T>(target: ImportTargetKey, fn: () => Promise<T>): Promise<T
 export interface ImportRevertPreviewView extends ImportRevertPreview {
   /** Records of the scope whose module has no undo: they stay in the store. */
   unavailable: number;
+  /** The same ones by module, to name what stays. */
+  unavailable_by_module: { target: ImportRevertNode; count: number }[];
   /** Rows of a cut load whose record we cannot recognise: they stay, to check by hand. */
   unrecognised: number;
+  /** Texts of `soft_dependencies` (D17, §9.5), one per direction. */
+  notices: string[];
 }
 
 /** What the preview endpoint answers: the preview plus the headline. */
@@ -1829,6 +1861,8 @@ export class ImportRevertService {
       (await this.store.liveItems(db, run, { ids: listed.map((b) => b.item_id), full: true })).map((i) => [i.id, i]),
     );
     const byId = new Map(plan.scope.map((i) => [i.id, i]));
+    const unavailable = unavailableOf(data, request);
+    const withoutEntry = importRevertWithoutEntry(data.effects);
     const approvalRequired = blocked.filter((b) => b.reason === 'approval_required').length;
     const preview: ImportRevertPreviewView = {
       to_revert: plan.scope.length - blocks.length,
@@ -1849,8 +1883,13 @@ export class ImportRevertService {
       soft_dependencies: plan.soft_dependencies,
       missing_permissions: importRevertMissingPermissions(plan.scope, caller.granted).map((target) => ({ target })),
       ...(approvalRequired > 0 ? { approval: this.approvalView(run, approvalRequired) } : {}),
-      unavailable: unavailableOf(data, request).length,
+      unavailable: unavailable.length,
+      unavailable_by_module: this.byModule(data, unavailable),
       unrecognised: adoption.unrecognised + (await this.interrupted.toCheck(db, run.store_id, run.id)),
+      notices: importRevertNotices(
+        plan.soft_dependencies,
+        new Set(plan.scope.filter((i) => withoutEntry.has(i.id)).map((i) => i.node)),
+      ),
     };
     return { preview, summary: importRevertPreviewSummary(preview, blocked) };
   }
@@ -2356,6 +2395,18 @@ export class ImportRevertService {
       throw new VendixHttpException(ErrorCodes.IMPORT_UNDO_WINDOW_CLOSED);
     }
     return run;
+  }
+
+  /** Records without undo, counted by the module of their table. */
+  private byModule(data: ImportRevertPlanData, items: readonly ImportRunItem[]): ImportRevertPreviewView['unavailable_by_module'] {
+    const counts = new Map<ImportRevertNode, number>();
+    for (const item of items) {
+      const target = data.tables.get(String(item.table_id))?.target_key;
+      if (!target) continue;
+      const node = importRevertNodeOf(item.entity, target);
+      counts.set(node, (counts.get(node) ?? 0) + 1);
+    }
+    return [...counts].map(([target, count]) => ({ target, count }));
   }
 
   private approvalView(run: ImportRevertRunRow, required: number): NonNullable<ImportRevertPreview['approval']> {

@@ -1153,6 +1153,9 @@ describe('D17 soft dependents (§9.5)', () => {
       h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'], include_soft: true }),
     );
     expect(ticked.preview.to_revert).toBe(3);
+    expect(plain.preview.notices).toEqual([
+      'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+    ]);
 
     // Unticked: only the balance.
     expect(await h.undo({ scope: 'modules', modules: ['opening_balances'] })).toBe('partially_reverted');
@@ -1172,6 +1175,17 @@ describe('D17 soft dependents (§9.5)', () => {
       h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }),
     );
     expect(preview.soft_dependencies).toEqual([{ target: 'opening_balances', count: 1, direction: 'subledger_only' }]);
+    expect(preview.notices).toEqual([
+      'Tus saldos iniciales ya incluyen este inventario: si no los deshaces también, el balance quedará distinto.',
+    ]);
+    const portfolio = await h.admin(() =>
+      h.service.preview(RUN_UUID, { scope: 'modules', modules: ['receivables_opening'] }),
+    );
+    expect(portfolio.preview.notices).toEqual([
+      'Tus saldos iniciales ya incluyen esta cartera: si no los deshaces también, el balance quedará distinto.',
+    ]);
+    const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(all.preview.notices).toEqual([]);
 
     expect(await h.undo({ scope: 'modules', modules: ['inventory_adjustments'] })).toBe('partially_reverted');
     expect(h.statuses([1, 2])).toEqual(['1:pending', '2:reverted']);
@@ -1976,6 +1990,7 @@ describe('what the undo writes and says', () => {
     const request = { scope: 'modules' as const, modules: ['customers', 'suppliers'] as ImportRevertNode[] };
     const { preview, summary } = await h.admin(() => h.service.preview(RUN_UUID, request));
     expect(preview).toMatchObject({ to_revert: 1, unavailable: 1 });
+    expect(preview.unavailable_by_module).toEqual([{ target: 'suppliers', count: 1 }]);
     expect(summary).toBe('Se desharán 1 · 1 sin opción de deshacer');
     expect(await h.undo(request)).toBe('partially_reverted');
     expect(h.statuses([1, 2])).toEqual(['1:reverted', '2:failed']);
