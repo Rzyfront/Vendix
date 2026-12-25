@@ -22,7 +22,10 @@ import {
   addDays,
   dateColumn,
   DaySchedule,
+  defaultRules,
   isScored,
+  judge,
+  Judgement,
   mustMark,
   planWorkday,
   StaffMember,
@@ -60,6 +63,12 @@ export interface AttendanceStore {
   enabled: boolean;
   tz: string;
   config: AttendanceConfig | null;
+}
+
+/** Días de una persona cubiertos por una exclusión: se ven, pero no se juzgan. */
+export interface ExcludedDays {
+  user_id: number;
+  work_date: { gte: Date; lte?: Date };
 }
 
 export function personName(user: {
@@ -342,6 +351,53 @@ export class AttendanceEngine {
         ...(userId === undefined ? {} : { user_id: userId }),
       },
       orderBy: { id: 'asc' },
+    });
+  }
+
+  /**
+   * Sin «Desde», una exclusión vale a partir del día en que se puso: lo ya
+   * reportado no cambia.
+   */
+  excludedDays(
+    { config, tz }: AttendanceStore,
+    exclusions: attendance_exclusions[],
+  ): ExcludedDays[] {
+    const rules = config?.rules ?? defaultRules();
+    return exclusions.map((row) => ({
+      user_id: row.user_id,
+      work_date: {
+        gte: row.starts_on ?? dateColumn(workDateAt(row.created_at, rules, tz)),
+        ...(row.ends_on && { lte: row.ends_on }),
+      },
+    }));
+  }
+
+  /** Resultado de una entrada guardada, igual para todas las pantallas. */
+  judge(
+    store: AttendanceStore,
+    record: Pick<
+      attendance_records,
+      | 'user_id'
+      | 'work_date'
+      | 'check_in_at'
+      | 'expected_start_at'
+      | 'late_minutes'
+    >,
+    workday: attendance_workdays,
+    personCreatedAt: Date | null,
+    excluded: ExcludedDays[],
+  ): Judgement {
+    return judge({
+      record,
+      workday,
+      excluded: excluded.some(
+        ({ user_id, work_date: { gte, lte } }) =>
+          user_id === record.user_id &&
+          record.work_date >= gte &&
+          (!lte || record.work_date <= lte),
+      ),
+      person_created_at: personCreatedAt,
+      enabled_at: store.config?.enabled_at ?? null,
     });
   }
 
