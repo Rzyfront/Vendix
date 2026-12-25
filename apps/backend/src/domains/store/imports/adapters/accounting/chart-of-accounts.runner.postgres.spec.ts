@@ -327,6 +327,28 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     expect(await account(store, '11059901')).toMatchObject({ is_active: false });
   });
 
+  it('crear los auxiliares → deshacer → reimportar con «Omitir»: no vuelve ninguno de los dos niveles', async () => {
+    const store = await createStore(BASE);
+    const file = [{ code: '11050501', name: 'Caja menor' }, { code: '1105050101', name: 'Caja menor norte' }];
+    const first = await load(store, file, { puc_leaf_mapped: 'create' });
+    expect(await outcomesOf(first)).toEqual(['created', 'created']);
+    expect((await undo(store, first)).every((o) => o.status === 'reverted')).toBe(true);
+    const before = await planOf(store);
+
+    const second = await load(store, file, { puc_leaf_mapped: 'omit' });
+    expect(await outcomesOf(second)).toEqual(['skipped', 'skipped']);
+    expect(await planOf(store)).toEqual(before);
+    expect(await account(store, '110505')).toMatchObject({ is_active: true, accepts_entries: true });
+  });
+
+  it('un auxiliar que nace inactivo se crea sin quitarle los movimientos a su cuenta padre', async () => {
+    const store = await createStore([...BASE, ['110599', 'Caja libre']]);
+    const job = await load(store, [{ code: '11059901', name: 'Caja libre norte', is_active: 'No' }]);
+    expect(await outcomesOf(job)).toEqual(['created']);
+    expect(await account(store, '11059901')).toMatchObject({ is_active: false });
+    expect(await account(store, '110599')).toMatchObject({ is_active: true, accepts_entries: true });
+  });
+
   it('«Sembrar y seguir» siembra el PUC antes de la tabla y el archivo lo completa', async () => {
     const store = await createStore([]);
     const job = await load(store, [{ code: '11200599', name: 'Mi cuenta de ahorros' }], {
@@ -336,6 +358,9 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     });
     expect(await outcomesOf(job)).toEqual(['created']);
     expect(await account(store, '1')).toMatchObject({ name: 'Activos' });
+    expect(await db().audit_logs.findFirst({ where: { store_id: store.store_id, action: 'import.chart_seeded' } })).toMatchObject({
+      resource: 'import_run', resource_id: job.run_id, user_id: store.user_id, metadata: { public_id: job.public_id },
+    });
     expect(await account(store, '11200599')).toMatchObject({ name: 'Mi cuenta de ahorros', is_active: true });
   });
 

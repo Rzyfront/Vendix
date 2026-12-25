@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -372,11 +373,17 @@ describe('planChartImport · correcciones de la revisión 2', () => {
       // 4: el último ítem sigue vivo (no lo desactivó un deshacer).
       item(4, 4, 'created', 'reverted'),
       item(4, 10, 'updated', 'pending', { is_active: false }),
-      // 5: un renombre revertido corta la cadena.
-      item(5, 5, 'created', 'reverted'),
-      item(5, 11, 'updated', 'reverted', { name: 'Antes' }),
+      // 5: renombrada en otra carga; se deshizo el renombre y después la creación.
+      { ...item(5, 5, 'created', 'reverted'), reverted_at: new Date('2026-12-03') },
+      { ...item(5, 11, 'updated', 'reverted', { name: 'Antes' }), reverted_at: new Date('2026-12-02') },
+      // 6: la creación se deshizo antes que el renombre: alguien la reactivó y la desactivó en medio.
+      { ...item(6, 6, 'created', 'reverted'), reverted_at: new Date('2026-12-01') },
+      { ...item(6, 12, 'updated', 'reverted', { name: 'Antes' }), reverted_at: new Date('2026-12-02') },
+      // 7: sin la fecha no se sabe: decide la persona.
+      item(7, 7, 'created', 'reverted'),
+      item(7, 13, 'updated', 'reverted', { name: 'Antes' }),
     ]);
-    expect([...undone].sort()).toEqual([1, 2]);
+    expect([...undone].sort()).toEqual([1, 2, 5]);
   });
 
   it('desactivar por archivo una cuenta con subcuentas activas → error; si el archivo también las desactiva, se permite', () => {
@@ -511,7 +518,7 @@ describe('planChartImport · correcciones de la revisión 3', () => {
     expect(out.creates.map((a) => [a.code, a.parent_code])).toEqual([['1105001', '1105']]);
     expect(out.rows.get(r.id)?.issues).toContainEqual(expect.objectContaining({ code: 'nonstandard_length', severity: 'warning' }));
     const deep = plan([row({ code: '1110001', name: 'Banco sede norte' })], BASE);
-    expect(deep.cards[0].message).toContain('Se crearán 1 cuenta intermedia: 1110');
+    expect(deep.cards[0].message).toContain('Se creará 1 cuenta intermedia: 1110');
   });
 
   it('un código que llega como número decimal (1105.5) avisa que pudo perder ceros', () => {
@@ -586,19 +593,10 @@ describe('planChartImport · correcciones de la revisión 4', () => {
     expect(out.cards[0].details).toMatchObject({ typed_confirmation_for: ['create'], mapping_labels: ['Caja general'] });
   });
 
-  it('avisa si la hoja que pasa a agrupación es la cuenta contable de un banco, y si el código ya está en el plan heredado', () => {
+  it('avisa si la hoja que pasa a agrupación es la cuenta contable de un banco', () => {
     const r = row({ code: '11050501', name: 'Caja menor' });
     const bank = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, bank_linked: true } : x)));
     expect(bank.rows.get(r.id)?.issues.map((i) => i.code)).toEqual(['parent_becomes_group', 'bank_account_leaf']);
-    const inherited = planChartImport({
-      rows: [r],
-      outside: [],
-      plan: planOf(BASE),
-      empty_plan: false,
-      inherited_codes: new Set(['11050501']),
-      decisions: {},
-    });
-    expect(inherited.rows.get(r.id)?.issues).toContainEqual(expect.objectContaining({ code: 'inherited_code', severity: 'warning' }));
   });
 
   it('pasada la retención (sin `before`), lo que desactivó un deshacer se sigue reconociendo', () => {
@@ -618,6 +616,136 @@ describe('planChartImport · correcciones de la revisión 4', () => {
     const many = [bad, ...Array.from({ length: 150 }, (_, i) => row({ code: String(110600 + i), name: 'x' }))];
     const groups = await target.previewTree(many);
     expect(groups).toEqual([{ head_row_id: many[1].id, group_key: many[1].row_ref, row_ids: many.slice(1).map((r) => r.id) }]);
+  });
+});
+
+describe('planChartImport · una rama con dos niveles bajo la hoja', () => {
+  const LEAF_KINDS = [
+    ['puc_leaf_mapped', { mapped: ['Caja general'] }],
+    ['puc_leaf_with_entries', { has_lines: true }],
+  ] as const;
+  const undone = { is_active: false, undone_by_import: true };
+  /** 110505 y lo que dejó un deshacer debajo. */
+  const branch = (leaf: Partial<Acc>, extra: Acc[]) => [
+    ...BASE.map((x) => (x.code === '110505' ? { ...x, ...leaf } : x)),
+    ...extra,
+  ];
+
+  it.each(LEAF_KINDS)('%s: reimportar tras deshacer, con «Omitir» no se reactiva ni se crea nada de la rama', (kind, leaf) => {
+    const parent = row({ code: '11050501', name: 'Caja menor' });
+    const child = row({ code: '1105050101', name: 'Caja menor norte' });
+    const both = branch(leaf, [
+      acc('11050501', { name: 'Caja menor', accepts_entries: false, ...undone }),
+      acc('1105050101', { name: 'Caja menor norte', ...undone }),
+    ]);
+    const onlyParent = both.filter((a) => a.code !== '1105050101');
+    for (const accounts of [both, onlyParent]) {
+      const open = plan([parent, child], accounts);
+      expect(open.cards.map((c) => [c.kind, c.details.accounts])).toEqual([[kind, ['110505']]]);
+      const omitted = plan([parent, child], accounts, { [kind]: 'omit' });
+      expect([parent, child].map((r) => omitted.rows.get(r.id)?.action)).toEqual(['skip', 'skip']);
+      expect([omitted.creates, omitted.updates, omitted.reactivations, omitted.flips, omitted.keep_postable]).toEqual([[], [], [], [], []]);
+    }
+    const accepted = plan([parent, child], both, { [kind]: 'create' });
+    expect(accepted.updates.map((u) => u.code)).toEqual(['11050501', '1105050101']);
+    expect(accepted.flips).toEqual([]);
+  });
+
+  it.each(LEAF_KINDS)('%s: también pregunta cuando el archivo solo trae la cuenta de abajo', (kind, leaf) => {
+    const child = row({ code: '1105050101', name: 'Caja menor norte' });
+    const accounts = branch(leaf, [acc('11050501', { name: 'Caja menor', accepts_entries: false, ...undone })]);
+    const open = plan([child], accounts);
+    expect(open.cards.map((c) => c.kind)).toEqual([kind]);
+    expect([open.creates, open.reactivations]).toEqual([[], []]);
+    expect(open.rows.get(child.id)?.issues).toContainEqual(expect.objectContaining({ code: 'decision_required', message: expect.stringContaining('110505') }));
+    const omitted = plan([child], accounts, { [kind]: 'omit' });
+    expect(omitted.rows.get(child.id)?.action).toBe('skip');
+    expect([omitted.creates, omitted.reactivations]).toEqual([[], []]);
+    const accepted = plan([child], accounts, { [kind]: 'create' });
+    expect(accepted.reactivations.map((r) => r.code)).toEqual(['11050501']);
+    expect(accepted.creates.map((a) => a.code)).toEqual(['1105050101']);
+    expect(accepted.flips).toEqual([]);
+  });
+
+  it('una hoja libre pasa a agrupación cuando vuelve una subcuenta como ancestro', () => {
+    const child = row({ code: '1105050101', name: 'Caja menor norte' });
+    const out = plan([child], branch({}, [acc('11050501', { name: 'Caja menor', accepts_entries: false, ...undone })]));
+    expect(out.cards).toEqual([]);
+    expect(out.reactivations.map((r) => r.code)).toEqual(['11050501']);
+    expect(out.flips).toEqual([{ account_id: 110505, code: '110505', row_id: child.id }]);
+    expect(out.rows.get(child.id)?.issues.map((i) => i.code)).toEqual(['parent_becomes_group', 'parent_reactivated']);
+  });
+
+  it('un auxiliar nuevo inactivo no le quita los movimientos a su cuenta padre', () => {
+    const r = row({ code: '11050501', name: 'Caja menor', is_active: 'No' });
+    const out = plan([r], BASE);
+    expect(out.creates.map((a) => [a.code, a.inactive])).toEqual([['11050501', true]]);
+    expect(out.flips).toEqual([]);
+    expect(out.keep_postable).toEqual([{ account_id: 110505, code: '110505' }]);
+    expect(out.rows.get(r.id)?.issues).toEqual([]);
+  });
+
+  it('una subcuenta inactiva no impide «Recibe movimientos = Sí» en su cuenta padre', () => {
+    const r = row({ code: '110505', name: 'Caja general', accepts_entries: 'Sí' });
+    const out = plan([r], branch({}, [acc('11050501', undone)]));
+    expect(out.rows.get(r.id)).toMatchObject({ action: 'skip', issues: [] });
+  });
+
+  it('la cuenta contable de un banco no se desactiva desde el archivo', () => {
+    const r = row({ code: '110505', name: 'Caja general', is_active: 'No' });
+    const out = plan([r], branch({ bank_linked: true }, []));
+    expect(out.rows.get(r.id)?.issues[0]).toMatchObject({
+      code: 'cannot_deactivate',
+      message: '110505 es la cuenta contable de una de tus cuentas bancarias: no se puede desactivar.',
+    });
+  });
+
+  it('con un padre declarado lejano también se proponen las intermedias', () => {
+    const r = row({ code: '11100501', name: 'Bancos', parent_code: '11' });
+    const out = plan([r], BASE);
+    expect(out.cards[0].message).toContain('Se crearán 2 cuentas intermedias: 1110');
+    expect(out.rows.get(r.id)?.data).toMatchObject({ parent_code: '111005' });
+  });
+
+  it('una fila cuyo padre declarado no sirve arrastra a sus subcuentas ya en la vista previa', () => {
+    const parent = row({ code: '1110', name: 'Bancos', parent_code: '13' });
+    const child = row({ code: '111005', name: 'Bancos nacionales' });
+    const out = plan([parent, child], BASE);
+    expect(out.rows.get(parent.id)?.issues[0]).toMatchObject({ code: 'invalid_parent' });
+    expect(out.rows.get(child.id)).toMatchObject({ action: 'error' });
+    expect(out.creates).toEqual([]);
+  });
+
+  it('plan mixto: una cuenta o una intermedia que solo está en el plan heredado no se duplica (error explicado)', () => {
+    const own = row({ code: '139910', name: 'Deudores varios' });
+    const same = row({ code: '1110', name: 'Bancos' });
+    const below = row({ code: '11200501', name: 'Ahorros' });
+    const out = planChartImport({
+      rows: [own, same, below],
+      outside: [],
+      plan: planOf(BASE),
+      empty_plan: false,
+      inherited_codes: new Set(['1', '1110', '112005']),
+      decisions: { puc_intermediate: 'create' },
+    });
+    expect(out.creates.map((a) => a.code)).toEqual(['139910']);
+    expect(out.cards).toEqual([]);
+    expect([same, below].map((r) => out.rows.get(r.id)?.issues[0].message)).toEqual([
+      expect.stringContaining('La cuenta 1110 ya está en el plan heredado'),
+      expect.stringContaining('La cuenta 112005 ya está en el plan heredado'),
+    ]);
+  });
+
+  it('las tarjetas de hoja con varias cuentas hablan en plural', () => {
+    const rows = [row({ code: '11050501', name: 'A' }), row({ code: '11051001', name: 'B' })];
+    const accounts = [...BASE, acc('110510')].map((x) => (x.code.length === 6 ? { ...x, mapped: ['Caja general'] } : x));
+    expect(plan(rows, accounts).cards[0].message).toContain('110505, 110510 están en Mapeo de cuentas (Caja general) y el archivo les crea auxiliares');
+  });
+
+  it('el mismo código escrito distinto es la misma fila repetida', () => {
+    const target = new ChartOfAccountsImportTarget({} as never, {} as never, {} as never, {} as never, {} as never);
+    expect(target.matchKeyOf({ code: '1105.10' })).toBe(target.matchKeyOf({ code: '110510' }));
+    expect(target.matchKeyOf({ code: 'x' })).toBeNull();
   });
 });
 
@@ -644,6 +772,19 @@ describe('ChartOfAccountsImportTarget · vista previa con siembra lee los mapeos
     );
     expect(cards.map((c) => c.kind)).toEqual(['puc_seed', 'puc_leaf_mapped']);
     expect(getMappings).toHaveBeenCalledWith(1, undefined, 70);
+  });
+
+  it('las páginas y las tarjetas de una misma validación comparten una sola evaluación', async () => {
+    const getMappings = jest.fn().mockResolvedValue([]);
+    const target = build(getMappings);
+    const scope = { table_id: 'x', decisions: { puc_seed: 'seed' }, pass: new Map<string, unknown>() };
+    await RequestContextService.run(ctx, async () => {
+      await target.decisionCards(scope, rows);
+      await target.validateRows(rows, scope);
+      expect(getMappings).toHaveBeenCalledTimes(1);
+      await target.validateRows([row({ code: '110599', name: 'Otra' })], scope);
+    });
+    expect(getMappings).toHaveBeenCalledTimes(2);
   });
 
   it('si el lector de mapeos falla, las hojas de la plantilla cuentan como mapeadas (falla cerrado)', async () => {
@@ -690,10 +831,11 @@ describe('ChartOfAccountsImportTarget · siembra opcional solo con el seeder', (
   const build = (count: number, entity: number | null = 25) => {
     const seeder = { seed: jest.fn().mockResolvedValue({ accounts_processed: 412 }) };
     const countFn = jest.fn().mockResolvedValue(count);
-    const prisma = { withoutScope: () => ({ chart_of_accounts: { count: countFn } }) };
+    const audit = jest.fn().mockResolvedValue({});
+    const prisma = { withoutScope: () => ({ chart_of_accounts: { count: countFn }, audit_logs: { create: audit } }) };
     const fiscal = { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(entity) };
     const target = new ChartOfAccountsImportTarget(prisma as never, {} as never, fiscal as never, {} as never, seeder as never);
-    return { target, seeder, countFn };
+    return { target, seeder, countFn, audit };
   };
   const snap = { organization_id: 1, store_id: 70 };
 
@@ -701,6 +843,38 @@ describe('ChartOfAccountsImportTarget · siembra opcional solo con el seeder', (
     const { target, seeder } = build(0);
     await expect(target.seedChartIfDecided(snap, { puc_seed: 'seed' })).resolves.toEqual({ seeded: true, accounts_processed: 412 });
     expect(seeder.seed).toHaveBeenCalledWith({ organization_id: 1, store_id: 70 });
+  });
+
+  const job = { ...snap, user_id: 9, run_id: 5, public_id: 'run-5' };
+
+  it('la siembra deja su rastro en auditoría con el identificador de la importación; si no siembra, no', async () => {
+    const seeded = build(0);
+    await seeded.target.prepareTable(job, { puc_seed: 'seed' });
+    expect(seeded.audit).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        store_id: 70, organization_id: 1, user_id: 9, action: 'import.chart_seeded', resource: 'import_run', resource_id: 5,
+        metadata: { public_id: 'run-5', accounts_processed: 412 },
+      }),
+    });
+    const already = build(3);
+    await already.target.prepareTable(job, { puc_seed: 'seed' });
+    expect(already.audit).not.toHaveBeenCalled();
+  });
+
+  it('una tienda sin NIT no se reintenta como falla del servidor: cada fila dice qué falta', async () => {
+    const missing = new BadRequestException({ code: 'FISCAL_SCOPE_MISSING_TAX_ID', message: 'Store tax_id is required' });
+    const { target, seeder } = build(0, null);
+    seeder.seed.mockRejectedValue(missing);
+    await expect(target.prepareTable(job, { puc_seed: 'seed' })).resolves.toBeUndefined();
+    const fiscal = { resolveAccountingEntityForFiscal: jest.fn().mockRejectedValue(missing) };
+    const load = new ChartOfAccountsImportTarget({} as never, {} as never, fiscal as never, {} as never, {} as never);
+    const tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: 5 }]) };
+    const [result] = await load.applyPage([row({ code: '11', name: 'Disponible' })], {
+      tx, snapshot: job, run_public_id: '11111111-1111-1111-1111-111111111111',
+    } as never);
+    expect(result).toMatchObject({ status: 'error', error: { message: 'Falta el NIT de tu tienda: complétalo en la configuración fiscal y vuelve a cargar.' } });
+    seeder.seed.mockRejectedValue(new Error('conexión perdida'));
+    await expect(target.prepareTable(job, { puc_seed: 'seed' })).rejects.toThrow('conexión perdida');
   });
 
   it('el plan heredado de la organización (sin entidad) cuenta como plan existente: no siembra', async () => {

@@ -170,7 +170,7 @@ export interface ImportApplyHandlerHooks {
    * resumes runs it again. The undo does not reach it.
    */
   prepareTable?(
-    snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
+    snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Partial<Record<string, string>>,
   ): Promise<void>;
   requestApprovals?(
