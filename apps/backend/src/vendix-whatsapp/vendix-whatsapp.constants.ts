@@ -29,6 +29,11 @@ export const LINK_STALE_DAYS = 180;
 export const ASSISTANT_QUESTIONS_PER_HOUR = 60;
 /** Vida de un cambio propuesto por el chat. */
 export const APPROVAL_TTL_MINUTES = 10;
+/** Un cambio que esperaba su valor y venció hace menos de una hora: después, un número suelto ya es otra cosa. */
+export const expiredAmount = (now: Date) => ({
+  status: 'awaiting_amount' as const,
+  expires_at: { lte: now, gt: new Date(now.getTime() - 3_600_000) },
+});
 /** Valores mal escritos antes de descartar el cambio. */
 export const APPROVAL_AMOUNT_ATTEMPTS = 3;
 /** Persona de soporte de Vendix: el mismo número que publica la web. */

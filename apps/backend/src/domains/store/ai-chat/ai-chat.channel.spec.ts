@@ -73,8 +73,8 @@ describe('AIChatService.askFromChannel', () => {
   it('un cambio propuesto se devuelve sin aplicar', async () => {
     const t = build();
     const step = { step_id: 's1', tool: 'update_product', arguments: { product_id: 1 } };
-    t.runAgent.mockResolvedValue({ content: '', total_tokens: 1, tools_used: [], pending_plan: { steps: [step] } });
-    expect(await t.ask()).toMatchObject({ proposal: { tool: 'update_product', arguments: { product_id: 1 } } });
+    t.runAgent.mockResolvedValue({ content: '', total_tokens: 1, tools_used: [], pending_plan: { steps: [step, step, step] } });
+    expect(await t.ask()).toMatchObject({ proposal: { tool: 'update_product', arguments: { product_id: 1 }, others: 2 } });
   });
 
   it('sin permiso de analíticas el modelo no recibe el resumen de ventas', async () => {

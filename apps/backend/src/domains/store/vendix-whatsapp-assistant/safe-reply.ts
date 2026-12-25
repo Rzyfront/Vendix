@@ -1,10 +1,12 @@
 /** WhatsApp corta en 4096; se deja aire para el nombre de la tienda. */
 const MAX_REPLY = 3800;
-const HIDDEN = '[oculto]';
+export const HIDDEN = '[oculto]';
 
 /** Un código, una referencia o una factura se dictan con todos sus dígitos: no son un dato personal. */
 const PRODUCT_CODE =
-  /(?:c[óo]digo(?: de barras| del? producto)?|sku|ean|referencia|ref\.?|factura(?: del proveedor)?|gu[íi]a)(?: es)?\s*[:#]?\s*$/i;
+  /(?:c[óo]digo(?: de barras| del? producto)?|sku|ean|referencia|ref\.?|factura(?: del proveedor)?|gu[íi]a)(?: es)?\s*[:#]?\s*(?:[\w-]+ → )?$/i;
+/** «Seriales de Nevera: 351…, 352…»: la lista que escribe el resumen de una compra. */
+const SERIALS = /^• Seriales de [^:\n]+: (?:[\w-]+, )*$/;
 /** Plata que el modelo escribió sin «$». */
 const AMOUNT_BEFORE =
   /(?:vend(?:iste|ieron|imos|ido)|ventas?|total(?:es)?|ingresos?|recaudaste|ganaste|impuestos|monto|valor|precio|costo|saldo)(?: (?:hoy|ayer|en total|un total de|por|de|es|son|fue|fueron))*\s*:?\s*$/i;
@@ -14,7 +16,7 @@ export const isHidden = (text: string): boolean => text.includes(HIDDEN);
 
 function hideNumber(match: string, offset: number, text: string): string {
   const before = text.slice(Math.max(0, offset - 60), offset);
-  return PRODUCT_CODE.test(before) ? match : HIDDEN;
+  return PRODUCT_CODE.test(before) || SERIALS.test(text.slice(text.lastIndexOf('\n', offset) + 1, offset)) ? match : HIDDEN;
 }
 
 function hideLongNumber(match: string, offset: number, text: string): string {

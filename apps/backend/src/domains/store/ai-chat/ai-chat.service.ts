@@ -809,7 +809,8 @@ export class AIChatService {
     reply: string;
     out_of_scope: boolean;
     conversation_id: number;
-    proposal: { tool: string; arguments: Record<string, unknown> } | null;
+    /** `others`: cuántos cambios más propuso; solo se devuelve el primero. */
+    proposal: { tool: string; arguments: Record<string, unknown>; others: number } | null;
   }> {
     await this.assertChannelAccess();
     if (input.tools.length === 0) {
@@ -846,7 +847,7 @@ export class AIChatService {
     let tokens_used: number;
     let cost_usd: number;
     let execution: AgentExecutionSummary | undefined;
-    let proposal: { tool: string; arguments: Record<string, unknown> } | null = null;
+    let proposal: { tool: string; arguments: Record<string, unknown>; others: number } | null = null;
     if (guardCut) {
       reply = guardCut.reply;
       tokens_used = guardCut.tokens;
@@ -872,8 +873,8 @@ export class AIChatService {
         variables: await this.channelVariables(id),
       });
       reply = result.degenerate ? '' : result.content.trim();
-      const step = result.pending_plan?.steps[0];
-      if (step) proposal = { tool: step.tool, arguments: step.arguments };
+      const [step, ...others] = result.pending_plan?.steps ?? [];
+      if (step) proposal = { tool: step.tool, arguments: step.arguments, others: others.length };
       tokens_used = result.total_tokens;
       cost_usd = result.cost_usd ?? 0;
       execution = result.execution && clientSafeExecution(result.execution);

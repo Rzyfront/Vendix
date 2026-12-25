@@ -231,8 +231,8 @@ const WORDS: Record<string, string> = {
   fixed_amount: 'valor fijo',
 };
 const SINGLE_WORDS = Object.keys(WORDS).filter((word) => !word.includes('_')).join('|');
-/** «(direct)», «vía cash»: un estado suelto dentro de una frase. */
-const LOOSE_WORD = new RegExp(`(\\(|vía )(${SINGLE_WORDS})(?=\\)|[\\s.,]|$)`, 'g');
+/** «(direct)», «vía cash», «approved → recepción»: un estado suelto dentro de una frase. */
+const LOOSE_WORD = new RegExp(`(^(?=\\w+ → )|\\(|vía )(${SINGLE_WORDS})(?=\\)|[\\s.,]|$)`, 'g');
 /** Plata que las herramientas escriben sin formato: «$12000000», «Reembolsar 12000000 de la orden». */
 const RAW_MONEY =
   /(\$\s?|^Reembolsar |\btecho |\bya reembolsado |\bya devolvió |\bya tiene |\banticipo de |\bprecio de venta \(|\bal costo \(|\bcon impuestos: )(\d{4,}(?:\.\d{1,2})?)(?![\d.,]*\d)/g;

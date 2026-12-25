@@ -44,6 +44,8 @@ function build(options: {
     open: jest.fn(async () => pending ?? null),
     transferChoices: jest.fn(async () => [] as { id: number; title: string; description: string }[]),
     typeAmount: jest.fn().mockResolvedValue(null),
+    expired: jest.fn(async () => null),
+    forgetExpired: jest.fn(),
     propose: jest.fn(async () => ({ step: 'ask', body: 'resumen', id: 5, store_id: 1 })),
     proposeTransfer: jest.fn(async () => ({ step: 'ask', body: 'resumen', id: 5, store_id: 1 })),
     approve: jest.fn(async () => ({ step: 'done', body: '✅ Listo' })),

@@ -1,6 +1,7 @@
 import { APPROVED_STATE_ARG, type ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import type { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import type { OrdersService } from '../orders/orders.service';
 import { retainedMoney } from '../orders/shared/emptied-order.util';
 import { normalizeText } from './assistant-commands';
 
@@ -24,6 +25,8 @@ export type DetailReader = Pick<
   | 'store_payment_methods'
   | 'users'
 >;
+/** La cuenta de la orden la hace el mismo servicio que la guarda. */
+export type OrderQuoter = Pick<OrdersService, 'quoteLines'>;
 type Named = 'products' | 'product_variants' | 'brands' | 'categories' | 'inventory_locations' | 'shipping_methods';
 
 /** El resumen de la herramienta siempre lo dice, aunque con otro nombre. */
@@ -404,9 +407,13 @@ export interface ChangeDetails {
 /** Algo que se va a ejecutar no se puede mostrar. */
 class NotShown extends Error {}
 
+/** El cambio no haría lo que se pidió. El mensaje es para la persona. */
+export class NotApprovable extends Error {}
+
 /**
  * Lo que se va a ejecutar y el resumen de la herramienta no dice. `null`: hay
- * un dato que no se puede mostrar, y entonces no se pide aprobar.
+ * un dato que no se puede mostrar, y entonces no se pide aprobar. Lanza
+ * `NotApprovable` si el cambio no haría lo que la persona pidió.
  */
 export async function changeDetails(
   action: string,
@@ -414,11 +421,12 @@ export async function changeDetails(
   preview: ToolPreview,
   db: DetailReader,
   show_money: Money,
+  orders: OrderQuoter,
 ): Promise<ChangeDetails | null> {
   const rules = SHOWN_ARGS[action];
   if (!rules) return null;
   try {
-    const own = (await DETAILS[action]?.(args, { preview, db, money: show_money })) ?? {};
+    const own = (await DETAILS[action]?.(args, { preview, db, money: show_money, orders })) ?? {};
     const hides = own.hides ?? [];
     const present = new Set(preview.changes.map(({ field }) => field).filter((field) => !hides.includes(field)));
     const lines = [...(own.lines ?? [])];
@@ -531,34 +539,56 @@ interface DetailContext {
   preview: ToolPreview;
   db: DetailReader;
   money: Money;
+  orders: OrderQuoter;
 }
 type Detail = (args: Args, context: DetailContext) => Promise<Partial<ChangeDetails>>;
 
-/** «2 × Café (Talla M) a $5.000 = $10.000». El nombre es el del catálogo. */
-async function orderLines(args: Args, { db, money }: DetailContext): Promise<string[]> {
+/**
+ * «2 × Café (Talla M) a $5.000: $11.900, con $1.900 de impuestos». El nombre es
+ * el del catálogo; el valor y los impuestos, los que quedarán en la orden.
+ */
+async function orderLines(args: Args, { db, money, orders }: DetailContext): Promise<string[]> {
   const items = rows(args.items);
   const [products, variants] = await Promise.all([
     namesOf(db, 'products', ids(items.map(({ product_id }) => product_id))),
     namesOf(db, 'product_variants', ids(items.map(({ product_variant_id }) => product_variant_id))),
   ]);
-  let sum = 0;
-  const lines = items.map((item) => {
+  const wanted = items.map((item) => {
     const quantity = must(number(item.quantity));
-    const price = must(number(item.unit_price));
-    const total = number(item.total_price) ?? Math.round(quantity * price * 100) / 100;
-    sum += total;
-    const product = number(item.product_id);
-    const variant = number(item.product_variant_id);
-    const name = product === null ? `${plain(item.product_name)} (sin producto del catálogo)` : products.get(product);
-    // Con producto del catálogo Vendix usa su impuesto, no la tasa que mande la IA.
-    const rate = product === null ? number(item.tax_rate) : null;
+    const unit_price = must(number(item.unit_price));
+    return {
+      product_id: number(item.product_id),
+      product_variant_id: number(item.product_variant_id),
+      quantity,
+      unit_price,
+      // Igual que la herramienta cuando la IA no lo manda.
+      total_price: number(item.total_price) ?? Math.round(quantity * unit_price * 100) / 100,
+      tax_rate: number(item.tax_rate),
+    };
+  });
+  const editing = given(args.order_id);
+  const quote = must(await orders.quoteLines(wanted, editing ? must(number(args.order_id)) : undefined));
+  const lines = items.map((item, index) => {
+    const { product_id, product_variant_id, quantity, unit_price, tax_rate } = wanted[index];
+    const { total, tax, price_unit_quantity } = quote.lines[index];
+    // Sin producto del catálogo Vendix no tiene de dónde sacar el impuesto y la orden quedaría sin él.
+    if (product_id === null && (tax_rate ?? 0) > 0 && tax === 0) {
+      throw new NotApprovable(
+        `«${plain(item.product_name)}» no es un producto del catálogo y por WhatsApp no se le puede cobrar impuesto. Crea el producto con su impuesto o haz la orden en Vendix.`,
+      );
+    }
+    const name =
+      product_id === null ? `${plain(item.product_name)} (sin producto del catálogo)` : products.get(product_id);
+    const per = price_unit_quantity > 1 ? ` por cada ${plain(price_unit_quantity)}` : '';
     return [
-      `${plain(quantity)} × ${name}${variant === null ? '' : ` (${variants.get(variant)})`} a ${money(price)} = ${money(total)}`,
-      ...(rate === null ? [] : [`impuesto ${plain(rate * 100)} %`]),
+      `${plain(quantity)} × ${name}${product_variant_id === null ? '' : ` (${variants.get(product_variant_id)})`} a ${money(unit_price)}${per}: ${money(total)}, ${tax > 0 ? `con ${money(tax)} de impuestos` : 'sin impuestos'}`,
       ...[item.variant_attributes, item.variant_sku, item.description, item.notes].filter(given).map(plain),
     ].join(' · ');
   });
-  return [...lines, `Suman: ${money(Math.round(sum * 100) / 100)}, más los impuestos y el envío que apliquen`];
+  return [
+    ...lines,
+    `${editing ? 'Total nuevo' : 'Total de la orden'}: ${money(quote.total)}${quote.shipping > 0 ? `, con ${money(quote.shipping)} de envío` : ''}`,
+  ];
 }
 
 async function paymentMethod(id: unknown, db: DetailReader): Promise<string> {

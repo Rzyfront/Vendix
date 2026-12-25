@@ -1,3 +1,4 @@
+import { createOrdersTools } from '../../../ai-engine/tools/domains/orders.tools';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { SalesAnalyticsService } from '../analytics/services/sales-analytics.service';
@@ -16,6 +17,9 @@ import {
   ASSISTANT_QUESTIONS_PER_HOUR,
   VENDIX_WHATSAPP_SETTINGS_KEY,
 } from '../../../vendix-whatsapp/vendix-whatsapp.constants';
+import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
+import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
+import { OrdersService } from '../orders/orders.service';
 import { CashPaymentProcessor } from '../payments/processors/cash/cash.processor';
 import { PaymentGatewayService } from '../payments/services/payment-gateway.service';
 import { PaymentValidatorService } from '../payments/services/payment-validator.service';
@@ -51,6 +55,8 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     'store:payment_requests:manage',
     'store:products:update',
     'store:expenses:create',
+    'store:orders:create',
+    'store:orders:update',
   ];
 
   const encryption = { isEnabled: true, encrypt: (value: string) => value, decrypt: (value: string) => value };
@@ -204,6 +210,23 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       return JSON.stringify({ error: 'Falta la variante.', next_step: 'x', code: 'PO_VARIANT_001' });
     },
   } as never);
+  // Crear y editar una orden: herramientas y servicio reales, sin avisos ni horario de la tienda.
+  const stockValidator = new StockValidatorService(scoped, {} as never, new SellableStockAllocator(scoped));
+  const orders: OrdersService = Object.assign(Object.create(OrdersService.prototype), {
+    prisma: scoped,
+    logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+    eventEmitter: { emit: jest.fn() },
+    settingsService: { getStoreCurrency: async () => 'COP', getSettings: async () => ({}) },
+    scheduleValidationService: { validateOrThrow: async () => undefined },
+    orderFlowService: { assertNoCreditAbono: async () => undefined },
+    stockLevelManager: { releaseReservationsByReference: async () => undefined },
+    stockValidator,
+  });
+  tools.registerMany(
+    createOrdersTools({ ordersService: orders, stockValidatorService: stockValidator } as never).filter(({ name }) =>
+      ['create_order', 'manage_order_items'].includes(name),
+    ),
+  );
   const assertVexAccess = jest.fn();
   const canUseModule = jest.fn();
   const moneyEvents = { emit: jest.fn() };
@@ -227,6 +250,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     queries,
     { canUseModule, consumeAIQuota: jest.fn() } as never,
     { isEnforce: () => true } as never,
+    orders,
   );
   const assistant = new VendixWhatsappAssistantService(
     prisma,
@@ -550,12 +574,13 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     const LATE = 11 * 60_000;
     let product: number;
 
-    const vexProposes = (tool: string, args: Record<string, unknown>) =>
+    const pesos = (value: number) => `$${value.toLocaleString('es-CO')}`;
+    const vexProposes = (tool: string, args: Record<string, unknown>, others = 0) =>
       askFromChannel.mockResolvedValue({
         reply: '',
         out_of_scope: false,
         conversation_id: null,
-        proposal: { tool, arguments: args },
+        proposal: { tool, arguments: args, others },
       });
     const last = () => db.platform_whatsapp_approvals.findFirstOrThrow({ where: { user_id: laura }, orderBy: { id: 'desc' } });
     const name = async () => (await db.products.findUniqueOrThrow({ where: { id: product } })).name;
@@ -650,8 +675,99 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       expect((await tap(button(asked, 'Aprobar'))).body).toBe('Ese cambio venció y no se aplicó. Pídelo otra vez.');
       await spend();
       await late();
-      await say('150000');
+      expect((await say('150000')).body).toBe('Ese cambio venció y no se aplicó. Pídelo otra vez.');
       expect(paid).not.toHaveBeenCalled();
+      // Se dice una vez, y nunca si la persona ya preguntó otra cosa.
+      askFromChannel.mockResolvedValue({ reply: 'Respuesta de Vex', out_of_scope: false, proposal: null });
+      expect((await say('150000')).kind).toBe('ask:vex');
+      await spend();
+      await late();
+      askFromChannel.mockResolvedValue({ reply: '¿De cuánto?', out_of_scope: false, proposal: null });
+      await say('registra otro gasto');
+      expect((await say('150000')).kind).toBe('ask:vex');
+    });
+
+    it('si propone varios cambios, avisa que solo va uno', async () => {
+      vexProposes('update_product', { product_id: product, name: 'Café 500 g' }, 1);
+      const asked = await say('cambia el café y el té');
+      expect(asked.body).toMatch(/Tienes 10 minutos\.\n⚠ Pediste varios cambios y aquí va uno solo\. Pide los demás aparte\.$/);
+      expect((await tap(button(asked, 'Aprobar'))).body).toBe('✅ Cambié el nombre.');
+    });
+
+    describe('la orden que se aprueba es la que queda guardada', () => {
+      const category = async (is_inclusive: boolean) =>
+        db.tax_categories.create({
+          data: {
+            store_id: norte,
+            organization_id: org,
+            name: `IVA ${++sequence}`,
+            tax_type: 'iva',
+            is_inclusive,
+            tax_rates: { create: { store_id: norte, name: 'IVA 19%', rate: 0.19, is_inclusive } },
+          } as never,
+        });
+      const taxed = async (base_price: number, is_inclusive: boolean, over: object = {}) => {
+        const { id: tax_category_id } = await category(is_inclusive);
+        return db.products.create({
+          data: {
+            store_id: norte,
+            name: 'Lámpara',
+            slug: `lampara-${++sequence}`,
+            base_price,
+            state: 'active',
+            track_inventory: false,
+            product_tax_assignments: { create: { tax_category_id, is_inclusive } },
+            ...over,
+          } as never,
+        });
+      };
+      const saved = () =>
+        db.orders.findFirstOrThrow({ where: { store_id: norte }, orderBy: { id: 'desc' } });
+
+      it.each<[string, number, boolean, object, number, string, number]>([
+        ['más IVA', 10_000, false, {}, 2, 'a $10.000: $23.800, con $3.800 de impuestos', 23_800],
+        ['con el IVA incluido', 11_900, true, {}, 2, 'a $11.900: $23.800, con $3.800 de impuestos', 23_800],
+        ['vendido por metro', 5_000, false, { price_unit_quantity: 1000 }, 2000, 'a $5.000 por cada 1.000: $11.900, con $1.900 de impuestos', 11_900],
+      ])('producto %s', async (_case, price, inclusive, over, quantity, line, total) => {
+        const { id } = await taxed(price, inclusive, over);
+        vexProposes('create_order', { items: [{ product_id: id, product_name: 'x', quantity, unit_price: price }] });
+        const asked = await say('anota ese pedido');
+        expect(asked.body).toContain(`Lámpara ${line}`);
+        expect(asked.body).toContain(`• Total de la orden: ${pesos(total)}`);
+        const done = await tap(button(asked, 'Aprobar'));
+        const order = await saved();
+        expect(Number(order.grand_total)).toBe(total);
+        expect(done.body).toBe(`✅ Creé la orden ${order.order_number}. Total: ${pesos(total)}.`);
+      });
+
+      it('cambiar los renglones muestra el total nuevo, con impuestos y envío', async () => {
+        const { id } = await taxed(11_900, true);
+        const order = await sell(norte, 19_900, { state: 'created', shipping_cost: 8_000 });
+        vexProposes('manage_order_items', {
+          order_id: order.id,
+          items: [{ product_id: id, product_name: 'x', quantity: 3, unit_price: 11_900 }],
+        });
+        const asked = await say('ponle tres lámparas a esa orden');
+        expect(asked.body).toContain('a $11.900: $35.700, con $5.700 de impuestos');
+        expect(asked.body).toContain('• Total nuevo: $43.700, con $8.000 de envío');
+        const done = await tap(button(asked, 'Aprobar'));
+        expect(done.body).toBe(`✅ Cambié la orden ${order.order_number}. Total: $43.700.`);
+        expect(Number((await saved()).grand_total)).toBe(43_700);
+      });
+
+      it('un renglón libre con IVA no se ofrece, y sin IVA queda como se mostró', async () => {
+        const items = [{ product_name: 'Instalación', quantity: 1, unit_price: 100_000, tax_rate: 0.19 }];
+        vexProposes('create_order', { items });
+        const refused = await say('anota una instalación por 100.000 más IVA');
+        expect(refused.body).toContain('«Instalación» no es un producto del catálogo');
+        expect(refused.kind).toBe('approval:done');
+        expect(await db.platform_whatsapp_approvals.count({ where: { user_id: laura } })).toBe(0);
+        vexProposes('create_order', { items: [{ ...items[0], tax_rate: undefined }] });
+        const asked = await say('anótala sin IVA');
+        expect(asked.body).toContain('a $100.000: $100.000, sin impuestos');
+        await tap(button(asked, 'Aprobar'));
+        expect(Number((await saved()).grand_total)).toBe(100_000);
+      });
     });
 
     it('si los datos cambiaron desde el resumen, no se aplica (S23)', async () => {
@@ -776,7 +892,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       const context = await access.context(laura, norte);
       await RequestContextService.runIsolated(context!, async () => {
         const details = (action: string, args: Record<string, unknown>) =>
-          changeDetails(action, args, { status: 'ok', target: 'x', changes: reception }, scoped, String);
+          changeDetails(action, args, { status: 'ok', target: 'x', changes: reception }, scoped, String, orders);
         expect((await details('cancel_order', { order_id: mine.id }))?.lines).toEqual([
           `Total de la orden ${mine.order_number}: 100000`,
           'Ya pagado: 0',
@@ -950,13 +1066,14 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
           public_token_hash: `${run}-${++sequence}`,
           purpose: 'other',
           amount: 45_000,
-          description: 'Pedido',
+          description: 'Pedido de Ana, 3001234567',
           status: 'awaiting_confirmation',
         },
       });
       const { interactive } = await say('pagos por confirmar');
       expect(interactive.rows[0]).toMatchObject({ id: CHOICE.transfer(id), title: '$45.000' });
       const asked = await tap(interactive.rows[0].id);
+      expect(asked.body).toContain('• Concepto: Pedido de Ana, …');
       expect(asked.body).toContain('Valor: *$45.000*');
       await tap(button(asked, 'Aprobar'));
       expect((await say('45000')).body).toBe('✅ Pago de $45.000 confirmado.');

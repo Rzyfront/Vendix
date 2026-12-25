@@ -12,6 +12,7 @@ import {
   ASSISTANT_QUESTIONS_PER_HOUR,
   INVALID_CODES_PER_HOUR,
   LINK_CANCEL_HOURS,
+  expiredAmount,
 } from '../vendix-whatsapp.constants';
 import { VendixWhatsappAccessService } from '../assistant/vendix-whatsapp-access.service';
 import { VendixWhatsappAssistantQueue } from '../assistant/vendix-whatsapp-assistant.queue';
@@ -171,11 +172,15 @@ export class VendixWhatsappInboundService {
     if (input?.type !== 'text') return false;
     const says_yes = soundsLikeApproval(input.text);
     if (!says_yes && !looksLikeAmount(input.text)) return false;
+    const now = new Date();
     const open = await this.prisma.platform_whatsapp_approvals.count({
       where: {
         link_id: link.id,
-        status: { in: says_yes ? ['pending', 'awaiting_amount'] : ['awaiting_amount'] },
-        expires_at: { gt: new Date() },
+        OR: [
+          { status: { in: says_yes ? ['pending', 'awaiting_amount'] : ['awaiting_amount'] }, expires_at: { gt: now } },
+          // El valor llegó tarde: se le dice que venció.
+          ...(says_yes ? [] : [expiredAmount(now)]),
+        ],
       },
     });
     return open > 0;

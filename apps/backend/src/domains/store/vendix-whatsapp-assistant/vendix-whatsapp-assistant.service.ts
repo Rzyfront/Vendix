@@ -24,6 +24,7 @@ import {
   AssistantCommand,
   CHOICE,
   FixedQueryKey,
+  looksLikeAmount,
   normalizeText,
   readChoice,
   readCommand,
@@ -166,7 +167,7 @@ export class VendixWhatsappAssistantService {
    */
   private async answerPending(who: Approver, text: string): Promise<Reply | null> {
     const row = await this.approvals.open(who);
-    if (!row) return null;
+    if (!row) return looksLikeAmount(text) ? this.expiredAmount(who) : null;
     const typed = await this.approvals.typeAmount(who, row, text);
     if (typed) return approval(typed);
     if (!soundsLikeApproval(text)) return null;
@@ -175,6 +176,12 @@ export class VendixWhatsappAssistantService {
         ? await this.approvals.approve(who, row.id)
         : { step: 'ask', body: 'Para aprobarlo, toca *Aprobar*.', id: row.id, store_id: row.store_id ?? undefined },
     );
+  }
+
+  /** Un valor para un cambio que venció no es una pregunta para Vex. */
+  private async expiredAmount(who: Approver): Promise<Reply | null> {
+    const expired = await this.approvals.expired(who);
+    return expired && approval(expired);
   }
 
   private async chooseStore(
@@ -208,6 +215,7 @@ export class VendixWhatsappAssistantService {
       case 'query':
         return this.answerQuery(command.query, store, context);
       case 'ask':
+        await this.approvals.forgetExpired(who);
         return this.askVex(command.question, who, store);
       case 'transfer':
         return approval(await this.approvals.proposeTransfer(who, store, command.id));
