@@ -846,13 +846,14 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
 
     describe('plan de cuentas: cada fila depende de las demás (planificador real)', () => {
       const COLUMNS = [...ACCOUNT_MAP, { column_index: 2, header: 'Activa', field: 'is_active', decided_by: 'rule' }];
+      const NATURE_COLUMNS = [...ACCOUNT_MAP, { column_index: 2, header: 'Naturaleza', field: 'nature', decided_by: 'rule' }];
       const planned = (code: string, extra: Record<string, unknown> = {}) => ({
         id: Number(code), code, name: `Cuenta ${code}`, parent_code: code.length === 1 ? null : code.slice(0, code.length === 2 ? 1 : -2),
         account_type: 'asset', nature: 'debit', is_active: true, accepts_entries: code.length >= 6, has_lines: false, mapped: [], undone_by_import: false,
         ...extra,
       });
       /** The real target; only what it reads from Postgres is a double. */
-      async function puc(rows: string[][], plan = [planned('1'), planned('11'), planned('1105')]) {
+      async function puc(rows: string[][], plan = [planned('1'), planned('11'), planned('1105')], column_map: unknown[] = COLUMNS) {
         const prisma = { withoutScope: () => ({ chart_of_accounts: { findMany: async () => [] } }) };
         const fiscal = { findFiscalAccountingEntityId: async () => 25 };
         const target = new ChartOfAccountsImportTarget(prisma as any, {} as any, fiscal as any, {} as any, {} as any) as any;
@@ -864,7 +865,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
             .filter((r: any) => String(r.table_id) === table_id && !r.excluded)
             .map((r: any) => ({ ...r, id: Number(r.id), table_id, issues: r.errors ?? [] }));
         const { run, tableId } = await analyzed(w, AUTHOR, rows, {
-          target_key: 'chart_of_accounts', movement: 'chart_upsert', column_map: COLUMNS,
+          target_key: 'chart_of_accounts', movement: 'chart_upsert', column_map,
         });
         const states = () => rowsOf(w, tableId).map((r: any) => [r.data.code, r.excluded ? 'excluded' : r.status]);
         const edit = (at: number, cells: Record<string, string>) =>
@@ -886,6 +887,24 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
 
         await t.edit(0, { '1': '' });
         expect(t.states()).toEqual([['1110', 'error'], ['111005', 'error'], ['111010', 'error']]);
+      });
+
+      it('cambiar la naturaleza de una cuenta con movimientos → can_confirm=false hasta excluir la fila, sola o con otras', async () => {
+        const plan = [planned('1'), planned('11'), planned('1105'), planned('110505', { has_lines: true })];
+        for (const others of [[], [['110510', 'Caja menor', '']]]) {
+          const t = await puc([['110505', 'Cuenta 110505', 'Crédito'], ...others], plan, NATURE_COLUMNS);
+          const view = () => asUser(AUTHOR, async () => t.w.view.view(await t.w.access.reload(t.run)));
+          expect(t.states()[0]).toEqual(['110505', 'error']);
+          expect(issuesAt(t, 0)).toEqual(['account_has_entries']);
+          expect((await view()).can_confirm).toBe(false);
+          await expectHttp(
+            asUser(AUTHOR, () => t.w.lifecycle.confirm(t.run.public_id, { revision: fresh(t.w, t.run).revision })),
+            409,
+            'IMPORT_RUN_STATE_CONFLICT',
+          );
+          await t.exclude(0, true);
+          expect(await view()).toMatchObject({ can_confirm: true, confirm_mode: others.length > 0 ? 'load' : 'save_only' });
+        }
       });
 
       it('excluir o incluir la cuenta padre también cambia a sus subcuentas', async () => {
