@@ -36,7 +36,7 @@ import {
             <div>
               <p class="text-xs text-text-secondary">Proveedor</p>
               <p class="text-sm font-semibold">
-                {{ d.supplier?.name || '—' }}
+                {{ d.supplier?.name || 'Sin proveedor registrado' }}
               </p>
             </div>
             <div>
