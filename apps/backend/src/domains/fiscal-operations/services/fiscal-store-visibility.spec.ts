@@ -202,6 +202,7 @@ describe('TaxDeclarationDraftService store visibility', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
     );
     return { service, prisma };
   };
@@ -498,6 +499,7 @@ describe('P1-1 · NIT amounts never reach the store through history or evidence 
     };
     const service = new TaxDeclarationDraftService(
       prisma as any,
+      {} as any,
       {} as any,
       {} as any,
       {} as any,

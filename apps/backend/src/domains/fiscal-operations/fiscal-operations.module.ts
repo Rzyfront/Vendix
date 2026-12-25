@@ -25,6 +25,7 @@ import { FiscalEvidenceService } from './services/fiscal-evidence.service';
 import { FiscalRulesService } from './services/fiscal-rules.service';
 import { FiscalAuditService } from './services/fiscal-audit.service';
 import { FiscalConfigChecklistService } from './services/fiscal-config-checklist.service';
+import { PlatformOrgService } from '@common/services/platform-org.service';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalTaxCalendarService } from './services/fiscal-tax-calendar.service';
 import { InvoicingModule } from '../store/invoicing/invoicing.module';
@@ -68,6 +69,7 @@ import {
     FiscalObligationService,
     FiscalTaxCalendarService,
     TaxDeclarationDraftService,
+    PlatformOrgService,
     FiscalCloseService,
     // C1 (Parte C): único cierre/reapertura de fiscal_periods (solo GlobalPrisma).
     FiscalPeriodLifecycleService,
