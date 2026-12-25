@@ -345,6 +345,43 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
     });
   });
 
+  it('cerrar un partial con una página cortada reconoce lo que dejó en la misma transacción; si ya no es partial, no lo mira (u6-32)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run, table } = await setupRun(h, h.a, skus('C', 3), { status: 'partial', ...continuation, counters: { created: 1 } });
+      const ids = (await h.tx.$queryRawUnsafe<{ id: bigint }[]>(`SELECT id FROM import_staging_rows WHERE run_id = $1 ORDER BY id`, run.id)).map((r) => Number(r.id));
+      // The first row was in no cut page: nobody marked it.
+      const mark = { last_row_id: String(ids[0]), at: [FIRST_DONE.toISOString()], missing: ids.slice(1), keyless: [] };
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET page_mark = $2::jsonb, row_ledger = '{"received":3,"first_row":1,"last_row":3,"discarded":[]}'::jsonb WHERE id = $1`,
+        table,
+        JSON.stringify(mark),
+      );
+      const store = { id: run.id, store_id: h.a.store_id };
+      const later = new Date(Date.now() + 8 * 24 * 3_600_000);
+      const adopt = jest.spyOn(env.interrupted, 'adopt');
+
+      expect(await env.control.closePartial({ ...store, store_id: h.b.store_id }, 'auto_closed', later)).toBe(false);
+      expect(await env.control.closePartial(store, 'auto_closed', new Date())).toBe(false);
+      await continueRun(h, run.id, JOB);
+      expect(await env.control.closePartial(store, 'auto_closed', later)).toBe(false);
+      expect(adopt).not.toHaveBeenCalled();
+      expect(await count(h, `import_staging_rows WHERE run_id = $1 AND status = 'error'`, run.id)).toBe(0);
+
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'partial' WHERE id = $1`, run.id);
+      adopt.mockRejectedValueOnce(new Error('sin conexión'));
+      await expect(env.control.closePartial(store, 'auto_closed', later)).rejects.toThrow('sin conexión');
+      expect(await runRow(h, run.id)).toMatchObject({ status: 'partial', close_reason: null });
+
+      // This handler cannot recognise its records: they stay to check, never as created.
+      expect(await env.control.closePartial(store, 'auto_closed', later)).toBe(true);
+      expect(await runRow(h, run.id)).toMatchObject({ status: 'completed', close_reason: 'auto_closed', counters: { created: 1, errors: 2 } });
+      const rows = await h.tx.import_row_outcomes.findMany({ where: { run_id: run.id, store_id: h.a.store_id }, orderBy: { row_number: 'asc' } });
+      expect(rows.map((r) => [r.outcome, r.failure_code])).toEqual([['pending', null], ['error', 'IMPORT_ROW_INTERRUPTED'], ['error', 'IMPORT_ROW_INTERRUPTED']]);
+      expect(await count(h, 'import_tables WHERE id = $1 AND page_mark IS NULL', table)).toBe(1);
+    });
+  });
+
   // ─── Retry rows with errors ─────────────────────────────────────────────
 
   it('«Reintentar filas con error» crea un run hijo ready con solo esas filas; repetir responde el mismo hijo', async () => {

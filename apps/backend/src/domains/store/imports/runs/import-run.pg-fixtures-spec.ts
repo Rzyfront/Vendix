@@ -27,6 +27,7 @@ import { ImportApplyRunner } from '../apply/import-apply.runner';
 import { ImportApplyJobProbe, ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { FakeClock, FakeRedis, FixedPermissions, SavepointTransactions } from '../apply/import-apply.fakes-spec';
 import type { ImportApplyHandler, ImportApplyJobData, ImportApplyPageCtx, ImportApplyRowResult } from '../apply/import-apply.types';
+import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
 import { IMPORT_RUN_FINISHED_EVENT, type ImportRunFinishedEvent } from './import-run-events';
 import { ImportRunOutcomesService } from './import-run-outcomes.service';
 import { ImportRunControlService } from './import-run-control.service';
@@ -147,6 +148,8 @@ export interface Env {
   reconciler: ImportApplyReconciler;
   runs: ImportRunsService;
   control: ImportRunControlService;
+  /** Records of a page cut in the middle, recognised when a run closes (u6-32). */
+  interrupted: PrismaImportRevertInterruptedPages;
   /** `NotificationDispatcher.notify` inputs, in order. */
   notified: any[];
   /** `import.run.finished` payloads, in order. */
@@ -193,7 +196,8 @@ export async function makeEnv(h: TwoStoreHarness, handlers: ImportApplyHandler[]
   const audit = { log: jest.fn(async () => undefined) };
   const runs = new ImportRunsService(prisma as any, analyzeQueue as any, {} as any, audit as any, redis as any, outcomes);
   const applyQueue = { getJob: jest.fn(async () => null) };
-  const control = new ImportRunControlService(runs, tx, repo, locks, applyQueue as any, redis as any, audit as any, outcomes);
+  const interrupted = new PrismaImportRevertInterruptedPages(repo, registry);
+  const control = new ImportRunControlService(runs, tx, repo, locks, applyQueue as any, redis as any, audit as any, interrupted, outcomes);
   return {
     h,
     redis,
@@ -207,6 +211,7 @@ export async function makeEnv(h: TwoStoreHarness, handlers: ImportApplyHandler[]
     reconciler,
     runs,
     control,
+    interrupted,
     notified,
     finished,
     applyQueue,
