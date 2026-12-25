@@ -84,7 +84,7 @@ export interface AccountReceivable {
   currency: string;
   issue_date: string;
   due_date: string;
-  status: 'open' | 'partial' | 'overdue' | 'paid' | 'written_off';
+  status: 'open' | 'partial' | 'overdue' | 'paid' | 'written_off' | 'cancelled';
   days_overdue: number;
   last_payment_date?: string;
   notes?: string;
@@ -126,7 +126,7 @@ export interface AgreementInstallment {
   installment_number: number;
   amount: number;
   due_date: string;
-  state: 'pending' | 'partial' | 'paid';
+  state: 'pending' | 'partial' | 'paid' | 'overdue' | 'forgiven' | 'cancelled';
   paid_amount: number;
   paid_at?: string;
 }

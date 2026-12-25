@@ -261,6 +261,15 @@ export class AdminTablesSseService {
    */
   readonly lastEvent = signal<(AdminTablesEvent & { seq?: number }) | null>(null);
   private eventSeq = 0;
+  /**
+   * Orden → número del último aviso que cambió sus productos. Vive aquí y no en
+   * un `effect` sobre `lastEvent`: dos avisos seguidos dejan ver solo el último.
+   */
+  private readonly accountChanges = signal<ReadonlyMap<number, number>>(new Map());
+  /** Último momento en que pudieron perderse avisos (corte o modo manual). */
+  private readonly missedAt = signal(0);
+  /** Ya llegó el estado inicial de esta conexión: otro `snapshot` es un regreso. */
+  private streamStarted = false;
   private readonly floorChanges = new FloorChanges();
   private refreshingFloor = false;
   private floorRefreshPending = false;
@@ -299,6 +308,20 @@ export class AdminTablesSseService {
     });
   }
 
+  /** Número del último aviso recibido: marca desde cuándo es fresca una lectura. */
+  currentSeq(): number {
+    return this.eventSeq;
+  }
+
+  /**
+   * Número del último aviso que pudo cambiar los productos de esta orden: el
+   * suyo, o el regreso de la conexión tras un corte. Una lectura de la cuenta
+   * pedida antes de ese número puede ser vieja. Es reactivo.
+   */
+  accountChangeSeq(orderId: number): number {
+    return Math.max(this.accountChanges().get(orderId) ?? 0, this.missedAt());
+  }
+
   /** Open the SSE stream. Idempotent — calling twice is a no-op while open. */
   connect(): void {
     if (this.destroyed) return;
@@ -319,6 +342,8 @@ export class AdminTablesSseService {
   /** Close the SSE stream and cancel any pending reconnect. */
   disconnect(): void {
     this.generation += 1;
+    this.streamStarted = false;
+    this.accountChanges.set(new Map());
     this.clearReconnectTimer();
     this.stopPollingInternal();
     if (this.eventSource) {
@@ -434,7 +459,22 @@ export class AdminTablesSseService {
     }
     this.lastEvent.set({ ...parsed, seq: ++this.eventSeq });
     this.lastEventAt.set(new Date());
+    this.trackAccountChange(parsed);
     this.applyEvent(parsed);
+  }
+
+  private trackAccountChange(event: AdminTablesEvent): void {
+    if (event.type === 'snapshot') {
+      if (this.streamStarted) this.missedAt.set(this.eventSeq);
+      this.streamStarted = true;
+      return;
+    }
+    const changesItems =
+      event.type === 'order.items.updated' ||
+      (event.type === 'order.list_updated' && event.data?.['reason'] === 'items');
+    const orderId = changesItems ? Number(event.data?.['order_id']) : 0;
+    if (!orderId) return;
+    this.accountChanges.update((prev) => new Map(prev).set(orderId, this.eventSeq));
   }
 
   /**
@@ -818,6 +858,8 @@ export class AdminTablesSseService {
         // service. El último evento timestamp se actualiza para que la
         // UI muestre "Actualizado hace Xs".
         this.lastEventAt.set(new Date());
+        // Sin avisos en vivo, la cuenta abierta se relee al mismo ritmo.
+        this.missedAt.set(++this.eventSeq);
       }
     } catch {
       // Silencioso: el siguiente tick reintentará.

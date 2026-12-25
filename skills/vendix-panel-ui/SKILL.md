@@ -5,7 +5,7 @@ description: >
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "1.8"
+  version: "1.9"
   scope: [root]
   auto_invoke:
     - "Adding modules or submodules to the sidebar"
@@ -89,9 +89,13 @@ Order is separate from on/off: `panel_ui` never carries it and `panel_order` nev
 - An open session gets the store order when its token renews (`POST /auth/refresh` returns `panel_order`, only in STORE_ADMIN), so staff without `store:settings:read` follow it within about an hour, or at once when they sign in again. A reload alone does not read it.
 - **A screen always sends every module**, also the ones that person does not see. The server accepts a partial list, but each missing module goes next to its recommended neighbor: `["products","orders"]` alone leaves Órdenes after Configuración.
 - Keys are the `orderKey` of the menu entry: unique in its group, **not** a `panel_ui` key (several entries can share one `panel_ui` key).
-- `MenuFilterService` sorts **after** filtering (`orderMenuItems`), and `firstActiveModuleRoute` lands on the first module of that order. Unknown keys are ignored; an entry missing from a saved order goes next to its recommended neighbor.
+- `MenuFilterService` sorts **after** filtering (`orderMenuItems`). Unknown keys are ignored; an entry missing from a saved order goes next to its recommended neighbor.
 - **Never move entries of the `STORE_ADMIN_MENU_ITEMS` literal to change the order**: `findItemByModuleKey` takes the first entry with the key, so moving a group changes what the URL guard and Vexi answer. Change `RECOMMENDED_PANEL_ORDER`.
 - Screens that sort use `PANEL_CATALOG_WITH_APPS` / `PANEL_CATALOG` (name, icon, description), `resolvePanelOrder`, `PanelOrderService` and `app-module-card`; never a second list.
+
+**Recommended order (T99, set by Rafael for every store):** `dashboard`, `pos`, `orders`, `products`, `customers`, `inventory`, `dispatch`, `finance`, `ecommerce` («Tienda en línea» or «Apps»), `marketing`, the industry modules together (`memberships`, `manufacturing`, `hospitality`, `restaurant_ops`), `documents`, `flows`, `reports`, `analytics`, `help`, `settings`. The cards of a role's permissions (`PERMISSION_MODULES`) follow it.
+
+**The first screen is not the menu order.** `firstActiveModuleRoute` lands on the first module the person can open following: their saved order → the store's → `LANDING_MODULES` (`panel-order.util.ts`), where the industry modules go right after Órdenes. So a waiter without the POS starts in Mesas although Restaurante is lower in the menu. Changing `RECOMMENDED_PANEL_ORDER` never moves anybody's first screen; a new module goes in both lists (`panel-order.util.spec.ts` fails otherwise). «Pantalla de inicio» wins over all of this.
 
 ## What each person hides (`panel_hidden`, QUI-1392)
 
@@ -121,7 +125,7 @@ For keys hidden by industry or by store panel UI: render the toggle **disabled**
 3. Add key to `APP_MODULES` (`app-modules.constant.ts`) under the right parent (`children[]`). Without it admins cannot toggle it per user (#1 cause of "visible but not configurable").
 4. Map the label in `MenuFilterService.moduleKeyMap` and register the key/route in `store-module-catalog.constant.ts` (also feeds `resolveKeysForRoute()` for `panelUiGuard`).
 5. Add the menu item to the owning layout and the lazy route (`vendix-frontend-routing`).
-6. Give the entry its `orderKey` and put that key in its recommended place in **both** copies of `panel-order.ts`; add its line in `panel-catalog.constant.ts` if `APP_MODULES` has no description. `panel-order.util.spec.ts` and `panel-order.parity.spec.ts` fail otherwise. Saved orders need no migration.
+6. Give the entry its `orderKey` and put that key in its recommended place in **both** copies of `panel-order.ts` and in `LANDING_MODULES`; add its line in `panel-catalog.constant.ts` if `APP_MODULES` has no description. `panel-order.util.spec.ts` and `panel-order.parity.spec.ts` fail otherwise. Saved orders need no migration.
 7. Add backend permission + guard for its APIs.
 8. If industry-specific, add the rule in `INDUSTRY_HIDDEN_MODULES`.
 

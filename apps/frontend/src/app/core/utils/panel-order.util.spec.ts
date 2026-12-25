@@ -9,6 +9,7 @@ import {
 import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/organization-admin-menu-items';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
 import {
+  LANDING_MODULES,
   changePanelOrder,
   hideMenuItems,
   movePanelKey,
@@ -26,6 +27,26 @@ describe('resolvePanelOrder (QUI-1392)', () => {
     const order = resolvePanelOrder(null, undefined);
     expect(order.modules).toEqual(RECOMMENDED);
     expect(order.submodules['orders'][0]).toBe('orders_sales');
+  });
+
+  it('la primera pantalla tiene su propio orden, con los mismos módulos, y cede ante el guardado (T99)', () => {
+    expect([...LANDING_MODULES].sort()).toEqual([...RECOMMENDED].sort());
+    expect(resolvePanelOrder(null, null, LANDING_MODULES).modules).toEqual([...LANDING_MODULES]);
+    const saved = [...RECOMMENDED].reverse();
+    expect(resolvePanelOrder(null, { modules: saved }, LANDING_MODULES).modules).toEqual(saved);
+  });
+
+  it('a un orden guardado antes de T99 le falta un módulo: entra junto a su vecino y nada más se mueve', () => {
+    // Before T99 the recommended order was today's `LANDING_MODULES`: it is what a store has saved.
+    for (const missing of RECOMMENDED) {
+      const saved = LANDING_MODULES.filter((key) => key !== missing);
+      const { modules } = resolvePanelOrder(null, { modules: saved });
+      expect(modules.filter((key) => key !== missing)).withContext(missing).toEqual(saved);
+      const before = RECOMMENDED[RECOMMENDED.indexOf(missing) - 1];
+      expect(modules[modules.indexOf(missing) - 1]).withContext(missing).toBe(before);
+      expect(modules[0]).withContext(missing).toBe('dashboard');
+      expect(modules.at(-1)).withContext(missing).toBe('settings');
+    }
   });
 
   it('usa el de la persona; sin él, el de la tienda', () => {
