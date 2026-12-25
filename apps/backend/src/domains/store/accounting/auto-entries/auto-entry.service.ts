@@ -2573,6 +2573,10 @@ export class AutoEntryService {
           },
           { source_type: 'refund.completed', ids: refunds.map((row) => row.id) },
           {
+            source_type: AutoEntryService.RETURNED_MONEY_DISCOUNT_SOURCE,
+            ids: refunds.map((row) => row.id),
+          },
+          {
             source_type: AutoEntryService.RETURN_ORDER_REFUND_SOURCE,
             ids: return_orders.map((row) => row.id),
           },

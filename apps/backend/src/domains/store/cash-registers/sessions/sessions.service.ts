@@ -1844,7 +1844,7 @@ export class SessionsService {
             }
           : null,
         opened_by: fullName(person_by_id.get(session.opened_by)),
-        closed_by: fullName(person_by_id.get(session.closed_by)),
+        closed_by: fullName(person_by_id.get(session.closed_by ?? 0)),
         opened_at: session.opened_at.toISOString(),
         closed_at: session.closed_at ? session.closed_at.toISOString() : null,
         closing_notes: session.closing_notes ?? null,
