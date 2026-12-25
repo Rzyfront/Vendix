@@ -146,87 +146,98 @@
             [class.is-editable]="editable()"
             [class.is-scoped]="isScoped(cell.table.id)"
             [class.is-dragging]="dragVisual()?.id === cell.table.id"
+            [class.is-dense]="cell.nameLine !== null || cell.statusRest !== ''"
             [style.left.px]="cell.x * drawScale"
             [style.top.px]="cell.y * drawScale"
             (pointerdown)="onTablePointerDown($event, cell)"
             (keydown.enter)="onTableKey($event, cell)"
             (keydown.space)="onTableKey($event, cell)"
-            [attr.role]="editable() ? null : 'button'"
+            [attr.role]="editable() ? 'group' : 'button'"
             [attr.tabindex]="editable() ? null : 0"
             [attr.aria-label]="
               cell.ariaLabel + (cell.openedAt !== null ? ' - Abierta hace ' + elapsed(cell.openedAt) : '')
             "
           >
-            <div class="cell-head">
-              <span class="table-name" [title]="cell.table.name" [style.--len]="cell.table.name.length">{{ cell.table.name }}</span>
+            <!-- T98 — franja de color: el número se ve desde lejos. -->
+            <div class="cell-strip">
+              <span class="table-number" [title]="cell.table.name" [style.--units]="cell.label.units">{{ cell.label.text }}</span>
               @if (cell.openedAt !== null) {
                 <span class="time" title="Tiempo abierta">{{ elapsed(cell.openedAt) }}</span>
+              } @else if (cell.displayStatus === 'available') {
+                <span class="strip-note">libre</span>
               }
-            </div>
-
-            <div class="cell-status">
-              <span class="status" [title]="cell.status" [style.--len]="cell.status.length">
-                <app-icon [name]="cell.icon" [size]="17"></app-icon>
-                <span class="status-text">{{ cell.statusLead }}@if (cell.statusRest) {<span class="status-sep">{{ cell.statusSep }}</span><span class="status-rest">{{ cell.statusRest }}</span>}</span>
-              </span>
-              @if (cell.live && cell.live.active_devices > 0) {
-                <span class="live" title="Comensales activos">
-                  <app-icon name="smartphone" [size]="16"></app-icon>{{ cell.live.active_devices }}
-                </span>
-              }
-              @if (cell.live?.payment_state === 'pending' && !cell.isPaid) {
-                <span class="live" title="Pago pendiente">
-                  <app-icon name="wallet" [size]="16"></app-icon>
+              @if (cell.live && (cell.live.active_devices > 0 || (cell.live.payment_state === 'pending' && !cell.isPaid))) {
+                <span class="live">
+                  @if (cell.live.active_devices > 0) {
+                    <span title="Comensales activos"><app-icon name="smartphone" [size]="16"></app-icon>{{ cell.live.active_devices }}</span>
+                  }
+                  @if (cell.live.payment_state === 'pending' && !cell.isPaid) {
+                    <span title="Pago pendiente"><app-icon name="wallet" [size]="16"></app-icon></span>
+                  }
                 </span>
               }
             </div>
 
-            <div class="cell-main">
+            <div class="cell-info">
+              @if (cell.nameLine) {
+                <div class="table-name" [title]="cell.nameLine">{{ cell.nameLine }}</div>
+              }
+
+              <div class="cell-status" [title]="cell.status">
+                <span class="status" [style.--len]="cell.statusLead.length">
+                  <app-icon [name]="cell.icon" [size]="17"></app-icon>
+                  <span class="status-text">{{ cell.statusLead }}</span>
+                </span>
+                @if (cell.statusRest) {
+                  <span class="status-rest">{{ cell.statusRest }}</span>
+                }
+              </div>
+
               @if (cell.headline) {
                 <div class="headline" [attr.data-kind]="cell.headlineKind" [style.--len]="cell.headline.length">{{ cell.headline }}</div>
               }
               @if (cell.notes.length > 0) {
-                <div class="notes" [style.--len]="cell.notes.join(' · ').length">
+                <div class="notes" [class.is-stacked]="cell.headlineKind === 'amount'">
                   @for (note of cell.notes; track $index) {
-                    <span class="note" [title]="note">{{ note }}</span>
+                    <span class="note" [title]="note" [style.--len]="note.length">{{ note }}</span>
                   }
                 </div>
               }
-            </div>
 
-            <!-- A la derecha queda libre el espacio del botón de acciones (QUI-1389). -->
-            <div class="cell-footer">
-              @if (cell.customer) {
-                <div class="account">
-                  <span class="customer" [title]="cell.customer">{{ cell.customer }}</span>
-                  <span class="crew">
-                    @if (cell.waiter) {
-                      <span class="waiter" title="Mesero">{{ cell.waiter }}</span>
-                    }
-                    @if (cell.people) {
-                      <span class="people">{{ cell.people }}</span>
-                    }
-                  </span>
-                </div>
-              } @else if (isCleaningActionable(cell)) {
-                <!-- Hotfix: en limpieza, la píldora deja la mesa disponible en un toque. -->
-                <span
-                  class="action is-action"
-                  [class.is-busy]="releasingTableId() === cell.table.id"
-                  title="Marcar disponible"
-                  role="button"
-                  tabindex="0"
-                  [attr.aria-label]="'Marcar disponible ' + cell.table.name"
-                  [attr.aria-disabled]="releasingTableId() === cell.table.id"
-                  (pointerdown)="onStatusPointerDown($event, cell)"
-                  (click)="markCleaningAvailable($event, cell)"
-                  (keydown.enter)="markCleaningAvailable($event, cell)"
-                  (keydown.space)="markCleaningAvailable($event, cell)"
-                >Dejar libre</span>
-              } @else if (cell.action) {
-                <!-- El toque lo recibe la mesa entera; aquí se dice qué hace. -->
-                <span class="action">{{ cell.action }}</span>
-              }
+              <!-- A la derecha queda libre el espacio del botón de acciones (QUI-1389). -->
+              <div class="cell-footer">
+                @if (cell.customer) {
+                  <div class="account">
+                    <span class="customer" [title]="cell.customer">{{ cell.customer }}</span>
+                    <span class="crew">
+                      @if (cell.waiter) {
+                        <span class="waiter" title="Mesero">{{ cell.waiter }}</span>
+                      }
+                      @if (cell.people) {
+                        <span class="people">{{ cell.people }}</span>
+                      }
+                    </span>
+                  </div>
+                } @else if (isCleaningActionable(cell)) {
+                  <!-- Hotfix: en limpieza, la píldora deja la mesa disponible en un toque. -->
+                  <span
+                    class="action is-action"
+                    [class.is-busy]="releasingTableId() === cell.table.id"
+                    title="Marcar disponible"
+                    role="button"
+                    tabindex="0"
+                    [attr.aria-label]="'Marcar disponible ' + cell.table.name"
+                    [attr.aria-disabled]="releasingTableId() === cell.table.id"
+                    (pointerdown)="onStatusPointerDown($event, cell)"
+                    (click)="markCleaningAvailable($event, cell)"
+                    (keydown.enter)="markCleaningAvailable($event, cell)"
+                    (keydown.space)="markCleaningAvailable($event, cell)"
+                  >Dejar libre</span>
+                } @else if (cell.action) {
+                  <!-- El toque lo recibe la mesa entera; aquí se dice qué hace. -->
+                  <span class="action">{{ cell.action }}</span>
+                }
+              </div>
             </div>
 
             <!-- QUI-1389 — acciones de la mesa: no arrastra el plano ni abre la cuenta. -->
