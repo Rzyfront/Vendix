@@ -280,6 +280,10 @@ export class TableFloorMapComponent {
     );
   });
   readonly scopedCount = computed(() => this.scopedIds().size);
+  /** Tocar una mesa la elige para alinear, en vez de abrirla. */
+  readonly isPicking = computed(
+    () => this.canAlign() && this.scope() === SCOPE_PICKED,
+  );
 
   /** Solo mientras las mesas sigan donde las dejó la última alineación. */
   readonly canUndo = computed(() => {
@@ -507,9 +511,17 @@ export class TableFloorMapComponent {
     ev.preventDefault();
   }
 
-  /** True si la píldora de estado de esta celda marca la mesa disponible. */
+  /**
+   * True si la píldora de estado de esta celda marca la mesa disponible. Al
+   * elegir mesas o ver cómo quedarían, tocarla cuenta como tocar la mesa.
+   */
   isCleaningActionable(cell: TableCell): boolean {
-    return cell.displayStatus === 'cleaning' && this.canMarkAvailable();
+    return (
+      cell.displayStatus === 'cleaning' &&
+      this.canMarkAvailable() &&
+      !this.isPicking() &&
+      !this.isPreviewing()
+    );
   }
 
   /**
@@ -642,7 +654,7 @@ export class TableFloorMapComponent {
     // `moved`).
     if (this.pointers.size === 0 && wasDragging != null && !moved) {
       const cell = this.cells().find((c) => c.table.id === wasDragging);
-      if (cell && this.canAlign() && this.scope() === SCOPE_PICKED) {
+      if (cell && this.isPicking()) {
         this.togglePicked(wasDragging);
       } else if (cell) {
         this.tableClicked.emit(cell.table);

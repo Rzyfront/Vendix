@@ -323,7 +323,6 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     });
   });
 
-  // QUI-1313 — «No permitir cerrar mesa sin pago» también protege «Liberar».
   // QUI-1387 — «Alinear mesas» guarda todas las posiciones o ninguna.
   describe('updatePositions', () => {
     const positions = [
@@ -378,6 +377,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     });
   });
 
+  // QUI-1313 — «No permitir cerrar mesa sin pago» también protege «Liberar».
   describe('update — liberar mesa con el flag «No permitir cerrar mesa sin pago»', () => {
     let settingsMock: { getSettings: jest.Mock };
     let guarded: TablesService;

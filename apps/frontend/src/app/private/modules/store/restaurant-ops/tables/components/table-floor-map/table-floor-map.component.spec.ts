@@ -568,6 +568,36 @@ describe('TableFloorMapComponent edición del plano', () => {
     expect(places()[2]).toEqual([700, 33]);
   });
 
+  it('al elegir mesas o en la vista previa, tocar «Limpieza» no libera la mesa', () => {
+    const service = TestBed.inject(TablesService) as jasmine.SpyObj<TablesService>;
+    service.releaseTable.and.returnValue(of(table(1, 0, 0)));
+    const pill = () => tile(0).querySelector<HTMLElement>('.status')!;
+    const tapPill = () => {
+      pill().dispatchEvent(pointer('pointerdown', 0, 0));
+      pill().dispatchEvent(pointer('pointerup', 0, 0));
+      pill().click();
+      fixture.detectChanges();
+    };
+    render([{ ...table(1, 0, 0), status: 'cleaning' }, table(2, 180, 20)]);
+
+    fixture.componentInstance.setScope('picked');
+    fixture.detectChanges();
+    expect(pill().getAttribute('role')).toBeNull();
+    tapPill();
+    expect(tile(0).classList).toContain('is-scoped');
+
+    fixture.componentInstance.setScope('all');
+    fixture.detectChanges();
+    click('Alinear mesas');
+    tapPill();
+    expect(fixture.componentInstance.isPreviewing()).toBeTrue();
+    expect(service.releaseTable).not.toHaveBeenCalled();
+
+    click('Cancelar');
+    tapPill();
+    expect(service.releaseTable).toHaveBeenCalledTimes(1);
+  });
+
   it('no ofrece alinear en solo lectura ni sin permiso de editar mesas', () => {
     render([table(1, 0, 0), table(2, 180, 20)], false);
     expect(el().querySelector('.align-bar')).toBeNull();

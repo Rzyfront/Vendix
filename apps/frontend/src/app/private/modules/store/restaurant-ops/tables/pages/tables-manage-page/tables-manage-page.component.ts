@@ -641,16 +641,20 @@ export class TablesManagePageComponent implements OnInit {
       .pipe(
         concatMap((event) =>
           this.tablesService.updatePositions(event.positions).pipe(
-            map(() => ({ event, saved: true })),
-            catchError(() => of({ event, saved: false })),
+            map(() => ({ event, saved: true, reason: null as unknown })),
+            catchError((reason: unknown) =>
+              of({ event, saved: false, reason }),
+            ),
           ),
         ),
       )
-      .subscribe(({ event, saved }) => {
+      .subscribe(({ event, saved, reason }) => {
         if (!saved) {
           this.restorePositions(event.positions);
           this.toastService.error(
-            'No se pudo guardar. Refresca el plano e inténtalo de nuevo.',
+            typeof reason === 'string' && reason
+              ? reason
+              : 'No se pudo guardar. Refresca el plano e inténtalo de nuevo.',
           );
           return;
         }

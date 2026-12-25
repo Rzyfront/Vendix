@@ -167,6 +167,50 @@ describe('alignTables (QUI-1387)', () => {
     }
   });
 
+  it('las mesas del centro no pasan al otro lado de las de la pared', () => {
+    const plans = [
+      points([0, 0], [900, 5], [200, 150], [400, 300], [600, 450], [0, 600], [900, 605]),
+      points([20, 20], [700, 25], [180, 180], [340, 330], [500, 480]),
+    ];
+    for (const plan of plans) {
+      const result = alignTables(plan);
+      const wall = result[1].x;
+      expect(wall - result[0].x).toBe(plan[1].x - plan[0].x);
+      const center = result.slice(2, 5).map((t) => t.x);
+      expect(center).toEqual([...center].sort((a, b) => a - b));
+      expect(center[0]).toBeGreaterThan(result[0].x);
+      expect(center[2]).toBeLessThan(wall);
+      expectClear(result);
+      expectStable(result);
+    }
+  });
+
+  it('sin mesas encimadas, ninguna cambia de lado aunque estén en filas distintas', () => {
+    const random = seeded(2167);
+    for (let round = 0; round < 400; round++) {
+      const size = 3 + Math.floor(random() * 15);
+      const tables: TablePoint[] = [];
+      for (let attempt = 0; attempt < 500 && tables.length < size; attempt++) {
+        const spot = {
+          id: tables.length + 1,
+          x: Math.floor(random() * 1200),
+          y: Math.floor(random() * 800),
+        };
+        if (!tables.some((t) => invadesSpace(t, spot))) tables.push(spot);
+      }
+      const result = alignTables(tables);
+      const crossed = tables.some((a, i) =>
+        tables.some((b, j) => a.x < b.x && result[i].x > result[j].x),
+      );
+      expect(crossed).withContext(JSON.stringify(tables)).toBeFalse();
+      const width = (list: TablePoint[]) =>
+        Math.max(...list.map((t) => t.x)) - Math.min(...list.map((t) => t.x)) + TABLE_W;
+      expect(width(result)).toBeLessThan(width(tables) * 1.3);
+      expectClear(result);
+      expectStable(result);
+    }
+  });
+
   it('responde sin demora con 100 mesas', () => {
     const random = seeded(100);
     const tables = Array.from({ length: 100 }, (_, i) => ({

@@ -336,6 +336,9 @@ function placeColumns(tables: TablePoint[], rowOf: number[]): number[] {
   }
   const even = evenGaps(neighbors.map((n) => n.gap));
   const step = even.size ? Math.min(...even.values()) : STEP_X;
+  // Si las únicas vecinas están a un pasillo de distancia, ese pasillo no sirve
+  // de medida para ubicar las columnas que no tienen vecina en su fila.
+  const unit = step > STEP_X * AISLE_RATIO ? STEP_X : step;
 
   const xs: number[] = [];
   columns.forEach((column, c) => {
@@ -353,20 +356,23 @@ function placeColumns(tables: TablePoint[], rowOf: number[]): number[] {
         anchored = true;
       } else {
         // Pasillo con columnas de otras filas en medio: ellas dan la distancia.
-        x = Math.max(x, xs[n.left] + Math.min(gap, Math.round(step * 1.5)));
+        x = Math.max(x, xs[n.left] + Math.min(gap, Math.round(unit * 1.5)));
       }
     }
+    const distance = column.mean - columns[c - 1].mean;
     if (!anchored) {
-      const distance = column.mean - columns[c - 1].mean;
       const gap =
-        distance < step * 0.75
-          ? Math.round(step / 2)
-          : distance <= step * AISLE_RATIO
-            ? step
+        distance < unit * 0.75
+          ? Math.round(unit / 2)
+          : distance <= unit * AISLE_RATIO
+            ? unit
             : Math.round(distance);
       x = Math.max(x, xs[c - 1] + gap);
     }
-    xs.push(x);
+    // Una columna nunca pasa al otro lado de la anterior ni se funde con ella.
+    xs.push(
+      Math.max(x, xs[c - 1] + Math.min(Math.round(distance), Math.round(unit / 2))),
+    );
   });
   return columnOf.map((c) => xs[c]);
 }

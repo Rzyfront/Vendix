@@ -70,7 +70,7 @@ describe('TablesManagePageComponent posiciones del plano', () => {
     });
     requests[0].reply.error('sin conexión');
     expect(places()).toEqual([[0, 0], [null, null]]);
-    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledOnceWith('sin conexión');
     expect(toast.success).not.toHaveBeenCalled();
   });
 
