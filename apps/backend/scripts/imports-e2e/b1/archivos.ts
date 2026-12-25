@@ -124,7 +124,7 @@ export const ruido = (bytes: number): string => randomBytes(Math.ceil((bytes * 3
 
 export interface HojaGrande {
   nombre: string;
-  tipo: 'productos' | 'ventas' | 'clientes' | 'proveedores' | 'largas';
+  tipo: 'productos' | 'ventas' | 'clientes' | 'proveedores' | 'largas' | 'minimas';
   filas: number;
   prefijo?: string;
   oculta?: boolean;

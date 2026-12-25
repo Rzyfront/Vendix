@@ -58,17 +58,16 @@ describe('B1 · retención', () => {
 
   it('R02 · la purga compite con «Continuar»: gana una y nunca queda a medias', async () => {
     const vistas: unknown[] = [];
-    for (let i = 0; i < 4; i++) {
+    // La petición tarda más en llegar que la purga: se retrasa la purga por pasos
+    // para que unas veces gane una y otras la otra.
+    for (const retraso of [0, 10, 25, 40, 60, 90, 150, 300]) {
       const t = await crearTienda(e);
       const base = new Base(e, t);
-      const imp = await abrir(t, `R2${i}`, 150);
+      const imp = await abrir(t, `R2${retraso}`, 150);
       await cortarCarga(e, imp, async () => (await base.productos()) >= 150);
       expect(imp.vista.status).toBe('partial');
-      const continuar = async () => {
-        await espera(i * 4);
-        return imp.pedir('POST', '/continue', { revision: imp.vista.revision });
-      };
-      const [res, pasada] = await Promise.all([continuar(), barrer(8)]);
+      const purgar = () => espera(retraso).then(() => barrer(8));
+      const [res, pasada] = await Promise.all([imp.pedir('POST', '/continue', { revision: imp.vista.revision }), purgar()]);
       await imp.asentar();
       expect(pasada.errors).toEqual([]);
       if (res.status === 200) {
@@ -83,9 +82,10 @@ describe('B1 · retención', () => {
         expect(total.received).toBe(150);
         expect(Object.values(total.outcomes as Record<string, number>).reduce((a, b) => a + b, 0)).toBe(150);
       }
-      vistas.push({ continuar: res.status, codigo: res.body?.error_code, estado: imp.vista.status, recuento: imp.vista.tally?.total.outcomes });
+      vistas.push({ retraso, continuar: res.status, codigo: res.body?.error_code, estado: imp.vista.status, recuento: imp.vista.tally?.total.outcomes });
     }
     anotarEvidencia('R02', { vistas });
+    expect(new Set(vistas.map((v: any) => v.continuar))).toEqual(new Set([200, 409]));
   });
 
   it('R03 · la purga barre durante una carga en curso y no le quita nada', async () => {
@@ -134,6 +134,11 @@ describe('B1 · retención', () => {
     // Antes de purgar SÍ está: si no, la búsqueda no probaría nada.
     expect(Object.keys(analizada.dairon).length).toBeGreaterThan(0);
     expect(Object.keys(analizada.rosalba).length).toBeGreaterThan(0);
+    // «Saldo Dairon» no es de ningún campo en ninguna de las dos hojas.
+    while ((await imp.decisiones()).some((d) => d.kind === 'column' && d.status === 'open')) {
+      await imp.decidir('column', () => 'ignore');
+      await imp.asentar();
+    }
     await imp.cargar({ skip_invalid: true });
     const cargada = { dairon: await buscar('Dairon'), rosalba: await buscar('Rosalba') };
     const pasada = await barrer(8);

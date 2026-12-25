@@ -64,12 +64,14 @@ describe('B1 · mediciones de archivos', () => {
     expect(bajadas.map((b) => b.raw.length)).toEqual([50 * MIB, 50 * MIB, 50 * MIB]);
   }, 900_000);
 
-  it.each([500_000, 2_000_000])('M8 · %i filas en hojas ocultas: cuánto tarda cerrar la carga', async (total) => {
+  // El lector rechaza un libro de más de 128 MB descomprimido: con el XML más corto
+  // caben unas 5.100.000 filas; las que escribe Excel ocupan el doble o más.
+  it.each([1_000_000, 2_000_000, 5_000_000])('M8 · %i filas en hojas ocultas: cuánto tarda cerrar la carga', async (total) => {
     const t = await crearTienda(e);
     const imp = await new Importacion(e, t).crear();
     const archivo = excelGrande('ocultas.xlsx', [
       { nombre: 'Productos', tipo: 'productos', filas: 3, prefijo: `OC${total}` },
-      ...Array.from({ length: Math.ceil(total / 1_000_000) }, (_, i) => ({ nombre: `Vieja ${i + 1}`, tipo: 'largas' as const, filas: Math.min(total, 1_000_000), oculta: true })),
+      ...Array.from({ length: Math.ceil(total / 1_000_000) }, (_, i) => ({ nombre: `Vieja ${i + 1}`, tipo: 'minimas' as const, filas: 1_000_000, oculta: true })),
     ]);
     if (archivo.contenido.length > 25 * MIB) {
       anotarEvidencia('M8', { filas: total, mb: +(archivo.contenido.length / MIB).toFixed(1), nota: 'pasa de 25 MB: B1 no deja subirlo' });

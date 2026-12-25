@@ -26,7 +26,7 @@ En un entorno ya levantado con `develop`. Cada fila se mira en **390×844 y 1440
 | ☐ | Confirmar dice cuántos asientos, el total y las cuentas; y que esta versión no deshace |
 | ☐ | Ningún botón, tarjeta ni texto ofrece PDF, fotos, IA, «Dividir», «Deshacer» ni actualizar lo que ya existe |
 
-**Las 5 listas con carga** (Productos, Clientes, Proveedores, Ajustes de inventario y Cartas; u5-08):
+**Las 5 listas con carga** (Productos, Clientes, Ajustes de inventario, Miembros y Empleados; u5-08):
 
 | ☐ | Qué mirar en cada lista |
 |---|---|

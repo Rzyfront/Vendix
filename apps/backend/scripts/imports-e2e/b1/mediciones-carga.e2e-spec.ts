@@ -1,12 +1,13 @@
 import { IMPORT_ENABLED_SCOPE } from 'src/domains/store/imports/contracts/import-decisions';
 import { excelGrande, type HojaGrande } from './archivos';
 import { medirPaginas } from './corte';
-import { anotarEvidencia, levantar, medirMemoria, type EntornoB1 } from './entorno';
+import { anotarEvidencia, espera, levantar, medirMemoria, type EntornoB1 } from './entorno';
 import { Base, crearTienda, exigirCuadre, Importacion } from './tienda';
 
 /**
- * u6-qa1 · mediciones de la carga (criterio: ≤ 2,2 GiB). El proceso medido
- * trae además Jest y la API, así que la cifra es un techo de la del worker.
+ * u6-qa1 · mediciones de la carga (criterio: ≤ 2,2 GiB). M1, M2 y M3 se corren
+ * con `medir.sh` (Node a secas y el heap del worker de producción): dentro de
+ * Jest el proceso ya parte de unos 2,5 GiB. Trae además la API y el cliente.
  * `B1_MEDIR` elige cuál: M1, M2, M3 o M4, cada una en su proceso.
  */
 const TOPE_MIB = 2.2 * 1024;
@@ -55,17 +56,38 @@ describe('B1 · mediciones de la carga', () => {
     expect((await recorrer('M2', hojas, 10_000)).pico).toBeLessThanOrEqual(TOPE_MIB);
   }, 5_400_000);
 
-  // Informativo, para u5-15: B1 no deja pasar de 10.000.
-  medir('M3')('M3 · 50.000 productos', async () => {
+  // Informativo, para u5-15: B1 no deja pasar de 10.000. Se analizan las 50.000
+  // y se carga durante 5 minutos: entera ocuparía la máquina cerca de una hora.
+  medir('M3')('M3 · 50.000 productos: análisis completo y 5 minutos de carga', async () => {
     const alcance = IMPORT_ENABLED_SCOPE as { max_rows: number };
     const antes = alcance.max_rows;
     alcance.max_rows = 50_000;
     try {
-      await recorrer('M3', [{ nombre: 'Productos', tipo: 'productos', filas: 50_000, prefijo: 'M3' }], 50_000);
+      const t = await crearTienda(e);
+      const base = new Base(e, t);
+      const archivo = excelGrande('M3.xlsx', [{ nombre: 'Productos', tipo: 'productos', filas: 50_000, prefijo: 'M3' }]);
+      global.gc?.();
+      const analisis = medirMemoria();
+      const imp = await new Importacion(e, t).crear();
+      await imp.subir(archivo);
+      await imp.analizar(1_500_000);
+      const rssAnalisis = analisis.parar();
+      const abrirMs = (await imp.exigir('GET', '')).ms;
+      const carga = medirMemoria();
+      const paginas = medirPaginas(e);
+      const res = await imp.confirmar();
+      expect(res.status).toBe(200);
+      const porMinuto: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        await espera(60_000);
+        porMinuto.push(await base.productos());
+      }
+      anotarEvidencia('M3', { parcial: true, analisis: rssAnalisis, carga: carga.parar(), tiempos_ms: imp.tiempos, abrir_borrador_ms: abrirMs, productos_por_minuto: porMinuto, paginas_tx_ms: paginas.parar() });
+      expect(porMinuto[4]).toBeGreaterThan(porMinuto[0]);
     } finally {
       alcance.max_rows = antes;
     }
-  }, 7_000_000);
+  }, 3_000_000);
 
   // Página de 100 productos con existencias (tope 15 s) y de 25 clientes nuevos (tope 8 s); borrador de 10.000 con inventario.
   medir('M4')('M4 · páginas de la carga y borrador grande con dos bodegas', async () => {

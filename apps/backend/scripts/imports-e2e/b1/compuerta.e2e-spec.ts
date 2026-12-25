@@ -93,8 +93,8 @@ describe('B1 · compuerta y vías viejas', () => {
     await imp.cargar();
     await exigirCuadre(imp, { recibidas: 2, created: 2 });
     expect(imp.vista.available_actions.filter((a: string) => /undo|revert/.test(a))).toEqual([]);
-    for (const ruta of ['/revert/preview', '/revert']) {
-      const res = await imp.pedir('POST', ruta, { scope: 'all', typed_confirmation: 'DESHACER' });
+    for (const ruta of ['/revert/preview', '/revert', '/revert/approval']) {
+      const res = await imp.pedir('POST', ruta, { scope: 'all' });
       expect([ruta, res.status]).toEqual([ruta, 409]);
       expect(res.body.details.reason).toBe('undo_off');
     }

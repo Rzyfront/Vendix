@@ -36,22 +36,6 @@ describe('B1 · archivos realistas', () => {
   const anotar = (caso: string, imp: Importacion, mas: Record<string, unknown> = {}): void =>
     anotarEvidencia(caso, { estado: imp.vista.status, recuento: imp.vista.tally?.total, tiempos_ms: imp.tiempos, ...mas });
 
-  it('C00 · crear la importación y subir el archivo un momento después, como la pantalla', async () => {
-    const { t } = await nueva();
-    e.sinAnalisisVacio = false;
-    try {
-      const imp = await new Importacion(e, t).crear();
-      await espera(500); // la pantalla navega a la importación antes de subir
-      const { rows } = await e.sql.query('SELECT status, failure_code FROM import_runs WHERE public_id = $1', [imp.id]);
-      anotarEvidencia('C00', { medio_segundo_despues_de_crear: rows[0] });
-      await imp.subir(await excel('primero.xlsx', [hojaProductos(filasProducto(2, 'PM'))]));
-      await imp.analizar();
-      expect(imp.tabla('products').counts.create).toBe(2);
-    } finally {
-      e.sinAnalisisVacio = true;
-    }
-  });
-
   it('C01 · productos de Siigo: títulos arriba, categorías y marca nuevas creadas', async () => {
     const { t, base } = await nueva();
     const archivo = await productosSiigo(7);
@@ -70,7 +54,26 @@ describe('B1 · archivos realistas', () => {
     anotar('C01', imp, { original_identico: true });
   });
 
-  it('C02 · clientes de Alegra', async () => {
+  it('C00 · crear la importación y subir el archivo un momento después, como la pantalla (5 veces)', async () => {
+    const { t } = await nueva();
+    const visto: unknown[] = [];
+    e.sinAnalisisVacio = false;
+    try {
+      for (let i = 0; i < 5; i++) {
+        const imp = await new Importacion(e, t).crear();
+        await espera(500); // la pantalla navega a la importación antes de subir
+        const { rows } = await e.sql.query('SELECT status, failure_code FROM import_runs WHERE public_id = $1', [imp.id]);
+        const subida = await imp.subir(await excel(`c00-${i}.xlsx`, [hojaProductos(filasProducto(2, `PM${i}`))])).then(() => 201, (error) => Number(/→ (\d+)/.exec(String(error))?.[1]));
+        visto.push([rows[0].status, rows[0].failure_code, subida]);
+      }
+    } finally {
+      e.sinAnalisisVacio = true;
+    }
+    anotarEvidencia('C00', { antes_de_subir_y_respuesta: visto });
+    expect(visto).toEqual(Array(5).fill(['uploaded', null, 201]));
+  });
+
+  it('C02 · clientes de Alegra (empresas con NIT)', async () => {
     const { t, base } = await nueva();
     const imp = await abrir(t, await clientesAlegra(30));
     const prometido = imp.tabla('customers').counts;
@@ -236,8 +239,9 @@ describe('B1 · archivos realistas', () => {
     // Lo no cargado se descarga, con su motivo.
     const hojas = await leerExcel((await imp.exigir('GET', '/export/errors')).raw);
     const texto = JSON.stringify(hojas);
-    expect(texto).toContain('ER-2');
-    expect(texto).toContain('ER-3');
+    expect(texto).toContain('errores.xlsx · Productos · fila 3');
+    expect(texto).toContain('errores.xlsx · Productos · fila 4');
+    expect(texto).not.toContain('fila 2');
 
     await imp.ver();
     const res = await imp.exigir('POST', '/retry-errors', { revision: imp.vista.revision });
@@ -296,8 +300,9 @@ describe('B1 · archivos realistas', () => {
     expect(await base.existencias()).toBe(4);
     expect(await base.asentados(1)).toEqual({ n: 1, total: 48_000, descuadrados: 0 });
     const descarga = JSON.stringify(await leerExcel((await imp.exigir('GET', '/export/errors')).raw));
-    expect(descarga).toContain('TA-1');
-    expect(descarga).not.toContain('TA-2');
+    expect(descarga).toContain('tallas.xlsx · Productos · fila 2');
+    expect(descarga).toContain('Creado sin inventario');
+    expect(descarga).not.toContain('fila 3');
     anotar('C13', imp, { motivos: imp.vista.tally.tables[0].stock_reasons });
   });
 
@@ -308,6 +313,8 @@ describe('B1 · archivos realistas', () => {
       { nombre: 'Existencias', filas: [['Código', 'Cantidad'], ['SE-00001', 50], ['SE-00002', 60], ['SE-00003', 70]] },
     ]));
     anotar('C14-analisis', imp, { tabla: imp.vista.tables[0], decisiones: await imp.decisiones() });
+    await imp.decidir('movement', () => 'initial_stock');
+    await imp.asentar();
     await imp.cargar();
     await exigirCuadre(imp, { recibidas: 3, existing: 3 });
     expect([...new Set((await imp.resultados()).map((r) => r.failure_code))]).toEqual(['stock_of_existing']);
@@ -422,6 +429,9 @@ describe('B1 · archivos realistas', () => {
     const archivo = await excel('pesado.xlsx', [hojaProductos(filas, ['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', 'Ficha'])]);
     expect(archivo.contenido.length).toBeGreaterThan(5 * 1024 * 1024);
     const imp = await abrir(t, archivo);
+    // «Ficha» no es de ningún campo: B1 pregunta y no deja cargar hasta responder.
+    await imp.decidir('column', () => 'ignore');
+    await imp.asentar();
     await imp.cargar();
     await exigirCuadre(imp, { recibidas: 900, created: 900 });
     expect(await base.productos()).toBe(900);

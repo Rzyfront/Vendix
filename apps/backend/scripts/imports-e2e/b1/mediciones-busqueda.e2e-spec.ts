@@ -33,10 +33,16 @@ describe('B1 · mediciones de búsqueda', () => {
     for (const previos of [0, 50_000]) {
       const t = await crearTienda(e);
       if (previos) await llenar(t, previos);
+      // Solo la vista previa: cargarlos gasta el tiempo en cifrar claves, no en buscar.
+      const vista = await new Importacion(e, t).crear();
+      await vista.subir(excelGrande('clientes.xlsx', [{ nombre: 'Clientes', tipo: 'clientes', filas: 10_000, prefijo: `V${previos}` }]));
+      await vista.analizar(1_500_000);
+      anotarEvidencia('M5-vista-clientes', { previos, analizar_ms: vista.tiempos.analizar, conteos: vista.tabla('customers').counts });
+
       const imp = await new Importacion(e, t).crear();
       await imp.subir(excelGrande('terceros.xlsx', [
-        { nombre: 'Clientes', tipo: 'clientes', filas: 1_500, prefijo: `C${previos}` },
-        { nombre: 'Proveedores', tipo: 'proveedores', filas: 8_500, prefijo: `P${previos}` },
+        { nombre: 'Clientes', tipo: 'clientes', filas: 250, prefijo: `C${previos}` },
+        { nombre: 'Proveedores', tipo: 'proveedores', filas: 9_750, prefijo: `P${previos}` },
       ]));
       await imp.analizar(1_500_000);
       const tabla = imp.tabla('suppliers').table_id;
