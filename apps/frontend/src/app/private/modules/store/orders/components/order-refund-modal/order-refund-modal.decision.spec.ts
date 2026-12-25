@@ -134,6 +134,11 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     return modal;
   }
 
+  const loadPayments = (modal: OrderRefundModalComponent) =>
+    modal.partial.options.set({
+      now: { total: 1000, paid: 1000, balance: 0 }, payments: [], blocked_reason: null, debts: [],
+    });
+
   it('pregunta con cuatro opciones, ninguna marcada', async () => {
     await reach([line()]);
     const options = Array.from(document.querySelectorAll('[data-testid^="return-choice-"]'));
@@ -364,6 +369,7 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
 
   it('«Una parte» de algo sin entregar: el producto sigue en el pedido y no puede volver', async () => {
     const modal = await reach([line({ is_delivered: false })]);
+    loadPayments(modal);
     await tap('return-choice-refund');
     await tap('return-product-restock');
     await tap('return-part');
@@ -402,6 +408,7 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
       is_serialized: true, serials_per_unit: 1,
       sold_serials: [{ id: 1, serial_number: 'S-1' }, { id: 2, serial_number: 'S-2' }],
     })]);
+    loadPayments(modal);
     await tap('return-choice-refund');
     await tap('return-part');
     await tap('return-product-restock');
