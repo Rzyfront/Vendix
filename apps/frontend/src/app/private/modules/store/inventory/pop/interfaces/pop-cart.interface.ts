@@ -5,6 +5,10 @@
 
 import { WithholdingLine } from '../../../withholding-tax/interfaces/withholding.interface';
 import type {
+  DocumentLinesNoticeKind,
+  ImportDocumentLineUnmatched,
+} from '../../../settings/imports/services/document-lines.api';
+import type {
   PurchaseLineTaxInput as KernelPurchaseLineTaxInput,
   PurchaseTaxBaseMode,
   PurchaseTaxCalcMode,
@@ -429,6 +433,21 @@ export interface PopTaxGroup {
 /**
  * Complete cart state
  */
+/**
+ * u5-20 — lo que «Llevar a la orden de compra» dejó en este borrador. Vive y se
+ * borra con el carrito: así los avisos sobreviven a recargar, no pasan a la
+ * orden siguiente y la misma importación no entra dos veces.
+ */
+export interface PopImportHandoff {
+  /** `<public_id>/<table_id>` de cada importación ya tomada. */
+  taken: string[];
+  unmatched: ImportDocumentLineUnmatched[];
+  /** `documentLineKey` de sus líneas. */
+  line_keys: string[];
+  /** Avisos que la persona cerró. */
+  dismissed: DocumentLinesNoticeKind[];
+}
+
 export interface PopCartState {
   orderId?: number; // ID of the order being edited
   items: PopCartItem[];
@@ -454,6 +473,8 @@ export interface PopCartState {
    * payload de creación de la OC.
    */
   scan_attachment?: PopScanAttachment | null;
+  /** u5-20 — líneas del Importador en este borrador. Ausente sin importación. */
+  import_handoff?: PopImportHandoff;
   supplierId: number | null;
   locationId: number | null;
   orderDate: Date;

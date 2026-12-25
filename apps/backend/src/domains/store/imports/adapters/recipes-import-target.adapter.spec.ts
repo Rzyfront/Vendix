@@ -307,6 +307,55 @@ describe('RecipesImportTargetAdapter.validateRows', () => {
   });
 });
 
+describe('RecipesImportTargetAdapter.previewTree', () => {
+  const recipes = async (rows: ImportStagingRow[]) =>
+    (await setup().adapter.previewTree(rows)).map((g) => [g.group_key, g.head_row_id, g.row_ids]);
+
+  it('cada receta es un solo grupo aunque sus líneas estén separadas, y cada variante es otra', async () => {
+    expect(
+      await recipes([
+        row(1, { recipe_product_sku: 'HAMB-01', component_sku: 'PAN' }),
+        row(2, { recipe_product_name: 'Pizza', variant_sku: 'M', component_sku: 'QUESO' }),
+        row(3, { recipe_product_sku: ' hamb-01 ', component_sku: 'CARNE' }),
+        row(4, { recipe_product_name: 'PIZZA', variant_sku: 'L', component_sku: 'QUESO' }),
+        row(5, { recipe_product_name: 'pizza', variant_sku: 'm', component_sku: 'SALSA' }),
+      ]),
+    ).toEqual([
+      ['Hoja1!1', 1, [1, 3]],
+      ['Hoja1!2', 2, [2, 5]],
+      ['Hoja1!4', 4, [4]],
+    ]);
+  });
+
+  it('una línea con solo el nombre va con el SKU que otra línea le da; con SKU distintos, el mismo nombre no las une', async () => {
+    expect(
+      await recipes([
+        row(1, { recipe_product_name: 'Jugo', component_sku: 'AGUA' }),
+        row(2, { recipe_product_sku: 'J-1', recipe_product_name: 'Jugo', component_sku: 'MORA' }),
+        row(3, { recipe_product_sku: 'J-2', recipe_product_name: 'Jugo', component_sku: 'LULO' }),
+      ]),
+    ).toEqual([
+      ['Hoja1!1', 1, [1, 2]],
+      ['Hoja1!3', 3, [3]],
+    ]);
+  });
+
+  it('una línea con error sigue en su receta pero no la encabeza; sin producto final, va sola', async () => {
+    expect(
+      await recipes([
+        { ...row(1, { recipe_product_sku: 'HAMB-01', component_sku: 'NO-EXISTE' }), status: 'error', action: 'error' },
+        row(2, { recipe_product_sku: 'HAMB-01', component_sku: 'PAN' }),
+        row(3, { component_sku: 'PAN' }),
+        row(4, { component_sku: 'PAN' }),
+      ]),
+    ).toEqual([
+      ['Hoja1!2', 2, [1, 2]],
+      ['Hoja1!3', 3, [3]],
+      ['Hoja1!4', 4, [4]],
+    ]);
+  });
+});
+
 describe('RecipesImportTargetAdapter — undo of an update (ingredient lines)', () => {
   it('captures the ingredient lines as before and hashes them order-independently', async () => {
     const { adapter, prisma } = setup();

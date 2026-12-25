@@ -1,7 +1,7 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, DOCUMENT, computed, inject, input, output } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
-import { Observable, catchError, defer, map, of, repeat, switchMap, takeWhile, tap } from 'rxjs';
+import { Observable, catchError, defer, exhaustMap, filter, fromEvent, map, of, repeat, startWith, switchMap, takeWhile, tap } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DismissibleBannerComponent } from '../../../../../../../shared/components/dismissible-banner/dismissible-banner.component';
@@ -33,7 +33,7 @@ export const IMPORT_ACTIVE_POLL_MS = 15_000;
         [bannerId]="bannerId"
         tone="primary"
         icon="sparkles"
-        [title]="copy.introTitle"
+        [title]="introTitle"
         [detail]="introDetail"
         [actionLabel]="copy.introAction"
         (activate)="launch.emit()"
@@ -61,6 +61,7 @@ export const IMPORT_ACTIVE_POLL_MS = 15_000;
 export class ImportModuleNoticeComponent {
   private readonly api = inject(ImportHistoryApi);
   private readonly auth = inject(AuthFacade);
+  private readonly document = inject(DOCUMENT);
 
   /** Module of the list. */
   readonly target = input.required<ImportTargetKey>();
@@ -75,6 +76,7 @@ export class ImportModuleNoticeComponent {
   protected readonly bannerId = IMPORT_INTRO_BANNER_ID;
   protected readonly baseRoute = IMPORTS_BASE_ROUTE;
   protected readonly copy = IMPORT_ENTRY_COPY;
+  protected readonly introTitle = IMPORT_ENTRY_COPY.introTitle();
   protected readonly introDetail = IMPORT_ENTRY_COPY.introDetail();
 
   /** Only who may load the module's template cares, and the server answers 403 to the rest. */
@@ -83,9 +85,21 @@ export class ImportModuleNoticeComponent {
   );
 
   protected readonly running = toSignal(
-    toObservable(this.watched).pipe(switchMap((type) => (type ? this.watch(type) : of(null)))),
+    toObservable(this.watched).pipe(switchMap((type) => (type ? this.follow(type) : of(null)))),
     { initialValue: null },
   );
+
+  /**
+   * Asks now and each time the person comes back to the tab: an import may have
+   * started meanwhile. While one is being followed, coming back adds nothing.
+   */
+  private follow(type: string): Observable<ImportActiveLock | null> {
+    return fromEvent(this.document, 'visibilitychange').pipe(
+      filter(() => this.document.visibilityState === 'visible'),
+      startWith(null),
+      exhaustMap(() => this.watch(type)),
+    );
+  }
 
   /** Asks once and, while an import holds the type, again until it ends. */
   private watch(type: string): Observable<ImportActiveLock | null> {

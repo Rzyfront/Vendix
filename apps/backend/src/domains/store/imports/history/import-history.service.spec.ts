@@ -287,6 +287,48 @@ describe('ImportHistoryService (u5-05)', () => {
     expect((await w.as([READ]).list()).data.flatMap((r) => r.available_actions)).toEqual([]);
   });
 
+  describe('«Deshacer» con la entrega encendida', () => {
+    const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+    const REVERT = 'store:imports:revert';
+    const open = { undo_until: new Date('2026-12-11T00:00:00Z'), counters: { created: 398 } };
+    beforeEach(() => void (scope.undo = true));
+    afterEach(() => void (scope.undo = false));
+    const undoable = (data: { number: number | null; available_actions: string[] }[]) =>
+      data.filter((r) => r.available_actions.includes('revert')).map((r) => r.number).sort();
+
+    it('sale en lo cargado dentro de los 7 días, también si quedó a medias; nunca vencido, deshecho o sin nada cargado', async () => {
+      const w = world();
+      w.run({ status: 'completed', ...open }); // 1
+      w.run({ status: 'partial', ...open, counters: {} }); // 2: interrupted, its count may be behind
+      w.run({ status: 'partially_reverted', ...open }); // 3
+      w.run({ status: 'completed', ...open, undo_until: new Date('2026-12-10T12:00:00Z') });
+      w.run({ status: 'completed', ...open, counters: { created: 0, updated: 0 } });
+      for (const status of ['reverted', 'reverting', 'failed', 'ready', 'applying']) w.run({ status, ...open });
+      const page = await w.as([...ALL, REVERT]).list();
+      expect(undoable(page.data)).toEqual([1, 2, 3]);
+      // «Se pueden deshacer» counts exactly the rows that show the action.
+      expect(page.stats.undoable).toBe(3);
+    });
+
+    it('sin el permiso no sale; lo de otra persona pide además poder ver lo de todos', async () => {
+      const w = world();
+      w.run({ status: 'completed', ...open });
+      w.run({ status: 'completed', ...open, user_id: LUIS });
+      expect(undoable((await w.as(ALL).list()).data)).toEqual([]);
+      expect((await w.as(ALL).list()).stats.undoable).toBeNull();
+      expect((await w.as([READ, REVERT]).list()).stats.undoable).toBe(2);
+      expect(undoable((await w.as([USE, REVERT]).list()).data)).toEqual([1]);
+      expect(undoable((await w.as([READ, REVERT]).list()).data)).toEqual([1, 2]);
+    });
+
+    it('apagada en esta entrega, nunca sale', async () => {
+      scope.undo = false;
+      const w = world();
+      w.run({ status: 'completed', ...open });
+      expect(undoable((await w.as([...ALL, REVERT]).list()).data)).toEqual([]);
+    });
+  });
+
   it('los módulos suman sus tablas y no cuentan las hojas que no se cargan', async () => {
     const w = world();
     const table = (target_key: string | null, row_count: number, status = 'applied') => ({ target_key, row_count, status });
@@ -434,7 +476,7 @@ describe('ImportHistoryService (u5-05)', () => {
 
   it('IA y «Se pueden deshacer» salen con su entrega (B1: apagados)', async () => {
     const w = world();
-    w.run({ ai_usage: { llm_tokens: 1800 }, undo_until: new Date('2026-12-11T00:00:00Z') });
+    w.run({ ai_usage: { llm_tokens: 1800 }, counters: { created: 5 }, undo_until: new Date('2026-12-11T00:00:00Z') });
     w.run({ undo_until: new Date('2026-12-09T00:00:00Z') });
     expect((await w.as(ALL).list()).stats).toMatchObject({ ai_percent: null, undoable: null });
 
@@ -442,7 +484,7 @@ describe('ImportHistoryService (u5-05)', () => {
     scope.undo = true;
     scope.free_text = true;
     try {
-      const page = await w.as(ALL).list();
+      const page = await w.as([...ALL, 'store:imports:revert']).list();
       expect(page.stats).toMatchObject({ ai_percent: 18, undoable: 1 });
       expect(page.data.map((r) => r.ai_percent)).toEqual([null, 18]);
       w.pool.getStatus.mockRejectedValue(new Error('redis'));

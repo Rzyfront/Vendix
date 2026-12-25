@@ -6,12 +6,13 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile-catalog';
 import type { CascadeTableInput } from '../classify/cascade/cascade.types';
 import { ImportSourceProfileRegistry } from '../classify/cascade/source-profiles';
-import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
 import {
   IMPORT_FREE_TEXT_HEADER,
   ImportExtractError,
   ImportRowLimitError,
   importLoadRowLimit,
+  importSplitAsked,
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
@@ -227,7 +228,8 @@ export class ImportTableAnalysisService {
     await stages.done();
     // Second cap (§16.1), before writing a row: only what is going to load.
     const limit = importLoadRowLimit(await this.rowsToLoad(run, sources, staged));
-    if (limit) return { problems, fits: true, row_limit: limit };
+    // With «Dividir» asked the rows are written whole; the cut comes after (§12.1).
+    if (limit && !(importSplitAsked(run) && limit.can_split === null)) return { problems, fits: true, row_limit: limit };
 
     // ── Stage 5: the rows ──
     // Counted by rows: one large file must not look stuck.
@@ -397,7 +399,7 @@ export class ImportTableAnalysisService {
     const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[]; hidden?: true }>();
     for await (const chunk of extractor.extract(
       { ...meta, buffer },
-      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden, onWarning },
+      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden, onWarning, ...(importSplitAsked(run) ? { maxRows: IMPORT_SPLIT_MAX_ROWS } : {}) },
     )) {
       // Free text inside a Word or a ZIP: only the AI lane reads it.
       if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
@@ -709,6 +711,8 @@ export class ImportTableAnalysisService {
     }
     // Sheets the corrected file no longer has leave the run with the old file.
     for (const table of left.values()) await this.retire(run, table, tables[0]?.id ?? null);
+    // A document goes on from one table to the next: checked once, not per table.
+    if (tables.some((table) => /^p\d/.test(table.table_key))) await this.staging.checkDocuments(run, source.row.id, checkpoint);
   }
 
   /**

@@ -10,6 +10,7 @@ import {
   DISPATCH_REASON_BY_SUBTYPE,
 } from '../interfaces/dispatch-note.interface';
 import type { DispatchNoteExcelUpload } from '../utils/dispatch-note-bulk-upload.util';
+import type { DocumentLinesNoticeKind } from '../../settings/imports/services/document-lines.api';
 
 // ============================================================================
 // INTERFACES — order-first wizard (ref 2026-06-25)
@@ -100,6 +101,14 @@ export class DispatchNoteWizardService {
   readonly selectedOrder = signal<Order | null>(null);
   readonly customer = signal<WizardCustomer | null>(null);
   readonly items = signal<WizardItem[]>([]);
+
+  /**
+   * u5-20 — importación cuyas líneas ya están en `items`. `null` mientras no
+   * se tomen y cada vez que los ítems se vacían (cambio de tipo, cierre).
+   */
+  readonly placedImport = signal<string | null>(null);
+  /** u5-20 — avisos de esa importación que la persona ya cerró. */
+  readonly dismissedImportNotices = signal<ReadonlySet<DocumentLinesNoticeKind>>(new Set());
 
   // ── Verificación humana de los ítems precargados por IA (paso 2) ──────────
   // El bloque de verificación vive en el item-picker-step, pero el botón
@@ -479,6 +488,8 @@ export class DispatchNoteWizardService {
     this.selectedOrder.set(null);
     this.customer.set(null);
     this.items.set([]);
+    this.placedImport.set(null);
+    this.dismissedImportNotices.set(new Set());
   }
 
   updateItemQuantity(orderItemId: number, dispatchedQuantity: number): number {
@@ -591,6 +602,8 @@ export class DispatchNoteWizardService {
     this.selectedOrder.set(null);
     this.customer.set(null);
     this.items.set([]);
+    this.placedImport.set(null);
+    this.dismissedImportNotices.set(new Set());
     this.details.set({ currency: 'COP' });
     this.routeMode.set('none');
     this.selectedRouteId.set(null);

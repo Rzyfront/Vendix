@@ -26,12 +26,12 @@ interface ImportHistoryRowBase {
   /** `false`: the person sees the row but not its detail. */
   can_open: boolean;
   /** What this person can do with the row (the server decides). */
-  available_actions: 'discard'[];
+  available_actions: ('discard' | 'revert')[];
 }
 
-/** One import; `vex` when it was started in the chat. */
+/** One import: the row with `public_id`, whatever its «Vía» (`vex` when it was started in the chat). */
 export interface ImportHistoryImportRow extends ImportHistoryRowBase {
-  via: Extract<ImportHistoryVia, 'importer' | 'vex'>;
+  via: ImportHistoryVia;
   number: number;
   public_id: string;
   log_id: null;
@@ -40,9 +40,9 @@ export interface ImportHistoryImportRow extends ImportHistoryRowBase {
   close_reason: ImportRunCloseReason | null;
 }
 
-/** One load of the module's own template or of Vex (`store/bulk-uploads`). */
+/** One load of the module's own template or of Vex: the row with `log_id` (`store/bulk-uploads`). */
 export interface ImportHistoryLoadRow extends ImportHistoryRowBase {
-  via: Exclude<ImportHistoryVia, 'importer'>;
+  via: ImportHistoryVia;
   number: null;
   public_id: null;
   log_id: number;

@@ -42,9 +42,13 @@ import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
+  IMPORT_RUN_ACTIVE_STATUSES,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { ImportsController } from '../imports.controller';
 import { ImportsModule } from '../imports.module';
+import { ImportSplitService } from '../split/import-split.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
@@ -424,8 +428,13 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     downloads.length = 0;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     jest.restoreAllMocks();
+    // Same files in every case: an import still open refuses them in the next one (§11.6, u5-10).
+    await db().import_runs.updateMany({
+      where: { store_id: { in: [a.store_id, b.store_id] }, status: { in: [...IMPORT_RUN_ACTIVE_STATUSES] } },
+      data: { status: 'cancelled' },
+    });
     // The cascade never asks the AI in this lane (`ai_disabled`).
     expect(aiCalls).toEqual([]);
   });
@@ -1267,6 +1276,76 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
     expect(await tablesOf(run)).toEqual([]);
     expect((await review(a, run)).sources[0].row_limit).toMatchObject({ rows: 50_001, max: 50_000, can_split: false });
+  });
+
+  describe('O5 · «Dividir en 2 importaciones» (u2-10)', () => {
+    useImportScope({ max_rows: 50_000 }, []);
+
+    /** «Analizar» answers 409 and leaves the import and its file where they were. */
+    const stopsAtTheLimit = async (store: SpecStore, run: SpecRun): Promise<Row> => {
+      const before = jobs.length;
+      const error = await inStore(store, () => app.get(ImportsController).analyze(run.public_id, { revision: 0 })).then(() => null, (e) => e);
+      expect(error).toMatchObject({ errorCode: 'IMPORT_RUN_ROW_LIMIT' });
+      expect(jobs).toHaveLength(before);
+      expect(await runOf(run)).toMatchObject({ status: 'uploaded', revision: 0 });
+      return error.getResponse().details.row_limit;
+    };
+
+    it('un archivo que subió directo a S3 se cuenta al analizar o dividir: 120.000 filas → 409 en los dos, sin tocar el original', async () => {
+      const run = await upload(a, { 'grande.csv': csv([PRODUCT_HEADERS, ...products(120_000)]) });
+      await db().import_sources.updateMany({ where: { run_id: run.id }, data: { storage_status: 'pending_upload' } });
+      expect(await stopsAtTheLimit(a, run)).toMatchObject({ can_split: false });
+      await expect(inStore(a, () => app.get(ImportSplitService).requestSplit(run.public_id))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_ROW_LIMIT' });
+      const [source] = await sourcesOf(run);
+      expect(source).toMatchObject({ storage_status: 'pending_upload', row_count_estimate: expect.any(Number) });
+      expect(objects.has(source.s3_key)).toBe(true);
+      expect(await runOf(run)).toMatchObject({ status: 'uploaded', split_group_id: null });
+    });
+
+    it('51.000 filas de productos con sus variantes al final del archivo: 2 partes con cada producto entero y todas las filas contadas', async () => {
+      // Its own store: part 2 takes the next number of the store.
+      const store = await createStore('Dividir');
+      const N = 17_000;
+      const headers = ['Nombre', 'SKU', 'Precio', 'SKU padre', 'Talla'];
+      const run = await upload(store, {});
+      const body = csv([
+        headers,
+        ...Array.from({ length: N }, (_, i) => [`Camisa ${i}`, `DIV-${i}`, 1000 + i, '', '']),
+        ...['S', 'M'].flatMap((size) => Array.from({ length: N }, (_, i) => [`Camisa ${i}`, `DIV-${i}-${size}`, 1000 + i, `DIV-${i}`, size])),
+      ]);
+      await inStore(store, () =>
+        app.get(ImportRunLifecycleService).uploadSmall(run.public_id, { buffer: body, mimetype: 'text/csv', originalname: 'tallas.csv' }, {}),
+      );
+      // «Subir» already says it, and «Analizar» does not start.
+      expect((await review(store, await runOf(run) as SpecRun)).sources[0].row_limit).toEqual({ rows: 3 * N, max: 50_000, split_max: 100_000, can_split: null });
+      await stopsAtTheLimit(store, run);
+      const queued = jobs.length;
+      const analysis = jest.spyOn(app.get(ImportTableAnalysisService), 'analyze');
+      await expect(inStore(store, () => app.get(ImportSplitService).requestSplit(run.public_id))).resolves.toEqual({ public_id: run.public_id });
+      expect(await work(jobs.at(-1)!)).toEqual({ outcome: 'analyzed' });
+      // One analysis for the two parts: part 2 is born read, with no job of its own.
+      expect(jobs).toHaveLength(queued + 1);
+      expect(analysis).toHaveBeenCalledTimes(1);
+      analysis.mockRestore();
+
+      const part1 = await runOf(run);
+      const [part2] = await db().import_runs.findMany({ where: { split_group_id: part1.split_group_id, split_part: 2 } });
+      expect(part1).toMatchObject({ split_part: 1, error_detail: { row_limit: { rows: 3 * N, can_split: true } } });
+      expect(part1.row_count + part2.row_count).toBe(3 * N);
+      expect(Math.abs(part1.row_count - part2.row_count)).toBeLessThanOrEqual(3);
+      const [{ separated }] = await db().$queryRaw`
+        SELECT count(*)::int AS separated FROM (
+          SELECT COALESCE(NULLIF(data ->> 'parent_sku', ''), data ->> 'sku') FROM import_staging_rows
+          WHERE run_id IN (${part1.id}, ${part2.id}) GROUP BY 1 HAVING count(DISTINCT run_id) > 1) x`;
+      expect(separated).toBe(0);
+      const ledgers = [...(await tablesOf(part1 as SpecRun)), ...(await tablesOf(part2))].map((t) => t.row_ledger);
+      expect(ledgers.reduce((sum, l) => sum + l.received, 0)).toBe(3 * N);
+
+      const [first, second] = [await review(store, part1 as SpecRun), await review(store, part2)];
+      expect(first.split.siblings).toEqual([expect.objectContaining({ public_id: part2.public_id, part: 2 })]);
+      expect(first).toMatchObject({ status: 'ready', can_confirm: true });
+      expect(second).toMatchObject({ status: 'ready', can_confirm: false, split: { part: 2, blocked_by_part: 1 } });
+    }, 400_000);
   });
 
   it('B1 · un archivo solo con Ventas se confirma con «Guardar archivo»; la otra tienda no lo ve', async () => {

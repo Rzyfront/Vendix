@@ -246,6 +246,11 @@ export function applyStructural(cells: readonly string[], layout: CompiledLayout
   return out;
 }
 
+/** Where a column of the file is after the merges of the layout. */
+export function mergedColumn(index: number, layout: Pick<CompiledLayout, 'merges'>): number {
+  return layout.merges.reduce((at, [a]) => (at > a ? at - 1 : at), index);
+}
+
 function splitValue(value: string, separator: LayoutSeparator): string[] {
   if (!value) return [value];
   let parts: string[];

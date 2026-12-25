@@ -39,8 +39,8 @@ import { ImportAiCostEstimator } from './ai/import-ai-cost-estimator';
 import {
   GenericDocumentExtractor,
   ImportAiReadPause,
-  StateImportAiReadPause,
 } from './extract/document/generic-document.extractor';
+import { AiPauseService } from './analysis/ai-pause.service';
 import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
@@ -49,7 +49,11 @@ import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-a
 import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
 import { ImportCleanupModule } from './cleanup/import-cleanup.module';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
+import { ImportSplitController } from './split/import-split.controller';
+import { ImportSplitStage } from './split/import-split.rules';
+import { ImportSplitService } from './split/import-split.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
+import { ImportDuplicateFileCheck } from './ingest/duplicate-file.check';
 import { ImportIngestService } from './ingest/import-ingest.service';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
@@ -73,6 +77,13 @@ import { ImportHistoryController } from './history/import-history.controller';
 import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
+import { ImportRevertsController } from './revert/import-reverts.controller';
+import {
+  IMPORT_REVERT_PROVIDERS,
+  ImportRevertEngine,
+  ImportRevertService,
+} from './revert/import-revert.service';
+import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
 import { AccountingModule } from '../accounting/accounting.module';
 import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
 import { ImportToolsRegistrar } from './vex/import-tools.registrar';
@@ -88,7 +99,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
  *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is the
  *   generic document reader of u4-02 (`extract/document/`), and
- *   `ImportAiReadPause` only moves the run until u4-05 binds the full pause.
+ *   `ImportAiReadPause` is `AiPauseService` (u4-05: pause, `ai-resume`, the
+ *   resume barrier of the deferred jobs and the actions of the pauses).
  * - u6-24: stages 3–7 of the fast lane (`ImportTableAnalysisService`): the
  *   cascade (`IMPORT_CASCADE_PROVIDERS`, on the same registry the adapters
  *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
@@ -111,6 +123,10 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u3-13: the undo engine (`revert/`): preview, start, status and approval
+ *   request (`ImportRevertsController`), its job inside `import-apply`
+ *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
+ *   dead undos and the D-1 notice `import_undo_expiring` (worker crons).
  * - u6-21: the result of every row and the count of a run (`outcomes/`),
  *   written by the load and never purged with the staging.
  * - u6-22: the initial stock of what the run creates and its entries
@@ -119,6 +135,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
+ * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
+ *   the run view and the 409 of a file another open import already has.
  * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
  *   loads the «Cantidad» of a Products table. Products, customers, suppliers
  *   and members register from `BulkImportModule`, which owns their writers.
@@ -157,8 +175,10 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ImportsController,
     ImportReportsController,
     ImportAiController,
+    ImportSplitController,
     ImportSourceArchiveController,
     ImportRowOutcomesController,
+    ImportRevertsController,
   ],
   providers: [
     ImportTargetRegistry,
@@ -182,7 +202,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
-    { provide: ImportAiReadPause, useClass: StateImportAiReadPause },
+    AiPauseService,
+    { provide: ImportAiReadPause, useExisting: AiPauseService },
     ...IMPORT_STAGING_PROVIDERS,
     ImportApplyRepository,
     ImportApplyLockService,
@@ -196,11 +217,19 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ...IMPORT_REVERT_PROVIDERS,
+    ImportRevertEngine,
+    ImportRevertService,
+    ImportRevertRunner,
+    ImportRevertRecovery,
     ImportRowOutcomesService,
     ImportStockEntryCheck,
     ImportHistoryService,
+    ImportDuplicateFileCheck,
     InventoryAdjustmentsImportTargetsRegistrar,
     ImportToolsRegistrar,
+    ImportSplitService,
+    { provide: ImportSplitStage, useExisting: ImportSplitService },
   ],
   exports: [
     ImportTargetRegistry,

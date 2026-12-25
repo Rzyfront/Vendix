@@ -7,7 +7,9 @@ import {
   computed,
   effect,
   inject,
+  linkedSignal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -24,6 +26,8 @@ import {
 } from '../../../../../../../../shared/components/steps-line/steps-line.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import type { ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
+import { ImportConfirmModalComponent } from '../../../components/import-confirm-modal/import-confirm-modal.component';
+import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
 import { IMPORT_COMMON_COPY, IMPORT_FAILURE_COPY } from '../../../constants/copy/common';
 import { IMPORTS_HISTORY_ROUTE } from '../../../constants/import-return';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -65,6 +69,8 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
     ConfirmationModalComponent,
     EmptyStateComponent,
     IconComponent,
+    ImportConfirmModalComponent,
+    ImportOriginalFileComponent,
     StepsLineComponent,
     NewImportComponent,
     AnalyzeStepComponent,
@@ -120,6 +126,11 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
             (actionClick)="onClosurePrimary(end)"
             (secondaryActionClick)="goToHistory()"
           />
+          @if (keptFiles(); as kept) {
+            <section class="mx-auto mt-4 flex max-w-xl flex-col gap-3 rounded-2xl border border-border bg-surface p-4">
+              <app-import-original-file [publicId]="kept.public_id" [sources]="kept.sources" />
+            </section>
+          }
         } @else {
           <div class="flex flex-col gap-3 md:gap-4">
             <nav [attr.aria-label]="copy.stepsAriaLabel">
@@ -142,7 +153,7 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
                 <app-import-analyze-step />
               }
               @case ('review') {
-                <app-import-review-step />
+                <app-import-review-step (confirmRequested)="confirmMode.set($event)" />
               }
               @case ('apply') {
                 <app-import-apply-step />
@@ -160,6 +171,17 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
           </div>
         }
       }
+    }
+
+    @if (confirming(); as confirm) {
+      <app-import-confirm-modal
+        [view]="confirm.view"
+        [mode]="confirm.mode"
+        (closed)="confirmMode.set(null)"
+        (confirmed)="onConfirmed(confirm.view.public_id)"
+        (conflict)="onConfirmConflict()"
+        (refused)="store.refresh()"
+      />
     }
 
     @if (store.discardOpen()) {
@@ -255,6 +277,28 @@ export class RunShellComponent {
     return !!view && canDiscardImport(view);
   });
 
+  // ─── Confirmar (u5-04a) ───────────────────────────────────────────────────
+
+  private readonly reviewStep = viewChild(ReviewStepComponent);
+  /** What «Revisar» asked to do. Closes by itself when the import changes: the figures would be old. */
+  readonly confirmMode = linkedSignal<string, ImportRunView['confirm_mode'] | null>({
+    source: () => `${this.view()?.public_id}:${this.view()?.revision}:${this.screen().screen}`,
+    computation: () => null,
+  });
+  readonly confirming = computed(() => {
+    const mode = this.confirmMode();
+    const view = this.reviewStep()?.review.view();
+    return mode && view ? { mode, view } : null;
+  });
+
+  /** Files kept by a load that wrote nothing (§14.9). */
+  readonly keptFiles = computed(() => {
+    const view = this.view();
+    return view?.status === 'failed' && view.failure_code === 'apply_nothing_applied' && view.sources.length > 0
+      ? view
+      : null;
+  });
+
   /** Changes of screen move the focus to the new `h1` (P7). */
   private readonly screenKey = computed(() => {
     if (this.pageState() !== 'ready') return this.pageState();
@@ -291,6 +335,16 @@ export class RunShellComponent {
       }
       previous = key;
     });
+  }
+
+  async onConfirmed(publicId: string): Promise<void> {
+    // The load is on its way: if it cannot be read now, the screen says so and offers to try again.
+    if (!(await this.store.refresh())) void this.store.load(publicId);
+  }
+
+  onConfirmConflict(): void {
+    this.confirmMode.set(null);
+    this.reviewStep()?.review.conflict.set(true);
   }
 
   reload(): void {

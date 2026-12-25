@@ -4,9 +4,11 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
+import { AiPauseService } from '../analysis/ai-pause.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
 import {
+  IMPORT_ALL_OR_NOTHING_TARGETS,
   IMPORT_LIMITS,
   importCanContinueUntil,
   importRunCanExtend,
@@ -28,6 +30,7 @@ import {
   type FieldSpec,
   type ImportAiBatchReason,
   type ImportDecisionView,
+  type ImportDocumentCheckView,
   type ImportDocumentHeaderField,
   type ImportExistingMatch,
   type ImportExtractedBy,
@@ -39,6 +42,7 @@ import {
   type ImportRunActionId,
   type ImportRunCounters,
   type ImportRunFailureCode,
+  type ImportRunStatus,
   type ImportRunView,
   type ImportSourceErrorCode,
   type ImportSourceView,
@@ -53,6 +57,7 @@ import {
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
 import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
@@ -67,9 +72,11 @@ import {
   type ImportMatchIssue,
 } from '../match/import-existing.types';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
+import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
+import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
@@ -150,6 +157,9 @@ export interface StagingSourceRecord {
   file_name: string;
   mime?: string | null;
   size_bytes: bigint | number;
+  sha256?: string | null;
+  content_fingerprint?: string | null;
+  s3_key?: string | null;
   format_class: string | null;
   storage_status: string;
   pages_total: number | null;
@@ -159,6 +169,9 @@ export interface StagingSourceRecord {
   ai_batches: unknown;
   row_count_estimate: number | null;
   origin_ref: string | null;
+  archive_key: string | null;
+  archived_at: Date | null;
+  archive_deleted_at: Date | null;
 }
 
 export interface StagingRowsQuery {
@@ -168,6 +181,8 @@ export interface StagingRowsQuery {
   action?: ImportRowAction;
   error_code?: string;
   match?: ImportMatchFilter;
+  /** «Solo filas con dudas»: what the reading of the document is not sure of (u4-03). */
+  doubtful?: boolean;
 }
 
 export interface StagingRowCell {
@@ -178,6 +193,9 @@ export interface StagingRowCell {
   /** Value of the matched record, when the update changes it. */
   before?: string;
   error?: { code: string; message: string };
+  /** The reading of this cell is doubtful, and why (u4-03). */
+  confidence?: 'low';
+  doubt?: { code: string; message: string };
 }
 
 export interface StagingRowView {
@@ -248,6 +266,12 @@ const toIso = (d: Date | null | undefined): string | null => (d ? d.toISOString(
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+/** What the check of the document left in a table read from one (u4-03). */
+const documentCheckOf = (table: Pick<StagingTableRecord, 'document_header'>): ImportDocumentCheckView | null => {
+  const check = record(record(table.document_header).check);
+  return typeof check.doubtful_rows === 'number' ? (check as unknown as ImportDocumentCheckView) : null;
+};
+
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
 /** `pages_failed_ai` as `[{ page, code }]` (tolerant of empty columns). */
@@ -308,6 +332,10 @@ export class ImportRunViewService {
     @Optional() private readonly outcomes?: ImportRowOutcomesService,
     /** u6-22: entries of the initial stock (absent in unit specs). */
     @Optional() private readonly stockEntry?: ImportStockEntryCheck,
+    /** u5-10: files already loaded (absent in unit specs). */
+    @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
+    /** u4-05: actions of the AI pauses (`ai_quota`, `subscription_state`, §8.5). */
+    @Optional() private readonly aiPause?: AiPauseService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -330,6 +358,7 @@ export class ImportRunViewService {
       this.repo.tableCounts(tenant, run.id),
       this.capabilities.forStore(run.store_id),
     ]);
+    const duplicates = await this.duplicates?.duplicatesOf(run, sources);
     const isAuthor = this.access.isAuthor(run);
     const status = toImportRunStatus(run.status);
     const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
@@ -384,6 +413,7 @@ export class ImportRunViewService {
       );
     }
 
+    const split = run.split_group_id ? await this.splitOf(run) : undefined;
     return {
       public_id: run.public_id,
       number: run.number,
@@ -391,10 +421,14 @@ export class ImportRunViewService {
       status,
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
-      available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null) : [],
+      available_actions: isAuthor
+        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
+        : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
-      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
+      // Part 2 of «Dividir» waits until part 1 ends (§12.1).
+      can_confirm:
+        isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run) && !split?.blocked_by_part,
       confirm_mode: confirmMode,
       missing_permissions: missingPermissions,
       close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
@@ -412,7 +446,7 @@ export class ImportRunViewService {
       can_continue_until: toIso(canContinueUntil),
       detail_level: run.undo_until && run.undo_until.getTime() < now ? 'summary' : 'full',
       context_hint: isImportTargetKey(ctx.module) ? ctx.module : null,
-      ...(run.split_group_id ? { split: await this.splitOf(run) } : {}),
+      ...(split ? { split } : {}),
       ai_plan_enabled: plan.ai_plan_enabled,
       ai_consent: ai
         ? ai.ai_consent
@@ -437,8 +471,8 @@ export class ImportRunViewService {
       decisions_open: openDecisions.length,
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
-      decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
-      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
+      decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisionView(d, tables)),
+      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
@@ -465,7 +499,8 @@ export class ImportRunViewService {
 
   async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {
     const rows = await this.decisions.list(run.id);
-    return { revision: run.revision, decisions: rows.map((d) => this.decisions.toView(d)) };
+    const tables = rows.some((d) => d.kind === 'document_total') ? await this.tables(run.id) : [];
+    return { revision: run.revision, decisions: rows.map((d) => this.decisionView(d, tables)) };
   }
 
   // ─── Rows of a table (200 per page) ────────────────────────────────────
@@ -496,6 +531,7 @@ export class ImportRunViewService {
               : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
       where.excluded = false;
     }
+    if (query.doubtful) Object.assign(where, { extraction_confidence: { not: null, lt: 1 }, excluded: false });
 
     const [total, rows] = await Promise.all([
       this.prisma.import_staging_rows.count({ where }),
@@ -697,6 +733,10 @@ export class ImportRunViewService {
     // A file added or corrected after the analysis waits for «Analizar».
     if (importPendingAnalysis(run).length > 0) return false;
     if (open.some((d) => d.table_id === null)) return false;
+    // D9: an accounting table loads whole or not at all. A row with an error
+    // has to be fixed or excluded (or its table left out) first.
+    const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
+    if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
     const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
@@ -903,6 +943,20 @@ export class ImportRunViewService {
     return 'sheet';
   }
 
+  /**
+   * A card with what is not stored in it: the figures of a total that does not
+   * match are data of the document (§4.2 rule 3), read from its table.
+   */
+  private decisionView(d: StagingDecisionRecord, tables: readonly StagingTableRecord[]): ImportDecisionView {
+    const view = this.decisions.toView(d);
+    if (view.kind !== 'document_total') return view;
+    const table = tables.find((t) => t.id.toString() === view.table_id);
+    const total = table ? documentCheckOf(table)?.total : undefined;
+    if (!total?.message) return view;
+    const { printed, expected, difference } = total;
+    return { ...view, details: { ...view.details, reason: total.message, printed, expected, difference } };
+  }
+
   private tableView(
     table: StagingTableRecord,
     source: StagingSourceRecord | undefined,
@@ -912,6 +966,7 @@ export class ImportRunViewService {
     const decidedBy = record(table.decided_by);
     const ignored = decidedBy.ignored_reason;
     const header = this.documentHeaderView(table);
+    const check = documentCheckOf(table);
     const notices = (Array.isArray(decidedBy.notices) ? decidedBy.notices : []) as ImportTableNotice[];
     return {
       table_id: table.id.toString(),
@@ -928,6 +983,7 @@ export class ImportRunViewService {
       extracted_by: this.extractedBy(table, source),
       layout: table.layout === 'raw' ? 'raw' : table.layout === 'grid' ? 'grid' : null,
       ...(header ? { document_header: header } : {}),
+      ...(check ? { document_check: check } : {}),
       ...(table.status === 'skipped' && (ignored === 'totals' || ignored === 'empty' || ignored === 'duplicate')
         ? { ignored_reason: ignored }
         : table.status === 'skipped'
@@ -990,8 +1046,11 @@ export class ImportRunViewService {
       ...detected.map((d) => String(d.key)),
       ...Object.keys(assigned),
     ]);
+    // Two «Total» with other figures: the one the card talks about.
+    const compared = record(record(record(stored).check).total).printed;
     for (const key of keys) {
-      const pair = detected.find((d) => d.key === key);
+      const pairs = detected.filter((d) => d.key === key);
+      const pair = pairs.find((d) => typeof d.value === 'string' && typeof compared === 'number' && printedAmount(d.value) === compared) ?? pairs[0];
       const choice = record(assigned[key]);
       let value = typeof pair?.value === 'string' ? pair.value : '';
       let extracted_by: ImportExtractedBy = (pair?.extracted_by as ImportExtractedBy) ?? 'pdf_text';
@@ -1015,14 +1074,24 @@ export class ImportRunViewService {
   }
 
   /**
-   * The files with their `row_limit`: the one over the reading cap by itself,
-   * or the biggest one when what is over the cap is the run as a whole.
+   * The files with their `row_limit`. Until they are read, the cap counts them
+   * all together, as «Analizar» does, and the biggest one shows it. After that,
+   * the one over the reading cap by itself, or the biggest one when what is
+   * over is the run as a whole.
    */
-  private sourceViews(run: StagingRunRecord, sources: StagingSourceRecord[], load?: ImportRowLimit): ImportSourceView[] {
+  private sourceViews(
+    run: StagingRunRecord,
+    sources: StagingSourceRecord[],
+    load?: ImportRowLimit,
+    duplicates?: ReadonlyMap<number, ImportDuplicateOf>,
+  ): ImportSourceView[] {
     const failures = sourceFailuresOf(run.error_detail);
     const pending = new Set(importPendingAnalysis(run));
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id)));
     const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
+    const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
+    const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
+      unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id)));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1032,16 +1101,30 @@ export class ImportRunViewService {
     return views.map((v) => (v.source_id === biggest?.id ? { ...v, row_limit: limit } : v));
   }
 
+  /**
+   * `row_limit` of one file already read, by its count (u2-10). Once divided it says so.
+   * An analysis asked to divide that ended without a limit found that what
+   * the file loads fits in one import: its count alone says nothing any more.
+   */
+  private readLimitOf(s: StagingSourceRecord, stored?: ImportRowLimit): ImportRowLimit | undefined {
+    const limit = importRowLimit(s.row_count_estimate ?? 0);
+    if (!limit || limit.can_split === false) return limit;
+    if (!stored) return undefined;
+    if (stored.can_split === null) return limit;
+    return { ...limit, can_split: stored.can_split, ...(stored.reason ? { reason: stored.reason } : {}) };
+  }
+
   private sourceView(
     s: StagingSourceRecord,
     failures: Map<number, ImportSourceErrorCode>,
     /** Saved and waiting for «Analizar». */
     pending: boolean,
+    limit: ImportRowLimit | undefined,
+    duplicate_of?: ImportDuplicateOf,
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
-    const limit = importRowLimit(s.row_count_estimate ?? 0);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1056,8 +1139,25 @@ export class ImportRunViewService {
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
         : { status: pending && s.storage_status === 'stored' ? 'pending_analysis' : s.storage_status }),
+      original: s.archive_deleted_at ? 'deleted' : s.archive_key && s.archived_at ? 'kept' : 'none',
+      ...(duplicate_of ? { duplicate_of } : {}),
       ...(limit ? { row_limit: limit } : {}),
     };
+  }
+
+  /** §8.5 actions of a run paused by the AI (live pool); `null` otherwise. */
+  private async pauseActions(
+    run: StagingRunRecord,
+    sources: StagingSourceRecord[],
+  ): Promise<ImportRunActionId[] | null> {
+    const reason = run.needs_input_reason;
+    if (!this.aiPause || run.status !== 'needs_input') return null;
+    if (reason !== 'ai_quota' && reason !== 'subscription_state') return null;
+    const resetsAt = (run as StagingRunRecord & { ai_resets_at?: Date | null }).ai_resets_at ?? null;
+    return this.aiPause.actionsFor(
+      { ...run, ai_resets_at: resetsAt },
+      sources.map((s) => ({ id: s.id, storage_status: s.storage_status, pages_pending: s.pages_pending ?? [] })),
+    );
   }
 
   /** Ids of §8.5 / §14.9 the author can act on now; others get `[]`. */
@@ -1068,6 +1168,8 @@ export class ImportRunViewService {
     canContinueUntil: Date | null,
     /** §8.4 actions of `ai_consent` computed with the live balance (u4-04). */
     consentActions: ImportRunActionId[] | null = null,
+    /** §8.5 actions of `ai_quota` / `subscription_state` with the live pool (u4-05). */
+    pauseActions: ImportRunActionId[] | null = null,
   ): ImportRunActionId[] {
     const out = new Set<ImportRunActionId>();
     const reason = run.needs_input_reason;
@@ -1081,17 +1183,18 @@ export class ImportRunViewService {
         }
         out.add('skip_ai');
         out.add('manual_entry');
+      } else if ((reason === 'ai_quota' || reason === 'subscription_state') && pauseActions) {
+        pauseActions.forEach((id) => out.add(id));
       } else if (reason === 'ai_quota') {
-        out.add('resume_now');
-        out.add('resume_at_reset');
-        out.add('buy_topup');
+        out.add('continue_partial');
         out.add('manual_entry');
       } else if (reason === 'ai_unavailable') {
         out.add('skip_ai');
         out.add('manual_entry');
       } else if (reason === 'subscription_state') {
+        // Never a top-up: the subscription blocks, not the balance (§8.5).
         out.add('go_to_subscription');
-        out.add('manual_entry');
+        out.add('skip_ai');
       }
     }
     if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {
@@ -1121,11 +1224,17 @@ export class ImportRunViewService {
       where: { split_group_id: run.split_group_id, id: { not: run.id } },
       select: { public_id: true, number: true, split_part: true, status: true },
     })) as { public_id: string; number: number; split_part: number | null; status: string }[];
+    const part = run.split_part === 2 ? 2 : 1;
+    const previous = part === 2 ? siblings.find((s) => s.split_part === 1) : undefined;
     return {
       group_id: run.split_group_id as string,
-      part: run.split_part === 2 ? 2 : 1,
+      part,
       total: 2,
       requested: true,
+      // «Carga primero la parte 1» (§12.1, the rule of `assertConfirmOrder`).
+      ...(previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus)
+        ? { blocked_by_part: 1 as const }
+        : {}),
       siblings: siblings.map((s) => ({
         public_id: s.public_id,
         number: s.number,
@@ -1322,10 +1431,12 @@ export class ImportRunViewService {
     const issues: ImportRowIssue[] = stored.map(({ match: _match, ...issue }) => issue);
     const data = record(row.data);
     const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
-    // The extractor's doubt (AI page still cut, value not recovered, §7.2)
-    // lives in `raw` because revalidation rebuilds `errors`.
-    if (raw.doubt && !issues.some((i) => i.code === raw.doubt!.code)) {
-      issues.push({ code: raw.doubt.code, message: raw.doubt.message, severity: 'warning' });
+    // The doubts of the reading (AI page still cut, value not recovered, a
+    // total that does not match, §7.2) live in `raw` because revalidation
+    // rebuilds `errors`. `raw.doubt` alone: a row not checked yet.
+    const doubts = row.excluded ? [] : (raw.doubts ?? (raw.doubt ? [{ column: null, ...raw.doubt }] : []));
+    for (const { code, message } of doubts) {
+      if (!issues.some((i) => i.code === code)) issues.push({ code, message, severity: 'warning' });
     }
     const prior = row.existing_id !== null ? matches.before.get(row.existing_id) : undefined;
     const reactivated = record(raw.before);
@@ -1335,6 +1446,7 @@ export class ImportRunViewService {
       const derived = !read && !!column.field && derivedFields.has(column.field);
       const value = derived ? String(data[column.field as string] ?? '') : read;
       const error = column.field ? issues.find((i) => i.field === column.field && i.severity === 'error') : undefined;
+      const doubt = doubts.find((d) => d.column === column.ref);
       const was = column.field && prior ? prior[column.field] : undefined;
       return {
         column: column.ref,
@@ -1342,6 +1454,7 @@ export class ImportRunViewService {
         ...(derived ? { derived: true as const } : {}),
         ...(was !== undefined && was !== null && String(was) !== value ? { before: String(was) } : {}),
         ...(error ? { error: { code: error.code, message: error.message } } : {}),
+        ...(doubt ? { confidence: 'low' as const, doubt: { code: doubt.code, message: doubt.message } } : {}),
       };
     });
     const detail = matches.existing.get(Number(row.id));

@@ -15,7 +15,7 @@ import { IMPORT_ENTRY_COPY } from '../../constants/copy/entry';
 import { IMPORT_ACTIVE_POLL_MS, ImportModuleNoticeComponent } from './import-module-notice.component';
 
 const LINE = 'Hay una importación en curso: la Carga con plantilla estará disponible cuando termine';
-const TITLE = 'Nuevo: importa cualquier archivo y Vendix lo ordena por ti';
+const TITLE = 'Nuevo: trae tu Excel o CSV y Vendix lo ordena por ti';
 
 /**
  * Como encargado de una tienda, en la lista de Productos, quiero enterarme del
@@ -71,6 +71,14 @@ describe('Aviso del importador en las listas (u5-08, §14.2)', () => {
     expect(IMPORT_ENTRY_COPY.introDetail()).toBe('Pruébalo con un Excel o un CSV');
     expect(IMPORT_ENTRY_COPY.introDetail(['xlsx', 'csv', 'pdf'])).toBe('Pruébalo con un Excel o un CSV');
     expect(IMPORT_ENTRY_COPY.introDetail(['xlsx', 'pdf', 'jpg'])).toBe('Pruébalo con un Excel, un PDF o una foto');
+  });
+
+  it('el título promete «cualquier archivo» solo cuando lee PDF y fotos (u5-04a)', () => {
+    const any = 'Nuevo: importa cualquier archivo y Vendix lo ordena por ti';
+    expect(IMPORT_ENTRY_COPY.introTitle()).toBe(TITLE);
+    expect(IMPORT_ENTRY_COPY.introTitle(['xlsx', 'csv', 'pdf'])).toBe(TITLE);
+    expect(IMPORT_ENTRY_COPY.introTitle(['xlsx', 'csv', 'jpg'])).toBe(TITLE);
+    expect(IMPORT_ENTRY_COPY.introTitle(['xlsx', 'pdf', 'jpg'])).toBe(any);
   });
 
   it('con «No volver a mostrar» no vuelve, tampoco en la lista de otro módulo', async () => {
@@ -182,6 +190,46 @@ describe('Aviso del importador en las listas (u5-08, §14.2)', () => {
 
       advance(IMPORT_ACTIVE_POLL_MS * 3);
       expect(answerActive([])).withContext('ya no hay nada que esperar').toBe(0);
+    });
+
+    describe('al volver a la pestaña (u5-04a)', () => {
+      let visibility: jasmine.Spy;
+      const turn = (state: DocumentVisibilityState): void => {
+        visibility.and.returnValue(state);
+        document.dispatchEvent(new Event('visibilitychange'));
+        advance(0);
+      };
+      beforeEach(() => (visibility = spyOnProperty(document, 'visibilityState').and.returnValue('visible')));
+
+      it('con la lista abierta sin importación, empieza una y al volver el foco sale la línea', () => {
+        renderStopped();
+        expect(answerActive([])).toBe(1);
+        advance(IMPORT_ACTIVE_POLL_MS * 3);
+        expect(answerActive([])).withContext('sin sondeo permanente').toBe(0);
+
+        turn('hidden');
+        expect(answerActive([])).withContext('al irse no pregunta').toBe(0);
+        turn('visible');
+        expect(answerActive([{ lock_type: 'products', status: 'applying', public_id: 'run-9' }])).toBe(1);
+        advance(0);
+        expect(runningLine(root)!.textContent).toContain(LINE);
+      });
+
+      it('volver varias veces no hace dos consultas a la vez', () => {
+        renderStopped();
+        turn('hidden');
+        turn('visible');
+        turn('hidden');
+        turn('visible');
+        expect(answerActive([{ lock_type: 'products', status: 'applying' }])).withContext('la primera sigue en vuelo').toBe(1);
+        advance(0);
+        turn('visible');
+        expect(answerActive([])).withContext('ya se sigue una importación').toBe(0);
+        advance(IMPORT_ACTIVE_POLL_MS);
+        expect(answerActive([])).toBe(1);
+        advance(0);
+        expect(runningLine(root)).toBeNull();
+      });
     });
 
     it('una consulta fallida no quita la línea ni detiene la espera', () => {
