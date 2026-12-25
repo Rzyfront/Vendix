@@ -4,7 +4,7 @@
     @if (creditType() === 'free') {
       <span>Fiado libre: deuda abierta sin cronograma de cuotas.</span>
     } @else {
-      <span>Configura el plan de cuotas. El backend calcula el cronograma final.</span>
+      <span>Elige cuántas cuotas, cada cuánto y desde qué fecha. Abajo ves cuándo y cuánto paga el cliente.</span>
     }
   </div>
 
@@ -238,7 +238,7 @@
             <span class="installment-number">{{ $index + 1 }}</span>
             <span class="installment-date">{{ inst.due_date }}</span>
           </div>
-          <span class="installment-amount">{{ inst.amount | currency }}</span>
+          <span class="installment-amount">{{ inst.amount | currency: previewDecimals() }}</span>
         </div>
       }
     </div>

@@ -292,6 +292,7 @@
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
@@ -334,6 +335,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
+**/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts
 **/pos/components/pos-customer-modal.component.spec.ts
 **/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts
 **/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts
@@ -356,6 +358,7 @@
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
+**/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
 **/pos/services/pos-api.service.spec.ts
@@ -646,6 +649,7 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
+**/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
 **/store/apps/**/*.spec.ts
 **/store/apps/page-builder/vex-design-chat-panel.component.spec.ts
