@@ -198,6 +198,8 @@ const MODEL_ENTRIES: Entry[] = [
   ITEM('dispatched_qty', 'Cantidad despachada', '2'),
 
   entry('payment', 'document.payment_method', 'Método de pago', 'Efectivo'),
+  entry('payment', 'document.amount_paid', 'Pagado (número)', '87500'),
+  entry('payment', 'document.amount_paid_formatted', 'Pagado', '$87.500'),
   entry('payment', 'document.amount_received', 'Recibido (número)', '100000'),
   entry('payment', 'document.amount_received_formatted', 'Recibido', '$100.000'),
   entry('payment', 'document.change_due', 'Cambio (número)', '12500'),
@@ -367,7 +369,7 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
       'waiter_name',
       'non_fiscal_disclaimer',
       'payment_method',
-      ...withFormatted('amount_received', 'change_due'),
+      ...withFormatted('amount_paid', 'amount_received', 'change_due'),
       'cancellation_policy_text',
       'customer_alias',
       // `cashier_name` se llena solo con la función de vendedor encendida: no se
