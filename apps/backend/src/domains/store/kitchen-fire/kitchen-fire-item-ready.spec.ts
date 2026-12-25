@@ -381,6 +381,12 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
           payload: expect.objectContaining({ station_name: 'Barra', product_name: 'Cerveza' }),
         }),
       );
+      // QUI-1396: el filtro automático de tienda no cubre esta escritura.
+      expect(t.prisma.kitchen_ticket_items.updateManyAndReturn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ kitchen_ticket: { store_id: 1 } }),
+        }),
+      );
       expect(t.deliverOrderItem).not.toHaveBeenCalled();
     });
 

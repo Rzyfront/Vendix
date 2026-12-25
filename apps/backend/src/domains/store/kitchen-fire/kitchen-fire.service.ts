@@ -4025,9 +4025,12 @@ export class KitchenFireService {
   ): Promise<void> {
     // QUI-1396 — un solo UPDATE reclama las que esperan y dice cuáles ganó este
     // llamado. Sin ninguna (una comanda de solo platos) no hay nada más que leer.
+    // El filtro automático de tienda no cubre `updateManyAndReturn`: va explícito.
+    const context = RequestContextService.getContext();
     const claimed = await tx.kitchen_ticket_items.updateManyAndReturn({
       where: {
         kitchen_ticket_id: ticketId,
+        kitchen_ticket: { store_id: context?.store_id },
         is_delivery_only: true,
         status: { in: ['pending', 'in_preparation'] },
         ...(rowIds ? { id: { in: rowIds } } : {}),
@@ -4047,7 +4050,7 @@ export class KitchenFireService {
       },
       orderBy: { id: 'asc' },
     });
-    const organizationId = RequestContextService.getContext()?.organization_id ?? null;
+    const organizationId = context?.organization_id ?? null;
     await this.orderHistoryService?.recordMany(
       tx,
       rows.map((row) => ({
@@ -4540,13 +4543,6 @@ export class KitchenFireService {
       items: true,
     });
 
-    // QUI-XXX — station-lock guard. Si el turno abierto de la KDS del ticket
-    // lo posée otro operador y todavía está fresco (<5min sin `last_seen_at`),
-    // el helper lanza KDS_STATION_LOCKED antes de cualquier mutación de
-    // estado. Lazy inactividad: si el turno está vencido lo cierra en
-    // silencio y deja pasar. Owner/admin pueden actuar aunque el turno sea
-    // ajeno, pero el "Tomar control" explícito vive en el botón del status
-    // bar — esta mutación NO estampa `force_taken_by_user_id` por sí sola.
     // QUI-1396 — las recetas se leen a la vez que el turno; si el turno no deja
     // actuar, ese es el error que se muestra.
     const recipeLess =
@@ -4557,6 +4553,13 @@ export class KitchenFireService {
           })
         : null;
     recipeLess?.catch(() => undefined);
+    // QUI-XXX — station-lock guard. Si el turno abierto de la KDS del ticket
+    // lo posée otro operador y todavía está fresco (<5min sin `last_seen_at`),
+    // el helper lanza KDS_STATION_LOCKED antes de cualquier mutación de
+    // estado. Lazy inactividad: si el turno está vencido lo cierra en
+    // silencio y deja pasar. Owner/admin pueden actuar aunque el turno sea
+    // ajeno, pero el "Tomar control" explícito vive en el botón del status
+    // bar — esta mutación NO estampa `force_taken_by_user_id` por sí sola.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
     this.assertTicketNotExpired(ticket.status, 'in_preparation');
 

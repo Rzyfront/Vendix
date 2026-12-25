@@ -449,6 +449,9 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   >();
   /** Tiempo máximo que el spinner espera al SSE antes de auto-liberarse. */
   private static readonly MUTATION_SSE_TIMEOUT_MS = 5_000;
+  /** Un «Entregar» tan pegado a un «Listo» es el segundo toque de un doble toque. */
+  private static readonly DOUBLE_TAP_MS = 700;
+  private lastReadyTap: { ticketId: number; itemId?: number; at: number } | null = null;
 
   // ─── Restaurant Suite — Fase K Gap 4: detail modal state ───────
   /** id of the ticket currently shown in the detail modal (null = closed). */
@@ -1427,10 +1430,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   }
 
   markTicketReady(ticket: KitchenTicket): void {
+    this.lastReadyTap = { ticketId: ticket.id, at: Date.now() };
     this.runMutation(ticket.id, () => this.ticketsService.markReady(ticket.id), { kind: 'ready' });
   }
 
   markTicketDelivered(ticket: KitchenTicket): void {
+    if (this.isReadyDoubleTap(ticket.id)) return;
     this.runMutation(ticket.id, () =>
       this.ticketsService.markDelivered(ticket.id),
     );
@@ -1438,8 +1443,26 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   /** QUI-1278 — un toque: entrega UNA línea «Por entregar». */
   deliverTicketItem(item: KitchenTicketItem): void {
+    // Su «Listo» aún no se confirma: entregarla descontaría inventario sin querer.
+    const unconfirmed = this.pendingTouches().some(
+      ({ touch }) => touch.kind === 'item' && touch.itemId === item.id,
+    );
+    if (unconfirmed || this.isReadyDoubleTap(item.kitchen_ticket_id, item.id)) return;
     this.runMutation(item.kitchen_ticket_id, () =>
       this.ticketsService.deliverItem(item.id),
+    );
+  }
+
+  /**
+   * «Entregar» aparece donde estaba «Listo». Si el servidor responde entre los dos
+   * toques de un doble toque, el segundo caería ahí: se ignora.
+   */
+  private isReadyDoubleTap(ticketId: number, itemId?: number): boolean {
+    const tap = this.lastReadyTap;
+    return (
+      tap?.ticketId === ticketId &&
+      (itemId === undefined || tap.itemId === undefined || tap.itemId === itemId) &&
+      Date.now() - tap.at < KdsBoardPageComponent.DOUBLE_TAP_MS
     );
   }
 
@@ -1451,6 +1474,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     const ready = item.status !== 'ready';
     const request = () => this.ticketsService.setItemReady(item.id, ready);
     const touch: KdsTouch = { kind: 'item', itemId: item.id, ready };
+    if (ready) this.lastReadyTap = { ticketId, itemId: item.id, at: Date.now() };
     // El primer plato de un ticket pendiente también lo inicia: ahí se bloquea
     // el ticket entero para no iniciarlo dos veces.
     if (status === 'pending') {
@@ -1486,14 +1510,14 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     }
     if (this.mutatingItemIds().has(item.id)) return;
     this.mutatingItemIds.update((ids) => new Set(ids).add(item.id));
-    const forgetTouch = this.showTouch(item.kitchen_ticket_id, touch);
+    const releaseItem = () =>
+      this.mutatingItemIds.update((ids) => new Set([...ids].filter((id) => id !== item.id)));
+    const forgetTouch = this.showTouch(item.kitchen_ticket_id, touch, releaseItem);
     obsFactory()
       .pipe(
         finalize(() => {
           forgetTouch();
-          this.mutatingItemIds.update(
-            (ids) => new Set([...ids].filter((id) => id !== item.id)),
-          );
+          releaseItem();
         }),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -1512,27 +1536,49 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       });
   }
 
-  /** Dibuja el toque ya; devuelve cómo olvidarlo (repetirlo no hace nada). */
-  private showTouch(ticketId: number, touch: KdsTouch): () => void {
+  /**
+   * Dibuja el toque ya; devuelve cómo olvidarlo (repetirlo no hace nada). Sin
+   * respuesta a tiempo lo olvida solo, y avisa si el ticket sigue sin el cambio.
+   */
+  private showTouch(ticketId: number, touch: KdsTouch, onExpired?: () => void): () => void {
     const at = new Date(untracked(this.clock.now)).toISOString();
     const pending: KdsPendingTouch = { ticketId, touch, at };
     this.pendingTouches.update((list) => [...list, pending]);
-    return () => {
+    const forget = () => {
+      clearTimeout(expiry);
       if (untracked(this.pendingTouches).includes(pending)) {
         this.pendingTouches.update((list) => list.filter((other) => other !== pending));
       }
     };
+    const expiry = setTimeout(() => {
+      const waiting = this.pendingTouches().includes(pending);
+      const ticket = this.tickets().find((t) => t.id === ticketId);
+      forget();
+      onExpired?.();
+      // Si el cambio ya llegó por el canal en vivo, no hay nada que avisar.
+      if (waiting && ticket && applyTouch(ticket, pending) !== ticket) {
+        this.toastService.warning(
+          'Sin confirmar, revisa la conexión.',
+          this.touchTitle('No hubo respuesta al cambio', ticketId, touch),
+        );
+      }
+    }, KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS);
+    return forget;
   }
 
   private touchErrorTitle(ticketId: number, touch: KdsTouch): string {
+    return this.touchTitle('No se guardó el cambio', ticketId, touch);
+  }
+
+  private touchTitle(what: string, ticketId: number, touch: KdsTouch): string {
     const ticket = this.tickets().find((t) => t.id === ticketId);
     const dish =
       touch.kind === 'item'
         ? ticket?.items?.find((it) => it.id === touch.itemId)?.product?.name
         : null;
     return dish
-      ? `No se guardó el cambio de «${dish}»`
-      : `No se guardó el cambio del ticket #${ticket?.daily_number ?? ticketId}`;
+      ? `${what} de «${dish}»`
+      : `${what} del ticket #${ticket?.daily_number ?? ticketId}`;
   }
 
   cancelTicket(ticket: KitchenTicket): void {
@@ -1882,11 +1928,10 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.clearMutationTimeout(ticketId);
     this.mutationTimeouts.set(
       ticketId,
-      setTimeout(() => {
-        this.finishMutation(ticketId);
-        // Sin respuesta a tiempo no se sigue mostrando algo sin confirmar.
-        this.pendingTouches.update((list) => list.filter((p) => p.ticketId !== ticketId));
-      }, KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS),
+      setTimeout(
+        () => this.finishMutation(ticketId),
+        KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS,
+      ),
     );
   }
 

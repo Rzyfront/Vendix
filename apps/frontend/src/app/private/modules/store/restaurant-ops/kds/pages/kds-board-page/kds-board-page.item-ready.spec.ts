@@ -51,6 +51,9 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   let start: jasmine.Spy;
   let markReady: jasmine.Spy;
   let toastError: jasmine.Spy;
+  let toastWarning: jasmine.Spy;
+  let deliverItem: jasmine.Spy;
+  let markDelivered: jasmine.Spy;
 
   const dish = (id: number, status: KitchenTicketItem['status']): KitchenTicketItem => ({
     id,
@@ -82,6 +85,9 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     start = jasmine.createSpy('start').and.callFake(respondLater);
     markReady = jasmine.createSpy('markReady').and.callFake(respondLater);
     toastError = jasmine.createSpy('error');
+    toastWarning = jasmine.createSpy('warning');
+    deliverItem = jasmine.createSpy('deliverItem').and.callFake(respondLater);
+    markDelivered = jasmine.createSpy('markDelivered').and.callFake(respondLater);
     confirm = jasmine.createSpy('confirm');
     prompt = jasmine.createSpy('prompt');
     cancel = jasmine.createSpy('cancel').and.callFake(() => new Subject<KitchenTicket>());
@@ -132,10 +138,10 @@ describe('KdsBoardPageComponent · plato por plato', () => {
           },
         },
         { provide: KdsVoiceService, useValue: voiceStub },
-        { provide: KitchenTicketsService, useValue: { setItemReady, cancel, start, markReady } },
+        { provide: KitchenTicketsService, useValue: { setItemReady, cancel, start, markReady, deliverItem, markDelivered } },
         {
           provide: ToastService,
-          useValue: { success: () => undefined, error: toastError },
+          useValue: { success: () => undefined, error: toastError, warning: toastWarning },
         },
         { provide: DialogService, useValue: { confirm, prompt } },
         { provide: RecipesService, useValue: {} },
@@ -160,7 +166,8 @@ describe('KdsBoardPageComponent · plato por plato', () => {
 
   it('dos platos seguidos se envían los dos; cada uno se libera con su respuesta', () => {
     const [a, b] = [dish(1, 'in_preparation'), dish(2, 'in_preparation')];
-    const current = ticket('in_preparation', [a, b]);
+    // Con un tercero por hacer: el último plato sí bloquea el ticket (prueba aparte).
+    const current = ticket('in_preparation', [a, b, dish(3, 'in_preparation')]);
     const page = board(current);
 
     page.toggleTicketItem(a);
@@ -331,6 +338,98 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       responses[0].error('falló');
       expect(drawn(page)).toEqual(['in_preparation', 'ready', 'in_preparation']);
       expect(page.isMutating(1)).toBeFalse();
+    });
+  });
+
+  describe('QUI-1396: doble toque y respuestas que no llegan', () => {
+    beforeEach(() => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-25T13:00:00Z'));
+    });
+    afterEach(() => jasmine.clock().uninstall());
+
+    const beer = (status: KitchenTicketItem['status']): KitchenTicketItem => ({
+      ...dish(2, status),
+      is_delivery_only: true,
+    });
+    const mixed = (status: KitchenTicketItem['status']) =>
+      ticket('in_preparation', [dish(1, 'in_preparation'), beer(status)]);
+
+    it('el doble toque en «Listo» de una bebida nunca la entrega, responda o no el servidor', () => {
+      const page = board(mixed('pending'));
+      reconcile.and.callFake((next: KitchenTicket) => tickets.set([next]));
+      page.toggleTicketItem(beer('pending'));
+      const drawnBeer = page.boardTickets()[0].items![1];
+      expect(drawnBeer.status).toBe('ready');
+      page.deliverTicketItem(drawnBeer);
+      // Sin respuesta tampoco la entrega, por mucho que pase.
+      jasmine.clock().tick(2_000);
+      page.deliverTicketItem(drawnBeer);
+      expect(deliverItem).not.toHaveBeenCalled();
+
+      responses[0].next(mixed('ready'));
+      responses[0].complete();
+      page.deliverTicketItem(beer('ready'));
+      expect(deliverItem).toHaveBeenCalledOnceWith(2);
+    });
+
+    it('si el servidor responde entre los dos toques, el segundo tampoco entrega', () => {
+      const page = board(mixed('pending'));
+      page.toggleTicketItem(beer('pending'));
+      responses[0].next(mixed('ready'));
+      responses[0].complete();
+      jasmine.clock().tick(300);
+      page.deliverTicketItem(beer('ready'));
+      page.markTicketDelivered(mixed('ready'));
+      expect(deliverItem).not.toHaveBeenCalled();
+      expect(markDelivered).not.toHaveBeenCalled();
+      // Otra bebida del mismo ticket sí se puede entregar enseguida.
+      page.deliverTicketItem({ ...beer('ready'), id: 9 });
+      expect(deliverItem).toHaveBeenCalledOnceWith(9);
+    });
+
+    it('«Listo» del ticket y «Entregar» enseguida: solo queda listo', () => {
+      const page = board(ticket('in_preparation', [dish(1, 'in_preparation')]));
+      page.markTicketReady(tickets()[0]);
+      responses[0].next(ticket('ready', [dish(1, 'ready')]));
+      responses[0].complete();
+      page.markTicketDelivered(ticket('ready', [dish(1, 'ready')]));
+      expect(markDelivered).not.toHaveBeenCalled();
+      jasmine.clock().tick(700);
+      page.markTicketDelivered(ticket('ready', [dish(1, 'ready')]));
+      expect(markDelivered).toHaveBeenCalledOnceWith(1);
+    });
+
+    it('a los 5 segundos sin respuesta vuelve atrás y avisa, en el ticket y en el plato', () => {
+      const pending = ticket('pending', [dish(1, 'pending')]);
+      const page = board(pending);
+      page.startTicket(pending);
+      jasmine.clock().tick(5_000);
+      expect(page.boardTickets()[0].status).toBe('pending');
+      expect(page.isMutating(1)).toBeFalse();
+      expect(toastWarning).toHaveBeenCalledOnceWith(
+        'Sin confirmar, revisa la conexión.',
+        'No hubo respuesta al cambio del ticket #1',
+      );
+
+      tickets.set([mixed('pending')]);
+      page.toggleTicketItem(dish(1, 'in_preparation'));
+      jasmine.clock().tick(5_000);
+      expect(page.boardTickets()[0].items![0].status).toBe('in_preparation');
+      expect(page.mutatingItemIds().size).toBe(0);
+      expect(toastWarning).toHaveBeenCalledTimes(2);
+    });
+
+    it('no avisa si respondió a tiempo o si el cambio ya llegó en vivo', () => {
+      const page = board(mixed('pending'));
+      page.toggleTicketItem(dish(1, 'in_preparation'));
+      responses[0].next(mixed('pending'));
+      responses[0].complete();
+      page.toggleTicketItem(beer('pending'));
+      tickets.set([mixed('ready')]);
+      jasmine.clock().tick(5_000);
+      expect(toastWarning).not.toHaveBeenCalled();
+      expect(page.mutatingItemIds().size).toBe(0);
     });
   });
 
