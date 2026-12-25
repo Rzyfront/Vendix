@@ -131,7 +131,8 @@ export class LinkAgentModalComponent {
     this.code.set(null);
     try {
       const { code, expires_in_seconds } = await firstValueFrom(this.api.createPairingCode());
-      const received = performance.now();
+      // Sin decimales: al sumar y restar, a veces sobra una fracción y marcaba «10:01».
+      const received = Math.floor(performance.now());
       this.now.set(received);
       this.expiresAt.set(received + expires_in_seconds * 1000);
       this.code.set(code);
