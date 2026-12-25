@@ -792,10 +792,10 @@ export class ProductVariantService {
 
     const unscopedPrisma = this.prisma.withoutScope() as any;
 
-    return await unscopedPrisma.$transaction(async (prisma: any) => {
+    const removed = await unscopedPrisma.$transaction(async (prisma: any) => {
       await this.cleanupVariantForeignKeys(prisma, variantId);
 
-      // Limpiar imagen de variante (DB + S3)
+      // Limpiar imagen de variante
       if (existingVariant.image_id) {
         await prisma.product_variants.update({
           where: { id: variantId },
@@ -811,34 +811,52 @@ export class ProductVariantService {
               err: err.message,
             }),
           );
-
-        // La misma foto puede estar también en la galería del producto: el
-        // archivo se borra solo si ninguna fila la usa ya.
-        const key = existingVariant.product_images?.image_url;
-        if (
-          key &&
-          (await prisma.product_images.count({ where: { image_url: key } })) ===
-            0
-        ) {
-          const parts = key.split('/');
-          const fileName = parts.pop();
-          const thumbKey = [...parts, `thumb_${fileName}`].join('/');
-          for (const file of [key, thumbKey]) {
-            this.s3Service
-              .deleteFile(file)
-              .catch((err) =>
-                this.logger.warn('S3 delete failed', {
-                  key: file,
-                  err: err.message,
-                }),
-              );
-          }
-        }
       }
 
       return await prisma.product_variants.delete({
         where: { id: variantId },
       });
     });
+
+    if (existingVariant.image_id) {
+      await this.deleteUnusedImageFiles(
+        unscopedPrisma,
+        existingVariant.product_images?.image_url,
+      );
+    }
+    return removed;
+  }
+
+  /**
+   * Borra el archivo y su miniatura si ninguna fila usa ya la foto (puede estar
+   * también en la galería del producto). Va tras el commit: un borrado que se
+   * rechaza conserva la variante y su foto. No falla: la variante ya se borró.
+   */
+  private async deleteUnusedImageFiles(
+    db: {
+      product_images: {
+        count(args: { where: { image_url: string } }): PromiseLike<number>;
+      };
+    },
+    key: string | null | undefined,
+  ): Promise<void> {
+    if (!key) return;
+    try {
+      const uses = await db.product_images.count({ where: { image_url: key } });
+      if (uses > 0) return;
+    } catch (err) {
+      this.logger.warn('Image file kept, usage unknown', {
+        key,
+        err: (err as Error)?.message,
+      });
+      return;
+    }
+    const parts = key.split('/');
+    const fileName = parts.pop();
+    for (const file of [key, [...parts, `thumb_${fileName}`].join('/')]) {
+      this.s3Service.deleteFile(file).catch((err) =>
+        this.logger.warn('S3 delete failed', { key: file, err: err.message }),
+      );
+    }
   }
 }

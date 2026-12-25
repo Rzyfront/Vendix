@@ -765,4 +765,48 @@ describe('ProductVariantService', () => {
       });
     });
   });
+
+  describe('removeVariant — la foto sale solo si el borrado se confirma', () => {
+    const key = 'organizations/acme-1/stores/tienda-1/products/roja.webp';
+    const setUp = (uses = 0) => {
+      const tx = {
+        product_variants: { update: jest.fn(), delete: jest.fn().mockResolvedValue({ id: 7 }) },
+        product_images: { delete: jest.fn().mockResolvedValue({}) },
+      };
+      const unscoped = {
+        $transaction: jest.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+        product_images: { count: jest.fn().mockResolvedValue(uses) },
+      };
+      const target = service as any;
+      target.prisma = {
+        product_variants: {
+          findUnique: jest.fn().mockResolvedValue({ id: 7, image_id: 3, product_images: { image_url: key } }),
+        },
+        stock_reservations: { count: jest.fn().mockResolvedValue(0) },
+        stock_levels: { aggregate: jest.fn().mockResolvedValue({ _sum: { quantity_on_hand: 0 } }) },
+        withoutScope: () => unscoped,
+      };
+      jest.spyOn(target, 'cleanupVariantForeignKeys').mockResolvedValue(undefined);
+      return tx;
+    };
+    const deleted = () => mockS3Service.deleteFile.mock.calls.map(([file]) => file);
+
+    it('borrado rechazado: la variante y su foto siguen', async () => {
+      const tx = setUp();
+      tx.product_variants.delete.mockRejectedValue(new Error('tiene ventas'));
+      await expect(service.removeVariant(7)).rejects.toThrow('tiene ventas');
+      expect(deleted()).toEqual([]);
+    });
+
+    it('borrado confirmado: salen la foto y su miniatura, salvo que otra la use', async () => {
+      setUp();
+      await expect(service.removeVariant(7)).resolves.toEqual({ id: 7 });
+      expect(deleted()).toEqual([key, key.replace('roja', 'thumb_roja')]);
+
+      mockS3Service.deleteFile.mockClear();
+      setUp(1);
+      await service.removeVariant(7);
+      expect(deleted()).toEqual([]);
+    });
+  });
 });
