@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import {
-  assertWithinCreditBalance, creditBalanceDue, creditOrderBalanceDue, syncOrderBalanceFromPayments, withCreditReceivable,
+  addReturnedChargeToBalance, assertWithinCreditBalance, creditBalanceDue, creditOrderBalanceDue, syncOrderBalanceFromPayments, withCreditReceivable,
 } from './order-balance-sync.util';
 
 /** QUI-1360 — el saldo de una venta a crédito cuenta los abonos de Cuentas por cobrar. */
@@ -198,6 +198,47 @@ describe('saldo cero real y venta sin saldo guardado (QUI-1361)', () => {
       receivables: [{ paid_amount: 40000, balance: 60000 }],
     });
     await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+  });
+});
+
+describe('Un cobro de contado devuelto sin quitar productos', () => {
+  const returned = {
+    id: 9, state: 'completed', amount: 30000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [],
+  };
+  const sale = (extra: Record<string, unknown> = {}) => ({
+    id: 1, state: 'delivered', payment_form: '1', grand_total: 100000, tip_amount: 0,
+    total_paid: 100000, remaining_balance: 0, refunds: [returned],
+    payments: [paid(30000, { id: 1 }), paid(70000, { id: 2 })], ...extra,
+  }) as any;
+  const add = async (order: any) => {
+    const update = jest.fn();
+    await addReturnedChargeToBalance({ orders: { update } } as any, order, 9);
+    return update.mock.calls[0]?.[0].data;
+  };
+
+  it('el saldo guardado sube por lo devuelto', async () => {
+    expect(await add(sale())).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+  });
+
+  it('lo que la ruta condonó sigue condonado', async () => {
+    // Total 130.000 con 30.000 sin entregar: solo se vuelve a deber lo devuelto.
+    expect(await add(sale({ grand_total: 130000 }))).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+  });
+
+  it.each([
+    ['a crédito', { payment_form: '2' }],
+    ['con la cuenta dividida', { active_financial_split_id: 4 }],
+    ['cancelada', { state: 'cancelled' }],
+    ['solo el envío', { refunds: [{ ...returned, shipping_refund: 30000 }] }],
+    ['solo la propina', { tip_amount: 30000 }],
+  ])('%s no cambia', async (_name, extra) => {
+    expect(await add(sale(extra))).toBeUndefined();
+  });
+
+  it('recalcular desde los pagos da lo mismo', async () => {
+    const h = ledger({ order: sale(), payments: sale().payments });
+    expect(await h.sync()).toBe(70000);
     expect(h.db.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
   });
 });

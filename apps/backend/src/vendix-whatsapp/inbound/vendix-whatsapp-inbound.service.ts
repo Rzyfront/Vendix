@@ -1,12 +1,18 @@
 import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { platform_whatsapp_links } from '@prisma/client';
+import {
+  looksLikeAmount,
+  readChoice,
+  soundsLikeApproval,
+} from '../../domains/store/vendix-whatsapp-assistant/assistant-commands';
 import { applyNoticeWhatsappStatus } from '../../domains/store/notifications/external/notice-delivery-status';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import {
   ASSISTANT_QUESTIONS_PER_HOUR,
   INVALID_CODES_PER_HOUR,
   LINK_CANCEL_HOURS,
+  expiredAmount,
 } from '../vendix-whatsapp.constants';
 import { VendixWhatsappAccessService } from '../assistant/vendix-whatsapp-access.service';
 import { VendixWhatsappAssistantQueue } from '../assistant/vendix-whatsapp-assistant.queue';
@@ -42,6 +48,8 @@ const TEXT = {
   started: 'Listo, vuelves a recibir tus avisos por WhatsApp. Escribe BAJA cuando quieras parar.',
   unlinked: 'Listo, este celular ya no está conectado a Vendix.',
   too_many: 'Llevas muchas preguntas en poco tiempo. Vuelve a escribirme en una hora.',
+  approval_cancelled: 'Listo, no se aplicó nada.',
+  approval_expired: 'Ese cambio ya había vencido y no se aplicó nada. Este celular sigue conectado.',
   cancelled: 'Listo, este celular no se conectará a esa cuenta.',
 };
 
@@ -101,6 +109,9 @@ export class VendixWhatsappInboundService {
         const cancelled = await this.links.cancelByPhone(job.from);
         if (link && job.intent.kind === 'not_me') await this.links.close(link, 'not_me', null);
         else if (!cancelled) {
+          // Con un cambio por aprobar, CANCELAR es para ese cambio.
+          const closed = link && (await this.cancelApproval(link));
+          if (closed) return this.answer(job, closed, TEXT[closed], link);
           // La otra persona ya tocó «Sí, es mío»: CANCELAR deshace esa conexión.
           if (!link || Date.now() - link.created_at.getTime() > LINK_CANCEL_HOURS * HOUR_MS) {
             return this.help(job, link, sender_key);
@@ -130,6 +141,51 @@ export class VendixWhatsappInboundService {
     }
   }
 
+  /** También uno que venció sin respuesta: CANCELAR era para él, no para el celular. */
+  private async cancelApproval(
+    link: platform_whatsapp_links,
+  ): Promise<'approval_cancelled' | 'approval_expired' | null> {
+    const now = new Date();
+    const close = async (expires_at: { gt: Date } | { lte: Date }) => {
+      const { count } = await this.prisma.platform_whatsapp_approvals.updateMany({
+        where: { link_id: link.id, status: { in: ['pending', 'awaiting_amount'] }, expires_at },
+        data: { status: 'cancelled', finished_at: now },
+      });
+      return count > 0;
+    };
+    if (await close({ gt: now })) return 'approval_cancelled';
+    return (await close({ lte: now })) ? 'approval_expired' : null;
+  }
+
+  /**
+   * Responde a un cambio ya propuesto: un botón suyo, el valor o un «sí». No es
+   * una pregunta, no llega a la IA y no gasta el límite por hora.
+   */
+  private async answersApproval({ input }: MessageJob, link: platform_whatsapp_links): Promise<boolean> {
+    if (input?.type === 'choice') {
+      const choice = readChoice(input.id);
+      if (choice?.kind !== 'approve' && choice?.kind !== 'discard') return false;
+      return (
+        (await this.prisma.platform_whatsapp_approvals.count({ where: { id: choice.id, link_id: link.id } })) > 0
+      );
+    }
+    if (input?.type !== 'text') return false;
+    const says_yes = soundsLikeApproval(input.text);
+    if (!says_yes && !looksLikeAmount(input.text)) return false;
+    const now = new Date();
+    const open = await this.prisma.platform_whatsapp_approvals.count({
+      where: {
+        link_id: link.id,
+        OR: [
+          { status: { in: says_yes ? ['pending', 'awaiting_amount'] : ['awaiting_amount'] }, expires_at: { gt: now } },
+          // El valor llegó tarde: se le dice que venció.
+          ...(says_yes ? [] : [expiredAmount(now)]),
+        ],
+      },
+    });
+    return open > 0;
+  }
+
   /**
    * Una pregunta de quien puede hacerlas pasa a su propia cola. `false`: quien
    * escribe no puede preguntar y recibe la guía de siempre.
@@ -142,6 +198,14 @@ export class VendixWhatsappInboundService {
     const to = job.from.phone ?? job.from.meta_user_id;
     if (!job.input || !to || !link.user_id) return false;
     if ((await this.access.storesFor(link.user_id)).length === 0) return false;
+    if (await this.answersApproval(job, link)) {
+      await this.prisma.platform_whatsapp_messages.updateMany({
+        where: { provider_message_id: job.message_id },
+        data: { kind: 'in:approval' },
+      });
+      await this.assistant.enqueue({ message_id: job.message_id, link_id: link.id, to, input: job.input });
+      return true;
+    }
     const since = new Date(Date.now() - HOUR_MS);
     const [asked, warned] = await Promise.all([
       this.prisma.platform_whatsapp_messages.count({

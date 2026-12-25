@@ -309,6 +309,45 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     fixture.destroy();
   });
 
+  it('un cobro devuelto sin quitar productos se vuelve a cobrar', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    fixture.componentRef.setInput('remainingBalance', 70000);
+    fixture.componentRef.setInput('order', {
+      grand_total: 100000,
+      payments: [{ id: 1, state: 'succeeded', amount: 30000 }, { id: 2, state: 'succeeded', amount: 30000 }],
+      refunds: [{ state: 'completed', amount: 30000, payment_id: 1, refund_items: [] }],
+    } as never);
+    for (const manual of [false, true]) {
+      fixture.componentRef.setInput('manualPaymentPending', manual);
+      fixture.detectChanges();
+      expect(fixture.componentInstance.chargeAmount()).toBe(70000);
+    }
+    fixture.destroy();
+  });
+
+  it('no vuelve a cobrar lo que la ruta condonó por no entregado', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    const order = {
+      grand_total: 130000,
+      written_off_amount: 30000,
+      payments: [{ id: 1, state: 'succeeded', amount: 30000 }, { id: 2, state: 'succeeded', amount: 70000 }],
+      refunds: [{ state: 'completed', amount: 30000, payment_id: 1, refund_items: [] }],
+    };
+    const show = (extra: object, remaining: number) => {
+      fixture.componentRef.setInput('remainingBalance', remaining);
+      fixture.componentRef.setInput('order', { ...order, ...extra } as never);
+      fixture.detectChanges();
+      return fixture.componentInstance.chargeAmount();
+    };
+    expect(show({}, 30000)).toBe(30000);
+    // Sin condonación, un saldo guardado viejo no baja lo que se cobra.
+    expect(show({ written_off_amount: 0 }, 30000)).toBe(60000);
+    // Con datáfono el mismo valor viene además en el pago: se resta una sola vez.
+    const gateway_response = { route_undelivered: [{ stop_id: 1, amount: 30000 }] };
+    expect(show({ refunds: [], payments: [{ id: 3, state: 'cancelled', amount: 0, gateway_response }] }, 0)).toBe(100000);
+    fixture.destroy();
+  });
+
   it('no aplica el tope manual fuera del contexto manual', () => {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', false);

@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { ReportColumn } from '@common/reports/report-column.types';
-import { REFUND_ITEMS_NET_SELECT } from '../shared/refund-cancelled-lines.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../shared/refund-cancelled-lines.util';
 import { ORDER_CHANNEL_LABELS, ORDER_STATE_LABELS } from './order-labels.util';
 
 /** Rows of one orders Excel; above it the export refuses, never truncates. */
@@ -16,13 +16,11 @@ export const ORDERS_EXPORT_SELECT = {
   state: true,
   created_at: true,
   grand_total: true,
+  tip_amount: true,
   remaining_balance: true,
   payment_form: true,
-  payments: { select: { state: true, amount: true, withheld_amount: true } },
-  refunds: {
-    where: { state: 'completed' },
-    select: { amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
-  },
+  payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+  refunds: COMPLETED_REFUNDS_NET_SELECT,
   users: { select: { first_name: true, last_name: true, legal_name: true } },
   table_sessions: {
     take: 1,

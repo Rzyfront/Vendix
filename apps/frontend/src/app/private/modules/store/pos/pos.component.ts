@@ -89,7 +89,12 @@ import {
 import { PosServiceStationIntegrationService } from './services/pos-service-station-integration.service';
 import type { SplitResult, SplitSourceItem } from '../restaurant-ops/tables/interfaces';
 import { PosCustomItemModalComponent } from './components/pos-custom-item-modal/pos-custom-item-modal.component';
-import { resolveSaleQuantity } from './utils/line-units.util';
+import {
+  PRESENTATION_ON_TABLE_MESSAGE,
+  isPresentationLine,
+  resolveSaleQuantity,
+  scannedBarcodeOf,
+} from './utils/line-units.util';
 import {
   PosCustomerService,
   PosCustomer,
@@ -2898,6 +2903,10 @@ export class PosComponent {
     }
 
     const cart = this.cartState();
+    if (cart?.items.some(isPresentationLine)) {
+      this.toastService.warning(PRESENTATION_ON_TABLE_MESSAGE);
+      return;
+    }
     const items: Array<{
       product_id: number;
       quantity: number;
@@ -5417,6 +5426,7 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
+        ...scannedBarcodeOf(item ?? {}),
         // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
         // calcula la línea igual que sin él).
         ...(item?.isPriceOverridden === true && item?.priceOverrideReason

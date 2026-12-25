@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { finalize } from 'rxjs';
+import { Observable, finalize } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -62,6 +62,38 @@ import { SettingsGroupComponent } from '../components/settings-group.component';
                 </p>
               }
             </div>
+            @if (v.assistant_available || v.assistant_enabled) {
+              <app-setting-row
+                settingId="preguntar-whatsapp"
+                entry="avisos-whatsapp"
+                name="Preguntar por el chat"
+                hint="Dueños y administradores consultan ventas, inventario y pedidos"
+                [warning]="v.assistant_available ? '' : 'Vendix lo tiene en pausa.'"
+              >
+                <app-toggle
+                  ariaLabel="Preguntar por el chat"
+                  [checked]="v.assistant_enabled"
+                  [disabled]="busy() || !canEdit()"
+                  (changed)="toggleChat('assistant', $event)"
+                />
+              </app-setting-row>
+            }
+            @if (v.assistant_enabled && (v.approvals_available || v.approvals_enabled)) {
+              <app-setting-row
+                settingId="aprobar-whatsapp"
+                entry="avisos-whatsapp"
+                name="Aprobar cambios por el chat"
+                hint="Cada quien, solo lo que ya puede hacer en Vendix. El dinero pide escribir el valor"
+                [warning]="v.approvals_available ? '' : 'Vendix lo tiene en pausa.'"
+              >
+                <app-toggle
+                  ariaLabel="Aprobar cambios por el chat"
+                  [checked]="v.approvals_enabled"
+                  [disabled]="busy() || !canEdit()"
+                  (changed)="toggleChat('approvals', $event)"
+                />
+              </app-setting-row>
+            }
             @if (canSeePeople()) {
               <div class="flex flex-col gap-2 px-4 py-3">
                 <h3 class="text-sm font-semibold text-text-primary">Celulares conectados</h3>
@@ -147,12 +179,22 @@ export class VendixWhatsappSetting {
   }
 
   toggle(enabled: boolean): void {
+    this.save({ enabled }, this.api.setStore(enabled));
+  }
+
+  toggleChat(option: 'assistant' | 'approvals', on: boolean): void {
+    this.save(
+      option === 'assistant' ? { assistant_enabled: on } : { approvals_enabled: on },
+      this.api.setChat(option, on),
+    );
+  }
+
+  private save(change: Partial<StoreWhatsappView>, request: Observable<StoreWhatsappView>): void {
     const before = this.view();
     if (!before || this.busy()) return;
-    this.view.set({ ...before, enabled });
+    this.view.set({ ...before, ...change });
     this.busy.set(true);
-    this.api
-      .setStore(enabled)
+    request
       .pipe(
         finalize(() => this.busy.set(false)),
         takeUntilDestroyed(this.destroyRef),
