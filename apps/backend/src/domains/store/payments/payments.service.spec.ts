@@ -710,6 +710,61 @@ describe('PaymentsService', () => {
       });
     });
 
+    describe('aviso a contabilidad del cobro de mostrador', () => {
+      const dto = {
+        orderId: 9, customerId: 1, amount: 30000, currency: 'COP',
+        storePaymentMethodId: 1, storeId: 1,
+      };
+      const settle = (methodType: string, after?: () => never) =>
+        async (_data: any, options?: any) => {
+          await options.onSucceeded({
+            tx: {}, paymentId: 321, methodType, processingMode: null,
+            amount: 30000, orderId: 9, storeId: 1,
+          });
+          after?.();
+          return mockPaymentResult;
+        };
+      let announce: jest.SpyInstance;
+      beforeEach(() => {
+        jest.spyOn(prisma.store_users, 'findMany').mockResolvedValue([{ store_id: 1 }] as any);
+        (settingsService.getSettings as jest.Mock).mockResolvedValue({});
+        announce = jest.spyOn(service, 'announceCounterPayment').mockResolvedValue(undefined);
+      });
+
+      it.each([
+        ['voucher', [[321, 1]]],
+        ['cash', [[321, 1]]],
+        // Las pasarelas tienen su propio aviso: aquí saldría dos veces.
+        ['wompi', []],
+        ['wallet', []],
+      ])('%s: una vez o ninguna, sin depender del switch de caja', async (type, calls) => {
+        jest.spyOn(paymentGateway, 'processPayment').mockImplementation(settle(type));
+        await service.processPayment(dto as any, { ...mockUser, id: 1 });
+        expect(announce.mock.calls).toEqual(calls);
+      });
+
+      it('si algo falla después de guardar el pago, igual se avisa', async () => {
+        jest.spyOn(paymentGateway, 'processPayment').mockImplementation(
+          settle('voucher', () => { throw new Error('estado de la orden'); }),
+        );
+        await expect(service.processPayment(dto as any, mockUser)).rejects.toThrow('estado de la orden');
+        expect(announce).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        [undefined, 1],
+        [{ announcedByCaller: true }, 0],
+      ])('orden nueva con opciones %j: %i aviso(s)', async (options, times) => {
+        jest.spyOn(paymentGateway, 'processPaymentWithNewOrder').mockImplementation(settle('voucher'));
+        await service.processPaymentWithOrder(
+          { ...dto, customerEmail: 'a@b.co', customerName: 'A', items: [] } as any,
+          mockUser,
+          options,
+        );
+        expect(announce).toHaveBeenCalledTimes(times);
+      });
+    });
+
     it('rejects paying the order of a hotel folio (only Hotelería charges it)', async () => {
       jest
         .spyOn(prisma.store_users, 'findMany')

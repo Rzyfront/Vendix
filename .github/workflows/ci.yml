@@ -768,6 +768,8 @@ jobs:
           src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
           src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
           src/domains/store/memberships/memberships.renew-tax.spec.ts
+          src/domains/store/payments/payments.module.processors.spec.ts
+          src/domains/store/payments/payment-gateway.service.spec.ts
           src/domains/store/membership-plans/membership-plans.service.spec.ts
           src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
           src/domains/store/payments/counter-charge-taxes.spec.ts

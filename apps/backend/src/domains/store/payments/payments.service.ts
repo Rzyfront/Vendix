@@ -413,7 +413,7 @@ export class PaymentsService {
         RequestContextService.getUserId(),
       );
 
-      const charge = () => this.paymentGateway.processPayment({
+      const charge = () => this.chargeAtCounter(user?.id, (options) => this.paymentGateway.processPayment({
         orderId: createPaymentDto.orderId,
         customerId: createPaymentDto.customerId,
         amount: createPaymentDto.amount,
@@ -432,7 +432,7 @@ export class PaymentsService {
         collectedByUserId: currentCollectorUserId(),
         returnUrl: createPaymentDto.returnUrl,
         cancelUrl: createPaymentDto.cancelUrl,
-      }, this.counterSaleOptions());
+      }, options));
 
       // QUI-1284: orden guardada sin vendedor (p. ej. una reserva en línea) que
       // el POS cobra con un código digitado.
@@ -467,12 +467,32 @@ export class PaymentsService {
   }
 
   /**
+   * Cobra por la pasarela y, si el dinero entró por el mostrador, lo anuncia
+   * para que llegue al libro. Va en `finally`: si algo falla después de guardar
+   * el pago, el dinero ya entró; si el pago no quedó, el anuncio no sale.
+   */
+  private async chargeAtCounter<T>(
+    userId: number | undefined,
+    charge: (
+      options: ReturnType<PaymentsService['counterSaleOptions']>,
+    ) => Promise<T>,
+    announce = true,
+  ): Promise<T> {
+    const paid: number[] = [];
+    try {
+      return await charge(this.counterSaleOptions((id) => announce && paid.push(id)));
+    } finally {
+      for (const id of paid) await this.announceCounterPayment(id, userId);
+    }
+  }
+
+  /**
    * B06: un cobro de mostrador confirmado por `POST /store/payments` (o IA)
    * deja su `sale` en la caja de quien cobra, en la misma tx que el pago.
    * Misma política que el POS y `flow/pay` (`shouldRecordCashMovement`); las
    * pasarelas y el contra entrega no mueven el cajón.
    */
-  private counterSaleOptions() {
+  private counterSaleOptions(onCounterPayment: (paymentId: number) => unknown) {
     return {
       onSucceeded: async (ctx: {
         tx: Prisma.TransactionClient;
@@ -487,6 +507,7 @@ export class PaymentsService {
         if (!shouldRecordCashMovement(ctx.methodType, ctx.processingMode)) {
           return;
         }
+        onCounterPayment(ctx.paymentId);
         // Mismo gate que el POS: sin el switch de caja no hay movimiento.
         const settings: any = await this.settingsService.getSettings();
         if (!settings?.pos?.cash_register?.enabled) return;
@@ -565,6 +586,8 @@ export class PaymentsService {
        * calcula el servidor: por HTTP no se puede mandar.
        */
       lineTaxes?: ChargeLineTaxes[];
+      /** Quien llama anuncia el cobro; si no, saldría dos veces (dos comisiones). */
+      announcedByCaller?: boolean;
     },
   ) {
     try {
@@ -597,7 +620,7 @@ export class PaymentsService {
         user?.id ?? RequestContextService.getUserId(),
       );
 
-      const result = await this.paymentGateway.processPaymentWithNewOrder({
+      const result = await this.chargeAtCounter(user?.id, (counterSale) => this.paymentGateway.processPaymentWithNewOrder({
         orderId: createOrderPaymentDto.orderId,
         customerId: createOrderPaymentDto.customerId,
         amount: createOrderPaymentDto.amount,
@@ -620,7 +643,7 @@ export class PaymentsService {
         billingAddressId: createOrderPaymentDto.billingAddressId,
         shippingAddressId: createOrderPaymentDto.shippingAddressId,
         ...(options?.lineTaxes && { lineTaxes: options.lineTaxes }),
-      }, this.counterSaleOptions());
+      }, counterSale), !options?.announcedByCaller);
 
       return {
         success: true,
@@ -637,10 +660,10 @@ export class PaymentsService {
   }
 
   /**
-   * Anuncia (`payment.received`) un cobro de mostrador hecho con
-   * `processPaymentWithOrder`, que solo cobra y no avisa: sin esto el pago no
-   * llega al libro. Mismo payload que el webhook de pagos en línea. Nunca lanza:
-   * el dinero ya entró.
+   * Anuncia (`payment.received`) un cobro de mostrador hecho por la pasarela,
+   * que solo cobra y no avisa: sin esto el pago no llega al libro. Mismo payload
+   * que el webhook de pagos en línea; un abono lleva solo su parte de la venta,
+   * o el asiento no cuadra. Nunca lanza: el dinero ya entró.
    */
   async announceCounterPayment(paymentId: number, user_id?: number) {
     try {
@@ -673,6 +696,16 @@ export class PaymentsService {
         order,
         order_items: order.order_items,
       });
+      const share = differsByAtLeastCents(
+        Number(payment.amount),
+        Number(order.grand_total),
+      )
+        ? await resolvePaymentReceivedSaleFields(this.prisma.withoutScope(), {
+            order_id: order.id,
+            payment_id: payment.id,
+            amount: Number(payment.amount),
+          })
+        : null;
       this.eventEmitter.emit('payment.received', {
         payment_id: payment.id,
         store_id: order.store_id,
@@ -680,13 +713,16 @@ export class PaymentsService {
         order_id: order.id,
         order_number: order.order_number,
         amount: Number(payment.amount),
-        subtotal_amount: Number(order.subtotal_amount || 0),
-        tax_amount: sale_tax.tax_amount,
-        shipping_amount: sale_tax.shipping_amount,
-        tax_breakdown: sale_tax.tax_breakdown,
+        subtotal_amount:
+          share?.subtotal_amount ?? Number(order.subtotal_amount || 0),
+        tax_amount: share?.tax_amount ?? sale_tax.tax_amount,
+        shipping_amount: share?.shipping_amount ?? sale_tax.shipping_amount,
+        tax_breakdown: share
+          ? (share.tax_breakdown ?? [])
+          : sale_tax.tax_breakdown,
         withholding_breakdown: [],
-        discount_amount: sale_tax.discount_amount,
-        tip_amount: Number(order.tip_amount || 0),
+        discount_amount: share?.discount_amount ?? sale_tax.discount_amount,
+        tip_amount: share?.tip_amount ?? Number(order.tip_amount || 0),
         currency: payment.currency || order.currency || 'COP',
         payment_method:
           payment.store_payment_method?.system_payment_method?.display_name ||
