@@ -153,7 +153,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     const host = await open('/admin/mi-perfil', { attendance: true });
     expect(host.querySelector('nav')?.textContent).toContain('Ana Gómez');
     expect(host.querySelector('nav')?.textContent).toContain('Gerente de Café Central');
-    expect(links(host)).toEqual(['datos', 'seguridad', 'notificaciones', 'apariencia', 'asistencia']);
+    expect(links(host)).toEqual(['datos', 'seguridad', 'notificaciones', 'panel', 'apariencia', 'asistencia']);
     expect(body(host)?.textContent).toContain('DATOS');
     expect(body(host)?.textContent).toContain('Solo para ti');
     expect(host.querySelector('[aria-current="page"]')?.textContent).toContain('Mis datos');
@@ -161,7 +161,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
 
   it('la organización y el súper administrador no ven Notificaciones ni Mi asistencia', async () => {
     const host = await open('/admin/mi-perfil/notificaciones', { appType: 'ORG_ADMIN', attendance: true });
-    expect(links(host)).toEqual(['datos', 'seguridad', 'apariencia']);
+    expect(links(host)).toEqual(['datos', 'seguridad', 'panel', 'apariencia']);
     expect(body(host)?.textContent).toContain('DATOS');
   });
 

@@ -1011,6 +1011,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         icon: 'list-checks',
         route: '/admin/fiscal/wizard',
         panelUiKey: 'settings',
+        leavesWithGroup: true,
         requiredFiscalScope: 'STORE',
         fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
         hiddenWhenFiscalSetupComplete: true,

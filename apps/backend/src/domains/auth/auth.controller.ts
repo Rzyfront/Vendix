@@ -38,6 +38,7 @@ import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
 import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
 import { SaveReadingPreferencesDto } from './dto/save-reading-preferences.dto';
 import { SavePanelOrderDto } from './dto/save-panel-order.dto';
+import { SavePanelHiddenDto } from './dto/save-panel-hidden.dto';
 import { SaveStartMenuDto } from './dto/save-start-menu.dto';
 import { Public } from './decorators/public.decorator';
 import { Roles } from './decorators/roles.decorator';
@@ -433,6 +434,21 @@ export class AuthController {
   ) {
     const panel_order = await this.authService.savePanelOrder(req.user.id, body);
     return this.responseService.success({ panel_order }, 'Orden del panel guardado');
+  }
+
+  /**
+   * QUI-1392 · Lo que oculta de su propio menú quien inició sesión. El usuario
+   * sale del token y solo se resta de lo que ya ve: no enciende ni da permisos.
+   */
+  @Put('panel-hidden')
+  @ApiOperation({ summary: 'Guardar lo que oculto de mi panel' })
+  @ApiBearerAuth()
+  async savePanelHidden(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SavePanelHiddenDto,
+  ) {
+    const panel_hidden = await this.authService.savePanelHidden(req.user, body);
+    return this.responseService.success({ panel_hidden }, 'Tu panel quedó guardado');
   }
 
   @Put('intended-plan')
@@ -897,7 +913,7 @@ export class AuthController {
     try {
       const config = await this.authService.markPanelUiSeen(
         req.user.id,
-        body.key,
+        body.keys ?? [body.key!],
         body.app_type,
         req.user.store_id ?? null,
       );

@@ -7,6 +7,7 @@ import {
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { mergePanelUiByAppType } from '@common/utils/panel-ui.util';
+import { changeUserConfig } from '@common/utils/user-config.util';
 import { StaffProvisioningService } from '../../../common/services/staff-provisioning.service';
 import { UserRoleAssignmentService } from '@common/services/user-role-assignment.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -741,35 +742,19 @@ export class StoreUserManagementService {
     // Verify user belongs to this store
     await this.findOne(userId);
 
-    // Read existing user_settings to preserve preferences
-    const existing = await this.prisma.user_settings.findFirst({
-      where: { user_id: userId },
-    });
-
-    const existingConfig = existing?.config || {};
     // Deep-merge por `app_type`: NO sobrescribir `panel_ui` entero. Este
     // endpoint comparte `user_settings.config.panel_ui` con
     // `organization/users.updateConfiguration`; sobrescribir toda la clave
     // borra la configuración por app que el otro guardó (B.3).
-    const newConfig = {
-      ...existingConfig,
-      panel_ui: mergePanelUiByAppType(existingConfig.panel_ui, dto.panel_ui),
-    };
-
-    if (existing) {
-      await this.prisma.user_settings.update({
-        where: { user_id: userId },
-        data: { config: newConfig, updated_at: new Date() },
-      });
-    } else {
-      await this.prisma.user_settings.create({
-        data: {
-          user_id: userId,
-          app_type: 'STORE_ADMIN',
-          config: newConfig,
-        },
-      });
-    }
+    await changeUserConfig(
+      this.prisma,
+      userId,
+      (config) => ({
+        ...config,
+        panel_ui: mergePanelUiByAppType(config.panel_ui, dto.panel_ui),
+      }),
+      { app_type: 'STORE_ADMIN' },
+    );
 
     return this.findOne(userId);
   }
@@ -786,36 +771,21 @@ export class StoreUserManagementService {
     // Verify user belongs to this store (404 si no pertenece).
     await this.findOne(userId);
 
-    const existing = await this.prisma.user_settings.findFirst({
-      where: { user_id: userId },
-    });
-
-    const existingConfig = (existing?.config as Record<string, any>) || {};
-    const newConfig = {
-      ...existingConfig,
-      carrier_tariff: {
-        mode: dto.mode,
-        amount: dto.amount,
-        currency: 'COP',
-      },
-    };
-
-    if (existing) {
-      await this.prisma.user_settings.update({
-        where: { user_id: userId },
-        data: { config: newConfig, updated_at: new Date() },
-      });
-    } else {
-      // Legacy sin user_settings: crear con app_type carrier (STORE_DELIVERY),
-      // coherente con que la tarifa es propia del rol de reparto.
-      await this.prisma.user_settings.create({
-        data: {
-          user_id: userId,
-          app_type: 'STORE_DELIVERY',
-          config: newConfig,
+    // Legacy sin user_settings: se crea con app_type carrier (STORE_DELIVERY),
+    // coherente con que la tarifa es propia del rol de reparto.
+    await changeUserConfig(
+      this.prisma,
+      userId,
+      (config) => ({
+        ...config,
+        carrier_tariff: {
+          mode: dto.mode,
+          amount: dto.amount,
+          currency: 'COP',
         },
-      });
-    }
+      }),
+      { app_type: 'STORE_DELIVERY' },
+    );
 
     return this.findOne(userId);
   }

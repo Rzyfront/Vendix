@@ -11,9 +11,10 @@ describe('IntendedPlanService', () => {
   const prisma: any = {
     user_settings: {
       findUnique: jest.fn(),
-      update: jest.fn(),
-      create: jest.fn(),
+      upsert: jest.fn(),
     },
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn(),
     users: { findUnique: jest.fn() },
     stores: { findMany: jest.fn() },
     subscription_plans: { findFirst: jest.fn() },
@@ -24,9 +25,8 @@ describe('IntendedPlanService', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    prisma.user_settings.update.mockImplementation(async ({ data }: any) => ({
-      config: data.config,
-    }));
+    prisma.user_settings.upsert.mockImplementation(async ({ update }: any) => update);
+    prisma.$transaction.mockImplementation((run: (tx: any) => any) => run(prisma));
     // Any active plan resolves to its own code; ids resolve to 'emprendedor'.
     prisma.subscription_plans.findFirst.mockImplementation(
       async ({ where }: any) => {
@@ -62,8 +62,8 @@ describe('IntendedPlanService', () => {
       billing_cycle: 'annual',
       source: 'pricing',
     });
-    const data = prisma.user_settings.update.mock.calls[0][0].data;
-    expect(prisma.user_settings.update.mock.calls[0][0].where).toEqual({
+    const data = prisma.user_settings.upsert.mock.calls[0][0].update;
+    expect(prisma.user_settings.upsert.mock.calls[0][0].where).toEqual({
       user_id: 7,
     });
     expect(data.config.panel_ui).toEqual({ a: true });
@@ -118,13 +118,10 @@ describe('IntendedPlanService', () => {
 
   it('save creates the user_settings row when missing', async () => {
     prisma.user_settings.findUnique.mockResolvedValue(null);
-    prisma.user_settings.create.mockImplementation(async ({ data }: any) => ({
-      config: data.config,
-    }));
     await service.save(7, { plan: 'pro' });
-    expect(prisma.user_settings.create.mock.calls[0][0].data.user_id).toBe(7);
+    expect(prisma.user_settings.upsert.mock.calls[0][0].create.user_id).toBe(7);
     expect(
-      prisma.user_settings.create.mock.calls[0][0].data.config.intended_plan
+      prisma.user_settings.upsert.mock.calls[0][0].create.config.intended_plan
         .plan,
     ).toBe('pro');
   });
@@ -137,8 +134,7 @@ describe('IntendedPlanService', () => {
     expect(prisma.subscription_plans.findFirst.mock.calls[0][0].where.state).toBe(
       'active',
     );
-    expect(prisma.user_settings.update).not.toHaveBeenCalled();
-    expect(prisma.user_settings.create).not.toHaveBeenCalled();
+    expect(prisma.user_settings.upsert).not.toHaveBeenCalled();
   });
 
   it('save stores the canonical plan code when the browser sends a plan id', async () => {
@@ -146,7 +142,7 @@ describe('IntendedPlanService', () => {
     const res = await service.save(7, { plan: '12' });
     expect(res.plan).toBe('emprendedor');
     expect(
-      prisma.user_settings.update.mock.calls[0][0].data.config.intended_plan.plan,
+      prisma.user_settings.upsert.mock.calls[0][0].update.config.intended_plan.plan,
     ).toBe('emprendedor');
   });
 
@@ -166,7 +162,7 @@ describe('IntendedPlanService', () => {
     const invoiceWhere = prisma.subscription_invoices.findFirst.mock.calls[0][0].where;
     expect(invoiceWhere.state).toBe('paid');
     expect(invoiceWhere.store_subscription.store.organization_id).toBe(3);
-    expect(prisma.user_settings.update.mock.calls[0][0].data.config).toEqual({
+    expect(prisma.user_settings.upsert.mock.calls[0][0].update.config).toEqual({
       panel_ui: { a: 1 },
     });
   });
@@ -204,7 +200,7 @@ describe('IntendedPlanService', () => {
       where.state === 'pending_payment' ? { id: 1 } : null,
     );
     await expect(service.get(7)).resolves.toEqual(intent);
-    expect(prisma.user_settings.update).not.toHaveBeenCalled();
+    expect(prisma.user_settings.upsert).not.toHaveBeenCalled();
   });
 
   it('get returns the intent when younger than 7 days', async () => {
@@ -242,7 +238,7 @@ describe('IntendedPlanService', () => {
       config: { panel_ui: { a: 1 }, intended_plan: { plan: 'pro' } },
     });
     await service.clear(7);
-    expect(prisma.user_settings.update.mock.calls[0][0].data.config).toEqual({
+    expect(prisma.user_settings.upsert.mock.calls[0][0].update.config).toEqual({
       panel_ui: { a: 1 },
     });
   });
@@ -250,7 +246,7 @@ describe('IntendedPlanService', () => {
   it('clear is a no-op when there is no intent', async () => {
     prisma.user_settings.findUnique.mockResolvedValue({ config: {} });
     await service.clear(7);
-    expect(prisma.user_settings.update).not.toHaveBeenCalled();
+    expect(prisma.user_settings.upsert).not.toHaveBeenCalled();
   });
   describe('listPurchaseStores', () => {
     it('lists the owner organization active stores with the last used (main_store_id) first', async () => {
