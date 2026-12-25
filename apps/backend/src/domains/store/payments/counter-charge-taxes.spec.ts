@@ -59,6 +59,7 @@ describe('cobro de mostrador con impuesto por línea', () => {
         customer_id: 10,
         subtotal_amount: 100000,
         tax_amount: 8000,
+        grand_total: 108000,
         stores: { organization_id: 2 },
         order_items: [{ total_price: 100000, quantity: 1, tax_amount_item: 8000, order_item_taxes: [tax] }],
       },

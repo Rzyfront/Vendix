@@ -646,6 +646,99 @@ describeDestructiveE2E(
       });
     });
 
+    describe('cobrar en el POS una orden ya creada', () => {
+      const savedOrder = (tax: number) =>
+        db.orders.create({
+          data: {
+            store_id: storeId,
+            customer_id: customerId,
+            order_number: `ADO-${run}-${tax}-${Math.random().toString(36).slice(2, 8)}`,
+            state: 'created',
+            subtotal_amount: PRICE,
+            tax_amount: tax,
+            grand_total: PRICE + tax,
+            currency: 'COP',
+            order_items: {
+              create: [
+                {
+                  product_name: 'Clase',
+                  quantity: 1,
+                  unit_price: PRICE,
+                  total_price: PRICE,
+                  tax_amount_item: tax,
+                  updated_at: new Date(),
+                  ...(tax && {
+                    order_item_taxes: {
+                      create: [
+                        {
+                          tax_name: 'IVA 19%',
+                          tax_rate: 0.19,
+                          tax_amount: tax,
+                          tax_type: 'iva' as const,
+                        },
+                      ],
+                    },
+                  }),
+                },
+              ],
+            },
+          },
+        });
+      const charge = async (orderId: number, method: number, amount: number) => {
+        await asStaff(() =>
+          payments.processPayment(
+            {
+              orderId,
+              customerId,
+              amount,
+              currency: 'COP',
+              storePaymentMethodId: method,
+              storeId,
+            } as any,
+            { id: userId, store_id: storeId },
+          ),
+        );
+        await settle();
+      };
+
+      it.each([
+        ['datáfono', () => terminalId, 'payment.received.bank', 0],
+        ['datáfono', () => terminalId, 'payment.received.bank', TAX],
+        ['efectivo', () => cashId, 'payment.received.cash', TAX],
+      ])(
+        'con %s: un solo asiento por lo cobrado',
+        async (_label, method, moneyKey, tax) => {
+          const order = await savedOrder(tax);
+          await charge(order.id, method(), PRICE + tax);
+          const entries = await book(order.id);
+          expect(entries).toHaveLength(1);
+          expect(entries[0]).toMatchObject({ status: 'posted', balanced: true });
+          expect(entries[0].lines).toEqual(
+            [
+              `${await codeOf(moneyKey)} D ${PRICE + tax}`,
+              `${await codeOf('payment.received.revenue')} C ${PRICE}`,
+              ...(tax
+                ? [`${await codeOf('payment.received.iva_payable')} C ${tax}`]
+                : []),
+            ].sort(),
+          );
+        },
+      );
+
+      it('en dos abonos: cada asiento lleva su parte y juntos suman la venta', async () => {
+        const order = await savedOrder(TAX);
+        await charge(order.id, terminalId, 59_500);
+        await charge(order.id, cashId, 59_500);
+        const revenue = await codeOf('payment.received.revenue');
+        const iva = await codeOf('payment.received.iva_payable');
+        const half = [`${revenue} C 50000`, `${iva} C 9500`];
+        expect((await book(order.id)).map((e) => e.lines)).toEqual([
+          [`${await codeOf('payment.received.bank')} D 59500`, ...half].sort(),
+          [`${await codeOf('payment.received.cash')} D 59500`, ...half].sort(),
+        ]);
+      });
+    });
+
     it('dos equipos a la vez: un solo cobro, un período y un asiento', async () => {
       const membership = await newMembership(plainPlanId);
       const clicks = await Promise.allSettled([

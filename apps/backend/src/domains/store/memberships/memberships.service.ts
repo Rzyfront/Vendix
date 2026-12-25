@@ -43,8 +43,8 @@ const RELEASE_LOCK_SCRIPT =
  * Renewal delegates the charge to `PaymentsService.processPaymentWithOrder`
  * (which creates an order and processes payment); the accounting entry is
  * inherited from the `payment.received` event — NOT re-implemented here. That
- * charge does not announce itself, so every renewal confirmed at the counter
- * announces it (`announceCounterPayment`), with or without tax. On a
+ * charge is asked not to announce itself: every confirmed renewal, whatever
+ * its method, announces it here (`announceCounterPayment`). On a
  * confirmed charge the period is extended one cycle and status set to `active`.
  *
  * Payment invariant (fix H3): a membership is BORN `pending_payment` with a
@@ -541,10 +541,18 @@ export class MembershipsService {
   async renew(id: number, dto: RenewMembershipDto, user: any) {
     const lockKey = `membership-renewal:${this.requireStoreId()}:${id}`;
     const owner = randomUUID();
-    if (
-      (await this.redis.set(lockKey, owner, 'PX', RENEWAL_LOCK_MS, 'NX')) !==
-      'OK'
-    ) {
+    const turn = await this.redis
+      .set(lockKey, owner, 'PX', RENEWAL_LOCK_MS, 'NX')
+      .catch((error) => {
+        this.logger.error(
+          `renew: lock of membership ${id} not taken: ${String(error)}`,
+        );
+        throw new VendixHttpException(
+          ErrorCodes.SYS_BUSY_001,
+          'No se cobró: el sistema no está disponible en este momento. Intenta de nuevo en unos segundos.',
+        );
+      });
+    if (turn !== 'OK') {
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
         'Esta membresía se está cobrando en otro equipo. Espera un momento y actualiza la página.',
@@ -663,28 +671,27 @@ export class MembershipsService {
     const paymentResult: any = await this.paymentsService.processPaymentWithOrder(
       payload as any,
       user,
-      ...(charge
-        ? [
+      {
+        announcedByCaller: true,
+        ...(charge && {
+          lineTaxes: [
             {
-              lineTaxes: [
+              final_unit_price: charge.total,
+              order_item_taxes: [
                 {
-                  final_unit_price: charge.total,
-                  order_item_taxes: [
-                    {
-                      tax_rate_id: charge.row.tax_rate_id,
-                      tax_name: charge.row.name,
-                      tax_rate: charge.row.rate,
-                      tax_amount: charge.tax,
-                      tax_type: charge.row.tax_type,
-                      is_compound: false,
-                      is_inclusive: charge.row.is_inclusive,
-                    },
-                  ],
+                  tax_rate_id: charge.row.tax_rate_id,
+                  tax_name: charge.row.name,
+                  tax_rate: charge.row.rate,
+                  tax_amount: charge.tax,
+                  tax_type: charge.row.tax_type,
+                  is_compound: false,
+                  is_inclusive: charge.row.is_inclusive,
                 },
               ],
             },
-          ]
-        : []),
+          ],
+        }),
+      },
     );
 
     const status: string | undefined = paymentResult?.data?.status;

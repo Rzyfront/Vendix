@@ -94,7 +94,7 @@ describe('renovar un plan', () => {
     const t = setup({});
     await renew(t, amount);
     const args = t.payments.processPaymentWithOrder.mock.calls[0];
-    expect(args).toHaveLength(2);
+    expect(args[2]).toEqual({ announcedByCaller: true });
     expect(args[0]).toMatchObject({ amount: charged });
     expect(args[0].items).toEqual([
       {
@@ -195,6 +195,16 @@ describe('renovar un plan', () => {
       await expect(from(t, null)).rejects.toThrow('sin caja');
       expect(t.redis.keys.size).toBe(0);
       expect(await from(t, null)).toMatchObject({ renewed: true });
+    });
+
+    it('sin Redis no cobra y lo dice en español', async () => {
+      const t = setup({});
+      t.redis.set.mockRejectedValue(new Error('Connection is closed.'));
+      await expect(from(t)).rejects.toMatchObject({
+        status: 503,
+        message: expect.stringContaining('No se cobró'),
+      });
+      expect(t.payments.processPaymentWithOrder).not.toHaveBeenCalled();
     });
 
     it('si no se puede soltar el turno, el cobro hecho no se responde como error', async () => {
