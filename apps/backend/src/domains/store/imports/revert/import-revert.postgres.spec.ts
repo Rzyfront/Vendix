@@ -33,6 +33,7 @@ import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from './import-revert-interrupted';
 import { ImportRevertRunner } from './import-revert.runner';
+import { PosteriorActivityProbe } from './posterior-activity.probe';
 import {
   ImportRevertEngine,
   ImportRevertQueuePort,
@@ -266,6 +267,16 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     await inStore(who, () => service.start(job.public_id, request));
     const { data, id } = queue.jobs[queue.jobs.length - 1];
     return inStore(who, () => runner.execute(data, id));
+  }
+  /** Doubles in this graph, like the costing method above: the real ones write the cost of the product. */
+  function realCosting(): void {
+    const global = app.get(GlobalPrismaService, { strict: false });
+    const scope = { getOperatingScope: async () => 'STORE' };
+    const adjustments = (registry.require('inventory_adjustments') as any).adjustments;
+    const costing = new CostingService(prisma, global, scope as any);
+    jest.replaceProperty(adjustments, 'costingService', costing);
+    jest.replaceProperty(adjustments, 'costingMethodResolver', new CostingMethodResolverService(global));
+    jest.replaceProperty(adjustments.stockLevelManager, 'costingService', costing);
   }
   const failure = async (promise: Promise<unknown>): Promise<any> =>
     promise.then(
@@ -511,6 +522,11 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await itemsOf(job)).toEqual(before);
     expect(await undo(a, job, { scope: 'all', retry: 'blocked' })).toBe('reverted');
     expect(await reasons()).toEqual({});
+    // The end of the undo stays written: the bar and its counts (§13.1).
+    const { stage_progress } = await runOf(job);
+    expect(stage_progress.filter((s: any) => s.stage === 'revert')).toEqual([
+      expect.objectContaining({ status: 'done', message: 'Deshecho', done: seen.preview.to_revert, total: seen.preview.to_revert }),
+    ]);
     expect(await shown(a, 'products', rows)).toBe(0);
   });
 
@@ -533,24 +549,83 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       ],
       'initial_stock',
     );
-    // Doubles in this graph, like the costing method above: the real ones write the cost of the product.
-    const global = app.get(GlobalPrismaService, { strict: false });
-    const scope = { getOperatingScope: async () => 'STORE' };
-    const adjustments = (registry.require('inventory_adjustments') as any).adjustments;
-    const costing = new CostingService(prisma, global, scope as any);
-    jest.replaceProperty(adjustments, 'costingService', costing);
-    jest.replaceProperty(adjustments, 'costingMethodResolver', new CostingMethodResolverService(global));
-    jest.replaceProperty(adjustments.stockLevelManager, 'costingService', costing);
+    realCosting();
     expect(await load(who, job)).toBe('completed');
     const cost = async () => Number((await db().products.findUniqueOrThrow({ where: { id: product.id } })).cost_price);
     expect(await cost()).not.toBe(5);
     const items = await db().import_run_items.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
     const chosen: ImportRevertRequest = { scope: 'items', item_ids: [Number(items[0].id)] };
+    // One item reads the costs of the columns it wrote, also what the others wrote on them, and of no more.
+    await db().import_run_effects.create({
+      data: {
+        run_id: job.run_id, store_id: who.store_id, organization_id: who.organization_id, item_id: items[1].id,
+        kind: 'cost_price_change', ref_table: 'products', ref_id: 2_000_000_000, value_before: 1, value_after: 1, compensated_by_ref_id: 1,
+      },
+    });
+    const probe = await PosteriorActivityProbe.open([{ ...items[0], id: Number(items[0].id) } as any], { tx: db(), now: new Date() });
+    const read = async (list?: number[]) =>
+      (await probe!.loadCostEffects(list?.map((i) => ({ id: Number(items[i].id) }) as any)))
+        .filter((e) => e.ref_table === 'products')
+        .map((e) => [e.item_id, e.ref_id]);
+    const chain = items.map((i: any) => [Number(i.id), product.id]);
+    expect(await read([0])).toEqual(chain);
+    expect(await read([1])).toEqual([...chain, [Number(items[1].id), 2_000_000_000]]);
+    expect(await read()).toEqual(await read([1]));
+    expect(await read([])).toEqual([]);
     expect((await preview(who, job, chosen)).preview).toMatchObject({
       to_revert: 2, blocked_total: 0, dragged: [{ target: 'inventory_adjustments', count: 1 }],
     });
     expect(await undo(who, job, chosen)).toBe('reverted');
     expect(await cost()).toBe(5);
+  });
+
+  it('a store that asks for approval: requested, approved and tried again, the stock goes out once (SP21)', async () => {
+    const who = await createStore('G');
+    const tenant = { organization_id: who.organization_id, store_id: who.store_id };
+    const tag = uid();
+    const product = await db().products.create({
+      data: { store_id: who.store_id, name: `Base ${tag}`, slug: `base-${tag}`, sku: `G-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
+    });
+    const job = await createRun(who, 'inventory_adjustments', [{ sku: `G-${tag}`, quantity: 10, unit_cost: 10 }], 'initial_stock');
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const stock = async () => {
+      const levels = await db().stock_levels.findMany({ where: { product_id: product.id } });
+      return levels.reduce((sum: number, l: any) => sum + Number(l.quantity_on_hand), 0);
+    };
+    expect(await stock()).toBe(10);
+
+    // A published flow governs the adjustments from now on.
+    await db().stores.update({ where: { id: who.store_id }, data: { industries: ['administration'] } });
+    const definition = await db().workflow_definitions.create({
+      data: { ...tenant, key: `govern-${tag}`, created_by_user_id: who.user_id, name: 'Aprobar ajustes', status: 'active' },
+    });
+    const version = await db().workflow_versions.create({
+      data: {
+        store_id: who.store_id, definition_id: definition.id, version: 1, published_by_user_id: who.user_id,
+        schema_version: 'vendix.workflow/v1', definition_hash: 'b'.repeat(64),
+        definition: { governs: { operation: 'inventory_adjustment.create', min_amount: 0 } },
+      },
+    });
+    await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
+
+    expect((await preview(who, job)).preview).toMatchObject({ to_revert: 0, blocked_total: 1, approval: { required: 1, requested: 0 } });
+    expect(await undo(who, job)).toBe('completed');
+    expect((await itemsOf(job)).map((i) => i.revert_reason)).toEqual(['approval_required']);
+    expect(await inStore(who, () => service.requestApproval(job.public_id))).toMatchObject({ required: 1, pending: 1 });
+    // Asked, not approved yet: still nothing goes out.
+    expect(await undo(who, job, { scope: 'all', retry: 'blocked' })).toBe('completed');
+    expect(await stock()).toBe(10);
+
+    const gates = () => db().workflow_approval_gates.findMany({ where: { store_id: who.store_id } });
+    expect(await gates()).toHaveLength(1);
+    await db().workflow_approval_gates.updateMany({ where: { store_id: who.store_id }, data: { status: 'approved' } });
+    expect((await preview(who, job, { scope: 'all', retry: 'blocked' })).preview).toMatchObject({ to_revert: 1, blocked_total: 0 });
+    expect(await undo(who, job, { scope: 'all', retry: 'blocked' })).toBe('reverted');
+    expect(await stock()).toBe(0);
+    expect(await db().inventory_adjustments.count({ where: { product_id: product.id } })).toBe(2);
+    expect((await gates()).map((g: any) => [g.status, g.consumed_at !== null])).toEqual([['approved', true]]);
+    expect((await failure(undo(who, job))).getStatus()).toBe(409);
   });
 
   it('another store neither sees nor undoes the run', async () => {
@@ -562,6 +637,17 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     }
     expect(await runOf(job)).toMatchObject({ status: 'completed' });
     expect(await shown(a, 'suppliers', rows)).toBe(3);
+  });
+
+  it('«Continuar» after an undo that stopped: the bar of the load is not hidden by the failed one of the undo', async () => {
+    const job = await createRun(a, 'suppliers', suppliers(uid()));
+    const bar = (stage: string, status: string) => ({ stage, phase: stage, status, unit: 'rows', done: 0, total: 3 }) as any;
+    await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'applying' } });
+    const saved = await new ImportApplyRepository().saveProgress(
+      db(), a.store_id, job.run_id, 'applying', [bar('reading', 'done'), bar('revert', 'failed')], bar('apply', 'running'),
+    );
+    expect(saved.map((s) => s.stage)).toEqual(['reading', 'apply']);
+    expect((await runOf(job)).stage_progress).toEqual(saved);
   });
 
   it('a serialization conflict with another connection retries the item and undoes it once', async () => {
