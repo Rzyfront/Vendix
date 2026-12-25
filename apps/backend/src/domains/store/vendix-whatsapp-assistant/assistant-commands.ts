@@ -8,6 +8,9 @@ export type AssistantCommand =
   | { kind: 'stores'; page: number; name?: string }
   | { kind: 'choose_store'; store_id: number }
   | { kind: 'query'; query: FixedQueryKey }
+  | { kind: 'approve'; id: number }
+  | { kind: 'discard'; id: number }
+  | { kind: 'transfer'; id: number }
   | { kind: 'ask'; question: string };
 
 export const CHOICE = {
@@ -16,6 +19,9 @@ export const CHOICE = {
   stores: (page = 1) => `wa:stores:${page}`,
   store: (id: number) => `wa:store:${id}`,
   query: (key: FixedQueryKey) => `wa:query:${key}`,
+  approve: (id: number) => `wa:approve:${id}`,
+  discard: (id: number) => `wa:discard:${id}`,
+  transfer: (id: number) => `wa:transfer:${id}`,
 };
 
 const QUERY_KEYS: FixedQueryKey[] = ['sales', 'low_stock', 'cash', 'payments', 'orders'];
@@ -69,11 +75,21 @@ export function readCommand(text: string): AssistantCommand {
   return { kind: 'ask', question: text.trim() };
 }
 
+/** Con un cambio esperando, esto no es una pregunta: se aprueba con el botón. */
+export function soundsLikeApproval(text: string): boolean {
+  return /^(si|ok|dale|listo|hagale|apruebo|aprobar|aprobado|aprueba|confirmo|confirmar|confirmado|si (apruebo|confirmo))$/.test(
+    normalizeText(text),
+  );
+}
+
+/** Solo un valor: «150.000», «$ 150.000 pesos». */
+export const looksLikeAmount = (text: string): boolean => /^\s*\$?[\s\d.,']*\d[\s.,']*(?:pesos|cop)?\.?\s*$/i.test(text);
+
 /** `null`: una opción que este chat no conoce. */
 export function readChoice(id: string): AssistantCommand | null {
   if (id === CHOICE.menu) return { kind: 'menu' };
   if (id === CHOICE.support) return { kind: 'support' };
-  const [, scope, value] = /^wa:(stores|store|query):(\w+)$/.exec(id) ?? [];
+  const [, scope, value] = /^wa:(stores|store|query|approve|discard|transfer):(\w+)$/.exec(id) ?? [];
   if (scope === 'query') {
     const query = QUERY_KEYS.find((key) => key === value);
     return query ? { kind: 'query', query } : null;
@@ -81,5 +97,6 @@ export function readChoice(id: string): AssistantCommand | null {
   const number = /^\d{1,9}$/.test(value ?? '') ? Number(value) : 0;
   if (number < 1) return null;
   if (scope === 'stores') return { kind: 'stores', page: number };
+  if (scope === 'approve' || scope === 'discard' || scope === 'transfer') return { kind: scope, id: number };
   return scope === 'store' ? { kind: 'choose_store', store_id: number } : null;
 }

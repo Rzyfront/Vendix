@@ -298,6 +298,23 @@ export type PlannedOrderLine = {
   source: ServerLinePriceSource | 'custom_client' | 'preserved_snapshot';
 };
 
+/** Renglón simple para `OrdersService.quoteLines`. */
+export interface OrderLineToQuote {
+  product_id: number | null;
+  product_variant_id: number | null;
+  quantity: number;
+  unit_price: number;
+  total_price: number;
+  tax_rate: number | null;
+}
+
+export interface OrderLinesQuote {
+  /** `total` lleva los impuestos incluidos; el precio va por cada `price_unit_quantity`. */
+  lines: { total: number; tax: number; price_unit_quantity: number }[];
+  shipping: number;
+  total: number;
+}
+
 /** Fila previa de `order_items` con su desglose, candidata a conservarse. */
 type PersistedOrderLineSnapshot = {
   product_id: number | null;
@@ -4719,6 +4736,75 @@ export class OrdersService {
     if (continuesInNewOrder(payments)) {
       throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NEW_ORDER_001);
     }
+  }
+
+  /**
+   * QUI-1380 — lo que cobraría `create` (sin `order_id`) o `updateOrderItems`
+   * (con él) por estos renglones, con el mismo plan de precios e impuestos y
+   * sin guardar nada. Solo para renglones simples, sin tarifa, peso ni reserva.
+   * Igual que `updateOrderItems` sin `discount_amount`, no conserva descuento
+   * ni propina: quien llama debe descartar antes esas órdenes.
+   * `null`: la orden no es de esta tienda.
+   */
+  async quoteLines(
+    lines: OrderLineToQuote[],
+    order_id?: number,
+  ): Promise<OrderLinesQuote | null> {
+    const order =
+      order_id === undefined
+        ? null
+        : await this.prisma.orders.findFirst({
+            where: { id: order_id },
+            select: {
+              shipping_cost: true,
+              order_items: { include: { order_item_taxes: true } },
+            },
+          });
+    if (order_id !== undefined && !order) return null;
+    // `normalizePriceUnitLines` corrige sobre la misma línea.
+    const items = lines.map((line) => ({ ...line }));
+    const { priceUnitByIndex } = await normalizePriceUnitLines(
+      this.prisma as any,
+      items,
+    );
+    const product_ids = [
+      ...new Set(
+        items
+          .map(({ product_id }) => product_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+    const rates =
+      product_ids.length > 0
+        ? await this.resolveLineTaxesForOrder(product_ids)
+        : new Map<number, ResolvedLineTax[]>();
+    const shelf = await this.resolveCatalogShelfPrices(items, rates);
+    const persisted = [
+      ...((order?.order_items ?? []) as unknown as PersistedOrderLineSnapshot[]),
+    ];
+    const planned = items.map(
+      (item, index) =>
+        this.preservePersistedOrderLine(item, priceUnitByIndex[index], persisted) ??
+        this.planServerOrderLine(
+          item,
+          priceUnitByIndex[index],
+          rates,
+          new Map(),
+          shelf.get(index),
+          'orders.quoteLines',
+        ),
+    );
+    const { subtotal, tax } = this.sumPlannedOrderLines(planned);
+    const shipping = roundMoney(Number(order?.shipping_cost ?? 0));
+    return {
+      lines: planned.map((line, index) => ({
+        total: roundMoney(line.total_price + line.line_tax_total),
+        tax: line.line_tax_total,
+        price_unit_quantity: priceUnitByIndex[index] ?? 1,
+      })),
+      shipping,
+      total: Math.max(0, roundMoney(subtotal + tax + shipping)),
+    };
   }
 
   async updateOrderItems(id: number, dto: UpdateOrderItemsDto) {
