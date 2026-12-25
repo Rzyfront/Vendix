@@ -95,7 +95,7 @@ export class VendixWhatsappApprovalsService {
     const known = withKnownMethod(proposal.tool, proposal.arguments);
     if (!known) {
       return done(
-        'Falta el medio de pago. Pídelo otra vez diciendo si fue en efectivo, por transferencia o con cheque.',
+        'Falta el medio de pago o no lo reconozco. Pídelo otra vez diciendo si fue en efectivo, por transferencia, con tarjeta o con cheque.',
         store.id,
       );
     }
@@ -483,12 +483,28 @@ export class VendixWhatsappApprovalsService {
       return { status: 'applied', text: `✅ ${summary ? this.plain(summary) : 'Listo, el cambio quedó aplicado.'}` };
     }
     const detail = typeof data.error === 'string' ? ` ${this.plain(data.error)}` : '';
+    if (result.effect_status === 'not_applied' && (await this.approvedWithoutReceiving(row.action, args))) {
+      return { status: 'unknown', text: `La compra quedó aprobada, pero la mercancía no se recibió.${detail}` };
+    }
     return result.effect_status === 'not_applied'
       ? { status: 'failed', text: `No se aplicó nada.${detail}` }
       : {
           status: 'unknown',
           text: `No pude confirmar si quedó. Revísalo en Vendix antes de pedirlo otra vez.${detail}`,
         };
+  }
+
+  /**
+   * «Aprobar y recibir» son dos pasos: si falla el segundo, el primero ya quedó.
+   * El resumen exigía un borrador, así que «aprobada» viene de este intento.
+   */
+  private async approvedWithoutReceiving(action: string, args: Record<string, unknown>): Promise<boolean> {
+    if (action !== 'approve_receive_purchase_order' || args.action !== 'approve_and_receive') return false;
+    const order = await this.store_prisma.purchase_orders.findFirst({
+      where: { id: Number(args.purchase_order_id) },
+      select: { status: true },
+    });
+    return order?.status === 'approved';
   }
 
   /** Igual que al aprobar en la web: actividad de Vex y cupo. Nunca lanza. */

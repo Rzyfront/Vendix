@@ -9,6 +9,7 @@ import {
   approvableTools,
   changeAmount,
   describeChange,
+  isApprovable,
   readAmount,
 } from './approval-changes';
 import {
@@ -65,6 +66,11 @@ describe('qué se aprueba por WhatsApp (T3.3)', () => {
     expect(Object.keys(SHOWN_ARGS).sort()).toEqual(Object.keys(APPROVABLE_CHANGES).sort());
   });
 
+  it('no ofrece vender y cobrar en un paso: esa venta queda sin impuestos ni asiento', () => {
+    expect(isApprovable(catalog, 'create_pos_payment')).toBe(false);
+    expect(['create_order', 'pay_order'].every((name) => isApprovable(catalog, name))).toBe(true);
+  });
+
   it('cada lectura de la lista existe y solo lee', () => {
     const names = [...CONSULT_TOOL_NAMES, ...APPROVAL_READ_TOOL_NAMES];
     expect(consultTools(catalog, APPROVAL_READ_TOOL_NAMES)).toEqual(names);
@@ -109,17 +115,40 @@ describe('de cuánto es el cambio', () => {
     }
   });
 
-  it('cancelar una orden pide lo pagado, no el total, y sin pagos no pide nada', async () => {
-    const paid = (total_paid: string | null) =>
-      ({ orders: { findFirst: async () => ({ total_paid }) } }) as unknown as AmountReader;
-    expect(await changeAmount('cancel_order', { order_id: 1 }, preview(), paid('30000.00'))).toEqual({
-      needed: true,
-      value: 30000,
-      label: 'Pagado en la orden',
+  describe('cancelar una orden', () => {
+    const sale = (order: object, abonos: object[] = []) =>
+      ({
+        orders: { findFirst: async () => ({ total_paid: '0', payments: [], refunds: [], ...order }) },
+        accounts_receivable: { findMany: async () => [{ ar_payments: abonos }] },
+      }) as unknown as AmountReader;
+    const payment = (over: object = {}) => ({ id: 1, state: 'succeeded', amount: '100000.00', withheld_amount: null, gateway_response: null, ...over });
+    const refund = (over: object = {}) => ({ state: 'completed', amount: '40000', payment_id: 1, ar_payment_id: null, notes: null, ...over });
+    const abono = (over: object = {}) => ({ payment_id: null, amount: '30000', refunds: null, ...over });
+    const toCancel = (db: AmountReader) => changeAmount('cancel_order', { order_id: 1 }, preview(), db);
+
+    it.each<[string, AmountReader, number]>([
+      ['los pagos recibidos, aunque el saldo guardado diga 0', sale({ payments: [payment()] }), 100000],
+      ['lo pagado sin lo que ya se devolvió', sale({ payments: [payment({ state: 'partially_refunded' })], refunds: [refund()] }), 60000],
+      ['los abonos de cartera', sale({ payment_form: '2' }, [abono()]), 30000],
+      ['un abono hecho con un pago, una sola vez', sale({ payments: [payment()] }, [abono({ payment_id: 1 })]), 100000],
+      [
+        'solo el abono que no se ha devuelto',
+        sale({ refunds: [refund({ payment_id: null, ar_payment_id: 9 })] }, [abono({ refunds: { state: 'completed' } }), abono({ amount: '5000' })]),
+        5000,
+      ],
+    ])('pide escribir %s', async (_case, db, value) => {
+      expect(await toCancel(db)).toEqual({ needed: true, value, label: 'Pagado en la orden' });
     });
-    expect(await changeAmount('cancel_order', { order_id: 1 }, preview(), paid('0'))).toEqual({ needed: false });
-    const missing = { orders: { findFirst: async () => null } } as unknown as AmountReader;
-    expect(await changeAmount('cancel_order', { order_id: 1 }, preview(), missing)).toMatchObject({ value: null });
+
+    it('sin dinero recibido no pide nada', async () => {
+      expect(await toCancel(sale({}))).toEqual({ needed: false });
+      expect(await toCancel(sale({ total_paid: '100000', payments: [payment({ state: 'pending' }), payment({ state: 'cancelled' })] }))).toEqual({ needed: false });
+    });
+
+    it('si la orden no es de la tienda, no se sabe cuánto', async () => {
+      const missing = { orders: { findFirst: async () => null } } as unknown as AmountReader;
+      expect(await toCancel(missing)).toMatchObject({ value: null });
+    });
   });
 
   it('recibir una compra pide lo que llega con impuestos; solo aprobarla, su total', async () => {
@@ -209,10 +238,13 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
       findFirst: async () => ({
         order_number: 'ORD-9',
         grand_total: '100000',
-        total_paid: '30000',
+        total_paid: '0',
+        payments: [{ id: 1, state: 'succeeded', amount: '30000', withheld_amount: null, gateway_response: null }],
+        refunds: [],
         order_items: [{ id: 4, product_name: 'Café' }],
       }),
     },
+    accounts_receivable: { findMany: async () => [] },
     store_payment_methods: {
       findFirst: async ({ where }: any) =>
         where.id === 3
@@ -300,17 +332,26 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
     const shown = preview({ changes: [change('items', '2× Otro', '2× Café')] });
     const items = [
       { product_id: 1, product_variant_id: 2, product_name: 'Otro', quantity: 2, unit_price: 5000, tax_rate: 0.19 },
-      { product_name: 'Empaque', quantity: 1, unit_price: 500, notes: 'de regalo' },
+      { product_name: 'Empaque', quantity: 1, unit_price: 500, tax_rate: 0.05, notes: 'de regalo' },
     ];
     expect(await lines('manage_order_items', { order_id: 1, items }, shown)).toEqual([
       'Hoy tiene: 2× Café',
       'Total de la orden ORD-9: $100.000',
       'Ya pagado: $30.000',
       'Queda así:',
-      '2 × Café (Talla M) a $5.000 = $10.000 · impuesto 19 %',
-      '1 × Empaque (sin producto del catálogo) a $500 = $500 · de regalo',
+      // La tasa del catálogo la pone Vendix: la que mandó la IA no se muestra.
+      '2 × Café (Talla M) a $5.000 = $10.000',
+      '1 × Empaque (sin producto del catálogo) a $500 = $500 · impuesto 5 % · de regalo',
       'Suman: $10.500, más los impuestos y el envío que apliquen',
     ]);
+  });
+
+  it('cancelar: lo pagado sale de los pagos y reemplaza el aviso de la herramienta', async () => {
+    const shown = preview({ target: 'Cancelar orden ORD-9', message: 'La orden ya tiene 10 pagados.' });
+    const details = await changeDetails('cancel_order', { order_id: 1 }, shown, db, pesos);
+    expect(describeChange(shown, details!, writing)).toBe(
+      'Cancelar orden ORD-9\n• Total de la orden ORD-9: $100.000\n• Ya pagado: $30.000\n• Al cancelar se devuelve lo pagado',
+    );
   });
 
   it('recepción: precio de venta nuevo, margen y factura del proveedor', async () => {
@@ -337,30 +378,6 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
   it('devolución: qué pasa con la mercancía', async () => {
     const items = [{ order_item_id: 4, quantity: 1, inventory_action: 'write_off', location_id: 2 }];
     expect(await lines('refund_order', { order_id: 1, items })).toEqual(['1 × Café: se da de baja, en Bodega']);
-  });
-
-  it('vender y cobrar a un cliente nuevo se puede aprobar: su correo sale recortado', async () => {
-    const args = {
-      mode: 'new_order',
-      amount: 10000,
-      store_payment_method_id: 3,
-      items: [{ product_id: 1, product_name: 'Café', quantity: 2, unit_price: 5000, total_price: 10000 }],
-      customer_name: 'Ana',
-      customer_email: 'ana@gmail.com',
-      customer_phone: '3001234567',
-    };
-    const shown = preview({
-      target: 'Cobro $10000 — nueva orden para Ana vía cash',
-      changes: [change('customer', 'Ana <ana@gmail.com>'), change('amount', '$10000 COP'), change('method', 'cash')],
-    });
-    const details = await changeDetails('create_pos_payment', args, shown, db, pesos);
-    const body = describeChange(shown, details!, writing)!;
-    expect(body).toBe(
-      'Cobro $10.000 — nueva orden para Ana vía efectivo\n• amount: $10.000 COP\n' +
-        '• 2 × Café a $5.000 = $10.000\n• Suman: $10.000, más los impuestos y el envío que apliquen\n' +
-        '• Medio de pago: Contado (efectivo)\n• Cliente: Ana\n• Correo: an…@gmail.com\n• Celular: termina en 4567',
-    );
-    expect(isHidden(safeReply(body))).toBe(false);
   });
 
   it('una devolución de $10.000.000 o más se muestra con su formato y no se rechaza', () => {
@@ -403,11 +420,11 @@ describe('el medio de pago de un abono', () => {
     expect(method('Transferencia bancaria')).toBe('bank_transfer');
     expect(method('cheque', 'pay_payable')).toBe('check');
     expect(method('efectivo', 'record_po_payment')).toBe('cash');
-    expect(method('Nequi')).toBe('Nequi');
+    for (const said of ['Nequi', 'tarjeta débito', 'Banco Caja Social', 'QR de Bancolombia']) expect(method(said)).toBe(said);
   });
 
-  it('si falta o está mezclado, hay que preguntarlo', () => {
-    for (const said of [undefined, '', ' ', 'efectivo y Nequi']) expect(method(said)).toBeNull();
+  it('si falta, no se reconoce o puede ser efectivo, hay que preguntarlo', () => {
+    for (const said of [undefined, '', ' ', 'efectivo y Nequi', 'caja', 'plata', 'de la caja', 'plata por Nequi', 'como siempre']) expect(method(said)).toBeNull();
   });
 
   it('no toca otros cambios', () => {

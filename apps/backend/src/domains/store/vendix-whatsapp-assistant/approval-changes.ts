@@ -1,11 +1,11 @@
 import type { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import type { ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
 import type { StorePrismaService } from '../../../prisma/services/store-prisma.service';
-import { type ChangeDetails, type Money, receivedValue } from './approval-details';
+import { type ChangeDetails, MESSAGE, type Money, paidInOrder, receivedValue } from './approval-details';
 
 type Args = Record<string, unknown>;
 /** Lo que se lee de la tienda en contexto para saber de cuánto es el cambio. */
-export type AmountReader = Pick<StorePrismaService, 'orders' | 'invoices' | 'expenses' | 'purchase_orders'>;
+export type AmountReader = Pick<StorePrismaService, 'orders' | 'accounts_receivable' | 'invoices' | 'expenses' | 'purchase_orders'>;
 /** Un valor con otro nombre, o `NO_AMOUNT` si esta vez no mueve dinero. */
 type Labeled = { value: unknown; label: string };
 type AmountRule = (args: Args, preview: ToolPreview, db: AmountReader) => unknown;
@@ -35,6 +35,9 @@ const invoice_total: AmountRule = async ({ invoice_id }, _preview, db) =>
  * certificados y configuración fiscal, contabilidad, suscripción de Vendix,
  * flujos, lotes, documentos adjuntos y todo lo que pide una sesión abierta
  * (`write_endpoint`, `call_endpoint`, tareas).
+ *
+ * Tampoco está `create_pos_payment`: vende sin impuestos y su cobro no llega a
+ * contabilidad. Se vende con `create_order` y se cobra con `pay_order`.
  */
 export const APPROVABLE_CHANGES: Readonly<Record<string, AmountRule | null>> = {
   // Productos y precios.
@@ -62,13 +65,11 @@ export const APPROVABLE_CHANGES: Readonly<Record<string, AmountRule | null>> = {
   convert_quotation_to_order: NO_AMOUNT,
   // Cancelar devuelve lo cobrado; sin pagos no mueve dinero.
   cancel_order: async ({ order_id }, _preview, db) => {
-    const order = await db.orders.findFirst({ where: { id: Number(order_id) }, select: { total_paid: true } });
-    if (!order) return undefined;
-    const paid = Number(order.total_paid ?? 0);
+    const paid = await paidInOrder(Number(order_id), db);
+    if (paid === null) return undefined;
     return paid > 0 ? { value: paid, label: 'Pagado en la orden' } : NO_AMOUNT;
   },
   // Cobros y devoluciones.
-  create_pos_payment: from_args('amount'),
   pay_order: (_args, preview) => {
     const balance = preview.changes.find((change) => change.field === 'saldo');
     return balance && Number(balance.from) - Number(balance.to);
@@ -291,7 +292,7 @@ export function describeChange(
     lines.push(`• ${change.label}: ${before ? `${before} → ` : ''}${after || 'vacío'}`);
   }
   lines.push(...details.map((detail) => `• ${detail}`));
-  if (preview.message) lines.push(plainText(preview.message, writing));
+  if (preview.message && !hides.includes(MESSAGE)) lines.push(plainText(preview.message, writing));
   if (preview.fiscalResponsibility) {
     lines.push('Es un cambio fiscal o contable: quien lo aprueba responde por él.');
   }

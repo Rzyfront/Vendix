@@ -16,6 +16,9 @@ import {
   ASSISTANT_QUESTIONS_PER_HOUR,
   VENDIX_WHATSAPP_SETTINGS_KEY,
 } from '../../../vendix-whatsapp/vendix-whatsapp.constants';
+import { CashPaymentProcessor } from '../payments/processors/cash/cash.processor';
+import { PaymentGatewayService } from '../payments/services/payment-gateway.service';
+import { PaymentValidatorService } from '../payments/services/payment-validator.service';
 import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
 import { ApprovalReply, VendixWhatsappApprovalsService } from './approvals.service';
 import { changeAmount } from './approval-changes';
@@ -156,6 +159,49 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     handler: async () => {
       paid('orden');
       return JSON.stringify({ success: true, summary: 'Cobré la orden.' });
+    },
+  } as never);
+  tools.register({
+    name: 'cancel_order',
+    domain: 'orders',
+    description: 'x',
+    requiredPermissions: ['store:expenses:create'],
+    requiresConfirmation: true,
+    parameters: { type: 'object', properties: { order_id: { type: 'number' }, reason: { type: 'string' } } },
+    // Como la real: su aviso sale de `total_paid`.
+    preview: async ({ order_id }: any) => {
+      const order = await scoped.orders.findFirst({ where: { id: order_id } });
+      return {
+        status: 'ok',
+        target: `Cancelar orden ${order.order_number}`,
+        changes: [],
+        message: `La orden ya tiene ${Number(order.total_paid)} pagados.`,
+      };
+    },
+    handler: async () => {
+      paid('cancelada');
+      return JSON.stringify({ success: true, summary: 'Cancelé la orden.' });
+    },
+  } as never);
+  tools.register({
+    name: 'approve_receive_purchase_order',
+    domain: 'purchasing',
+    description: 'x',
+    requiredPermissions: ['store:expenses:create'],
+    requiresConfirmation: true,
+    parameters: {
+      type: 'object',
+      properties: { purchase_order_id: { type: 'number' }, action: { type: 'string' }, items: { type: 'array' } },
+    },
+    preview: async () => ({
+      status: 'ok',
+      target: 'Compra',
+      changes: [{ field: 'reception', label: 'Recepción', from: null, to: 'Café: 2u' }],
+    }),
+    // Como la real cuando la mercancía se rechaza: la aprobación ya quedó.
+    handler: async ({ purchase_order_id }: any) => {
+      await db.purchase_orders.update({ where: { id: purchase_order_id }, data: { status: 'approved' } });
+      return JSON.stringify({ error: 'Falta la variante.', next_step: 'x', code: 'PO_VARIANT_001' });
     },
   } as never);
   const assertVexAccess = jest.fn();
@@ -808,9 +854,76 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       expect(paid).toHaveBeenCalledWith(50_000, 'cash');
     });
 
+    it('cancelar una orden cobrada exige escribir lo pagado, aunque su saldo guardado diga 0', async () => {
+      const order = await sell(norte, 100_000, { state: 'created', currency: 'COP' });
+      await db.order_items.create({
+        data: { order_id: order.id, product_id: product, product_name: 'Café', quantity: 1, unit_price: 100_000, total_price: 100_000 } as never,
+      });
+      const system = await db.system_payment_methods.create({
+        data: { name: `wa3-${++sequence}-${run}`, display_name: 'Efectivo', type: 'cash', provider: 'x' } as never,
+      });
+      const method = await db.store_payment_methods.create({
+        data: { store_id: norte, system_payment_method_id: system.id, display_name: 'Efectivo', state: 'enabled' },
+      });
+      // El cobro real de Vex y del POS sobre una orden existente.
+      const gateway = new PaymentGatewayService(scoped, new PaymentValidatorService(scoped), {} as never);
+      gateway.registerProcessor('cash', new CashPaymentProcessor({ enabled: true } as never));
+      const context = await access.context(laura, norte);
+      await RequestContextService.runIsolated(context!, () =>
+        gateway.processPayment({
+          orderId: order.id,
+          storeId: norte,
+          amount: 100_000,
+          currency: 'COP',
+          storePaymentMethodId: method.id,
+        } as never),
+      );
+      expect(await db.orders.findUniqueOrThrow({ where: { id: order.id } })).toMatchObject({ state: 'processing' });
+
+      vexProposes('cancel_order', { order_id: order.id, reason: 'Se arrepintió' });
+      const asked = await say('cancela esa orden');
+      expect(asked.body).toContain('• Ya pagado: $100.000');
+      expect(asked.body).toContain('Pagado en la orden: *$100.000*');
+      expect(asked.body).not.toContain('La orden ya tiene');
+      expect((await tap(button(asked, 'Aprobar'))).body).toContain('Escribe el valor para aprobar: *$100.000*');
+      expect(paid).not.toHaveBeenCalled();
+      expect((await say('100.000')).body).toBe('✅ Cancelé la orden.');
+      expect(paid).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la compra se aprueba y no se recibe, lo dice', async () => {
+      const supplier = await db.suppliers.create({
+        data: { organization_id: org, store_id: norte, name: 'Proveedor', code: `P${++sequence}` } as never,
+      });
+      const location = await db.inventory_locations.create({
+        data: { organization_id: org, store_id: norte, name: 'Bodega', code: `B${++sequence}`, type: 'warehouse' } as never,
+      });
+      const { id } = await db.purchase_orders.create({
+        data: {
+          organization_id: org,
+          supplier_id: supplier.id,
+          location_id: location.id,
+          order_number: `OC${++sequence}`,
+          total_amount: 20_000,
+          purchase_order_items: { create: { product_id: product, quantity_ordered: 2, unit_cost: 10_000 } },
+        } as never,
+      });
+      const line = await db.purchase_order_items.findFirstOrThrow({ where: { purchase_order_id: id } });
+      vexProposes('approve_receive_purchase_order', {
+        purchase_order_id: id,
+        action: 'approve_and_receive',
+        items: [{ id: line.id, quantity_received: 2 }],
+      });
+      await tap(button(await say('aprueba y recibe esa compra'), 'Aprobar'));
+      expect((await say('20.000')).body).toBe(
+        'La compra quedó aprobada, pero la mercancía no se recibió. Falta la variante.',
+      );
+      expect((await last()).status).toBe('unknown');
+    });
+
     it('un abono sin medio no se puede aprobar', async () => {
       vexProposes('collect_receivable', { receivable_id: 1, amount: 50_000 });
-      expect((await say('Juan me abonó 50 mil')).body).toContain('Falta el medio de pago.');
+      expect((await say('Juan me abonó 50 mil')).body).toContain('Falta el medio de pago');
       expect(await db.platform_whatsapp_approvals.count({ where: { user_id: laura } })).toBe(0);
     });
 

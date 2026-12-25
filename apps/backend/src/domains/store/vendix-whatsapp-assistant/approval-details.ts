@@ -1,6 +1,7 @@
 import { APPROVED_STATE_ARG, type ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import type { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { retainedMoney } from '../orders/shared/emptied-order.util';
 import { normalizeText } from './assistant-commands';
 
 type Args = Record<string, unknown>;
@@ -9,6 +10,7 @@ export type Money = (value: number) => string;
 export type DetailReader = Pick<
   StorePrismaService,
   | 'orders'
+  | 'accounts_receivable'
   | 'products'
   | 'product_variants'
   | 'purchase_orders'
@@ -247,22 +249,6 @@ export const SHOWN_ARGS: Readonly<Record<string, Readonly<Record<string, ArgRule
     reason: text('Motivo', 'motivo'),
     kitchenDisposition: text('Lo que ya salió de cocina'),
   },
-  create_pos_payment: {
-    mode: TOLD,
-    order_id: DETAIL,
-    amount: money('Monto'),
-    currency: text('Moneda', 'amount'),
-    store_payment_method_id: DETAIL,
-    'items[].product_id': DETAIL,
-    'items[].product_variant_id': DETAIL,
-    'items[].product_name': DETAIL,
-    'items[].quantity': DETAIL,
-    'items[].unit_price': DETAIL,
-    'items[].total_price': DETAIL,
-    customer_email: masked('Correo'),
-    customer_name: text('Cliente'),
-    customer_phone: masked('Celular'),
-  },
   pay_order: {
     order_id: TOLD,
     store_payment_method_id: DETAIL,
@@ -407,6 +393,8 @@ export function givenArgs(args: Args, rules: Readonly<Record<string, ArgRule>>):
   return found;
 }
 
+/** En `hides`: el aviso final de la herramienta, que otra línea reemplaza. */
+export const MESSAGE = 'message';
 export interface ChangeDetails {
   /** Datos del resumen de la herramienta que estas líneas reemplazan. */
   hides: string[];
@@ -562,7 +550,8 @@ async function orderLines(args: Args, { db, money }: DetailContext): Promise<str
     const product = number(item.product_id);
     const variant = number(item.product_variant_id);
     const name = product === null ? `${plain(item.product_name)} (sin producto del catálogo)` : products.get(product);
-    const rate = number(item.tax_rate);
+    // Con producto del catálogo Vendix usa su impuesto, no la tasa que mande la IA.
+    const rate = product === null ? number(item.tax_rate) : null;
     return [
       `${plain(quantity)} × ${name}${variant === null ? '' : ` (${variants.get(variant)})`} a ${money(price)} = ${money(total)}`,
       ...(rate === null ? [] : [`impuesto ${plain(rate * 100)} %`]),
@@ -585,16 +574,52 @@ async function paymentMethod(id: unknown, db: DetailReader): Promise<string> {
   return type === 'cash' && !/efectivo/i.test(name) ? `${name} (efectivo)` : name;
 }
 
+/**
+ * Lo pagado que sigue en la tienda, con la misma regla que al cancelar: los
+ * pagos recibidos y los abonos de cartera, menos lo ya devuelto. No se lee
+ * `orders.total_paid`, que un cobro del POS o de Vex puede dejar en 0. `null`:
+ * la orden no es de esta tienda.
+ */
+export async function paidInOrder(
+  id: number,
+  db: Pick<StorePrismaService, 'orders' | 'accounts_receivable'>,
+): Promise<number | null> {
+  const order = await db.orders.findFirst({
+    where: { id },
+    select: {
+      payments: { select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true } },
+      refunds: { select: { state: true, amount: true, payment_id: true, ar_payment_id: true, notes: true } },
+    },
+  });
+  if (!order) return null;
+  const receivables = await db.accounts_receivable.findMany({
+    where: { source_id: id, source_type: { in: ['credit_sale', 'order'] } },
+    select: { ar_payments: { select: { payment_id: true, amount: true, refunds: { select: { state: true } } } } },
+  });
+  const own = new Set(order.payments.map((payment) => payment.id));
+  const cartera_abonos = receivables
+    .flatMap(({ ar_payments }) => ar_payments)
+    .filter(({ payment_id }) => payment_id === null || !own.has(payment_id))
+    // Un abono devuelto ya no está pagado; por eso su devolución no se resta otra vez.
+    .filter(({ refunds }) => !refunds || ['failed', 'cancelled'].includes(refunds.state))
+    .reduce((sum, { amount }) => sum + Number(amount), 0);
+  return retainedMoney({
+    payments: order.payments,
+    refunds: order.refunds.filter(({ ar_payment_id }) => ar_payment_id === null),
+    cartera_abonos,
+  }).toNumber();
+}
+
 async function orderTotals(id: unknown, { db, money }: DetailContext): Promise<string[]> {
   const order = must(
     await db.orders.findFirst({
       where: { id: must(number(id)) },
-      select: { order_number: true, grand_total: true, total_paid: true },
+      select: { order_number: true, grand_total: true },
     }),
   );
   return [
     `Total de la orden ${order.order_number}: ${money(Number(order.grand_total))}`,
-    `Ya pagado: ${money(Number(order.total_paid ?? 0))}`,
+    `Ya pagado: ${money(must(await paidInOrder(Number(id), db)))}`,
   ];
 }
 
@@ -680,19 +705,16 @@ const DETAILS: Record<string, Detail> = {
     return { lines: [`Total de la cotización: ${money(Number(quotation.grand_total))}`] };
   },
 
-  cancel_order: async ({ order_id }, context) => ({ lines: await orderTotals(order_id, context) }),
-
-  create_invoice_from_order: async ({ order_id }, context) => ({ lines: await orderTotals(order_id, context) }),
-
-  create_pos_payment: async (args, context) => ({
-    hides: ['order', 'customer', 'items', 'method'],
+  cancel_order: async ({ order_id }, context) => ({
+    // Su aviso repite lo pagado, leído de un saldo que puede estar sin actualizar.
+    hides: [MESSAGE],
     lines: [
-      ...(args.mode === 'existing_order'
-        ? await orderTotals(args.order_id, context)
-        : await orderLines(args, context)),
-      `Medio de pago: ${await paymentMethod(args.store_payment_method_id, context.db)}`,
+      ...(await orderTotals(order_id, context)),
+      ...((await paidInOrder(Number(order_id), context.db)) ? ['Al cancelar se devuelve lo pagado'] : []),
     ],
   }),
+
+  create_invoice_from_order: async ({ order_id }, context) => ({ lines: await orderTotals(order_id, context) }),
 
   pay_order: async ({ store_payment_method_id, payment_type }, { db }) => ({
     hides: ['metodo'],
@@ -836,10 +858,15 @@ const METHODS: [RegExp, string][] = [
   [/^(?:por |con )?(?:bank transfer|transferencia(?: bancaria)?|transfer|consignacion(?: bancaria)?)$/, 'bank_transfer'],
   [/^(?:en |con )?(?:check|cheque)$/, 'check'],
 ];
+/** «caja», «plata»: puede ser efectivo, y así escrito no entraría a la caja. */
+const MAYBE_CASH = /\b(?:efectivo|cash|contado|caja(?! social)|plata|dinero|billetes?)\b/;
+/** Medios que no son efectivo y quedan como la persona los dijo. */
+const OTHER_METHODS =
+  /\b(?:transferencia|transfer|consignacion|cheque|check|tarjeta|card|datafono|voucher|nequi|daviplata|bre b|llave|pse|qr|wompi|paypal|stripe|efecty|giro|banco|bancolombia|davivienda|bbva|colpatria|itau|falabella|caja social|av villas|nubank|nu|lulo)\b/;
 
 /**
  * El medio con el nombre que Vendix reconoce: solo `cash` entra a la caja.
- * `null`: falta, o mezcla efectivo con otra cosa, y hay que preguntarlo.
+ * `null`: falta, no se reconoce o puede ser efectivo, y hay que preguntarlo.
  */
 export function withKnownMethod(action: string, args: Args): Args | null {
   if (!FREE_METHOD.includes(action)) return args;
@@ -847,5 +874,5 @@ export function withKnownMethod(action: string, args: Args): Args | null {
   if (!said) return null;
   const known = METHODS.find(([pattern]) => pattern.test(said));
   if (known) return { ...args, payment_method: known[1] };
-  return /\b(?:efectivo|cash|contado)\b/.test(said) ? null : args;
+  return OTHER_METHODS.test(said) && !MAYBE_CASH.test(said) ? args : null;
 }
