@@ -2,7 +2,7 @@ import {Component, inject, signal, computed, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe, NgClass } from '@angular/common';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import {
   ButtonComponent,
   IconComponent,
@@ -19,6 +19,7 @@ import {
   JournalEntry,
   ReconciliationMatch,
 } from '../../interfaces/accounting.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 type BankFilter = 'all' | 'unmatched' | 'matched';
 type AccountingFilter = 'all' | 'unmatched' | 'matched';
@@ -282,9 +283,9 @@ type AccountingFilter = 'all' | 'unmatched' | 'matched';
   `,
 })
 export class ReconciliationWorkspaceComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
   private route = inject(ActivatedRoute);
-  private router = inject(Router);
   private reconciliationService = inject(BankReconciliationService);
   private accountingService = inject(AccountingService);
   private dialogService = inject(DialogService);
@@ -476,7 +477,7 @@ export class ReconciliationWorkspaceComponent {
   }
 
   goBack(): void {
-    this.router.navigate(['/store/accounting/bank-reconciliation/reconciliations']);
+    this.panelHistory.back('/admin/accounting/bank-reconciliation/reconciliations');
   }
 
   getStatusLabel(status: string): string {

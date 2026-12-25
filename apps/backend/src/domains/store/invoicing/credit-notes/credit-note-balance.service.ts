@@ -93,6 +93,7 @@ const BALANCE_INVOICE_SELECT = {
   dian_status: true,
   related_invoice_id: true,
   refund_id: true,
+  refund_answers: { select: { refund_id: true, is_included: true } },
   subtotal_amount: true,
   discount_amount: true,
   tax_amount: true,
@@ -141,6 +142,8 @@ export interface CreditedLine {
 export interface CreditedNote {
   credit_note_id: number;
   refund_id: number | null;
+  /** Nota manual: ¿incluye cada reembolso por el que se preguntó? (QUI-1370). */
+  refund_answers?: ReadonlyMap<number, boolean>;
   lines: Map<number, { quantity: Prisma.Decimal; total: Prisma.Decimal }>;
 }
 
@@ -328,6 +331,9 @@ export class CreditNoteBalanceService {
         const entry = byNote.get(note.id) ?? {
           credit_note_id: note.id,
           refund_id: note.refund_id ?? null,
+          refund_answers: new Map(
+            (note.refund_answers ?? []).map((row) => [row.refund_id, row.is_included]),
+          ),
           lines: new Map(),
         };
         const current = entry.lines.get(sourceItemId) ?? { quantity: ZERO, total: ZERO };

@@ -33,6 +33,7 @@ import { OrgInventoryService } from '../../../inventory/services/org-inventory.s
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { PopPreBulkModalComponent } from '../../../../store/inventory/pop/components/pop-prebulk-modal.component';
 import { PreBulkData } from '../../../../store/inventory/pop/interfaces/pop-cart.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 interface StockOption {
@@ -91,14 +92,14 @@ interface CartLine {
       <header
         class="sticky top-0 z-10 bg-background py-2 md:py-4 mb-2 flex items-center gap-2"
       >
-        <a
-          routerLink="/admin/purchase-orders"
-          [queryParams]="listParams"
+        <button
+          type="button"
+          (click)="panelHistory.back('/admin/purchase-orders', { queryParams: listParams })"
           class="text-sm text-text-secondary hover:underline flex items-center gap-1"
         >
           <app-icon name="arrow-left" [size]="16" />
           Volver
-        </a>
+        </button>
         <h1
           class="text-lg md:text-2xl font-semibold text-text-primary ml-2"
         >
@@ -684,6 +685,7 @@ interface CartLine {
   `,
 })
 export class OrgPurchaseOrderCreateComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private readonly authFacade = inject(AuthFacade);
   private readonly service = inject(OrgPurchaseOrdersService);
   /** Búsqueda con la que se dejó el listado, para «Volver» y «Cancelar». */

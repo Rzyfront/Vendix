@@ -55,6 +55,7 @@ import {
   validateAdvancedOrder,
 } from '../advanced/transfer-advanced';
 import { TRANSFER_ADVANCED_API } from '../advanced/transfer-advanced-api';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 /**
@@ -87,6 +88,7 @@ import { ListUrlStateService } from '../../../../../../shared/services/list-url-
   templateUrl: './transfer-advanced-page.component.html',
 })
 export class TransferAdvancedPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
@@ -637,7 +639,11 @@ export class TransferAdvancedPageComponent {
   }
 
   onHeaderAction(id: string): void {
-    if (id === 'back') this.goToList();
+    if (id === 'back') {
+      this.panelHistory.back(this.api.listRoute, {
+        queryParams: this.listUrl.returnParams(this.api.listRoute),
+      });
+    }
     if (id === 'draft') this.saveDraft();
     if (id === 'submit') this.submit();
   }

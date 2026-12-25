@@ -1,3 +1,4 @@
+import { PanelHistoryService } from '../../services/panel-history.service';
 import { Component, NO_ERRORS_SCHEMA, computed, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -186,9 +187,11 @@ describe('FiscalActivationWizardComponent (F5 asistente permisivo)', () => {
     fixture.detectChanges();
     const finish = button(fixture, 'Finalizar activación');
     expect(finish.disabled).toBeFalse();
+    const markFinished = spyOn(TestBed.inject(PanelHistoryService), 'finish');
     await fixture.componentInstance.finish();
     expect(StepState.submit).toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith(['/admin/fiscal']);
+    expect(markFinished).toHaveBeenCalledBefore(navigate);
   });
 
   it('A1: sin áreas elegidas el botón de avanzar queda deshabilitado', () => {

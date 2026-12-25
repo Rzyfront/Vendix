@@ -4,7 +4,7 @@ import {Component,
   computed,
   DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { DatePipe } from '@angular/common';
 import {
   ReactiveFormsModule,
@@ -40,6 +40,7 @@ import {
   ScrollableTab,
   BadgeVariant} from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'vendix-session-detail',
@@ -63,9 +64,9 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
   templateUrl: './session-detail.component.html',
   styleUrls: ['./session-detail.component.scss']})
 export class SessionDetailComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
 private route = inject(ActivatedRoute);
-  private router = inject(Router);
   private fb = inject(FormBuilder);
   private accounting_service = inject(AccountingService);
   private toast_service = inject(ToastService);
@@ -739,7 +740,7 @@ private route = inject(ActivatedRoute);
 
   // ── Helpers ────────────────────────────────────────────────────
   goBack(): void {
-    this.router.navigate(['/store/accounting/consolidation']);
+    this.panelHistory.back('/admin/accounting/consolidation');
   }
 
   getStatusLabel(): string {

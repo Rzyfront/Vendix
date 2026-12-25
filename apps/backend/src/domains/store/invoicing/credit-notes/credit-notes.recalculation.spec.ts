@@ -120,7 +120,7 @@ function setup(parent: Record<string, unknown> = sourceInvoice()) {
   let lastCreatedData: Record<string, unknown> | null = null;
   let nextItemId = 9001;
   prisma.invoices.findFirst.mockImplementation(async ({ where }: { where?: { id?: number } }) => {
-    if ('refund_id' in (where ?? {})) return null;
+    if ('refund_id' in (where ?? {}) || 'refund_answers' in (where ?? {})) return null;
     if (where?.id === parent.id) return parent;
     return {
       ...(lastCreatedData ?? {}),

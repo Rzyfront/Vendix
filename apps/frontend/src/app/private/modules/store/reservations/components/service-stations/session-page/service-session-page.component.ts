@@ -74,6 +74,7 @@ import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, merge
 import { storeWallTimeToIso } from '../service-stations-time.util';
 import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from '../service-session-progress.util';
 import { Actions } from '@ngrx/effects';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
@@ -213,6 +214,7 @@ function toCents(value: number | string | null | undefined): number {
 export class ServiceSessionPageComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly http = inject(HttpClient);
   private readonly destroyRef = inject(DestroyRef);
   private readonly actions = inject(Actions);
@@ -1249,7 +1251,7 @@ export class ServiceSessionPageComponent {
             });
           }
           this.toast.success('Atención finalizada con éxito.');
-          void this.router.navigate([STATIONS_ROUTE]);
+          this.leaveFinished();
         },
         error: (error: unknown) => {
           this.saving.set(false);
@@ -1260,15 +1262,21 @@ export class ServiceSessionPageComponent {
       });
   }
 
+  /** The session ended: «Atrás» must not reopen it (QUI-1374). */
+  private leaveFinished(): void {
+    this.panelHistory.finish();
+    void this.router.navigate([STATIONS_ROUTE]);
+  }
+
   /** S4: the deposit settled the account and the session was closed: same ending as a normal close. */
   onDepositCoveredClose(): void {
     this.toast.success('Atención finalizada con éxito.');
-    void this.router.navigate([STATIONS_ROUTE]);
+    this.leaveFinished();
   }
 
   /** S5: the session was cancelled: back to the stations page. */
   onSessionCancelled(): void {
-    void this.router.navigate([STATIONS_ROUTE]);
+    this.leaveFinished();
   }
 
   closeLeavingBalance(): void {
@@ -1283,7 +1291,7 @@ export class ServiceSessionPageComponent {
           this.saving.set(false);
           this.showCloseDialog.set(false);
           this.toast.success('Atención cerrada. La cuenta quedó por cobrar.');
-          void this.router.navigate([STATIONS_ROUTE]);
+          this.leaveFinished();
         },
         error: (error: unknown) => {
           this.saving.set(false);
