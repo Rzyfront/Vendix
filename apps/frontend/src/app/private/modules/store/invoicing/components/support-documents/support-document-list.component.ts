@@ -442,6 +442,8 @@ export class SupportDocumentListComponent {
       badge: true,
       badgeConfig: {
         type: 'custom',
+        colorFn: (status: string, row?: SupportDocumentRow) =>
+          supportNotReceived(status, row?.dian_status) ? 'var(--color-warning)' : null,
         colorMap: {
           draft: 'var(--color-text-muted)',
           validated: 'var(--color-info)',
@@ -471,7 +473,7 @@ export class SupportDocumentListComponent {
         sent: 'var(--color-info)',
         accepted: 'var(--color-success)',
         rejected: 'var(--color-error)',
-        [NOT_RECEIVED]: 'var(--color-error)',
+        [NOT_RECEIVED]: 'var(--color-warning)',
         cancelled: 'var(--color-text-muted)',
         voided: 'var(--color-warning)',
       },

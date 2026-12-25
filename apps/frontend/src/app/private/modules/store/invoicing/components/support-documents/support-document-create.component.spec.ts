@@ -1,7 +1,7 @@
 import { Component, input, output, provideZonelessChangeDetection } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { SupportDocumentCreateComponent } from './support-document-create.component';
 import { SupportDocumentService } from '../../services/support-document.service';
@@ -399,6 +399,25 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
 
     expect(c.effectiveMissing().map((m) => m.code)).toEqual(['DUE_DATE_REQUIRED']);
     expect(c.submitDisabled()).toBeTrue();
+  });
+
+  it('no deja crear hasta saber si el documento se envía al guardarlo', () => {
+    const f = setup(null, null);
+    const c = f.componentInstance as unknown as {
+      optionsLoading(): boolean;
+      form: SupportDocumentCreateComponent['form'];
+    };
+    expect(c.optionsLoading()).toBeFalse();
+
+    const pending = new Subject<unknown>();
+    service.getFormOptions.and.returnValue(pending);
+    c.form.controls['issue_date'].setValue('2026-12-01');
+    f.detectChanges();
+    expect(c.optionsLoading()).toBeTrue();
+    expect(f.componentInstance.submitDisabled()).toBeTrue();
+
+    pending.error(new Error('sin red'));
+    expect(c.optionsLoading()).toBeFalse();
   });
 
   it('reuses the same client_request_id when the user retries after an error', () => {

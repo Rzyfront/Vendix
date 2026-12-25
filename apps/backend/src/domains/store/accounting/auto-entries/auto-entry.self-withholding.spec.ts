@@ -501,6 +501,63 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
     );
   });
 
+  describe('documento soporte: impuesto al consumo y cuenta castigada (QUI-1382)', () => {
+    const post = async (over: Record<string, unknown>) => {
+      const { service, create } = build();
+      await service.onSupportDocumentAccepted({
+        invoice_id: 8,
+        organization_id: 1,
+        store_id: 2,
+        subtotal: 1000,
+        tax_amount: 0,
+        total: 1000,
+        ...over,
+      } as any);
+      const lines = ((create.mock.calls[0][0] as any).lines as any[]).filter(Boolean);
+      const net = (key: string) => {
+        const code = DEFAULT_ACCOUNT_MAPPINGS[key].code;
+        return lines
+          .filter((l) => l.account_code === code)
+          .reduce((sum, l) => sum + l.debit_amount - l.credit_amount, 0);
+      };
+      expect(lines.reduce((sum, l) => sum + l.debit_amount - l.credit_amount, 0)).toBe(0);
+      return net;
+    };
+    const taxes = {
+      tax_amount: 270,
+      total: 1270,
+      tax_breakdown: [
+        { tax_type: 'iva', tax_amount: 190 },
+        { tax_type: 'inc', tax_amount: 80 },
+      ],
+    };
+
+    it.each([
+      ['el documento', false, 1],
+      ['la nota', true, -1],
+    ])('%s lleva solo el IVA a descontable y el INC al gasto', async (_n, is_adjustment_note, sign) => {
+      const net = await post({ ...taxes, is_adjustment_note });
+      expect(net('support_document.accepted.vat_deductible')).toBe(190 * sign);
+      expect(net('support_document.accepted.expense')).toBe(1080 * sign);
+    });
+
+    it('la nota sobre una deuda castigada revierte el ingreso, no Proveedores otra vez', async () => {
+      const net = await post({
+        withholding_amount: 40,
+        is_adjustment_note: true,
+        written_off_amount: 960,
+      });
+      expect(net('support_document.accepted.accounts_payable')).toBe(0);
+      expect(net('ap.write_off.other_income')).toBe(960);
+    });
+
+    it('si se había abonado antes del castigo, solo lo castigado va contra el ingreso', async () => {
+      const net = await post({ is_adjustment_note: true, written_off_amount: 600 });
+      expect(net('support_document.accepted.accounts_payable')).toBe(400);
+      expect(net('ap.write_off.other_income')).toBe(600);
+    });
+  });
+
   it('las llaves de autorretención tienen cuenta por defecto y significado del sistema', () => {
     for (const type of ['retefuente', 'reteiva', 'reteica']) {
       for (const key of [

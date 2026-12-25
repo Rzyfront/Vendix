@@ -210,14 +210,18 @@ export function adjustPayable(
   status: string;
   /** Lo ya pagado de más: queda a favor de la tienda. */
   in_favor: Prisma.Decimal;
+  /** Parte que baja una deuda ya castigada: su asiento ya la sacó de Proveedores. */
+  written_off: Prisma.Decimal;
 } {
   const zero = new Prisma.Decimal(0);
   const cut = dec(reduction);
+  const is_written_off = payable.status === 'written_off';
   const balance = Prisma.Decimal.max(zero, dec(payable.balance).minus(cut));
   return {
     original_amount: Prisma.Decimal.max(zero, dec(payable.original_amount).minus(cut)),
     balance,
-    status: balance.isZero() ? 'paid' : payable.status,
+    status: balance.isZero() && !is_written_off ? 'paid' : payable.status,
     in_favor: Prisma.Decimal.max(zero, cut.minus(dec(payable.balance))),
+    written_off: is_written_off ? dec(payable.balance).minus(balance) : zero,
   };
 }

@@ -93,6 +93,8 @@ describe('SupportDocumentListComponent — OC de origen, proveedor y colores (QU
     const column = list.columns.find((col) => col.key === 'status');
     expect(column?.transform?.('rejected', row)).toBe('No recibido');
     expect(column?.transform?.('rejected', { ...row, dian_status: 'rejected' })).toBe('Rechazado');
+    expect(column?.badgeConfig?.colorFn?.('rejected', row)).toBe('var(--color-warning)');
+    expect(column?.badgeConfig?.colorFn?.('rejected', { ...row, dian_status: 'rejected' })).toBeNull();
 
     service.list.and.returnValue(of({ data: [row], meta: { total: 1 } }));
     list.load();

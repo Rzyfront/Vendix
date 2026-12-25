@@ -6609,17 +6609,29 @@ export class AutoEntryService {
     is_adjustment_note?: boolean;
     /** Expense account chosen on the document; empty uses the mapping. */
     expense_account_code?: string | null;
+    tax_breakdown?: TaxBreakdownItem[];
+    /** Part of the note that lowers a payable already written off. */
+    written_off_amount?: number;
   }) {
     // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
     data = {
       ...data,
       withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
     };
+    // Only IVA is deductible, as in the VAT return: any other tax of the purchase
+    // (INC) is part of its cost.
+    const other_taxes = (data.tax_breakdown ?? [])
+      .filter((item) => item.tax_type !== 'iva')
+      .reduce((sum, item) => sum + Number(item.tax_amount || 0), 0);
+    const deductible_vat = Math.max(
+      0,
+      roundCents(Number(data.tax_amount || 0) - other_taxes),
+    );
     // The stored subtotal is already net of line discounts: the base comes from
     // the total so the entry balances with and without them.
     const purchase_base = Math.max(
       0,
-      roundCents(Number(data.total || 0) - Number(data.tax_amount || 0)),
+      roundCents(Number(data.total || 0) - deductible_vat),
     );
     const debit = (amount: number): [number, number] =>
       data.is_adjustment_note ? [0, amount] : [amount, 0];
@@ -6641,7 +6653,14 @@ export class AutoEntryService {
     const withholding = has_breakdown
       ? breakdown_total
       : Math.max(0, Number(data.withholding_amount || 0));
-    const accounts_payable = Math.max(0, Number(data.total || 0) - withholding);
+    const net_payable = Math.max(0, Number(data.total || 0) - withholding);
+    // The write-off already took this part out of the supplier payable and into
+    // income: the note takes it back from that income, not from the payable again.
+    const written_off = Math.min(
+      net_payable,
+      Math.max(0, Number(data.written_off_amount || 0)),
+    );
+    const accounts_payable = roundCents(net_payable - written_off);
     const lines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveEntityOrMappingLine({
         org_id: data.organization_id,
@@ -6655,22 +6674,38 @@ export class AutoEntryService {
         store_id: data.store_id,
         source_id: data.invoice_id,
       }),
-      this.resolveAccountLine(
-        data.organization_id,
-        'support_document.accepted.accounts_payable',
-        'Accounts Payable',
-        ...credit(accounts_payable),
-        data.store_id,
-      ),
+      ...(accounts_payable > 0 || written_off === 0
+        ? [
+            this.resolveAccountLine(
+              data.organization_id,
+              'support_document.accepted.accounts_payable',
+              'Accounts Payable',
+              ...credit(accounts_payable),
+              data.store_id,
+            ),
+          ]
+        : []),
     ]);
 
-    if (data.tax_amount > 0) {
+    if (written_off > 0) {
+      lines.push(
+        await this.resolveAccountLine(
+          data.organization_id,
+          'ap.write_off.other_income',
+          'Otros Ingresos (reversa castigo CxP)',
+          ...credit(written_off),
+          data.store_id,
+        ),
+      );
+    }
+
+    if (deductible_vat > 0) {
       lines.push(
         await this.resolveAccountLine(
           data.organization_id,
           'support_document.accepted.vat_deductible',
           'Deductible VAT',
-          ...debit(data.tax_amount),
+          ...debit(deductible_vat),
           data.store_id,
         ),
       );

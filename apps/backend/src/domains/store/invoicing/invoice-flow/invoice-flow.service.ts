@@ -1958,7 +1958,9 @@ export class InvoiceFlowService {
    * La nota de ajuste baja la cuenta por pagar de la compra que corrige; no
    * crea una deuda nueva.
    */
-  private async applyAdjustmentToAccountsPayable(note: any) {
+  private async applyAdjustmentToAccountsPayable(
+    note: any,
+  ): Promise<{ payable_id: number; written_off: number } | null> {
     const [original, practiced] = await Promise.all([
       this.prisma.invoices.findFirst({
         where: { id: note.related_invoice_id },
@@ -1975,7 +1977,7 @@ export class InvoiceFlowService {
       practiced.map((row) => row.withholding_amount),
     );
     // Con la fila bloqueada, igual que al registrar un pago: ninguno pisa al otro.
-    const payable_id = await this.prisma
+    const applied = await this.prisma
       .withoutScope()
       .$transaction(async (tx: Prisma.TransactionClient) => {
         const [payable] = await tx.$queryRaw<
@@ -1997,7 +1999,10 @@ export class InvoiceFlowService {
           LIMIT 1
           FOR NO KEY UPDATE`;
         if (!payable) return null;
-        const { in_favor, ...next } = adjustPayable(payable, reduction);
+        const { in_favor, written_off, ...next } = adjustPayable(
+          payable,
+          reduction,
+        );
         const remark =
           `Nota de ajuste ${note.invoice_number}: -${reduction.toFixed(2)}` +
           (in_favor.greaterThan(0)
@@ -2011,15 +2016,15 @@ export class InvoiceFlowService {
             updated_at: new Date(),
           },
         });
-        return payable.id;
+        return { payable_id: payable.id, written_off: written_off.toNumber() };
         // Espera a que terminen los pagos que tengan la cuenta bloqueada.
       }, { maxWait: 10_000, timeout: 30_000 });
-    if (payable_id == null) {
+    if (!applied) {
       this.logger.error(
         `Support adjustment note #${note.id}: document #${note.related_invoice_id} has no account payable to reduce`,
       );
     }
-    return payable_id;
+    return applied;
   }
 
   /**
@@ -2029,7 +2034,12 @@ export class InvoiceFlowService {
   private async settleAcceptedSupport(
     accepted: any,
     batches: WithholdingBatch[],
-  ): Promise<{ updated: any; withholding_breakdown: WithholdingLine[] }> {
+  ): Promise<{
+    updated: any;
+    withholding_breakdown: WithholdingLine[];
+    /** Lo que la nota le bajó a una cuenta por pagar ya castigada. */
+    written_off_amount: number;
+  }> {
     const withholding_breakdown = await this.persistWithholdingBatches(
       accepted,
       batches,
@@ -2039,12 +2049,14 @@ export class InvoiceFlowService {
       batches,
       withholding_breakdown,
     );
+    let written_off_amount = 0;
     if (updated.invoice_type === 'support_adjustment_note') {
-      await this.applyAdjustmentToAccountsPayable(updated);
+      const applied = await this.applyAdjustmentToAccountsPayable(updated);
+      written_off_amount = applied?.written_off ?? 0;
     } else {
       await this.ensureSupportDocumentAccountsPayable(updated);
     }
-    return { updated, withholding_breakdown };
+    return { updated, withholding_breakdown, written_off_amount };
   }
 
   private async ensureSupportDocumentAccountsPayable(invoice: any) {
@@ -5824,9 +5836,10 @@ export class InvoiceFlowService {
     // LAS MISMAS líneas que se declararon en el XML, ahora persistidas. No se
     // vuelven a resolver: el documento ya salió con ellas y el asiento tiene que
     // hablar de esas y no de las que la configuración diga dentro de un segundo.
-    const { updated, withholding_breakdown } = is_support_document
+    const { updated, withholding_breakdown, written_off_amount } = is_support_document
       ? await this.settleAcceptedSupport(accepted, withholding_batches)
       : {
+          written_off_amount: 0,
           updated: accepted,
           withholding_breakdown: await this.persistWithholdingBatches(
             accepted,
@@ -5859,6 +5872,7 @@ export class InvoiceFlowService {
         total_amount: Number(updated.total_amount),
         supplier_id: updated.supplier_id,
         expense_account_code: updated.expense_account_code ?? undefined,
+        written_off_amount: written_off_amount || undefined,
         customer: updated.customer
           ? {
               id: updated.customer.id,
@@ -6204,6 +6218,13 @@ export class InvoiceFlowService {
       is_support_document: true,
       withholding_batches: await this.resolveWithholdingBatches(invoice, true),
     });
+  }
+
+  /** ¿Queda un envío de este documento soporte sin respuesta de la DIAN? */
+  async hasUnconfirmedSupport(id: number): Promise<boolean> {
+    return (
+      (await this.unconfirmedSupportAttempt(await this.getInvoice(id))) != null
+    );
   }
 
   /**
@@ -6569,12 +6590,13 @@ export class InvoiceFlowService {
     const is_support_document = this.isSupportDocumentType(
       accepted.invoice_type,
     );
-    const { updated, withholding_breakdown } = is_support_document
+    const { updated, withholding_breakdown, written_off_amount } = is_support_document
       ? await this.settleAcceptedSupport(
           accepted,
           await this.resolveWithholdingBatches(accepted, true),
         )
       : {
+          written_off_amount: 0,
           updated: accepted,
           withholding_breakdown: await this.resolveWithholdingForInvoice(
             accepted,
@@ -6606,6 +6628,7 @@ export class InvoiceFlowService {
         total_amount: Number(updated.total_amount),
         supplier_id: updated.supplier_id,
         expense_account_code: updated.expense_account_code ?? undefined,
+        written_off_amount: written_off_amount || undefined,
         customer: updated.customer
           ? {
               id: updated.customer.id,

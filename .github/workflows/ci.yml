@@ -451,6 +451,7 @@ jobs:
           src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
           src/domains/store/invoicing/services/invoice-retry.listener.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.expense-category-account.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.self-withholding.spec.ts
 
   # Carril «Importador» (u0-07, ODD importador-universal S22): cada fase
   # O0…O5 llega a develop como PR de feat/importador-universal, que cambia

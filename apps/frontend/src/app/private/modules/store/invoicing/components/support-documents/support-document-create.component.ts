@@ -71,6 +71,7 @@ import {
   debounceTime,
   distinctUntilChanged,
   filter,
+  finalize,
   firstValueFrom,
   tap,
 } from 'rxjs';
@@ -738,6 +739,8 @@ export class SupportDocumentCreateComponent {
     { value: 'choose', label: 'Elegir retenciones' },
   ];
   private readonly formOptions = signal<SupportFormOptions | null>(null);
+  /** Sin las opciones no se sabe si el documento se envía al crearlo. */
+  private readonly optionsLoading = signal(false);
   readonly supplierMissing = signal<SupportMissingField[]>([]);
   readonly readinessLoading = signal(false);
   readonly readinessError = signal<string | null>(null);
@@ -814,8 +817,9 @@ export class SupportDocumentCreateComponent {
     }
     if (!this.isPoMode()) {
       return (
-        !this.isAdjustment() &&
-        (this.readinessLoading() || this.supplierMissing().length > 0)
+        this.optionsLoading() ||
+        (!this.isAdjustment() &&
+          (this.readinessLoading() || this.supplierMissing().length > 0))
       );
     }
     return (
@@ -1578,9 +1582,13 @@ export class SupportDocumentCreateComponent {
 
   private loadFormOptions(date: string): void {
     this.optionsRequest?.unsubscribe();
+    this.optionsLoading.set(true);
     this.optionsRequest = this.service
       .getFormOptions(date)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        finalize(() => this.optionsLoading.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (response) => this.formOptions.set(response?.data ?? null),
         error: (error: unknown) =>

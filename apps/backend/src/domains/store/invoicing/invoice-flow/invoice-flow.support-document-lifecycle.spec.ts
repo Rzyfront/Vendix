@@ -559,7 +559,7 @@ describe('InvoiceFlowService — la nota de ajuste baja la cuenta por pagar (QUI
     const { tx, apply } = setup({
       id: 7, original_amount: 960, paid_amount: 0, balance: 960, status: 'open', notes: null,
     });
-    await expect(apply()).resolves.toBe(7);
+    await expect(apply()).resolves.toEqual({ payable_id: 7, written_off: 0 });
     expect(tx.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR NO KEY UPDATE');
     const { where, data } = tx.accounts_payable.update.mock.calls[0][0];
     expect(where).toEqual({ id: 7 });
@@ -574,6 +574,14 @@ describe('InvoiceFlowService — la nota de ajuste baja la cuenta por pagar (QUI
     const { data } = tx.accounts_payable.update.mock.calls[0][0];
     expect(Number(data.balance)).toBe(0);
     expect(data.notes).toContain('saldo a favor 480.00');
+  });
+
+  it('una cuenta castigada sigue castigada e informa lo que ya había bajado', async () => {
+    const { tx, apply } = setup({
+      id: 7, original_amount: 960, paid_amount: 0, balance: 480, status: 'written_off', notes: null,
+    });
+    await expect(apply()).resolves.toEqual({ payable_id: 7, written_off: 480 });
+    expect(tx.accounts_payable.update.mock.calls[0][0].data.status).toBe('written_off');
   });
 
   it('sin cuenta por pagar no escribe nada', async () => {
