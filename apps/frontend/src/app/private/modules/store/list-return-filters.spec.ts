@@ -1,4 +1,4 @@
-import { Type, provideZonelessChangeDetection } from '@angular/core';
+import { Type, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { EMPTY, of } from 'rxjs';
@@ -41,7 +41,25 @@ import { PlanillasRutasService } from './planillas-rutas/services/planillas-ruta
 import { PqrDetailPageComponent } from './pqr/pages/pqr-detail-page/pqr-detail-page.component';
 import { PqrListPageComponent } from './pqr/pages/pqr-list-page/pqr-list-page.component';
 import { PqrAdminService } from './pqr/services/pqr-admin.service';
+import { PriceTiersListPageComponent } from './price-tiers/pages/price-tiers-list-page/price-tiers-list-page.component';
+import { PriceTierCacheService } from './price-tiers/services/price-tier-cache.service';
 import { PriceTiersService } from './price-tiers/services/price-tiers.service';
+import { MembershipPlansListPageComponent } from './memberships/plans/pages/plans-list-page/plans-list-page.component';
+import { FormulasListPageComponent } from './manufacturing/formulas/pages/formulas-list-page/formulas-list-page.component';
+import { OrdersListPageComponent } from './manufacturing/orders/pages/orders-list-page/orders-list-page.component';
+import {
+  ManufacturingFormulasService,
+  ManufacturingOrdersService,
+  ManufacturingPlantsService,
+} from './manufacturing/services';
+import { ProductionOrdersListPageComponent } from './restaurant-ops/production/pages/production-orders-list-page/production-orders-list-page.component';
+import {
+  ProductionOrdersService,
+  ProductionSessionService,
+  ProductionSseService,
+} from './restaurant-ops/production/services';
+import { RecordsListPageComponent } from './workflows/records/pages/records-list-page/records-list-page.component';
+import { RecordsApiService } from './workflows/records/services/records-api.service';
 import { QuotationsComponent } from './quotations/quotations.component';
 import { QuotationsService } from './quotations/services/quotations.service';
 import { MenusListPageComponent } from './restaurant-ops/menus/pages/menus-list-page/menus-list-page.component';
@@ -85,14 +103,20 @@ const LISTS: Array<{
   { name: 'cartas', path: '/admin/restaurant-ops/menus', component: MenusListPageComponent, service: MenusService, method: 'listPaginated', url: { is_active: 'true' }, query: { is_active: true } },
   { name: 'pagos por validar', path: '/admin/payments/queue', component: PaymentsQueuePageComponent, service: PaymentCenterService, method: 'queue', url: {}, query: {}, extra: [[PaymentActionsService, {}], [StoreSettingsFacade, {}]] },
   { name: 'transferencias de la organización', path: '/admin/inventory/transfers', component: OrgTransfersComponent, service: OrgTransfersService, method: 'list', url: { status: 'in_transit', alert: 'with_alert' }, query: { status: 'in_transit', with_alert: true }, extra: [[OrgInventoryService, { getLocations: () => EMPTY }]] },
+  { name: 'producción', path: '/admin/restaurant-ops/production', component: ProductionOrdersListPageComponent, service: ProductionOrdersService, method: 'listPaginated', url: { status: 'in_progress' }, query: { status: 'in_progress' }, extra: [[ProductionSseService, { listen: () => undefined }], [ProductionSessionService, { plants: signal([]) }], [StoreSettingsFacade, {}]] },
+  { name: 'fórmulas', path: '/admin/manufacturing/formulas', component: FormulasListPageComponent, service: ManufacturingFormulasService, method: 'listPaginated', url: { status: 'active' }, query: { status: 'active' } },
+  { name: 'órdenes de manufactura', path: '/admin/manufacturing/orders', component: OrdersListPageComponent, service: ManufacturingOrdersService, method: 'listPaginated', url: { status: 'draft', product_id: '4', due_start: '2026-12-01' }, query: { status: 'draft', product_id: 4, date_from: '2026-12-01' }, extra: [[ManufacturingFormulasService, { listProducts: () => EMPTY }], [ManufacturingPlantsService, { list: () => EMPTY }], [ProductionSseService, { listen: () => undefined }]] },
+  { name: 'tarifas', path: '/admin/price-tiers', component: PriceTiersListPageComponent, service: PriceTiersService, method: 'listPaginated', url: { is_active: 'false', kind: 'sale_unit' }, query: { is_active: false, kind: 'sale_unit' }, extra: [[PriceTierCacheService, {}]] },
+  { name: 'planes', path: '/admin/memberships/plans', component: MembershipPlansListPageComponent, service: MembershipPlansService, method: 'listPaginated', url: { is_active: 'true' }, query: { is_active: true }, extra: [[MembershipsService, { listPaginated: () => EMPTY }]] },
 ];
 
 describe('Los filtros se conservan al volver del detalle', () => {
   for (const list of LISTS) {
-    const open = (queryParams: Record<string, string>) => {
-      const load = jasmine.createSpy(list.method).and.returnValue(
-        of({ data: [], meta: { total: 0 }, pagination: { page: 1, limit: 10, total: 0, totalPages: 1 } }),
-      );
+    const open = (queryParams: Record<string, string>, pages = 0) => {
+      const load = jasmine.createSpy(list.method).and.callFake((query: { page: number; limit: number }) => {
+        const total = pages * query.limit;
+        return of({ data: [], total, meta: { total }, pagination: { page: query.page, limit: query.limit, total, totalPages: pages || 1 } });
+      });
       const router = {
         navigate: jasmine.createSpy('navigate').and.resolveTo(true),
         routerState: { snapshot: { root: { queryParams } } },
@@ -148,6 +172,15 @@ describe('Los filtros se conservan al volver del detalle', () => {
         search: 'ana',
         page: '3',
       });
+    });
+
+    it(`${list.name}: si su última página se vació, abre la que sí existe con los mismos filtros`, () => {
+      const { load } = open({ ...list.url, search: 'ana', page: '3' }, 2);
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(load.calls.mostRecent().args[0]).toEqual(
+        jasmine.objectContaining({ ...list.query, search: 'ana', page: 2 }),
+      );
+      expect(TestBed.inject(ListUrlStateService).returnParams(list.path)).toEqual({ ...list.url, search: 'ana', page: '2' });
     });
 
     it(`${list.name}: sin filtros en la URL abre limpia`, () => {
@@ -257,6 +290,23 @@ describe('Bitácora de accesos, experiencias de compra y «Cancelar» de una mem
       .and.returnValue(params);
     page.onHeaderAction('cancel');
     expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/memberships/members'], { queryParams: params });
+  });
+
+  it('registros: cada colección abre con su búsqueda y su página, y retrocede si se vació', () => {
+    const listRecords = jasmine.createSpy('listRecords').and.callFake((query: { limit: number }) =>
+      of({ data: [], meta: { total: 2 * query.limit } }),
+    );
+    const { page } = setup(RecordsListPageComponent, { search: 'ana', page: '3' }, [
+      [RecordsApiService, { getCollection: () => of({ id: 8, fields: [] }), listRecords }],
+      [CurrencyFormatService, { loadCurrency: () => undefined }],
+      [ActivatedRoute, { snapshot: { paramMap: convertToParamMap({ collectionId: '8' }) } }],
+    ]);
+    page.ngOnInit();
+    expect(listRecords.calls.allArgs().map(([query]) => [query.search, query.page])).toEqual([['ana', 3], ['ana', 2]]);
+    expect(TestBed.inject(ListUrlStateService).returnParams('/admin/workflows/records/collections/8')).toEqual({
+      search: 'ana',
+      page: '2',
+    });
   });
 
   it('comercios del aliado: abre con la búsqueda y la página de la URL', () => {
