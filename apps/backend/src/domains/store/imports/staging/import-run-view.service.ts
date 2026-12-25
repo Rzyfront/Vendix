@@ -53,9 +53,10 @@ import {
   type RelationSpec,
 } from '../contracts/imports-contract';
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
-import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
+import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
+import { failedAiPages, improvablePages } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
@@ -160,6 +161,7 @@ export interface StagingSourceRecord {
   storage_status: string;
   pages_total: number | null;
   pages_done: number | null;
+  page_modes?: unknown;
   pages_pending: number[];
   pages_failed_ai: unknown;
   ai_batches: unknown;
@@ -1141,9 +1143,15 @@ export class ImportRunViewService {
       }
     }
     if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {
-      if (aiPlanEnabled) out.add('retry_pages');
       out.add('exclude_pages');
       out.add('manual_entry');
+    }
+    // `POST …/pages/reread` (u4-06, §7.6): only where it is accepted, with
+    // the original still stored and a plan with AI.
+    if (aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
+      const stored = sources.filter((s) => s.storage_status === 'stored');
+      if (stored.some((s) => failedAiPages(s).length > 0)) out.add('retry_pages');
+      if (importAiReadOn() && stored.some((s) => improvablePages(s).length > 0)) out.add('improve_pages');
     }
     // A page read by AI that was still cut (§7.2 «Respuesta cortada»): its
     // rows are doubtful and the person may write the rest by hand.

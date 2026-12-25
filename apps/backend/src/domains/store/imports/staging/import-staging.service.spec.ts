@@ -1206,6 +1206,30 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     );
   });
 
+  it('u4-06: una página excluida queda marcada como excluida aunque se hubiera leído, y su compañera de lote sigue fallida', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+      source: {
+        format_class: 'pdf',
+        pages_total: 4,
+        pages_failed_ai: [{ page: 4, code: 'timeout' }],
+        ai_batches: [
+          { pages: [3, 4], status: 'failed' },
+          { pages: [3], mode: 'reread', status: 'saved' },
+        ],
+      },
+    });
+    await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1, 3] }));
+    const s = w.db.rows('import_sources', { id: source.id })[0];
+    expect(s.ai_batches.map((b: any) => [b.pages, b.status])).toEqual([
+      [[3], 'excluded'],
+      [[4], 'failed'],
+      [[3], 'saved'],
+      [[1, 3], 'excluded'],
+    ]);
+    expect(s.pages_failed_ai).toEqual([{ page: 4, code: 'timeout' }]);
+  });
+
   it('extender dos veces → la segunda responde 409', async () => {
     const w = build();
     const { run } = await analyzed(w, AUTHOR, [productRow(1)]);

@@ -34,6 +34,7 @@ import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
 import { AiEstimatePort } from './analysis/ai-estimate.port';
 import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
 import { AiConsentService } from './ai/ai-consent.service';
+import { PageRereadService } from './extract/document/page-reread.service';
 import { ImportAiController } from './ai/import-ai.controller';
 import { ImportAiCostEstimator } from './ai/import-ai-cost-estimator';
 import {
@@ -102,6 +103,7 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
  *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
  *   and the staging, through the ports of `analysis/import-analysis.ports.ts`.
  *   With the cascade mounted, the load also remembers the confirmed mapping.
+ * - u4-06: `POST …/pages/reread` and the page viewer (`PageRereadService`).
  * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
  *   the live `ai_consent` of the run view.
  * - u2-04: staging, decisions and the editable preview API
@@ -194,6 +196,7 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     { provide: ImportAnalysisAlertPort, useExisting: PlatformAlertService },
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
+    PageRereadService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
     AiPauseService,
     { provide: ImportAiReadPause, useExisting: AiPauseService },

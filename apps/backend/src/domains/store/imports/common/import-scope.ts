@@ -162,9 +162,14 @@ export function assertImportMovementOn(movement: string): void {
   }
 }
 
+/** Something of this phase is read with AI. */
+export function importAiReadOn(): boolean {
+  return IMPORT_ENABLED_SCOPE.free_text || AI_EXTENSIONS.some((ext) => importFormatEnabled(ext));
+}
+
 /** 409 when nothing of this phase is read with AI. */
 export function assertImportAiReadOn(): void {
-  if (!IMPORT_ENABLED_SCOPE.free_text && !AI_EXTENSIONS.some((ext) => importFormatEnabled(ext))) {
+  if (!importAiReadOn()) {
     throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, AI_OFF_MESSAGE, { reason: 'ai_off' });
   }
 }
