@@ -288,7 +288,7 @@ describe('StoreSecurityService', () => {
       ]);
       await expect(
         service.closeOtherSessions(actor(2, 'admin'), {}),
-      ).resolves.toEqual({ closed: 2, skipped: 1, disconnected: 0 });
+      ).resolves.toEqual({ closed: 2, skipped: 1, disconnected: 0, still_connected: 0 });
       expect(
         prisma.refresh_tokens.updateMany.mock.calls[0][0].where.id.in,
       ).toEqual([12, 13]);
@@ -352,7 +352,10 @@ describe('StoreSecurityService', () => {
         await expect(
           codeOf(service.closeUserSessions(actor(2, 'admin'), 1, {})),
         ).resolves.toBe('STORE_SECURITY_RANK_001');
-        await service.closeOtherSessions(actor(2, 'admin'), {});
+        // No queda en silencio: dice que hay una que sigue conectada.
+        await expect(
+          service.closeOtherSessions(actor(2, 'admin'), {}),
+        ).resolves.toEqual({ closed: 0, skipped: 0, disconnected: 0, still_connected: 1 });
         expect(cut(prisma)).toEqual([]);
       });
 
@@ -365,7 +368,7 @@ describe('StoreSecurityService', () => {
         );
         await expect(
           service.closeOtherSessions(actor(2, 'admin'), {}),
-        ).resolves.toEqual({ closed: 1, skipped: 0, disconnected: 3 });
+        ).resolves.toEqual({ closed: 1, skipped: 0, disconnected: 3, still_connected: 1 });
         expect(cut(prisma)).toEqual([3, 2, 4]);
       });
 
@@ -380,7 +383,7 @@ describe('StoreSecurityService', () => {
       const { service, prisma, audit } = build([session(10, 1, 'owner')]);
       await expect(
         service.closeOtherSessions(actor(1, 'owner'), {}),
-      ).resolves.toEqual({ closed: 0, skipped: 0, disconnected: 0 });
+      ).resolves.toEqual({ closed: 0, skipped: 0, disconnected: 0, still_connected: 0 });
       expect(prisma.refresh_tokens.updateMany).not.toHaveBeenCalled();
       expect(audit.log).not.toHaveBeenCalled();
     });

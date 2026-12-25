@@ -37,7 +37,7 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 7. **Lo que no se puede registrar no se entrega**, y sin Redis no se atiende.
 8. Cambiar la contraseña o cerrar todas las sesiones llama a `revokeMcpKeysOfUser`. Un camino nuevo que cambie contraseñas también debe hacerlo (los de administrador pasan por `AdminPasswordUnlockService`). Salir del panel no desconecta.
 
-9. **Una lista recortada siempre lo dice.** `mcp-output.ts` anota total, mostradas y `siguiente` en `filas` (la principal) o `listas_recortadas` (las demás, con su ruta `lista`). Una acción que ya corta por su cuenta no debe hacerlo aquí: mira `external_ai` en el contexto (ejemplo: `get_subsidiary_ledger`).
+9. **Una lista recortada siempre lo dice.** `mcp-output.ts` anota total, mostradas y `siguiente` en `filas` (la principal) o `listas_recortadas` (las demás, con su ruta `lista`). Una acción que ya corta por su cuenta no debe hacerlo aquí: mira `external_ai` en el contexto (ejemplos: `get_subsidiary_ledger`, `get_order`).
 10. **La guía no se escribe en la web**, que es pública: la pantalla (`store/integrations/mcp/`) la pide a `GET store/integrations/mcp/guide`.
 11. `@hono/node-server` va fija en `overrides` de los dos `package.json`: producción corre Node 20 y la 2.2 pide Node 22.
 

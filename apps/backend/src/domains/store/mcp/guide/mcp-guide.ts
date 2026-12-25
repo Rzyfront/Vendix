@@ -41,7 +41,10 @@ export function buildMcpGuide(endpoint: string): McpGuide {
           { text: 'En «Sign-in method» elige «API key» y pega la llave.' },
           { text: 'En «Send as» elige «Authorization: Bearer» y toca «Add».' },
           {
-            text: 'Pruébalo en un chat nuevo.',
+            text: 'Abre un chat nuevo, toca «+» › «Connectors» y activa Vendix. Se activa en cada chat.',
+          },
+          {
+            text: 'Pruébalo en ese chat.',
             copy: '¿Cuánto vendí hoy en mi tienda de Vendix?',
           },
         ],

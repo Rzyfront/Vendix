@@ -21,6 +21,7 @@ import { McpActivityService, McpOutcome } from './activity/mcp-activity.service'
 import type { McpSession } from './auth/mcp-principal.service';
 import {
   MCP_DIRECT_ACTIONS,
+  MCP_DIRECT_TITLES,
   MCP_MERGED_READS,
   MCP_NOT_HERE,
   mcpActionGroup,
@@ -40,6 +41,7 @@ const SEARCH = 'vendix_buscar_acciones';
 const QUERY = 'vendix_consultar';
 
 const SEARCH_RESULTS = 8;
+const TITLE_MAX = 80;
 const UNAVAILABLE = 'Vendix no pudo responder en este momento. Intenta de nuevo.';
 const HAS_CREDENTIAL = /vdx_(?:live|test|mcp)_/;
 
@@ -473,8 +475,13 @@ export function mcpActionTitle(registry: AIToolRegistry, action: string): string
 }
 
 function titleOf(tool: RegisteredTool): string {
-  const [first] = tool.description.split(/[.:;(]/);
-  return first.trim().slice(0, 80) || tool.name;
+  const own = (MCP_DIRECT_TITLES as Readonly<Record<string, string>>)[tool.name];
+  if (own) return own;
+  const first = tool.description.split(/[.:;(]/)[0].trim();
+  if (first.length <= TITLE_MAX) return first || tool.name;
+  // Hasta la última palabra completa, y se nota que sigue.
+  const words = first.slice(0, TITLE_MAX).replace(/\s+\S*$/, '');
+  return `${words.replace(/[\s,]+$/, '')}…`;
 }
 
 async function withTimeout<T>(work: Promise<T>): Promise<T> {

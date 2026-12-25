@@ -96,6 +96,8 @@ export interface CloseSessionsResult {
   skipped: number;
   /** Conexiones de inteligencia artificial que se desconectaron. */
   disconnected: number;
+  /** Personas con más rango cuya inteligencia artificial sigue conectada. */
+  still_connected?: number;
 }
 
 const PERSON_SELECT = {
@@ -225,10 +227,9 @@ export class StoreSecurityService {
     const others = rows.filter((row) => !this.isProtected(row, actor));
     const rank = this.actorRank(actor);
     const targets = others.filter((row) => this.targetRank(row) <= rank);
-    const connected = (await this.connectedPeople(scope)).filter(
-      (row) => this.targetRank(row) <= rank,
-    );
-    return this.close(
+    const people = await this.connectedPeople(scope);
+    const connected = people.filter((row) => this.targetRank(row) <= rank);
+    const result = await this.close(
       actor,
       scope,
       targets,
@@ -237,6 +238,7 @@ export class StoreSecurityService {
       client,
       connected,
     );
+    return { ...result, still_connected: people.length - connected.length };
   }
 
   async accessAttempts(actor: SecurityActor, query: SecurityPageDto) {
