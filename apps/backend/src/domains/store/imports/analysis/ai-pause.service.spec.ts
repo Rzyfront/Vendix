@@ -19,6 +19,7 @@ import { ImportAiCostEstimator } from '../ai/import-ai-cost-estimator';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { FakeRedis } from '../apply/import-apply.fakes-spec';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import {
   importAiResumeJobId,
   importAiResumeNowJobId,
@@ -577,7 +578,24 @@ const batchesOf = (from: number, to: number) => range(0, (to - from + 1) / 2 - 1
 
 // ─── Specs ──────────────────────────────────────────────────────────────────
 
+describe('alcance por fase (u6-00): con la lectura con IA apagada', () => {
+  it('«ai-resume» (ahora y a la hora) responde 409 ai_off: la pausa no cambia, sin job ni llamadas a la IA', async () => {
+    const w = build();
+    const { run } = seedReading(w, AUTHOR_A, 8, { status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
+    for (const at_reset of [false, true]) {
+      const response = await expectCode(resume(w, AUTHOR_A, run, { revision: 3, at_reset }), 'IMPORT_RUN_STATE_CONFLICT');
+      expect(JSON.stringify(response)).toContain('ai_off');
+    }
+    expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
+    expect(w.queue.added).toHaveLength(0);
+    expect(w.calls).toHaveLength(0);
+  });
+});
+
 describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () => {
+  // The AI reading is off until its phase (u6-00); these cases run as O5 leaves it.
+  useImportScope();
+
   afterEach(() => jest.useRealTimers());
 
   describe('procesador con pool simulado: el saldo se acaba en el lote 10 de 40 páginas', () => {
