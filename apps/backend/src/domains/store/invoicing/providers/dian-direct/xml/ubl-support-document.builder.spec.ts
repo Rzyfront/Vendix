@@ -424,4 +424,71 @@ describe('UblSupportDocumentBuilder', () => {
     );
     expect(group).toContain('<cbc:BaseAmount');
   });
+
+  /** Reglas de rechazo del anexo (Res. 000167/2021 v1.1) para la nota de ajuste. */
+  describe('nota de ajuste (QUI-1381)', () => {
+    const build = (over: Partial<ProviderInvoiceData> = {}) =>
+      UblSupportDocumentBuilder.buildAdjustmentNote({
+        support_adjustment_data: {
+          ...baseDocument,
+          invoice_number: 'NASV1',
+          invoice_type: 'support_adjustment_note',
+          notes: 'Rebaja o descuento: acordado con el proveedor',
+          ...over,
+        },
+        buyer,
+        seller,
+        software_security,
+        cuds: 'cuds-nota',
+        environment: 'test',
+        original_support_document_number: 'DS100',
+        original_support_document_cuds: 'cuds-original',
+        original_support_document_date: '2026-03-10',
+      });
+
+    it('NSAD03: lleva el nombre de perfil propio de la nota', () => {
+      expect(build()).toContain(
+        '<cbc:ProfileID>DIAN 2.1: Nota de ajuste al documento soporte en adquisiciones efectuadas a sujetos no obligados a expedir factura o documento equivalente</cbc:ProfileID>',
+      );
+    });
+
+    it('NSAN01–NSAN04: declara los medios de pago antes de los impuestos', () => {
+      const xml = build();
+      expect(xml).toContain('<cbc:PaymentDueDate>2026-03-20</cbc:PaymentDueDate>');
+      expect(xml.indexOf('<cac:PaymentMeans>')).toBeGreaterThan(
+        xml.indexOf('</cac:AccountingCustomerParty>'),
+      );
+      expect(xml.indexOf('<cac:PaymentMeans>')).toBeLessThan(
+        xml.indexOf('<cac:TaxTotal>'),
+      );
+    });
+
+    it('NSAS01, NSAU04 y NSAZ09: cada línea lleva su IVA y su identificación', () => {
+      const xml = build();
+      const line = xml.slice(xml.indexOf('<cac:CreditNoteLine>'));
+      expect(line).toContain('<cac:TaxTotal>');
+      expect(line).toContain('<cbc:Percent>19.00</cbc:Percent>');
+      expect(line).toContain('<cac:StandardItemIdentification>');
+      expect(line).toContain('<cbc:CreditedQuantity unitCode="EA">1</cbc:CreditedQuantity>');
+    });
+
+    it.each([
+      ['2', '2'],
+      [undefined, '5'],
+      ['6', '5'],
+    ])('concepto %s sale como %s', (note_concept_code, expected) => {
+      expect(build({ note_concept_code })).toContain(
+        `<cbc:ResponseCode>${expected}</cbc:ResponseCode>`,
+      );
+    });
+
+    it('con los datos propios del proveedor no toma los del comprador', () => {
+      const party = build({ support_seller: { resident: true } }).split(
+        '<cac:AccountingCustomerParty>',
+      )[0];
+      expect(party.slice(party.indexOf('<cac:AccountingSupplierParty>'))).not.toContain(
+        buyer.email,
+      );
+    });
+  });
 });

@@ -65,13 +65,15 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
-        { provide: AuthFacade, useValue: { user: signal({ id: 7 }) } },
+        { provide: AuthFacade, useValue: { user: signal({ id: 7 }), userPermissions: signal([]), userRoles: signal([]) } },
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
         {
           provide: TablesService,
           useValue: {
             floorTables,
+            shownFloorRead: signal(0),
+            lastFloorRead: () => 0,
             getFloorMap: () => {
               reads += 1;
               return of(floor).pipe(tap((list) => floorTables.set(list)));

@@ -1,13 +1,25 @@
+<ng-template #failed>
+  <div class="flex flex-wrap items-center gap-3" [class.p-4]="connectionOnly()" role="alert">
+    <p class="min-w-0 flex-1 text-sm text-text-primary">{{ loadError() }}</p>
+    <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+  </div>
+</ng-template>
 @if (loadError()) {
-  <app-card title="Mi WhatsApp">
-    <div class="flex flex-wrap items-center gap-3" role="alert">
-      <p class="min-w-0 flex-1 text-sm text-text-primary">{{ loadError() }}</p>
-      <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
-    </div>
-  </app-card>
+  @if (connectionOnly()) {
+    <ng-container [ngTemplateOutlet]="failed" />
+  } @else {
+    <app-card title="Mi WhatsApp"><ng-container [ngTemplateOutlet]="failed" /></app-card>
+  }
 } @else if (view(); as v) {
   @if (visible()) {
-    <app-card title="Mi WhatsApp" [padding]="false">
+    @if (connectionOnly()) {
+      <ng-container [ngTemplateOutlet]="body" />
+    } @else {
+      <app-card title="Mi WhatsApp" [padding]="false">
+        <ng-container [ngTemplateOutlet]="body" />
+      </app-card>
+    }
+    <ng-template #body>
       <div class="divide-y divide-border" [attr.aria-busy]="busy()">
         @if (v.pending; as pending) {
           <div class="flex flex-col gap-3 p-4" role="status">
@@ -53,6 +65,11 @@
               <p class="text-xs text-text-secondary" role="status">Esperando tu mensaje. El código dura 10 minutos.</p>
             </div>
           </div>
+        } @else if (v.waiting) {
+          <div class="flex flex-wrap items-center gap-3 p-4" role="status">
+            <p class="min-w-0 flex-1 text-sm text-text-primary">Envía por WhatsApp el código que ya generaste.</p>
+            <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="cancel()">Cancelar</app-button>
+          </div>
         } @else if (asking()) {
           <form class="flex flex-col gap-3 p-4" (ngSubmit)="start()">
             <label class="flex cursor-pointer items-start gap-3 text-sm text-text-primary">
@@ -83,107 +100,109 @@
         } @else if (v.link; as link) {
           <div class="flex flex-wrap items-center gap-3 p-4">
             <p class="min-w-0 flex-1 text-sm text-text-primary">Conectado al celular terminado en {{ link.phone_ending }}</p>
-            @if (storeOn()) {
+            @if (canConnect()) {
               <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="ask()">Cambiar celular</app-button>
             }
             <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="unlink()">Desconectar</app-button>
           </div>
-          <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <p class="text-sm font-medium text-text-primary">Recibir mensajes</p>
-            <app-toggle
-              ariaLabel="Recibir mensajes"
-              [checked]="!link.opted_out"
-              [disabled]="busy()"
-              (toggled)="setReceiving($event)"
-            />
-          </div>
-          @if (!link.opted_out) {
-            <div class="flex flex-col gap-3 px-4 py-3">
-              <div class="flex items-center justify-between gap-4">
-                <div class="min-w-0">
-                  <p class="text-sm font-medium text-text-primary">Horario sin mensajes</p>
-                  <p class="text-xs text-text-secondary">Los avisos te llegan juntos al terminar.</p>
-                </div>
-                <app-toggle
-                  ariaLabel="Horario sin mensajes"
-                  [checked]="link.quiet_hours.enabled"
-                  [disabled]="busy()"
-                  (toggled)="setQuiet($event)"
-                />
-              </div>
-              @if (link.quiet_hours.enabled) {
-                <div class="flex flex-wrap items-end gap-2">
-                  <app-input
-                    class="w-32"
-                    label="Desde"
-                    type="time"
-                    size="sm"
-                    [ngModel]="shownHours().start"
-                    (ngModelChange)="setHour('start', $event)"
-                  />
-                  <app-input
-                    class="w-32"
-                    label="Hasta"
-                    type="time"
-                    size="sm"
-                    [ngModel]="shownHours().end"
-                    (ngModelChange)="setHour('end', $event)"
-                  />
-                  @if (hoursChanged()) {
-                    <app-button
-                      size="sm"
-                      [disabled]="busy() || !shownHours().start || !shownHours().end"
-                      (clicked)="saveHours()"
-                    >
-                      Guardar
-                    </app-button>
-                  }
-                </div>
-              }
+          @if (!connectionOnly()) {
+            <div class="flex items-center justify-between gap-4 px-4 py-3">
+              <p class="text-sm font-medium text-text-primary">Recibir mensajes</p>
+              <app-toggle
+                ariaLabel="Recibir mensajes"
+                [checked]="!link.opted_out"
+                [disabled]="busy()"
+                (toggled)="setReceiving($event)"
+              />
             </div>
-            @if (storeOn()) {
-              @for (notice of v.notices; track notice.key) {
-                <div class="flex flex-col gap-2 px-4 py-3" data-testid="whatsapp-notice">
-                  <div class="flex items-center justify-between gap-4">
-                    <div class="min-w-0">
-                      <p class="text-sm font-medium text-text-primary">{{ notice.label }}</p>
-                      <p class="text-xs text-text-secondary">{{ notice.description }}</p>
-                    </div>
-                    @if (!notice.chosen_by_store) {
-                      <app-toggle
-                        [ariaLabel]="'WhatsApp: ' + notice.label"
-                        [checked]="notice.enabled"
-                        [disabled]="busy()"
-                        (toggled)="setNotice(notice, { enabled: $event })"
-                      />
+            @if (!link.opted_out) {
+              <div class="flex flex-col gap-3 px-4 py-3">
+                <div class="flex items-center justify-between gap-4">
+                  <div class="min-w-0">
+                    <p class="text-sm font-medium text-text-primary">Horario sin mensajes</p>
+                    <p class="text-xs text-text-secondary">Los avisos te llegan juntos al terminar.</p>
+                  </div>
+                  <app-toggle
+                    ariaLabel="Horario sin mensajes"
+                    [checked]="link.quiet_hours.enabled"
+                    [disabled]="busy()"
+                    (toggled)="setQuiet($event)"
+                  />
+                </div>
+                @if (link.quiet_hours.enabled) {
+                  <div class="flex flex-wrap items-end gap-2">
+                    <app-input
+                      class="w-32"
+                      label="Desde"
+                      type="time"
+                      size="sm"
+                      [ngModel]="shownHours().start"
+                      (ngModelChange)="setHour('start', $event)"
+                    />
+                    <app-input
+                      class="w-32"
+                      label="Hasta"
+                      type="time"
+                      size="sm"
+                      [ngModel]="shownHours().end"
+                      (ngModelChange)="setHour('end', $event)"
+                    />
+                    @if (hoursChanged()) {
+                      <app-button
+                        size="sm"
+                        [disabled]="busy() || !shownHours().start || !shownHours().end"
+                        (clicked)="saveHours()"
+                      >
+                        Guardar
+                      </app-button>
                     }
                   </div>
-                  @if (notice.enabled && link.quiet_hours.enabled) {
+                }
+              </div>
+              @if (storeOn()) {
+                @for (notice of v.notices; track notice.key) {
+                  <div class="flex flex-col gap-2 px-4 py-3" data-testid="whatsapp-notice">
                     <div class="flex items-center justify-between gap-4">
-                      <p class="text-xs text-text-secondary">Enviar siempre, también en el horario sin mensajes</p>
-                      <app-toggle
-                        [ariaLabel]="'Enviar siempre: ' + notice.label"
-                        [checked]="notice.always"
-                        [disabled]="busy()"
-                        (toggled)="setNotice(notice, { always: $event })"
-                      />
+                      <div class="min-w-0">
+                        <p class="text-sm font-medium text-text-primary">{{ notice.label }}</p>
+                        <p class="text-xs text-text-secondary">{{ notice.description }}</p>
+                      </div>
+                      @if (!notice.chosen_by_store) {
+                        <app-toggle
+                          [ariaLabel]="'WhatsApp: ' + notice.label"
+                          [checked]="notice.enabled"
+                          [disabled]="busy()"
+                          (toggled)="setNotice(notice, { enabled: $event })"
+                        />
+                      }
                     </div>
-                  }
-                </div>
-              } @empty {
-                <p class="px-4 py-3 text-sm text-text-secondary">Tu tienda no tiene avisos para WhatsApp encendidos.</p>
+                    @if (notice.enabled && link.quiet_hours.enabled) {
+                      <div class="flex items-center justify-between gap-4">
+                        <p class="text-xs text-text-secondary">Enviar siempre, también en el horario sin mensajes</p>
+                        <app-toggle
+                          [ariaLabel]="'Enviar siempre: ' + notice.label"
+                          [checked]="notice.always"
+                          [disabled]="busy()"
+                          (toggled)="setNotice(notice, { always: $event })"
+                        />
+                      </div>
+                    }
+                  </div>
+                } @empty {
+                  <p class="px-4 py-3 text-sm text-text-secondary">Tu tienda no tiene avisos para WhatsApp encendidos.</p>
+                }
+              } @else {
+                <p class="px-4 py-3 text-sm text-text-secondary">Esta tienda no envía avisos por el WhatsApp de Vendix.</p>
               }
-            } @else {
-              <p class="px-4 py-3 text-sm text-text-secondary">Esta tienda no envía avisos por el WhatsApp de Vendix.</p>
             }
           }
         } @else {
           <div class="flex flex-wrap items-center gap-3 p-4">
-            <p class="min-w-0 flex-1 text-sm text-text-primary">Recibe los avisos de tu tienda en tu celular.</p>
+            <p class="min-w-0 flex-1 text-sm text-text-primary">{{ invitation() }}</p>
             <app-button variant="outline" size="sm" (clicked)="ask()">Conectar WhatsApp</app-button>
           </div>
         }
       </div>
-    </app-card>
+    </ng-template>
   }
 }

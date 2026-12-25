@@ -4310,11 +4310,14 @@ export class ProductsService {
     );
 
     // Sign all images
-    await this.signProductImages(product);
-    const [onlinePurchaseStatus, settings] = await Promise.all([
-      this.resolveOnlinePurchaseStatus(product.store_id),
-      this.loadMergedSettings(product.store_id),
-    ]);
+    const settingsRead = this.loadMergedSettings(product.store_id);
+    const [onlinePurchaseStatus, settings, sale_config_summary] =
+      await Promise.all([
+        this.resolveOnlinePurchaseStatus(product.store_id, settingsRead),
+        settingsRead,
+        this.buildSaleConfigSummary(product as any, hasVariants),
+        this.signProductImages(product),
+      ]);
     const lowStockThreshold = resolveProductLowStockThreshold(
       settings,
       product,
@@ -4372,10 +4375,7 @@ export class ProductsService {
       price_unit_quantity: (product as any).price_unit_quantity ?? 1,
       // Cómo se vende, en una frase. La misma que muestra el editor, para que
       // el móvil y Vexi no tengan que reconstruirla por su cuenta.
-      sale_config_summary: await this.buildSaleConfigSummary(
-        product as any,
-        hasVariants,
-      ),
+      sale_config_summary,
       track_inventory: product.track_inventory,
       // Flag de seriales. Se persiste vía `...productData` en update y vía el
       // bloque explícito en create, pero el form de edición lo lee de ESTE
@@ -4789,8 +4789,15 @@ export class ProductsService {
             ? sanitizedDto.sku
             : null;
 
-      // Si se actualiza el slug, verificar que sea único dentro de la tienda
-      if (sanitizedDto.slug) {
+      // Si se actualiza el slug, verificar que sea único dentro de la tienda.
+      // QUI-1396 — el formulario reenvía el slug y el SKU sin cambios: los
+      // índices únicos por tienda ya garantizan que nadie más los tiene. No
+      // cubren a los archivados: a esos se les revisa siempre.
+      const uniqueGuarded = existingProduct.state !== ProductState.ARCHIVED;
+      if (
+        sanitizedDto.slug &&
+        !(uniqueGuarded && sanitizedDto.slug === existingProduct.slug)
+      ) {
         const existingSlug = await this.prisma.products.findFirst({
           where: {
             slug: sanitizedDto.slug,
@@ -4808,7 +4815,10 @@ export class ProductsService {
       }
 
       // Si se actualiza el SKU, verificar que sea único dentro de la tienda
-      if (normalizedSku) {
+      if (
+        normalizedSku &&
+        !(uniqueGuarded && normalizedSku === existingProduct.sku)
+      ) {
         const existingSku = await this.prisma.products.findFirst({
           where: {
             store_id: existingProduct.store_id,
@@ -4903,12 +4913,15 @@ export class ProductsService {
           sanitizedDto.has_multiple_price_tiers !== undefined
             ? sanitizedDto.has_multiple_price_tiers === true
             : wasTiers;
+        // El conteo solo decide al prender la multi-tarifa.
         const effectiveVariantCount =
-          sanitizedDto.variants !== undefined
-            ? sanitizedDto.variants.length
-            : await this.prisma.product_variants.count({
-                where: { product_id: id },
-              });
+          !willBeTiers || wasTiers
+            ? 0
+            : sanitizedDto.variants !== undefined
+              ? sanitizedDto.variants.length
+              : await this.prisma.product_variants.count({
+                  where: { product_id: id },
+                });
 
         if (willBeTiers && !wasTiers && effectiveVariantCount > 0) {
           // Prender multi-tarifa sobre un producto con variantes.
@@ -5048,13 +5061,12 @@ export class ProductsService {
       if (productData.is_recurring === false) {
         productData.recurrence_interval_days = null;
       }
+      // `null` = el enlace y el QR guardados siguen siendo los correctos.
       const onlinePurchaseData = await this.buildOnlinePurchaseData(
         existingProduct.store_id,
         sanitizedDto.slug || existingProduct.slug,
+        existingProduct,
       );
-      const shouldRefreshOnlinePurchase =
-        !!onlinePurchaseData &&
-        this.shouldRefreshOnlinePurchase(existingProduct, onlinePurchaseData);
 
       // Derivar purchase_to_stock_factor desde el catálogo de UoM (fuente de
       // verdad de costeo). PATCH semantics: se usan los FKs efectivos (DTO con
@@ -5223,7 +5235,7 @@ export class ProductsService {
               ...(derivedFactor !== undefined
                 ? { purchase_to_stock_factor: derivedFactor }
                 : {}),
-              ...(shouldRefreshOnlinePurchase ? onlinePurchaseData : {}),
+              ...(onlinePurchaseData ?? {}),
               updated_at: new Date(),
             } as any,
           });
@@ -5319,6 +5331,7 @@ export class ProductsService {
           // asignación existía o hereda el catálogo si es nueva. Upsert por
           // (product_id, tax_category_id): nunca delete+create ciego (F-018),
           // que borraba decisiones para re-heredarlas.
+          let taxRowsChanged = false;
           if (tax_category_ids !== undefined) {
             // Mapa sin ids se ignora (F-026); aquí los ids SÍ vienen, así que
             // un mapa presente se valida: forma, boolean estricto y
@@ -5365,10 +5378,8 @@ export class ProductsService {
             // C3 (Parte C): las asignaciones actuales se leen ANTES del
             // validador para que una ICA legada que el producto ya tenía no
             // falle al editar (solo se rechazan las ICA nuevas; D6).
-            const previous = await prisma.product_tax_assignments.findMany({
-              where: { product_id: id },
-              select: { tax_category_id: true, is_inclusive: true },
-            });
+            // Son las de `taxBefore`, leídas con la fila ya bloqueada.
+            const previous = taxBefore?.assignments ?? [];
             // Deshacer un lote (QUI-1209) devuelve el estado que ya existía,
             // aunque sea un catálogo antiguo que hoy no se podría elegir.
             if (!restoringTax) {
@@ -5398,6 +5409,7 @@ export class ProductsService {
               (cid) => !tax_category_ids.includes(cid),
             );
             if (removedIds.length > 0) {
+              taxRowsChanged = true;
               await prisma.product_tax_assignments.deleteMany({
                 where: {
                   product_id: id,
@@ -5416,6 +5428,7 @@ export class ProductsService {
                 );
               // Sin cambio no se escribe: reenviar ids sin mapa es no-op.
               if (prev !== undefined && prev === is_inclusive) continue;
+              taxRowsChanged = true;
               await prisma.product_tax_assignments.upsert({
                 where: {
                   product_id_tax_category_id: {
@@ -5436,10 +5449,9 @@ export class ProductsService {
           // QUI-1209 — mismo registro para el formulario, el Excel y Vex.
           if (taxBefore) {
             const taxAfter: ProductTaxState = {
-              assignments:
-                tax_category_ids === undefined
-                  ? taxBefore.assignments
-                  : await this.readTaxAssignments(prisma, id),
+              assignments: taxRowsChanged
+                ? await this.readTaxAssignments(prisma, id)
+                : taxBefore.assignments,
               iva_excluded:
                 productData.iva_excluded ?? taxBefore.iva_excluded,
               fiscal_category_code:
@@ -5693,10 +5705,9 @@ export class ProductsService {
               } = variantData as CreateVariantWithStockDto & { id?: number };
 
               // Buscar variante existente: primero por ID, luego por SKU como fallback
-              let existingVariant = variantDbId
-                ? await prisma.product_variants.findFirst({
-                    where: { id: variantDbId, product_id: id },
-                  })
+              // (las del producto ya se leyeron todas en `allExistingVariants`).
+              let existingVariant: { id: number } | null = variantDbId
+                ? (existingVariantMap.get(variantDbId) ?? null)
                 : null;
 
               if (!existingVariant) {
@@ -5899,11 +5910,16 @@ export class ProductsService {
           }
 
           // Guard: skip base stock updates when product has variants
-          const currentVariantCount = await prisma.product_variants.count({
-            where: { product_id: id },
-          });
+          const editsStock =
+            (stock_by_location !== undefined && stock_by_location.length > 0) ||
+            stock_quantity !== undefined;
 
-          if (currentVariantCount === 0) {
+          if (
+            editsStock &&
+            (await prisma.product_variants.count({
+              where: { product_id: id },
+            })) === 0
+          ) {
             // Actualizar stock levels para múltiples ubicaciones
             if (
               stock_by_location !== undefined &&
@@ -5983,18 +5999,21 @@ export class ProductsService {
 
       // Reindexado semántico: solo tras el commit. El lote (edición masiva)
       // lo suprime y emite UN `products.bulk_updated` por su cuenta.
-      if (!options?.skip_embedding_event) {
-        await this.emitProductUpdatedEvent(result);
-      }
+      // Se avisa mientras se arma la respuesta, que lo espera igual.
+      const announced = options?.skip_embedding_event
+        ? undefined
+        : this.emitProductUpdatedEvent(result);
 
       // Retorno ligero: el consumidor en lote solo reporta identidad, así que
       // se sirve desde la fila ya devuelta por la transacción sin una lectura
       // extra.
       if (options?.lean) {
+        await announced;
         return { id: result.id, name: result.name, sku: result.sku };
       }
 
-      return await this.findOne(result.id);
+      const [detail] = await Promise.all([this.findOne(result.id), announced]);
+      return detail;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         if (error.code === 'P2002') {
@@ -7412,9 +7431,14 @@ export class ProductsService {
     };
   }
 
+  /**
+   * Con `current`, devuelve `null` si su enlace y su QR siguen siendo los
+   * correctos: así editar el precio no vuelve a dibujar el QR (QUI-1396).
+   */
   private async buildOnlinePurchaseData(
     storeId: number,
     slug: string,
+    current?: any,
   ): Promise<OnlinePurchaseData | null> {
     const status = await this.resolveOnlinePurchaseStatus(storeId);
 
@@ -7426,6 +7450,15 @@ export class ProductsService {
       status.domain_hostname,
       slug,
     );
+    if (
+      current &&
+      !this.shouldRefreshOnlinePurchase(current, {
+        online_purchase_url: onlinePurchaseUrl,
+        online_purchase_domain_id: status.domain_id,
+      })
+    ) {
+      return null;
+    }
     const qrDataUrl = await this.qrService.generateDataUrl(
       onlinePurchaseUrl,
       320,
@@ -7441,12 +7474,10 @@ export class ProductsService {
 
   private async resolveOnlinePurchaseStatus(
     storeId: number,
+    /** Configuración que el llamador ya está leyendo. */
+    settingsRead: Promise<StoreSettings> = this.loadMergedSettings(storeId),
   ): Promise<OnlinePurchaseStatus> {
-    const settingsRow = await this.prisma.store_settings.findFirst({
-      where: { store_id: storeId },
-      select: { settings: true },
-    });
-    const settings = mergeStoreSettingsWithDefaults(settingsRow?.settings);
+    const settings = await settingsRead;
 
     if (!settings.ecommerce || settings.ecommerce.enabled === false) {
       return {
@@ -7496,7 +7527,10 @@ export class ProductsService {
 
   private shouldRefreshOnlinePurchase(
     product: any,
-    onlinePurchaseData: OnlinePurchaseData,
+    onlinePurchaseData: Pick<
+      OnlinePurchaseData,
+      'online_purchase_url' | 'online_purchase_domain_id'
+    >,
   ): boolean {
     return (
       !product.online_purchase_url ||
@@ -7666,21 +7700,17 @@ export class ProductsService {
   }
 
   private async signProductImages(product: any): Promise<void> {
-    if (product.product_images) {
-      for (const img of product.product_images) {
+    const images: Array<{ image_url: string | undefined }> = [
+      ...(product.product_images ?? []),
+      ...(product.product_variants ?? [])
+        .map((variant: any) => variant.product_images)
+        .filter(Boolean),
+    ];
+    await Promise.all(
+      images.map(async (img) => {
         img.image_url = await this.s3Service.signUrl(img.image_url);
-      }
-    }
-
-    if (product.product_variants) {
-      for (const variant of product.product_variants) {
-        if (variant.product_images) {
-          variant.product_images.image_url = await this.s3Service.signUrl(
-            variant.product_images.image_url,
-          );
-        }
-      }
-    }
+      }),
+    );
   }
 
   /**

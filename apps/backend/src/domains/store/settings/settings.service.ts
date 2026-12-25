@@ -426,35 +426,42 @@ export class SettingsService {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
 
-    // Auto-heal: legacy stores without a settings row get one with current
-    // defaults before we read. Idempotent — never overwrites existing data.
-    await this.ensureDefaults(store_id);
-
-    // Obtener datos de la tienda desde la tabla stores
-    const store = await this.prisma.stores.findUnique({
-      where: { id: store_id },
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        logo_url: true,
-        store_type: true,
-        timezone: true,
-        organization_id: true,
-        attendance_enabled: true,
-      },
-    });
-
-    const storeSettings = await this.prisma.store_settings.findUnique({
-      where: { store_id },
-    });
+    // QUI-1396 — esta lectura abre casi todas las pantallas: la tienda y su
+    // configuración se piden juntas y leer no escribe nada.
+    const [store, savedSettings] = await Promise.all([
+      this.prisma.stores.findUnique({
+        where: { id: store_id },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          logo_url: true,
+          store_type: true,
+          timezone: true,
+          organization_id: true,
+          attendance_enabled: true,
+        },
+      }),
+      this.prisma.store_settings.findUnique({ where: { store_id } }),
+    ]);
+    let storeSettings = savedSettings;
+    if (!storeSettings) {
+      // Auto-heal: legacy stores without a settings row get one with current
+      // defaults. Idempotent — never overwrites existing data.
+      await this.ensureDefaults(store_id);
+      storeSettings = await this.prisma.store_settings.findUnique({
+        where: { store_id },
+      });
+    }
 
     // Run lazy schema migrations against the persisted JSON. If any migration
     // applied, persist the migrated value so subsequent reads are idempotent.
     const defaultSettings = getPersistableDefaultStoreSettings();
     const rawSettings = (storeSettings?.settings || {}) as any;
-    let settings = mergeStoreSettingsWithDefaults(rawSettings);
-    if (storeSettings?.settings) {
+    let settings: StoreSettings;
+    if (!storeSettings?.settings) {
+      settings = mergeStoreSettingsWithDefaults(rawSettings);
+    } else {
       const result = this.migrator.migrate(rawSettings);
       const migratedSettings = mergeStoreSettingsWithDefaults(result.migrated);
       if (result.changed) {
@@ -481,13 +488,11 @@ export class SettingsService {
     const currentLocalAddr = (settings as any).services?.local_address;
     if (!currentLocalAddr?.address_line1) {
       try {
-        const storePhysicalAddr =
-          (await this.prisma.addresses.findFirst({
-            where: { store_id, is_primary: true, type: 'store_physical' },
-          })) ||
-          (await this.prisma.addresses.findFirst({
-            where: { store_id, type: 'store_physical' },
-          }));
+        // La principal; si no hay, cualquiera de la tienda.
+        const storePhysicalAddr = await this.prisma.addresses.findFirst({
+          where: { store_id, type: 'store_physical' },
+          orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+        });
 
         if (storePhysicalAddr) {
           const currentServices = (settings as any).services || (defaultSettings as any).services || {};
@@ -523,11 +528,12 @@ export class SettingsService {
 
     // Sign URLs on-demand before returning to frontend
     // Keys are stored in DB, but frontend needs signed URLs to access S3 objects
-    const signedStoreLogoUrl = await this.s3Service.signUrl(store?.logo_url);
-    const signedBrandingLogoUrl = await this.s3Service.signUrl(
-      branding.logo_url,
-    );
-    const signedFaviconUrl = await this.s3Service.signUrl(branding.favicon_url);
+    const [signedStoreLogoUrl, signedBrandingLogoUrl, signedFaviconUrl] =
+      await Promise.all([
+        this.s3Service.signUrl(store?.logo_url),
+        this.s3Service.signUrl(branding.logo_url),
+        this.s3Service.signUrl(branding.favicon_url),
+      ]);
 
     // QUI-1003 r4 — el slug va FUERA de `general`, en `store_slug` (sólo
     // lectura). La app móvil (que no se puede actualizar) reenvía la sección
