@@ -314,12 +314,17 @@ describe('governed domain services (P1.3)', () => {
       },
       users: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    const createNote = jest.fn();
+    // `createNote` asks for the approval once the note is valid, before numbering.
+    const reached = jest.fn();
+    const createNote = async (_dto: unknown, _type: string, approve: () => Promise<unknown>) => {
+      await approve();
+      reached();
+    };
     const svc = bare(CreditNotesService, { prisma, createNote });
     await expect(
       inStore(() => svc.createCreditNote(dto as never)),
     ).rejects.toBeInstanceOf(VendixHttpException);
-    expect(createNote).not.toHaveBeenCalled();
+    expect(reached).not.toHaveBeenCalled();
     expect(mockEnforce.mock.calls[0][1]).toMatchObject({
       operation: 'credit_note.create',
       entity_id: 70,
