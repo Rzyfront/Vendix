@@ -17,7 +17,8 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
-import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { catchError, debounceTime, of, switchMap, tap } from 'rxjs';
 import {
   ButtonComponent,
   IconComponent,
@@ -30,6 +31,7 @@ import {
 } from '../../../../../../../shared/components/index';
 import {
   BulkCreateTablesDto,
+  BulkTablesPreview,
   CreateTableDto,
   Table,
   TABLE_BULK_MAX,
@@ -157,9 +159,41 @@ export class TableFormModalComponent {
     return this.isBulk() ? `Crear ${this.quantity()} mesas` : 'Crear mesa';
   });
 
+  private readonly nameValue = toSignal(this.form.controls.name.valueChanges, {
+    initialValue: this.form.controls.name.value,
+  });
+  /** Se sube para volver a pedir los nombres (p. ej. si otra persona creó mesas). */
+  private readonly previewVersion = signal(0);
+  /** QUI-1386 — qué nombres se van a crear; `null` mientras no se sabe. */
+  readonly bulkPreview = signal<BulkTablesPreview | null>(null);
+  private readonly previewRequest = computed(() => {
+    const quantity = this.quantity();
+    const prefix = (this.nameValue() ?? '').trim();
+    const version = this.previewVersion();
+    return this.isOpen() && this.isBulk() && quantity <= TABLE_BULK_MAX
+      ? { quantity, prefix, version }
+      : null;
+  });
+
   readonly statusOptions: SelectorOption[] = STATUS_OPTIONS;
 
   constructor() {
+    toObservable(this.previewRequest)
+      .pipe(
+        tap(() => this.bulkPreview.set(null)),
+        debounceTime(250),
+        switchMap((request) =>
+          request
+            ? this.tablesService
+                .previewBulk(request.quantity, request.prefix || undefined)
+                // Sin vista previa se puede crear igual: el servidor numera.
+                .pipe(catchError(() => of(null)))
+            : of(null),
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe((preview) => this.bulkPreview.set(preview));
+
     // Sincroniza el form cada vez que la mesa a editar cambia (crear ↔ editar).
     // Resuelve el caso donde el modal ya está abierto y la mesa a editar
     // cambia de null (alta) a un valor (edición) o viceversa.
@@ -221,6 +255,8 @@ export class TableFormModalComponent {
   }
 
   onSubmit(): void {
+    // Un doble clic o un segundo Enter no crea el grupo dos veces.
+    if (this.loading()) return;
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       return;
@@ -305,6 +341,7 @@ export class TableFormModalComponent {
       pos_x: raw.pos_x ?? undefined,
       pos_y: raw.pos_y ?? undefined,
       waiter_user_ids: raw.waiter_user_ids,
+      expected_first_name: this.bulkPreview()?.first_name,
     };
     this.internalLoading.set(true);
     this.tablesService
@@ -324,6 +361,7 @@ export class TableFormModalComponent {
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al crear las mesas',
           );
+          this.previewVersion.update((v) => v + 1);
         },
       });
   }
