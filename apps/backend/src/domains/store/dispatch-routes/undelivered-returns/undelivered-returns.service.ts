@@ -282,7 +282,7 @@ export class UndeliveredReturnsService {
   }
 
   private async preview(row: UndeliveredReturn) {
-    if (!row.proposal) return null;
+    if (!row.proposal || row.proposal.invoice.is_unreadable) return null;
     try {
       return await this.creditNotes.previewNote(row.proposal.invoice.id, row.proposal.items);
     } catch (error) {

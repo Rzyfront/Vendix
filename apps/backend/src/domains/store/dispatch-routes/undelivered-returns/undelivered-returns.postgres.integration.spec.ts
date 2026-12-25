@@ -202,7 +202,7 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
         route_id: route.id,
         dispatch_note_id: note.id,
         stop_sequence: 1,
-        status: 'delivered',
+        status: 'partial',
         result: 'partial',
         partial_collection_mode: 'full',
         return_dispatch_note_id: ret.id,
@@ -288,6 +288,20 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
             subtotal_amount: 200,
             tax_amount: 38,
             total_amount: 238,
+            invoice_items: {
+              create: [
+                {
+                  source_invoice_item_id: s.invoiceItemId,
+                  product_id: s.productId,
+                  description: 'Café',
+                  quantity: 2,
+                  unit_price: 100,
+                  tax_amount: 38,
+                  total_amount: 238,
+                  unit_code: 'NIU',
+                },
+              ],
+            },
           },
         });
         await (
@@ -384,6 +398,30 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
 
   it('una orden sin factura no pregunta nada', async () => {
     expect(await list(await sale({ invoiced: false }))).toEqual([]);
+  });
+
+  it('una nota vieja sin líneas no tumba la lista: solo no propone otra', async () => {
+    const s = await sale();
+    await db.invoices.create({
+      data: {
+        organization_id: organizationId,
+        store_id: s.storeId,
+        accounting_entity_id: entityId,
+        related_invoice_id: s.invoiceId,
+        invoice_number: `NC-V-${run}`,
+        invoice_type: 'credit_note',
+        fiscal_document_type: 'credit_note',
+        status: 'accepted',
+        issue_date: new Date(),
+        total_amount: 119,
+      },
+    });
+    expect((await list(s))[0]).toMatchObject({
+      status: 'pending',
+      can_credit: false,
+      can_replace: true,
+      total_amount: null,
+    });
   });
 
   it('otra tienda no ve ni decide la devolución', async () => {

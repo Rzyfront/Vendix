@@ -20,7 +20,7 @@ const row = (over: Partial<UndeliveredReturn> = {}): UndeliveredReturn => ({
   credit_note: null,
   replaced: false,
   proposal: {
-    invoice: { id: 9, invoice_number: 'FE-9', status: 'accepted' },
+    invoice: { id: 9, invoice_number: 'FE-9', status: 'accepted', is_unreadable: false },
     items: [{ source_invoice_item_id: 71, quantity: 2, unit_price: 100 }],
   },
   ...over,

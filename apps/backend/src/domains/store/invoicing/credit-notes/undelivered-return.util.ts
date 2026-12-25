@@ -4,6 +4,7 @@ import {
   orderLineOf,
   replacedReturnIds,
 } from '../../dispatch-routes/utils/route-returned-units.util';
+import { VendixHttpException } from '../../../../common/errors';
 import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
 import { CreditNoteBalanceService } from './credit-note-balance.service';
 import type { CreateInvoiceNoteItemDto } from './dto/create-invoice-note-item.dto';
@@ -268,7 +269,13 @@ export interface UndeliveredReturn {
   replaced: boolean;
   /** Lo que falta descontar de la factura; `null` = nada que decidir. */
   proposal: {
-    invoice: { id: number; invoice_number: string; status: string };
+    invoice: {
+      id: number;
+      invoice_number: string;
+      status: string;
+      /** Tiene una nota vieja que no se puede leer: no se propone otra. */
+      is_unreadable: boolean;
+    };
     items: CreateInvoiceNoteItemDto[];
   } | null;
 }
@@ -377,7 +384,7 @@ export async function loadUndeliveredReturns(
       .map((stop) => stop.return_dispatch_note!.id),
   );
 
-  const plan_invoices = new Map<number, PlanInvoice>();
+  const plan_invoices = new Map<number, PlanInvoice & { is_unreadable: boolean }>();
   for (const invoice of invoices) {
     plan_invoices.set(
       invoice.id,
@@ -449,6 +456,7 @@ export async function loadUndeliveredReturns(
                   id: invoice.id,
                   invoice_number: invoice.invoice_number,
                   status: invoice.status,
+                  is_unreadable: plan_invoices.get(invoice.id)!.is_unreadable,
                 },
                 items: plan.lines.map((line) => {
                   const source = invoice.invoice_items.find(
@@ -488,9 +496,19 @@ async function readPlanInvoice(
     }>;
   },
   linked_ids: ReadonlySet<number>,
-): Promise<PlanInvoice> {
+): Promise<PlanInvoice & { is_unreadable: boolean }> {
   // Antes de que la DIAN la acepte no hay notas: su saldo es lo facturado.
-  const credited = invoice.status === 'accepted' ? await balance.credited(invoice.id) : null;
+  let credited: Awaited<ReturnType<typeof balance.credited>> | null = null;
+  let is_unreadable = false;
+  if (invoice.status === 'accepted') {
+    try {
+      credited = await balance.credited(invoice.id);
+    } catch (error) {
+      // Una nota vieja sin sus líneas no tumba la lista de toda la ruta.
+      if (!(error instanceof VendixHttpException)) throw error;
+      is_unreadable = true;
+    }
+  }
   const notes = (credited?.notes ?? []).filter((note) => !linked_ids.has(note.credit_note_id));
   const dates = notes.length
     ? await prisma.invoices.findMany({
@@ -500,6 +518,7 @@ async function readPlanInvoice(
     : [];
   return {
     id: invoice.id,
+    is_unreadable,
     created_at: invoice.created_at,
     items: invoice.invoice_items
       .filter(
