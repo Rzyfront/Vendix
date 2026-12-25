@@ -88,6 +88,7 @@ src/domains/store/integrations/api-keys/organization-store-api-keys.controller.s
 src/domains/store/integrations/api-keys/store-api-keys.controller.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-flow.late-withholding.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts

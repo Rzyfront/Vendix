@@ -96,7 +96,7 @@ interface LineInput {
 function lineAmounts(
   line: LineInput,
   rates: readonly { tax_rate: unknown; tax_type?: string; is_inclusive?: boolean }[],
-): { base: number; tax: number } {
+): { base: number; tax: number; iva: number } {
   const { base, quotas } = absorbInclusiveLine({
     gross: dianLineExtension({
       quantity: Number(line.quantity) || 0,
@@ -111,9 +111,12 @@ function lineAmounts(
       is_inclusive: rate.is_inclusive ?? line.is_inclusive === true,
     })),
   });
+  const total = (items: typeof quotas) =>
+    round2(items.reduce((sum, { quota }) => sum + quota.toNumber(), 0));
   return {
     base: base.toNumber(),
-    tax: round2(quotas.reduce((sum, { quota }) => sum + quota.toNumber(), 0)),
+    tax: total(quotas),
+    iva: total(quotas.filter(({ tax_type }) => tax_type === 'iva')),
   };
 }
 
@@ -904,13 +907,14 @@ export class SupportDocumentCreateComponent {
     return this.itemsArray.controls.reduce(
       (sum, control) => {
         const line = control.getRawValue() as Record<string, unknown>;
-        const { base, tax } = lineAmounts(line, this.effectiveRates(line));
+        const { base, tax, iva } = lineAmounts(line, this.effectiveRates(line));
         return {
           subtotal: round2(sum.subtotal + base),
           tax: round2(sum.tax + tax),
+          iva: round2(sum.iva + iva),
         };
       },
-      { subtotal: 0, tax: 0 },
+      { subtotal: 0, tax: 0, iva: 0 },
     );
   });
   /** Retención sin concepto de un documento anterior a QUI-1382. */
@@ -922,7 +926,7 @@ export class SupportDocumentCreateComponent {
   /** Vista previa: el servidor recalcula con la misma tarifa al guardar. */
   readonly withholdingLines = computed(() => {
     if (this.isAdjustment() || !this.choosingWithholdings()) return [];
-    const { subtotal, tax } = this.amounts();
+    const { subtotal, iva } = this.amounts();
     const concepts = this.formOptions()?.withholding_concepts;
     return this.withholdingIds().map((id) => {
       const concept = concepts?.find((candidate) => candidate.id === id);
@@ -938,7 +942,7 @@ export class SupportDocumentCreateComponent {
           min_base: 0,
         };
       }
-      const base = concept.withholding_type === 'reteiva' ? tax : subtotal;
+      const base = concept.withholding_type === 'reteiva' ? iva : subtotal;
       return {
         id,
         name: concept.name,

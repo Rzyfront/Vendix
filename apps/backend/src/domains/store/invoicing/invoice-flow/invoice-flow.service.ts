@@ -84,6 +84,7 @@ import {
   WithholdingFlowService,
   WithholdingResolution,
 } from '../../withholding-tax/withholding-flow.service';
+import { supportDocumentIva } from '../../withholding-tax/practiced-withholding-lines';
 import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { AccountingEntryFailureService } from '../../accounting/auto-entries/accounting-entry-failure.service';
 import { SUPPORT_SETTLEMENT_KEY } from '../support-documents/support-document-settlement.constants';
@@ -959,6 +960,9 @@ export class InvoiceFlowService {
    * documento SIN `cac:WithholdingTaxTotal`, que es exactamente el
    * comportamiento histórico y no es motivo de rechazo: la DIAN valida
    * `cbc:PayableAmount` sin mirar ese grupo (Anexo 1.9 §11.9.1).
+   *
+   * La excepción es la nota de ajuste: sin leer lo retenido en la compra saldría
+   * sin devolverlo, así que falla antes de enviarse y se puede reintentar.
    */
   /**
    * Proyecta `invoice_items` (ya cargadas por `INVOICE_INCLUDE`) a lo que
@@ -1114,6 +1118,14 @@ export class InvoiceFlowService {
         { role: 'self', resolution: self, year },
       ];
     } catch (error) {
+      if (invoice.invoice_type === 'support_adjustment_note') {
+        this.logger.error(
+          `Could not read the withholding to return for support adjustment note #${invoice.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        throw new VendixHttpException(ErrorCodes.SYS_BUSY_001);
+      }
       if (is_support_document && LateWithholdingService.isUvtMissing(error)) {
         this.logger.warn(
           `UVT missing for support document #${invoice.id}; its practiced withholding stays pending (R9).`,
@@ -1887,17 +1899,22 @@ export class InvoiceFlowService {
   private async resolveAdjustmentWithholding(
     note: any,
     year: number,
+    client: Pick<
+      Prisma.TransactionClient,
+      'invoices' | 'withholding_calculations'
+    > = this.prisma,
   ): Promise<WithholdingBatch> {
     const [original, rows] = await Promise.all([
-      this.prisma.invoices.findFirst({
+      client.invoices.findFirst({
         where: { id: note.related_invoice_id },
         select: {
           subtotal_amount: true,
           tax_amount: true,
           withholding_amount: true,
+          invoice_taxes: { select: { tax_type: true, tax_amount: true } },
         },
       }),
-      this.prisma.withholding_calculations.findMany({
+      client.withholding_calculations.findMany({
         where: {
           role: 'practiced',
           OR: [
@@ -1921,8 +1938,17 @@ export class InvoiceFlowService {
     );
     const lines = original
       ? adjustmentWithholdingLines(
-          note,
-          original,
+          {
+            ...note,
+            iva_amount: supportDocumentIva(note.tax_amount, note.invoice_taxes),
+          },
+          {
+            ...original,
+            iva_amount: supportDocumentIva(
+              original.tax_amount,
+              original.invoice_taxes,
+            ),
+          },
           practiced,
           rows.filter((row) => row.invoice_id !== note.related_invoice_id),
         )
@@ -2130,6 +2156,51 @@ export class InvoiceFlowService {
     return row.id;
   }
 
+  /** Efectos que un documento soporte aceptado tiene sin aplicar, si los hay. */
+  private openSettlement(organization_id: number, source_id: number) {
+    return this.prisma.withoutScope().accounting_entry_failures.findFirst({
+      where: {
+        organization_id,
+        source_type: SUPPORT_SETTLEMENT_KEY,
+        source_id,
+        resolved_at: null,
+      },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Una nota no puede bajar una deuda que aún no existe: si a su compra le
+   * faltan efectos, se aplican primero. Si fallan, el error deja la nota
+   * pendiente en la bandeja, y al reintentarla se completan los dos.
+   */
+  private async settleOriginalFirst(note: any): Promise<void> {
+    const original_id = Number(note.related_invoice_id);
+    const open = await this.openSettlement(
+      Number(note.organization_id),
+      original_id,
+    );
+    if (open) await this.completeSupportSettlement(original_id);
+  }
+
+  /**
+   * Las retenciones de la nota se leyeron antes de enviarla. Si entonces la
+   * compra no tenía ninguna registrada, se leen otra vez con ella ya aplicada.
+   */
+  private refreshReversals(
+    note: any,
+    batches: WithholdingBatch[],
+    tx: Prisma.TransactionClient,
+  ): Promise<WithholdingBatch[]> {
+    return Promise.all(
+      batches.map((batch) =>
+        batch.reversal && batch.resolution.lines.length === 0
+          ? this.resolveAdjustmentWithholding(note, batch.year, tx)
+          : batch,
+      ),
+    );
+  }
+
   /**
    * Efectos de un documento soporte aceptado, con un solo valor retenido:
    * registra las retenciones, con ellas deja la cuenta por pagar y avisa a
@@ -2141,6 +2212,8 @@ export class InvoiceFlowService {
     settlement_id: number,
     tracking_id?: string,
   ): Promise<any | null> {
+    const is_note = accepted.invoice_type === 'support_adjustment_note';
+    if (is_note) await this.settleOriginalFirst(accepted);
     const settled = await this.prisma.withoutScope().$transaction(
       async (tx: Prisma.TransactionClient) => {
         const [row] = await tx.$queryRaw<
@@ -2155,12 +2228,15 @@ export class InvoiceFlowService {
           FOR UPDATE`;
         if (!row || row.resolved_at) return null;
 
-        const is_note = accepted.invoice_type === 'support_adjustment_note';
         const { batches, late } = is_note
           ? await this.includeLateWithholding(
               tx,
               accepted,
-              row.event_payload.batches,
+              await this.refreshReversals(
+                accepted,
+                row.event_payload.batches,
+                tx,
+              ),
             )
           : { batches: row.event_payload.batches, late: [] };
         const withholding_breakdown = await this.persistWithholdingBatches(
@@ -2250,17 +2326,7 @@ export class InvoiceFlowService {
    */
   async completeSupportSettlement(id: number): Promise<void> {
     const invoice = await this.getInvoice(id);
-    const open = await this.prisma
-      .withoutScope()
-      .accounting_entry_failures.findFirst({
-        where: {
-          organization_id: Number(invoice.organization_id),
-          source_type: SUPPORT_SETTLEMENT_KEY,
-          source_id: id,
-          resolved_at: null,
-        },
-        select: { id: true },
-      });
+    const open = await this.openSettlement(Number(invoice.organization_id), id);
     if (!open) return;
     if (invoice.status !== 'accepted') {
       throw new VendixHttpException(
@@ -6501,6 +6567,11 @@ export class InvoiceFlowService {
       }
       invoice = await this.getInvoice(invoice.id);
     }
+    // Antes de reservar la aceptación: si la lectura falla, se puede reintentar.
+    const withholding_batches = await this.resolveWithholdingBatches(
+      invoice,
+      true,
+    );
     const transmission =
       await this.fiscal_ledger.findInvoiceTransmission(invoice);
     if (
@@ -6542,7 +6613,7 @@ export class InvoiceFlowService {
         customer: undefined,
       }),
       is_support_document: true,
-      withholding_batches: await this.resolveWithholdingBatches(invoice, true),
+      withholding_batches,
     });
   }
 

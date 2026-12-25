@@ -17,6 +17,8 @@ const ROUNDING = new Prisma.Decimal('0.05');
 interface Amounts {
   subtotal_amount: Money;
   tax_amount: Money;
+  /** Solo el IVA, sin impuesto al consumo. Sin él se usa `tax_amount`. */
+  iva_amount?: Money;
 }
 
 export interface PracticedRow {
@@ -33,6 +35,21 @@ function ratio(note: Money, original: Money): Prisma.Decimal {
   const base = dec(original);
   if (base.lessThanOrEqualTo(0)) return new Prisma.Decimal(0);
   return Prisma.Decimal.min(1, Prisma.Decimal.max(0, dec(note).div(base)));
+}
+
+/**
+ * Qué parte de una ReteIVA devuelve la nota. Se mide con el mismo valor sobre el
+ * que se retuvo: el IVA o, si se calculó sobre todo el impuesto (retención
+ * automática y documentos anteriores), el impuesto completo.
+ */
+function reteivaRatio(note: Amounts, original: Amounts, base: Money) {
+  const from_iva =
+    note.iva_amount != null &&
+    original.iva_amount != null &&
+    dec(base).minus(dec(original.iva_amount)).abs().lessThanOrEqualTo(ROUNDING);
+  return from_iva
+    ? ratio(note.iva_amount, original.iva_amount)
+    : ratio(note.tax_amount, original.tax_amount);
 }
 
 /** Valor retenido sin desglose que la nota devuelve. */
@@ -66,7 +83,7 @@ export function adjustmentWithholdingLines(
     const type = (row.withholding_type ?? 'retefuente') as WithholdingTypeValue;
     const part =
       type === 'reteiva'
-        ? ratio(note.tax_amount, original.tax_amount)
+        ? reteivaRatio(note, original, row.base_amount)
         : ratio(note.subtotal_amount, original.subtotal_amount);
     const base = dec(row.base_amount).times(part).toDecimalPlaces(2);
     const returned = earlier.filter((item) => item.concept_id === row.concept_id);
