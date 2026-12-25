@@ -1,4 +1,5 @@
-import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { SaleReversalsAnalyticsService } from '../../analytics/services/sale-reversals/sale-reversals-analytics.service';
 import { SessionReversalsService } from './session-reversals.service';
@@ -10,21 +11,18 @@ import { SessionReversalsService } from './session-reversals.service';
  */
 describeDestructiveE2E('Pagos anulados en «Canceladas y devueltas» contra Postgres real', () => {
   jest.setTimeout(60_000);
-  const prisma = new GlobalPrismaService();
+  const prisma = new StorePrismaService();
   const db = prisma.withoutScope();
   const service = new SessionReversalsService(
-    prisma as never,
-    new SaleReversalsAnalyticsService(prisma as never),
+    prisma,
+    new SaleReversalsAnalyticsService(prisma),
     {} as never,
   );
   const run = Date.now();
   const ago = (minutes: number) => new Date(run - minutes * 60_000);
   let sequence = 0;
 
-  beforeAll(async () => {
-    assertDisposableDatabase();
-    await prisma.$connect();
-  });
+  beforeAll(() => assertDisposableDatabase());
   afterAll(() => prisma.$disconnect());
 
   /** Una venta de $105.000 cancelada, con el pago como lo guarda el POS: sin `paid_at`. */
@@ -82,12 +80,18 @@ describeDestructiveE2E('Pagos anulados en «Canceladas y devueltas» contra Post
       }
     }
     const refunds = await db.cash_register_movements.findMany({ where: { session_id: session.id, type: 'refund' } });
-    const { reversals } = await service.closeBlock(
-      session as never,
-      refunds.map((m) => ({
-        order_id: m.order_id, reference: m.reference, amount: Number(m.amount), is_cash: true,
-      })),
+    const { reversals, reversals_failed } = await RequestContextService.run(
+      { store_id: store.id, organization_id: organization.id, user_id: user.id, is_super_admin: false, is_owner: true },
+      () =>
+        service.closeBlock(
+          session,
+          refunds.map((m) => ({
+            order_id: m.order_id, reference: m.reference, amount: Number(m.amount), is_cash: true,
+          })),
+        ),
     );
+    // El bloque atrapa sus errores: sin esto, una falla parecería «no hubo nada».
+    expect(reversals_failed).toBeUndefined();
     return { total: reversals?.cancellations.total, ...reversals?.money };
   }
 
