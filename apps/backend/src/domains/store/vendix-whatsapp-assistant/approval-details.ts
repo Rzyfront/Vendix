@@ -3,6 +3,7 @@ import { RequestContextService } from '../../../common/context/request-context.s
 import type { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import type { OrdersService } from '../orders/orders.service';
 import { retainedMoney } from '../orders/shared/emptied-order.util';
+import type { LateWithholdingService } from '../withholding-tax/late-withholding.service';
 import { normalizeText } from './assistant-commands';
 
 type Args = Record<string, unknown>;
@@ -12,6 +13,7 @@ export type DetailReader = Pick<
   StorePrismaService,
   | 'orders'
   | 'accounts_receivable'
+  | 'accounts_payable'
   | 'products'
   | 'product_variants'
   | 'purchase_orders'
@@ -27,6 +29,8 @@ export type DetailReader = Pick<
 >;
 /** La cuenta de la orden la hace el mismo servicio que la guarda. */
 export type OrderQuoter = Pick<OrdersService, 'quoteLines'>;
+/** La retención la calcula el mismo servicio que la descuenta del pago. */
+export type WithholdingQuoter = Pick<LateWithholdingService, 'previewOnPayment'>;
 type Named = 'products' | 'product_variants' | 'brands' | 'categories' | 'inventory_locations' | 'shipping_methods';
 
 /** El resumen de la herramienta siempre lo dice, aunque con otro nombre. */
@@ -422,11 +426,12 @@ export async function changeDetails(
   db: DetailReader,
   show_money: Money,
   orders: OrderQuoter,
+  withholding: WithholdingQuoter,
 ): Promise<ChangeDetails | null> {
   const rules = SHOWN_ARGS[action];
   if (!rules) return null;
   try {
-    const own = (await DETAILS[action]?.(args, { preview, db, money: show_money, orders })) ?? {};
+    const own = (await DETAILS[action]?.(args, { preview, db, money: show_money, orders, withholding })) ?? {};
     const hides = own.hides ?? [];
     const present = new Set(preview.changes.map(({ field }) => field).filter((field) => !hides.includes(field)));
     const lines = [...(own.lines ?? [])];
@@ -540,6 +545,7 @@ interface DetailContext {
   db: DetailReader;
   money: Money;
   orders: OrderQuoter;
+  withholding: WithholdingQuoter;
 }
 type Detail = (args: Args, context: DetailContext) => Promise<Partial<ChangeDetails>>;
 
@@ -653,6 +659,96 @@ async function orderTotals(id: unknown, { db, money }: DetailContext): Promise<s
   ];
 }
 
+/**
+ * Cambiar los renglones los reemplaza todos sin su peso ni su tarifa, y deja la
+ * orden sin descuento ni propina: el cliente quedaría cobrado por otro valor.
+ */
+async function assertSimpleOrder(id: unknown, db: DetailReader): Promise<void> {
+  const order = must(
+    await db.orders.findFirst({
+      where: { id: must(number(id)) },
+      select: {
+        discount_amount: true,
+        tip_amount: true,
+        order_items: {
+          where: { cancelled_at: null },
+          select: {
+            discount_amount: true,
+            weight: true,
+            applied_price_tier_id: true,
+            // Queda aunque después borren la tarifa.
+            applied_price_tier_name_snapshot: true,
+          },
+        },
+      },
+    }),
+  );
+  const items: Args[] = order.order_items;
+  const has = (value: unknown) => Number(value ?? 0) > 0;
+  const lost = [
+    ...(has(order.discount_amount) || items.some((item) => has(item.discount_amount)) ? ['descuento'] : []),
+    ...(has(order.tip_amount) ? ['propina'] : []),
+    ...(items.some(({ weight }) => has(weight)) ? ['productos por peso'] : []),
+    ...(items.some((item) => given(item.applied_price_tier_id) || given(item.applied_price_tier_name_snapshot))
+      ? ['productos con tarifa, por ejemplo por caja']
+      : []),
+  ];
+  if (lost.length > 0) {
+    throw new NotApprovable(
+      `Esa orden tiene ${lost.join(' y ')}, y cambiarla por WhatsApp dañaría el valor que se cobra. Cámbiala en Vendix.`,
+    );
+  }
+}
+
+/** El envío que se pide debe aplicarse tal cual y sin mover el total de la orden. */
+async function assertSameTotal({ order_id, shipping_method_id, shipping_rate_id }: Args, db: DetailReader): Promise<void> {
+  if (!given(shipping_method_id) && !given(shipping_rate_id)) return;
+  const order = must(
+    await db.orders.findFirst({
+      where: { id: must(number(order_id)) },
+      select: { shipping_method_id: true, shipping_rate_id: true, shipping_cost: true, payments: { select: { state: true } } },
+    }),
+  );
+  // Al despachar no se cambia un envío ya elegido, ni se usa una tarifa sin su método.
+  const ignored = order.shipping_method_id
+    ? (given(shipping_method_id) && number(shipping_method_id) !== order.shipping_method_id) ||
+      (given(shipping_rate_id) && number(shipping_rate_id) !== order.shipping_rate_id)
+    : !given(shipping_method_id);
+  if (ignored) {
+    throw new NotApprovable('Al despachar por WhatsApp no se puede cambiar el envío de esa orden. Cámbialo en Vendix.');
+  }
+  if (order.shipping_method_id) return;
+  // Con un cobro, Vendix rechaza cualquier tarifa que no valga lo mismo.
+  const charged = order.payments.some(({ state }) => !!state && state !== 'failed' && state !== 'cancelled');
+  if (!charged && (given(shipping_rate_id) || Number(order.shipping_cost ?? 0) > 0)) {
+    throw new NotApprovable('Con ese envío cambiaría el total de la orden. Elige el envío en Vendix y después despáchala.');
+  }
+}
+
+/** «Retención: $25.000. Sale de caja o banco: $975.000». Vacío: sale el pago completo. */
+export function withheldNote(amount: number, withheld: number, money: Money): string {
+  if (!(withheld > 0)) return '';
+  return `Retención: ${money(withheld)}. Sale de caja o banco: ${money(toMoney(amount - withheld))}`;
+}
+const toMoney = (value: number): number => Math.round(value * 100) / 100;
+
+async function withheldLines(
+  purchase: { id: unknown; organization_id: number; supplier_id: number | null },
+  amount: unknown,
+  { preview, money, withholding }: DetailContext,
+): Promise<string[]> {
+  // Si el pago solo se pide a un flujo de aprobación, todavía no sale plata.
+  if (!preview.changes.some(({ field }) => field === 'balance')) return [];
+  const paid = must(number(amount));
+  const withheld = await withholding.previewOnPayment({
+    organization_id: purchase.organization_id,
+    purchase_order_id: must(number(purchase.id)),
+    supplier_id: purchase.supplier_id,
+    payment_amount: paid,
+  });
+  return [withheldNote(paid, withheld, money)].filter(Boolean);
+}
+
 const DETAILS: Record<string, Detail> = {
   update_product: async ({ brand_id }, { db }) =>
     given(brand_id)
@@ -705,6 +801,7 @@ const DETAILS: Record<string, Detail> = {
   }),
 
   manage_order_items: async (args, context) => {
+    await assertSimpleOrder(args.order_id, context.db);
     const now = context.preview.changes.find(({ field }) => field === 'items')?.from;
     return {
       hides: ['items'],
@@ -717,7 +814,9 @@ const DETAILS: Record<string, Detail> = {
     };
   },
 
-  ship_order: async ({ shipping_rate_id }, { db, money }) => {
+  ship_order: async (args, { db, money }) => {
+    await assertSameTotal(args, db);
+    const { shipping_rate_id } = args;
     if (!given(shipping_rate_id)) return {};
     const rate = must(
       await db.shipping_rates.findFirst({
@@ -732,7 +831,34 @@ const DETAILS: Record<string, Detail> = {
     const quotation = must(
       await db.quotations.findFirst({ where: { id: must(number(quotation_id)) }, select: { grand_total: true } }),
     );
-    return { lines: [`Total de la cotización: ${money(Number(quotation.grand_total))}`] };
+    return {
+      lines: [
+        `Total de la cotización: ${money(Number(quotation.grand_total))}`,
+        'La orden calcula otra vez los impuestos: al crearla te digo su total',
+      ],
+    };
+  },
+
+  pay_payable: async ({ payable_id, amount }, context) => {
+    const payable = must(
+      await context.db.accounts_payable.findFirst({
+        where: { id: must(number(payable_id)) },
+        select: { organization_id: true, supplier_id: true, source_type: true, source_id: true },
+      }),
+    );
+    // Solo la cuenta de una compra puede traer una retención pendiente.
+    if (payable.source_type !== 'purchase_order' || payable.source_id === null) return {};
+    return { lines: await withheldLines({ ...payable, id: payable.source_id }, amount, context) };
+  },
+
+  record_po_payment: async ({ purchase_order_id, amount }, context) => {
+    const purchase = must(
+      await context.db.purchase_orders.findFirst({
+        where: { id: must(number(purchase_order_id)) },
+        select: { id: true, organization_id: true, supplier_id: true },
+      }),
+    );
+    return { lines: await withheldLines(purchase, amount, context) };
   },
 
   cancel_order: async ({ order_id }, context) => ({

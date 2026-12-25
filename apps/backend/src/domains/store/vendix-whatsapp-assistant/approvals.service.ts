@@ -16,10 +16,11 @@ import { OrdersService } from '../orders/orders.service';
 import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
 import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
+import { LateWithholdingService } from '../withholding-tax/late-withholding.service';
 import { VexiActivityService } from '../vexi/vexi-activity.service';
 import { VexiConfirmationService } from '../vexi/vexi-confirmation.service';
 import { changeAmount, describeChange, isApprovable, readAmount, toCents } from './approval-changes';
-import { changeDetails, NotApprovable, withKnownMethod } from './approval-details';
+import { changeDetails, NotApprovable, withheldNote, withKnownMethod } from './approval-details';
 import { FixedQueriesService } from './fixed-queries.service';
 import { HIDDEN, isHidden, safeReply } from './safe-reply';
 
@@ -42,6 +43,8 @@ export interface Approver {
 /** `ask`: espera un botón. `amount`: espera el valor. `done`: terminó. */
 export type ApprovalReply = { step: 'ask' | 'amount' | 'done'; body: string; store_id?: number; id?: number };
 
+/** Dónde dice cada pago a proveedor cuánto retuvo. */
+type Withheld = { withholding_amount?: unknown; resultado?: { withholding_amount?: unknown } };
 type Outcome = { status: 'applied' | 'failed' | 'unknown' | 'changed'; text: string };
 
 const EXPIRED = 'Ese cambio venció y no se aplicó. Pídelo otra vez.';
@@ -80,6 +83,7 @@ export class VendixWhatsappApprovalsService {
     private readonly subscriptions: SubscriptionAccessService,
     private readonly gate: SubscriptionGateConfig,
     private readonly orders: OrdersService,
+    private readonly withholding: LateWithholdingService,
   ) {}
 
   isOn(store_id: number): Promise<boolean> {
@@ -250,7 +254,7 @@ export class VendixWhatsappApprovalsService {
     const details =
       action === CONFIRM_TRANSFER
         ? { hides: [], lines: [] }
-        : await changeDetails(action, args, preview, this.store_prisma, money, this.orders);
+        : await changeDetails(action, args, preview, this.store_prisma, money, this.orders, this.withholding);
     const effect =
       details && describeChange(preview, details, { isTool: (name) => this.tools.get(name) !== undefined, money });
     if (!effect) return null;
@@ -497,6 +501,10 @@ export class VendixWhatsappApprovalsService {
       });
       if (shown !== row.summary) return CHANGED;
     } catch (error) {
+      // Después del resumen le pusieron, por ejemplo, un descuento a la orden.
+      if (error instanceof NotApprovable) {
+        return { status: 'changed', text: `No se aplicó nada. ${this.plain(error.message)}` };
+      }
       if (!(error instanceof VendixHttpException)) throw error;
       if (error.errorCode === 'AI_AGENT_004') {
         throw new NotAllowed('Ya no tienes permiso para ese cambio. No se aplicó nada.');
@@ -527,10 +535,15 @@ export class VendixWhatsappApprovalsService {
       error?: unknown;
       quedo?: { numero?: unknown; total?: unknown };
       orden_creada?: { numero?: unknown };
-    };
+    } & Withheld;
     if (result.status === 'ok' && result.effect_status === 'applied') {
-      const said = [data.summary, data.resumen, await this.savedOrder(row.action, data)].find((text): text is string => typeof text === 'string' && !!text.trim());
-      const summary = withUnconfirmedNotice(output, said?.trim() ?? null, MAX_RESULT);
+      // El cambio ya quedó: que falle esta lectura no lo vuelve dudoso.
+      const [order, withheld] = await Promise.all([
+        this.savedOrder(row.action, args, data),
+        this.withheld(args, data),
+      ]).catch((): [null, string] => [null, '']);
+      const said = [order, data.summary, data.resumen].find((text): text is string => typeof text === 'string' && !!text.trim());
+      const summary = withUnconfirmedNotice(output, said ? `${said.trim()}${withheld}` : null, MAX_RESULT);
       await this.recordInVex(row, args, output, summary);
       return { status: 'applied', text: `✅ ${summary ? this.plain(summary) : 'Listo, el cambio quedó aplicado.'}` };
     }
@@ -549,13 +562,39 @@ export class VendixWhatsappApprovalsService {
   /** El número y el total que quedaron: sin ellos no se sabe qué orden cobrar después. */
   private async savedOrder(
     action: string,
+    args: Record<string, unknown>,
     { quedo, orden_creada }: { quedo?: { numero?: unknown; total?: unknown }; orden_creada?: { numero?: unknown } },
   ): Promise<string | null> {
+    if (action === 'convert_quotation_to_order') return this.convertedOrder(Number(args.quotation_id));
     if (action !== 'create_order' && action !== 'manage_order_items') return null;
     const number = quedo?.numero ?? orden_creada?.numero;
     if (!number) return null;
     const total = typeof quedo?.total === 'number' ? ` Total: ${(await this.queries.exactMoney())(quedo.total)}.` : '';
     return `${action === 'create_order' ? 'Creé' : 'Cambié'} la orden ${number}.${total}`;
+  }
+
+  private async convertedOrder(quotation_id: number): Promise<string | null> {
+    const quotation = await this.store_prisma.quotations.findFirst({
+      where: { id: quotation_id },
+      select: { grand_total: true, converted_order_id: true },
+    });
+    if (!quotation?.converted_order_id) return null;
+    const order = await this.store_prisma.orders.findFirst({
+      where: { id: quotation.converted_order_id },
+      select: { order_number: true, grand_total: true },
+    });
+    if (!order) return null;
+    const money = await this.queries.exactMoney();
+    const [quoted, total] = [Number(quotation.grand_total), Number(order.grand_total)];
+    const differs = toCents(quoted) === toCents(total) ? '' : ` ⚠ La cotización decía ${money(quoted)}.`;
+    return `Convertí la cotización en la orden ${order.order_number}. Total: ${money(total)}.${differs}`;
+  }
+
+  /** Lo que se descontó de un pago a un proveedor, según quedó guardado. */
+  private async withheld(args: Record<string, unknown>, { withholding_amount, resultado }: Withheld): Promise<string> {
+    const withheld = Number(withholding_amount ?? resultado?.withholding_amount ?? 0);
+    if (!(withheld > 0)) return '';
+    return ` ${withheldNote(Number(args.amount), withheld, await this.queries.exactMoney())}.`;
   }
 
   /**

@@ -24,6 +24,7 @@ import { CashPaymentProcessor } from '../payments/processors/cash/cash.processor
 import { PaymentGatewayService } from '../payments/services/payment-gateway.service';
 import { PaymentValidatorService } from '../payments/services/payment-validator.service';
 import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
+import { LateWithholdingService } from '../withholding-tax/late-withholding.service';
 import { ApprovalReply, VendixWhatsappApprovalsService } from './approvals.service';
 import { changeAmount } from './approval-changes';
 import { changeDetails } from './approval-details';
@@ -57,6 +58,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     'store:expenses:create',
     'store:orders:create',
     'store:orders:update',
+    'store:quotations:convert',
   ];
 
   const encryption = { isEnabled: true, encrypt: (value: string) => value, decrypt: (value: string) => value };
@@ -227,6 +229,50 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       ['create_order', 'manage_order_items'].includes(name),
     ),
   );
+  // Busca y suma las retenciones de verdad; solo la tarifa de la DIAN es un doble.
+  const withholding = new LateWithholdingService(
+    scoped,
+    {
+      resolvePracticed: async () => ({
+        lines: [{ concept_id: 3, amount: 25_000 }],
+        uvt_value_used: 1,
+        counterparty_type: null,
+      }),
+    } as never,
+    {} as never,
+    {} as never,
+  );
+  tools.register({
+    name: 'convert_quotation_to_order',
+    domain: 'quotations',
+    description: 'x',
+    requiredPermissions: ['store:quotations:convert'],
+    requiresConfirmation: true,
+    parameters: { type: 'object', properties: { quotation_id: { type: 'number' } } },
+    preview: async () => ({ status: 'warning', target: 'Convertir cotización COT-1 en orden', changes: [] }),
+    handler: async ({ quotation_id }: any) => {
+      const order = await sell(RequestContextService.getStoreId()!, 107_100);
+      await db.quotations.update({ where: { id: quotation_id }, data: { converted_order_id: order.id } });
+      return JSON.stringify({ resumen: 'Cotización COT-1 convertida en orden.' });
+    },
+  } as never);
+  tools.register({
+    name: 'pay_payable',
+    domain: 'receivables-payables',
+    description: 'x',
+    requiredPermissions: ['store:expenses:create'],
+    requiresConfirmation: true,
+    parameters: {
+      type: 'object',
+      properties: { payable_id: { type: 'number' }, amount: { type: 'number' }, payment_method: { type: 'string' } },
+    },
+    preview: async ({ amount }: any) => ({
+      status: 'warning',
+      target: 'Pagar a Proveedor',
+      changes: [{ field: 'balance', label: 'Saldo', from: amount, to: 0 }],
+    }),
+    handler: async () => JSON.stringify({ resumen: 'Pago registrado.', resultado: { withholding_amount: 25_000 } }),
+  } as never);
   const assertVexAccess = jest.fn();
   const canUseModule = jest.fn();
   const moneyEvents = { emit: jest.fn() };
@@ -251,6 +297,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     { canUseModule, consumeAIQuota: jest.fn() } as never,
     { isEnforce: () => true } as never,
     orders,
+    withholding,
   );
   const assistant = new VendixWhatsappAssistantService(
     prisma,
@@ -755,6 +802,64 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
         expect(Number((await saved()).grand_total)).toBe(43_700);
       });
 
+      const addSoda = (order_id: number, product_id: number) => {
+        vexProposes('manage_order_items', {
+          order_id,
+          items: [
+            { product_id, product_name: 'x', quantity: 1, unit_price: 10_000 },
+            { product_name: 'Gaseosa', quantity: 1, unit_price: 5_000 },
+          ],
+        });
+        return say('agrégale una gaseosa');
+      };
+      const line = { product_name: 'Lámpara', quantity: 1, unit_price: 10_000, total_price: 10_000 };
+
+      it('con descuento, propina, peso o tarifa no se ofrece, y la orden queda como estaba', async () => {
+        const { id } = await taxed(10_000, false);
+        for (const [what, over, item] of [
+          ['descuento', { discount_amount: 1_000 }, {}],
+          ['propina', { tip_amount: 1_000 }, {}],
+          ['productos por peso', {}, { weight: 2.5, weight_unit: 'kg' }],
+          ['productos con tarifa', {}, { applied_price_tier_name_snapshot: 'Caja', stock_units_consumed: 12 }],
+        ] as [string, object, object][]) {
+          const order = await sell(norte, 10_900, {
+            state: 'created',
+            ...over,
+            order_items: { create: { product_id: id, ...line, ...item } },
+          });
+          const refused = await addSoda(order.id, id);
+          expect(refused.body).toContain(`Esa orden tiene ${what}`);
+          expect(refused.kind).toBe('approval:done');
+          expect(await db.order_items.count({ where: { order_id: order.id } })).toBe(1);
+        }
+        expect(await db.platform_whatsapp_approvals.count({ where: { user_id: laura } })).toBe(0);
+      });
+
+      it('si le ponen un descuento después del resumen, no se aplica y dice por qué', async () => {
+        const { id } = await taxed(10_000, false);
+        const order = await sell(norte, 10_000, { state: 'created', order_items: { create: { product_id: id, ...line } } });
+        const asked = await addSoda(order.id, id);
+        expect(asked.body).toContain('• Total nuevo: $15.000');
+        await db.orders.update({ where: { id: order.id }, data: { discount_amount: 1_000 } });
+        expect((await tap(button(asked, 'Aprobar'))).body).toContain('No se aplicó nada. Esa orden tiene descuento');
+        expect(Number((await saved()).discount_amount)).toBe(1_000);
+      });
+
+      it.each([
+        [107_100, ''],
+        [110_000, ' ⚠ La cotización decía $110.000.'],
+      ])('convertir una cotización de %d dice qué orden quedó y su total', async (grand_total, differs) => {
+        const quotation = await db.quotations.create({
+          data: { store_id: norte, quotation_number: `C${++sequence}`, status: 'accepted', grand_total } as never,
+        });
+        vexProposes('convert_quotation_to_order', { quotation_id: quotation.id });
+        const asked = await say('pasa esa cotización a pedido');
+        expect(asked.body).toContain(`• Total de la cotización: ${pesos(grand_total)}`);
+        const done = await tap(button(asked, 'Aprobar'));
+        const { order_number } = await saved();
+        expect(done.body).toBe(`✅ Convertí la cotización en la orden ${order_number}. Total: $107.100.${differs}`);
+      });
+
       it('un renglón libre con IVA no se ofrece, y sin IVA queda como se mostró', async () => {
         const items = [{ product_name: 'Instalación', quantity: 1, unit_price: 100_000, tax_rate: 0.19 }];
         vexProposes('create_order', { items });
@@ -892,7 +997,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       const context = await access.context(laura, norte);
       await RequestContextService.runIsolated(context!, async () => {
         const details = (action: string, args: Record<string, unknown>) =>
-          changeDetails(action, args, { status: 'ok', target: 'x', changes: reception }, scoped, String, orders);
+          changeDetails(action, args, { status: 'ok', target: 'x', changes: reception }, scoped, String, orders, withholding);
         expect((await details('cancel_order', { order_id: mine.id }))?.lines).toEqual([
           `Total de la orden ${mine.order_number}: 100000`,
           'Ya pagado: 0',
@@ -1035,6 +1140,57 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
         'La compra quedó aprobada, pero la mercancía no se recibió. Falta la variante.',
       );
       expect((await last()).status).toBe('unknown');
+    });
+
+    it('pagar una compra con retención pendiente dice cuánto sale de verdad', async () => {
+      const supplier = await db.suppliers.create({
+        data: { organization_id: org, store_id: norte, name: 'Proveedor', code: `P${++sequence}` } as never,
+      });
+      const location = await db.inventory_locations.create({
+        data: { organization_id: org, store_id: norte, name: 'Bodega', code: `B${++sequence}`, type: 'warehouse' } as never,
+      });
+      const purchase = await db.purchase_orders.create({
+        data: {
+          organization_id: org,
+          supplier_id: supplier.id,
+          location_id: location.id,
+          order_number: `OC${++sequence}`,
+          total_amount: 1_000_000,
+        } as never,
+      });
+      const today = new Date();
+      const payable = await db.accounts_payable.create({
+        data: {
+          organization_id: org,
+          store_id: norte,
+          supplier_id: supplier.id,
+          source_type: 'purchase_order',
+          source_id: purchase.id,
+          original_amount: 1_000_000,
+          balance: 1_000_000,
+          issue_date: today,
+          due_date: today,
+        },
+      });
+      const late = await db.late_withholdings.create({
+        data: {
+          organization_id: org,
+          store_id: norte,
+          purchase_order_id: purchase.id,
+          supplier_id: supplier.id,
+          year: today.getFullYear(),
+          base_amount: 1_000_000,
+          reason: 'uvt_missing',
+        },
+      });
+      vexProposes('pay_payable', { payable_id: payable.id, amount: 1_000_000, payment_method: 'cash' });
+      const asked = await say('ya le pagué al proveedor');
+      const note = 'Retención: $25.000. Sale de caja o banco: $975.000';
+      expect(asked.body).toContain(`• ${note}`);
+      await tap(button(asked, 'Aprobar'));
+      expect((await say('1.000.000')).body).toBe(`✅ Pago registrado. ${note}.`);
+      // El resumen solo pregunta: quien la descuenta es el pago.
+      expect((await db.late_withholdings.findUniqueOrThrow({ where: { id: late.id } })).status).toBe('pending');
     });
 
     it('un abono sin medio no se puede aprobar', async () => {

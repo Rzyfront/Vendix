@@ -21,6 +21,7 @@ import {
   type OrderQuoter,
   SHOWN_ARGS,
   TOLD,
+  type WithholdingQuoter,
   withKnownMethod,
 } from './approval-details';
 import { looksLikeAmount } from './assistant-commands';
@@ -246,6 +247,15 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
       }),
     },
     accounts_receivable: { findMany: async () => [] },
+    accounts_payable: {
+      findFirst: async ({ where }: any) => ({
+        organization_id: 1,
+        supplier_id: 7,
+        source_type: where.id === 1 ? 'purchase_order' : 'expense',
+        source_id: 100,
+      }),
+    },
+    quotations: { findFirst: async () => ({ grand_total: '107100' }) },
     store_payment_methods: {
       findFirst: async ({ where }: any) =>
         where.id === 3
@@ -254,6 +264,9 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
     },
     purchase_orders: {
       findFirst: async () => ({
+        id: 1,
+        organization_id: 1,
+        supplier_id: 7,
         total_amount: '5000000',
         purchase_order_items: [
           { id: 7, quantity_ordered: 100, products: { name: 'Café', base_price: '9000' }, product_variants: null },
@@ -272,8 +285,9 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
       return { lines: quoted, shipping, total: quoted.reduce((sum, { total }) => sum + total, shipping) };
     },
   };
+  const withholding: WithholdingQuoter = { previewOnPayment: async () => 25_000 };
   const lines = async (action: string, args: Record<string, unknown>, shown = preview()) =>
-    (await changeDetails(action, args, shown, db, pesos, orders))?.lines ?? null;
+    (await changeDetails(action, args, shown, db, pesos, orders, withholding))?.lines ?? null;
 
   // Los que llevan texto propio se prueban uno por uno más abajo.
   const simple = Object.entries(SHOWN_ARGS).flatMap(([action, rules]) =>
@@ -293,7 +307,7 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
               ? ['valor-visible', 'valor-visible']
               : [[1], await db[rule.as].findMany({ where: { id: { in: [1] } } } as never).then(([row]: any) => row.name)];
     // Lo mínimo para el detalle propio de esa herramienta.
-    const base = { order_id: 1, purchase_order_id: 1, promotion_id: 1, quotation_id: 1, store_payment_method_id: 3, mode: 'x' };
+    const base = { order_id: 1, purchase_order_id: 1, promotion_id: 1, quotation_id: 1, payable_id: 1, amount: 1, store_payment_method_id: 3, mode: 'x' };
     const known = Object.fromEntries(Object.entries(base).filter(([key]) => key in SHOWN_ARGS[action] && key !== path));
     expect((await lines(action, { ...known, [path]: value }))?.join('\n')).toContain(`${rule.label}: ${expected}`);
   });
@@ -332,7 +346,7 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
   it('cobro: el nombre del medio y si es efectivo, no su número', async () => {
     const shown = preview({ changes: [change('metodo', 'Método #3 (direct)')] });
     const args = { order_id: 1, store_payment_method_id: 3, amount_received: 60000 };
-    expect(await changeDetails('pay_order', args, shown, db, pesos, orders)).toEqual({
+    expect(await changeDetails('pay_order', args, shown, db, pesos, orders, withholding)).toEqual({
       hides: ['metodo'],
       lines: ['Medio de pago: Contado (efectivo), presencial', 'Efectivo recibido: $60.000'],
     });
@@ -363,6 +377,66 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
     ]);
   });
 
+  const orderIs = (order: object, shown = preview()) => (action: string, args: object) =>
+    changeDetails(
+      action,
+      { order_id: 1, ...args },
+      shown,
+      { ...db, orders: { findFirst: async () => ({ order_number: 'ORD-9', grand_total: '100000', payments: [], refunds: [], order_items: [], ...order }) } } as never,
+      pesos,
+      orders,
+      withholding,
+    );
+
+  it.each([
+    ['descuento', { discount_amount: '10000' }],
+    ['descuento', { order_items: [{ discount_amount: '10000' }] }],
+    ['propina', { tip_amount: '5000' }],
+    ['productos por peso', { order_items: [{ weight: '2.500' }] }],
+    ['productos con tarifa', { order_items: [{ applied_price_tier_id: 3 }] }],
+    // Le borraron la tarifa: el renglón todavía es por caja.
+    ['productos con tarifa', { order_items: [{ applied_price_tier_id: null, applied_price_tier_name_snapshot: 'Caja' }] }],
+  ])('una orden con %s no cambia sus renglones por aquí: %j', async (what, order) => {
+    const items = [{ product_id: 1, product_name: 'Gaseosa', quantity: 1, unit_price: 5000 }];
+    await expect(orderIs(order)('manage_order_items', { items })).rejects.toThrow(`Esa orden tiene ${what}`);
+    // Con esos mismos datos en cero, sí.
+    const plain = { discount_amount: '0', tip_amount: null, order_items: [{ discount_amount: '0', weight: null }] };
+    expect((await orderIs(plain)('manage_order_items', { items }))?.lines).toContain('Total nuevo: $13.950, con $8.000 de envío');
+  });
+
+  describe('despachar no mueve el total ni promete un envío que no se aplica', () => {
+    const wanted = { shipping_method_id: 2 };
+    it.each<[string, object, object]>([
+      ['una tarifa en una orden sin cobrar', {}, { ...wanted, shipping_rate_id: 5 }],
+      ['un método que borra el envío ya sumado', { shipping_cost: '8000' }, wanted],
+      ['otro cobro fallido no cuenta', { payments: [{ state: 'failed' }] }, { ...wanted, shipping_rate_id: 5 }],
+    ])('%s', async (_case, order, args) => {
+      await expect(orderIs(order)('ship_order', args)).rejects.toThrow('cambiaría el total de la orden');
+    });
+    it.each<[string, object, object]>([
+      ['cambiar el método que ya tiene', { shipping_method_id: 1 }, wanted],
+      ['una tarifa sin su método', {}, { shipping_rate_id: 5 }],
+    ])('%s', async (_case, order, args) => {
+      await expect(orderIs(order)('ship_order', args)).rejects.toThrow('no se puede cambiar el envío');
+    });
+    it('sin costo de envío, o ya cobrada, sí', async () => {
+      expect((await orderIs({})('ship_order', wanted))?.lines).toEqual(['Método de envío: Moto']);
+      const charged = { shipping_cost: '8000', payments: [{ state: 'succeeded' }] };
+      expect((await orderIs(charged)('ship_order', wanted))?.lines).toEqual(['Método de envío: Moto']);
+      expect((await orderIs({ shipping_cost: '8000' })('ship_order', {}))?.lines).toEqual([]);
+    });
+  });
+
+  it('pagar a un proveedor dice la retención y cuánto sale de verdad', async () => {
+    const shown = preview({ changes: [change('amount', 1_000_000), change('balance', 0, 1_000_000)] });
+    const note = 'Retención: $25.000. Sale de caja o banco: $975.000';
+    expect(await lines('pay_payable', { payable_id: 1, amount: 1_000_000 }, shown)).toEqual([note]);
+    expect(await lines('record_po_payment', { purchase_order_id: 1, amount: 1_000_000 }, shown)).toContain(note);
+    // Una cuenta que no viene de una compra no la tiene; y pedir una aprobación todavía no paga.
+    expect(await lines('pay_payable', { payable_id: 2, amount: 1_000_000 }, shown)).toEqual([]);
+    expect((await lines('record_po_payment', { purchase_order_id: 1, amount: 1_000_000 }))?.join()).not.toContain('Retención');
+  });
+
   it('un renglón sin producto y con impuesto no se aprueba: la orden quedaría sin él', async () => {
     const items = [{ product_name: 'Instalación', quantity: 1, unit_price: 100000, tax_rate: 0.19 }];
     for (const [action, args] of [['create_order', { items }], ['manage_order_items', { order_id: 1, items }]] as const) {
@@ -390,7 +464,7 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
 
   it('cancelar: lo pagado sale de los pagos y reemplaza el aviso de la herramienta', async () => {
     const shown = preview({ target: 'Cancelar orden ORD-9', message: 'La orden ya tiene 10 pagados.' });
-    const details = await changeDetails('cancel_order', { order_id: 1 }, shown, db, pesos, orders);
+    const details = await changeDetails('cancel_order', { order_id: 1 }, shown, db, pesos, orders, withholding);
     expect(describeChange(shown, details!, writing)).toBe(
       'Cancelar orden ORD-9\n• Total de la orden ORD-9: $100.000\n• Ya pagado: $30.000\n• Al cancelar se devuelve lo pagado',
     );

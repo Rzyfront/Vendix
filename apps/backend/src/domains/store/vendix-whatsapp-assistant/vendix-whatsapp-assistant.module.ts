@@ -8,6 +8,7 @@ import { OrdersModule } from '../orders/orders.module';
 import { PaymentRequestsModule } from '../payment-requests/payment-requests.module';
 import { SettingsModule } from '../settings/settings.module';
 import { VexiModule } from '../vexi/vexi.module';
+import { WithholdingTaxModule } from '../withholding-tax/withholding-tax.module';
 import { VendixWhatsappApprovalsService } from './approvals.service';
 import { FixedQueriesService } from './fixed-queries.service';
 import { VendixWhatsappAssistantProcessor } from './vendix-whatsapp-assistant.processor';
@@ -25,6 +26,7 @@ import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.serv
     PaymentRequestsModule,
     SettingsModule,
     VexiModule,
+    WithholdingTaxModule,
   ],
   providers: [
     FixedQueriesService,

@@ -298,7 +298,6 @@ export type PlannedOrderLine = {
   source: ServerLinePriceSource | 'custom_client' | 'preserved_snapshot';
 };
 
-/** Fila previa de `order_items` con su desglose, candidata a conservarse. */
 /** Renglón simple para `OrdersService.quoteLines`. */
 export interface OrderLineToQuote {
   product_id: number | null;
@@ -316,6 +315,7 @@ export interface OrderLinesQuote {
   total: number;
 }
 
+/** Fila previa de `order_items` con su desglose, candidata a conservarse. */
 type PersistedOrderLineSnapshot = {
   product_id: number | null;
   product_variant_id: number | null;
@@ -4742,6 +4742,8 @@ export class OrdersService {
    * QUI-1380 — lo que cobraría `create` (sin `order_id`) o `updateOrderItems`
    * (con él) por estos renglones, con el mismo plan de precios e impuestos y
    * sin guardar nada. Solo para renglones simples, sin tarifa, peso ni reserva.
+   * Igual que `updateOrderItems` sin `discount_amount`, no conserva descuento
+   * ni propina: quien llama debe descartar antes esas órdenes.
    * `null`: la orden no es de esta tienda.
    */
   async quoteLines(
