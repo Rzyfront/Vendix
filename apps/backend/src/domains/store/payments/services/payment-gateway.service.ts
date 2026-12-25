@@ -234,7 +234,7 @@ export class PaymentGatewayService {
     methodType: string | null | undefined,
     cause: unknown,
   ): Promise<void> {
-    if (!['cash', 'card', 'bank_transfer'].includes(methodType ?? '')) return;
+    if (!['cash', 'card', 'voucher', 'bank_transfer'].includes(methodType ?? '')) return;
     const reason = cause instanceof VendixHttpException ? cause.errorCode : 'charge_not_recorded';
     await this.prisma
       .$transaction(async (tx) => {

@@ -97,7 +97,7 @@ function build(input: { order?: Row; payments?: Row[]; refunds?: Row[]; writeOff
     getActiveSession,
     record,
     recordSale: service.movementsService.recordSaleMovement as jest.Mock,
-    charge: (amount: number, onSucceeded = service.counterSaleOptions().onSucceeded) => gateway.processPayment(
+    charge: (amount: number, onSucceeded = service.counterSaleOptions(jest.fn()).onSucceeded) => gateway.processPayment(
       { orderId: 1, storeId: 3, storePaymentMethodId: 8, amount, currency: 'COP', idempotencyKey: 'k' } as any,
       { onSucceeded },
     ),
@@ -190,7 +190,7 @@ describe('Abono cobrado por mostrador: el saldo del pedido baja (vexr-1)', () =>
 });
 
 describe('La caja se cierra durante la venta (pre-vex-flujo)', () => {
-  it.each(['cash', 'card', 'bank_transfer'])('%s: el cobro queda anulado y el pedido se cobra al abrir otra caja', async (method) => {
+  it.each(['cash', 'card', 'voucher', 'bank_transfer'])('%s: el cobro queda anulado y el pedido se cobra al abrir otra caja', async (method) => {
     const h = build({ method });
     h.getActiveSession.mockResolvedValueOnce(null);
 

@@ -646,6 +646,7 @@ describe('PaymentsService', () => {
           update: jest.fn(),
         },
         payments: { findMany: jest.fn(async () => [{ id: 321, state: 'succeeded', amount: 30000 }]) },
+        order_events: { findMany: jest.fn(async () => []) },
       } as any;
 
       // El gateway real invoca `onSucceeded` dentro de la tx que confirma el pago.
@@ -728,7 +729,7 @@ describe('PaymentsService', () => {
       const settle = (methodType: string, after?: () => never) =>
         async (_data: any, options?: any) => {
           await options.onSucceeded({
-            tx: {}, paymentId: 321, methodType, processingMode: null,
+            tx: { orders: { findUnique: async () => null } }, paymentId: 321, methodType, processingMode: null,
             amount: 30000, orderId: 9, storeId: 1,
           });
           after?.();
