@@ -54,7 +54,7 @@ import { UnpostedDocumentsNoticeComponent } from '../shared/unposted-documents-n
               class="text-[13px] font-bold text-gray-600 tracking-wide
                        md:text-lg md:font-semibold md:text-text-primary"
             >
-              Libro Mayor
+              Saldos por cuenta (mayor)
             </h2>
             <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2 w-full md:w-auto">
               <app-selector

@@ -40,6 +40,7 @@ import type {
   CashInflow,
   CashSalesSummary,
   CashIntegrity,
+  CashCloseProductsSold,
 } from './interfaces/cash-session-close-report.interface';
 import {
   computePendingOrderFingerprint,
@@ -48,6 +49,21 @@ import {
 } from '../../orders/order-flow/order-action-policy.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { computeSalesByMethod } from './sales-by-method.util';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveStoreTimezone,
+} from '@common/utils/store-timezone.util';
+import {
+  computeSessionProductSales,
+  filterSortSessionProductRows,
+  sumSessionProductRows,
+  type SessionProductSalesDb,
+  type SessionProductSort,
+} from '../../analytics/services/session-product-sales.calculator';
+import {
+  REFUND_ITEMS_NET_SELECT,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Dinero en céntimos enteros: evita acumular floats. */
 const toCents = (v: unknown): number => Math.round(Number(v ?? 0) * 100);
@@ -1345,12 +1361,21 @@ export class SessionsService {
     ];
     let order_ids: number[] = [];
     const sale_all_by_order = new Map<number, number>();
+    // Cobros anulados de esas órdenes, en cualquier sesión.
+    const voided_by_order = new Map<number, number>();
     if (candidate_ids.length) {
       const all_sales = await this.prisma.cash_register_movements.findMany({
-        where: { type: 'sale', order_id: { in: candidate_ids } },
+        where: {
+          order_id: { in: candidate_ids },
+          OR: [
+            { type: 'sale' },
+            { type: 'refund', reference: { startsWith: 'payment_cancelled' } },
+          ],
+        },
         select: {
           id: true,
           type: true,
+          reference: true,
           order_id: true,
           session_id: true,
           amount: true,
@@ -1360,6 +1385,12 @@ export class SessionsService {
       });
       const first_session = new Map<number, number>();
       for (const m of all_sales) {
+        if (m.type === 'refund' && m.reference?.startsWith('payment_cancelled')) {
+          voided_by_order.set(
+            m.order_id!,
+            (voided_by_order.get(m.order_id!) ?? 0) + toCents(m.amount),
+          );
+        }
         if (m.type !== undefined && m.type !== 'sale') continue;
         sale_all_by_order.set(
           m.order_id!,
@@ -1540,6 +1571,7 @@ export class SessionsService {
         amount: true,
         tax_refund: true,
         refund_method: true,
+        refund_items: REFUND_ITEMS_NET_SELECT,
       },
     });
     const refund_map = new Map<string, { count: number; total: number }>();
@@ -1554,6 +1586,10 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
+    // Lo devuelto de líneas canceladas ya salió del total de la orden.
+    const already_out = refundedOnCancelledLines(refunds_rows as any[]);
+    const refunds_to_net = refunds_total - already_out.amount.toNumber();
+    const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();
 
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
@@ -1639,19 +1675,26 @@ export class SessionsService {
           `Orden ${label}: pagada en parte en otra sesión (esta sesión ${fromCents(session_c)} de ${fromCents(all_c)} cobrado).`,
         );
       }
-      if (all_c < total_c) {
+      // Un cobro anulado ya no paga la orden (ni su propina).
+      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0);
+      if (paid_c < total_c) {
         sales_match = false;
         integrity_notes.push(
-          `Orden ${label}: cobrado ${fromCents(all_c)} de ${fromCents(total_c)} (pago parcial o saldo pendiente).`,
+          `Orden ${label}: cobrado ${fromCents(paid_c)} de ${fromCents(total_c)} (pago parcial o saldo pendiente).`,
         );
-      } else if (all_c > total_c) {
+      } else if (paid_c > total_c) {
         sales_match = false;
         integrity_notes.push(
-          `Orden ${label}: cobrado ${fromCents(all_c)} excede el total ${fromCents(total_c)}.`,
+          `Orden ${label}: cobrado ${fromCents(paid_c)} excede el total ${fromCents(total_c)}.`,
         );
       }
     }
     const integrity: CashIntegrity = { sales_match, notes: integrity_notes };
+
+    // QUI-1288 — resumen de productos solo con la opción de la tienda activa.
+    const products_sold = (await this.includeProductsInClose(session.store_id))
+      ? await this.buildCloseProductsSummary(session.store_id, session.id)
+      : null;
 
     return {
       session: {
@@ -1739,8 +1782,8 @@ export class SessionsService {
         payments_cancelled_total: r2(cancellations.total),
       },
       net: {
-        net_sales: r2(grand_total - refunds_total - cancellations.total),
-        net_taxes: r2(taxes - refunds_tax),
+        net_sales: r2(grand_total - refunds_to_net - cancellations.total),
+        net_taxes: r2(taxes - refunds_tax_to_net),
       },
       pending_collection: {
         count: pending_orders.length,
@@ -1756,8 +1799,115 @@ export class SessionsService {
           total: r2(Math.max(0, discounts - promos_total - coupons_total)),
         },
       },
+      ...(products_sold ? { products_sold } : {}),
       generated_at: new Date().toISOString(),
     };
+  }
+
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre» (Caja). Apagada por
+   * defecto: sin la opción el reporte del cierre no cambia.
+   */
+  async includeProductsInClose(store_id: number): Promise<boolean> {
+    // Lectura directa y liviana: el cierre se pide en pantalla, impresión,
+    // correo del cierre ciego y Vexi; `getSettings` agrega ensureDefaults y
+    // varias consultas que aquí no hacen falta. Sin fila o sin la clave → apagada.
+    const row = await this.prisma.store_settings.findUnique({
+      where: { store_id },
+      select: { settings: true },
+    });
+    const settings = row?.settings as {
+      pos?: { cash_register?: { include_products_in_close?: unknown } };
+    } | null;
+    return settings?.pos?.cash_register?.include_products_in_close === true;
+  }
+
+  /** Resumen compacto del cierre impreso: producto, cantidad neta y monto neto. */
+  private async buildCloseProductsSummary(
+    store_id: number,
+    session_id: number,
+  ): Promise<CashCloseProductsSold> {
+    const result = await computeSessionProductSales(this.rawDb(), {
+      store_id,
+      session_ids: [session_id],
+    });
+    return {
+      rows: filterSortSessionProductRows(result.rows, {
+        sort: 'amount_desc',
+      }).map((r) => ({
+        name: r.variant_name ? `${r.product_name} - ${r.variant_name}` : r.product_name,
+        unit: r.unit,
+        net_quantity: r.net_quantity,
+        net_amount: r.net_amount,
+      })),
+      totals: {
+        // null con unidades mezcladas: no se suman und con kg.
+        net_quantity: result.totals.mixed_units ? null : result.totals.net_quantity,
+        net_amount: result.totals.net_amount,
+      },
+    };
+  }
+
+  /**
+   * QUI-1288 — productos vendidos en la sesión (pantalla y Excel). Mismos
+   * permisos y compuerta que el reporte del cierre: sesión de la tienda del
+   * contexto y, con cierre ciego, solo cuando la caja ya cerró.
+   */
+  async getSessionProducts(
+    session_id: number,
+    opts: { search?: string | null; sort?: SessionProductSort | null } = {},
+  ) {
+    const store_id = RequestContextService.getContext()?.store_id;
+    const session = store_id
+      ? await this.prisma.cash_register_sessions.findFirst({
+          where: { id: session_id, store_id },
+          select: {
+            id: true,
+            store_id: true,
+            status: true,
+            opened_at: true,
+            closed_at: true,
+            register: { select: { id: true, name: true } },
+          },
+        })
+      : null;
+    if (!session) {
+      throw new NotFoundException('Sesión de caja no encontrada');
+    }
+    await this.assertCloseReportAvailable(session.status);
+    const result = await computeSessionProductSales(this.rawDb(), {
+      store_id: session.store_id,
+      session_ids: [session.id],
+    });
+    const rows = filterSortSessionProductRows(result.rows, opts);
+    return {
+      session: {
+        id: session.id,
+        status: session.status,
+        register: session.register,
+        opened_at: session.opened_at,
+        closed_at: session.closed_at,
+      },
+      rows,
+      /** Totales de las filas visibles (búsqueda aplicada). */
+      visible_totals: sumSessionProductRows(rows),
+      /** Totales de toda la sesión: son los que cuadran con el cierre. */
+      totals: result.totals,
+      orders_count: result.orders_count,
+      reconciliation: result.reconciliation,
+    };
+  }
+
+  /** Zona horaria de la tienda del contexto (fechas y nombre del Excel). */
+  async getStoreTimezone(): Promise<string> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) return DEFAULT_STORE_TIMEZONE;
+    return resolveStoreTimezone(this.prisma, store_id);
+  }
+
+  /** `$queryRaw` no existe en el cliente con scope; el cálculo lleva store_id explícito. */
+  private rawDb(): SessionProductSalesDb {
+    return this.prisma.withoutScope() as unknown as SessionProductSalesDb;
   }
 
   streamClosingSummary(sessionId: number): Observable<MessageEvent> {

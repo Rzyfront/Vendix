@@ -602,7 +602,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
       }
       .po-view-toggle-active {
         background: var(--color-surface, #fff);
-        color: var(--color-primary, #2563eb);
+        color: var(--vx-primary-text, var(--color-primary, #2563eb));
         box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
       }
       .po-payment-grid {
@@ -646,7 +646,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
         gap: 8px;
       }
       .po-section-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
       .po-section-title {
         font-size: 13px;

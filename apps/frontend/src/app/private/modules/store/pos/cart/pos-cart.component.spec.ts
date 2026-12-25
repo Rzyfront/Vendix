@@ -134,6 +134,9 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
   let cartState: ReturnType<typeof signal<CartState>>;
   let updateCartItem: jasmine.Spy;
   let showManualWeightModal: jasmine.Spy;
+  let oversellDetail: string | null;
+
+  beforeEach(() => (oversellDetail = null));
 
   const summary = {
     subtotal: 0,
@@ -186,6 +189,7 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
           getCurrentState: () => cartState(),
           allowNegativeStock: () => false,
           getOversellWarningForItem: () => null,
+          getOversellDetailForItem: () => oversellDetail,
         }),
         { showManualWeightModal },
       ),
@@ -209,6 +213,39 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
     el()
       .querySelector('[data-testid="cart-sale-unit-quantity"]')
       ?.textContent?.trim() ?? '';
+
+  it('QUI-1355: la línea en sobreventa solo muestra la etiqueta y tocarla no cambia la cantidad', async () => {
+    oversellDetail = 'Pides 24 y hay 0 disponibles. Actualiza el inventario.';
+    await mount(24);
+    const badge = el().querySelector('[data-testid="cart-oversell-badge"]') as HTMLButtonElement;
+    expect(badge.textContent?.trim()).toBe('Sobreventa');
+    expect(el().textContent).not.toContain('Actualiza el inventario');
+    badge.click();
+    await fixture.whenStable();
+    expect(updateCartItem).not.toHaveBeenCalled();
+    expect(showManualWeightModal).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1355: en 390 px la etiqueta va a la derecha de «Base» y no agrega una fila', async () => {
+    oversellDetail = 'Pides 24 y hay 0 disponibles. Actualiza el inventario.';
+    await mount(24);
+    el().style.cssText = 'display:block;width:390px';
+    cartState.set({
+      ...cartState(),
+      items: cartState().items.map((i) => ({ ...i, unitPrice: 123456789012345, notes: 'Sin hielo, por favor' })),
+    });
+    await fixture.whenStable();
+
+    const base = el().querySelector('[data-testid="cart-base-price"]') as HTMLElement;
+    const badge = el().querySelector('[data-testid="cart-oversell-badge"]') as HTMLElement;
+    const b = base.getBoundingClientRect();
+    const t = badge.getBoundingClientRect();
+    expect(t.left).toBeGreaterThanOrEqual(b.right);
+    expect(Math.abs((t.top + t.bottom) / 2 - (b.top + b.bottom) / 2)).toBeLessThan(4);
+    expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth);
+    expect(base.scrollWidth).toBeGreaterThan(base.clientWidth);
+    expect(t.right).toBeLessThanOrEqual(el().getBoundingClientRect().right);
+  });
 
   it('2 docenas: el +/- marca 2, dice «2 docena» y el botón de reeditar está al lado', async () => {
     await mount(24);
@@ -694,5 +731,75 @@ describe('PosCartComponent · editar precio (QUI-1158 pulido)', () => {
     const message = toastError.calls.first().args[0] as string;
     expect(message).toBe('No tienes permiso para realizar esta operación en POS.');
     expect(message).not.toContain('Http failure response');
+  });
+});
+
+describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
+  let fixture: ComponentFixture<PosCartComponent>;
+  let printTicket: jasmine.Spy;
+  let toast: { warning: jasmine.Spy; error: jasmine.Spy };
+  let cartState: WritableSignal<CartState>;
+
+  beforeEach(async () => {
+    const summary = { subtotal: 7200, taxAmount: 0, discountAmount: 0, total: 7200, itemCount: 1, totalItems: 12 };
+    cartState = signal<CartState>({
+      items: [docenaLine(12)],
+      customer: null,
+      notes: '',
+      internalNotes: '',
+      appliedDiscounts: [],
+      pendingBookings: [],
+      summary,
+      linkedOrderId: null,
+    } as unknown as CartState);
+    printTicket = jasmine.createSpy('printTicket').and.resolveTo();
+    toast = { warning: jasmine.createSpy('warning'), error: jasmine.createSpy('error') };
+    TestBed.configureTestingModule({
+      imports: [PosCartComponent],
+      providers: cartProviders(
+        loose({
+          cartState,
+          cartSummary: signal(summary),
+          isEmpty: of(false),
+          getPromotionTierProgress: () => [],
+          getCurrentState: () => cartState(),
+          allowNegativeStock: () => false,
+          getOversellWarningForItem: () => null,
+          getOversellDetailForItem: () => null,
+        }),
+      ),
+    });
+    TestBed.overrideProvider(PosPreCuentaPrintService, { useValue: { printTicket } });
+    TestBed.overrideProvider(ToastService, { useValue: loose(toast) });
+    fixture = TestBed.createComponent(PosCartComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  });
+
+  const button = (): HTMLButtonElement | null =>
+    (fixture.nativeElement as HTMLElement).querySelector('button[aria-label="Imprimir ticket"]');
+
+  it('el botón se llama «Imprimir ticket» (title y aria-label), ya no «pre-cuenta»', () => {
+    expect(button()).not.toBeNull();
+    expect(button()!.getAttribute('title')).toBe('Imprimir ticket');
+    expect((fixture.nativeElement as HTMLElement).querySelector('button[aria-label="Imprimir pre-cuenta"]')).toBeNull();
+  });
+
+  it('al pulsarlo imprime el ticket del carrito actual', async () => {
+    button()!.click();
+    await fixture.whenStable();
+
+    expect(printTicket).toHaveBeenCalledOnceWith(cartState());
+    expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
+  it('si la impresión falla avisa y libera el botón', async () => {
+    printTicket.and.rejectWith(new Error('sin impresora'));
+
+    await fixture.componentInstance.printTicket();
+
+    expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
+    expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
   });
 });

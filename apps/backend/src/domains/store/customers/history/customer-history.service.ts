@@ -1,8 +1,10 @@
+import { Prisma, crm_message_channel_enum } from '@prisma/client';
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { MetadataValuesService } from '../../metadata/metadata-values.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { crmNoteVisibility } from '../crm/shared/crm-access';
 
 /** Sources of the CRM timeline (PLAN-CRM §4.4). */
 export const CRM_TIMELINE_TYPES = [
@@ -14,6 +16,16 @@ export const CRM_TIMELINE_TYPES = [
   'task',
   'note',
   'segment',
+  // QUI-1219 · `email`/`whatsapp` filter the inbox messages of that channel
+  // (the items stay `message`, with `channel`); `invoice` and `activity`
+  // (calls, meetings, visits logged as typed CRM notes) are their own items.
+  'email',
+  'whatsapp',
+  'invoice',
+  'activity',
+  // QUI-1219 · `other_message` reads the inbox messages of any channel that is
+  // not email, WhatsApp nor internal note (e.g. sms).
+  'other_message',
 ] as const;
 export type CrmTimelineType = (typeof CRM_TIMELINE_TYPES)[number];
 
@@ -45,7 +57,35 @@ export interface CrmTimelineItem {
   previous_task?: { id: number; title: string } | null;
   /** QUI-1221 · Task due date, apart so the client formats it in the store time zone. */
   due_at?: Date | null;
+  /** QUI-1219 · Messages: their channel (`whatsapp`, `email`, `sms`, `internal_note`). */
+  channel?: string | null;
+  /** QUI-1219 · Activities: what was logged (`call`, `meeting`, `visit`, `other`). */
+  activity_kind?: string | null;
+  /**
+   * QUI-1254 · Notes written as an internal note in the inbox: the
+   * conversation they came from (the profile links to it).
+   */
+  source_conversation_id?: number | null;
 }
+
+/** QUI-1219 · Kinds of a CRM note; anything but `note` is a logged activity. */
+export const CRM_NOTE_KINDS = ['note', 'call', 'meeting', 'visit', 'other'] as const;
+export type CrmNoteKind = (typeof CRM_NOTE_KINDS)[number];
+
+const ACTIVITY_TITLE: Record<string, string> = {
+  call: 'Llamada',
+  meeting: 'Reunión',
+  visit: 'Visita',
+  other: 'Actividad',
+};
+
+/** Channels that have their own timeline filter (everything else is `other_message`). */
+const MESSAGE_NAMED_CHANNELS = ['email', 'whatsapp', 'internal_note'] as const;
+
+const INVOICE_TYPE_TITLE: Record<string, string> = {
+  credit_note: 'Nota crédito',
+  debit_note: 'Nota débito',
+};
 
 export interface CrmTimelineOptions {
   types?: CrmTimelineType[];
@@ -53,6 +93,11 @@ export interface CrmTimelineOptions {
   limit: number;
   /** Seller/cashier: only messages and tasks assigned to them (DECISIONES §6). */
   viewer: { user_id: number; can_see_all: boolean };
+  /**
+   * QUI-1219 r5 H3: invoices only for whoever can read Facturación
+   * (`invoicing:read`), like the profile's Facturas tab. Absent = no invoices.
+   */
+  can_read_invoices?: boolean;
 }
 
 const TIMELINE_PERSON = { id: true, first_name: true, last_name: true } as const;
@@ -264,7 +309,28 @@ export class CustomerHistoryService {
           ],
         }
       : {};
+    // QUI-1254: a note written in the inbox keeps the visibility of its
+    // conversation, like the message it came from.
+    const ownNotes = crmNoteVisibility(options.viewer);
     const none = Promise.resolve([] as CrmTimelineItem[]);
+    // QUI-1219: `message` reads every channel; otherwise `email`/`whatsapp`
+    // read only theirs, `note` also reads the inbox internal notes and
+    // `other_message` every channel that no other filter covers.
+    const readAllChannels = types.has('message');
+    const namedChannels: crm_message_channel_enum[] = [
+      ...(['email', 'whatsapp'] as const).filter((channel) => types.has(channel)),
+      ...(types.has('note') ? (['internal_note'] as const) : []),
+    ];
+    const readOtherChannels = types.has('other_message');
+    const readMessages =
+      readAllChannels || namedChannels.length > 0 || readOtherChannels;
+    const channelFilter = (): Prisma.crm_messagesWhereInput => {
+      if (readAllChannels) return {};
+      const named = { channel: { in: namedChannels } };
+      const other = { channel: { notIn: [...MESSAGE_NAMED_CHANNELS] } };
+      if (namedChannels.length && readOtherChannels) return { OR: [named, other] };
+      return readOtherChannels ? other : named;
+    };
 
     const sources: Promise<CrmTimelineItem[]>[] = [
       types.has('order')
@@ -390,15 +456,19 @@ export class CustomerHistoryService {
               })),
             )
         : none,
-      types.has('message')
+      readMessages
         ? this.prisma.crm_messages
             .findMany({
               where: {
                 ...createdBefore,
+                ...channelFilter(),
                 conversation: {
                   customer_id: customerId,
                   ...(ownOnly ? { assigned_user_id: me } : {}),
                 },
+                // QUI-1254: an internal note that became a profile note is
+                // shown once, as that note.
+                profile_note: { is: null },
               },
               select: {
                 id: true,
@@ -432,13 +502,15 @@ export class CustomerHistoryService {
                     : row.template_name
                       ? `[plantilla] ${row.template_name}`
                       : null,
-                status: row.status,
+                // An internal note is never sent: no delivery status (QUI-1254).
+                status: row.channel === 'internal_note' ? null : row.status,
                 amount: null,
                 currency: null,
                 // The inbox opens a conversation, not a message.
                 ref: { kind: 'message' as const, id: row.conversation_id },
                 actor: row.sent_by,
                 origin: row.origin,
+                channel: row.channel,
               })),
             )
         : none,
@@ -530,12 +602,18 @@ export class CustomerHistoryService {
       types.has('note')
         ? this.prisma.crm_notes
             .findMany({
-              where: { customer_id: customerId, ...createdBefore },
+              where: {
+                customer_id: customerId,
+                kind: 'note',
+                ...createdBefore,
+                ...ownNotes,
+              },
               select: {
                 id: true,
                 body: true,
                 is_pinned: true,
                 created_at: true,
+                source_conversation_id: true,
                 created_by: { select: TIMELINE_PERSON },
               },
               orderBy: { created_at: 'desc' },
@@ -552,6 +630,75 @@ export class CustomerHistoryService {
                 currency: null,
                 ref: { kind: 'note' as const, id: row.id },
                 actor: row.created_by,
+                source_conversation_id: row.source_conversation_id,
+              })),
+            )
+        : none,
+      // QUI-1219: calls, meetings and visits logged from the profile.
+      types.has('activity')
+        ? this.prisma.crm_notes
+            .findMany({
+              where: {
+                customer_id: customerId,
+                kind: { not: 'note' },
+                ...createdBefore,
+              },
+              select: {
+                id: true,
+                body: true,
+                kind: true,
+                created_at: true,
+                created_by: { select: TIMELINE_PERSON },
+              },
+              orderBy: { created_at: 'desc' },
+              take,
+            })
+            .then((rows) =>
+              rows.map((row) => ({
+                type: 'activity' as const,
+                at: row.created_at,
+                title: ACTIVITY_TITLE[row.kind] ?? 'Actividad',
+                summary: row.body,
+                status: null,
+                amount: null,
+                currency: null,
+                ref: { kind: 'activity' as const, id: row.id },
+                actor: row.created_by,
+                activity_kind: row.kind,
+              })),
+            )
+        : none,
+      // QUI-1219: invoices of the customer, at their issue date (always set).
+      types.has('invoice') && options.can_read_invoices
+        ? this.prisma.invoices
+            .findMany({
+              where: {
+                customer_id: customerId,
+                ...(options.before ? { issue_date: { lt: options.before } } : {}),
+              },
+              select: {
+                id: true,
+                invoice_number: true,
+                invoice_type: true,
+                status: true,
+                total_amount: true,
+                currency: true,
+                issue_date: true,
+              },
+              orderBy: { issue_date: 'desc' },
+              take,
+            })
+            .then((rows) =>
+              rows.map((row) => ({
+                type: 'invoice' as const,
+                at: row.issue_date,
+                title: `${INVOICE_TYPE_TITLE[row.invoice_type as string] ?? 'Factura'} ${row.invoice_number ?? '(borrador)'}`,
+                summary: null,
+                status: row.status,
+                amount: row.total_amount?.toString() ?? null,
+                currency: row.currency ?? null,
+                ref: { kind: 'invoice' as const, id: row.id },
+                actor: null,
               })),
             )
         : none,

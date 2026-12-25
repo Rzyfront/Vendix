@@ -10,6 +10,7 @@ export const AI_PURPOSE_LABELS: Readonly<Record<WorkflowAiPurpose, string>> = {
   document_read: 'Lectura de documentos',
   insights_summary: 'Resúmenes semanales',
   vex_design: 'Diseñar con Vex',
+  wa_agent: 'Agente de WhatsApp',
 };
 
 const NUMBER_FORMAT = new Intl.NumberFormat('es-CO');

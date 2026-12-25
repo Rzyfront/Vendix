@@ -69,7 +69,7 @@ describe('ServiceSessionOrderCancelledListener (D9: cancelar desde la orden se r
     it('lo anuncia en la atención de esa orden, en la tienda del evento', async () => {
       const { listener, sessions, stores } = buildItem(async () => 30);
       await listener.handleItem({ store_id: 7, order_id: 200, order_item_id: 501 });
-      expect(sessions.announceItemCancelledFromOrder).toHaveBeenCalledWith(200, 501);
+      expect(sessions.announceItemCancelledFromOrder).toHaveBeenCalledWith(200, 501, undefined);
       expect(stores).toEqual([7]);
     });
 

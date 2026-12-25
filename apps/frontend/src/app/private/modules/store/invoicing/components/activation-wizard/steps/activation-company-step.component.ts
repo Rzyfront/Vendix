@@ -27,6 +27,7 @@ import {
 } from '../../../../../../../shared/components/forms/legal-data-form/legal-data-form.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { extractSettingsWarnings } from '../../../../../../../shared/utils/settings-warnings.util';
 import type {
   FiscalApiScope,
   FiscalDataEnvelope,
@@ -80,10 +81,8 @@ const REGIME_LABELS: Record<string, string> = {
           </div>
           @if (showForm() && !context().readOnly) {
             <app-button variant="outline" size="sm" [disabled]="saving()" (clicked)="scannerOpen.set(true)">
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="sparkles" [size]="14"></app-icon>
-                Escanear RUT con IA
-              </span>
+              <app-icon name="sparkles" [size]="14" slot="icon"></app-icon>
+              Escanear RUT con IA
             </app-button>
           }
         </div>
@@ -142,10 +141,8 @@ const REGIME_LABELS: Record<string, string> = {
             @if (!context().readOnly) {
               <div>
                 <app-button variant="outline" size="sm" (clicked)="editing.set(true)">
-                  <span class="inline-flex items-center gap-2">
-                    <app-icon name="pencil" [size]="14"></app-icon>
-                    Editar
-                  </span>
+                  <app-icon name="pencil" [size]="14" slot="icon"></app-icon>
+                  Editar
                 </app-button>
               </div>
             }
@@ -294,11 +291,15 @@ export class ActivationCompanyStepComponent {
       .patchFiscalDataSettings(this.apiScope(), payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (response) => {
           this.saving.set(false);
           this.editing.set(false);
           this.fiscalData.set({ ...(this.fiscalData() ?? {}), ...(payload as FiscalDataSettings) });
           this.toast.success('Datos de la empresa guardados');
+          // C7: avisos no bloqueantes del backend (NIT cambiado con DIAN activa).
+          for (const message of extractSettingsWarnings(response)) {
+            this.toast.warning(message);
+          }
           this.changed.emit();
         },
         error: (error) => {

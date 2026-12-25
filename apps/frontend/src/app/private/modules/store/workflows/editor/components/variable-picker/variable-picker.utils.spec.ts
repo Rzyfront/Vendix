@@ -51,6 +51,16 @@ describe('variable-picker.utils', () => {
     expect(filterVariableGroups(groups, '  ').length).toBe(groups.length);
   });
 
+  it('QUI-1258: marca los datos que no llegan por todos los disparadores', () => {
+    const fields = [
+      { key: 'total', type: 'money', label: 'Total' },
+      { key: 'nota', type: 'text', label: 'Nota' },
+    ] as WorkflowFieldDef[];
+    const warning = (data: string) => (data === 'total' ? 'No llega por «WhatsApp»' : null);
+    const form = buildVariableGroups(fields, [], warning).find((g) => g.id === 'form')!;
+    expect(form.options.map((o) => o.warning)).toEqual(['No llega por «WhatsApp»', undefined]);
+  });
+
   describe('insertAtCursor', () => {
     it('inserts at the caret', () => {
       expect(insertAtCursor('Hola , listo', '{{instance.reference}}', 5, 5)).toEqual({

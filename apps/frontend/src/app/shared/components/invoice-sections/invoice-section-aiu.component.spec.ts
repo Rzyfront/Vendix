@@ -167,7 +167,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
     taxRules = form.get('aiu_taxes') as FormArray;
   });
 
-  describe('contexto «invoice» con «Responsable de IVA» (O-48)', () => {
+  describe('contexto «invoice» con «Responsable del impuesto sobre las ventas (IVA)» (O-48)', () => {
     /**
      * La matriz derivada siembra IVA por omisión, y un IVA ya declarado no se
      * sugiere. Para probar la sugerencia de IVA la matriz previa declara OTRO
@@ -210,7 +210,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
       );
       expect(text()).toContain('Nada de esto está aplicado');
       expect(text()).toContain(
-        'Sugerido por «Responsable de IVA» (O-48) en las responsabilidades fiscales del cliente.',
+        'Sugerido por «Responsable del impuesto sobre las ventas (IVA)» (O-48) en las responsabilidades fiscales del cliente.',
       );
       expect(text()).toContain('IVA (01)');
       expect(text()).toContain('19.00 %');
@@ -297,7 +297,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
     it('cambiar de adquiriente borra los descartes del anterior', () => {
       buttonWithLabel('Descartar este tributo sugerido')!.click();
       fixture.detectChanges();
-      expect(text()).not.toContain('Sugerido por «Responsable de IVA»');
+      expect(text()).not.toContain('Sugerido por «Responsable del impuesto sobre las ventas (IVA)»');
 
       // Otro cliente, también responsable de IVA: la decisión del anterior no
       // puede esconderle la sugerencia.
@@ -307,7 +307,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
       ]);
       fixture.detectChanges();
 
-      expect(text()).toContain('Sugerido por «Responsable de IVA» (O-48)');
+      expect(text()).toContain('Sugerido por «Responsable del impuesto sobre las ventas (IVA)» (O-48)');
     });
   });
 

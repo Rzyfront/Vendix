@@ -17,7 +17,7 @@ import { CreateUvtValueDto, UvtValue } from '../interfaces/withholding.interface
 /**
  * Registers the UVT (peso value) of a tax year. Presentational: the parent
  * (store or organization) owns the request, so both Retenciones screens share
- * the same modal. Saving a year that already exists replaces its value.
+ * the same modal. Saving a year overrides the official value (QUI-1207).
  */
 @Component({
   selector: 'app-uvt-values-modal',
@@ -32,8 +32,8 @@ import { CreateUvtValueDto, UvtValue } from '../interfaces/withholding.interface
   template: `
     <app-modal [(isOpen)]="isOpen" size="md" title="Valor de la UVT por año">
       <p class="text-sm text-text-secondary mb-4">
-        La retención en la fuente se calcula con la UVT del año. Registra aquí el valor
-        en pesos de cada año gravable; si el año ya existe, se reemplaza su valor.
+        Vendix ya trae la UVT oficial de cada año. Registra un valor propio solo en casos
+        excepcionales: aplica a toda tu organización y reemplaza al oficial de ese año.
       </p>
 
       <form [formGroup]="form" class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -54,12 +54,27 @@ import { CreateUvtValueDto, UvtValue } from '../interfaces/withholding.interface
       </form>
 
       @if (values().length > 0) {
-        <h3 class="text-sm font-semibold text-text-primary mt-5 mb-2">Años registrados</h3>
+        <h3 class="text-sm font-semibold text-text-primary mt-5 mb-2">Valores que usa tu organización</h3>
         <ul class="divide-y divide-[var(--color-border)] border border-border rounded-lg">
-          @for (item of values(); track item.id) {
-            <li class="flex justify-between px-3 py-2 text-sm">
-              <span class="font-medium">{{ item.year }}</span>
-              <span class="text-text-secondary">{{ formatCurrency(item.value_cop) }}</span>
+          @for (item of values(); track item.year) {
+            <li class="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+              <span>
+                <span class="font-medium">{{ item.year }}</span>
+                <span class="text-text-secondary">
+                  · {{ item.source === 'official' ? 'Oficial' : 'Valor propio' }}
+                </span>
+              </span>
+              <span class="flex items-center gap-2 text-text-secondary">
+                {{ formatCurrency(item.value_cop) }}
+                @if (item.source === 'organization' && item.official_value_cop) {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [disabled]="saving()"
+                    (clicked)="inherit.emit(item.year)"
+                  >Usar la oficial ({{ formatCurrency(item.official_value_cop) }})</app-button>
+                }
+              </span>
             </li>
           }
         </ul>
@@ -89,6 +104,8 @@ export class UvtValuesModalComponent {
   /** Year pre-filled when the modal opens (usually the current year). */
   readonly suggestedYear = input<number>(new Date().getFullYear());
   readonly save = output<CreateUvtValueDto>();
+  /** Año cuyo valor propio se quita para volver al oficial. */
+  readonly inherit = output<number>();
 
   readonly form = new FormGroup({
     year: new FormControl<number | null>(null, [

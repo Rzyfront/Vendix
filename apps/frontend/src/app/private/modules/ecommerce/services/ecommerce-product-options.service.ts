@@ -1,6 +1,6 @@
-import { Injectable, inject } from '@angular/core';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { Observable, of } from 'rxjs';
+import { Injectable, inject, signal } from '@angular/core';
+import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
+import { Observable, of, throwError } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../../environments/environment';
@@ -40,6 +40,12 @@ export interface CartOptionSelection {
   delta_parts?: OptionDeltaParts;
 }
 
+/** Red caída (status 0) o error del servidor (5xx); mismo criterio que el POS. */
+function isLoadFailure(error: unknown): boolean {
+  if (!(error instanceof HttpErrorResponse)) return true;
+  return error.status === 0 || error.status >= 500;
+}
+
 @Injectable({ providedIn: 'root' })
 export class EcommerceProductOptionsService {
   private readonly http = inject(HttpClient);
@@ -51,9 +57,76 @@ export class EcommerceProductOptionsService {
     return new HttpHeaders({ 'x-store-id': storeId?.toString() || '' });
   }
 
+  private readonly product_ids = signal<ReadonlySet<number>>(new Set<number>());
+
   /**
-   * Grupos de adiciones del producto. Cualquier error o ajuste apagado
-   * devuelve [] para que la UI se vea exactamente igual que sin adiciones.
+   * QUI-1277 — estado de la lista de productos con adiciones. Mientras está
+   * `pending` (aún no llega) o `failed` (no se pudo cargar), «Agregar» manda a
+   * la ficha del producto, que siempre consulta los grupos: la mesa y el QR ya
+   * no envían `option_ids` vacío, así que el servidor no frenaría un grupo
+   * obligatorio sin elegir. `idle`: la tienda no ofrece adiciones en línea.
+   * `unknown`: nadie lo ha averiguado (páginas públicas de producto, reserva o
+   * landing, que no pasan por el layout de la tienda).
+   */
+  private readonly ids_state = signal<
+    'unknown' | 'idle' | 'pending' | 'ready' | 'failed'
+  >('unknown');
+
+  /**
+   * El producto ofrece adiciones: «agregar rápido» debe abrir su ficha, igual
+   * que con variantes, para que el cliente elija. Sin la lista cargada no se
+   * sabe, y se trata como si las tuviera.
+   */
+  hasOptions(productId: number): boolean {
+    const state = this.ids_state();
+    if (state === 'pending' || state === 'failed') return true;
+    return this.product_ids().has(productId);
+  }
+
+  /**
+   * El producto tiene adiciones o no se puede descartar. Solo es `false` cuando
+   * la tienda confirmó que no las ofrece o la lista cargada no lo incluye.
+   */
+  mayHaveOptions(productId: number): boolean {
+    return this.ids_state() === 'unknown' || this.hasOptions(productId);
+  }
+
+  /** La tienda aún no confirma si ofrece adiciones en línea. */
+  markPending(): void {
+    if (this.ids_state() !== 'ready') this.ids_state.set('pending');
+  }
+
+  /** La tienda no ofrece adiciones en línea: «Agregar» agrega directo. */
+  markNotOffered(): void {
+    this.product_ids.set(new Set<number>());
+    this.ids_state.set('idle');
+  }
+
+  /**
+   * Carga qué productos tienen adiciones. Si falla, «Agregar» sigue mandando a
+   * la ficha (ver `ids_state`).
+   */
+  loadProductIds(): Observable<void> {
+    this.markPending();
+    return this.http
+      .get<{ data?: number[] }>(this.api_url, { headers: this.headers() })
+      .pipe(
+        map((res) => {
+          this.product_ids.set(new Set(res?.data ?? []));
+          this.ids_state.set('ready');
+        }),
+        catchError(() => {
+          this.ids_state.set('failed');
+          return of(undefined);
+        }),
+      );
+  }
+
+  /**
+   * Grupos de adiciones del producto. Con el ajuste apagado o un 4xx devuelve
+   * [] y la UI se ve igual que sin adiciones. Una falla de red o del servidor
+   * se propaga: sin saber los grupos, el producto podría irse sin una opción
+   * obligatoria.
    */
   getForProduct(productId: number): Observable<EcommerceProductOptionGroup[]> {
     return this.http
@@ -68,7 +141,11 @@ export class EcommerceProductOptionsService {
             ? list.filter((g) => g?.options?.length)
             : [];
         }),
-        catchError(() => of([] as EcommerceProductOptionGroup[])),
+        catchError((error: unknown) =>
+          isLoadFailure(error)
+            ? throwError(() => error)
+            : of([] as EcommerceProductOptionGroup[]),
+        ),
       );
   }
 }

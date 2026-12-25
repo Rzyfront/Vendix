@@ -22,9 +22,19 @@ export type ItemCancellationDestination = 'waste' | 'reuse';
 /** Mínimo que el preview necesita de cada línea (ambos carriles la cumplen). */
 export interface CancellationPreviewLine {
   id: number;
+  /** QUI-1333 — unidades de la línea (para la cancelación parcial). */
+  quantity?: number | string | null;
+  /** QUI-1333 — precio por unidad y escala: lo que queda = `unit_price × unidades`. */
+  unit_price?: number | string | null;
+  price_unit_quantity?: number | string | null;
+  weight?: number | string | null;
+  discount_amount?: number | string | null;
   total_price: number | string;
   cancelled_at?: string | null;
-  order_item_taxes?: Array<{ tax_amount?: number | string | null } | null> | null;
+  order_item_taxes?: Array<{
+    tax_amount?: number | string | null;
+    tax_rate?: number | string | null;
+  } | null> | null;
 }
 
 /** Mínimo que el preview necesita del Order cargado (valores vivos). */
@@ -68,6 +78,49 @@ export function rederivePercentageTip(
   return Math.round((raw + Number.EPSILON) * 100) / 100;
 }
 
+const round2 = (n: number): number =>
+  Number.isFinite(n) ? Math.round(n * 100) / 100 : 0; // = roundMoney2 del backend
+
+/** Espejo de `resolveLineUnits` del backend (peso, escala o cantidad pura). */
+function lineUnits(quantity: number, line: CancellationPreviewLine): number {
+  const weight = toNum(line.weight);
+  if (weight > 0) return weight;
+  const scale = toNum(line.price_unit_quantity);
+  const units = scale > 1 ? quantity / scale : quantity;
+  return units > 0 ? units : 0;
+}
+
+/**
+ * QUI-1333 — espejo exacto de `splitLineForPartialCancel` del backend: lo que
+ * queda de la línea tras cancelar unidades. Total = `round2(unit_price ×
+ * unidades restantes)` (sin `unit_price`, la parte proporcional); descuento
+ * propio proporcional a la nueva base; cada impuesto = `round2(base_neta ×
+ * tarifa)`.
+ */
+export function keptPartialLineAmounts(
+  line: CancellationPreviewLine,
+  keepUnits: number,
+): { totalPrice: number; taxRows: number[] } {
+  const qty = Math.floor(toNum(line.quantity));
+  const oldTotal = toNum(line.total_price);
+  const unitPrice = toNum(line.unit_price);
+  const keep = qty > 0 ? keepUnits / qty : 1;
+  const totalPrice =
+    unitPrice > 0 ? round2(unitPrice * lineUnits(keepUnits, line)) : round2(oldTotal * keep);
+  const ratio = oldTotal > 0 ? totalPrice / oldTotal : keep;
+  const oldDiscount = line.discount_amount != null ? toNum(line.discount_amount) : null;
+  const newDiscount =
+    oldDiscount != null ? round2(Math.min(totalPrice, oldDiscount * ratio)) : null;
+  const oldNet = oldTotal - (oldDiscount ?? 0);
+  const newNet = totalPrice - (newDiscount ?? 0);
+  const taxRows = (line.order_item_taxes ?? []).map((row) => {
+    const rate = toNum(row?.tax_rate);
+    const effective = rate > 0 ? rate : oldNet > 0 ? toNum(row?.tax_amount) / oldNet : 0;
+    return round2(newNet * effective);
+  });
+  return { totalPrice, taxRows };
+}
+
 /**
  * Totales previstos tras cancelar `targetItemId`. Lee los valores vivos del
  * Order ya cargado en la página (el payload de cancelación NO trae totales).
@@ -78,17 +131,29 @@ export function previewItemCancellation(
   lines: CancellationPreviewLine[],
   targetItemId: number,
   order: CancellationPreviewOrder,
+  /**
+   * QUI-1333 — unidades canceladas de la línea objetivo. Ausente o ≥ su
+   * cantidad = la línea entera. Menos: la línea sigue con la parte de las
+   * unidades restantes, con la misma fórmula del backend
+   * (`keptPartialLineAmounts` = `splitLineForPartialCancel`).
+   */
+  cancelUnits?: number | null,
 ): ItemCancellationPreview | null {
   if (!lines.some((line) => line.id === targetItemId)) return null;
   let liveSubtotal = 0;
   let liveTax = 0;
   for (const line of lines) {
-    if (line.id === targetItemId) continue;
     if (line.cancelled_at != null) continue;
-    liveSubtotal += toNum(line.total_price);
-    for (const row of line.order_item_taxes ?? []) {
-      liveTax += toNum(row?.tax_amount);
+    if (line.id === targetItemId) {
+      const qty = Math.floor(toNum(line.quantity));
+      if (cancelUnits == null || !(qty > 1) || cancelUnits >= qty) continue;
+      const kept = keptPartialLineAmounts(line, qty - Math.max(1, Math.floor(cancelUnits)));
+      liveSubtotal += kept.totalPrice;
+      for (const tax of kept.taxRows) liveTax += tax;
+      continue;
     }
+    liveSubtotal += toNum(line.total_price);
+    for (const row of line.order_item_taxes ?? []) liveTax += toNum(row?.tax_amount);
   }
   const currentTip = toNum(order.tip_amount);
   const rederived = rederivePercentageTip(

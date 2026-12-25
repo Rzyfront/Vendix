@@ -13,13 +13,28 @@ import { ExpandableCardComponent } from '../../../../../../../shared/components/
 
 export type QrScanBehavior = 'menu_only' | 'mark_occupied' | 'open_tab' | 'require_staff';
 
-export type KitchenMode = 'virtual' | 'physical';
+import type {
+  HybridPrintingSettings,
+  KitchenMode,
+} from '../../../../../../../core/models/store-settings.interface';
+
+export type { KitchenMode };
 
 export interface RestaurantSettings {
   enable_table_checkout: boolean;
+  /** QUI-1301 — lo edita la sección «Cocina» (`KitchenSettingsForm`). */
   kitchen_mode?: KitchenMode;
+  hybrid_printing?: HybridPrintingSettings;
   qr_scan_behavior?: QrScanBehavior;
   qr_auto_fire?: boolean;
+  tables_auto_fire_on_add?: boolean;
+  /** QUI-1313 — «No permitir cerrar mesa sin pago». Missing resolves to off. */
+  block_close_without_payment?: boolean;
+  /**
+   * QUI-1321 — «Buscar productos por categorías» en el modal «Agregar a la
+   * cuenta» de las mesas. Missing resolves to off (busca por productos).
+   */
+  table_search_by_categories?: boolean;
 }
 
 interface QrScanBehaviorOption {
@@ -124,7 +139,7 @@ const QR_SCAN_BEHAVIORS: ReadonlyArray<QrScanBehaviorOption> = [
       }
 
       .settings-kicker app-icon {
-        color: var(--color-primary, #2563eb);
+        color: var(--vx-primary-text, var(--color-primary, #2563eb));
       }
 
       .settings-hint {
@@ -286,7 +301,7 @@ const QR_SCAN_BEHAVIORS: ReadonlyArray<QrScanBehaviorOption> = [
         height: 36px;
         border-radius: 8px;
         background: rgba(var(--color-primary-rgb, 37 99 235), 0.1);
-        color: var(--color-primary, #2563eb);
+        color: var(--vx-primary-text, var(--color-primary, #2563eb));
       }
 
       .qr-behavior-card .qr-behavior-check {
@@ -300,7 +315,7 @@ const QR_SCAN_BEHAVIORS: ReadonlyArray<QrScanBehaviorOption> = [
         height: 22px;
         border-radius: 999px;
         background: var(--color-primary, #2563eb);
-        color: #ffffff;
+        color: var(--color-text-on-primary, #fff);
       }
 
       .qr-behavior-card .qr-behavior-title {
@@ -397,20 +412,35 @@ export class RestaurantSettingsForm {
     enable_table_checkout: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
+    // QUI-1313 — con saldo por cobrar, la mesa no se cierra ni se libera.
+    block_close_without_payment: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
+    // QUI-1321 — el modal «Agregar a la cuenta» abre en la lista de categorías.
+    table_search_by_categories: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
     qr_scan_behavior: new FormControl<QrScanBehavior>('menu_only', {
       nonNullable: true,
     }),
     qr_auto_fire: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
-    // Booleano en UI; se persiste como kitchen_mode 'physical' | 'virtual'.
-    kitchen_physical: new FormControl<boolean>(false, {
+    tables_auto_fire_on_add: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
   });
 
   get enableTableCheckoutControl(): FormControl<boolean> {
     return this.form.get('enable_table_checkout') as FormControl<boolean>;
+  }
+
+  get blockCloseWithoutPaymentControl(): FormControl<boolean> {
+    return this.form.get('block_close_without_payment') as FormControl<boolean>;
+  }
+
+  get tableSearchByCategoriesControl(): FormControl<boolean> {
+    return this.form.get('table_search_by_categories') as FormControl<boolean>;
   }
 
   get qrScanBehaviorControl(): FormControl<QrScanBehavior> {
@@ -421,8 +451,8 @@ export class RestaurantSettingsForm {
     return this.form.get('qr_auto_fire') as FormControl<boolean>;
   }
 
-  get kitchenPhysicalControl(): FormControl<boolean> {
-    return this.form.get('kitchen_physical') as FormControl<boolean>;
+  get tablesAutoFireOnAddControl(): FormControl<boolean> {
+    return this.form.get('tables_auto_fire_on_add') as FormControl<boolean>;
   }
 
   constructor() {
@@ -432,7 +462,10 @@ export class RestaurantSettingsForm {
         this.form.patchValue(
           {
             ...current,
-            kitchen_physical: current.kitchen_mode === 'physical',
+            block_close_without_payment:
+              current.block_close_without_payment === true,
+            table_search_by_categories:
+              current.table_search_by_categories === true,
           },
           { emitEvent: false },
         );
@@ -444,10 +477,11 @@ export class RestaurantSettingsForm {
   onFieldChange() {
     this.syncMirrors();
     if (this.form.valid) {
-      const { kitchen_physical, ...rest } = this.form.value;
+      // QUI-1301 — el modo de cocina vive en su propia sección: se conserva
+      // tal cual llegó para no pisarlo desde los ajustes de mesas.
       this.settingsChange.emit({
-        ...rest,
-        kitchen_mode: kitchen_physical ? 'physical' : 'virtual',
+        ...this.settings(),
+        ...this.form.value,
       } as RestaurantSettings);
     }
   }

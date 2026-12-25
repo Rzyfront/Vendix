@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsInt,
@@ -10,7 +11,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 /**
  * DTO to fire a list of order_items to the kitchen.
@@ -164,6 +165,32 @@ export class KdsSnapshotQueryDto {
   @Min(5)
   @Max(720)
   windowMinutes?: number = 120;
+
+  /**
+   * QUI-1329 — cuántos tickets entregados y cancelados trae completos, por
+   * estación y estado. Sin él, la foto trae el día entero.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(200)
+  closedLimit?: number;
+}
+
+/** QUI-1329 — `?ids=1,2,3`: tickets completos que el tablero no tiene en memoria. */
+export class KitchenTicketLookupQueryDto {
+  @Transform(({ value }) =>
+    String(value ?? '')
+      .split(',')
+      .map((id) => Number(id)),
+  )
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  ids!: number[];
 }
 
 /**

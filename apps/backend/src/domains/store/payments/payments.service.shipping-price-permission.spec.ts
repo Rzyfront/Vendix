@@ -156,6 +156,10 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       ...persisted,
     };
     return {
+      // Lock del ciclo de vida de la orden adoptada (hotfix asignar mesa).
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 41, state: 'draft' }]),
+      // La orden adoptada no tiene cuenta de mesa abierta.
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         findFirst: jest.fn().mockResolvedValue(order),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),

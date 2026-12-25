@@ -146,6 +146,11 @@ export class OperatingScopeComponent {
         next: (value) => {
           this.state.set(value);
           this.loading.set(false);
+          // The session can hold an older mode (changed from another session,
+          // or a refresh that failed): menu and guards follow the real one.
+          if (value.current !== this.authFacade.operatingScope()) {
+            this.authFacade.refreshUser();
+          }
         },
         error: (err: HttpErrorResponse) => {
           this.loading.set(false);

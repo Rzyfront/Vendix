@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { chooseInBannerModal } from '../../../../../../shared/testing/banner-dismiss-modal.testing';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { BANNER_DISMISS_KEY_PREFIX } from '../../../../../../shared/components/dismissible-banner/banner-dismiss.service';
@@ -61,7 +62,6 @@ describe('FailedStoresNoticeComponent (aviso del dashboard de organización)', (
     fixture.detectChanges();
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner__detail')?.textContent?.trim()).toBe(TEXT);
-    expect(el.querySelector('.dismissible-banner__forever')).toBeNull();
   });
 
   it('con 1 tienda dice «Ganancia sin 1 tienda»', async () => {
@@ -71,15 +71,13 @@ describe('FailedStoresNoticeComponent (aviso del dashboard de organización)', (
     );
   });
 
-  it('la X lo oculta solo por la sesión, con la clave de la organización', async () => {
+  it('la X abre el modal; «Mañana» lo pospone con la clave de la organización', async () => {
     const { fixture, el } = await render();
-    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
-    fixture.detectChanges();
+    chooseInBannerModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:org-1:${FAILED_STORES_BANNER_ID}`;
-    expect(JSON.parse(sessionStorage.getItem(key)!).type).toBe('snoozed');
-    expect(localStorage.getItem(key)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(key)!).type).toBe('snoozed');
   });
 
   for (const width of [320, 360]) {

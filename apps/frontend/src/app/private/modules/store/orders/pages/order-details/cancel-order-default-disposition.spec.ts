@@ -12,6 +12,8 @@ describe('OrderDetailsPageComponent — reusar en cancelación de varios platos'
       order: signal({ cancellation_policy: { can_cancel: true } } as unknown as Order),
       orderId: '42',
       cancelForm: new FormGroup({ reason: new FormControl('', [Validators.required, Validators.minLength(3)]) }),
+      // QUI-1308 — texto del motivo como signal (marca el motivo rápido).
+      cancelReasonText: signal(''),
       cancelKitchenDisposition: signal<KitchenDisposition | null>(null),
       // QUI-1015 — the cancel flow reads the advance retention block state.
       cancelRetention: signal(null),
@@ -54,6 +56,23 @@ describe('OrderDetailsPageComponent — reusar en cancelación de varios platos'
     });
     component.openCancelModal();
     expect(component.cancelKitchenDisposition()).toBe('reuse');
+  });
+
+  it('QUI-1308: un motivo rápido llena el motivo, se puede editar y se envía; reabrir lo limpia', () => {
+    const { component, cancel } = setup(0);
+    component.openCancelModal();
+    component.pickCancelReason('Producto agotado');
+    expect(component.cancelForm.value.reason).toBe('Producto agotado');
+    expect(component.cancelForm.valid).toBeTrue();
+    expect(component.cancelReasonText()).toBe('Producto agotado');
+
+    component.cancelForm.patchValue({ reason: 'Producto agotado: sin pollo' });
+    component.submitCancellation();
+    expect(cancel).toHaveBeenCalledWith('42', { reason: 'Producto agotado: sin pollo' });
+
+    component.openCancelModal();
+    expect(component.cancelReasonText()).toBe('');
+    expect(component.cancelForm.value.reason).toBeFalsy();
   });
 
   it('no manda disposición en órdenes sin platos avanzados ni cambia su reintegro automático', () => {
@@ -137,6 +156,8 @@ describe('OrderDetailsPageComponent — cod-auto-invoicing S5 nota crédito tota
       order: signal({ cancellation_policy: { can_cancel: true } } as unknown as Order),
       orderId: '42',
       cancelForm: new FormGroup({ reason: new FormControl('', [Validators.required, Validators.minLength(3)]) }),
+      // QUI-1308 — texto del motivo como signal (marca el motivo rápido).
+      cancelReasonText: signal(''),
       cancelKitchenDisposition: signal<KitchenDisposition | null>(null),
       // QUI-1015 — the cancel flow reads the advance retention block state.
       cancelRetention: signal(null),
@@ -200,6 +221,8 @@ describe('OrderDetailsPageComponent — S6 disposición de producción por produ
       order: signal({ cancellation_policy: { can_cancel: true } } as unknown as Order),
       orderId: '42',
       cancelForm: new FormGroup({ reason: new FormControl('', [Validators.required, Validators.minLength(3)]) }),
+      // QUI-1308 — texto del motivo como signal (marca el motivo rápido).
+      cancelReasonText: signal(''),
       cancelKitchenDisposition: signal<KitchenDisposition | null>(null),
       // QUI-1015 — the cancel flow reads the advance retention block state.
       cancelRetention: signal(null),

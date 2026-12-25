@@ -16,6 +16,18 @@ import { DropdownComponent } from './dropdown.component';
 })
 class HostComponent {}
 
+@Component({
+  standalone: true,
+  imports: [DropdownComponent],
+  template: `
+    <app-dropdown size="sm">
+      <span dropdown-trigger>Más</span>
+      <button dropdown-item type="button" role="menuitem">Crear pedido</button>
+    </app-dropdown>
+  `,
+})
+class CompactHostComponent {}
+
 /**
  * QUI-1199 r6 H14 · Como dueño de tienda que usa teclado o lector de pantalla,
  * quiero abrir «Más acciones», recorrer sus opciones con flechas y cerrarlo con
@@ -102,5 +114,32 @@ describe('DropdownComponent (teclado y ARIA)', () => {
     dropdown.close();
     await settle();
     expect(document.activeElement).not.toBe(trigger());
+  });
+});
+
+/**
+ * QUI-1250 · Como asesor en el perfil del cliente, quiero que «Más» tenga la
+ * misma altura que los chips de acciones rápidas junto a los que vive.
+ */
+describe('DropdownComponent (size)', () => {
+  const triggerOf = async (host: typeof HostComponent | typeof CompactHostComponent) => {
+    await TestBed.configureTestingModule({ imports: [host] }).compileComponents();
+    const fixture = TestBed.createComponent(host);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    return (fixture.nativeElement as HTMLElement).querySelector('app-dropdown > div > button') as HTMLButtonElement;
+  };
+
+  it('keeps the classic trigger by default', async () => {
+    const trigger = await triggerOf(HostComponent);
+    expect(trigger.className).toContain('min-h-[44px]');
+    expect(trigger.className).not.toContain('h-8');
+  });
+
+  it('size="sm" renders a 32 px pill trigger', async () => {
+    const trigger = await triggerOf(CompactHostComponent);
+    expect(trigger.className).toContain('h-8');
+    expect(trigger.className).toContain('rounded-full');
+    expect(trigger.className).not.toContain('min-h-[44px]');
   });
 });

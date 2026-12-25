@@ -13,6 +13,8 @@ import {
   DISPATCHER_HEARTBEAT_TTL_SECONDS,
   OUTBOX_BACKOFF_MINUTES,
   OUTBOX_BATCH,
+  OUTBOX_BUSY_MAX_RETRIES,
+  OUTBOX_BUSY_RETRY_SECONDS,
   OUTBOX_MAX_ATTEMPTS,
 } from './workflow-outbox.dispatcher.constants';
 import { VendixHttpException } from '@common/errors';
@@ -24,10 +26,17 @@ import { WorkflowEmailService } from './workflow-email.service';
 import { WorkflowEngineService } from './workflow-engine.service';
 import { WorkflowTriggerFanout } from './workflow-trigger.fanout';
 import {
+  WHATSAPP_MESSAGE_EVENT,
+  WhatsappSilenceRules,
+  WorkflowWhatsappTriggerService,
+} from '../inbound/workflow-whatsapp-trigger.service';
+import { CrmAgentStateService } from '../../customers/crm/agent/crm-agent-state.service';
+import {
   BUSINESS_EVENT_OUTBOX_KIND,
   BusinessEventOutboxPayload,
 } from './workflow-trigger.outbox';
 import {
+  WorkflowBusyError,
   WorkflowInstanceRow,
   WorkflowNonRetryableError,
   WorkflowNotifyPayload,
@@ -103,6 +112,9 @@ export class WorkflowOutboxDispatcher {
     private readonly gates: ApprovalGateProcessor,
     private readonly aiStep: WorkflowAiStepService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
+    // QUI-1215: WhatsApp turns (optional for the specs that wire it by hand).
+    @Optional() private readonly whatsapp?: WorkflowWhatsappTriggerService,
+    @Optional() private readonly agentState?: CrmAgentStateService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -276,6 +288,24 @@ export class WorkflowOutboxDispatcher {
     now: Date,
   ): Promise<'retried' | 'dead'> {
     const message = ((error as Error)?.message ?? String(error)).slice(0, 1000);
+    // Review r4 H10: a busy resource (a chat in another AI turn) is not a
+    // failure: wait a minute and give the attempt back, a bounded number of
+    // times, so four clashes never end the turn as a provider error.
+    const busyRetries = Number(row.payload?.busy_retries ?? 0) || 0;
+    if (error instanceof WorkflowBusyError && busyRetries < OUTBOX_BUSY_MAX_RETRIES) {
+      await this.prisma.withoutScope().workflow_outbox.updateMany({
+        where: { id: row.id },
+        data: {
+          status: 'pending',
+          attempts: Math.max(0, row.attempts - 1),
+          payload: { ...(row.payload ?? {}), busy_retries: busyRetries + 1 } as Prisma.InputJsonValue,
+          last_error: message,
+          available_at: new Date(now.getTime() + OUTBOX_BUSY_RETRY_SECONDS * 1000),
+        },
+      });
+      this.logger.log(`Outbox ${row.id} (${row.kind}) busy, retry ${busyRetries + 1} without spending an attempt`);
+      return 'retried';
+    }
     // P2.7: an action may ask for fewer retries before its error policy applies.
     const own = row.payload?.max_attempts;
     const maxAttempts =
@@ -371,13 +401,43 @@ export class WorkflowOutboxDispatcher {
       );
       return;
     }
+    const eventContext = (p.event_context ?? {}) as Record<string, unknown>;
+    // QUI-1215: the AI may have been paused meanwhile, or a newer message of a
+    // quick burst takes over this one (debounce).
+    if (p.event === WHATSAPP_MESSAGE_EVENT && this.whatsapp) {
+      const silence =
+        p.whatsapp_silence && typeof p.whatsapp_silence === 'object' && !Array.isArray(p.whatsapp_silence)
+          ? (p.whatsapp_silence as WhatsappSilenceRules)
+          : {};
+      const due = await this.whatsapp.stillDue(
+        row.store_id,
+        eventContext,
+        p.debounced === true,
+        silence,
+      );
+      if (!due.due) {
+        this.logger.log(`start_instance ${row.id} skipped: WhatsApp turn not due (${due.reason})`);
+        return;
+      }
+    }
     try {
-      await this.engine.startSystem({
+      const started = await this.engine.startSystem({
         definitionId: Number(p.definition_id),
         event: String(p.event),
-        eventContext: (p.event_context ?? {}) as Record<string, unknown>,
+        eventContext,
         idempotencyKey: String(p.idempotency_key),
       });
+      if (p.event === WHATSAPP_MESSAGE_EVENT && this.agentState) {
+        const conversationId = Number(eventContext.conversation_id);
+        if (Number.isInteger(conversationId) && conversationId > 0) {
+          await this.agentState
+            .recordTurn(row.store_id, conversationId, {
+              definitionId: Number(p.definition_id),
+              instanceId: started?.instance?.id ?? null,
+            })
+            .catch((e: Error) => this.logger.warn(`Could not record the WhatsApp turn: ${e.message}`));
+        }
+      }
     } catch (e) {
       if (
         e instanceof VendixHttpException &&
@@ -388,6 +448,8 @@ export class WorkflowOutboxDispatcher {
           'WORKFLOW_DEFINITION_NOT_FOUND',
           'WORKFLOW_DISABLED',
           'WORKFLOW_PLAN_LIMIT_REACHED',
+          // QUI-1258: «no repetir»: that customer or record already entered.
+          'WORKFLOW_ENTRY_REPEATED',
         ].includes(e.errorCode)
       ) {
         this.logger.warn(

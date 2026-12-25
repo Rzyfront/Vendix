@@ -10,6 +10,7 @@ import {
 } from '../../store/notifications/flows/notification-flow-policy.service';
 import { NotificationDispatcher } from '../../store/notifications/notification-dispatcher.service';
 import {
+  PQR_SOURCE_CHANNELS,
   PqrCreatedEvent,
   PqrResponseSentEvent,
 } from './pqr.service';
@@ -18,10 +19,14 @@ import {
  * In-app (bell) notifications for the PQR module.
  *
  * Listens for:
- *  - pqr.created        → store PQR: the owning store's admins;
- *                          PQR without store: every SUPER_ADMIN (platform feed)
- *  - pqr.response_sent  → store PQR: the owning store's admins;
- *                          PQR without store: every SUPER_ADMIN (platform feed)
+ *  - pqr.created        → store-directed PQR (store_id set, not `store_panel`):
+ *                          the owning store's admins;
+ *                          Vendix-directed PQR (`store_id` null OR `source_channel === 'store_panel'`):
+ *                          every SUPER_ADMIN (platform feed)
+ *  - pqr.response_sent  → PQR without store: every SUPER_ADMIN (platform feed);
+ *                          `store_panel` PQR: notifies the opposite side of `payload.actor`
+ *                          (`store` reply → SUPER_ADMIN, `platform` reply → store admins);
+ *                          storefront PQR: the owning store's admins
  *
  * Email-side notifications are handled separately by
  * pqr-email.service.ts (which talks to the requester / platform
@@ -127,7 +132,10 @@ export class PqrNotificationsListener {
         SUGGESTION: 'Sugerencia',
       }[pqrType] ?? pqrType;
 
-      if (ticket.store_id) {
+      const isStorePanelPqr =
+        ticket.source_channel === PQR_SOURCE_CHANNELS.STORE_PANEL;
+
+      if (ticket.store_id && !isStorePanelPqr) {
         const flow = await this.flowPolicy.resolveEmission(ticket.store_id, 'pqr_new');
         // The email of «Nueva PQR» goes to the store address from
         // `PqrEmailService`: here only the bell.
@@ -238,7 +246,8 @@ export class PqrNotificationsListener {
         return;
       }
 
-      // PQR without store → super-admin platform feed (QUI-658).
+      // Platform PQR (no store) or store-panel PQR directed to Vendix →
+      // super-admin platform feed (QUI-658 / QUI-1271).
       const notified = await this.platformNotifications.notifyPlatform({
         type: 'pqr_new',
         title: `Nueva ${typeLabel}: ${ticket.ticket_number}`,
@@ -267,26 +276,41 @@ export class PqrNotificationsListener {
   }
 
   /**
-   * Notify the owning store's admins when the super-admin (or any
-   * admin) sends a public response to a PQR. Uses the ticket's
-   * `store_id` to scope the notification, falling back to
-   * `organization_id` if the ticket has no store (anonymous
-   * public-form submissions).
+   * Notify the appropriate bell audience when a public response is posted:
+   *  - Platform PQR without store → super-admins.
+   *  - `store_panel` PQR → opposite side of the actor who replied
+   *    (`store` follow-up → super-admins; `platform` reply → store admins).
+   *  - Storefront customer PQR → owning store's admins.
    */
   @OnEvent('pqr.response_sent')
   async handlePqrResponseSent(payload: PqrResponseSentEvent) {
     try {
       const ticket = await this.globalPrisma.support_tickets.findUnique({
         where: { id: payload.ticket_id },
-        select: { id: true, ticket_number: true, title: true, store_id: true, organization_id: true },
+        select: {
+          id: true,
+          ticket_number: true,
+          title: true,
+          store_id: true,
+          organization_id: true,
+          source_channel: true,
+        },
       });
       if (!ticket) return;
 
       if (!ticket.store_id) {
         // Anonymous PQR (no owning store) → super-admin audience.
-        // The store-admin bell wouldn't show this anyway, so we
-        // mirror the create path.
-        await this.notifySuperAdminsOfResponse(ticket);
+        await this.notifySuperAdminsOfResponse(ticket, 'platform');
+        return;
+      }
+
+      // Store-panel PQR (directed to Vendix): when the store adds a public
+      // follow-up comment, notify super-admins instead of echoing back to the store.
+      if (
+        ticket.source_channel === PQR_SOURCE_CHANNELS.STORE_PANEL &&
+        payload.actor === 'store'
+      ) {
+        await this.notifySuperAdminsOfResponse(ticket, 'store_panel');
         return;
       }
 
@@ -360,20 +384,29 @@ export class PqrNotificationsListener {
     }
   }
 
-  private async notifySuperAdminsOfResponse(ticket: {
-    id: number;
-    ticket_number: string;
-    title: string;
-  }) {
+  private async notifySuperAdminsOfResponse(
+    ticket: {
+      id: number;
+      ticket_number: string;
+      title: string;
+      store_id?: number | null;
+    },
+    origin: 'platform' | 'store_panel',
+  ) {
+    const title =
+      origin === 'store_panel'
+        ? `Nueva réplica en PQRS ${ticket.ticket_number}`
+        : `PQRS ${ticket.ticket_number} respondió (sin tienda)`;
     // QUI-658 — platform feed; the service fans out one row per super-admin.
     await this.platformNotifications.notifyPlatform({
       type: 'pqr_update',
-      title: `PQRS ${ticket.ticket_number} respondió (sin tienda)`,
+      title,
       body: ticket.title,
       data: {
         kind: 'pqr.response_sent',
         ticket_id: ticket.id,
         ticket_number: ticket.ticket_number,
+        ...(ticket.store_id ? { store_id: ticket.store_id } : {}),
         route: `/super-admin/support/pqrs/${ticket.id}`,
       },
     });

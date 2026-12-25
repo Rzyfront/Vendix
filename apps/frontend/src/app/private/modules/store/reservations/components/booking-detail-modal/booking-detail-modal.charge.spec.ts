@@ -132,4 +132,40 @@ describe('BookingDetailModalComponent — anticipo de estación en persona (QUI-
     c.startBooking();
     expect(c.registerPaymentOpen()).toBeFalse();
   });
+
+  describe('leyenda del anticipo (QUI-1283)', () => {
+    const terms = { policy: 'required', leftover_policy: 'refund_or_credit', accumulates_consumption: true } as const;
+    const deposit: BookingDeposit = { required: 50000, received: 0, balance: 0, pending_request: null, decision_due_at: null, terms };
+
+    it('anticipo consumible: nombre, monto y sentido; con enlace abierto, el valor del enlace', () => {
+      const c = create(stationBooking({ deposit } as Partial<Booking>));
+      expect(c.depositLegend()).toEqual(jasmine.objectContaining({ title: 'Anticipo consumible', amount: 50000, purpose: 'para reservar' }));
+      expect(c.prepayLegend()).toBeNull();
+
+      TestBed.resetTestingModule();
+      const pending_request = { payment_request_id: 1, amount: 60000, status: 'pending', expires_at: null };
+      expect(create(stationBooking({ deposit: { ...deposit, pending_request } } as Partial<Booking>)).depositLegend()!.amount).toBe(60000);
+    });
+
+    it('anticipo opcional: nunca obligatorio', () => {
+      const c = create(stationBooking({ deposit: { ...deposit, terms: { ...terms, policy: 'optional' } } } as Partial<Booking>));
+      expect(c.depositLegend()).toEqual(jasmine.objectContaining({ title: 'Anticipo opcional', purpose: '' }));
+    });
+
+    it('reserva con precio: habla de saldo solo si queda', () => {
+      const c = create(stationBooking({ prepay: rental() } as Partial<Booking>));
+      expect(c.prepayLegend()).toEqual(jasmine.objectContaining({ title: 'Anticipo obligatorio', amount: 200000 }));
+      expect(c.prepayLegend()!.text).toContain('el saldo lo paga después');
+
+      TestBed.resetTestingModule();
+      const paid = create(stationBooking({ prepay: rental({ paid_amount: 400000, remaining: 0, payable_max: 0 }) } as Partial<Booking>));
+      expect(paid.prepayLegend()!.text).not.toContain('saldo');
+    });
+
+    it('sin anticipo o con la reserva cerrada no hay leyenda', () => {
+      expect(create(stationBooking()).depositLegend()).toBeNull();
+      TestBed.resetTestingModule();
+      expect(create(stationBooking({ status: 'cancelled', deposit } as Partial<Booking>)).depositLegend()).toBeNull();
+    });
+  });
 });

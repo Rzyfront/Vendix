@@ -125,8 +125,9 @@
 
 .logo-container {
   flex-shrink: 0;
-  width: 2.4rem;
-  height: 2.4rem;
+  /* 2.4rem en px: el logo no sigue el tamaño de la interfaz (`data-ui-fixed`). */
+  width: 38.4px;
+  height: 38.4px;
   border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
@@ -405,7 +406,7 @@
   padding: 0.1rem 0.3rem;
   border-radius: var(--radius-pill);
   background-color: var(--color-secondary);
-  color: var(--color-text-on-primary);
+  color: var(--vx-on-secondary, var(--color-text-on-primary));
   font-weight: 500;
 }
 

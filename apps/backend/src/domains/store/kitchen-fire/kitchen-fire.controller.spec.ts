@@ -16,6 +16,8 @@ describe('KitchenFireController — typed errors leave the HTTP handler', () => 
       markDelivered: reject,
       cancelTicket: reject,
       revertTicket: reject,
+      markTicketItemReady: reject,
+      unmarkTicketItemReady: reject,
       findTickets: reject,
       getActiveTicketsSnapshot: reject,
     } as unknown as KitchenFireService;
@@ -33,6 +35,8 @@ describe('KitchenFireController — typed errors leave the HTTP handler', () => 
       controller.deliverTicket(1),
       controller.cancelTicket(1),
       controller.revertTicket(1),
+      controller.readyTicketItem(1),
+      controller.undoReadyTicketItem(1),
       controller.listTickets({ limit: 10 }),
       controller.snapshot({ windowMinutes: 120 }),
     ]) {

@@ -1195,6 +1195,7 @@ describe('ReservationDepositsService', () => {
         balance: 400000,
         pending_request: null,
         decision_due_at: due,
+        terms: { policy: 'required', leftover_policy: 'refund_or_credit', accumulates_consumption: true },
       });
       expect(tx.service_deposits.findMany).toHaveBeenCalled();
     });
@@ -1212,6 +1213,24 @@ describe('ReservationDepositsService', () => {
       });
       deposits.balanceOf.mockResolvedValue({ received: 600000, balance: 600000 });
       await expect(service.summary(77, null)).resolves.toMatchObject({ required: 600000, received: 600000 });
+    });
+
+    it('QUI-1283: tells an optional deposit and the station rules that explain it', async () => {
+      const { service, deposits } = build({
+        allocation: {
+          id: 1,
+          state: 'confirmed',
+          start_at: new Date(),
+          expires_at: null,
+          station: station({ deposit_policy: 'optional', leftover_policy: 'minimum_spend', accumulates_consumption: false }),
+        },
+      });
+      deposits.balanceOf.mockResolvedValue({ received: 0, balance: 0 });
+      expect((await service.summary(77, null))?.terms).toEqual({
+        policy: 'optional',
+        leftover_policy: 'minimum_spend',
+        accumulates_consumption: false,
+      });
     });
 
     it('is null for a booking that never had a deposit on a free station', async () => {

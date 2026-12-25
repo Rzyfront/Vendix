@@ -111,8 +111,10 @@ export class CountryService {
       const response = await fetch(
         'https://api-colombia.com/api/v1/Department',
       );
-      const data = await response.json();
-      return data;
+      const data: unknown = await response.json();
+      // api-colombia responde un objeto (no un arreglo) en errores o límites
+      // de uso: quien consume hace `.map`/`.find`, así que solo vale arreglo.
+      return response.ok && Array.isArray(data) ? (data as Department[]) : [];
     } catch (error) {
       console.error('Error getting departments', error);
       return [];
@@ -125,7 +127,8 @@ export class CountryService {
       const response = await fetch(
         `https://api-colombia.com/api/v1/Department/${departmentId}/cities`,
       );
-      return await response.json();
+      const data: unknown = await response.json();
+      return response.ok && Array.isArray(data) ? (data as City[]) : [];
     } catch (error) {
       console.error('Error getting cities', error);
       return [];

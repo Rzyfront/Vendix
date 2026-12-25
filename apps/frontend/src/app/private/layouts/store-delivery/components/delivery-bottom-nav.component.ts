@@ -130,7 +130,7 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
       }
 
       .nav-tab.active {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
         border-radius: var(--radius-md);
       }
@@ -162,7 +162,7 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
         padding: 0 4px;
         border-radius: var(--radius-pill);
         background: var(--color-danger);
-        color: var(--color-text-on-primary, #ffffff);
+        color: var(--vx-on-semantic, var(--color-text-on-primary, #ffffff));
         font-size: 10px;
         font-weight: 700;
         line-height: 16px;

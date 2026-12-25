@@ -713,18 +713,17 @@ export class VexController {
   @UseGuards(AiAccessGuard)
   @RequireAIFeature('vex_agent' as AIFeatureKey)
   async attachmentUrl(@Param('handle') handle: string) {
-    const [meta] = await this.attachments.describeMany([handle]);
-    if (!meta) {
+    // A deleted attachment (D5: an import removes it once loaded, SP22), one
+    // of another store or person, or one that vanished between the lookup
+    // and the signature answers a controlled 404, never a 500.
+    const link = await this.attachments.availableSignedUrl(handle, 300);
+    if (!link) {
       throw new VendixHttpException(
-        ErrorCodes.AI_AGENT_003,
+        ErrorCodes.SYS_NOT_FOUND_001,
         'El documento adjunto no existe o ya no está disponible.',
       );
     }
-    const url = await this.attachments.signedUrl(handle, 300);
-    return this.responseService.success(
-      { url, mime_type: meta.mime_type, original_name: meta.original_name },
-      'Documento adjunto',
-    );
+    return this.responseService.success(link, 'Documento adjunto');
   }
 
   /**

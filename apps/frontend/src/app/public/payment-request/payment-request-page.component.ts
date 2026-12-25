@@ -12,9 +12,10 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Meta } from '@angular/platform-browser';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { BadgeComponent, ButtonComponent, IconComponent } from '../../shared/components';
+import { BadgeComponent, ButtonComponent, IconComponent, StationDepositLegendComponent } from '../../shared/components';
 import { CurrencyFormatService } from '../../shared/pipes/currency';
 import { formatStoreDateTime } from '../../shared/utils/date.util';
+import { stationDepositLegend } from '../../shared/utils/station-deposit-legend.util';
 import {
   PaymentRequestService,
   PaymentRequestStatus,
@@ -47,7 +48,7 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
 @Component({
   selector: 'app-payment-request-page',
   standalone: true,
-  imports: [BadgeComponent, ButtonComponent, IconComponent, RouterLink],
+  imports: [BadgeComponent, ButtonComponent, IconComponent, RouterLink, StationDepositLegendComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <main class="mx-auto flex min-h-screen w-full max-w-xl flex-col gap-4 bg-background px-4 py-6 text-text-primary">
@@ -90,6 +91,9 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                 <app-badge [variant]="statusVariant()" size="sm">{{ statusLabel() }}</app-badge>
               </div>
               <p class="mt-3 text-sm">{{ req.description }}</p>
+              @if (depositLegend(); as legend) {
+                <app-station-deposit-legend class="mt-3" [legend]="legend" />
+              }
               @if (req.status === 'pending' && req.expires_at) {
                 <p class="mt-2 text-xs text-text-secondary">Disponible hasta {{ dateTime(req.expires_at) }}</p>
               }
@@ -368,6 +372,24 @@ export class PaymentRequestPageComponent implements OnInit {
         },
       });
   }
+
+  /** QUI-1283: what the customer is paying to reserve a station and what happens with it. */
+  readonly depositLegend = computed(() => {
+    const request = this.request();
+    const deposit = request?.station_deposit;
+    if (!request || !deposit) return null;
+    return stationDepositLegend(
+      deposit.mode === 'rental'
+        ? { mode: 'rental', amount: request.amount, total: deposit.total_amount, balance: deposit.balance_after }
+        : {
+            mode: 'consumable',
+            amount: request.amount,
+            optional: deposit.optional,
+            leftoverPolicy: deposit.leftover_policy,
+            accumulatesConsumption: deposit.accumulates_consumption,
+          },
+    );
+  });
 
   money(value: number): string {
     return this.currency.format(value);

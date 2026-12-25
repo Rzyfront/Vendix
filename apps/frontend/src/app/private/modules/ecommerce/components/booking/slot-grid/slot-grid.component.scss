@@ -107,11 +107,11 @@
 // Verde + check
 .slot--available {
   background: var(--color-success-soft, rgba(16, 185, 129, 0.08));
-  color: var(--color-success, #047857);
+  color: var(--vx-success-text, var(--color-success, #047857));
   border-color: var(--color-success, #10b981);
 
   .slot__cupo {
-    color: var(--color-success, #047857);
+    color: var(--vx-success-text, var(--color-success, #047857));
   }
 
   &:hover {

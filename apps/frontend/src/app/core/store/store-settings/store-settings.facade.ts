@@ -28,11 +28,20 @@ import {
  * `publication`, `ecommerce`, `module_flows`). We accept that and expose them
  * as loose `Record<string, any>` slices.
  */
+/** Mirror of the backend `FontsSettings` (`store-settings.interface.ts`). */
+export interface StoreFontsSettings {
+  primary?: string | null;
+  secondary?: string | null;
+  headings?: string | null;
+}
+
 type ExtendedStoreSettings = StoreSettings & {
   branding?: Record<string, any> | null;
   publication?: Record<string, any> | null;
   ecommerce?: Record<string, any> | null;
   module_flows?: Record<string, any> | null;
+  /** Store typography (`settings.fonts`, a sibling of `branding`, not inside it). */
+  fonts?: StoreFontsSettings | null;
   /**
    * Master switch for the Vex agent. Declared here — not in
    * `StoreSettings` — until the backend `vex` settings block (wave 2) lands
@@ -93,6 +102,11 @@ export class StoreSettingsFacade {
 
   readonly branding = computed<Record<string, any> | null>(
     () => this.settings()?.branding ?? null,
+  );
+
+  /** Store typography: `settings.fonts` (e.g. `{ primary: 'Inter, sans-serif' }`). */
+  readonly fonts = computed<StoreFontsSettings | null>(
+    () => this.settings()?.fonts ?? null,
   );
 
   readonly publication = computed<Record<string, any> | null>(

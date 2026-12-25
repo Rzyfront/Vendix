@@ -9,6 +9,12 @@ import { Request, Response, NextFunction } from 'express';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { bucketHash, extractClientIp } from '../utils/client-ip.util';
+import {
+  LOGIN_LOCKED_MESSAGE,
+  loginAccountBucketKey,
+  loginLockoutKeys,
+} from '../utils/login-lockout.util';
+import { ErrorCodes } from '../errors/error-codes';
 
 /**
  * Una cubeta independiente de conteo. Cada petición puede consumir varias a la
@@ -31,6 +37,14 @@ interface RateLimitConfig {
    * contar (caso legítimo: no hay con qué discriminar).
    */
   buckets: (req: Request) => RateLimitBucket[];
+  /**
+   * Respuesta propia para una petición YA frenada, en vez del 429 genérico.
+   * `null` deja el 429. Nunca deja pasar la petición.
+   */
+  blockedResponse?: (
+    req: Request,
+    redis: Redis,
+  ) => Promise<{ statusCode: number; [key: string]: unknown } | null>;
 }
 
 /**
@@ -112,6 +126,11 @@ export function createRateLimitMiddleware(
         this.logger.warn(
           `Límite superado en la cubeta ${blocked.key} (max ${blocked.maxAttempts}/${blocked.windowSeconds}s)`,
         );
+
+        const custom = await config
+          .blockedResponse?.(req, this.redis)
+          .catch(() => null);
+        if (custom) return res.status(custom.statusCode).json(custom);
 
         // Forma del cuerpo congelada por contrato con el frontend: el modal
         // `rate-limit-lock-modal` cuenta atrás con `retryAfter` y
@@ -201,7 +220,7 @@ export const LoginRateLimitMiddleware = createRateLimitMiddleware({
         // Hash: el correo es PII y Redis es texto plano para cualquiera con
         // acceso al contenedor. `KEYS rl:login:*` no debe ser un censo de
         // usuarios.
-        key: `rl:login:acct:${bucketHash(email)}`,
+        key: loginAccountBucketKey(email),
         // Ésta es la cubeta que de verdad frena la fuerza bruta, y la única
         // que sigue el password spraying distribuido: mil IPs contra una
         // cuenta comparten esta clave.
@@ -214,6 +233,20 @@ export const LoginRateLimitMiddleware = createRateLimitMiddleware({
     }
 
     return list;
+  },
+  // QUI-1264: con el ingreso bloqueado, quien insiste sigue viendo la guía
+  // para desbloquear la cuenta. Depende solo del correo escrito.
+  blockedResponse: async (req, redis) => {
+    const email = readBodyField(req, 'email');
+    if (!email) return null;
+    const locked = await redis.exists(loginLockoutKeys('panel', email).locked);
+    if (!locked) return null;
+    const entry = ErrorCodes.AUTH_ACCOUNT_LOCKED_001;
+    return {
+      statusCode: entry.httpStatus,
+      error_code: entry.code,
+      message: LOGIN_LOCKED_MESSAGE,
+    };
   },
 });
 

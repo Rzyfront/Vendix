@@ -1,0 +1,405 @@
+import { proportional } from '../../tables/utils/split-allocation.util';
+
+/**
+ * What a value is made of, in cents: `base` (products), `shipping` (net) and
+ * one `tax:<type>` per tax. Empty = unknown.
+ */
+export type ValueComponents = Map<string, bigint>;
+
+/** Share of a return document on one product (gross, in cents). */
+export interface ReturnDocumentLine {
+  /** `null` = not a catalog product: see `key`. */
+  product_id: number | null;
+  product_variant_id: number | null;
+  /** Identity of a line without product; empty = nobody knows what it is. */
+  key?: string | null;
+  cents: bigint;
+  components?: ValueComponents;
+}
+
+/** A credit note or a refund, seen as «value of the sale taken back». */
+export interface ReturnDocument {
+  id: number;
+  cents: bigint;
+  /** Credit notes only: the refund this note documents (`invoices.refund_id`). */
+  refund_id?: number | null;
+  /** Empty = the document does not say which products came back. */
+  lines: readonly ReturnDocumentLine[];
+  /** Only read when the document has no lines. */
+  components?: ValueComponents;
+}
+
+/** Rounding differences between two documents of the same return. */
+export const RETURN_ROUNDING_CENTS = 5n;
+
+export const toCents = (value: unknown): bigint =>
+  BigInt(Math.round(Number(value ?? 0) * 100));
+
+const min = (a: bigint, b: bigint) => (a < b ? a : b);
+const sum = (values: Iterable<bigint>) => {
+  let total = 0n;
+  for (const value of values) total += value;
+  return total;
+};
+
+/** Same proportions, adding up to `total` exactly. */
+function scaleComponents(components: ValueComponents, total: bigint): ValueComponents {
+  const entries = [...components].filter(([, cents]) => cents > 0n);
+  if (!entries.length || total <= 0n) return new Map();
+  const scaled = proportional(total, entries.map(([, cents]) => cents));
+  return new Map(entries.map(([key], index) => [key, scaled[index]]));
+}
+
+export function addComponents(target: ValueComponents, source: ValueComponents): void {
+  for (const [key, cents] of source) target.set(key, (target.get(key) ?? 0n) + cents);
+}
+
+/** Value of a document (or of one of its products) not shared yet. */
+interface Pool {
+  cents: bigint;
+  components: ValueComponents;
+}
+
+function drain(pool: Pool, cents: bigint, taken: ValueComponents): void {
+  pool.cents -= cents;
+  const left = new Map(
+    [...pool.components].map(([key, value]) => [key, value - (taken.get(key) ?? 0n)]),
+  );
+  pool.components = scaleComponents(left, pool.cents);
+}
+
+/**
+ * Takes the same value out of two documents. The one that runs out says what
+ * the value is made of: all it had left is shared.
+ */
+function share(a: Pool, b: Pool, shared: Pool): bigint {
+  const cents = min(a.cents, b.cents);
+  if (cents <= 0n) return 0n;
+  const source = [a.cents === cents ? a : b, a, b].find((pool) => pool.components.size);
+  const taken = scaleComponents(source?.components ?? new Map(), cents);
+  drain(a, cents, taken);
+  drain(b, cents, taken);
+  shared.cents += cents;
+  addComponents(shared.components, taken);
+  return cents;
+}
+
+interface OpenDocument {
+  rest: Pool;
+  lines: Map<string, Pool>;
+}
+
+/** What is left of a document once its products were compared. */
+function remainder(doc: OpenDocument): Pool {
+  if (!doc.lines.size) return doc.rest;
+  const rest: Pool = { cents: 0n, components: new Map() };
+  for (const line of doc.lines.values()) {
+    rest.cents += line.cents;
+    addComponents(rest.components, line.components);
+  }
+  return rest;
+}
+
+function shareProducts(a: OpenDocument, b: OpenDocument, shared: Pool): void {
+  for (const [key, line] of a.lines) {
+    const other = b.lines.get(key);
+    if (other) share(line, other, shared);
+  }
+}
+
+/**
+ * Value that the credit notes and the refunds of a sale both take back:
+ *
+ *  1. A note linked to a refund shares value with that refund only.
+ *  2. Without a link, they share what both take back of the same product (the
+ *     criterion `RefundCoverageService` uses for notes issued by hand); see
+ *     `lineIdentityResolver` for the lines that have no product.
+ *  3. A document without lines (cancellation refund, return order) does not
+ *     say what came back: it is taken as the same return, up to its value, so
+ *     that a sale is never reversed twice.
+ */
+export function sharedReturnValue(
+  notes: readonly ReturnDocument[],
+  refunds: readonly ReturnDocument[],
+): Pool {
+  const shared: Pool = { cents: 0n, components: new Map() };
+  const open = (doc: ReturnDocument, keyOf: (line: ReturnDocumentLine) => string) => ({
+    rest: {
+      cents: doc.cents,
+      components: scaleComponents(doc.components ?? new Map(), doc.cents),
+    },
+    lines: linesByProduct(doc, keyOf),
+  });
+  const by_id = new Map(refunds.map((refund) => [refund.id, refund]));
+  const linked_refunds = new Set<number>();
+  const free_notes: ReturnDocument[] = [];
+  for (const note of notes) {
+    if (note.refund_id == null) {
+      free_notes.push(note);
+      continue;
+    }
+    const refund = by_id.get(note.refund_id);
+    if (!refund || linked_refunds.has(refund.id)) continue;
+    linked_refunds.add(refund.id);
+    const keyOf = productKeyResolver([note, refund]);
+    const pair = [open(note, keyOf), open(refund, keyOf)] as const;
+    shareProducts(pair[0], pair[1], shared);
+    share(remainder(pair[0]), remainder(pair[1]), shared);
+  }
+  const free_refunds = refunds.filter((refund) => !linked_refunds.has(refund.id));
+
+  const keyOf = productKeyResolver([...free_notes, ...free_refunds]);
+  const openAll = (docs: readonly ReturnDocument[]) =>
+    [...docs].sort((a, b) => a.id - b.id).map((doc) => open(doc, keyOf));
+  const open_notes = openAll(free_notes);
+  const open_refunds = openAll(free_refunds);
+  for (const refund of open_refunds) {
+    for (const note of open_notes) shareProducts(refund, note, shared);
+  }
+  const rest_notes = open_notes.map((note) => ({ doc: note, rest: remainder(note) }));
+  for (const refund of open_refunds) {
+    const rest = remainder(refund);
+    for (const note of rest_notes) {
+      if (refund.lines.size && note.doc.lines.size) continue;
+      share(rest, note.rest, shared);
+    }
+  }
+  return shared;
+}
+
+/**
+ * Value taken back from a sale by its credit notes and refunds, counting once
+ * a return that has both documents: Σ notes + Σ refunds − what they share.
+ */
+export function returnedUnionCents(
+  notes: readonly ReturnDocument[],
+  refunds: readonly ReturnDocument[],
+): bigint {
+  return (
+    sum(notes.map((d) => d.cents)) +
+    sum(refunds.map((d) => d.cents)) -
+    sharedReturnValue(notes, refunds).cents
+  );
+}
+
+/**
+ * Splits among the sale lines of a document the `own_cents` it still has to
+ * reverse. Each component gives up what another document already took back
+ * (`shared`), and no tax goes over what is left of it in the ledger (`left`;
+ * `base` there is all the income, shipping included). The document that
+ * completes the sale closes every tax at zero.
+ */
+export function splitOwnCents(params: {
+  own_cents: bigint;
+  lines: readonly { component: string; cents: bigint }[];
+  shared: ValueComponents;
+  left: ValueComponents;
+}): bigint[] {
+  const { own_cents, lines, shared, left } = params;
+  const total: ValueComponents = new Map();
+  for (const line of lines) addComponents(total, new Map([[line.component, line.cents]]));
+  // Products first: they absorb the cents of rounding.
+  const keys = [...total.keys()].sort(
+    (a, b) => Number(b === 'base') - Number(a === 'base'),
+  );
+  const clamp = (value: bigint, cap: bigint) => (value < 0n ? 0n : min(value, cap));
+  const sharedOf = (key: string) => {
+    const own = shared.get(key) ?? 0n;
+    // A note books shipping together with the products.
+    if (key === 'base' && !total.has('shipping')) return own + (shared.get('shipping') ?? 0n);
+    if (key === 'shipping' && !total.has('base')) return own + (shared.get('base') ?? 0n);
+    return own;
+  };
+  const completes = own_cents === sum(left.values());
+  const caps = keys.map((key) =>
+    key.startsWith('tax:') ? clamp(left.get(key) ?? 0n, total.get(key)!) : total.get(key)!,
+  );
+  const result = keys.map((key, index) =>
+    completes && key.startsWith('tax:')
+      ? caps[index]
+      : clamp(total.get(key)! - sharedOf(key), caps[index]),
+  );
+
+  const move = (cents: bigint, room: bigint[], sign: bigint) => {
+    const available = sum(room);
+    let pending = min(cents, available);
+    if (pending <= 0n) return;
+    if (pending <= RETURN_ROUNDING_CENTS) {
+      for (let i = 0; i < keys.length && pending > 0n; i += 1) {
+        const step = min(pending, room[i]);
+        result[i] += sign * step;
+        pending -= step;
+      }
+      return;
+    }
+    proportional(pending, room).forEach((step, i) => (result[i] += sign * step));
+  };
+  const excess = sum(result) - own_cents;
+  if (excess > 0n && completes) {
+    // Taxes are already exact: the excess is income.
+    move(excess, result.map((v, i) => (keys[i].startsWith('tax:') ? 0n : v)), -1n);
+  }
+  move(sum(result) - own_cents, [...result], -1n);
+  move(own_cents - sum(result), caps.map((cap, i) => cap - result[i]), 1n);
+  // The entry has to balance even if the ledger left no room.
+  move(own_cents - sum(result), keys.map((key, i) => total.get(key)! - result[i]), 1n);
+
+  const cents = lines.map(() => 0n);
+  keys.forEach((key, index) => {
+    const at = lines.flatMap((line, i) => (line.component === key ? [i] : []));
+    proportional(result[index], at.map((i) => lines[i].cents)).forEach(
+      (value, i) => (cents[at[i]] = value),
+    );
+  });
+  return cents;
+}
+
+/**
+ * Product + variant; the whole product when some line of it lost its variant
+ * (a hand-made note may not carry it).
+ */
+function productKeyResolver(docs: readonly ReturnDocument[]) {
+  const whole_product = new Set(
+    docs
+      .flatMap((doc) => doc.lines)
+      .filter((line) => line.product_id != null && line.product_variant_id == null)
+      .map((line) => line.product_id),
+  );
+  return (line: ReturnDocumentLine): string => {
+    if (line.product_id == null) return line.key ?? 'unknown';
+    const variant = whole_product.has(line.product_id) ? '' : line.product_variant_id;
+    return `${line.product_id}:${variant}`;
+  };
+}
+
+export interface SoldLine {
+  id: number;
+  product_id: number | null;
+  product_variant_id: number | null;
+  product_name?: string | null;
+}
+
+/** Line of an invoice or of a credit note (a note copies its invoice line). */
+export interface BilledLine {
+  product_id: number | null;
+  product_variant_id: number | null;
+  description?: string | null;
+  financial_source_line?: {
+    source_order_item_id: number | null;
+    kind: string;
+  } | null;
+}
+
+export type LineIdentity = Pick<
+  ReturnDocumentLine,
+  'product_id' | 'product_variant_id' | 'key'
+>;
+
+export const SHIPPING_LINE: LineIdentity = {
+  product_id: null,
+  product_variant_id: null,
+  key: 'shipping',
+};
+const UNKNOWN_LINE: LineIdentity = {
+  product_id: null,
+  product_variant_id: null,
+  key: null,
+};
+/** Text `createFromOrder` gives to the shipping line. */
+const SHIPPING_NAME = /^env[ií]o$/i;
+
+/**
+ * Tells which line of the order a billed line and a refunded line are, so both
+ * can be compared: its product (its own, or the one of the order line it comes
+ * from), else the custom item, else shipping. Only a line without product nor
+ * origin goes by its name, as in `order-refunded-lines.util`.
+ *
+ * What cannot be told apart is taken as the same return, so that a sale is
+ * never reversed twice: custom items with the same name, and a line whose text
+ * matches nothing in the order against a refunded line that no document bills.
+ */
+export function lineIdentityResolver(
+  sold: readonly SoldLine[],
+  billed: readonly BilledLine[],
+) {
+  const by_id = new Map(sold.map((line) => [line.id, line]));
+  const nameOf = (value: string | null | undefined) => (value ?? '').trim();
+  const soldAs = (line: BilledLine) => {
+    const name = nameOf(line.description);
+    return name ? sold.filter((row) => nameOf(row.product_name) === name) : [];
+  };
+  const goesByName = (line: BilledLine) =>
+    line.product_id == null && !line.financial_source_line;
+
+  // Custom items that only their name identifies, and it is not unique.
+  const merged = new Map<number, string>();
+  for (const line of billed.filter(goesByName)) {
+    const items = soldAs(line).filter((row) => row.product_id == null);
+    const name = nameOf(line.description);
+    const is_shipping = SHIPPING_NAME.test(name);
+    if (items.length < 2 && !is_shipping) continue;
+    for (const item of items) merged.set(item.id, is_shipping ? 'shipping' : `name:${name}`);
+  }
+  const ofSold = (line: SoldLine): LineIdentity => ({
+    product_id: line.product_id,
+    product_variant_id: line.product_variant_id,
+    key: line.product_id == null ? merged.get(line.id) ?? `item:${line.id}` : null,
+  });
+
+  const ofBilled = (line: BilledLine): LineIdentity => {
+    if (line.product_id != null) {
+      return { product_id: line.product_id, product_variant_id: line.product_variant_id };
+    }
+    const origin = line.financial_source_line;
+    if (origin?.kind === 'shipping') return SHIPPING_LINE;
+    if (origin) {
+      const item = by_id.get(origin.source_order_item_id ?? 0);
+      return item ? ofSold(item) : UNKNOWN_LINE;
+    }
+    const items = soldAs(line);
+    const custom = items.find((row) => row.product_id == null);
+    if (custom) return ofSold(custom);
+    if (SHIPPING_NAME.test(nameOf(line.description))) return SHIPPING_LINE;
+    const products = new Set(items.map((row) => `${row.product_id}:${row.product_variant_id}`));
+    return products.size === 1 ? ofSold(items[0]) : UNKNOWN_LINE;
+  };
+
+  const tokenOf = (line: LineIdentity) =>
+    line.product_id != null ? `product:${line.product_id}` : line.key ?? null;
+  const billed_tokens = new Set(billed.map((line) => tokenOf(ofBilled(line))));
+  /** A refunded line that no document bills may be one nobody can identify. */
+  const ofRefunded = (line: LineIdentity): LineIdentity =>
+    billed_tokens.has(null) && !billed_tokens.has(tokenOf(line)) ? UNKNOWN_LINE : line;
+  return {
+    ofBilled,
+    ofRefundedItem: (line: SoldLine) => ofRefunded(ofSold(line)),
+    refunded_shipping: ofRefunded(SHIPPING_LINE),
+    /** Does one of these billed lines bill one of these refunded ones? */
+    bills: (lines: readonly BilledLine[], refunded: readonly LineIdentity[]) => {
+      const tokens = new Set(refunded.map(tokenOf));
+      return lines.some((line) => tokens.has(tokenOf(ofBilled(line))));
+    },
+  };
+}
+
+/** Value per product, scaled so it always adds up to the document value. */
+function linesByProduct(
+  doc: ReturnDocument,
+  keyOf: (line: ReturnDocumentLine) => string,
+): Map<string, Pool> {
+  const result = new Map<string, Pool>();
+  const lines = doc.lines.filter((line) => line.cents > 0n);
+  if (!lines.length) return result;
+  const cents = proportional(doc.cents, lines.map((line) => line.cents));
+  lines.forEach((line, index) => {
+    const key = keyOf(line);
+    const pool = result.get(key) ?? { cents: 0n, components: new Map() };
+    pool.cents += cents[index];
+    addComponents(
+      pool.components,
+      scaleComponents(line.components ?? new Map(), cents[index]),
+    );
+    result.set(key, pool);
+  });
+  return result;
+}

@@ -172,7 +172,7 @@ import { PopFiscalExplanation } from '../../interfaces';
         border-radius: 10px;
         border: 1px solid var(--color-primary);
         background: transparent;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;

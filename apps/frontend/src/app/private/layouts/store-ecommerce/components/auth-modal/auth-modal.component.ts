@@ -26,8 +26,15 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { InputComponent } from '../../../../../shared/components/input/input.component';
 import { PasswordRequirementsComponent } from '../../../../../shared/components/password-requirements/password-requirements.component';
 import { passwordPolicyValidator } from '../../../../../core/utils/password-policy';
+import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
+import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { RateLimitLockModalComponent } from '../../../../../shared/components/rate-limit-lock-modal/rate-limit-lock-modal.component';
+import {
+  LoginLockedModalComponent,
+  isLoginLockedError,
+} from '../../../../../shared/components/login-locked-modal/login-locked-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -46,9 +53,11 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
     ButtonComponent,
     InputComponent,
     IconComponent,
+    ToggleComponent,
     LegalPreviewModalComponent,
     PasswordRequirementsComponent,
     RateLimitLockModalComponent,
+    LoginLockedModalComponent,
   ],
   template: `
     <app-modal
@@ -283,6 +292,34 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
               ></app-password-requirements>
             }
 
+          <!-- Permisos de marketing (QUI-1217): solo se envían si la persona los cambia -->
+          @if (isRegister()) {
+            <div class="space-y-3 pt-2">
+              <div class="flex items-start gap-3">
+                <app-toggle
+                  [checked]="contactConsent.value()"
+                  [ariaLabel]="consentCopy.contact.label"
+                  (changed)="contactConsent.set($event)"
+                />
+                <div class="flex flex-col">
+                  <span class="text-xs font-medium text-[var(--color-text-primary)]">{{ consentCopy.contact.label }}</span>
+                  <span class="text-xs leading-tight text-[var(--color-text-secondary)]">{{ consentCopy.contact.description }}</span>
+                </div>
+              </div>
+              <div class="flex items-start gap-3">
+                <app-toggle
+                  [checked]="smartAdsConsent.value()"
+                  [ariaLabel]="consentCopy.smartAds.label"
+                  (changed)="smartAdsConsent.set($event)"
+                />
+                <div class="flex flex-col">
+                  <span class="text-xs font-medium text-[var(--color-text-primary)]">{{ consentCopy.smartAds.label }}</span>
+                  <span class="text-xs leading-tight text-[var(--color-text-secondary)]">{{ consentCopy.smartAds.description }}</span>
+                </div>
+              </div>
+            </div>
+          }
+
           <!-- Documentos Legales -->
           @if (isRegister() && pendingDocuments().length > 0) {
             <div class="space-y-3 pt-2">
@@ -357,6 +394,13 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
       context="ecommerce"
       (closed)="rateLimitOpen.set(false)"
     ></app-rate-limit-lock-modal>
+
+    <!-- QUI-1264: ingreso bloqueado por intentos fallidos -->
+    <app-login-locked-modal
+      [(isOpen)]="loginLockedOpen"
+      (closed)="onLoginLockedClosed()"
+      (forgotPassword)="goToForgot()"
+    ></app-login-locked-modal>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -386,6 +430,9 @@ export class AuthModalComponent {
   readonly rateLimitOpen = signal(false);
   readonly rateLimitSeconds = signal(0);
 
+  /** QUI-1264: aviso anónimo de ingreso bloqueado por intentos fallidos. */
+  readonly loginLockedOpen = signal(false);
+
   /**
    * Set when the backend returns AUTH_CUSTOMER_CLAIMABLE_001 — the email
    * the user tried to register is already on file as a POS / backoffice
@@ -410,6 +457,11 @@ export class AuthModalComponent {
         ? 'Ingresa tus credenciales para continuar'
         : 'Regístrate para realizar tu compra',
   );
+
+  readonly consentCopy = MARKETING_CONSENT_COPY;
+  /** QUI-1217: solo se envían los permisos que la persona cambia. */
+  readonly contactConsent = new ConsentToggle();
+  readonly smartAdsConsent = new ConsentToggle();
 
   // Legal Documents state
   readonly pendingDocuments = signal<PendingDocument[]>([]);
@@ -461,6 +513,12 @@ export class AuthModalComponent {
       const open = this.isOpen();
       if (error && open) {
         untracked(() => {
+          // QUI-1264: el aviso reemplaza el toast y el mensaje en línea.
+          if (isLoginLockedError(error)) {
+            this.loginLockedOpen.set(true);
+            return;
+          }
+
           // Rate limit (HTTP 429): intercept the raw normalized payload BEFORE
           // the generic message. loginCustomerFailure dispatches
           // normalizeApiPayload(error), which carries statusCode + retryAfter,
@@ -757,6 +815,10 @@ export class AuthModalComponent {
     }
   }
 
+  onLoginLockedClosed(): void {
+    this.authFacade.setAuthError(null);
+  }
+
   /** Cambia a la vista "olvidé mi contraseña" (solo accesible desde login). */
   goToForgot(): void {
     this.mode.set('forgot');
@@ -945,6 +1007,8 @@ export class AuthModalComponent {
         first_name,
         last_name,
         store_id: storeId,
+        contact_consent: this.contactConsent.payload(),
+        smart_ads_consent: this.smartAdsConsent.payload(),
       };
 
       this.authFacade.registerCustomer(payload);

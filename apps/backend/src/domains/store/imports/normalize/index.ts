@@ -1,5 +1,6 @@
 export * from './normalize.types';
 export * from './table-normalizer';
+export * from './row-ledger';
 export { inferColumnSemantics, headerSemantic } from './semantic-types';
 export type { ColumnSemantics } from './semantic-types';
 export {

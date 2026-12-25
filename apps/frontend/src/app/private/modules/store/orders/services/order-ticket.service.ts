@@ -3,12 +3,16 @@ import { Order, OrderItem } from '../interfaces/order.interface';
 import { TicketData, TicketItem } from '../../pos/models/ticket.model';
 import { customerDisplayName } from '../../../../../shared/utils/customer-display-name.util';
 import { formatStoreDate } from '../../../../../shared/utils/date.util';
+import { isTipOnlyRefundRow } from '../utils/order-refund-tip.util';
 
 /**
  * Cashier name printed when the caller does not know who sold the order.
  * The mapper never resolves it from the session — see `toTicketData`.
  */
 const DEFAULT_CASHIER_NAME = 'Administrador';
+
+/** Reembolsos con dinero comprometido: los mismos que imprime el backend. */
+const COMMITTED_REFUND_STATES = ['completed', 'pending_approval', 'processing'];
 
 /**
  * CP-REFUND-FLOW-REDESIGN paso 9 — una línea reembolsada de la sección
@@ -30,8 +34,9 @@ export interface TicketRefundLine {
 
 /**
  * CP-REFUND-FLOW-REDESIGN paso 9 — sección Reembolsos del tiquete cliente.
- * `refunded_total` es lo devuelto (Σ del caché por línea);
- * `net_total = total − refunded_total` es el neto derivado. El `total`
+ * `refunded_total` es lo devuelto (Σ del caché por línea + envío y propina);
+ * `net_total = total − refunded_total` es el neto derivado (sin volver a restar
+ * lo devuelto de líneas canceladas, que ya salió de `total`). El `total`
  * (grand_total) queda INTACTO: los documentos originales no se reescriben.
  */
 export interface TicketRefundsSection {
@@ -230,10 +235,16 @@ export class OrderTicketService {
         };
       })
       .filter((line) => line.refunded_qty > 0);
-    const refundedTotal = refundLines.reduce((sum, line) => sum + line.refunded_amount, 0);
+    const beyondItems = this.refundedBeyondItems(order);
+    const refundedTotal =
+      refundLines.reduce((sum, line) => sum + line.refunded_amount, 0) + beyondItems;
+    // Lo devuelto de líneas canceladas antes de entregar ya salió de `total`.
+    const alreadyOut = (order.order_items || [])
+      .filter((item) => !!item.cancelled_at)
+      .reduce((sum, item) => sum + Number(item.refunded_amount || 0), 0);
     const refunds: TicketRefundsSection | undefined =
-      refundLines.length > 0
-        ? { lines: refundLines, refunded_total: refundedTotal, net_total: total - refundedTotal }
+      refundLines.length > 0 || beyondItems > 0
+        ? { lines: refundLines, refunded_total: refundedTotal, net_total: total - refundedTotal + alreadyOut }
         : undefined;
 
     // QUI-979 — sección Crédito desde el ledger de la orden
@@ -284,6 +295,28 @@ export class OrderTicketService {
       ...(credit ? { credit } : {}),
     };
     return ticket;
+  }
+
+  /**
+   * Envío y propina devueltos: van en el monto del reembolso y no en sus
+   * líneas. Espejo de `refundedBeyondItems` del backend. Sin `refund_items` en
+   * la respuesta (backend anterior) no se puede separar y cuenta como 0.
+   */
+  private refundedBeyondItems(order: Order): number {
+    const cents = (value: unknown) => Math.round((Number(value) || 0) * 100);
+    return (
+      (order.refunds || [])
+        .filter((refund) => COMMITTED_REFUND_STATES.includes(refund.state))
+        .reduce((sum, refund) => {
+          if (isTipOnlyRefundRow(refund, order.tip_amount)) {
+            return sum + cents(refund.amount);
+          }
+          const items = refund.refund_items || [];
+          if (items.length === 0) return sum;
+          const inItems = items.reduce((acc, item) => acc + cents(item.refund_amount), 0);
+          return sum + Math.max(0, cents(refund.amount) - inItems);
+        }, 0) / 100
+    );
   }
 
   /**

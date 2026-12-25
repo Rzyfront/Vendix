@@ -40,7 +40,7 @@ import { readVideo } from './vex-learning-block.util';
             </span>
           </span>
           @if (v.duration_seconds) {
-            <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-text-primary/70 text-xs text-on-primary">
+            <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-text-primary/70 text-xs text-surface">
               {{ time(v.duration_seconds) }}
             </span>
           }

@@ -13,7 +13,9 @@ import {
   releaseArchivedResolutions,
 } from '../../store/invoicing/utils/store-resolution-guard.util';
 import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../../store/templates/core/store-deletion.util';
-import { Prisma } from '@prisma/client';
+import { purgeStoreImportFiles, storeHadImports, storeImportsCleanup } from '../../store/imports/cleanup/import-store-purge';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
+import { Prisma, type stores } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
@@ -31,6 +33,12 @@ import {
 import { SubscriptionTrialService } from '../../store/subscriptions/services/subscription-trial.service';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import { vendixUserWhere } from '@common/utils/vendix-user.util';
+import {
+  deriveIdentityNitDv,
+  pickIdentityNit,
+  resolveCiiu,
+  resolveIdentityNit,
+} from '@common/helpers/fiscal-identity.helper';
 import { S3Service } from '../../../common/services/s3.service';
 import {
   NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
@@ -57,6 +65,7 @@ export class StoresService {
     private readonly s3Service: S3Service,
     // QUI-1196: caches of the store settings (notice flows) drop their copy.
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
   async create(createStoreDto: CreateStoreDto) {
@@ -616,14 +625,21 @@ export class StoresService {
 
     // QUI-1199 · one batch transaction with the delete: if it
     // fails nothing prepared is lost, and no interactive-transaction timeout.
-    const deleted = await client.$transaction([
+    const imports = storeImportsCleanup(client, id);
+    const batch = [
       // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
       releaseArchivedResolutions(client, id),
       // D99 · its template versions and private print templates.
       ...storeTemplatesCleanup(client, id),
+      // D21 · its imports (every FK of theirs is RESTRICT).
+      ...imports,
       client.stores.delete({ where: { id } }),
-    ]);
-    return deleted[deleted.length - 1];
+    ];
+    const deleted = await client.$transaction(batch);
+    const store = deleted[deleted.length - 1] as stores;
+    // The files only once the store is gone: if the delete fails, they stay.
+    if (storeHadImports(imports, batch, deleted)) await purgeStoreImportFiles(this.s3Service, store, this.alerts);
+    return store;
   }
 
   async getDashboardStats() {
@@ -898,14 +914,45 @@ export class StoresService {
       }
     }
 
+    // ---- fiscal identity (NIT / CIIU) -------------------------------------
+    // C7 (r2 H13): single read rule shared with the store identity GET, the
+    // emitter and ICA. `settings.fiscal_data` (`nit` > `tax_id`,
+    // `ciiu` > `ciiu_code`) wins; the projected column and, for the CIIU, the
+    // legacy `settings.ica.ciiu_code` are fallbacks. `store_settings` is
+    // already included by every caller, so no extra query is issued.
+    const fiscalData =
+      settings?.fiscal_data && typeof settings.fiscal_data === 'object'
+        ? (settings.fiscal_data as Record<string, unknown>)
+        : null;
+    const icaSettings =
+      settings?.ica && typeof settings.ica === 'object'
+        ? (settings.ica as Record<string, unknown>)
+        : null;
+    const identityTaxId = resolveIdentityNit(fiscalData, store.tax_id) ?? null;
+    // The DV goes with the chosen NIT (same rule as the identity GET).
+    // H3: derived from the chosen NIT, not the stored DV (which can belong to
+    // the other key of the pair).
+    const identityNitDv = deriveIdentityNitDv(
+      identityTaxId,
+      (fiscalData?.nit_type as string | undefined) ?? store.nit_type,
+      pickIdentityNit(fiscalData)
+        ? (fiscalData?.nit_dv ?? fiscalData?.tax_id_dv ?? store.tax_id_dv ?? null)
+        : (store.tax_id_dv ?? fiscalData?.nit_dv ?? null),
+    );
+    const identityCiiu = resolveCiiu({
+      fiscal_data: fiscalData,
+      ciiu_code: store.ciiu_code,
+      ica_ciiu_code: icaSettings?.ciiu_code,
+    });
+
     // ---- assemble the normalized payload ----------------------------------
     return {
       id: store.id,
       name: store.name,
       slug: store.slug,
       legal_name: store.legal_name ?? null,
-      tax_id: store.tax_id ?? null,
-      tax_id_dv: store.tax_id_dv ?? null,
+      tax_id: identityTaxId,
+      tax_id_dv: (identityNitDv as string | null) ?? null,
       nit_type: store.nit_type ?? null,
       created_at: store.created_at ?? null,
       updated_at: store.updated_at ?? null,
@@ -927,7 +974,7 @@ export class StoresService {
       onboarding: store.onboarding ?? false,
       municipality_code: store.municipality_code ?? null,
       department_code: store.department_code ?? null,
-      ciiu_code: store.ciiu_code ?? null,
+      ciiu_code: identityCiiu,
 
       organization,
       manager,

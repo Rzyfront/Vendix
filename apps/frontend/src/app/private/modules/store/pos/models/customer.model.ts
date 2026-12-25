@@ -13,6 +13,8 @@ export interface PosCustomerAddress {
   is_primary: boolean;
   /** Nombre de la sede/establecimiento del cliente. */
   label?: string | null;
+  /** Código DANE del municipio (facturación electrónica); null si no se capturó. */
+  municipality_code?: string | null;
 }
 
 /** Régimen tributario del cliente (clasificación fiscal "el QUIEN"). Anexo 19. */
@@ -41,8 +43,17 @@ export interface PosCustomer {
   tax_regime?: TaxRegime | null;
   person_type?: PersonType | null;
   is_withholding_agent?: boolean;
+  /** QUI-1217 — permisos del cliente (el backend los devuelve). */
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
   address?: string;
   addresses?: PosCustomerAddress[];
+  /**
+   * QUI-1255 — dirección de facturación (fila `type='billing'`): la que leen
+   * la factura electrónica y el perfil del cliente. `GET /store/customers/:id`
+   * la devuelve aparte de `addresses` (que son solo de envío).
+   */
+  billing_address?: PosCustomerAddress | null;
   /**
    * Establecimiento (id de `addresses`) elegido en el buscador de venta, que
    * lista una línea por sede. Solo frontend: el paso de envío y la cotización
@@ -56,7 +67,8 @@ export interface PosCustomer {
 }
 
 export interface CreatePosCustomerRequest {
-  email: string;
+  /** QUI-1320 — optional: a customer can be created with only the name. */
+  email?: string;
   first_name: string;
   last_name?: string;
   phone?: string;
@@ -65,6 +77,10 @@ export interface CreatePosCustomerRequest {
   tax_regime?: TaxRegime | null;
   person_type?: PersonType | null;
   is_withholding_agent?: boolean;
+  /** QUI-1217 — ausente = sin cambio en el backend. */
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
+  consent_source?: 'customer_form' | 'pos' | 'import';
   /** Campos fiscales extra para el salto a creación completa (mismo endpoint). */
   legal_name?: string | null;
   verification_digit?: string | null;

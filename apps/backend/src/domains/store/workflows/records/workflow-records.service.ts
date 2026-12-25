@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
-import { WorkflowDefinitionV1 } from '@common/workflows/contract';
+import { WorkflowDefinitionV1, allowsManualStart } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { DossiersService } from '../../documents/dossiers.service';
 import { StoredFilesService } from '../../documents/stored-files.service';
@@ -197,7 +197,7 @@ export class WorkflowRecordsService {
         ...i,
         definition_name: names.get(i.definition_id) ?? null,
       })),
-      /** Published, switched-on flows of this collection the caller sees ("Iniciar flujo"). */
+      /** Published, switched-on flows of this collection the caller sees and may start by hand ("Iniciar flujo"). */
       flows: await this.startableFlows(collection.key),
     };
   }
@@ -224,7 +224,10 @@ export class WorkflowRecordsService {
       versions
         .filter(
           (v) =>
-            v.definition?.subject?.type === RECORD_SUBJECT &&
+            v.definition &&
+            // QUI-1258: without «Inicio manual» nobody can start it from here.
+            allowsManualStart(v.definition) &&
+            v.definition.subject?.type === RECORD_SUBJECT &&
             v.definition.subject.collection === collectionKey,
         )
         .map((v) => v.id),

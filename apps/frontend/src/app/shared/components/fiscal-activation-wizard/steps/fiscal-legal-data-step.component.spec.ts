@@ -124,6 +124,25 @@ describe('FiscalLegalDataStepComponent.submit', () => {
     expect(component.localError()).toBeNull();
   });
 
+  it('C7: junto a los avisos locales fusiona los warnings del PATCH (NIT cambiado con DIAN activa)', async () => {
+    const message = 'Cambiaste el NIT con la DIAN activa: el certificado es del NIT anterior.';
+    const component = create(false);
+
+    const pending = component.submit();
+    const req = http.expectOne((r) => r.url.endsWith('/store/settings/fiscal-data'));
+    req.flush({
+      data: {},
+      warnings: [{ code: 'DIAN_NIT_CHANGED_WITH_ACTIVE_DIAN', message }],
+    });
+    await pending;
+
+    expect(wizard.setStepWarnings).toHaveBeenCalledWith('legal_data', [
+      'Falta el NIT',
+      'Falta el régimen tributario',
+      message,
+    ]);
+  });
+
   it('datos heredados de la organización incompletos: avanza con el aviso, sin guardar nada', async () => {
     lastStatus.set({ fiscal_scope: 'ORGANIZATION' });
     const component = create(false);

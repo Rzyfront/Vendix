@@ -29,6 +29,10 @@ import {
   deriveStopIsPrepaid,
 } from '../utils/route-stop-calc';
 import {
+  CARD_TERMINAL_DUE_ORDER_SELECT,
+  resolveNoteCardTerminalDue,
+} from '../utils/card-terminal-due';
+import {
   ConfirmRouteSheetDto,
   RouteSheetMatchResult,
   RouteSheetMatchedStop,
@@ -220,7 +224,7 @@ export class RouteSheetScannerService implements OnModuleInit {
             // already paid (never collected) and what is really owed.
             needs_collection: true,
             invoice: { select: { payment_date: true } },
-            order: { select: { remaining_balance: true } },
+            order: { select: CARD_TERMINAL_DUE_ORDER_SELECT },
           },
         },
       },
@@ -279,6 +283,7 @@ export class RouteSheetScannerService implements OnModuleInit {
               collected_amount: Number(resolved.collected_amount ?? 0),
               is_prepaid: deriveStopIsPrepaid(resolved),
               pending_amount: derivePendingAmount(resolved),
+              card_due_amount: resolveNoteCardTerminalDue(resolved.dispatch_note),
             }
           : null,
         suggested_result: this.deriveResult(
@@ -378,14 +383,14 @@ export class RouteSheetScannerService implements OnModuleInit {
             // tiene neto que cubrir ni admite cobro.
             needs_collection: true,
             invoice: { select: { payment_date: true } },
-            order: { select: { remaining_balance: true } },
+            order: { select: CARD_TERMINAL_DUE_ORDER_SELECT },
           },
         },
       },
     });
     const stopById = new Map<
       number,
-      { net: number; status: string; is_prepaid: boolean }
+      { net: number; status: string; is_prepaid: boolean; card_due: number }
     >(
       stops.map((s) => [
         s.id,
@@ -393,6 +398,7 @@ export class RouteSheetScannerService implements OnModuleInit {
           net: Number(s.dispatch_note?.grand_total ?? 0),
           status: s.status as string,
           is_prepaid: deriveStopIsPrepaid(s),
+          card_due: resolveNoteCardTerminalDue(s.dispatch_note),
         },
       ]),
     );
@@ -486,7 +492,9 @@ export class RouteSheetScannerService implements OnModuleInit {
         invalid.push({
           stop_id: decision.stop_id,
           message:
-            'La orden ya está pagada: no se registra cobro sobre esta parada.',
+            current.card_due > 0
+              ? 'La orden se cobra con datáfono: registra el cobro con «Registrar pago» en la orden, no en la ruta.'
+              : 'La orden ya está pagada: no se registra cobro sobre esta parada.',
         });
       } else if (!receivesGoods && hasCollection) {
         invalid.push({

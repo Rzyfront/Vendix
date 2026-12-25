@@ -180,6 +180,7 @@
       [currentScope]="current()"
       [targetScope]="pendingTarget()"
       (applied)="onApplied($event)"
+      (closedUnconfirmed)="loadCurrent()"
     ></app-change-scope-wizard>
   }
 </div>

@@ -17,7 +17,7 @@ import {
   PaginationComponent,
   CardComponent,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
@@ -42,7 +42,7 @@ import { SubscriptionDetailModalComponent } from '../../components/subscription-
     PaginationComponent,
     CardComponent,
     EmptyStateComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     OptionsDropdownComponent,
     CurrencyPipe,
     DunningPreviewModalComponent,
@@ -85,40 +85,34 @@ import { SubscriptionDetailModalComponent } from '../../components/subscription-
       <div class="md:space-y-4">
         <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[600px]">
           <!-- Search & Filter Section -->
-          <div class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-            <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-              <h2 class="text-[13px] font-semibold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary md:tracking-normal">
-                Cobranza / Dunning <span class="font-normal text-text-secondary/50 md:font-semibold md:text-text-primary">({{ pagination().total }})</span>
-              </h2>
-              <div class="flex items-center gap-2 w-full md:w-auto">
-                <app-inputsearch
-                  class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                  size="sm"
-                  placeholder="Buscar en cobranza..."
-                  [debounceTime]="500"
-                  (searchChange)="onSearch($event)"
-                />
-                <app-options-dropdown
-                  [filters]="filters()"
-                  [filterValues]="filterValues()"
-                  [showActions]="false"
-                  triggerLabel="Filtros"
-                  triggerIcon="sliders-horizontal"
-                  (filterChange)="onFilterChange($event)"
-                  (clearAllFilters)="onClearAllFilters()"
-                />
-                <app-button
-                  variant="outline"
-                  size="md"
-                  customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
-                  (clicked)="loadDunning()"
-                  title="Refrescar"
-                >
-                  <app-icon slot="icon" name="refresh-cw" [size]="18"></app-icon>
-                </app-button>
-              </div>
-            </div>
-          </div>
+          <app-list-search-bar
+            label="Cobranza"
+            [total]="pagination().total"
+            itemsName="cuentas en cobranza"
+            placeholder="Buscar en cobranza..."
+            [debounceTime]="500"
+            (searchChange)="onSearch($event)"
+            [showOptions]="false"
+          >
+            <app-options-dropdown
+              [filters]="filters()"
+              [filterValues]="filterValues()"
+              [showActions]="false"
+              triggerLabel="Filtros"
+              triggerIcon="sliders-horizontal"
+              (filterChange)="onFilterChange($event)"
+              (clearAllFilters)="onClearAllFilters()"
+            />
+            <app-button
+              variant="outline"
+              size="md"
+              customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
+              (clicked)="loadDunning()"
+              title="Refrescar"
+            >
+              <app-icon slot="icon" name="refresh-cw" [size]="18"></app-icon>
+            </app-button>
+          </app-list-search-bar>
 
           <!-- Loading -->
           @if (loading()) {

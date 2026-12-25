@@ -115,6 +115,12 @@ export type AdminTablesEvent =
       data: { table_session_id: number; order_id: number; payment_id?: number };
       created_at: string;
     }
+  | {
+      // QUI-1362 — se anuló el cobro de una mesa abierta.
+      type: 'session_payment_voided';
+      data: { table_session_id: number; order_id: number };
+      created_at: string;
+    }
   | { type: 'item_added'; data: Record<string, unknown>; ts?: number }
   | {
       type: 'comensal_joined' | 'comensal_left';
@@ -156,6 +162,13 @@ export type AdminTablesEvent =
         | 'kitchen.ready'
         | 'kitchen.delivered'
         | 'kitchen.cancelled';
+      data: Record<string, unknown>;
+      ts?: number;
+    }
+  | {
+      // QUI-1328 — cambió el total o el saldo de una orden (productos, abonos,
+      // pagos). No muta el map: la floor-page relee sus cuentas ocupadas.
+      type: 'order.list_updated' | 'order.items.updated';
       data: Record<string, unknown>;
       ts?: number;
     }
@@ -221,6 +234,11 @@ export class AdminTablesSseService {
    * llegue el primer `snapshot`.
    */
   readonly tablesLive = signal<Map<number, AdminTablesLivePayload>>(new Map());
+  /**
+   * Mesas cobradas según el stream. Vive aquí y no en un `effect` sobre
+   * `lastEvent`: dos eventos seguidos dejan ver solo el último.
+   */
+  readonly paidSessionIds = signal<ReadonlySet<number>>(new Set());
   readonly connectionState = signal<AdminTablesConnectionState>('idle');
   readonly lastEvent = signal<AdminTablesEvent | null>(null);
   readonly lastError = signal<string | null>(null);
@@ -229,6 +247,11 @@ export class AdminTablesSseService {
   /** True una vez que tenemos snapshot cargado (cells pintables). */
   readonly hasSnapshot = signal<boolean>(false);
   readonly lastEventAt = signal<Date | null>(null);
+  /**
+   * QUI-1328 — snapshots recibidos. El stream manda uno al conectar: desde el
+   * segundo de una misma visita, hubo un corte y lo leído antes puede ser viejo.
+   */
+  readonly snapshotCount = signal(0);
   /**
    * Último llamado al mesero (`table_call_waiter`) con su `table_id`.
    * Lo consume el floor-map para el destello dorado de 1s. Null hasta
@@ -289,6 +312,7 @@ export class AdminTablesSseService {
     this.reconnectStartedAt = null;
     this.consecutiveFailures.set(0);
     this.tablesLive.set(new Map());
+    this.paidSessionIds.set(new Set());
     this.lastError.set(null);
     this.hasSnapshot.set(false);
     this.connectionState.set('idle');
@@ -406,6 +430,7 @@ export class AdminTablesSseService {
    */
   private applyEvent(event: AdminTablesEvent): void {
     if (event.type === 'snapshot') {
+      this.snapshotCount.update((n) => n + 1);
       this.applySnapshot(event.data);
       return;
     }
@@ -531,7 +556,23 @@ export class AdminTablesSseService {
         });
         return;
       }
+      case 'session_payment_voided': {
+        this.setSessionPaid(sessionId, false);
+        this.tablesLive.update((m) => {
+          const current = m.get(sessionId);
+          if (!current) return m;
+          return new Map(m).set(sessionId, {
+            ...current,
+            payment_state: 'none',
+            updated_at: Date.now(),
+          });
+        });
+        // El plano trae la marca de pagada en cada mesa: se relee.
+        void this.refetchFloorMap();
+        return;
+      }
       case 'session_paid': {
+        this.setSessionPaid(sessionId, true);
         this.tablesLive.update((m) => {
           const current = m.get(sessionId);
           if (!current) return m;
@@ -603,7 +644,19 @@ export class AdminTablesSseService {
       });
     }
     this.tablesLive.set(next);
+    this.paidSessionIds.set(
+      new Set(sessions.filter((s) => !!s?.paid_at).map((s) => s.id)),
+    );
     this.hasSnapshot.set(true);
+  }
+
+  private setSessionPaid(sessionId: number, paid: boolean): void {
+    this.paidSessionIds.update((ids) => {
+      const next = new Set(ids);
+      if (paid) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
   }
 
   // ─── helpers ───────────────────────────────────────────────────────
@@ -707,6 +760,9 @@ export class AdminTablesSseService {
         // service. El último evento timestamp se actualiza para que la
         // UI muestre "Actualizado hace Xs".
         this.lastEventAt.set(new Date());
+        // QUI-1362 — sin stream manda la marca de pagada que trae cada mesa del
+        // plano recién leído; lo que avisó el stream antes del corte ya es viejo.
+        this.paidSessionIds.set(new Set());
       }
     } catch {
       // Silencioso: el siguiente tick reintentará.

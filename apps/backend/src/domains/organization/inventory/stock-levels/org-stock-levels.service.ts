@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
@@ -70,17 +71,7 @@ export class OrgStockLevelsService {
    * store; otherwise rows from every store of the org are returned.
    */
   async findAll(query: OrgStockLevelQueryDto) {
-    const scoped = await this.resolveScopedWhere(query.store_id);
-
-    const locationFilter = this.buildLocationFilter(scoped);
-    const where = {
-      ...(query.product_id != null ? { product_id: query.product_id } : {}),
-      ...(query.product_variant_id != null
-        ? { product_variant_id: query.product_variant_id }
-        : {}),
-      ...(query.location_id != null ? { location_id: query.location_id } : {}),
-      inventory_locations: locationFilter,
-    };
+    const where = await this.buildListWhere(query);
 
     const page = query.page && query.page > 0 ? query.page : 1;
     const limit = query.limit && query.limit > 0 ? query.limit : 25;
@@ -113,7 +104,7 @@ export class OrgStockLevelsService {
             },
           },
         },
-        orderBy: [{ id: 'asc' }],
+        orderBy: this.buildOrderBy(query),
         skip,
         take: limit,
       }),
@@ -129,6 +120,127 @@ export class OrgStockLevelsService {
         total_pages: Math.ceil(total / Math.max(limit, 1)),
       },
     };
+  }
+
+  /**
+   * Totals over the WHOLE filtered inventory (same filters as {@link findAll},
+   * pagination ignored), so the cards never depend on the loaded page.
+   */
+  async getSummary(query: OrgStockLevelQueryDto) {
+    const where = await this.buildListWhere(query);
+
+    const [totals, out_of_stock] = await Promise.all([
+      this.prisma.stock_levels.aggregate({
+        where,
+        _count: { _all: true },
+        _sum: { quantity_available: true, quantity_reserved: true },
+      }),
+      this.prisma.stock_levels.count({
+        where: { ...where, quantity_available: { lte: 0 } },
+      }),
+    ]);
+
+    return {
+      total: totals._count._all,
+      available_quantity: totals._sum.quantity_available ?? 0,
+      reserved_quantity: totals._sum.quantity_reserved ?? 0,
+      out_of_stock,
+    };
+  }
+
+  /**
+   * Stores and locations of the org that have stock records, for the list
+   * filters. Inactive stores are left out of `stores` because `store_id` only
+   * accepts active stores; their locations remain selectable.
+   */
+  async getFilterOptions(query: OrgStockLevelQueryDto) {
+    const scoped = await this.resolveScopedWhere(query.store_id);
+
+    const rows = await this.prisma.inventory_locations.findMany({
+      where: { ...this.buildLocationFilter(scoped), stock_levels: { some: {} } },
+      select: {
+        id: true,
+        name: true,
+        store_id: true,
+        stores: { select: { id: true, name: true, is_active: true } },
+      },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+
+    const stores = new Map<number, { id: number; name: string }>();
+    for (const { stores: store } of rows) {
+      if (store?.is_active) {
+        stores.set(store.id, { id: store.id, name: store.name });
+      }
+    }
+
+    return {
+      stores: [...stores.values()].sort((a, b) =>
+        a.name.localeCompare(b.name, 'es'),
+      ),
+      locations: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        store_id: row.store_id ?? null,
+        store_name: row.stores?.name ?? null,
+      })),
+    };
+  }
+
+  /** Single where for the list and its totals: both always match. */
+  private async buildListWhere(
+    query: OrgStockLevelQueryDto,
+  ): Promise<Prisma.stock_levelsWhereInput> {
+    const scoped = await this.resolveScopedWhere(query.store_id);
+    const terms = (query.search ?? '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 6);
+
+    return {
+      ...(query.product_id != null ? { product_id: query.product_id } : {}),
+      ...(query.product_variant_id != null
+        ? { product_variant_id: query.product_variant_id }
+        : {}),
+      ...(query.location_id != null ? { location_id: query.location_id } : {}),
+      ...(query.only_out_of_stock ? { quantity_available: { lte: 0 } } : {}),
+      // Every term must match some visible name ("camisa norte").
+      ...(terms.length > 0
+        ? {
+            AND: terms.map((term) => {
+              const name = { contains: term, mode: 'insensitive' as const };
+              return {
+                OR: [
+                  { products: { name } },
+                  { product_variants: { name } },
+                  { inventory_locations: { name } },
+                  { inventory_locations: { stores: { name } } },
+                ],
+              };
+            }),
+          }
+        : {}),
+      inventory_locations: this.buildLocationFilter(scoped),
+    };
+  }
+
+  /** `id` always closes the order so pages never repeat or skip rows. */
+  private buildOrderBy(
+    query: OrgStockLevelQueryDto,
+  ): Prisma.stock_levelsOrderByWithRelationInput[] {
+    const direction = query.sort_order ?? 'asc';
+    switch (query.sort_by) {
+      case 'product_name':
+        return [{ products: { name: direction } }, { id: 'asc' }];
+      case 'store_name':
+        return [
+          { inventory_locations: { stores: { name: direction } } },
+          { id: 'asc' },
+        ];
+      default:
+        return [{ id: 'asc' }];
+    }
   }
 
   /**

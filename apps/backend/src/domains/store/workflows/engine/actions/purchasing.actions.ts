@@ -5,6 +5,7 @@ import { CreateExpenseDto } from '../../../expenses/dto/create-expense.dto';
 import { PurchaseOrdersService } from '../../../orders/purchase-orders/purchase-orders.service';
 import { CreatePurchaseOrderDto } from '../../../orders/purchase-orders/dto/create-purchase-order.dto';
 import { RegisterPaymentDto } from '../../../orders/purchase-orders/dto/register-payment.dto';
+import { ReceivePurchaseOrderDto } from '../../../orders/purchase-orders/dto/receive-purchase-order.dto';
 import { AccountsPayableService } from '../../../accounts-payable/accounts-payable.service';
 import { RegisterApPaymentDto } from '../../../accounts-payable/dto/register-ap-payment.dto';
 import {
@@ -54,6 +55,7 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
     'vendix.purchase_order.create_draft': (ctx) => this.createPurchaseOrder(ctx),
     'vendix.purchase_order.approve': (ctx) => this.approvePurchaseOrder(ctx),
     'vendix.purchase_order.cancel': (ctx) => this.cancelPurchaseOrder(ctx),
+    'vendix.purchase_order.receive': (ctx) => this.receivePurchaseOrder(ctx),
     'vendix.purchase_order.register_payment': (ctx) =>
       this.registerPurchaseOrderPayment(ctx),
     'vendix.payable.register_payment': (ctx) => this.registerPayablePayment(ctx),
@@ -124,6 +126,63 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
       input.text('reason', 500) ?? `Anulada por el flujo ${ctx.instance.reference}`;
     const updated = await ctx.asPublisher(() => this.purchaseOrders.cancel(id, reason));
     return { record_id: returnedId(updated, 'Purchase order cancellation') };
+  }
+
+  /**
+   * QUI-1225 (F1): receives every pending unit (ordered − received, in the
+   * line's own unit, as the reception screen does) through the same service.
+   * Nothing pending is a business rejection, never a fake success. A pending
+   * line of a serialized product is rejected too: the flow has no serials and
+   * the service would fill the pool with placeholder serials (QUI-431), so
+   * those receptions stay on the reception screen.
+   */
+  private async receivePurchaseOrder(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.purchase_order.receive', ctx.map);
+    const id = must(input.id('purchase_order_id'), 'purchase_order_id');
+    const invoiceNumber = input.text('supplier_invoice_number', 100);
+    const invoiceDate = input.date('supplier_invoice_date');
+    const notes = input.text('notes', 500);
+    await ctx.asPublisher(async () => {
+      const order = (await this.purchaseOrders.findOne(id)) as {
+        purchase_order_items?: {
+          id: number;
+          quantity_ordered: number;
+          quantity_received: number;
+          products?: { name?: string | null; requires_serial_numbers?: boolean | null } | null;
+        }[];
+      };
+      const pending = (order.purchase_order_items ?? [])
+        .map((line) => ({
+          line,
+          quantity: Number(line.quantity_ordered) - Number(line.quantity_received ?? 0),
+        }))
+        .filter(({ quantity }) => quantity > 0);
+      const serialized = pending
+        .filter(({ line }) => line.products?.requires_serial_numbers === true)
+        .map(({ line }) => line.products?.name ?? `#${line.id}`);
+      if (serialized.length > 0) {
+        throw new WorkflowActionInputError(
+          `Purchase order ${id} has serialized products pending (${serialized.join(', ')}): receive them on the reception screen with their serial numbers`,
+        );
+      }
+      const items = pending.map(({ line, quantity }) => ({
+        id: line.id,
+        quantity_received: quantity,
+      }));
+      if (items.length === 0) {
+        throw new WorkflowActionInputError(
+          `Purchase order ${id} has no pending units to receive`,
+        );
+      }
+      const dto: ReceivePurchaseOrderDto = {
+        items,
+        notes: notes ?? `Recibida por el flujo ${ctx.instance.reference}`,
+        ...(invoiceNumber && { supplier_invoice_number: invoiceNumber }),
+        ...(invoiceDate && { supplier_invoice_date: invoiceDate }),
+      };
+      return this.purchaseOrders.receive(id, dto);
+    });
+    return { record_id: id };
   }
 
   /** `record_id` is the payment row created. */

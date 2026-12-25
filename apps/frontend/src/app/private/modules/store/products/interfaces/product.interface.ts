@@ -108,6 +108,8 @@ export interface Product {
    * un solo plato.
    */
   kds_id?: number | null;
+  /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
+  kds_delivery?: boolean | null;
   online_purchase_url?: string | null;
   online_purchase_qr_code?: string | null;
   online_purchase_domain_id?: number | null;
@@ -272,6 +274,8 @@ export interface ProductVariant {
    * un solo plato.
    */
   kds_id?: number | null;
+  /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
+  kds_delivery?: boolean | null;
   image_id?: number;
   /**
    * Subcuenta PUC propia de la variante. GANA sobre la del producto padre,
@@ -308,6 +312,12 @@ export interface ProductCategory {
   image_url?: string | null;
   is_featured?: boolean;
   state?: CategoryState;
+  /**
+   * Cuántos productos (no archivados) tiene la categoría. `GET /store/categories`
+   * lo devuelve en cada fila (QUI-1321 lo usa para la lista de categorías del
+   * modal de agregar productos a la cuenta).
+   */
+  product_count?: number;
   /** Cuenta de ingreso propia (subcuenta clase 4); null = mapeo por defecto. */
   account_code?: string | null;
   store_id?: number | null;
@@ -471,6 +481,8 @@ export interface CreateProductDto {
    * un solo plato.
    */
   kds_id?: number | null;
+  /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
+  kds_delivery?: boolean | null;
   // ===== Restaurant Suite toggles (Fase B) =====
   /** Naturaleza de uso. Ausente = venta (default de la columna). */
   usage_nature?: ProductUsageNature;
@@ -676,6 +688,8 @@ export interface CreateProductVariantDto {
    * un solo plato.
    */
   kds_id?: number | null;
+  /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
+  kds_delivery?: boolean | null;
   /**
    * Subcuenta PUC propia de la variante. GANA sobre la del producto padre.
    * `null` ⇒ hereda del producto.

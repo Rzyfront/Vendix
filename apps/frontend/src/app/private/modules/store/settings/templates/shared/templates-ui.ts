@@ -72,3 +72,8 @@ function normalize(value: string): string {
     .toLowerCase()
     .trim();
 }
+
+/** Below the `lg` breakpoint (phones and small tablets): one panel at a time. */
+export function isPhoneWidth(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 1023.98px)').matches;
+}

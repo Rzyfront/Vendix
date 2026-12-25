@@ -7,7 +7,6 @@ import { EmailTemplateService } from './services/email-template.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { OutboundEmailRecorderService } from './outbound-log/outbound-email-recorder.service';
 import { OutboundEmailReplyToService } from './outbound-log/outbound-email-reply-to.service';
-import { OutboundEmailCustomerLinkListener } from './outbound-log/outbound-email-customer-link.listener';
 
 @Module({
   imports: [ConfigModule, PrismaModule],
@@ -18,8 +17,14 @@ import { OutboundEmailCustomerLinkListener } from './outbound-log/outbound-email
     EmailTemplateService,
     OutboundEmailRecorderService,
     OutboundEmailReplyToService,
-    OutboundEmailCustomerLinkListener,
   ],
-  exports: [EmailService, EmailBrandingService, EmailTemplateService],
+  // QUI-1279: the recorder is exported for the flow connectors that send with
+  // the store's own account (SMTP, Resend, SendGrid), outside EmailService.
+  exports: [
+    EmailService,
+    EmailBrandingService,
+    EmailTemplateService,
+    OutboundEmailRecorderService,
+  ],
 })
 export class EmailModule {}

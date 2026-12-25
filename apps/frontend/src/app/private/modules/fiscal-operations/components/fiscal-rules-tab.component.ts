@@ -199,10 +199,8 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
                 [disabled]="working()"
                 (clicked)="openCreate()"
               >
-                <span class="inline-flex items-center gap-1.5">
-                  <app-icon name="plus" [size]="14" />
-                  Nueva regla
-                </span>
+                <app-icon name="plus" [size]="14" slot="icon"></app-icon>
+                Nueva regla
               </app-button>
             }
           </div>
@@ -326,10 +324,8 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
                   size="sm"
                   (clicked)="openView(rule)"
                 >
-                  <span class="inline-flex items-center gap-1.5">
-                    <app-icon name="eye" [size]="14" />
-                    Ver
-                  </span>
+                  <app-icon name="eye" [size]="14" slot="icon"></app-icon>
+                  Ver
                 </app-button>
                 @if (canManage()) {
                   @if (isVendixRule(rule)) {
@@ -339,10 +335,8 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
                       [disabled]="working()"
                       (clicked)="openCustomize(rule)"
                     >
-                      <span class="inline-flex items-center gap-1.5">
-                        <app-icon name="settings-2" [size]="14" />
-                        Personalizar
-                      </span>
+                      <app-icon name="settings-2" [size]="14" slot="icon"></app-icon>
+                      Personalizar
                     </app-button>
                   } @else {
                     @if (rule.status === 'draft') {
@@ -352,10 +346,8 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
                         [disabled]="working()"
                         (clicked)="openEdit(rule)"
                       >
-                        <span class="inline-flex items-center gap-1.5">
-                          <app-icon name="edit-3" [size]="14" />
-                          Editar
-                        </span>
+                        <app-icon name="edit-3" [size]="14" slot="icon"></app-icon>
+                        Editar
                       </app-button>
                       <app-button
                         variant="success"
@@ -363,10 +355,8 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
                         [disabled]="working()"
                         (clicked)="pendingActivation.set(rule)"
                       >
-                        <span class="inline-flex items-center gap-1.5">
-                          <app-icon name="check-circle" [size]="14" />
-                          Activar
-                        </span>
+                        <app-icon name="check-circle" [size]="14" slot="icon"></app-icon>
+                        Activar
                       </app-button>
                     }
                     @if (rule.status !== 'archived') {
@@ -376,10 +366,8 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
                         [disabled]="working()"
                         (clicked)="pendingArchive.set(rule)"
                       >
-                        <span class="inline-flex items-center gap-1.5">
-                          <app-icon name="archive" [size]="14" />
-                          Archivar
-                        </span>
+                        <app-icon name="archive" [size]="14" slot="icon"></app-icon>
+                        Archivar
                       </app-button>
                     }
                   }

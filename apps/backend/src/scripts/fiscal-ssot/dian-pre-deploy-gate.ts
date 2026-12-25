@@ -205,7 +205,8 @@ export async function runPreDeployGate(): Promise<{ differences: number }> {
           store: {
             include: {
               addresses: {
-                where: { type: 'billing' },
+                // Sin las de clientes, que llevan el mismo `store_id` (ver `loadIssuerData`).
+                where: { type: 'billing', user_id: null },
                 orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
                 take: 1,
               },

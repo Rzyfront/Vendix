@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { createHash, randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -9,12 +10,19 @@ import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 import { sniffBinaryMime, sniffHeicMime } from '../../../../common/utils/file-signature.util';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../orders/services/order-sse.service';
 import { parseValidatableRef } from '../payment-validation.types';
 import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentReceiptReuseService } from '../ai/payment-receipt-reuse.service';
 
 /** 10 MB: una foto de celular pesa 3-8 MB (D10 en odd/tasks/qui-1197-comprobante-pago.md). */
 export const STORE_RECEIPT_MAX_BYTES = 10 * 1024 * 1024;
+
+/** 5 MB: el mismo tope de los comprobantes de la tienda en línea (QUI-1351). */
+export const DINER_RECEIPT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Nombre que queda en el historial cuando el comensal no inició sesión. */
+export const DINER_RECEIPT_ACTOR = 'Comensal';
 
 /** Tipos admitidos, probados por la firma de bytes (nunca por el nombre). */
 const EXTENSION_BY_MIME: Record<string, string> = {
@@ -27,6 +35,11 @@ const EXTENSION_BY_MIME: Record<string, string> = {
 
 /** Pagos anulados: no reciben comprobante (D4). */
 const VOID_PAYMENT_STATES: Array<'cancelled' | 'failed'> = ['cancelled', 'failed'];
+
+interface ReceiptUploadOptions {
+  /** Subida del comensal: tope de la tienda en línea y solo pagos pendientes. */
+  diner: boolean;
+}
 
 export interface StoreReceiptUploadResult {
   payment_id: number;
@@ -63,6 +76,7 @@ export class PaymentReceiptUploadService {
     private readonly history: OrderHistoryService,
     private readonly matching: PaymentMatchingService,
     private readonly reuse: PaymentReceiptReuseService,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   /** Desde el detalle de la orden: el pago debe ser de ESA orden. */
@@ -72,6 +86,18 @@ export class PaymentReceiptUploadService {
     file: Express.Multer.File | undefined,
   ): Promise<StoreReceiptUploadResult> {
     return this.upload(paymentId, orderId, file);
+  }
+
+  /**
+   * QUI-1351 — desde la mesa del comensal. Quien llama ya resolvió la sesión por
+   * el token del QR: aquí el pago debe ser de ESA orden y seguir pendiente.
+   */
+  uploadForDiner(
+    orderId: number,
+    paymentId: number,
+    file: Express.Multer.File | undefined,
+  ): Promise<StoreReceiptUploadResult> {
+    return this.upload(paymentId, orderId, file, { diner: true });
   }
 
   /** Desde Pagos: solo pagos de orden; los cobros por enlace los sube el cliente (D6). */
@@ -87,6 +113,7 @@ export class PaymentReceiptUploadService {
     paymentId: number,
     orderId: number | null,
     file: Express.Multer.File | undefined,
+    options: ReceiptUploadOptions = { diner: false },
   ): Promise<StoreReceiptUploadResult> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -95,11 +122,17 @@ export class PaymentReceiptUploadService {
     if ((VOID_PAYMENT_STATES as string[]).includes(payment.state)) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_PAYMENT_VOID);
     }
+    if (options.diner && payment.state !== 'pending') {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_DINER_NOT_PENDING);
+    }
 
     const buffer = file?.buffer;
     if (!buffer?.length) throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_FILE_REQUIRED);
-    if (buffer.length > STORE_RECEIPT_MAX_BYTES || (file?.size ?? 0) > STORE_RECEIPT_MAX_BYTES) {
-      throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_TOO_LARGE);
+    const maxBytes = options.diner ? DINER_RECEIPT_MAX_BYTES : STORE_RECEIPT_MAX_BYTES;
+    if (buffer.length > maxBytes || (file?.size ?? 0) > maxBytes) {
+      throw new VendixHttpException(
+        options.diner ? ErrorCodes.PAYVAL_RECEIPT_DINER_TOO_LARGE : ErrorCodes.PAYVAL_RECEIPT_TOO_LARGE,
+      );
     }
     const contentType = sniffBinaryMime(buffer) ?? sniffHeicMime(buffer);
     if (!contentType) throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_FILE_TYPE);
@@ -130,7 +163,7 @@ export class PaymentReceiptUploadService {
             id: payment.id,
             order_id: payment.order_id,
             receipt_s3_key: payment.receipt_s3_key,
-            state: { notIn: VOID_PAYMENT_STATES },
+            state: options.diner ? 'pending' : { notIn: VOID_PAYMENT_STATES },
           },
           data: { receipt_s3_key: key, receipt_uploaded_at: now, updated_at: now },
         });
@@ -141,6 +174,10 @@ export class PaymentReceiptUploadService {
           organizationId: store.organization_id ?? null,
           type: replaced ? 'payment_receipt_replaced' : 'payment_receipt_uploaded',
           paymentId: payment.id,
+          // Sin sesión iniciada el historial dice «Comensal»; con sesión, su nombre.
+          ...(options.diner && !RequestContextService.getUserId()
+            ? { actorLabel: DINER_RECEIPT_ACTOR, actorType: 'customer' as const, source: 'http' as const }
+            : {}),
           payload: {
             content_type: contentType,
             size_bytes: buffer.length,
@@ -169,6 +206,7 @@ export class PaymentReceiptUploadService {
       throw error;
     }
 
+    this.events?.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: payment.order_id });
     const assistant = await this.runAssistant(payment.id, sha256, key);
     return {
       payment_id: payment.id,

@@ -35,7 +35,6 @@ describe('KdsTicketCardComponent — nota informal de la mesa', () => {
     });
     const fixture = TestBed.createComponent(KdsTicketCardComponent);
     fixture.componentRef.setInput('ticket', t);
-    fixture.componentRef.setInput('now', Date.parse('2026-12-04T13:05:00Z'));
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }

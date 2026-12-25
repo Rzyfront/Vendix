@@ -83,6 +83,26 @@
 
         <div class="setting-cell">
           <app-setting-toggle
+            [formControl]="sellerCodeEnabledControl"
+            label="Registrar ventas con código de vendedor"
+            description="El cajero escribe el código de quien atendió la venta y queda guardado en la orden"
+            (changed)="onFieldChange()"
+          ></app-setting-toggle>
+        </div>
+
+        @if (sellerCodeEnabledControl.value) {
+          <div class="setting-cell">
+            <app-setting-toggle
+              [formControl]="sellerCodeRequiredControl"
+              label="Exigir el código para registrar ventas"
+              description="No se puede cobrar sin un código de vendedor válido"
+              (changed)="onFieldChange()"
+            ></app-setting-toggle>
+          </div>
+        }
+
+        <div class="setting-cell">
+          <app-setting-toggle
             [formControl]="anonymousSalesAsDefaultControl"
             label="Anónimas por Defecto"
             description="El POS abre cada venta como anónima; el cajero elige cliente sólo cuando hace falta"
@@ -534,6 +554,15 @@
               </span>
             </app-tooltip>
           </div>
+        </div>
+
+        <div class="setting-cell">
+          <app-setting-toggle
+            [formControl]="includeProductsInCloseControl"
+            label="Incluir productos vendidos en el cierre"
+            description="El cierre impreso y el PDF agregan cada producto con su cantidad neta y su monto neto"
+            (changed)="onFieldChange()"
+          ></app-setting-toggle>
         </div>
 
         <div class="setting-cell">

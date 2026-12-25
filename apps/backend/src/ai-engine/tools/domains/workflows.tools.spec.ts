@@ -912,6 +912,37 @@ describe('workflows_update_draft', () => {
     expect(out.error).toMatch(/modificó el borrador|recarga/i);
   });
 
+  it('QUI-1258: a proposal without `entry` keeps the rules of the draft; changing them shows in the card', async () => {
+    const { tool, definitions } = build();
+    const current = {
+      ...validDefinition(),
+      entry: { no_repeat_hours: 24 },
+      triggers: [{ id: 'mano', kind: 'manual' }],
+    };
+    definitions.getDraft.mockResolvedValue({ id: 1, key: 'compras', definition: current, draft_updated_at: null });
+    const proposal: any = { ...editedDefinition(), triggers: current.triggers };
+    const args = { definition_id: 1, definition: proposal };
+    const kept = await tool('workflows_update_draft').preview!(args, CTX);
+    expect(kept.changes.map((c) => c.field)).not.toContain('entry');
+    await call(tool('workflows_update_draft'), args);
+    expect(definitions.validateDefinition).toHaveBeenLastCalledWith({ ...proposal, entry: current.entry });
+    expect(definitions.saveDraft).toHaveBeenCalledWith(1, {
+      definition: { ...proposal, entry: current.entry },
+    });
+
+    const changed = await tool('workflows_update_draft').preview!(
+      {
+        definition_id: 1,
+        definition: { ...proposal, entry: { no_repeat_hours: 0 }, triggers: [{ kind: 'public_form' }] },
+      },
+      CTX,
+    );
+    expect(changed.changes.find((c) => c.field === 'entry')).toMatchObject({
+      label: 'Cómo se inicia',
+      to: 'No repetir: 24 h → apagado; Ya no se podrá iniciar a mano',
+    });
+  });
+
   it('execution after confirmation returns the edit link and never publishes', async () => {
     const { tool, definitions } = build();
     const args = { definition_key: 'compras', definition: editedDefinition() };

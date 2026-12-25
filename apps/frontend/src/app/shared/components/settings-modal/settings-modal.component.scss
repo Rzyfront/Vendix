@@ -18,7 +18,7 @@
   margin-bottom: 1.25rem;
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -61,7 +61,7 @@
     background: var(--color-primary-light);
 
     app-icon {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -83,7 +83,7 @@
     top: -8px;
     right: -8px;
     background: var(--color-primary);
-    color: white;
+    color: var(--color-text-on-primary);
     font-size: 10px;
     padding: 2px 8px;
     border-radius: var(--radius-pill);
@@ -133,9 +133,33 @@
 
     app-icon,
     span {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-weight: var(--fw-bold);
     }
+  }
+}
+
+// ==================== Tamaño de la interfaz ====================
+.scale-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.5rem;
+
+  .mode-box {
+    justify-content: flex-end;
+    min-width: 0;
+    // «Más pequeño» parte en dos líneas en celular en vez de recortarse.
+    text-align: center;
+
+    &:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+  }
+
+  .scale-sample {
+    font-weight: var(--fw-semibold);
+    line-height: 1.25;
   }
 }
 
@@ -286,7 +310,7 @@
     }
 
     span {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-weight: var(--fw-bold);
     }
   }

@@ -1,4 +1,30 @@
-<div class="w-full overflow-x-hidden">
+<div [class]="embedded() ? 'flex h-full min-h-0 flex-col' : 'w-full overflow-x-hidden'">
+  @if (embedded()) {
+    <div class="flex shrink-0 items-center gap-1.5 border-b border-border px-2 py-1.5" data-testid="tables-embedded-toolbar">
+      <!-- Sin el relleno global de `nav`: la barra mide lo mismo que la de Órdenes. -->
+      <app-scrollable-tabs
+        class="min-w-0 flex-1 [--color-background:var(--color-surface)] [&_nav]:p-0.5 lg:[&_.scroll-arrow]:!min-h-0"
+        size="sm"
+        ariaLabel="Mesas a mostrar"
+        [tabs]="headerTabs()"
+        [activeTab]="view()"
+        (tabChange)="onTabChanged($event)"
+      />
+      @for (action of headerActions(); track action.id) {
+        <button
+          type="button"
+          class="inline-flex size-[max(2.25rem,var(--ui-touch-min,0px))] shrink-0 items-center justify-center rounded-[0.75rem] border border-border bg-surface text-text-secondary transition-colors hover:border-primary/25 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+          [disabled]="!!action.disabled"
+          [attr.aria-label]="action.label"
+          [attr.title]="action.label"
+          [attr.data-action-id]="action.id"
+          (click)="onHeaderAction(action.id)"
+        >
+          <app-icon [name]="action.icon || 'settings'" [size]="14" />
+        </button>
+      }
+    </div>
+  } @else {
   <app-sticky-header
     title="Mapa de mesas"
     subtitle="Vista del piso del restaurante. Haz clic en una mesa disponible para abrir cuenta."
@@ -7,11 +33,15 @@
     [showBackButton]="true"
     backRoute="/admin"
     [actions]="headerActions()"
+    [tabs]="headerTabs()"
+    [activeTab]="view()"
+    tabsAriaLabel="Mesas a mostrar"
+    (tabChanged)="onTabChanged($event)"
     (actionClicked)="onHeaderAction($event)"
   />
 
   <div
-    class="stats-container sticky top-[52px] z-20 bg-background md:static md:bg-transparent"
+    class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent"
   >
     <app-stats
       title="Total"
@@ -46,24 +76,138 @@
       iconColor="text-amber-600"
     />
   </div>
+  }
 
-  <app-card [responsive]="true" [padding]="false" overflow="visible">
-    @if (isLoading()) {
+  <!-- `contents`: en su ruta normal este contenedor no existe para el layout. -->
+  <div [class]="embedded() ? 'min-h-0 flex-1 overflow-y-auto overflow-x-hidden' : 'contents'">
+  <app-card
+    [responsive]="true"
+    [padding]="false"
+    overflow="visible"
+    [customClasses]="embedded() ? '!rounded-none !border-0 !shadow-none' : ''"
+  >
+    @if (view() === 'deliveries') {
+      <div class="p-2 md:p-3" data-testid="my-deliveries">
+        @if (deliveriesView() === 'loading') {
+          <div class="loading">
+            <app-spinner size="md"></app-spinner>
+            <p>Cargando entregas…</p>
+          </div>
+        } @else if (deliveriesView() === 'error') {
+          <div class="my-tables-empty" data-testid="my-deliveries-error">
+            <app-icon name="alert-triangle" [size]="32" />
+            <p>{{ deliveriesErrorText() }}</p>
+            <app-button variant="outline" size="sm" (clicked)="retryDeliveries()">
+              Reintentar
+            </app-button>
+          </div>
+        } @else if (deliveriesView() === 'empty') {
+          <div class="my-tables-empty" data-testid="my-deliveries-empty">
+            <app-icon name="package" [size]="32" />
+            <p>No tienes nada listo para entregar en tus mesas.</p>
+          </div>
+        } @else {
+          <ul class="flex flex-col gap-1.5">
+            @for (g of deliveryGroups(); track g.key) {
+              <li
+                class="rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-sm"
+                data-testid="delivery-group"
+              >
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span class="font-semibold whitespace-nowrap">{{ g.tableName }}</span>
+                  @if (g.personLabel) {
+                    <span class="max-w-[10rem] truncate text-xs text-[var(--color-text-secondary)]">{{ g.personLabel }}</span>
+                  }
+                  <span class="whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">{{ elapsed(g.since) }}</span>
+                  <span class="whitespace-nowrap rounded-full border border-[var(--color-border)] px-2 py-0.5 text-xs text-[var(--color-text-secondary)]">
+                    {{ g.station }}@if (g.ticketNumber != null) { · #{{ g.ticketNumber }} }
+                  </span>
+                  @if (g.lines.length > 1) {
+                    <app-button
+                      class="ml-auto"
+                      variant="outline"
+                      size="xsm"
+                      [disabled]="deliveriesBusy() != null"
+                      [loading]="deliveriesBusy() === 'g:' + g.key"
+                      (clicked)="deliverGroup(g)"
+                    >
+                      Entregar ticket
+                    </app-button>
+                  }
+                </div>
+                <ul class="mt-1 flex flex-col gap-1">
+                  @for (l of g.lines; track l.orderItemId) {
+                    <li class="flex items-center gap-2" data-testid="delivery-line">
+                      <div class="min-w-0 flex-1 leading-tight">
+                        <span class="font-medium">{{ l.quantity }}× {{ l.name }}</span>
+                        @if (l.variantLabel) {
+                          <span class="text-[var(--color-text-secondary)]"> · {{ l.variantLabel }}</span>
+                        }
+                        @if (l.isTakeaway) {
+                          <span class="ml-1 whitespace-nowrap rounded-full bg-sky-100 px-1.5 text-xs text-sky-700">Para llevar</span>
+                        }
+                        @if (l.addons.length > 0) {
+                          <div class="truncate text-xs text-[var(--color-text-secondary)]">+ {{ l.addons.join(', ') }}</div>
+                        }
+                        @if (l.notes) {
+                          <div class="truncate text-xs italic text-[var(--color-text-secondary)]">{{ l.notes }}</div>
+                        }
+                      </div>
+                      <app-button
+                        variant="primary"
+                        size="xsm"
+                        [disabled]="deliveriesBusy() != null"
+                        [loading]="deliveriesBusy() === 'i:' + l.orderItemId"
+                        (clicked)="deliverLine(l)"
+                      >
+                        Entregar
+                      </app-button>
+                    </li>
+                  }
+                </ul>
+              </li>
+            }
+          </ul>
+        }
+      </div>
+    } @else if (view() === 'occupied') {
+      <app-occupied-tables-board
+        [tables]="tables()"
+        [loading]="isLoading()"
+        [failed]="floorFailed()"
+        [compact]="embedded()"
+        (tableClicked)="onTableClick($event)"
+        (tableOptions)="openTableOptions($event)"
+        (retry)="loadFloor()"
+      />
+    } @else if (isLoading()) {
       <div class="loading">
         <app-spinner size="md"></app-spinner>
         <p>Cargando mapa de mesas…</p>
       </div>
     } @else {
-      <div class="p-2 md:p-4">
+      @if (view() === 'mine' && myTables().length === 0) {
+        <div class="my-tables-empty" data-testid="my-tables-empty">
+          <app-icon name="user" [size]="32" />
+          <p>No tienes mesas abiertas. Aquí verás las cuentas que abras tú.</p>
+        </div>
+      }
+      <div
+        class="p-2"
+        [class.md:p-4]="!embedded()"
+        [class.hidden]="view() === 'mine' && myTables().length === 0"
+      >
         <app-table-floor-map
-          [tables]="tables()"
+          [tables]="visibleTables()"
           [liveCounts]="liveCounts()"
           [callingTableId]="callingTableId()"
           (tableClicked)="onTableClick($event)"
+          (tableReleased)="loadFloor()"
         />
       </div>
     }
   </app-card>
+  </div>
 
   <app-open-table-modal
     [isOpen]="isOpenModalOpen()"
@@ -78,6 +222,31 @@
     [table]="seatTable()"
     (isOpenChange)="closeSeatModal()"
     (seated)="onBookingSeated()"
+  />
+
+  <!-- QUI-1326 — engranaje de «Ocupadas»: acciones que ya existen para la mesa. -->
+  <app-modal
+    [isOpen]="isTableOptionsOpen()"
+    (isOpenChange)="isTableOptionsOpen.set($event)"
+    size="sm"
+    [title]="'Opciones de ' + (optionsTable()?.name ?? 'la mesa')"
+  >
+    <div class="flex flex-col gap-2">
+      <button type="button" class="flex w-full min-h-11 items-center gap-2.5 px-3 rounded-lg border border-border bg-surface text-left text-sm font-semibold text-text-primary hover:border-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" (click)="openTransfer()">
+        <app-icon name="arrow-right-left" [size]="16" /> Cambiar de mesa
+      </button>
+      <button type="button" class="flex w-full min-h-11 items-center gap-2.5 px-3 rounded-lg border border-border bg-surface text-left text-sm font-semibold text-text-primary hover:border-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" (click)="openOptionsStatus()">
+        <app-icon name="table" [size]="16" /> Cambiar estado de mesa
+      </button>
+    </div>
+  </app-modal>
+
+  <app-transfer-table-modal
+    [isOpen]="isTransferOpen()"
+    [table]="optionsTable()"
+    [tables]="tables()"
+    (isOpenChange)="isTransferOpen.set($event)"
+    (confirmed)="onTransferConfirmed($event)"
   />
 
   <app-quick-status-modal

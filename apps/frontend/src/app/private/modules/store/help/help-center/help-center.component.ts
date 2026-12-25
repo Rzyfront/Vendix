@@ -258,13 +258,13 @@ import { LearningPathsSectionComponent } from '../learning-paths/components/lear
 
     .category-chip:hover {
       border-color: var(--color-primary, #3b82f6);
-      color: var(--color-primary, #3b82f6);
+      color: var(--vx-primary-text, var(--color-primary, #3b82f6));
     }
 
     .category-chip.active {
       background: var(--color-primary, #3b82f6);
       border-color: var(--color-primary, #3b82f6);
-      color: white;
+      color: var(--color-text-on-primary, #fff);
     }
 
     .chip-count {
@@ -355,7 +355,7 @@ import { LearningPathsSectionComponent } from '../learning-paths/components/lear
 
     .load-more-btn:hover:not(:disabled) {
       border-color: var(--color-primary, #3b82f6);
-      color: var(--color-primary, #3b82f6);
+      color: var(--vx-primary-text, var(--color-primary, #3b82f6));
     }
 
     .load-more-btn:disabled {

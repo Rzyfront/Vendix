@@ -21,6 +21,8 @@ const ESTIMATE = {
   segments_overlap: 0,
   recipients: 2,
   excluded_no_consent: 1,
+  excluded_opted_out: 1,
+  excluded_unknown: 0,
   excluded_no_address: 0,
   excluded_duplicate: 0,
   estimated_cost: 0.05,
@@ -144,6 +146,10 @@ describe('QUI-1132 · P2-1 · campaña de WhatsApp con «Enviar este WhatsApp» 
 
     expect(wizard().contentValid()).toBeTrue();
     await wizard().goToReview();
+    await settle();
+    const reviewText = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(reviewText).toContain('Se dieron de baja: 1');
+    expect(reviewText).not.toContain('Sin permiso registrado');
     const content = api.estimateCampaign.calls.mostRecent().args[0] as CampaignContentInput;
     expect(content).toEqual(
       jasmine.objectContaining({

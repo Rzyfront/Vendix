@@ -19,7 +19,7 @@ export const FISCAL_MODULE_LABELS: Readonly<Record<string, string>> = {
   payroll: 'Nómina',
   fiscal: 'Obligaciones fiscales',
   invoicing: 'Facturación electrónica',
-  withholding: 'Retenciones y exógena',
+  withholding: 'Retenciones y declaraciones',
   'settings-admin': 'Configuración fiscal',
 };
 

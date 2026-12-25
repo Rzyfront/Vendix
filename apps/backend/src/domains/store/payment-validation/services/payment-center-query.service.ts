@@ -1,3 +1,4 @@
+import { RECEIPT_EVENTS, receiptUploaderFrom } from '../../payments/utils/payment-receipt-uploader.util';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -659,6 +660,12 @@ export class PaymentCenterQueryService {
         download_url: downloadUrl,
         expires_in_seconds: url ? RECEIPT_URL_TTL_SECONDS : null,
         uploaded_at: toIso(row.receipt_uploaded_at),
+        uploaded_by: row.receipt_s3_key
+          ? receiptUploaderFrom(
+              row.receipt_uploaded_at,
+              orderEvents.filter((e) => RECEIPT_EVENTS.includes(e.event_type)).pop(),
+            )
+          : null,
       },
       validation: {
         state: item.validation_state,

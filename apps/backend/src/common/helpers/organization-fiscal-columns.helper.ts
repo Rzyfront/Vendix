@@ -111,11 +111,16 @@ function readFirst(
   patch: Record<string, unknown>,
   keys: string[],
 ): string | undefined {
+  // Same rule as `pickIdentityNit`/`pickIdentityCiiu`: the first NON-EMPTY key
+  // wins; if all present keys are empty the first present one (an explicit clear).
+  let firstPresent: string | undefined;
   for (const key of keys) {
     const value = readTrimmed(patch, key);
-    if (value !== undefined) return value;
+    if (value === undefined) continue;
+    if (value) return value;
+    firstPresent ??= value;
   }
-  return undefined;
+  return firstPresent;
 }
 
 /**
@@ -172,7 +177,7 @@ export function buildOrganizationFiscalColumns(
   const legalName = readTrimmed(patch, 'legal_name');
   if (legalName !== undefined) columns.legal_name = legalName || null;
 
-  const ciiuCode = readTrimmed(patch, 'ciiu_code');
+  const ciiuCode = readFirst(patch, ['ciiu', 'ciiu_code']);
   if (ciiuCode !== undefined) columns.ciiu_code = ciiuCode || null;
 
   const nitType = readTrimmed(patch, 'nit_type');
@@ -188,7 +193,7 @@ export function buildOrganizationFiscalColumns(
       DIAN_PERSON_TYPE_BY_LABEL[personType.toUpperCase()] ?? null;
   }
 
-  const rawTaxId = readFirst(patch, ['tax_id', 'nit']);
+  const rawTaxId = readFirst(patch, ['nit', 'tax_id']);
   if (rawTaxId !== undefined) {
     const documentType =
       columns.document_type !== undefined
@@ -247,7 +252,7 @@ export function buildStoreFiscalColumns(
   const legalName = readTrimmed(patch, 'legal_name');
   if (legalName !== undefined) columns.legal_name = legalName || null;
 
-  const ciiuCode = readTrimmed(patch, 'ciiu_code');
+  const ciiuCode = readFirst(patch, ['ciiu', 'ciiu_code']);
   if (ciiuCode !== undefined) columns.ciiu_code = ciiuCode || null;
 
   const municipalityCode = readTrimmed(patch, 'municipality_code');
@@ -260,7 +265,7 @@ export function buildStoreFiscalColumns(
     columns.nit_type = (nitType || null) as dian_nit_type_enum | null;
   }
 
-  const rawTaxId = readFirst(patch, ['tax_id', 'nit']);
+  const rawTaxId = readFirst(patch, ['nit', 'tax_id']);
   if (rawTaxId !== undefined) {
     const isNit = nitType === undefined || nitType === 'NIT';
     if (isNit) {

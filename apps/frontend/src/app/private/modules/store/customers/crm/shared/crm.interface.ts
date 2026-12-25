@@ -7,6 +7,20 @@ export interface CrmPerson {
 }
 
 export type CrmConsent = 'unknown' | 'opted_in' | 'opted_out';
+export type CrmConsentKind = 'whatsapp' | 'sms' | 'email' | 'ai_ads';
+
+/** One change of a customer permission (newest first from the API). */
+export interface CrmConsentEvent {
+  id: number;
+  consent: CrmConsentKind;
+  previous_value: CrmConsent | null;
+  new_value: CrmConsent;
+  source: string;
+  note: string | null;
+  created_at: string;
+  /** null = the customer did it (e.g. replied «BAJA»). */
+  actor: CrmPerson | null;
+}
 export type CrmCustomerSource =
   | 'pos'
   | 'ecommerce'
@@ -66,6 +80,8 @@ export interface CrmStage {
   on_enter_add_segment_id?: number | null;
   /** QUI-1135: on entering the stage, remove the customer from this segment (null = off). */
   on_enter_remove_segment_id?: number | null;
+  /** QUI-1220: days in the stage before a card shows as stalled (null = no alert). */
+  stale_after_days?: number | null;
 }
 
 /** QUI-1135: where a manual segment change is made from (shown in the customer history). */
@@ -103,7 +119,9 @@ export interface CustomerCrmProfile {
     whatsapp: CrmConsent;
     sms: CrmConsent;
     email: CrmConsent;
+    ai_ads: CrmConsent;
     updated_at: string | null;
+    source: string | null;
   };
   tags: CrmTag[];
   open_tasks: number;
@@ -111,16 +129,37 @@ export interface CustomerCrmProfile {
   open_opportunities: { count: number; amount: string };
   rfm: CrmRfm;
   ad_origin?: CrmAdOrigin | null;
+  /**
+   * QUI-1219 · Open receivables balance (cartera `open|partial|overdue`),
+   * decimal string; null when the user lacks `store:accounts_receivable:read`.
+   */
+  pending_balance?: string | null;
+  /** QUI-1219 · Next `pending|confirmed` booking from today, or null. */
+  next_booking?: CrmNextBooking | null;
+  /** QUI-1257 · The customer already wrote on WhatsApp: the chat can be answered without a phone. */
+  has_whatsapp_chat?: boolean;
+}
+
+/** QUI-1219 · Next booking shown in the profile header. */
+export interface CrmNextBooking {
+  id: number;
+  booking_number: string;
+  /** `YYYY-MM-DD` (date only). */
+  date: string;
+  start_time: string;
+  status: string;
+  product_name: string | null;
 }
 
 export interface UpdateCustomerCrmProfile {
   owner_user_id?: number | null;
   source?: CrmCustomerSource | null;
   stage_id?: number | null;
-  consents?: Partial<Record<'whatsapp' | 'sms' | 'email', CrmConsent>>;
+  consents?: Partial<Record<CrmConsentKind, CrmConsent>>;
 }
 
-export type CrmTimelineType =
+/** Kind of an item of the customer timeline. */
+export type CrmTimelineItemType =
   | 'order'
   | 'payment'
   | 'quotation'
@@ -128,17 +167,31 @@ export type CrmTimelineType =
   | 'message'
   | 'task'
   | 'note'
-  | 'segment';
+  | 'segment'
+  // QUI-1219 · invoices and logged activities (calls, meetings, visits).
+  | 'invoice'
+  | 'activity';
+
+/**
+ * Filter of the customer timeline: an item type, or one of the message
+ * channels (QUI-1219): `email`/`whatsapp` return `message` items of that
+ * channel and `other_message` the rest (SMS…). `note` also returns the
+ * internal notes of the Bandeja.
+ */
+export type CrmTimelineFilter = CrmTimelineItemType | 'email' | 'whatsapp' | 'other_message';
+
+/** QUI-1219 · Kind of a CRM note: a plain note or a logged activity. */
+export type CrmNoteKind = 'note' | 'call' | 'meeting' | 'visit' | 'other';
 
 export interface CrmTimelineItem {
-  type: CrmTimelineType;
+  type: CrmTimelineItemType;
   at: string;
   title: string;
   summary: string | null;
   status: string | null;
   amount: string | null;
   currency: string | null;
-  ref: { kind: CrmTimelineType; id: number };
+  ref: { kind: CrmTimelineItemType; id: number };
   actor: CrmPerson | null;
   /** Tasks: `created` (when it was created) or `completed` (with its outcome). */
   event?: 'created' | 'completed';
@@ -147,6 +200,12 @@ export interface CrmTimelineItem {
   previous_task?: { id: number; title: string } | null;
   /** Tasks: due date, formatted in the store time zone. */
   due_at?: string | null;
+  /** QUI-1219 · Messages: channel (`whatsapp`, `email`, `sms`, `internal_note`). */
+  channel?: string | null;
+  /** QUI-1219 · Activities: what was logged (call, meeting, visit, other). */
+  activity_kind?: CrmNoteKind | null;
+  /** QUI-1254 · Notes written in the inbox: the conversation they came from. */
+  source_conversation_id?: number | null;
 }
 
 export interface CrmTimelinePage {
@@ -158,8 +217,15 @@ export interface CrmNote {
   id: number;
   body: string;
   is_pinned: boolean;
+  /** QUI-1219 · `note` unless it is a logged activity. */
+  kind?: CrmNoteKind;
   created_at: string;
   created_by: CrmPerson | null;
+  /**
+   * QUI-1254 · Written as an internal note in the inbox: the conversation it
+   * came from. Its text is the chat's and is not edited from the profile.
+   */
+  source_conversation_id?: number | null;
 }
 
 export type CrmTaskStatus = 'pending' | 'done' | 'cancelled';
@@ -280,6 +346,66 @@ export interface CompleteCrmTaskBody extends Partial<CompleteCrmTaskMove> {
 
 export type CrmOpportunityStatus = 'open' | 'won' | 'lost';
 
+/** QUI-1220: natural or legal person. */
+export type CrmPersonType = 'natural' | 'juridica';
+
+/** QUI-1220: where an opportunity came from. */
+export type CrmOpportunitySource =
+  | 'whatsapp'
+  | 'meta_ad'
+  | 'ecommerce'
+  | 'landing'
+  | 'referral'
+  | 'manual'
+  | 'pos'
+  | 'import';
+
+export const CRM_OPPORTUNITY_SOURCE_LABELS: Record<CrmOpportunitySource, string> = {
+  whatsapp: 'WhatsApp',
+  meta_ad: 'Anuncio de Meta',
+  ecommerce: 'Tienda en línea',
+  landing: 'Página de captación',
+  referral: 'Referido',
+  manual: 'Manual',
+  pos: 'Punto de venta',
+  import: 'Importado',
+};
+
+export const CRM_PERSON_TYPE_LABELS: Record<CrmPersonType, string> = {
+  natural: 'Persona natural',
+  juridica: 'Persona jurídica',
+};
+
+/** Lost reasons offered when a pipeline has none configured. */
+export const CRM_DEFAULT_LOST_REASONS = [
+  'Precio',
+  'Eligió a la competencia',
+  'Sin presupuesto',
+  'No respondió',
+];
+
+export interface CrmOpportunityProduct {
+  id: number;
+  name: string;
+  sku: string | null;
+}
+
+export interface CrmCardTask {
+  id: number;
+  title: string;
+  due_at: string | null;
+}
+
+export interface CrmOpportunityAttachment {
+  id: number;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+  url: string | null;
+  uploaded_by: CrmPerson | null;
+}
+
 export interface CrmOpportunity {
   id: number;
   title: string;
@@ -301,17 +427,46 @@ export interface CrmOpportunity {
   sort_order: number;
   created_at: string;
   updated_at: string;
+  // ── QUI-1220 ──
+  /** Own probability; null = follows the stage (`probability` is the effective one). */
+  own_probability?: number | null;
+  /** amount × effective probability / 100. */
+  weighted_amount?: number;
+  person_type?: CrmPersonType | null;
+  source?: CrmOpportunitySource | null;
+  stage_entered_at?: string;
+  days_in_stage?: number;
+  is_stale?: boolean;
+  assignees?: CrmPerson[];
+  products?: CrmOpportunityProduct[];
+  attachments_count?: number;
+  pending_tasks?: number;
+  next_task?: CrmCardTask | null;
+  last_activity_at?: string;
 }
 
 export interface CrmBoardStage extends CrmStage {
   count: number;
   total_amount: string;
+  /** QUI-1220: Σ amount × probability of the column. */
+  weighted_amount?: string;
+  stale_count?: number;
   opportunities: CrmOpportunity[];
 }
 
+export interface CrmBoardPipelineRef {
+  id: number;
+  name: string;
+  is_default: boolean;
+}
+
 export interface CrmBoard {
-  pipeline: { id: number; name: string; is_default: boolean };
-  pipelines: { id: number; name: string; is_default: boolean }[];
+  pipeline: CrmBoardPipelineRef & { is_archived?: boolean; lost_reasons?: string[] };
+  pipelines: CrmBoardPipelineRef[];
+  /** QUI-1220: the viewer's pinned pipeline (null = none). */
+  pinned_pipeline_id?: number | null;
+  /** QUI-1220: open cards of the whole pipeline. */
+  totals?: { open_count: number; open_amount: string; weighted_amount: string };
   stages: CrmBoardStage[];
   truncated: boolean;
 }
@@ -321,6 +476,24 @@ export interface CrmPipeline {
   name: string;
   is_default: boolean;
   stages: CrmStage[];
+  sort_order?: number;
+  is_archived?: boolean;
+  lost_reasons?: string[] | unknown;
+}
+
+/** QUI-1220: a pipeline as the manager sees it. */
+export interface CrmManagedPipeline extends CrmPipeline {
+  sort_order: number;
+  is_archived: boolean;
+  lost_reasons: string[];
+  open_count: number;
+}
+
+export interface UpdateCrmPipeline {
+  name?: string;
+  lost_reasons?: string[];
+  is_archived?: boolean;
+  is_default?: true;
 }
 
 export type CrmStageKind = CrmStage['kind'];
@@ -351,6 +524,12 @@ export interface CrmBoardQuery {
   status?: CrmOpportunityStatus;
   customer_id?: number;
   q?: string;
+  /** QUI-1220 filters. */
+  tag_id?: number;
+  source?: CrmOpportunitySource;
+  close_from?: string;
+  close_to?: string;
+  stale?: 'true';
 }
 
 export interface SaveCrmOpportunity {
@@ -363,6 +542,11 @@ export interface SaveCrmOpportunity {
   quotation_id?: number | null;
   expected_close_date?: string | null;
   lost_reason?: string;
+  person_type?: CrmPersonType | null;
+  probability?: number | null;
+  source?: CrmOpportunitySource | null;
+  assignee_ids?: number[];
+  product_ids?: number[];
 }
 
 export function personName(person: CrmPerson | null | undefined): string {

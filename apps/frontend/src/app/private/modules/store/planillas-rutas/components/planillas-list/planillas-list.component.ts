@@ -15,8 +15,7 @@ import {
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -65,8 +64,7 @@ const STATUS_COLORS: Record<string, string> = {
   imports: [
     FormsModule,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     EmptyStateComponent,
     CardComponent,
@@ -83,41 +81,22 @@ const STATUS_COLORS: Record<string, string> = {
         overflow="visible"
       >
         <!-- Search Section -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Rutas ({{ totalItems() }})
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar por número, ruta o conductor..."
-                [debounceTime]="1000"
-                [ngModel]="search()"
-                (ngModelChange)="onSearchChange($event)"
-              ></app-inputsearch>
-
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Rutas"
+          [total]="totalItems()"
+          itemsName="rutas"
+          placeholder="Buscar por número, ruta o conductor..."
+          [debounceTime]="1000"
+          [searchValue]="search()"
+          (termChange)="onSearchChange($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <!-- QUI-1124: aviso de rutas pendientes de cierre. Se ve mientras haya
              alguna (o mientras el filtro esté activo) y filtra al hacer clic. -->

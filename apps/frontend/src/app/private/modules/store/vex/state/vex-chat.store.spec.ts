@@ -1,7 +1,9 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { HttpErrorResponse } from '@angular/common/http';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
+import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
 import { VexiApiService } from '../../../../../core/services/vexi-api.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
@@ -20,7 +22,12 @@ const SEARCH_DEBOUNCE_MS = 300;
 interface IntentCall {
   conversation_id: number;
   content: string;
-  options?: { skipUserMessage?: boolean; continuation?: string };
+  options?: {
+    skipUserMessage?: boolean;
+    continuation?: string;
+    batchId?: string;
+    speak?: boolean;
+  };
 }
 
 /**
@@ -109,6 +116,15 @@ class FakeVexApi {
     return subject.asObservable();
   }
 
+  synthesizeSpeech: jasmine.Spy = jasmine
+    .createSpy('synthesizeSpeech')
+    .and.returnValue(
+      of({
+        segments: [{ index: 0, audio_base64: 'QUJD', content_type: 'audio/mpeg' }],
+        complete: true,
+      }),
+    );
+
   userRows(conversation_id: number): string[] {
     return (this.rows.find((r) => r.id === conversation_id)?.messages ?? [])
       .filter((m) => m.role === 'user')
@@ -155,10 +171,20 @@ async function settle(): Promise<void> {
 describe('VexChatStore', () => {
   let api: FakeVexApi;
   let store: VexChatStore;
+  let panelVoice: PanelVoicePreferencesService;
   let spoken_streams: string[];
+  let device_spoken: string[];
+  let toast_info: string[];
 
   beforeEach(async () => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(PanelVoicePreferencesService.STORAGE_PREFIX)) {
+        localStorage.removeItem(key);
+      }
+    }
     spoken_streams = [];
+    device_spoken = [];
+    toast_info = [];
     jasmine.clock().install();
     api = new FakeVexApi();
     api.rows = [
@@ -179,10 +205,15 @@ describe('VexChatStore', () => {
         {
           provide: VexiVoicePipelineService,
           useValue: {
+            primeAudio: () => undefined,
             interrupt: () => undefined,
             startTurn: (stream_id: string) => spoken_streams.push(stream_id),
             finishTurn: () => undefined,
             enqueue: () => undefined,
+            speakWithDevice: (_turnId: string, text: string) => {
+              device_spoken.push(text);
+              return Promise.resolve({ ok: true });
+            },
           },
         },
         {
@@ -195,18 +226,24 @@ describe('VexChatStore', () => {
           useValue: {
             error: () => undefined,
             success: () => undefined,
-            info: () => undefined,
+            info: (msg: string) => toast_info.push(msg),
             warning: () => undefined,
           },
         },
       ],
     });
     store = TestBed.inject(VexChatStore);
+    panelVoice = TestBed.inject(PanelVoicePreferencesService);
     await settle();
   });
 
   afterEach(() => {
     jasmine.clock().uninstall();
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(PanelVoicePreferencesService.STORAGE_PREFIX)) {
+        localStorage.removeItem(key);
+      }
+    }
   });
 
   async function search(term: string): Promise<void> {
@@ -613,6 +650,289 @@ describe('VexChatStore', () => {
       await open('2');
       expect(store.context_percent()).toBeNull();
       expect(store.context_warning()).toBeFalse();
+    });
+  });
+
+  describe('QUI-1295 · batch continuation, reload resume and writing while resuming', () => {
+    it('continueBatchDecision opens continuation stream with batchId, voice flag and no duplicate local trigger', async () => {
+      await open('1');
+      store.toggleVoiceMode();
+      store.continueBatchDecision('b-445', 'approved', 1);
+      await settle();
+
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0]).toEqual({
+        conversation_id: 1,
+        content: '',
+        options: {
+          continuation: 'approved',
+          batchId: 'b-445',
+          skipUserMessage: true,
+          speak: true,
+        },
+      });
+      expect(store.is_agent_typing()).toBeTrue();
+      expect(store.is_resuming()).toBeTrue();
+
+      // Second trigger for the same batch id is ignored locally.
+      store.continueBatchDecision('b-445', 'approved', 1);
+      await settle();
+      expect(api.intents.length).toBe(1);
+
+      api.streams[0].next({ type: 'text', content: 'Listo, ahora propongo la receta.' });
+      api.streams[0].next({ type: 'done', message_id: 201 });
+      api.streams[0].complete();
+
+      expect(store.is_agent_typing()).toBeFalse();
+      expect(store.is_resuming()).toBeFalse();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs[msgs.length - 1].content).toBe('Listo, ahora propongo la receta.');
+      // No fabricated user message.
+      expect(msgs.filter((m) => m.role === 'user').length).toBe(1);
+    });
+
+    it('removes empty placeholder bubble if server returns silent no-op (another tab already resumed)', async () => {
+      await open('1');
+      const beforeCount = store.active_conversation()!.messages.length;
+      store.continueBatchDecision('b-dup', 'approved', 1);
+      await settle();
+      expect(store.active_conversation()!.messages.length).toBe(beforeCount + 1);
+
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+
+      expect(store.active_conversation()!.messages.length).toBe(beforeCount);
+      expect(store.is_resuming()).toBeFalse();
+    });
+
+    it('reload right after approve automatically resumes when server reports pending_batch_continuation', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-reload',
+        continuation: 'approved',
+      };
+      await open('1');
+      await settle();
+
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].options?.batchId).toBe('b-reload');
+      expect(api.intents[0].options?.continuation).toBe('approved');
+    });
+
+    it('writing a message while Vex is resuming preempts continuation and sends user message without losing it', async () => {
+      await open('1');
+      store.continueBatchDecision('b-preempt', 'approved', 1);
+      await settle();
+      expect(store.is_resuming()).toBeTrue();
+
+      store.sendMessage('Ponle doble queso por favor');
+      await settle();
+
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].content).toBe('Ponle doble queso por favor');
+      expect(store.is_resuming()).toBeFalse();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs.some((m) => m.role === 'user' && m.content === 'Ponle doble queso por favor')).toBeTrue();
+    });
+
+    it('a card decided while Vex is still writing waits for that turn and then resumes (MAJOR-1)', async () => {
+      await open('1');
+      store.sendMessage('Crea los insumos y la receta');
+      await settle();
+      expect(api.intents.length).toBe(1);
+
+      // The card is approved before Vex finished the proposing turn.
+      store.continueBatchDecision('b-mid', 'approved', 1);
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(store.is_agent_typing()).toBeTrue();
+
+      api.streams[0].next({ type: 'text', content: 'Aprueba la tarjeta y sigo con la receta.' });
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+      await settle();
+
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].options?.batchId).toBe('b-mid');
+      expect(api.intents[1].options?.continuation).toBe('approved');
+      expect(store.is_resuming()).toBeTrue();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs.some((m) => m.content === 'Aprueba la tarjeta y sigo con la receta.')).toBeTrue();
+    });
+
+    it("a card resolved while the person's message is still being sent never cancels that message (MAJOR-1)", async () => {
+      await open('1');
+      // Same tick: the person's intent is not created yet when the card settles.
+      store.sendMessage('¿Ya quedó?');
+      store.continueBatchDecision('b-poll', 'approved', 1);
+      await settle();
+
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].content).toBe('¿Ya quedó?');
+      expect(api.streams.length).toBe(1);
+
+      api.streams[0].next({ type: 'text', content: 'Sí, ya quedó.' });
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+      await settle();
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].options?.batchId).toBe('b-poll');
+    });
+
+    it('two cards decided during one continuation run one after the other, each once (MAJOR-1)', async () => {
+      await open('1');
+      store.continueBatchDecision('b-part-1', 'approved', 1);
+      await settle();
+      store.continueBatchDecision('b-part-2', 'rejected', 1);
+      store.continueBatchDecision('b-part-2', 'rejected', 1);
+      await settle();
+      expect(api.intents.length).toBe(1);
+
+      api.streams[0].next({ type: 'text', content: 'Parte 1 lista.' });
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+      await settle();
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].options?.batchId).toBe('b-part-2');
+      expect(api.intents[1].options?.continuation).toBe('rejected');
+
+      api.streams[1].next({ type: 'text', content: 'No apliqué la parte 2.' });
+      api.streams[1].next({ type: 'done' });
+      api.streams[1].complete();
+      await settle();
+      expect(api.intents.length).toBe(2);
+    });
+
+    it('reload while another turn still holds the batch: shows Vex working, asks again and resumes once it is free (BLOCKER-1)', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-cut',
+        continuation: 'approved',
+        in_flight: true,
+      };
+      await open('1');
+      expect(api.intents.length).toBe(0);
+      expect(store.is_agent_typing()).toBeTrue();
+      expect(store.is_resuming()).toBeTrue();
+      const waiting = store.active_conversation()!.messages;
+      expect(waiting[waiting.length - 1].streaming).toBeTrue();
+
+      // Still held at the first read: keeps waiting.
+      const reads = api.detailCalls.length;
+      jasmine.clock().tick(1500);
+      await settle();
+      expect(api.detailCalls.length).toBe(reads + 1);
+      expect(api.intents.length).toBe(0);
+
+      // The cut turn released the batch: the next read resumes it.
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-cut',
+        continuation: 'approved',
+      };
+      jasmine.clock().tick(2500);
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].options?.batchId).toBe('b-cut');
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs.filter((m) => m.role === 'agent' && m.streaming).length).toBe(1);
+    });
+
+    it('reload while another tab answers the batch: shows that answer and does not resume twice (BLOCKER-1)', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-tab',
+        continuation: 'approved',
+        in_flight: true,
+      };
+      await open('1');
+      expect(store.is_resuming()).toBeTrue();
+
+      api.rows[0].pending_batch_continuation = null;
+      api.rows[0].messages = [
+        ...(api.rows[0].messages ?? []),
+        message(13, 'assistant', 'Listo, ahora te propongo la receta.'),
+      ];
+      jasmine.clock().tick(1500);
+      await settle();
+
+      expect(api.intents.length).toBe(0);
+      expect(store.is_agent_typing()).toBeFalse();
+      expect(store.is_resuming()).toBeFalse();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs[msgs.length - 1].content).toBe('Listo, ahora te propongo la receta.');
+      expect(msgs.some((m) => m.streaming)).toBeFalse();
+    });
+
+    it('writing while waiting for a held batch stops the wait and sends the message', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-wait',
+        continuation: 'approved',
+        in_flight: true,
+      };
+      await open('1');
+      store.sendMessage('Mientras tanto, ¿cuánto vendí hoy?');
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].content).toBe('Mientras tanto, ¿cuánto vendí hoy?');
+
+      const reads = api.detailCalls.length;
+      jasmine.clock().tick(20_000);
+      await settle();
+      expect(api.detailCalls.length).toBe(reads);
+    });
+  });
+
+  describe('QUI-1298: voz de lectura, respaldo único y acuses (M1 + m1)', () => {
+    it('en automático con cupo agotado, «Escuchar» avisa una sola vez con el motivo del cupo', async () => {
+      await open('1');
+      panelVoice.setMode('auto');
+      const quotaError = new HttpErrorResponse({
+        status: 429,
+        error: {
+          error_code: 'voice_quota_exhausted',
+          message: 'Se acabó la lectura en voz de este mes',
+        },
+      });
+      api.synthesizeSpeech.and.returnValue(throwError(() => quotaError));
+
+      const msg1 = store.active_conversation()!.messages[1];
+      store.toggleListenMessage(msg1);
+      await settle();
+
+      store.toggleListenMessage({
+        id: 'm-second',
+        role: 'agent',
+        content: 'Segundo mensaje de prueba.',
+        created_at: new Date(),
+      });
+      await settle();
+
+      expect(device_spoken).toEqual([
+        'Vendiste 42 pedidos.',
+        'Segundo mensaje de prueba.',
+      ]);
+      expect(toast_info).toEqual([
+        'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+      ]);
+    });
+
+    it('en modo «Voz de este equipo», acceptRealtimeVoiceReceipt lee el acuse con speakWithDevice', async () => {
+      await open('1');
+      panelVoice.setMode('device');
+
+      store.acceptRealtimeVoiceReceipt({
+        context: {
+          conversation_id: 1,
+          agent_key: 'vex',
+          channel: 'realtime',
+        },
+        confirmationToken: 'tok-rt',
+        receipt: {
+          tool: 'update_product_price',
+          output: '{}',
+          summary: 'Subí el precio del café a $5.000.',
+        },
+      });
+
+      expect(spoken_streams).toEqual([]);
+      expect(device_spoken).toEqual(['Subí el precio del café a $5.000.']);
     });
   });
 });

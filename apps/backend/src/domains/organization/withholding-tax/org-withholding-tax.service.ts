@@ -134,6 +134,17 @@ export class OrgWithholdingTaxService {
     );
   }
 
+  async removeUvt(year: number, store_id_filter?: number) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeWithholdingTax.removeUvt(year),
+    );
+  }
+
   // ===== Calculate =====
 
   async calculateWithholding(dto: CalculateWithholdingDto, store_id_filter?: number) {

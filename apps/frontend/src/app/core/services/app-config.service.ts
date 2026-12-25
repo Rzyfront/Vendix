@@ -24,6 +24,11 @@ import { environment } from '../../../environments/environment';
 import { Router } from '@angular/router';
 import { Routes } from '@angular/router';
 import { ThemeService } from './theme.service';
+import {
+  getPanelSessionEnvironment,
+  hasStoredAuthState,
+  isPanelAppType,
+} from '../utils/panel-session.util';
 
 // Alias for backwards compatibility
 const AppEnvironment = AppType;
@@ -70,24 +75,11 @@ export class AppConfigService {
     const domainAppType = domainConfig.environment;
 
     // 2. Revisar si hay un entorno de usuario guardado (de un login previo).
-    const cachedUserEnv = this.getCachedUserEnvironment();
-    const cachedDomainEnv = this.getCachedDomainAppType();
-
-    // 3. Lógica de Decisión de Entorno
-    // Prioridad: 1) User environment (si está autenticado), 2) Domain app_type
-    const isTargetAdmin =
-      cachedUserEnv &&
-      [
-        AppType.ORG_ADMIN,
-        AppType.STORE_ADMIN,
-        AppType.VENDIX_ADMIN,
-        AppType.STORE_DELIVERY,
-        AppType.API_PARTNER_ADMIN,
-      ].includes(cachedUserEnv);
-
-    // Solo usar el user environment si hay una sesión válida
-    if (cachedUserEnv && isTargetAdmin && this.hasValidAuthState()) {
-      domainConfig.environment = cachedUserEnv;
+    // Prioridad: 1) User environment (si hay sesión de panel válida),
+    // 2) Domain app_type. `main.ts` usa la misma condición (SEO-TECH-11).
+    const panelEnv = getPanelSessionEnvironment();
+    if (panelEnv) {
+      domainConfig.environment = panelEnv;
     } else {
       domainConfig.environment = domainAppType;
     }
@@ -152,13 +144,7 @@ export class AppConfigService {
 
     // 🔥 FIX: Para entornos ADMIN, si el usuario está autenticado y visita /,
     // redirigir al dashboard correspondiente
-    const isAdminEnvironment = [
-      AppType.STORE_ADMIN,
-      AppType.ORG_ADMIN,
-      AppType.VENDIX_ADMIN,
-      AppType.STORE_DELIVERY,
-      AppType.API_PARTNER_ADMIN,
-    ].includes(domainConfig.environment);
+    const isAdminEnvironment = isPanelAppType(domainConfig.environment);
 
     let finalRoutes = [...publicRoutes, ...privateRoutes];
 
@@ -167,7 +153,7 @@ export class AppConfigService {
       const hasRootRoute = publicRoutes.some(
         (r) => r.path === '' || r.path === '/',
       );
-      const hasAuthState = this.hasValidAuthState();
+      const hasAuthState = hasStoredAuthState();
 
       // Si hay ruta raíz en públicas Y usuario está autenticado, agregar redirección prioritaria
       if (hasRootRoute && hasAuthState) {
@@ -185,22 +171,6 @@ export class AppConfigService {
     }
 
     return finalRoutes;
-  }
-
-  /**
-   * Check if user has valid auth state in localStorage
-   */
-  private hasValidAuthState(): boolean {
-    try {
-      if (typeof localStorage === 'undefined') return false;
-      const authState = localStorage.getItem('vendix_auth_state');
-      if (!authState) return false;
-
-      const parsed = JSON.parse(authState);
-      return !!(parsed?.user && parsed?.tokens?.access_token);
-    } catch {
-      return false;
-    }
   }
 
   /**
@@ -477,42 +447,6 @@ export class AppConfigService {
     }
     const normalized = env.toUpperCase() as AppType;
     return normalized;
-  }
-
-  private getCachedUserEnvironment(): AppType | null {
-    try {
-      if (typeof localStorage === 'undefined') {
-        return null;
-      }
-
-      // 🔒 SECURITY CHECK: Verificar si el usuario acaba de cerrar sesión recientemente
-      const loggedOutRecently = localStorage.getItem(
-        'vendix_logged_out_recently',
-      );
-
-      if (loggedOutRecently) {
-        const logoutTime = parseInt(loggedOutRecently);
-        const currentTime = Date.now();
-        const timeDiff = currentTime - logoutTime;
-
-        // Si el logout fue hace menos de 30 segundos, ignorar el environment cachado
-        if (currentTime - logoutTime < 30000) {
-          localStorage.removeItem('vendix_user_environment');
-          localStorage.removeItem('vendix_logged_out_recently');
-          return null;
-        }
-        // Limpiar bandera si pasó más tiempo
-        localStorage.removeItem('vendix_logged_out_recently');
-      }
-
-      const cachedEnv = localStorage.getItem(
-        'vendix_user_environment',
-      ) as AppType | null;
-
-      return cachedEnv;
-    } catch (e) {
-      return null;
-    }
   }
 
   private cacheUserEnvironment(env: AppType): void {

@@ -35,7 +35,7 @@
   height: 36px;
   border-radius: 50%;
   background: var(--color-warning);
-  color: var(--color-text-on-primary, #fff);
+  color: var(--vx-on-warning, var(--color-text-on-primary, #fff));
   display: flex;
   align-items: center;
   justify-content: center;

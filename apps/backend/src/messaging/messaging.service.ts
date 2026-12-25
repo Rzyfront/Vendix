@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { consentGranted } from '../domains/store/customers/consent/customer-consent';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
@@ -289,7 +290,8 @@ export class MessagingService {
 
   /**
    * Consent read at send time (PLAN-CRM §6): an opt-out after the campaign
-   * was built still stops the message. WhatsApp marketing needs `opted_in`;
+   * was built still stops the message. WhatsApp marketing needs a «sí»
+   * (`opted_in`, or `unknown` under decision 7C);
    * SMS and email only need the customer not to have opted out. A campaign
    * message without a store customer is never marketing-eligible.
    */
@@ -300,7 +302,8 @@ export class MessagingService {
       select: { whatsapp_consent: true, sms_consent: true, email_consent: true },
     });
     if (!link) return false;
-    if (message.channel === 'whatsapp') return link.whatsapp_consent === 'opted_in';
+    // QUI-1217 decision 7C: `unknown` follows UNKNOWN_CONSENT_COUNTS_AS.
+    if (message.channel === 'whatsapp') return consentGranted(link.whatsapp_consent);
     const consent = message.channel === 'sms' ? link.sms_consent : link.email_consent;
     return consent !== 'opted_out';
   }

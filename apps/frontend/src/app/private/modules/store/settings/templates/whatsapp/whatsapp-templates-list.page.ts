@@ -161,7 +161,7 @@ function baseLanguageLabel(code: string): string {
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <app-list-search-bar
           offset="header-tabs"
-          [title]="'Plantillas de WhatsApp (' + visibleRows().length + ')'"
+          label="Plantillas de WhatsApp"
           placeholder="Buscar por nombre..."
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"

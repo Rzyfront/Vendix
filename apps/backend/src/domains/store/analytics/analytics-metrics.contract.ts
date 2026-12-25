@@ -264,6 +264,20 @@ export function lineCogsSql(alias = 'oi'): Prisma.Sql {
 }
 
 /**
+ * QUI-1311 — line (`oi`) refunded AFTER delivery whose order was cancelled
+ * later. Cancelling stamps `cancelled_at` on it (`closeRefundedLinesInTx`, event
+ * `item_cancelled` with `refunded: true`), but its goods had already left: the
+ * cost not returned to stock is still a loss of the period.
+ */
+export const REFUNDED_LINE_CLOSED_BY_CANCEL_SQL = Prisma.raw(`EXISTS (
+  SELECT 1 FROM order_events oe
+  WHERE oe.order_id = oi.order_id
+    AND oe.order_item_id = oi.id
+    AND oe.event_type = 'item_cancelled'
+    AND oe.payload->>'refunded' = 'true'
+)`);
+
+/**
  * How much of the sold volume has a KNOWN unit cost.
  *
  * COGS sums `quantity * COALESCE(cost_price, 0)`, so a line whose cost snapshot

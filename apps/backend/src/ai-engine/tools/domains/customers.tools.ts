@@ -384,7 +384,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
         // which the scope filter would silently drop.
         const [stats, withAddresses, currency] = await Promise.all([
           loadPurchaseStats(ids),
-          customersService.findCustomerCitiesForAgent(ids),
+          customersService.findCustomerCitiesForAgent(storeId, ids),
           resolveCurrencyFromOrders(),
         ]);
 

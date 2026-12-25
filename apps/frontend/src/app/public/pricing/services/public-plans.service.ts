@@ -34,6 +34,8 @@ export interface PublicPlan extends PricingCardPlan {
   /** Vendix Factura API (P16 = B): el plan del aliado se muestra aparte, con
    *  su propio botón al onboarding de aliado. */
   is_api_plan?: boolean;
+  /** QUI-1297: minutos mensuales de voz incluidos en el plan. */
+  voice_monthly_minutes?: number | null;
 }
 
 export interface AIFeatureValue {
@@ -44,6 +46,7 @@ export interface AIFeatureValue {
   tools_allowed?: string[];
   indexed_docs_cap?: number | null;
   monthly_jobs_cap?: number | null;
+  monthly_voice_seconds_cap?: number | null;
   degradation?: 'warn' | 'block';
 }
 

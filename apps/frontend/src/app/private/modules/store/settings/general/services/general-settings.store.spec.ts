@@ -23,8 +23,10 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
   let updateStoreSlug: jasmine.Spy;
   let confirm: jasmine.Spy;
   let store: GeneralSettingsStore;
+  let restaurant: Record<string, unknown> | undefined;
 
   beforeEach(() => {
+    restaurant = undefined;
     saveSettingsNow = jasmine.createSpy('saveSettingsNow').and.returnValue(of({}));
     toastError = jasmine.createSpy('error');
     updateStoreSlug = jasmine.createSpy('updateStoreSlug');
@@ -43,6 +45,7 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
                 data: {
                   store_slug: 'tienda-vieja',
                   general: { name: 'Tienda Vieja' },
+                  ...(restaurant ? { restaurant } : {}),
                 },
               }),
             saveSettingsNow,
@@ -138,6 +141,23 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
 
     expect(sentGeneral()?.slug).toBe('tienda-nueva');
   });
+
+  // QUI-1272 — ese interruptor es de la configuración del KDS: el valor leído al
+  // abrir esta página puede ser viejo y lo revertiría.
+  for (const enabled of [false, true]) {
+    it(`guardar no envía la voz del KDS (leída ${enabled}) y sí el resto de restaurante`, async () => {
+      restaurant = { kds_voice_enabled: enabled, qr_auto_fire: true, kitchen_mode: 'virtual' };
+      store.loadSettings();
+      store.settings.update((s) => ({ ...s, general: { ...s.general, name: 'Otro nombre' } }));
+
+      await store.saveAllSettings();
+
+      expect(saveSettingsNow.calls.mostRecent().args[0].restaurant).toEqual({
+        qr_auto_fire: true,
+        kitchen_mode: 'virtual',
+      });
+    });
+  }
 
   // QUI-1149 — cambiar el slug pide confirmación con el impacto.
   describe('confirmación del cambio de slug (QUI-1149)', () => {

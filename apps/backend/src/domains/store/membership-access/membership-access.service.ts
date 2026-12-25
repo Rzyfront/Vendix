@@ -14,6 +14,8 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { REDIS_CLIENT } from 'src/common/redis/redis.module';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { MenuAvailabilityCheckerService } from '../menus/menu-availability-checker.service';
+import { CustomersService } from '../customers/customers.service';
+import { NOT_STORE_CUSTOMER_MESSAGE } from '../memberships/store-member.message';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import { SseNotificationPayload } from '../notifications/interfaces/notification-events.interface';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
@@ -163,6 +165,7 @@ export class MembershipAccessService {
     private readonly sseService: NotificationsSseService,
     private readonly emailService: EmailService,
     private readonly emailBrandingService: EmailBrandingService,
+    private readonly customersService: CustomersService,
   ) {}
 
   // ------------------------------------------------------------------ Helpers
@@ -867,7 +870,13 @@ export class MembershipAccessService {
   async createCredential(dto: CreateCredentialDto) {
     const storeId = this.requireStoreId();
 
-    // 1. Validate member exists — expand the select so we can send the email.
+    // 1. Member must be a customer of this store (404 otherwise); then load
+    //    the fields needed to send the email.
+    await this.customersService.assertStoreCustomer(
+      storeId,
+      dto.customer_id,
+      NOT_STORE_CUSTOMER_MESSAGE,
+    );
     const customer = await this.prisma.users.findUnique({
       where: { id: dto.customer_id },
       select: {

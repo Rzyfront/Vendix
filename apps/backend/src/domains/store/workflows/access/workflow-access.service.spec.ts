@@ -236,6 +236,22 @@ describe('flow permissions (P7.3)', () => {
       expect(auditRows()).toHaveLength(0);
     });
 
+    it('QUI-1215 r1 H14: the list tells who may design each flow (same rule as the writes)', async () => {
+      const canDesign = async () =>
+        (await defs.list({ limit: 100 })).data.find((d: any) => d.id === defId)?.can_design;
+      as(6);
+      expect(await canDesign()).toBe(true);
+      flow({ access: { design: { roles: ['manager'], user_ids: [] } } });
+      expect(await canDesign()).toBe(false);
+      as(2);
+      expect(await canDesign()).toBe(true);
+      // Without `store:workflows:design` nobody designs; the owner always does.
+      as(2, { permissions: ['store:workflows:read'] });
+      expect(await canDesign()).toBe(false);
+      as(6, { is_owner: true });
+      expect(await canDesign()).toBe(true);
+    });
+
     it('a member of `design` can save, publish, switch and archive', async () => {
       flow({ access: { design: { roles: ['manager'], user_ids: [] } } });
       as(2);

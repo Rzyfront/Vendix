@@ -190,3 +190,94 @@ describe('WithholdingFlowService.resolveSufferedByOperation', () => {
     expect(result.counterparty_type).toBe('gran_contribuyente');
   });
 });
+
+describe('WithholdingFlowService — año de los cobros sin `year` (QUI-1207)', () => {
+  const line = {
+    withholding_type: 'retefuente',
+    concept_id: 4,
+    concept_code: 'RTE_COMPRAS',
+    rate: 0.025,
+    base: 2_000_000,
+    amount: 50_000,
+    role: 'suffered',
+  } as any;
+
+  const setup = (timezone: string | null) => {
+    const tx: any = {
+      users: {
+        findFirst: jest.fn().mockResolvedValue({
+          is_withholding_agent: true,
+          tax_regime: 'COMUN',
+          person_type: 'JURIDICA',
+        }),
+      },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone } }),
+      },
+      organization_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      withholding_calculations: { createMany: jest.fn() },
+    };
+    const resolver = { resolve: jest.fn().mockResolvedValue([line]) };
+    const calculator = { getUvtValue: jest.fn().mockResolvedValue(52_374) };
+    // Sin Prisma propio: todo debe leerse con el `tx` del cobro.
+    const service = new WithholdingFlowService(
+      undefined as any,
+      { requireFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+      resolver as any,
+      calculator as any,
+    );
+    return { tx, resolver, calculator, service };
+  };
+
+  const charge = async (ctx: ReturnType<typeof setup>, year?: number) => {
+    const resolution = await ctx.service.resolveSufferedByOperation({
+      organization_id: 1,
+      store_id: 2,
+      customer_id: 50,
+      items: [{ product_type: 'physical', base: 2_000_000 }],
+      year,
+      client: ctx.tx,
+    });
+    await ctx.service.persistWithholdingLines({
+      organization_id: 1,
+      store_id: 2,
+      customer_id: 50,
+      role: 'suffered',
+      uvt_value_used: resolution.uvt_value_used,
+      lines: resolution.lines,
+      year,
+      client: ctx.tx,
+    });
+    return {
+      resolved: ctx.resolver.resolve.mock.calls[0][0].year,
+      uvt: ctx.calculator.getUvtValue.mock.calls[0][1],
+      persisted:
+        ctx.tx.withholding_calculations.createMany.mock.calls[0][0].data[0].year,
+    };
+  };
+
+  afterEach(() => jest.useRealTimers());
+
+  it.each([
+    ['31-dic 8 p. m. en Colombia', '2027-01-01T01:00:00Z', 'America/Bogota', 2026],
+    ['1-ene 12:30 a. m. en Colombia', '2027-01-01T05:30:00Z', 'America/Bogota', 2027],
+    ['tienda sin zona horaria', '2027-01-01T01:00:00Z', null, 2026],
+    ['tienda en Madrid', '2026-12-31T23:30:00Z', 'Europe/Madrid', 2027],
+  ])('%s: calcula y guarda con el año de la tienda', async (_name, now, tz, year) => {
+    jest.useFakeTimers().setSystemTime(new Date(now));
+    await expect(charge(setup(tz))).resolves.toEqual({
+      resolved: year,
+      uvt: year,
+      persisted: year,
+    });
+  });
+
+  it('respeta el año que pasa el llamador', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2027-01-01T12:00:00Z'));
+    await expect(charge(setup('America/Bogota'), 2025)).resolves.toEqual({
+      resolved: 2025,
+      uvt: 2025,
+      persisted: 2025,
+    });
+  });
+});

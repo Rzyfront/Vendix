@@ -84,7 +84,10 @@ export interface RecipeItem {
     name: string;
     sku?: string | null;
     description?: string | null;
+    state?: string | null;
     stock_unit?: string | null;
+    stock_uom_id?: number | null;
+    stock_uom?: { id?: number; code: string; name?: string } | null;
     is_ingredient?: boolean;
     is_sellable?: boolean;
     base_price?: number | string | null;
@@ -182,7 +185,10 @@ export interface RecipeIngredientOption {
   name: string;
   sku?: string | null;
   description?: string | null;
+  state?: string | null;
   stock_unit?: string | null;
+  stock_uom_id?: number | null;
+  stock_uom?: { id?: number; code: string; name?: string } | null;
   base_price?: number | string | null;
   cost_price?: number | string | null;
   is_ingredient?: boolean;

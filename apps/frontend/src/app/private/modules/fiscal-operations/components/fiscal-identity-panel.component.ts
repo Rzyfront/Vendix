@@ -31,6 +31,7 @@ import {
 } from '../../../../shared/components/fiscal-activation-wizard/interfaces/rut-scan-result.interface';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
+import { extractSettingsWarnings } from '../../../../shared/utils/settings-warnings.util';
 import {
   ApiResponse,
   FiscalApiScope,
@@ -136,10 +137,8 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             </p>
             <p class="max-w-md text-xs text-text-secondary">{{ loadError() }}</p>
             <app-button variant="outline" size="sm" (clicked)="load()">
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="refresh-cw" [size]="14"></app-icon>
-                Reintentar
-              </span>
+              <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
+              Reintentar
             </app-button>
           </div>
         </app-card>
@@ -177,10 +176,8 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
               [disabled]="saving()"
               (clicked)="openScanner()"
             >
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="sparkles" [size]="14"></app-icon>
-                {{ isEmpty() ? 'Escanear RUT' : 'Volver a escanear RUT' }}
-              </span>
+              <app-icon name="sparkles" [size]="14" slot="icon"></app-icon>
+              {{ isEmpty() ? 'Escanear RUT' : 'Volver a escanear RUT' }}
             </app-button>
           </div>
 
@@ -652,6 +649,11 @@ export class FiscalIdentityPanelComponent {
           // Lo que se generó en la bitácora (F1): contarlo o explicar por qué no.
           const summary = this.unwrapCalendarSummary(response);
           if (summary?.message) this.toast.success(summary.message);
+          // C7 (Parte C, T-C7e): avisos no bloqueantes del guardado (p. ej. NIT
+          // cambiado con DIAN activa). Se muestran tal cual los redacta el backend.
+          for (const message of extractSettingsWarnings(response)) {
+            this.toast.warning(message);
+          }
         },
         error: (error) => {
           this.saving.set(false);

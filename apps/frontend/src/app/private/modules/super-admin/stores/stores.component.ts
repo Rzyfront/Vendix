@@ -9,7 +9,7 @@ import {Component,
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { RouterModule, Router } from '@angular/router';
-import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { ReactiveFormsModule } from '@angular/forms';
 import { FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged } from 'rxjs/operators';
@@ -45,14 +45,13 @@ import {
 
 // Import shared components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   DialogService,
   ToastService,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
   TableColumn,
   TableAction,
-  OptionsDropdownComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -68,16 +67,14 @@ import './stores.component.css';
   standalone: true,
   imports: [
     RouterModule,
-    FormsModule,
     ReactiveFormsModule,
     StoreStatsComponent,
     EmptyStateComponent,
     StoreCreateModalComponent,
     StoreEditModalComponent,
     ActivatePlanModalComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     PaginationComponent,
     CardComponent,
   ],

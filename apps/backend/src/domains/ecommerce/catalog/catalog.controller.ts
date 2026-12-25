@@ -28,9 +28,12 @@ export class CatalogController {
   @Public()
   @Get('categories')
   @Header('Cache-Control', 'no-store')
-  async getCategories() {
+  async getCategories(@Query('with_products') with_products?: string) {
     // store_id se resuelve automáticamente desde el dominio por DomainResolverMiddleware
-    const data = await this.catalog_service.getCategories();
+    // QUI-1292: `with_products=true` deja solo las categorías con productos visibles.
+    const data = await this.catalog_service.getCategories({
+      with_products: with_products === 'true',
+    });
     return { success: true, data };
   }
 

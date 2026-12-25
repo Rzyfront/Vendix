@@ -38,6 +38,8 @@ export const REPORT_CATEGORY_INDUSTRIES: Readonly<
 export const REPORT_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   // Propinas atribuidas al mesero de la orden: solo existe en restaurante.
   'sales-tips-by-waiter': ['restaurant'],
+  // QUI-1278: entregas desde el KDS, solo existe en restaurante.
+  'kds-deliveries': ['restaurant'],
   // Insumos consumidos por receta: las industrias con ingredientes
   // (`INDUSTRIES_SUPPORTING_INGREDIENTS`).
   'inventory-ingredient-consumption': ['restaurant', 'manufacturing'],

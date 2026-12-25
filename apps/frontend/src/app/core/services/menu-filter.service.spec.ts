@@ -1,5 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { signal, type WritableSignal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import {
   MenuFilterService,
   DEFAULT_ON_PANEL_KEYS,
@@ -16,7 +18,11 @@ import {
 import { APP_MODULES } from '../../shared/constants/app-modules.constant';
 import { getModulesHiddenByIndustries } from '../../shared/constants/industry-modules.constant';
 import { BehaviorSubject, firstValueFrom, map, of, take } from 'rxjs';
+import { Router } from '@angular/router';
 import { AccessGateService } from './access-gate.service';
+import { IndustryPaywallService } from './industry-paywall.service';
+import { ToastService } from '../../shared/components/toast/toast.service';
+import { panelUiGuard } from '../guards/panel-ui.guard';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
 import { MODULE_INDUSTRIES, isIndustryAlwaysEnforced } from '../../shared/constants/module-industries';
@@ -100,6 +106,7 @@ describe('MenuFilterService.diagnose', () => {
     fiscalScope: ReturnType<typeof signal<string>>;
     operatingScope: ReturnType<typeof signal<string>>;
     activeFiscalAreas: ReturnType<typeof signal<string[]>>;
+    fiscalStatus: ReturnType<typeof signal<any>>;
     storeSettings: ReturnType<typeof signal<any>>;
     userIndustries: ReturnType<typeof signal<string[]>>;
     userStoreType: ReturnType<typeof signal<string | null>>;
@@ -126,6 +133,7 @@ describe('MenuFilterService.diagnose', () => {
       fiscalScope: signal('STORE'),
       operatingScope: signal('STORE'),
       activeFiscalAreas: signal<string[]>([]),
+      fiscalStatus: signal<any>(null),
       storeSettings: signal<any>(null),
       userIndustries: signal<string[]>(['retail']),
       userStoreType: signal<string | null>('physical'),
@@ -240,6 +248,169 @@ describe('MenuFilterService.diagnose', () => {
     const result = service.diagnoseModule('inventory_pop');
     expect(result.visible).toBe(false);
     expect(result.blockedBy).toBe('user_panel_ui');
+  });
+
+  it('C6: hiddenWhenFiscalSetupComplete hides the item only when the fiscal setup is complete (synchronous, no extra load)', () => {
+    const wizard = item({ label: 'Asistente fiscal', route: '/admin/fiscal/wizard', hiddenWhenFiscalSetupComplete: true });
+    const area = (state: string) => ({ state, detector_signals: {}, wizard: { completed_steps: [] } });
+    const block = (invoicing: string, accounting: string, payroll: string) => ({
+      invoicing: area(invoicing), accounting: area(accounting), payroll: area(payroll),
+    });
+
+    authFacade.fiscalStatus.set(null);
+    expect(service.diagnose(wizard).visible).toBe(true);
+
+    authFacade.fiscalStatus.set(block('ACTIVE', 'WIP', 'INACTIVE'));
+    expect(service.diagnose(wizard).visible).toBe(true);
+
+    authFacade.fiscalStatus.set(block('ACTIVE', 'LOCKED', 'INACTIVE'));
+    const hidden = service.diagnose(wizard);
+    expect(hidden.visible).toBe(false);
+    expect(hidden.blockedBy).toBe('fiscal_area');
+    expect(hidden.fixPath).toBe('/admin/fiscal');
+
+    // Sin la bandera, el mismo estado no oculta nada.
+    expect(service.diagnose(item({ label: 'Asistente fiscal', route: '/admin/fiscal/wizard' })).visible).toBe(true);
+  });
+});
+
+describe('MenuFilterService · C6 (H8): configuración fiscal completa en el panel de organización', () => {
+  let service: MenuFilterService;
+  let httpMock: HttpTestingController;
+  const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('STORE');
+  const fiscalStatus = signal<unknown>(null);
+  const area = (state: string) => ({ state, detector_signals: {}, wizard: { completed_steps: [] } });
+  const block = (invoicing: string, accounting: string, payroll: string) => ({
+    invoicing: area(invoicing), accounting: area(accounting), payroll: area(payroll),
+  });
+  const wizard = {
+    label: 'Asistente fiscal',
+    icon: '',
+    route: '/admin/fiscal/wizard',
+    hiddenWhenFiscalSetupComplete: true,
+  } as MenuItem;
+  const isStatusUrl = (req: { url: string }) => req.url.endsWith('/organization/settings/fiscal-status');
+
+  beforeEach(() => {
+    fiscalScope.set('STORE');
+    fiscalStatus.set(null);
+    TestBed.configureTestingModule({
+      providers: [
+        MenuFilterService,
+        {
+          provide: AuthFacade,
+          useValue: {
+            fiscalScope,
+            operatingScope: signal('STORE'),
+            activeFiscalAreas: signal<string[]>([]),
+            fiscalStatus,
+            storeSettings: signal<unknown>(null),
+            userIndustries: signal<string[]>(['retail']),
+            userStoreType: signal<string | null>(null),
+            currentAppPanelUi: signal<Record<string, boolean> | null>(null),
+            selectedAppType: signal<string | null>('ORG_ADMIN'),
+            isModuleVisible: () => true,
+            hasPermission: () => true,
+            hasAnyRole: () => true,
+            hasAnyPermission: () => true,
+            isOwner: () => true,
+            isAdmin: () => true,
+          },
+        },
+        { provide: AccessGateService, useValue: { ...accessGateStub(), currentApp: () => 'ORG_ADMIN' as const } },
+        { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+        provideHttpClient(),
+        provideHttpClientTesting(),
+      ],
+    });
+    service = TestBed.inject(MenuFilterService);
+    httpMock = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => httpMock.verify());
+
+  it('STORE: mientras llegan los estados no se pinta (no aparece y desaparece)', () => {
+    expect(service.diagnose(wizard).visible).toBe(false);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'WIP', 'INACTIVE') },
+        ],
+      },
+    });
+    expect(service.diagnose(wizard).visible).toBe(true);
+  });
+
+  it('STORE: si la lectura falla, el asistente se muestra (conservador)', () => {
+    expect(service.diagnose(wizard).visible).toBe(false);
+    httpMock.expectOne(isStatusUrl).flush('fail', { status: 403, statusText: 'Forbidden' });
+    expect(service.diagnose(wizard).visible).toBe(true);
+  });
+
+  it('STORE: tras parchear el estado fiscal se vuelven a leer los estados de las tiendas', () => {
+    service.diagnose(wizard);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'WIP', 'INACTIVE') },
+        ],
+      },
+    });
+    expect(service.diagnose(wizard).visible).toBe(true);
+    TestBed.tick();
+    fiscalStatus.set(block('ACTIVE', 'LOCKED', 'INACTIVE'));
+    TestBed.tick();
+    service.diagnose(wizard);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'LOCKED', 'INACTIVE') },
+        ],
+      },
+    });
+    expect(service.diagnose(wizard).visible).toBe(false);
+  });
+
+  it('STORE: diagnose lo oculta solo cuando TODAS las tiendas tienen la configuración completa', () => {
+    service.diagnose(wizard);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'LOCKED', 'INACTIVE') },
+          { store_id: 2, store_name: 'B', fiscal_status: block('ACTIVE', 'INACTIVE', 'INACTIVE') },
+        ],
+      },
+    });
+    const hidden = service.diagnose(wizard);
+    expect(hidden.visible).toBe(false);
+    expect(hidden.fixPath).toBe('/admin/fiscal');
+  });
+
+  it('STORE: una tienda en WIP lo mantiene', () => {
+    service.diagnose(wizard);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'LOCKED', 'INACTIVE') },
+          { store_id: 2, store_name: 'B', fiscal_status: block('ACTIVE', 'WIP', 'INACTIVE') },
+        ],
+      },
+    });
+    expect(service.diagnose(wizard).visible).toBe(true);
+  });
+
+  it('ORGANIZATION: usa el estado fiscal de la organización y no pide el de las tiendas', () => {
+    fiscalScope.set('ORGANIZATION');
+    fiscalStatus.set(block('ACTIVE', 'INACTIVE', 'INACTIVE'));
+    expect(service.diagnose(wizard).visible).toBe(false);
+    fiscalStatus.set(block('WIP', 'INACTIVE', 'INACTIVE'));
+    expect(service.diagnose(wizard).visible).toBe(true);
+    httpMock.expectNone(isStatusUrl);
   });
 });
 
@@ -372,6 +543,7 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
   let authFacade: {
     fiscalScope: ReturnType<typeof signal<string>>;
     operatingScope: ReturnType<typeof signal<string>>;
+    fiscalStatus: ReturnType<typeof signal<any>>;
     activeFiscalAreas: ReturnType<typeof signal<string[]>>;
     storeSettings: ReturnType<typeof signal<any>>;
     userIndustries: ReturnType<typeof signal<string[]>>;
@@ -396,6 +568,7 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
     authFacade = {
       fiscalScope: signal('STORE'),
       operatingScope: signal('STORE'),
+      fiscalStatus: signal<any>(null),
       activeFiscalAreas: signal<string[]>([]),
       storeSettings: signal<any>(null),
       userIndustries: signal<string[]>(['retail']),
@@ -487,6 +660,8 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
 
   it('un usuario sin ningún módulo visible es llevado a /admin/no-access', () => {
     authFacade.isModuleVisible.and.returnValue(false);
+    // Opt-out entries (Importación inteligente) show by permission: with none, nothing is left.
+    authFacade.hasPermission.and.returnValue(false);
     const route = service.firstActiveModuleRoute([]);
     expect(route).toBe('/admin/no-access');
   });
@@ -2049,7 +2224,9 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       getVisibleModules$: () => visibleModules$.asObservable(),
       userStoreType$: of('hybrid'), userIndustries$: of(['retail']), storeSettings$: settings$.asObservable(),
       userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
-      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of([]),
+      // A store admin holds store:analytics:read (seed), so the Analíticas
+      // children's `permissionAnyOf` (C5 r2 H5) never decides here.
+      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of(['store:analytics:read']),
       fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
       storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
       currentAppPanelUi: panelUiState,
@@ -2143,5 +2320,183 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     setUserPanel(settingsBlocked);
     const configFirst = [realEntry('Configuración'), realEntry('Analíticas')];
     expect(service.firstActiveModuleRoute(configFirst)).toBe('/admin/analytics/overview');
+  });
+});
+
+/**
+ * u5-05 (§14.2, §2.6): como dueño de una tienda que ya existe, quiero ver
+ * «Importación inteligente» en Configuración sin que nadie migre mi panel, y
+ * que apagarla la quite de verdad.
+ */
+describe('MenuFilterService — Importación inteligente (u5-05)', () => {
+  const NEW_ROUTE = '/admin/settings/imports/new';
+  const HISTORY_ROUTE = '/admin/settings/imports/history';
+  let service: MenuFilterService;
+  let userPanel: ReturnType<typeof signal<Record<string, boolean>>>;
+  let userPanel$: BehaviorSubject<Record<string, boolean>>;
+  let settingsState: ReturnType<typeof signal<Record<string, any>>>;
+  let settings$: BehaviorSubject<Record<string, any>>;
+  let newKeys: string[];
+  let permissions: string[];
+
+  const settingsMenu = (): MenuItem[] => {
+    const group = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Configuración')!;
+    return [{ ...group, children: group.children?.map((child) => ({ ...child })) }];
+  };
+  const verdict = () => service.diagnoseModule('settings_imports', service.currentMenuTree());
+  const visibleRoutes = async (): Promise<(string | undefined)[]> => {
+    const tree = await firstValueFrom(service.filterMenuItems(settingsMenu()).pipe(take(1)));
+    return (tree[0]?.children ?? []).map((child) => child.route);
+  };
+  const setUserPanel = (value: Record<string, boolean>) => {
+    userPanel$.next(value);
+    userPanel.set(value);
+  };
+  const setStorePanel = (value: Record<string, boolean>) => {
+    const next = { general: { store_type: 'hybrid' }, panel_ui: { STORE_ADMIN: value } };
+    settings$.next(next);
+    settingsState.set(next);
+  };
+
+  beforeEach(() => {
+    userPanel = signal<Record<string, boolean>>({ settings: true, settings_general: true });
+    userPanel$ = new BehaviorSubject<Record<string, boolean>>(userPanel());
+    settingsState = signal<Record<string, any>>({ general: { store_type: 'hybrid' } });
+    settings$ = new BehaviorSubject<Record<string, any>>(settingsState());
+    newKeys = [];
+    permissions = ['store:imports:use'];
+    const authFacade = {
+      getVisibleModules$: () =>
+        userPanel$.pipe(map((panel) => Object.keys(panel).filter((key) => panel[key] === true))),
+      userStoreType$: of('hybrid'), userIndustries$: of(['retail']), storeSettings$: settings$.asObservable(),
+      userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
+      currentAppPanelUi$: userPanel$.asObservable(),
+      userPermissions$: of([]).pipe(map(() => permissions)),
+      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
+      storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
+      currentAppPanelUi: userPanel, newModuleKeys: () => newKeys,
+      fiscalStatus: signal<any>(null), selectedAppType: signal<string | null>('STORE_ADMIN'),
+      isModuleVisible: (key: string) => userPanel()[key] === true,
+      hasPermission: (permission: string) => permissions.includes(permission),
+      hasAnyRole: () => false, hasAnyPermission: () => false,
+      isOwner: () => false, isAdmin: () => false,
+    };
+    TestBed.configureTestingModule({ providers: [
+      MenuFilterService,
+      { provide: AuthFacade, useValue: authFacade },
+      { provide: AccessGateService, useValue: { ...accessGateStub(), ensureLoaded: async () => undefined } },
+      { provide: ToastService, useValue: { info: () => undefined } },
+      { provide: IndustryPaywallService, useValue: { show: () => undefined } },
+      { provide: Router, useValue: { url: '/', navigateByUrl: async () => true } },
+      { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+    ] });
+    service = TestBed.inject(MenuFilterService);
+  });
+
+  it('el ítem lleva su nombre nuevo, panelUiKey explícito y los permisos del importador', () => {
+    const items = settingsMenu()[0].children!;
+    const item = items.find((child) => child.label === 'Importación inteligente')!;
+    expect(item.route).toBe(NEW_ROUTE);
+    expect(item.panelUiKey).toBe('settings_imports');
+    expect(item.permissionAnyOf).toEqual(['store:imports:use', 'store:imports:read']);
+    expect(items.some((child) => child.label === 'Importador')).toBe(false);
+  });
+
+  it('la etiqueta nueva conserva las tres llaves de antes y la vieja ya no existe', () => {
+    expect(service.getModuleKey('Importación inteligente')).toEqual(['settings_imports', 'settings_general', 'settings']);
+    expect(service.getModuleKey('Importador')).toBeUndefined();
+  });
+
+  for (const key of ['settings_imports', 'settings_general', 'settings']) {
+    it(`la marca «nuevo» sale con la llave ${key}`, () => {
+      expect(service.isNewModule('Importación inteligente')).toBe(false);
+      newKeys = [key];
+      expect(service.isNewModule('Importación inteligente')).toBe(true);
+      expect(service.getNewKeyForLabel('Importación inteligente')).toBe(key);
+    });
+
+    it(`una etiqueta sin llave propia se ve con solo ${key} encendida`, async () => {
+      setUserPanel({ settings: true, settings_imports: false, settings_general: false, [key]: true });
+      const [group] = settingsMenu();
+      const bare = { label: 'Importación inteligente', icon: 'circle', route: NEW_ROUTE } as MenuItem;
+      const tree = await firstValueFrom(service.filterMenuItems([{ ...group, children: [bare] }]).pipe(take(1)));
+      expect((tree[0]?.children ?? []).map((child) => child.label)).toEqual(['Importación inteligente']);
+    });
+  }
+
+  it('una tienda existente con solo settings_general en su panel ve el ítem y puede entrar', async () => {
+    expect(await visibleRoutes()).toContain(NEW_ROUTE);
+    expect(service.resolveKeysForRoute(NEW_ROUTE)).toEqual(['settings_imports']);
+    // Same call as `panelUiGuard` on a cold direct URL.
+    expect(verdict().visible).toBe(true);
+    expect(DEFAULT_ON_PANEL_KEYS).toContain('settings_imports');
+  });
+
+  it('con settings_imports apagado, en el usuario o en la tienda, no aparece ni se diagnostica visible', async () => {
+    setUserPanel({ settings: true, settings_general: true, settings_imports: false });
+    expect(await visibleRoutes()).not.toContain(NEW_ROUTE);
+    expect(verdict().blockedBy).toBe('user_panel_ui');
+    setUserPanel({ settings: true, settings_general: true });
+    setStorePanel({ settings_imports: false });
+    expect(await visibleRoutes()).not.toContain(NEW_ROUTE);
+    expect(verdict().blockedBy).toBe('store_panel_ui');
+  });
+
+  it('sin permiso de importar ni de ver importaciones no aparece, aunque sea opt-out', async () => {
+    permissions = ['store:bulk_uploads:read'];
+    expect(await visibleRoutes()).not.toContain(NEW_ROUTE);
+    permissions = ['store:imports:read'];
+    expect(await visibleRoutes()).toContain(NEW_ROUTE);
+  });
+
+  it('«Historial de cargas» abre el historial único y sigue a settings_general', async () => {
+    permissions = ['store:bulk_uploads:read'];
+    expect(await visibleRoutes()).toContain(HISTORY_ROUTE);
+    setUserPanel({ settings: true, settings_general: false });
+    expect(await visibleRoutes()).not.toContain(HISTORY_ROUTE);
+  });
+
+  it('el historial abre con cualquiera de las dos llaves; el resto del importador, solo con la suya', () => {
+    expect(service.resolveKeysForRoute(HISTORY_ROUTE)).toEqual(['settings_imports', 'settings_general']);
+    expect(service.routeAcceptsAnyKey(HISTORY_ROUTE)).toBe(true);
+    expect(service.routeAcceptsAnyKey(NEW_ROUTE)).toBe(false);
+  });
+
+  describe('panelUiGuard con el filtro real', () => {
+    const enters = (url: string) =>
+      TestBed.runInInjectionContext(() => panelUiGuard({} as any, { url } as any)) as Promise<boolean>;
+    const RUN_ROUTE = '/admin/settings/imports/7f3c';
+
+    it('una tienda existente entra a las tres pantallas, con el panel guardado de antes o con el nuevo', async () => {
+      for (const panel of [
+        { settings: true, settings_general: true },
+        { settings: true, settings_general: true, settings_imports: true },
+      ] as Record<string, boolean>[]) {
+        setUserPanel(panel);
+        for (const url of [NEW_ROUTE, HISTORY_ROUTE, RUN_ROUTE]) {
+          expect(await enters(url)).withContext(`${url} ${JSON.stringify(panel)}`).toBe(true);
+        }
+      }
+    });
+
+    it('con el importador apagado solo queda abierto el historial', async () => {
+      setUserPanel({ settings: true, settings_general: true, settings_imports: false });
+      expect(await enters(NEW_ROUTE)).toBe(false);
+      expect(await enters(RUN_ROUTE)).toBe(false);
+      expect(await enters(HISTORY_ROUTE)).toBe(true);
+      setUserPanel({ settings: true, settings_general: false, settings_imports: false });
+      expect(await enters(HISTORY_ROUTE)).toBe(false);
+    });
+
+    it('quien solo lee las cargas viejas entra al historial', async () => {
+      permissions = ['store:bulk_uploads:read'];
+      expect(await enters(HISTORY_ROUTE)).toBe(true);
+    });
+  });
+
+  it('la llave está en el editor de módulos, el catálogo y las industrias', () => {
+    expect(allStoreAdminKeys()).toContain('settings_imports');
+    expect(MODULE_ROUTES['settings_imports']).toBe('/admin/settings/imports');
+    expect(MODULE_INDUSTRIES['settings_imports']).toBe('all');
   });
 });

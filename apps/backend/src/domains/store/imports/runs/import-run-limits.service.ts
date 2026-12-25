@@ -30,8 +30,9 @@ return n`;
  *   counter negative when a late DECR arrives;
  * - the key itself also carries the TTL (§2.1 «con TTL de 15 min»).
  * KEYS[1] set · ARGV[1] member · ARGV[2] limit · ARGV[3] now ms · ARGV[4] ttl s.
+ * Shared with the AI lane readers (`ImportAiLaneSlotsService`).
  */
-const ACQUIRE_SLOT = `
+export const ACQUIRE_SLOT = `
 local now = tonumber(ARGV[3])
 local ttl = tonumber(ARGV[4])
 redis.call('zremrangebyscore', KEYS[1], '-inf', now)

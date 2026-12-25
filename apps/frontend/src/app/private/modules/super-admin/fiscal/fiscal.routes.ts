@@ -215,6 +215,14 @@ export const FISCAL_ROUTES: Routes = [
         (m) => m.FiscalOnboardingComponent,
       ),
   },
+  // QUI-1207 — UVT oficial por año, heredada por todas las organizaciones.
+  {
+    path: 'uvt',
+    loadComponent: () =>
+      import('../official-uvt/official-uvt.component').then(
+        (m) => m.OfficialUvtComponent,
+      ),
+  },
   {
     path: 'certificates-pending',
     loadComponent: () =>

@@ -177,7 +177,7 @@ const NIT_TYPES: StoreFiscalNitType[] = [
         flex: 0 0 auto;
         border-radius: 0.5rem;
         background: color-mix(in srgb, var(--color-primary) 10%, transparent);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       h3 {

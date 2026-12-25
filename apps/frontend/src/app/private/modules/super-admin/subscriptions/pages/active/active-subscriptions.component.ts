@@ -4,7 +4,7 @@ import { SubscriptionAdminService } from '../../services/subscription-admin.serv
 import { StoreSubscription } from '../../interfaces/subscription-admin.interface';
 import {
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   TableColumn,
   TableAction,
@@ -25,7 +25,7 @@ import { SubscriptionDetailModalComponent } from '../../components/subscription-
   standalone: true,
   imports: [
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     CardComponent,
@@ -70,31 +70,23 @@ import { SubscriptionDetailModalComponent } from '../../components/subscription-
       <div class="md:space-y-4">
         <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[600px]">
           <!-- Search & Dropdown Filters Section -->
-          <div class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-            <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-              <h2 class="text-[13px] font-semibold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary md:tracking-normal">
-                Suscripciones por tienda <span class="font-normal text-text-secondary/50 md:font-semibold md:text-text-primary">({{ pagination().total }})</span>
-              </h2>
-              <div class="flex items-center gap-2 w-full md:w-auto">
-                <app-inputsearch
-                  class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                  size="sm"
-                  placeholder="Buscar suscripciones..."
-                  [debounceTime]="500"
-                  (searchChange)="onSearch($event)"
-                />
-                <app-options-dropdown
-                  [filters]="filters()"
-                  [filterValues]="filterValues()"
-                  [showActions]="false"
-                  triggerLabel="Filtros"
-                  triggerIcon="sliders-horizontal"
-                  (filterChange)="onFilterChange($event)"
-                  (clearAllFilters)="onClearAllFilters()"
-                />
-              </div>
-            </div>
-          </div>
+          <app-list-search-bar
+            label="Suscripciones por tienda"
+            placeholder="Buscar suscripciones..."
+            [debounceTime]="500"
+            (searchChange)="onSearch($event)"
+            [showOptions]="false"
+          >
+            <app-options-dropdown
+              [filters]="filters()"
+              [filterValues]="filterValues()"
+              [showActions]="false"
+              triggerLabel="Filtros"
+              triggerIcon="sliders-horizontal"
+              (filterChange)="onFilterChange($event)"
+              (clearAllFilters)="onClearAllFilters()"
+            />
+          </app-list-search-bar>
 
           <!-- Loading -->
           @if (loading()) {

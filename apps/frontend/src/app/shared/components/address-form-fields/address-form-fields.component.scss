@@ -26,7 +26,7 @@
 
 .map-toggle:hover {
   border-color: var(--color-primary, #16a34a);
-  color: var(--color-primary, #16a34a);
+  color: var(--vx-primary-text, var(--color-primary, #16a34a));
 }
 
 .map-wrapper {
@@ -176,7 +176,7 @@
   font-size: 0.8rem;
   font-weight: 500;
   line-height: 1.2;
-  color: var(--color-primary, #16a34a);
+  color: var(--vx-primary-text, var(--color-primary, #16a34a));
 }
 
 .precision-badge--warning {
@@ -205,5 +205,5 @@
 }
 
 .locked-location-chip app-icon {
-  color: var(--color-primary, #16a34a);
+  color: var(--vx-primary-text, var(--color-primary, #16a34a));
 }

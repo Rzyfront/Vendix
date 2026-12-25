@@ -64,7 +64,12 @@ describe('PaymentAssistantSettingsService', () => {
     };
     encryption = { decrypt: jest.fn().mockReturnValue('123456') };
     audit = { log: jest.fn().mockResolvedValue(undefined) };
-    config = { EMAIL_RECEPTION_ENABLED: 'true', EMAIL_RECEPTION_ENVIRONMENT: 'staging' };
+    config = {
+      EMAIL_RECEPTION_ENVIRONMENT: 'staging',
+      EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+      EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+      EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
+    };
     const configService = { get: jest.fn((key: string, def?: string) => config[key] ?? def) };
     service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any);
   });
@@ -108,6 +113,14 @@ describe('PaymentAssistantSettingsService', () => {
       const json = JSON.stringify(out);
       expect(json).not.toContain('12345678901234');
       expect(json).not.toContain('cipher');
+    });
+
+    it('sin recepción en el entorno no entrega la dirección guardada', async () => {
+      config.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+      settingsDb.findFirst.mockResolvedValue(row());
+      const out = await run(() => service.get());
+      expect(out.mailbox.address).toBeNull();
+      expect(out.notices_email_enabled).toBe(true);
     });
   });
 
@@ -237,10 +250,23 @@ describe('PaymentAssistantSettingsService', () => {
       expect(settingsDb.upsert.mock.calls[0][0].update).not.toHaveProperty('mailbox_local_part');
     });
 
-    it('409 PAYVAL_MAILBOX_UNAVAILABLE si la recepción de correo no está habilitada', async () => {
-      config.EMAIL_RECEPTION_ENABLED = 'false';
+    it.each([
+      ['sin buzón', null],
+      ['con un buzón guardado', { notices_email_enabled: false }],
+    ])('409 PAYVAL_MAILBOX_UNAVAILABLE al encender el correo sin recepción (%s)', async (_name, saved) => {
+      config.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+      settingsDb.findFirst.mockResolvedValue(saved ? row(saved) : null);
       await expect(run(() => service.update({ notices_email_enabled: true }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MAILBOX_UNAVAILABLE' });
       expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('sin recepción se puede apagar el correo y la dirección guardada no se borra', async () => {
+      config.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+      settingsDb.findFirst.mockResolvedValue(row());
+      await run(() => service.update({ notices_email_enabled: false }));
+      const { update } = settingsDb.upsert.mock.calls[0][0];
+      expect(update).toMatchObject({ notices_email_enabled: false });
+      expect(update).not.toHaveProperty('mailbox_local_part');
     });
 
     it('sin cuentas en el cuerpo no toca las cuentas de destino', async () => {
@@ -253,6 +279,13 @@ describe('PaymentAssistantSettingsService', () => {
   describe('rotateMailbox', () => {
     it('409 si todavía no hay buzón', async () => {
       settingsDb.findFirst.mockResolvedValue(row({ mailbox_local_part: null }));
+      await expect(run(() => service.rotateMailbox())).rejects.toMatchObject({ errorCode: 'PAYVAL_MAILBOX_UNAVAILABLE' });
+      expect(settingsDb.update).not.toHaveBeenCalled();
+    });
+
+    it('409 sin recepción en el entorno', async () => {
+      config.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+      settingsDb.findFirst.mockResolvedValue(row());
       await expect(run(() => service.rotateMailbox())).rejects.toMatchObject({ errorCode: 'PAYVAL_MAILBOX_UNAVAILABLE' });
       expect(settingsDb.update).not.toHaveBeenCalled();
     });

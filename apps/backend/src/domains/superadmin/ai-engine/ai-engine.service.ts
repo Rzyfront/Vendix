@@ -11,6 +11,10 @@ import type { RegisteredTool } from '../../../ai-engine/tools/interfaces/tool.in
 import { AIUsageStatsFilter } from '../../../ai-engine/interfaces/ai-log.interface';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { CreateAIConfigDto, UpdateAIConfigDto, AIConfigQueryDto } from './dto';
+import {
+  AI_APPS_REQUIRING_RETENTION_PROVIDER,
+  isRetentionOpenRouterConfig,
+} from './ai-engine-apps.service';
 
 /**
  * Queues visibles en el tab Jobs del módulo super-admin AI Engine (F5).
@@ -213,6 +217,10 @@ export class AIEngineConfigService {
       }
     }
 
+    // D14 (u4-02): a config linked to an app that must ask OpenRouter for no
+    // retention (`import_document_extract`) may not stop being OpenRouter.
+    await this.assertRetentionProviderKept(id, existing, dto);
+
     // Resolved against the persisted row, not just the payload: the likeliest
     // way to hit this is `PATCH {"is_default": true}` on a config that is
     // already audio, where the DTO carries no `model_type` at all.
@@ -245,6 +253,38 @@ export class AIEngineConfigService {
 
     await this.aiEngine.reloadConfigurations();
     return this.maskApiKey(updated);
+  }
+
+  /**
+   * 422 `AI_APP_RETENTION_PROVIDER_REQUIRED` when this update would turn a
+   * config linked (primary or fallback) to an app of
+   * `AI_APPS_REQUIRING_RETENTION_PROVIDER` into a non-OpenRouter one.
+   */
+  private async assertRetentionProviderKept(
+    id: number,
+    existing: { provider: string; base_url: string | null; sdk_type?: string | null },
+    dto: UpdateAIConfigDto,
+  ): Promise<void> {
+    if (dto.provider === undefined && dto.base_url === undefined && dto.sdk_type === undefined) return;
+    const next = {
+      provider: dto.provider ?? existing.provider,
+      sdk_type: dto.sdk_type ?? existing.sdk_type ?? null,
+      base_url:
+        dto.base_url !== undefined
+          ? this.cleanBaseUrl(dto.base_url) || null
+          : existing.base_url,
+    };
+    if (isRetentionOpenRouterConfig(next)) return;
+    const linked = await this.prisma.ai_engine_applications.findFirst({
+      where: {
+        key: { in: [...AI_APPS_REQUIRING_RETENTION_PROVIDER] },
+        OR: [{ config_id: id }, { fallback_config_id: id }],
+      },
+      select: { id: true },
+    });
+    if (linked) {
+      throw new VendixHttpException(ErrorCodes.AI_APP_RETENTION_PROVIDER_REQUIRED);
+    }
   }
 
   async remove(id: number) {

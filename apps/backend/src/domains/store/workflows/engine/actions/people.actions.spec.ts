@@ -25,14 +25,18 @@ describe('WorkflowPeopleActions', () => {
       return { id };
     });
 
-  const prisma = { crm_customer_tags: { findMany: jest.fn() } };
+  const prisma = {
+    crm_customer_tags: { findMany: jest.fn() },
+    // No reschedule request awaiting approval unless a test files one.
+    booking_reschedule_requests: { findFirst: jest.fn().mockResolvedValue(null) },
+  };
   const assignment = { resolveUserIds: jest.fn() };
   const customers = { create: svc(11), update: svc(12) };
   const customerCrm = { setTags: svc(13) };
   const suppliers = { create: svc(21), update: svc(22) };
   const employees = { create: svc(31), update: svc(32) };
   const crmTasks = { create: svc(77) };
-  const reservations = { confirm: svc(41) };
+  const reservations = { confirm: svc(41), create: svc(42), cancel: svc(43), reschedule: svc(44) };
   let actions: WorkflowPeopleActions;
 
   const run = (
@@ -87,7 +91,10 @@ describe('WorkflowPeopleActions', () => {
   it('registers exactly the people actions of the registry', () => {
     expect(Object.keys(actions.handlers).sort()).toEqual(
       [
+        'vendix.booking.cancel',
         'vendix.booking.confirm',
+        'vendix.booking.create',
+        'vendix.booking.reschedule',
         'vendix.crm_task.create',
         'vendix.customer.add_tag',
         'vendix.customer.create',
@@ -282,6 +289,183 @@ describe('WorkflowPeopleActions', () => {
         WorkflowActionInputError,
       );
       expect(reservations.confirm).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1225: crea la reserva por ReservationsService como quien publicó', async () => {
+      const result = await run('vendix.booking.create', {
+        product_id: '8',
+        date: '2026-12-20',
+        start_time: '09:30',
+        end_time: '10:30',
+        customer_id: '12',
+        provider_id: '3',
+      });
+      expect(result).toEqual({ record_id: 42 });
+      expect(reservations.create).toHaveBeenCalledTimes(1);
+      expect({ ...reservations.create.mock.calls[0][0] }).toEqual({
+        product_id: 8,
+        date: '2026-12-20',
+        start_time: '09:30',
+        end_time: '10:30',
+        customer_id: 12,
+        provider_id: 3,
+        notes: expect.stringContaining('Agendada por el flujo'),
+      });
+      expect(seen[0]).toMatchObject({ user_id: 9, store_id: 1 });
+    });
+
+    it('QUI-1225: una hora mal escrita o una fecha vacía fallan sin llamar al servicio', async () => {
+      const base = { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30' };
+      for (const map of [
+        { ...base, start_time: '9:30' },
+        { ...base, end_time: '25:00' },
+        { ...base, date: '' },
+        { ...base, product_id: '' },
+      ]) {
+        await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(
+          WorkflowActionInputError,
+        );
+      }
+      expect(reservations.create).not.toHaveBeenCalled();
+    });
+    it('QUI-1225: cancela como el personal con la decisión del anticipo', async () => {
+      const result = await run('vendix.booking.cancel', {
+        booking_id: '15',
+        leftover_action: 'refund',
+        refund_method: 'cash',
+      });
+      expect(result).toEqual({ record_id: 15 });
+      expect(reservations.cancel).toHaveBeenCalledTimes(1);
+      const [id, dto, actor] = reservations.cancel.mock.calls[0];
+      expect(id).toBe(15);
+      expect({ ...dto }).toEqual({ leftover_action: 'refund', refund_method: 'cash' });
+      expect(actor).toBe('staff');
+      expect(seen[0]).toMatchObject({ user_id: 9, store_id: 1 });
+    });
+
+    it('QUI-1225: cancelar sin decisión de anticipo manda un DTO vacío; valores inválidos fallan', async () => {
+      await run('vendix.booking.cancel', { booking_id: '15' });
+      expect({ ...reservations.cancel.mock.calls[0][1] }).toEqual({});
+      for (const map of [
+        { booking_id: '15', leftover_action: 'keep' },
+        { booking_id: '15', refund_method: 'cheque' },
+        { booking_id: '' },
+      ]) {
+        await expect(run('vendix.booking.cancel', map)).rejects.toBeInstanceOf(
+          WorkflowActionInputError,
+        );
+      }
+      expect(reservations.cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1225: el error de dominio al cancelar se propaga', async () => {
+      reservations.cancel.mockRejectedValueOnce(new Error('Falta decidir el anticipo'));
+      await expect(run('vendix.booking.cancel', { booking_id: '15' })).rejects.toThrow(
+        'Falta decidir el anticipo',
+      );
+    });
+
+    it('QUI-1225: reprograma por ReservationsService como quien publicó', async () => {
+      reservations.reschedule.mockImplementationOnce(async () => {
+        record();
+        return { id: 15, date: new Date('2026-12-22T00:00:00.000Z'), start_time: '10:00' };
+      });
+      const result = await run('vendix.booking.reschedule', {
+        booking_id: '15',
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+        provider_id: '3',
+      });
+      expect(result).toEqual({ record_id: 15, data: { rescheduled: true } });
+      const [id, dto] = reservations.reschedule.mock.calls[0];
+      expect(id).toBe(15);
+      expect({ ...dto }).toEqual({
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+        provider_id: 3,
+      });
+      expect(seen[0]).toMatchObject({ user_id: 9, store_id: 1 });
+    });
+
+    it('review r3 H2: misma fecha y hora con aprobación obligatoria informa la solicitud, no «movida»', async () => {
+      // Same slot the booking already has; the service only files a request.
+      prisma.booking_reschedule_requests.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 70 });
+      reservations.reschedule.mockResolvedValueOnce({
+        id: 15,
+        date: new Date('2026-12-22T00:00:00.000Z'),
+        start_time: '10:00',
+      });
+      const result = await run('vendix.booking.reschedule', {
+        booking_id: '15',
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+      });
+      expect(result.data).toMatchObject({ rescheduled: false, pending_approval: true });
+      expect(prisma.booking_reschedule_requests.findFirst).toHaveBeenCalledWith({
+        where: { booking_id: 15, status: 'pending' },
+        select: { id: true },
+      });
+    });
+
+    it('review r3 H2: una solicitud pendiente previa no vuelve «pendiente» un cambio directo', async () => {
+      prisma.booking_reschedule_requests.findFirst.mockResolvedValueOnce({ id: 69 });
+      const result = await run('vendix.booking.reschedule', {
+        booking_id: '15',
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+      });
+      expect(result).toEqual({ record_id: 15, data: { rescheduled: true } });
+      expect(prisma.booking_reschedule_requests.findFirst).toHaveBeenCalledTimes(1);
+    });
+
+    it('review r2 H5: si la tienda exige aprobación, informa la solicitud pendiente en vez de «movida»', async () => {
+      // The service files a request and returns the booking unchanged.
+      prisma.booking_reschedule_requests.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 71 });
+      reservations.reschedule.mockResolvedValueOnce({
+        id: 15,
+        date: new Date('2026-12-20T00:00:00.000Z'),
+        start_time: '08:00',
+      });
+      const result = await run('vendix.booking.reschedule', {
+        booking_id: '15',
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+      });
+      expect(result).toEqual({
+        record_id: 15,
+        data: {
+          rescheduled: false,
+          pending_approval: true,
+          message:
+            'La tienda exige aprobar los cambios de horario: quedó una solicitud de reprogramación pendiente y la reserva no se movió.',
+        },
+      });
+    });
+
+    it('QUI-1225: reprogramar con hora mal escrita o sin fecha falla sin llamar al servicio; el dominio decide el resto', async () => {
+      const base = { booking_id: '15', date: '2026-12-22', start_time: '10:00', end_time: '11:00' };
+      for (const map of [
+        { ...base, start_time: '9:00' },
+        { ...base, end_time: '24:00' },
+        { ...base, date: '' },
+        { ...base, booking_id: '' },
+      ]) {
+        await expect(run('vendix.booking.reschedule', map)).rejects.toBeInstanceOf(
+          WorkflowActionInputError,
+        );
+      }
+      expect(reservations.reschedule).not.toHaveBeenCalled();
+      reservations.reschedule.mockRejectedValueOnce(new Error('No se puede mover a un día pasado'));
+      await expect(run('vendix.booking.reschedule', base)).rejects.toThrow('día pasado');
     });
   });
 

@@ -1,0 +1,14 @@
+@if (tabs().length > 0) {
+  <div class="quick-filters-bar" data-testid="quick-filters-bar">
+    <div class="quick-filters-bar__inner">
+      <app-scrollable-tabs
+        size="sm"
+        ariaLabel="Filtros rápidos por categoría"
+        tabTestIdPrefix="quick-filter-"
+        [tabs]="tabs()"
+        [activeTab]="active_category_id()"
+        (tabChange)="onCategorySelect($event)"
+      ></app-scrollable-tabs>
+    </div>
+  </div>
+}

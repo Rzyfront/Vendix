@@ -436,7 +436,7 @@ import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.co
       .primary-btn {
         border: 1px solid var(--color-primary);
         background: var(--color-primary);
-        color: #ffffff;
+        color: var(--color-text-on-primary);
       }
 
       .primary-btn:disabled,
@@ -716,7 +716,7 @@ export class FiscalActivationWizardComponent implements OnInit {
       accounting_period:
         'Define el periodo fiscal inicial y sus fechas de trabajo.',
       default_taxes:
-        'Configura los impuestos de venta por defecto (IVA, INC, ICA).',
+        'Configura los impuestos de venta por defecto (IVA e INC).',
       accounting_mappings:
         'Conecta ventas, pagos, inventario y nómina con cuentas contables.',
       initial_inventory:

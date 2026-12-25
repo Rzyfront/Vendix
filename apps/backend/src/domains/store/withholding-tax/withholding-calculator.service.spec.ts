@@ -2,20 +2,26 @@ import { VendixHttpException } from 'src/common/errors';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
 
 describe('WithholdingCalculatorService.getUvtValue (RQ5.3)', () => {
-  const findFirst = jest.fn();
+  const officialUvt = jest.fn();
   const service = new WithholdingCalculatorService({
-    uvt_values: { findFirst },
+    uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
+    official_uvt_values: { findFirst: officialUvt },
   } as any);
 
-  beforeEach(() => findFirst.mockReset());
+  beforeEach(() => officialUvt.mockReset());
 
   it('returns the UVT value of the year as a number', async () => {
-    findFirst.mockResolvedValue({ value_cop: '52374.00' });
+    officialUvt.mockResolvedValue({ year: 2026, value_cop: '52374.00' });
     await expect(service.getUvtValue(1, 2026)).resolves.toBe(52374);
   });
 
+  it('sin UVT del año calcula con la anterior en vez de fallar (QUI-1207)', async () => {
+    officialUvt.mockResolvedValue({ year: 2026, value_cop: '52374.00' });
+    await expect(service.getUvtValue(1, 2027)).resolves.toBe(52374);
+  });
+
   it('throws WHT_UVT_NOT_FOUND with the year in the message and a suggested action, never 0', async () => {
-    findFirst.mockResolvedValue(null);
+    officialUvt.mockResolvedValue(null);
 
     let error: VendixHttpException | undefined;
     try {

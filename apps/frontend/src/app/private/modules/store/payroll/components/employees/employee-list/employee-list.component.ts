@@ -1,5 +1,4 @@
-import { Component, input, output, inject } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { Component, computed, input, output, inject } from '@angular/core';
 import { Store } from '@ngrx/store';
 import { Observable } from 'rxjs';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -13,15 +12,16 @@ import {
   selectEmployeeMeta,
   selectEmployeePage,
 } from '../../../state/selectors/payroll.selectors';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 import { CardComponent } from '../../../../../../../shared/components/card/card.component';
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -33,13 +33,12 @@ import {
   selector: 'app-employee-list',
   standalone: true,
   imports: [
-    FormsModule,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './employee-list.component.html',
 })
@@ -55,6 +54,8 @@ export class EmployeeListComponent {
 
   private store = inject(Store);
   private currencyService = inject(CurrencyFormatService);
+  /** «Importar» (importador); la carga de siempre sigue como «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('employees');
 
   search$: Observable<string> = this.store.select(selectEmployeeSearch);
   statusFilter$: Observable<string> = this.store.select(
@@ -81,15 +82,16 @@ export class EmployeeListComponent {
     },
   ];
 
-  dropdownActions: DropdownAction[] = [
+  readonly dropdownActions = computed<DropdownAction[]>(() => [
     {
       label: 'Nuevo Empleado',
       icon: 'plus',
       action: 'create',
       variant: 'primary',
     },
-    { label: 'Carga Masiva', icon: 'upload', action: 'bulk-upload' },
-  ];
+    ...(this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
+    { label: 'Carga con plantilla', icon: 'file-spreadsheet', action: 'bulk-upload' },
+  ]);
 
   tableActions: TableAction[] = [
     {
@@ -232,6 +234,9 @@ export class EmployeeListComponent {
     switch (action) {
       case 'create':
         this.create.emit();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
       case 'bulk-upload':
         this.bulkUpload.emit();

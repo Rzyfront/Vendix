@@ -3,6 +3,7 @@ import {
   WORKFLOW_EVENT_TOKENS,
   WORKFLOW_TRIGGER_EVENTS,
   WorkflowTriggerEvent,
+  triggerSpec,
 } from '@common/workflows/contract';
 
 type Json = Record<string, unknown>;
@@ -35,44 +36,6 @@ function positiveInt(v: unknown): number | null {
   const n = typeof v === 'string' ? Number(v) : v;
   return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
 }
-
-/**
- * Keys of the payload that identify the business fact of each event (joined
- * with ":"), part of the idempotency key: the same fact never starts a flow
- * twice. Every event of the registry must be listed (spec enforces it).
- */
-export const EVENT_BUSINESS_ID_KEYS: Record<WorkflowTriggerEvent, readonly string[]> = {
-  'order.created': ['order_id'],
-  'order.paid': ['order_id'],
-  'order.status_changed': ['order_id', 'to_state', 'transition_id'],
-  'invoice.created': ['invoice_id'],
-  'invoice.voided': ['invoice_id'],
-  'credit_note.created': ['credit_note_id'],
-  'supplier_payment.registered': ['payment_id'],
-  'payable.payment_registered': ['payment_id'],
-  'purchase_order.created': ['purchase_order_id'],
-  'purchase_order.approved': ['purchase_order_id'],
-  'purchase_order.received': ['purchase_order_id', 'reception_id'],
-  'expense.created': ['expense_id'],
-  'expense.approved': ['expense_id'],
-  'expense.paid': ['expense_id'],
-  'payroll_run.approved': ['payroll_run_id'],
-  'payroll_run.paid': ['payroll_run_id'],
-  'inventory.adjusted': ['adjustment_id'],
-  'inventory.transferred': ['transfer_id'],
-  'stock.low': ['product_id', 'location_id', 'occurred_on'],
-  'journal_entry.posted': ['journal_entry_id'],
-  'fiscal_period.closed': ['fiscal_period_id'],
-  'cash_session.opened': ['session_id'],
-  'cash_session.closed': ['session_id'],
-  'customer.created': ['customer_id'],
-  'supplier.created': ['supplier_id'],
-  'employee.created': ['employee_id'],
-  'booking.created': ['booking_id'],
-  'pqr.created': ['ticket_id'],
-  // P4.6: once per file and expiry date (a renewed date alerts again).
-  'document.expiring': ['file_id', 'valid_until'],
-};
 
 /** Ids are positive integers; any other identifying key is a short text. */
 function idPart(v: unknown): string | null {
@@ -116,7 +79,9 @@ export function extractTriggerEvent(
       };
     }
 
-    const keys = EVENT_BUSINESS_ID_KEYS[e];
+    // Keys that identify the fact, part of the idempotency key: the same fact
+    // never starts a flow twice.
+    const keys = triggerSpec(e)?.business_id ?? [];
     const [first, ...rest] = keys;
     const head = idPart(source[first]);
     if (storeId === null || head === null) return null;

@@ -7,6 +7,7 @@ import { AuditService } from '../../../../common/audit/audit.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { emailReceptionLink } from '../../../../common/utils/email-reception-link.util';
 import {
   ASSISTANT_LIMITS,
   DEFAULT_ASSISTANT_SETTINGS,
@@ -16,12 +17,6 @@ import {
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
 import { lastDigits } from './payment-matching.service';
-
-/** Mismos dominios aprobados que el buzón de facturas (document-email-inbox.service). */
-const APPROVED_DOMAINS = {
-  production: 'recepcion.vendix.online',
-  staging: 'recepcion-stg.vendix.online',
-} as const;
 
 const STALE_AFTER_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -118,8 +113,11 @@ export class PaymentAssistantSettingsService {
         last4: lastDigits(d.bank_account.account_number),
       })),
       mailbox: {
+        // Sin recepción en el entorno la dirección guardada no recibe nada: no se entrega.
         address:
-          s.mailbox_local_part && s.mailbox_domain ? `${s.mailbox_local_part}@${s.mailbox_domain}` : null,
+          s.mailbox_local_part && s.mailbox_domain && emailReceptionLink(this.config)
+            ? `${s.mailbox_local_part}@${s.mailbox_domain}`
+            : null,
         rotated_at: toIso(row?.mailbox_rotated_at),
       },
       supported_banks: SUPPORTED_BANKS.map((b) => ({ key: b.key, name: b.name, status: b.status })),
@@ -184,20 +182,11 @@ export class PaymentAssistantSettingsService {
     }
   }
 
-  /** Dominio de recepción: mismo criterio que el buzón de facturas. */
+  /** Dominio de recepción: solo si el entorno recibe correo (mismo criterio que el buzón de facturas). */
   private mailboxDomain(): string {
-    if (this.config.get<string>('EMAIL_RECEPTION_ENABLED', 'false') !== 'true') {
-      throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
-    }
-    const environment = this.config.get<string>('EMAIL_RECEPTION_ENVIRONMENT', 'staging');
-    if (environment !== 'production' && environment !== 'staging') {
-      throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
-    }
-    const domain = this.config.get<string>('EMAIL_RECEPTION_DOMAIN', APPROVED_DOMAINS[environment]);
-    if (domain !== APPROVED_DOMAINS[environment]) {
-      throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
-    }
-    return domain;
+    const link = emailReceptionLink(this.config);
+    if (!link) throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
+    return link.domain;
   }
 
   private newLocalPart(): string {
@@ -249,8 +238,13 @@ export class PaymentAssistantSettingsService {
     }
 
     let mailboxGenerated = false;
-    if (dto.notices_email_enabled === true && !before.mailbox_local_part) {
-      data.mailbox_domain = this.mailboxDomain();
+    // Encender el correo exige recepción, aunque ya exista una dirección guardada.
+    const domain =
+      dto.notices_email_enabled === true && (!before.notices_email_enabled || !before.mailbox_local_part)
+        ? this.mailboxDomain()
+        : null;
+    if (domain && !before.mailbox_local_part) {
+      data.mailbox_domain = domain;
       data.mailbox_local_part = this.newLocalPart();
       data.mailbox_rotated_at = new Date();
       mailboxGenerated = true;

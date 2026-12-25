@@ -33,7 +33,14 @@ export interface RentalQuote {
    * QUI-1166: what reserving asks. `rental` = pay from `min_amount` (deposit) up to `max_amount` (whole rental);
    * `consumable` = $0 rental, the deposit is deducted from what is consumed.
    */
-  charge?: { mode: 'none' | 'rental' | 'consumable'; min_amount: number; max_amount: number | null };
+  charge?: {
+    mode: 'none' | 'rental' | 'consumable';
+    min_amount: number;
+    max_amount: number | null;
+    /** QUI-1283: only with `consumable`, to explain what happens with the deposit. */
+    leftover_policy?: 'refund_or_credit' | 'minimum_spend';
+    accumulates_consumption?: boolean;
+  };
 }
 
 /** Contact data of a visitor booking without a session (`allow_guest_booking`). */

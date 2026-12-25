@@ -293,6 +293,9 @@ describe('FiscalCloseService store visibility', () => {
       prisma as any,
       { emit: jest.fn() } as any,
       {} as any,
+      // C1: the close now delegates month periods to the lifecycle; list and
+      // findOne never touch it.
+      {} as any,
     );
     return { service, prisma };
   };

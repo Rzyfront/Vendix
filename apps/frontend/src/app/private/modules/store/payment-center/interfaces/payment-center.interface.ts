@@ -84,6 +84,8 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     download_url?: string | null;
     expires_in_seconds: number | null;
     uploaded_at: string | null;
+    /** QUI-1351 — quién subió el comprobante vigente. */
+    uploaded_by?: string | null;
   };
   validation: {
     state: PaymentValidationState;
