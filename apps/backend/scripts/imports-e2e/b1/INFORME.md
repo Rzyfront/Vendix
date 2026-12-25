@@ -6,9 +6,9 @@ Corrido el 25 de diciembre de 2026 en un portátil, con otros agentes usándolo 
 
 ## Conclusión
 
-<!--CONCLUSION-->
-**Los casos funcionales pasan todos** (aceptación 26/26, compuerta 6/6, H1 1/1). Falta cerrar las dos mediciones de memoria de criterio, así que la aceptación **aún no se da por cumplida**.
-<!--/CONCLUSION-->
+**B1 cumple la aceptación.** Pasan los 26 casos del recorrido, los 6 de la compuerta, los 5 de retención y el de la base sin seed. Las dos mediciones de memoria de criterio quedan bajo 2.253 MiB (2,2 GiB): **1.936 MiB** (M1) y **1.771 MiB** (M2). Se hallaron tres defectos graves, ya corregidos y comprobados.
+
+Antes de publicar en `main` faltan las personas y AWS ([`PUERTA-B1.md`](PUERTA-B1.md)). Quedan dos propuestas que no frenan B1: la búsqueda de repetidos en tiendas con muchos terceros (M5) y los proveedores con Ciudad y sin Dirección.
 
 ## Casos
 
@@ -57,38 +57,47 @@ En todos, el recuento de la pantalla suma lo recibido y la base tiene lo mismo, 
 
 **Retención (dos conexiones reales)**
 
-<!--RETENCION-->
 | Caso | Resultado |
 |---|---|
 | R01 | Tomada por otra conexión, el barrido la salta y no borra ninguna de sus 20 filas; al soltarla, la purga en la pasada siguiente. El recuento y el original siguen |
-| R02 | «Continuar» contra la purga: en 4 intentos siempre ganó la purga y no quedó nada a medias. **Pendiente** la corrida que retrasa la purga para ver también el caso contrario |
-| R03 | 1.091 barridos durante una carga de 400 productos: no le quitaron nada |
-| R04 | **Pendiente.** Nombre de persona en un encabezado, una celda y un error: la primera corrida no llegó a cargar porque el spec no respondía una tarjeta |
+| R02 | «Continuar» contra la purga, 8 veces con distinto retraso: ganó 3 veces la purga (100 creados y 50 pendientes, cerrada) y 5 «Continuar» (150 creados). Nunca quedó a medias |
+| R03 | 1.134 barridos durante una carga de 400 productos: no le quitaron nada |
+| R04 | Un nombre de persona en el encabezado, la hoja, las celdas y filas con error: 0 apariciones en las tablas `import_*` tras purgar (sin contar `import_archive*`); antes estaba en 4 columnas |
 | R05 | Una importación cancelada pierde sus filas en la primera pasada |
-<!--/RETENCION-->
 
 ## Mediciones
 
-<!--MEDICIONES-->
+M1, M2 y M3 se midieron en Node sin Jest, con el heap del worker de producción (2.048 MB). Es un solo proceso con la API, los workers y el cliente de la prueba.
+
 | Qué | Medido | Límite | Lectura |
 |---|---|---|---|
-| M1 · memoria con 10.000 productos y sus 10.000 asientos | **Pendiente sin Jest.** Dentro de Jest: 2.544 MiB antes de importar y 2.653 de pico (+109) | 2.253 MiB | Con Jest no sirve para decidir: el proceso ya parte por encima del límite |
-| M1 · tiempo | 3,4 s de análisis y 10 min 52 s de carga; 10.000 asientos por 100.000.000, 0 descuadrados | — | Unos 920 productos por minuto |
-| M2 · 10.000 por cargar + 40.000 fuera de alcance | **Pendiente** | 2.253 MiB | |
-| M3 · 50.000 por cargar (informativo, u5-15) | **Pendiente** | — | Análisis completo y 5 minutos de carga |
-| M4 · página de 100 productos con existencias | 5,3 s la mayor de 300 | 15 s | Quedan 9,7 s |
-| M4 · página de 25 clientes nuevos | 6,6 s la mayor; 9,4 s en otra corrida con la máquina cargada | 8 s | Quedan 1,4 s, y con la máquina cargada se pasa. Se cifra una clave por cliente |
+| **M1 · memoria con 10.000 productos y sus 10.000 asientos (criterio)** | **1.936 MiB** de pico; 1.536 antes de importar | 2.253 MiB | Cumple, quedan 317 |
+| M1 · tiempo | 3,3 s de análisis y 10 min 39 s de carga; 10.000 asientos por 100.000.000, 0 descuadrados | — | Unos 940 productos por minuto |
+| **M2 · 10.000 por cargar + 40.000 fuera de alcance (criterio)** | **1.771 MiB** de pico; 4,6 s de análisis y 10 min 33 s de carga | 2.253 MiB | Cumple, quedan 482 |
+| M3 · 50.000 por cargar (informativo, u5-15) | Análisis: 22,6 s y 1.672 MiB. Primeros 5 minutos de carga: 4.600 productos y 1.758 MiB | — | Parcial: entera serían unos 54 minutos (calculado). Responder «Cantidad» tarda 25,6 s dentro de la petición, y el proxy corta a 60 |
+| M4 · página de 100 productos con existencias | 6,9 s la mayor de 900 (M1 y M2) | 15 s | Quedan 8,1 s. En M3 una llegó a 8,3 s |
+| M4 · página de 25 clientes nuevos | 6,6 s la mayor; 7,7 s en una tienda con 50.000 clientes; 9,4 s en una corrida con la máquina cargada | 8 s de presupuesto, 15 s de corte | Quedan 1,4 s, y con la máquina cargada se pasa: se cifra una clave por cliente. En un servidor lento quedarían filas por reintentar |
 | M4 · abrir un borrador de 10.000 con inventario | 0,14 s | 2 s | Sin arreglo |
 | M4 · editar una celda de Productos en ese borrador | 0,18 s | 2 s | Sin arreglo |
 | M4 · responder la tarjeta de «Cantidad» o de bodega en ese borrador | 2,6 s y 2,5 s | — | Recalcula las 10.000 filas; pasa una vez por importación |
-| M5 · repetidos por nombre y documento | **Pendiente** | — | Decide si hace falta índice |
+| **M5 · vista previa de 10.000 filas en una tienda con 50.000 clientes y 50.000 proveedores** | Clientes: 98 s, contra 3,5 s en una tienda vacía. 250 clientes y 9.750 proveedores: 96 s, contra 13 s. Cargar ese segundo archivo: 154 s, contra 123 s; la página mayor, 7,7 s | 15 s por página | Funciona: 10.000 de 10.000 creados en las dos tiendas. La espera es en segundo plano, pero es larga; ver abajo |
 | M6 · «Continuar» con 50.000 ítems previos en la organización | 5,3 s, y 5,5 s sin ítems previos | — | **No hace falta índice** en `import_run_items` por organización |
 | M7 · confirmar con 5 archivos de 25 MB | 0,3 s | 40 s | Sin red: falta en AWS |
 | M7 · confirmar con 9 archivos de 50 MB y uno normal | 0,8 s; +378 MiB | 40 s | Sin red: falta en AWS. B1 no deja pasar de 25 MB por hoja ni de 150 MB en total |
 | M7 · 3 descargas a la vez de un original de 50 MB | 0,45 s cada una; +151 MiB, y el cliente de la prueba guarda 150 en el mismo proceso | — | La API casi no suma memoria. Falta en AWS |
-| M8 · hojas ocultas de 500.000 filas | Carga y cierre en 8,2 s | 100 s | Un libro de Excel de 2.000.000 no entra: pasa de 128 MB descomprimido. **Pendiente** el tamaño máximo que cabe |
+| M8 · hojas ocultas muy largas | Cargar y cerrar: 12,8 s con 1.000.000 de filas, 24,1 s con 2.000.000 y 54,8 s con 5.000.000 | 100 s | Ningún libro admitido queda en «cargando» en este equipo: el plazo se alcanzaría cerca de 9.000.000 y el lector rechaza lo que pase de 128 MB descomprimido (unos 5.100.000 filas mínimas). Un servidor la mitad de rápido lo rozaría |
 | M9 · una subida que nunca llegó | HEAD 404: ese archivo sale con error y se puede quitar. HEAD 403: falla toda la importación (`analysis_infra`) | — | Falta comprobar en AWS que responde 404 |
-<!--/MEDICIONES-->
+
+**Búsqueda de repetidos en tiendas con muchos terceros (M5).** Con 50.000 clientes y 50.000 proveedores ya guardados, la vista previa de 10.000 filas pasa de segundos a cerca de minuto y medio. No falla ni pierde filas, y corre en segundo plano.
+
+¿Lo arreglan unos índices? No, según M5b: 2.000 filas en una tienda con 50.000 de cada uno, con índices sobre las expresiones que usa `match/import-existing.reader.ts`, creados solo en la base desechable.
+
+| Vista previa de 2.000 filas | Sin índices | Con índices |
+|---|---|---|
+| Clientes | 20,8 s | 20,2 s |
+| Proveedores | 11,8 s | 12,1 s |
+
+**No se recomiendan esos índices.** Falta saber qué consulta se lleva el tiempo; lo resuelve u5-24, antes de encender la IA para todos. No frena B1.
 
 ## Defectos
 

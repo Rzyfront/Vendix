@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomBytes } from 'node:crypto';
 import { ImportRetentionService } from 'src/domains/store/imports/cleanup/import-retention.service';
 import { excel, filasProducto, hojaProductos } from './archivos';
 import { cortarCarga } from './corte';
@@ -108,14 +109,19 @@ describe('B1 · retención', () => {
   });
 
   it('R04 · un nombre de persona en un encabezado, una celda y un error no queda en ninguna tabla `import_*`', async () => {
+    // Nombres propios de esta corrida: la búsqueda mira la base entera y los
+    // borradores de una corrida anterior aún conservan los suyos.
+    const sufijo = [...randomBytes(6)].map((x) => String.fromCharCode(97 + (x % 26))).join('');
+    const dairon = `Dairon${sufijo}`;
+    const rosalba = `Rosalba${sufijo}`;
     const t = await crearTienda(e);
     const imp = await new Importacion(e, t).crear();
     await imp.subir(await excel('cartera.xlsx', [
       hojaProductos(
-        [['FU-1', 'Arroz', 4_500, 3_000, 5, '100'], ['FU-2', 'Rosalba Quiñonero', 'Rosalba Quiñonero', 3_000, 'Rosalba', '200'], ['FU-3', 'Panela', 2_000, 900, 3, '300']],
-        ['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', 'Saldo Dairon'],
+        [['FU-1', 'Arroz', 4_500, 3_000, 5, '100'], ['FU-2', `${rosalba} Quiñonero`, `${rosalba} Quiñonero`, 3_000, rosalba, '200'], ['FU-3', 'Panela', 2_000, 900, 3, '300']],
+        ['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', `Saldo ${dairon}`],
       ),
-      { nombre: 'Clientes Dairon', filas: [['Nombre completo', 'Correo', 'Celular', 'Saldo Dairon'], ['Rosalba Quiñonero', 'no-es-correo', '30', '5'], ['Pedro Gil', 'pedro@gil.test', '3001112299', '7']] },
+      { nombre: `Clientes ${dairon}`, filas: [['Nombre completo', 'Correo', 'Celular', `Saldo ${dairon}`], [`${rosalba} Quiñonero`, 'no-es-correo', '30', '5'], ['Pedro Gil', 'pedro@gil.test', '3001112299', '7']] },
     ]));
     await imp.analizar();
     const buscar = async (texto: string): Promise<Record<string, number>> => {
@@ -130,7 +136,7 @@ describe('B1 · retención', () => {
       }
       return hallado;
     };
-    const analizada = { dairon: await buscar('Dairon'), rosalba: await buscar('Rosalba') };
+    const analizada = { dairon: await buscar(dairon), rosalba: await buscar(rosalba) };
     // Antes de purgar SÍ está: si no, la búsqueda no probaría nada.
     expect(Object.keys(analizada.dairon).length).toBeGreaterThan(0);
     expect(Object.keys(analizada.rosalba).length).toBeGreaterThan(0);
@@ -140,9 +146,9 @@ describe('B1 · retención', () => {
       await imp.asentar();
     }
     await imp.cargar({ skip_invalid: true });
-    const cargada = { dairon: await buscar('Dairon'), rosalba: await buscar('Rosalba') };
+    const cargada = { dairon: await buscar(dairon), rosalba: await buscar(rosalba) };
     const pasada = await barrer(8);
-    const purgada = { dairon: await buscar('Dairon'), rosalba: await buscar('Rosalba') };
+    const purgada = { dairon: await buscar(dairon), rosalba: await buscar(rosalba) };
     anotarEvidencia('R04', { analizada, cargada, purgada, pasada });
     expect(pasada.errors).toEqual([]);
     expect(purgada).toEqual({ dairon: {}, rosalba: {} });

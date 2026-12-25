@@ -55,6 +55,54 @@ describe('B1 · mediciones de búsqueda', () => {
     }
   }, 5_400_000);
 
+  /**
+   * ¿Arreglan el tiempo unos índices por expresión? Las mismas expresiones que
+   * escribe `match/import-existing.reader.ts`: con un `OR`, basta que a una le
+   * falte el índice para que Postgres recorra toda la tabla.
+   */
+  it('M5b · la vista previa con 50.000 clientes y proveedores, con índices y sin ellos', async () => {
+    const letras = (c: string) => `regexp_replace(lower(normalize(${c}, NFD)), '[^a-z0-9]', '', 'g')`;
+    const limpio = (c: string) => `lower(btrim(${c}))`;
+    const documento = (c: string) => [
+      `regexp_replace(lower(coalesce(${c}, '')), '[^0-9a-z]', '', 'g')`,
+      `regexp_replace(regexp_replace(lower(coalesce(${c}, '')), '-\\s*[0-9]\\s*$', ''), '[^0-9a-z]', '', 'g')`,
+    ];
+    const completo = `coalesce(first_name, '') || ' ' || coalesce(last_name, '')`;
+    const indices: [string, string[]][] = [
+      ['users', [letras(completo), letras('legal_name'), limpio(completo), limpio('legal_name'), ...documento('document_number'), limpio('email')]],
+      ['suppliers', [letras('name'), limpio('name'), limpio('code'), ...documento('tax_id')]],
+    ];
+    const t = await crearTienda(e);
+    await llenar(t, 50_000);
+    const medir = async (prefijo: string): Promise<Record<string, number>> => {
+      const ms: Record<string, number> = {};
+      for (const tipo of ['clientes', 'proveedores'] as const) {
+        const imp = await new Importacion(e, t).crear();
+        await imp.subir(excelGrande(`${tipo}.xlsx`, [{ nombre: tipo === 'clientes' ? 'Clientes' : 'Proveedores', tipo, filas: 2_000, prefijo }]));
+        await imp.analizar();
+        ms[tipo] = Math.round(imp.tiempos.analizar);
+      }
+      return ms;
+    };
+    const sin = await medir('SI');
+    const creados: string[] = [];
+    try {
+      for (const [tabla, expresiones] of indices) {
+        for (const [i, x] of expresiones.entries()) {
+          const nombre = `b1_prueba_${tabla}_${i}`;
+          await e.sql.query(`CREATE INDEX ${nombre} ON ${tabla} (organization_id, (${x}))`);
+          creados.push(nombre);
+        }
+      }
+      await e.sql.query('ANALYZE users, suppliers');
+      const con = await medir('CI');
+      anotarEvidencia('M5b', { filas: 2_000, previos: 50_000, sin_indices_ms: sin, con_indices_ms: con, indices });
+      expect(Object.keys(con)).toEqual(['clientes', 'proveedores']);
+    } finally {
+      for (const nombre of creados) await e.sql.query(`DROP INDEX ${nombre}`);
+    }
+  }, 900_000);
+
   it('M6 · «Continuar» con 50.000 ítems previos en la organización', async () => {
     for (const previos of [0, 50_000]) {
       const t = await crearTienda(e);
