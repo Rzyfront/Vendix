@@ -56,10 +56,18 @@ export const DOCUMENT_DOUBT_CODES = {
   other_total: 'document_total_unexplained',
   /** Several invoices read together: nobody can tell whose total it is. */
   unassigned_total: 'document_total_unassigned',
+  /** «Total cartera»: named like a total, but not as the one of the document. */
+  unknown_total: 'document_total_unrecognized',
+  /** A printed total and no lines with a value to compare it with. */
+  unchecked_total: 'document_total_unchecked',
 } as const;
 
 const OTHER_TOTAL_MESSAGE = 'Este total no se explica con las líneas del documento: revísalo';
 const UNASSIGNED_TOTAL_MESSAGE = 'Se leyeron varias facturas juntas y no se sabe de cuál es este total: revisa sus líneas';
+
+const UNKNOWN_TOTAL_MESSAGE = 'Parece un total, pero no sabemos de qué: no se comparó con las líneas, revísalo';
+const UNCHECKED_TOTAL_MESSAGE = 'Este total no se pudo comparar con las líneas: revísalo';
+const MAYBE_TOTAL_MESSAGE = 'Puede ser un total del documento, no una línea: si lo es, exclúyela para no cargarla';
 
 const ISSUE_MESSAGES: Readonly<Record<NormalizeCellIssue, string>> = {
   invalid_number: 'No se entiende como número',
@@ -168,43 +176,90 @@ const round = (value: number): number => Math.round(value * 100) / 100;
 /** A difference the rounding of the document explains: up to $1, less on small totals. */
 const tolerance = (total: number): number => Math.min(1, Math.max(0.01, Math.abs(total) * 0.001));
 
+const near = (a: number, b: number): boolean => Math.abs(a - b) <= tolerance(b) + 1e-6;
+
 // ─── Labels of a total ──────────────────────────────────────────────────────
 
 type SummaryKind = 'total' | 'subtotal' | 'count' | ImportDocumentAdjustmentKind;
 
 const SUMMARY_LABELS: readonly [SummaryKind, RegExp][] = [
-  ['count', /^(total|numero|cantidad)( de)? (unidades|items|articulos|lineas|productos|registros|piezas|cajas)$/],
-  ['subtotal', /^(sub ?total( general)?|(total|valor) bruto|base gravable|total (antes de|sin) (iva|impuestos?))$/],
+  [
+    'count',
+    /^(total|numero|cantidad|cant)( total)?( de)? (unidades|unds?|cantidad(es)?|items?|articulos|lineas|productos|referencias|registros|piezas|cajas|bultos|paquetes|kilos|kg|peso)$/,
+  ],
+  ['subtotal', /^(sub ?total( general)?|(total|valor) bruto|base gravable|((valor|gran) )?(total|neto)( \w+)? (antes de|sin) (iva|impuestos?))$/],
   ['tax', /^((total|valor|vr) )?(iva|inc|impuestos?|impoconsumo|impuesto al consumo|ibua|icui)$/],
   ['discount', /^((total|valor|vr) )?(descuentos?|dcto|dto)( comercial(es)?)?$/],
   ['freight', /^((total|valor|vr) )?(fletes?|transporte|envio|domicilio)$/],
   ['charge', /^((total|valor|vr) )?(propinas?( (voluntaria|sugerida|incluida))?|servicio( voluntario)?|(cargo|recargo)( por| de)?( servicio| financiero)?|(otros )?cargos|recargos|seguro|empaques?|bolsas?)$/],
   ['withholding', /^((total|valor|vr) )?(retenciones|retencion( en la fuente)?|rete ?(fuente|iva|ica)|retencion (de )?(iva|ica))$/],
-  ['total', /^((gran )?total(es)?( (general|a pagar|factura|de la factura|neto|documento|del documento|cop|pesos|con iva|iva incluido))?|(neto|valor) a pagar|valor (total|neto)|importe total)$/],
 ];
+
+/** «con IVA», «IVA incluido»: says how the total was made, not that it is another figure. */
+const TAX_INCLUDED = /\b(con|mas|incluidos?|incluye|incl) (el )?(iva|impuestos?)\b|\b(iva|impuestos?) (incluidos?|incl)\b/g;
+/** Words that name an amount. */
+const AMOUNT_WORDS = new Set('gran total totales neto valor vr vlr v monto importe precio costo suma'.split(' '));
+/** Words around them that still speak of the whole document. */
+const DOCUMENT_WORDS = new Set(
+  (
+    'a al de del el en la las los por general final pagar cancelar facturado factura facturas venta ventas compra compras documento doc remision ' +
+    'cuenta cobro recibo tiquete ticket orden pedido cotizacion operacion electronica no nro cop peso pesos colombianos moneda legal corriente m cte mcte'
+  ).split(' '),
+);
+const PAYABLE = /\b(pagar|cancelar)\b/;
+
+const labelKey = (label: string): string =>
+  headerKey(label.replace(/\d+(?:[.,]\d+)?\s*%/g, ' ')).replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
+
+/**
+ * «Valor total neto a pagar COP»: each document names its total its own way,
+ * so it is recognized by its words, whatever their order. One word that is
+ * not of the document («Total cartera», «Total papelería») and it is not.
+ */
+function namesTotal(key: string): boolean {
+  const words = key.replace(TAX_INCLUDED, ' ').split(' ').filter(Boolean);
+  if (!words.some((w) => AMOUNT_WORDS.has(w)) || !words.every((w) => AMOUNT_WORDS.has(w) || DOCUMENT_WORDS.has(w))) return false;
+  if (words.some((w) => /^totale?s?$/.test(w) || PAYABLE.test(w))) return true;
+  return words.some((w) => /^(valor|vr|vlr|monto|importe)$/.test(w)) && words.some((w) => /^(neto|factura|facturado|documento)$/.test(w));
+}
 
 /** «IVA (19%):» → `tax`; `null` when the text does not name a total. */
 export function summaryKind(label: string): SummaryKind | null {
   if (!label || label.length > 80) return null;
-  const key = headerKey(label.replace(/\d+(?:[.,]\d+)?\s*%/g, ' ')).replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
-  return SUMMARY_LABELS.find(([, pattern]) => pattern.test(key))?.[0] ?? null;
+  const key = labelKey(label);
+  return SUMMARY_LABELS.find(([, pattern]) => pattern.test(key))?.[0] ?? (namesTotal(key) ? 'total' : null);
 }
+
+/** The total the document asks to pay, over any other it prints. */
+const isPayable = (label: string): boolean => PAYABLE.test(labelKey(label));
+
+/** Named like a total although {@link summaryKind} cannot tell of what: never passed over in silence. */
+const soundsLikeTotal = (label: string): boolean =>
+  label.length <= 80 && summaryKind(label) === null && /^((gran|valor|vr|vlr|monto|neto|importe) )?totale?s?\b|\b(pagar|cancelar)$/.test(labelKey(label));
+
+/** The same among the data of the document, where a «Valor…» is not a line. */
+const pairSoundsLikeTotal = ({ key, label }: HeaderPair): boolean =>
+  [key, label].every((text) => summaryKind(text) === null) &&
+  [key, label].some((text) => soundsLikeTotal(text) || (/^(valor|vr|vlr|monto|neto|importe)\b/.test(labelKey(text)) && !/\b(unitario|unidad)\b/.test(labelKey(text))));
 
 // ─── Columns ────────────────────────────────────────────────────────────────
 
 type ColumnRole = 'amount' | 'value' | 'price' | 'quantity' | 'tax' | 'discount' | 'code' | 'account' | 'debit' | 'credit';
 
 const ROLE_HEADERS: readonly [ColumnRole, RegExp][] = [
-  ['debit', /^(valor |total )?(debitos?|debe)$/],
-  ['credit', /^(valor |total )?(creditos?|haber)$/],
-  ['account', /^((codigo|cod|numero|no) (de )?)?(la )?cuenta( contable)?$|^(codigo )?puc$/],
+  ['debit', /^((valor|total|saldo|movimiento) )?(debitos?|debe)$/],
+  ['credit', /^((valor|total|saldo|movimiento) )?(creditos?|haber)$/],
+  ['account', /^((codigo|cod|numero|no) (de )?)?(la )?cuenta( (contable|puc))?$|^((codigo|cod) )?puc$|^(codigo|cod) contable$/],
   ['price', /^((precio|valor|vr|vlr|v|p|costo) ?(unitario|unidad|unit|uni|und|u)|precio|costo|unitario|vunit|vrunit)$/],
-  ['amount', /^(((valor|vr|vlr|precio|costo) )?(total|parcial|neto|importe)( (linea|item|bruto|neto|cop|con iva|iva incluido))?|sub ?total|importe|total (de )?(la )?linea)$/],
+  [
+    'amount',
+    /^((((valor|vr|vlr|v|precio|costo|importe) )?(total|parcial|neto|importe)|(valor|vr|vlr|total|importe) bruto)( (linea|item|bruto|neto|venta|cop))?( (con|sin|mas) (iva|impuestos?)| (iva|impuestos?) incluidos?)?|sub ?total|total (de )?(la )?linea)$/,
+  ],
   ['quantity', /^(cantidad(es)?|cant|cnt|qty|unidades|und|unds|existencias?|stock)$/],
   ['tax', /^((valor|vr|total|porcentaje|tarifa) )?(de )?(iva|impuestos?|inc|impoconsumo)$/],
   ['discount', /^((valor|vr|total|porcentaje) )?(de )?(descuentos?|dcto|dto)$/],
   ['code', /^(codigo|cod|referencia|ref|sku|item|no|n|numero|codigo de barras|ean)$/],
-  ['value', /^(valor|vr|vlr|monto)( cop)?$/],
+  ['value', /^(valor|vr|vlr|monto)( (cop|venta))?$/],
 ];
 
 const ROLE_FIELDS: Readonly<Record<string, ColumnRole>> = {
@@ -219,10 +274,15 @@ const ROLE_FIELDS: Readonly<Record<string, ColumnRole>> = {
   account_code: 'account',
 };
 
-/** Only in a table written by hand: its headers are the labels of the module. */
-const MANUAL_ROLE_FIELDS: Readonly<Record<string, ColumnRole>> = { ...ROLE_FIELDS, base_price: 'price', cost_price: 'price', stock_quantity: 'quantity' };
+/**
+ * Where the header says nothing: a table written by hand has the labels of
+ * the module, and one read without titles has «Columna 1».
+ */
+const UNTITLED_ROLE_FIELDS: Readonly<Record<string, ColumnRole>> = { ...ROLE_FIELDS, base_price: 'price', cost_price: 'price', stock_quantity: 'quantity' };
 
 type Roles = Partial<Record<ColumnRole, DocumentCheckColumn>>;
+
+const isUntitled = (column: DocumentCheckColumn): boolean => /^(columna \d+)?$/.test(headerKey(column.header));
 
 /** What a column holds, by its header alone. */
 const headerRole = (column: DocumentCheckColumn): ColumnRole | undefined => {
@@ -231,19 +291,27 @@ const headerRole = (column: DocumentCheckColumn): ColumnRole | undefined => {
 };
 
 /** What each column holds: by its header, and by the field it is mapped to when the header says nothing. */
-function rolesOf(columns: readonly DocumentCheckColumn[], fields = ROLE_FIELDS): Roles {
+function rolesOf({ columns, rows, manual }: DocumentCheckTable): Roles {
   const roles: Roles = {};
   const byHeader = new Set<string>();
   for (const column of columns) {
-    const role = headerRole(column);
+    // «Código» may be the one of an account: there the person knows better.
+    const role = column.field === 'account_code' ? 'account' : headerRole(column);
     if (!role) continue;
     byHeader.add(column.ref);
     // «Subtotal» next to «Total»: the last one is the total of the line.
     if (role === 'amount' || !roles[role]) roles[role] = column;
   }
   for (const column of columns) {
+    const fields = manual || isUntitled(column) ? UNTITLED_ROLE_FIELDS : ROLE_FIELDS;
     const role = column.field && !byHeader.has(column.ref) ? fields[column.field] : undefined;
     if (role && !roles[role]) roles[role] = column;
+  }
+  // «Código · Nombre · Débito · Crédito»: a journal when the codes are accounts.
+  if (roles.debit && roles.credit && !roles.account && roles.code) {
+    const { ref } = roles.code;
+    const codes = rows.map((row) => cellText((row.values ?? row.read)[ref])).filter((text) => /^\d/.test(text));
+    if (codes.length && codes.every((text) => /^[1-9]\d{3,}$/.test(text))) roles.account = roles.code;
   }
   return roles;
 }
@@ -255,6 +323,7 @@ interface SummaryRow {
   amount: number;
   /** Column the amount was read in. */
   column: string;
+  payable: boolean;
 }
 
 const CURRENCY = /\$|\b(?:cop|pesos)\b/i;
@@ -295,6 +364,15 @@ function summaryOf(table: DocumentCheckTable, roles: Roles, row: DocumentCheckRo
   const figures = filled.filter((c) => documentAmount(values[c.ref]) !== null);
   if (texts.length !== 1) return null;
   const label = cellText(values[texts[0].ref]);
+  const payable = isPayable(label);
+  const box = isSummaryTable(table);
+  // The label itself may be under «Código».
+  const blank = (role: ColumnRole): boolean => {
+    const ref = roles[role]?.ref;
+    return ref === undefined || ref === texts[0].ref || cellText(values[ref]) === '';
+  };
+  // Only where every line has a quantity or a price, and this row has none.
+  const apart = box || ((!!roles.quantity || !!roles.price) && blank('quantity') && blank('price') && blank('code'));
   let kind = summaryKind(label);
   let inLabel: number | null = null;
   if (!kind) {
@@ -308,22 +386,24 @@ function summaryOf(table: DocumentCheckTable, roles: Roles, row: DocumentCheckRo
   }
   if (!kind) {
     // «Total de la bodega»: a partial total. Not a line, nor the printed total.
-    if (!isTotalLine(table.columns.map((c) => cellText(values[c.ref])))) return null;
+    const named = apart && figures.length > 0 && soundsLikeTotal(label);
+    if (!named && !isTotalLine(table.columns.map((c) => cellText(values[c.ref])))) return null;
     kind = 'count';
   }
-  const blank = (role: ColumnRole): boolean => !roles[role] || cellText(values[roles[role]!.ref]) === '';
-  if (kind !== 'total' && kind !== 'subtotal' && kind !== 'count') {
-    // «Transporte» may be an expense of the list: it is a charge of the
-    // document only where every line has a quantity or a price and this has none.
-    const priced = !!roles.quantity || !!roles.price;
-    if (!isSummaryTable(table) && !(priced && blank('quantity') && blank('price') && blank('code'))) return null;
-  }
-  if (inLabel !== null) return { kind, amount: inLabel, column: texts[0].ref };
-  const box = isSummaryTable(table);
+  // «Transporte» may be an expense of the list, not a charge of the document.
+  if (kind !== 'total' && kind !== 'subtotal' && kind !== 'count' && !apart) return null;
+  if (inLabel !== null) return { kind, amount: inLabel, column: texts[0].ref, payable };
   const money = figures.filter((c) => box || isMoneyFigure(table, roles, row, c));
   const column = money.find((c) => c.ref === (roles.amount ?? roles.value)?.ref) ?? money[money.length - 1];
-  if (!column) return figures.length ? { kind: 'count', amount: documentAmount(values[figures[0].ref]) as number, column: figures[0].ref } : null;
-  return { kind, amount: documentAmount(values[column.ref]) as number, column: column.ref };
+  if (!column) return figures.length ? { kind: 'count', amount: documentAmount(values[figures[0].ref]) as number, column: figures[0].ref, payable } : null;
+  return { kind, amount: documentAmount(values[column.ref]) as number, column: column.ref, payable };
+}
+
+/** A line whose only text is «Total papelería»: an expense, or a total nobody recognized. */
+function mayBeTotal(table: DocumentCheckTable, row: DocumentCheckRow): boolean {
+  const values = row.values ?? row.read;
+  const texts = table.columns.map((c) => cellText(values[c.ref])).filter((text) => text !== '' && documentAmount(text) === null);
+  return texts.length === 1 && soundsLikeTotal(texts[0]) && table.columns.some((c) => documentAmount(values[c.ref]) !== null);
 }
 
 /**
@@ -339,7 +419,7 @@ function isSummaryTable(table: DocumentCheckTable): boolean {
     if (!texts.length) continue;
     rows++;
     const kind = summaryKind(texts[0]);
-    if (!kind) return false;
+    if (!kind && !soundsLikeTotal(texts[0])) return false;
     if (kind === 'subtotal' || kind === 'tax') totals++;
   }
   return rows > 0 && totals > 0;
@@ -427,8 +507,16 @@ const totalsOf = (header: DocumentHeader): number[] =>
     return amount === null ? [] : [amount];
   });
 
+/** What the check says of the totals of a header. */
+interface HeaderTotals {
+  check?: TotalCheck;
+  unassigned: boolean;
+  /** Figures that only count lines or units; `null` when there is nothing to compare. */
+  counts: ReadonlySet<number> | null;
+}
+
 /** Data of the header that cannot be read or explained: shown there, never blocking. */
-function headerDoubts(header: DocumentHeader, unexplained: readonly number[], unassigned: boolean): ImportDocumentCheckView['header_doubts'] {
+function headerDoubts(header: DocumentHeader, { check, unassigned, counts }: HeaderTotals): ImportDocumentCheckView['header_doubts'] {
   const out: ImportDocumentCheckView['header_doubts'] = [];
   const add = (key: string, code: NormalizeCellIssue) => out.push({ key, code, message: ISSUE_MESSAGES[code] });
   const said = [
@@ -446,10 +534,18 @@ function headerDoubts(header: DocumentHeader, unexplained: readonly number[], un
     }
   }
   for (const pair of header.assigned.has('total') ? [] : header.pairs) {
-    const amount = pairKind(pair) === 'total' ? documentAmount(pair.value) : null;
+    const amount = documentAmount(pair.value);
     if (amount === null) continue;
-    if (unassigned) out.push({ key: pair.key, code: DOCUMENT_DOUBT_CODES.unassigned_total, message: UNASSIGNED_TOTAL_MESSAGE });
-    else if (unexplained.includes(amount)) out.push({ key: pair.key, code: DOCUMENT_DOUBT_CODES.other_total, message: OTHER_TOTAL_MESSAGE });
+    const doubt = (code: string, message: string) => out.push({ key: pair.key, code, message });
+    const kind = pairKind(pair);
+    if (kind === 'total' && unassigned) doubt(DOCUMENT_DOUBT_CODES.unassigned_total, UNASSIGNED_TOTAL_MESSAGE);
+    else if (kind === 'total' && check?.unexplained.includes(amount)) doubt(DOCUMENT_DOUBT_CODES.other_total, OTHER_TOTAL_MESSAGE);
+    else if (!counts || unassigned) continue;
+    else if ((kind === 'total' || kind === 'subtotal') && !check) {
+      if (CURRENCY.test(pair.value) || !counts.has(amount)) doubt(DOCUMENT_DOUBT_CODES.unchecked_total, UNCHECKED_TOTAL_MESSAGE);
+    } else if (pairSoundsLikeTotal(pair) && !counts.has(amount) && !check?.known.some((figure) => near(figure, amount))) {
+      doubt(DOCUMENT_DOUBT_CODES.unknown_total, UNKNOWN_TOTAL_MESSAGE);
+    }
   }
   return out;
 }
@@ -521,6 +617,8 @@ interface LinesReading {
   charges: Adjustment[];
   /** Lines written by hand without what it takes to add them. */
   unvalued: number;
+  /** The smallest line with a value. */
+  least: number;
 }
 
 interface DocumentTables {
@@ -530,7 +628,7 @@ interface DocumentTables {
 }
 
 function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price'): LinesReading | null {
-  const reading: LinesReading = { sum: 0, count: 0, computed: false, charges: [], unvalued: 0 };
+  const reading: LinesReading = { sum: 0, count: 0, computed: false, charges: [], unvalued: 0, least: Infinity };
   let tax = 0;
   let discount = 0;
   const quantities = tables.some(({ table, roles }) => !table.manual && roles.quantity);
@@ -561,6 +659,7 @@ function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price'): L
       }
       reading.sum += amount;
       reading.count++;
+      if (amount > 0) reading.least = Math.min(reading.least, amount);
       const share = (column: DocumentCheckColumn | undefined, rate: boolean): number => {
         const value = cell(row, column) ?? 0;
         return rate ? (amount * value) / 100 : value;
@@ -583,13 +682,31 @@ interface TotalCheck {
   total: ImportDocumentTotalCheck;
   /** Other printed totals nothing explains. */
   unexplained: number[];
+  /** Figures already accounted for: the lines, the total, the ones of each page. */
+  known: number[];
+  /** How far the printed totals are from the lines: the reading that fits best has the least. */
+  cost: number;
 }
+
+interface PrintedTotal {
+  amount: number;
+  money: boolean;
+  /** «Total: 120», without separators or currency. */
+  bare: boolean;
+  payable: boolean;
+}
+
+/** Of several totals, in the order they are printed: the one to pay, or else the last one. */
+const finalOf = <T extends PrintedTotal>(totals: readonly T[]): T | undefined => {
+  const last = [...totals].reverse();
+  return last.find((t) => t.payable) ?? last[0];
+};
 
 /** What the document prints apart from its lines. */
 interface PrintedFigures {
   against: 'total' | 'subtotal';
-  /** In the order they are printed; the last one is the one to pay. */
-  totals: { amount: number; money: boolean }[];
+  /** In the order they are printed. */
+  totals: PrintedTotal[];
   adjustments: Adjustment[];
   /** Sum of the totals of several invoices read together. */
   several: boolean;
@@ -600,11 +717,13 @@ function printedOf(tables: readonly DocumentTables[], headers: readonly Document
   const subtotals: PrintedFigures['totals'] = [];
   const adjustments: Adjustment[] = [];
   let chosen: number | null = null;
-  const take = (kind: SummaryKind | null, amount: number | null, money: boolean): void => {
+  const take = (kind: SummaryKind | null, amount: number | null, said: Omit<PrintedTotal, 'amount'>): void => {
     if (!kind || kind === 'count' || amount === null) return;
     if (kind === 'total' || kind === 'subtotal') {
       const list = kind === 'total' ? totals : subtotals;
-      if (!list.some((t) => t.amount === amount)) list.push({ amount, money });
+      const same = list.find((t) => t.amount === amount);
+      if (same) same.payable ||= said.payable;
+      else list.push({ amount, ...said });
       return;
     }
     const next = { kind, amount: signed(kind, amount) };
@@ -613,15 +732,18 @@ function printedOf(tables: readonly DocumentTables[], headers: readonly Document
   };
   for (const header of headers) {
     chosen ??= documentAmount(header.assigned.get('total'));
-    for (const pair of header.pairs) take(pairKind(pair), documentAmount(pair.value), CURRENCY.test(pair.value));
+    for (const pair of header.pairs) {
+      const payable = isPayable(pair.key) || isPayable(pair.label);
+      take(pairKind(pair), documentAmount(pair.value), { money: CURRENCY.test(pair.value), bare: /^\d{1,3}$/.test(pair.value), payable });
+    }
   }
   for (const { table, summaries } of withRows ? tables : []) {
     for (const row of table.rows) {
       const summary = summaries.get(row.id);
-      if (summary) take(summary.kind, summary.amount, true);
+      if (summary) take(summary.kind, summary.amount, { money: true, bare: false, payable: summary.payable });
     }
   }
-  if (chosen !== null) return { against: 'total', totals: [{ amount: chosen, money: true }], adjustments, several: false };
+  if (chosen !== null) return { against: 'total', totals: [{ amount: chosen, money: true, bare: false, payable: true }], adjustments, several: false };
   if (!totals.length && !subtotals.length) return null;
   return { against: totals.length ? 'total' : 'subtotal', totals: totals.length ? totals : subtotals, adjustments, several: false };
 }
@@ -634,6 +756,19 @@ function lineTablesOf(tables: readonly DocumentTables[]): DocumentTables[] {
   const live = tables.filter(({ table }) => table.included);
   const priced = live.filter(({ table, roles }) => table.manual || roles.quantity || roles.price);
   return priced.some(({ table }) => !table.manual) ? priced : live;
+}
+
+/** Lines of each page, and what they add up to so far: a document may print them as «Total» or «Subtotal». */
+function pageFigures(tables: readonly DocumentTables[], whole: number): number[] {
+  const out: number[] = [];
+  let sum = 0;
+  for (const table of tables.length > 1 ? tables : []) {
+    const page = readLines([table], 'amount');
+    if (!page) continue;
+    sum = round(sum + page.sum);
+    out.push(page.sum, sum);
+  }
+  return out.filter((figure) => !near(figure, whole));
 }
 
 function compare(tables: readonly DocumentTables[], printed: PrintedFigures | null): TotalCheck | null {
@@ -661,18 +796,40 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
     return null;
   };
   // A header and its last row may print two totals («Total», «Neto a pagar»).
-  const checked = [...printed.totals].reverse().map((t) => ({ ...t, check: balance(t.amount) }));
-  const found = checked.find((t) => t.check)?.check;
-  // «Total: 24» of 24 lines or units is a count, not a value.
+  const checked = printed.totals.map((t) => ({ ...t, check: balance(t.amount) }));
+  // «Total: 24» of 24 lines or units is a count, not a value; neither is a
+  // «120» below any of the lines.
   const counts = countsOf(lineTables);
-  const left = checked.filter((t) => !t.check && (t.money || !counts.has(t.amount)));
-  if (found) return { tables, total: found, unexplained: left.map((t) => t.amount) };
-  if (!left.length) return null;
+  const least = Math.min(...readings.map((r) => r.least));
+  const isCount = (t: PrintedTotal) => !t.money && (counts.has(t.amount) || (t.bare && readings[0].count > 1 && t.amount < least));
+  const unmatched = checked.filter((t) => !t.check && !isCount(t));
+  const pages = pageFigures(lineTables, readings[0].sum);
+  const whole = unmatched.filter((t) => t.payable || !pages.some((figure) => near(figure, t.amount)));
+  const result = (total: ImportDocumentTotalCheck, others: readonly PrintedTotal[]): TotalCheck => ({
+    tables,
+    total,
+    unexplained: total.balanced ? others.map((t) => t.amount) : [],
+    known: [total.printed, total.lines, total.expected, ...pages, ...checked.flatMap((t) => (t.check ? [t.amount] : []))],
+    cost: others.reduce((sum, t) => sum + Math.abs(t.amount - total.expected), 0),
+  });
+
+  const found = finalOf(checked.filter((t) => t.check));
+  const last = finalOf(whole);
+  // «Total compra» before its VAT is the subtotal of the «Total a pagar» that
+  // comes after: with charges printed, that one has to be explained.
+  const isGoods =
+    !!found && !!last && against === 'total' && adjustments.length > 0 && !found.check!.adjustments.length && (last.payable || (!found.payable && checked.indexOf(last) > checked.indexOf(found)));
+  if (found && !isGoods) return result(found.check!, whole);
+  // Pages with a total each and none of the document: only their own lines can
+  // tell. If those do not, the last one is what there is to compare.
+  const pending = whole.length ? whole : unmatched;
+  const main = finalOf(pending);
+  if (!main) return null;
   // Nothing explains it: the difference is told by the closest reading.
   const total = readings
-    .flatMap((reading) => [[], mainCharges(known(reading))].map((charges) => totalCheck(against, left[0].amount, reading, charges, false, several)))
+    .flatMap((reading) => [[], mainCharges(known(reading))].map((charges) => totalCheck(against, main.amount, reading, charges, false, several)))
     .reduce((best, next) => (Math.abs(next.difference) < Math.abs(best.difference) ? next : best));
-  return { tables, total, unexplained: [] };
+  return result(total, pending);
 }
 
 /** How many lines there are and how many units they add up to. */
@@ -693,7 +850,7 @@ function countsOf(tables: readonly DocumentTables[]): Set<number> {
 function severalPrinted(parts: readonly PrintedFigures[]): PrintedFigures {
   return {
     against: 'total',
-    totals: [{ amount: round(parts.reduce((sum, p) => sum + p.totals[p.totals.length - 1].amount, 0)), money: true }],
+    totals: [{ amount: round(parts.reduce((sum, p) => sum + (finalOf(p.totals)?.amount ?? 0), 0)), money: true, bare: false, payable: true }],
     adjustments: parts.flatMap((p) => p.adjustments),
     several: true,
   };
@@ -747,12 +904,21 @@ function checkTotals(tables: readonly DocumentTables[]): { checks: TotalCheck[];
     }
   }
 
+  if (!certain) {
+    // Pages of one invoice, or receipts without a number: only the figures tell.
+    // The lines go with the totals they are closest to, so an invoice is not
+    // compared page by page with a difference that is not the one it has.
+    const costOf = (way: readonly TotalCheck[]) => way.reduce((sum, check) => sum + check.cost, 0);
+    const fits = (way: readonly TotalCheck[]) =>
+      way.every(isBalanced) || (!!joined && way.length > 1 && way.every((check) => check.total.against === way[0].total.against));
+    const best = ways.filter(fits).sort((a, b) => costOf(a) - costOf(b))[0];
+    return best && (!joined || costOf(best) < joined.cost) ? { checks: best, unassigned: false } : joinedOnly;
+  }
   const whole = ways.find((way) => way.every(isBalanced));
   if (whole) return { checks: whole, unassigned: false };
   // Some invoice is right by itself: the others are really the wrong ones.
   const partial = ways.find((way) => way.some(isBalanced));
   if (partial) return { checks: partial, unassigned: false };
-  if (!certain) return joinedOnly;
   const together = ways.find((way) => way.length === 1);
   if (together) return { checks: together, unassigned: false };
   return joined && isBalanced(joined) ? joinedOnly : { checks: [], unassigned: true };
@@ -800,7 +966,12 @@ export function documentTotalDigest(total: ImportDocumentTotalCheck): string {
 
 // ─── Debits and credits ─────────────────────────────────────────────────────
 
-/** Entries of a journal: sum of debits = sum of credits. A bank statement (no account column) never balances. */
+/**
+ * Entries of a journal: sum of debits = sum of credits. A bank statement (no
+ * account column) never balances. It is told here and asked nowhere: keeping
+ * an entry that does not balance out of the books is up to the accounting
+ * targets, entry by entry (§6.3).
+ */
 function checkDebitCredit(tables: readonly DocumentTables[]): ImportDocumentCheckView['debit_credit'] | null {
   let [debit, credit, rows] = [0, 0, 0];
   for (const { table, roles, summaries } of tables) {
@@ -923,7 +1094,7 @@ function misreadFigures(table: DocumentCheckTable, roles: Roles, row: DocumentCh
 export function validateDocumentExtraction(tables: readonly DocumentCheckTable[]): DocumentCheckResult {
   const result: DocumentCheckResult = { rows: new Map(), tables: new Map(), totals: [] };
   const read = tables.map((table): DocumentTables => {
-    const roles = rolesOf(table.columns, table.manual ? MANUAL_ROLE_FIELDS : ROLE_FIELDS);
+    const roles = rolesOf(table);
     const summaries = new Map<string, SummaryRow>();
     for (const row of table.rows) {
       const summary = summaryOf(table, roles, row);
@@ -941,6 +1112,9 @@ export function validateDocumentExtraction(tables: readonly DocumentCheckTable[]
     // A journal prints the totals of two columns, not the one of an invoice.
     const journal = !!debitCredit || documents.some(({ roles }) => roles.debit && roles.credit);
     const { checks, unassigned } = journal ? { checks: [], unassigned: false } : checkTotals(documents);
+    // Without lines with a value nothing was compared, unless they were left out.
+    const lines = journal ? [] : documents.filter(({ table, summaries }) => table.included && table.rows.some((row) => !row.excluded && row.values && !summaries.has(row.id)));
+    const counts = lines.length ? countsOf(lines) : null;
     for (const { tables: mine, total } of checks) result.totals.push({ table_ids: mine.map(({ table }) => table.id), total });
 
     for (const { table, roles, summaries } of documents) {
@@ -962,7 +1136,7 @@ export function validateDocumentExtraction(tables: readonly DocumentCheckTable[]
       result.tables.set(table.id, {
         doubtful_rows: doubtful,
         empty_columns: live.length ? table.columns.filter((c) => live.every((row) => cellText(row.values![c.ref]) === '')).map((c) => c.ref) : [],
-        header_doubts: headerDoubts(readHeader(table.header), unexplained, unassigned),
+        header_doubts: headerDoubts(readHeader(table.header), { check, unassigned, counts }),
         ...(total ? { total } : {}),
         ...(debitCredit ? { debit_credit: debitCredit } : {}),
       });
@@ -1011,6 +1185,7 @@ function rowDoubts(
     return doubts;
   }
   for (const doubt of [...issues, ...misreadFigures(table, roles, row)]) add(doubt);
+  if (mayBeTotal(table, row)) add({ column: null, code: DOCUMENT_DOUBT_CODES.unknown_total, message: MAYBE_TOTAL_MESSAGE });
   if (twin) {
     const where = twin.page === row.page ? '' : ` de la pág. ${twin.page}`;
     add({ column: null, code: DOCUMENT_DOUBT_CODES.duplicate, message: `Parece repetida: es igual a la fila ${twin.row_number}${where}` });
