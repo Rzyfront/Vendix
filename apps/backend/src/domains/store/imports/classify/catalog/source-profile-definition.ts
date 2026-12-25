@@ -50,6 +50,8 @@ export interface SourceProfileColumnDefinition {
   semantic: ImportSemanticType;
   /** `document` columns: which document the system writes there. */
   document_kind?: Exclude<ImportDocumentKind, 'mixed'>;
+  /** Without a field: header whose field it takes when that column comes empty («Celular» for «Teléfono 1»). */
+  stands_in_for?: string;
 }
 
 /** One sheet (or CSV) of an export. */
@@ -137,6 +139,12 @@ export function definitionProblems(definition: SourceProfileDefinition): string[
       if (column.document_kind && column.semantic !== 'document')
         problems.push(`sheet ${i}: document_kind on a non-document column "${column.header}"`);
     }
+    for (const column of sheet.columns) {
+      if (!column.stands_in_for) continue;
+      const main = sheet.columns.find((c) => headerKey(c.header) === headerKey(column.stands_in_for!));
+      if (column.field || !main?.field)
+        problems.push(`sheet ${i}: "${column.header}" cannot stand in for "${column.stands_in_for}"`);
+    }
     for (const header of [...sheet.required_headers, ...(sheet.any_headers ?? [])]) {
       if (!keys.has(headerKey(header)))
         problems.push(`sheet ${i}: signature header "${header}" is not a declared column`);
@@ -177,6 +185,9 @@ export function compileSourceProfile(definition: SourceProfileDefinition): Sourc
         columns: Object.fromEntries(
           sheet.columns.map((c) => [c.header, c.field ?? IMPORT_IGNORE_COLUMN]),
         ),
+        ...(sheet.columns.some((c) => c.stands_in_for)
+          ? { stand_ins: Object.fromEntries(sheet.columns.flatMap((c) => (c.stands_in_for ? [[c.header, c.stands_in_for]] : []))) }
+          : {}),
         formats: { ...definition.formats },
       }),
     ),

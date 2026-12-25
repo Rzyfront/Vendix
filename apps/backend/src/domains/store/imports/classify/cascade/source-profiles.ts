@@ -40,6 +40,8 @@ export interface SourceProfileSheet {
    * `IMPORT_IGNORE_COLUMN`: R settles it as «No importar esta columna».
    */
   columns?: Readonly<Record<string, string>>;
+  /** Column → the one it replaces when that one comes empty in the whole table (compared with `headerKey`). */
+  stand_ins?: Readonly<Record<string, string>>;
   /** Formats of the export, applied as rule `format` ops (never AI). */
   formats?: {
     date_order?: 'dmy' | 'mdy' | 'ymd';
