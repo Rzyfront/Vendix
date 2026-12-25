@@ -69,7 +69,7 @@ export class SlowRequestsComponent {
       .slice(0, 20)
       .map((r) => ({
         ...r,
-        endpoint: `${r.method} ${r.path}`,
+        endpoint: `${r.method} ${r.path}${r.aborted ? ' (abandonada)' : ''}`,
         time: new Date(r.timestamp).toLocaleTimeString('es-CO'),
         cause: slowRequestCause(r),
       })),
