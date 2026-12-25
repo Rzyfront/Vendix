@@ -19,6 +19,7 @@ import {
   type ImportExistingHooks,
   type ImportMatchRow,
 } from '../match/import-existing.types';
+import type { ImportTargetHandler } from '../contracts/import-target-handler.types';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
@@ -61,7 +62,7 @@ import {
 } from './staging.types';
 
 /** Minimal handler surface the validation needs (registry entries, F0 or v2). */
-interface ValidatingHandler {
+interface ValidatingHandler extends Pick<ImportTargetHandler, 'decisionKinds' | 'decisionCards' | 'documentTables'> {
   matchKeys: readonly (readonly string[])[];
   fields?: readonly FieldSpec[];
   validateRows(
@@ -201,7 +202,14 @@ export class ImportStagingValidationService {
    */
   async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
     const table = await this.validateTable(run, tableId, checkpoint);
+    await this.revalidateDocument(run, table, checkpoint);
     await this.revalidateStockSheets(run, table, checkpoint);
+  }
+
+  /** The other pages of the document of `table` (u4-07): what they say depends on this one. */
+  private async revalidateDocument(run: StagingRunRecord, table: StagingTableRecord, checkpoint?: () => Promise<void>): Promise<void> {
+    const pages = await this.handlerOf(table)?.documentTables?.({ table_id: table.id.toString(), run_id: run.id });
+    for (const id of pages ?? []) await this.validateTable(run, BigInt(id), checkpoint);
   }
 
   /** {@link revalidateTable} without the stock sheets that depend on the table. */
@@ -212,6 +220,8 @@ export class ImportStagingValidationService {
     await this.forEachPage(ctx, async (rows) => {
       await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
     });
+
+    await this.syncHandlerCards(ctx);
 
     // 2. In-file duplicates of the whole table (GROUP BY match_key).
     const groups = ctx.handler ? await this.repo.duplicateGroups(ctx.tenant, run.id, tableId) : [];
@@ -254,6 +264,10 @@ export class ImportStagingValidationService {
   async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[]): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
+    if (ctx.handler?.decisionCards) {
+      await this.revalidateTable(run, tableId);
+      return;
+    }
     // What the rows said before the edit also decided the ones with their name.
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
@@ -322,6 +336,24 @@ export class ImportStagingValidationService {
       if (!isStagingTableReplaced(table)) await this.syncLocationCard(await this.contextOf(run, table.id));
     }
     await this.revalidateStockSheets(run, null);
+  }
+
+  /**
+   * Cards the handler of the table asks for by itself (`decisionCards`), over
+   * the rows already projected: opened or refreshed, and closed when it no
+   * longer asks. Before `validateRows`, so an answer that is no longer offered
+   * never reaches the rows.
+   */
+  private async syncHandlerCards(ctx: TableValidationContext): Promise<void> {
+    const { run, table, handler } = ctx;
+    if (!handler?.decisionCards) return;
+    const cards = await handler.decisionCards({ table_id: table.id.toString(), run_id: run.id });
+    for (const kind of handler.decisionKinds ?? []) {
+      const card = cards.find((c) => c.kind === kind);
+      if (card) await this.decisions.ensure(run, { ...card, table_id: table.id });
+      else await this.decisions.obsolete(run.id, table.id, kind);
+    }
+    ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
   }
 
   /** {@link revalidateRows} without the homonyms of the file; returns the ids it validated. */

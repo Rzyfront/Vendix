@@ -2957,6 +2957,8 @@ El contador de la barra y «Necesitamos N decisiones» cuentan solo las `open`. 
 | `movement` (tabla de Stock o Ajustes) | «¿Qué hacemos con estas cantidades?» · Stock inicial: crea tu inventario desde cero · Conteo: reemplaza tu stock por esta cantidad · Ajuste: suma o resta al stock que ya tienes. Mismo valor que «Qué hacer» | Alto | §5 |
 | `column_movement` (cantidad en Productos) | «¿Qué hacemos con la columna «Cantidad»?» · Stock inicial · Conteo · Ajuste · No es stock: no importar esta columna. Se guarda por columna | Alto | §5, §10.3 |
 | `location` | Varias bodegas y sin columna de bodega: «¿A qué bodega entra este stock?» · `app-selector` con las bodegas | Alto | §5 |
+| `supplier` | Factura de proveedor (u4-07): «¿Quién es el proveedor de esta factura?» · Crear «<nombre>» (con NIT y permiso de crear proveedores) · los proveedores activos de la tienda, primero los que se parecen. Solo aparece si el NIT no está y el nombre no basta | Bajo, sin preselección | §5.3.3 |
+| `purchase_lines` | Factura de proveedor (u4-07): «N líneas no están en tu catálogo» · Cargar la orden sin esas líneas. La otra salida es corregir el SKU o crear el producto; al quedar todas cotejadas, la tarjeta se cierra | Bajo, sin preselección | §5.3.3 |
 | `duplicate` | «7 SKU se repiten en el archivo» · Quedarme con la última (sugerida) · Quedarme con la primera · Revisarlas una por una (abre el filtro) | Bajo | §3.1, §5 |
 | `price_change` | «32 precios cambian más de la mitad» · Aplicar · Revisarlos uno por uno · No actualizar precios. No fuerza el enlace de Vex (D13) | Bajo, sin preselección | §5.5 |
 | `row_limit` | Bloqueante. «No pudimos dividir tu archivo: <motivo del servidor>» · «Subir versión reducida» (`refresh-cw`) · «Descartar importación» | — | §12.1 |
