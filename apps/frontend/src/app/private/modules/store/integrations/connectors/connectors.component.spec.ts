@@ -1,0 +1,118 @@
+import { provideZonelessChangeDetection } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+import { Observable, of, throwError } from 'rxjs';
+
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { ToastService } from '../../../../../shared/components';
+import { SETTINGS_ENTRIES } from '../../settings/center/settings-catalog';
+import type { WhatsappChannel } from '../channels/channels.interface';
+import { ChannelsService } from '../channels/channels.service';
+import { FacebookSdkService } from '../channels/facebook-sdk.service';
+import type { MessagingChannels } from '../channels/messaging-channels/messaging-channels.interface';
+import { MessagingChannelsService } from '../channels/messaging-channels/messaging-channels.service';
+import { ConnectorsComponent } from './connectors.component';
+import { CONNECTORS, requestedConnector, whatsappConnectionState } from './connectors.list';
+
+const WHATSAPP: WhatsappChannel = {
+  connected: true,
+  status: 'connected',
+  provider: 'meta',
+  channel_type: 'whatsapp',
+  phone_number_id: '1',
+  registration_status: 'registered',
+};
+
+const base = { id: 1, provider: 'x', status: 'connected', connected_at: null, disconnected_at: null, updated_at: '' };
+const MESSAGING: MessagingChannels = {
+  sms: {
+    ...base,
+    channel_type: 'sms',
+    enabled: true,
+    sender_id: null,
+    spend: { currency: 'USD', period_start: '2026-12-01', limit: 20, used: 20, remaining: 0 },
+  },
+  email: null,
+};
+
+describe('Conectores (QUI-1384)', () => {
+  let whatsappApi: jasmine.SpyObj<ChannelsService>;
+  let messagingApi: jasmine.SpyObj<MessagingChannelsService>;
+
+  async function mount(
+    url = '/',
+    whatsapp: Observable<WhatsappChannel> = of(WHATSAPP),
+  ): Promise<ComponentFixture<ConnectorsComponent>> {
+    whatsappApi = jasmine.createSpyObj<ChannelsService>('ChannelsService', ['getMetaReadiness', 'getWhatsappChannel']);
+    whatsappApi.getMetaReadiness.and.returnValue(of({ status: 'approved', can_start_signup: true } as never));
+    whatsappApi.getWhatsappChannel.and.returnValue(whatsapp);
+    messagingApi = jasmine.createSpyObj<MessagingChannelsService>('MessagingChannelsService', ['list']);
+    messagingApi.list.and.returnValue(of(MESSAGING));
+    TestBed.configureTestingModule({
+      imports: [ConnectorsComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([{ path: '**', children: [] }]),
+        { provide: ChannelsService, useValue: whatsappApi },
+        { provide: MessagingChannelsService, useValue: messagingApi },
+        { provide: FacebookSdkService, useValue: {} },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
+        { provide: AuthFacade, useValue: { hasPermission: () => true, isOwner: () => true } },
+      ],
+    });
+    await TestBed.inject(Router).navigateByUrl(url);
+    const fixture = TestBed.createComponent(ConnectorsComponent);
+    await fixture.whenStable();
+    return fixture;
+  }
+
+  const find = (f: ComponentFixture<unknown>, id: string) =>
+    (f.nativeElement as HTMLElement).querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+
+  it('se llama «Conectores» y cada conexión muestra su estado', async () => {
+    const f = await mount();
+    expect((f.nativeElement as HTMLElement).textContent).toContain('Conectores');
+    expect(find(f, 'connector-whatsapp').textContent).toContain('Conectada');
+    // The monthly cap is used up: SMS are paused.
+    expect(find(f, 'connector-mensajes').textContent).toContain('Con problema');
+    expect(find(f, 'connector-correo').textContent).toContain('Sin conectar');
+  });
+
+  it('si no se pudo consultar, no dice que está sin conectar', async () => {
+    const f = await mount('/', throwError(() => new Error('network down')));
+    expect(find(f, 'connector-whatsapp').textContent).toContain('No se pudo consultar');
+  });
+
+  it('cambiar de tipo muestra solo el suyo y no vuelve a cargar los demás', async () => {
+    const f = await mount();
+    expect(find(f, 'panel-messaging').classList).toContain('hidden');
+    find(f, 'connector-correo').click();
+    await f.whenStable();
+    expect(find(f, 'panel-whatsapp').classList).toContain('hidden');
+    expect(find(f, 'panel-messaging').classList).not.toContain('hidden');
+    expect(find(f, 'connector-correo').getAttribute('aria-current')).toBe('true');
+    expect(TestBed.inject(Router).url).toBe('/?tipo=correo');
+    expect(whatsappApi.getWhatsappChannel).toHaveBeenCalledTimes(1);
+    expect(messagingApi.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('el buscador de Configuración abre el tipo que se buscó', async () => {
+    const f = await mount('/?ajuste=conector-mensajes');
+    expect(find(f, 'connector-mensajes').getAttribute('aria-current')).toBe('true');
+    const settings = SETTINGS_ENTRIES.filter(({ group }) => group.id === 'conexiones').map(({ id }) => id);
+    expect(settings).toEqual(CONNECTORS.map(({ settingId }) => settingId));
+  });
+
+  it('una dirección sin tipo, o con uno que no existe, abre WhatsApp', () => {
+    expect(requestedConnector(null, null)).toBe('whatsapp');
+    expect(requestedConnector('otro', null)).toBe('whatsapp');
+  });
+
+  it('WhatsApp: sin registrar o desconectado por Meta es un problema; desconectado a mano, no', () => {
+    expect(whatsappConnectionState({ ...WHATSAPP, registration_status: 'failed' })).toBe('problem');
+    expect(whatsappConnectionState({ ...WHATSAPP, registration_status: 'not_required' })).toBe('connected');
+    const off = { ...WHATSAPP, connected: false, status: 'disconnected' };
+    expect(whatsappConnectionState({ ...off, last_error: 'Meta desvinculó el número' })).toBe('problem');
+    expect(whatsappConnectionState(off)).toBe('disconnected');
+  });
+});

@@ -620,7 +620,7 @@ export class NotificationsEventsListener {
       event.store_id,
       'crm_sms_spend_limit_reached',
       'Tope de SMS alcanzado',
-      `Los SMS de este mes se pausaron: se usaron ${event.used} USD (${limit}). Sube el tope en Integraciones → Canales para seguir enviando.`,
+      `Los SMS de este mes se pausaron: se usaron ${event.used} USD (${limit}). Sube el tope en Configuración → Conectores → Mensajes (SMS) para seguir enviando.`,
       {
         channel_id: event.channel_id,
         period_start: event.period_start,

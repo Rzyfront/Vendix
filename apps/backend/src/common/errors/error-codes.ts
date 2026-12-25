@@ -11313,7 +11313,7 @@ export const ErrorCodes = {
     code: 'CRM_SMS_SPEND_LIMIT',
     httpStatus: 409,
     devMessage:
-      'La tienda alcanzó su tope mensual de SMS. Sube el tope en Integraciones → Canales o espera al próximo mes.',
+      'La tienda alcanzó su tope mensual de SMS. Sube el tope en Configuración → Conectores → Mensajes (SMS) o espera al próximo mes.',
   },
 
   // Correos enviados a clientes (QUI-1198). 404 tanto si el correo o el

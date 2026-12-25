@@ -11,6 +11,13 @@ describe('Buscador de Configuración', () => {
     expect(ids('WhatsApp')).toContain('pedido-whatsapp');
   });
 
+  it('Conectores se encuentra por su nombre y por el anterior, «Canales» (QUI-1384)', () => {
+    expect(ids('conectores')[0]).toBe('canales');
+    expect(ids('canales')[0]).toBe('canales');
+    expect(ids('sms')).toEqual(['conector-mensajes']);
+    expect(ids('correo')).toEqual(jasmine.arrayContaining(['conector-correo', 'correo-bandeja']));
+  });
+
   it('ignora tildes, mayúsculas y plurales', () => {
     expect(ids('NÓMINA')).toEqual(ids('nomina'));
     expect(ids('nomina')).toContain('ajustes-nomina');

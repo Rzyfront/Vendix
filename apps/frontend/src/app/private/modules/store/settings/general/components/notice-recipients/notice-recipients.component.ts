@@ -177,7 +177,7 @@ const KINDS: { value: NewKind; label: string }[] = [
               <p class="text-sm text-text-primary" role="status">{{ whatsappText() }}</p>
               <div class="flex flex-wrap items-center gap-3">
                 @if (v.whatsapp.state === 'not_connected') {
-                  <a class="text-sm font-medium text-primary hover:underline" routerLink="/admin/integrations/channels">
+                  <a class="text-sm font-medium text-primary hover:underline" routerLink="/admin/integrations/connectors">
                     Conectar WhatsApp
                   </a>
                 } @else if (v.whatsapp.state !== 'in_review' && canPrepare()) {

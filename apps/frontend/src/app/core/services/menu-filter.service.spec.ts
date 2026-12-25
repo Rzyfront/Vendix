@@ -2222,7 +2222,7 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
   };
   /**
    * Same user after the admin switched «Configuración» off: the editor
-   * cascades the parent onto its children, but «Canales»
+   * cascades the parent onto its children, but «Conectores»
    * (`marketing_social_sales`, a Marketing key) stays on and «Agentes IA»
    * (`settings_ai_agents`) is not in the editor at all.
    */
@@ -2300,7 +2300,7 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     setUserPanel(allowed);
     expect(await labels()).toEqual(['Analíticas', 'Configuración']);
     expect(await childLabels('Configuración')).toEqual(
-      jasmine.arrayContaining(['General', 'Usuarios', 'Seguridad', 'Canales', 'Agentes IA']),
+      jasmine.arrayContaining(['General', 'Usuarios', 'Seguridad', 'Conectores', 'Agentes IA']),
     );
   });
 
@@ -2334,7 +2334,7 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       '/admin/settings/general',
       '/admin/settings/users',
       '/admin/settings/ai-agents',
-      '/admin/integrations/channels',
+      '/admin/integrations/connectors',
       '/admin/settings/users?tab=roles',
     ]) {
       expect(service.closedByOptOutPanel(url, tree())).withContext(url).toBeTrue();
