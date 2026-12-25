@@ -37,6 +37,7 @@ import {
   PosCashRegisterService,
   CashRegister,
   CashRegisterSession,
+  cashDifferenceWord,
 } from '../pos/services/pos-cash-register.service';
 import {
   PosSessionDetailModalComponent,
@@ -114,7 +115,8 @@ const SESSIONS_PAGE_SIZE = 50;
         <app-stats
           title="Diferencia Total"
           [value]="total_difference_display()"
-          iconName="trending-up"
+          [smallText]="total_difference_note()"
+          [iconName]="(total_difference() ?? 0) < 0 ? 'trending-down' : 'trending-up'"
           iconBgColor="bg-amber-100"
           iconColor="text-amber-600"
         ></app-stats>
@@ -560,15 +562,21 @@ export class CashRegistersComponent {
       ).length,
   );
 
-  readonly total_difference = computed(() =>
-    this.sessions()
-      .filter((s) => s.difference != null)
-      .reduce((sum, s) => sum + Number(s.difference), 0),
-  );
+  /** De todos los cierres, sumada en el servidor; `null` = sin dato. */
+  readonly total_difference = signal<number | null>(null);
+  private difference_request?: Subscription;
 
   readonly total_difference_display = computed(() => {
     const diff = this.total_difference();
-    return this.currencyService.format(Math.abs(diff));
+    if (diff === null) return '—';
+    const sign = cashDifferenceWord(diff) === 'sobra' ? '+' : '';
+    return `${sign}${this.currencyService.format(diff)}`;
+  });
+
+  readonly total_difference_note = computed(() => {
+    const word = cashDifferenceWord(this.total_difference() ?? 0);
+    if (!word) return 'Todos los cierres';
+    return `${word === 'falta' ? 'Falta' : 'Sobra'} · todos los cierres`;
   });
 
   // Modal state (signals)
@@ -1072,8 +1080,21 @@ export class CashRegistersComponent {
       });
   }
 
+  private loadDifferenceTotal(): void {
+    this.difference_request?.unsubscribe();
+    this.difference_request = this.cash_register_service
+      .getDifferenceTotal()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (total) => this.total_difference.set(total),
+        // Sin dato, «—»: una suma parcial diría otra cosa.
+        error: () => this.total_difference.set(null),
+      });
+  }
+
   loadSessions(): void {
     this.loadSessionsInRange();
+    this.loadDifferenceTotal();
     this.is_loading_sessions.set(true);
     this.cash_register_service
       .getSessionHistory({ limit: this.sessions_page_size })

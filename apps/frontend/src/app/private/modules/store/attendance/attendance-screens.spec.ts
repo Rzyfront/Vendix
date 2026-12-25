@@ -183,7 +183,8 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
         'Salida',
         'Tiempo total',
         'Estado',
-        'Minutos tarde',
+        'Retraso',
+        'Motivo',
         'Tipo de salida',
         'Corregida',
       ]);
@@ -193,7 +194,8 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
           user_name: 'Ana Ruiz',
           worked: '9:00',
           status: 'Tarde',
-          late_minutes: 12,
+          late: '12 min',
+          unscored_note: '—',
           check_out_type: 'Automática',
           corrected: 'Sí',
         }),
@@ -358,6 +360,51 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
     expect(text(fixture)).toContain('9:00 h');
   });
 
+  it('T101 · perfil, tablero y reporte muestran el motivo o el retraso en horas', async () => {
+    const note = 'No cuenta: la asistencia se activó a la 1:33 p. m.';
+    const rows: AttendanceRow[] = [
+      { ...ROW, status: 'unscored', late_minutes: 0, unscored_note: note },
+      { ...ROW, user_id: 8, work_date: '2027-05-04', late_minutes: 330 },
+      { ...ROW, user_id: 9, work_date: '2027-05-05', status: 'on_time', late_minutes: 0 },
+    ];
+    const page = { rows, total: 3, totalPages: 1, summary: null };
+    api.myRecords.and.returnValue(of(page));
+    api.records.and.returnValue(of(page));
+    api.live.and.returnValue(
+      of({
+        enabled: true,
+        server_time: '',
+        timezone: 'America/Bogota',
+        work_date: '2027-05-03',
+        present: rows,
+        finished: [],
+        pending: [],
+        absent: [],
+      }),
+    );
+    const report = TestBed.createComponent(AttendanceReportPage);
+    await settle(report);
+    const cells = (report.componentInstance as any)
+      .rows()
+      .map((row: any) => [row.status, row.late, row.unscored_note]);
+    expect(cells).toEqual([
+      ['Sin evaluar', '—', note],
+      ['Tarde', '5 h 30 min', '—'],
+      ['A tiempo', '—', '—'],
+    ]);
+    (report.componentInstance as any).tab.set('ahora');
+    await settle(report);
+    const mine = TestBed.createComponent(MyAttendanceComponent);
+    await settle(mine);
+    for (const screen of [report, mine]) {
+      const content = text(screen);
+      expect(content).toContain(note);
+      expect(content).toContain('Sin evaluar');
+      expect(content).toContain('5 h 30 min tarde');
+      expect(content.match(/A tiempo/g)?.length).toBe(1);
+    }
+  });
+
   describe('exclusiones', () => {
     async function open(
       userId: number | null,
@@ -471,6 +518,39 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
       expect(text(fixture)).toContain('Activa tu ubicación');
       expect(fixture.nativeElement.querySelectorAll('ol li').length).toBeGreaterThan(2);
       expect(button(fixture, 'Marcar entrada')).toBeUndefined();
+    });
+
+    describe('resultado de la entrada', () => {
+      const NOTE =
+        'Hoy no cuenta: la asistencia se activó a la 1:33 p. m. Desde mañana se registra si llegas a tiempo o tarde.';
+      const marked = (over: Partial<NonNullable<AttendanceStatus['record']>>) => {
+        TestBed.inject(AttendanceSessionService).marked.set({ kind: 'check_in', already: false });
+        return open({
+          state: 'can_check_out',
+          record: {
+            id: 1,
+            check_in_at: '2027-05-03T18:34:00Z',
+            check_out_at: null,
+            auto_close_at: null,
+            late_minutes: 0,
+            ...over,
+          },
+        });
+      };
+
+      it('T101 · sin calificar explica el motivo y no dice «A tiempo»', async () => {
+        const content = text(await marked({ status: 'unscored', unscored_note: NOTE }));
+        expect(content).toContain(NOTE);
+        expect(content).not.toContain('A tiempo');
+      });
+
+      it('dice «A tiempo» o el retraso en horas solo si el servidor lo calificó', async () => {
+        expect(text(await marked({ status: 'on_time' }))).toContain('A tiempo');
+        expect(text(await marked({ status: 'late', late_minutes: 330 }))).toContain(
+          '5 h 30 min tarde',
+        );
+        expect(text(await marked({}))).not.toContain('A tiempo');
+      });
     });
 
     it('fuera de hora dice hasta cuándo se podía y lleva a «Mi asistencia»', async () => {

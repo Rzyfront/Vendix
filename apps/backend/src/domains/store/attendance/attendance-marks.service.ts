@@ -25,7 +25,10 @@ import {
   Position,
   PositionCheck,
   resolveState,
+  RowStatus,
   StateResult,
+  UnscoredReason,
+  unscoredTodayNote,
   workDateAt,
   workedMinutes,
 } from './attendance-rules';
@@ -43,10 +46,18 @@ export interface AttendanceStatus extends StateResult {
     mark_until_at: Date | null;
     ends_at: Date;
   } | null;
-  record: Pick<
-    attendance_records,
-    'id' | 'check_in_at' | 'check_out_at' | 'auto_close_at' | 'late_minutes'
-  > | null;
+  record:
+    | (Pick<
+        attendance_records,
+        'id' | 'check_in_at' | 'check_out_at' | 'auto_close_at' | 'late_minutes'
+      > & {
+        /** Resultado de la entrada: el mismo del reporte. */
+        status: RowStatus;
+        unscored_reason: UnscoredReason | null;
+        /** Por qué hoy no cuenta, listo para leer. */
+        unscored_note: string | null;
+      })
+    | null;
   place: (Place & { label: string | null; max_accuracy_m: number }) | null;
 }
 
@@ -262,13 +273,7 @@ export class AttendanceMarksService {
             where: {
               workday_id_user_id: { workday_id: workday.id, user_id: userId },
             },
-            select: {
-              id: true,
-              check_in_at: true,
-              check_out_at: true,
-              auto_close_at: true,
-              late_minutes: true,
-            },
+            include: { users: { select: { created_at: true } } },
           })
         : null,
       this.hasConsent(client, store.id, userId),
@@ -282,6 +287,16 @@ export class AttendanceMarksService {
       workday,
       record,
     });
+    const result =
+      record &&
+      workday &&
+      this.engine.judge(
+        store,
+        record,
+        workday,
+        record.users.created_at,
+        this.engine.excludedDays(store, exclusions),
+      );
     const asks = state.state !== 'not_required';
     return {
       enabled: true,
@@ -296,7 +311,19 @@ export class AttendanceMarksService {
         mark_until_at: workday.mark_until_at,
         ends_at: workday.ends_at,
       },
-      record,
+      record: record &&
+        result && {
+          id: record.id,
+          check_in_at: record.check_in_at,
+          check_out_at: record.check_out_at,
+          auto_close_at: record.auto_close_at,
+          ...result,
+          unscored_note: unscoredTodayNote(
+            result.unscored_reason,
+            config.enabled_at,
+            store.tz,
+          ),
+        },
       place:
         asks && config.latitude !== null && config.longitude !== null
           ? {

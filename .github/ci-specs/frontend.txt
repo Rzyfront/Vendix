@@ -2,6 +2,7 @@
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
 **/accounting/components/accounting-flows/accounting-flows.component.spec.ts
 **/accounting/components/budgets/budget-links.spec.ts
+**/accounting/components/collection-activities/ar-collection-panel.component.spec.ts
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts
@@ -295,6 +296,7 @@
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
+**/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
@@ -319,6 +321,7 @@
 **/planillas-rutas/components/planilla-quick-close/planilla-quick-close.component.spec.ts
 **/planillas-rutas/components/planilla-wizard/planilla-wizard.component.spec.ts
 **/planillas-rutas/components/route-serials/route-serials.component.spec.ts
+**/planillas-rutas/components/planillas-list/planillas-list.pending-close.spec.ts
 **/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
@@ -670,6 +673,7 @@
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
 **/store/inventory/movements/movements.date-range.spec.ts
+**/store/inventory/operations/adjustment-stock-wording.spec.ts
 **/store/inventory/pop/**/*.spec.ts
 **/store/inventory/pop/services/pop-cart.service.spec.ts
 **/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts

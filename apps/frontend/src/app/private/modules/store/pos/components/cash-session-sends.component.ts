@@ -46,7 +46,7 @@ import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
               <div class="min-w-0 flex-1">
                 <p class="truncate text-text-primary">{{ send.name || send.address }}</p>
                 <p class="text-xs text-text-secondary">
-                  {{ send.at | panelDate: 'short' }}@if (send.error) { · {{ send.error }} }
+                  {{ send.at | panelDate: 'd/MM/y, h:mm a' : undefined : 'es-CO' }}@if (send.error) { · {{ send.error }} }
                 </p>
               </div>
               <app-badge [variant]="labels[send.state].variant" size="xs">{{ labels[send.state].label }}</app-badge>

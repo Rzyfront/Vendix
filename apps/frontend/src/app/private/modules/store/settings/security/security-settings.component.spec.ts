@@ -306,6 +306,7 @@ describe('Seguridad de la tienda', () => {
       auditActionLabel(action, { has_resource });
     expect(label('payment.succeeded')).toBe('Cobró una venta');
     expect(label('payment.succeeded', false)).toBe('Guardó una venta sin cobro');
+    expect(label('payment.pending')).toBe('Dejó una venta por cobrar');
     expect(label('PO_CREATED')).toBe('Creó');
     expect(label('some.new_code')).toBe('Otra acción');
   });

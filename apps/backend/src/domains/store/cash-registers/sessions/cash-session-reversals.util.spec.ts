@@ -44,6 +44,24 @@ describe('QUI-1378 · dinero que nunca entró', () => {
     expect(neverEntered([row({ whole_order: true })], sales({ payments: [paid(4000)] }))).toBe(6800);
   });
 
+  it('un abono anulado y vuelto a cobrar es el mismo dinero, no el doble', () => {
+    const whole = [row({ whole_order: true, amount: 105000 })];
+    const voided = (amount: number, at: Date, voided_at: Date) => ({ ...paid(amount, at), voided_at });
+    const never = (...payments: SaleContext['payments']) =>
+      neverEntered(whole, sales({ payments, grand_total: 105000 }));
+
+    expect(never(voided(40000, t('11:00'), t('11:10')))).toBe(65000);
+    expect(never(voided(40000, t('11:00'), t('11:10')), paid(40000, t('11:20')))).toBe(65000);
+    // Voided and collected again in the same instant.
+    expect(never(voided(40000, t('11:00'), t('11:10')), paid(40000, t('11:10')))).toBe(65000);
+    expect(
+      never(voided(40000, t('11:00'), t('11:10')), voided(40000, t('11:20'), t('11:30')), paid(40000, t('11:40'))),
+    ).toBe(65000);
+    // Collected again in full, or both parts held at the same time.
+    expect(never(voided(40000, t('11:00'), t('11:10')), paid(105000, t('11:20')))).toBe(0);
+    expect(never(voided(40000, t('11:00'), t('11:30')), voided(65000, t('11:10'), t('11:30')))).toBe(0);
+  });
+
   it('quitar un producto antes de cobrar el resto no es dinero que entró', () => {
     const context = sales({ payments: [paid(20000, t('13:00'))], grand_total: 20000 });
     expect(neverEntered([row()], context)).toBe(10800);

@@ -35,7 +35,7 @@ import { ReportDownloadService } from '../../../../../shared/services/report-dow
 import { formatPanelDateTime, rangeDay, storeToday } from '../../../../../shared/utils/date.util';
 import { resolvePresetRange } from '../../../../../shared/utils/date-range-presets.util';
 import { ExportButtonComponent } from '../../analytics/components/export-button/export-button.component';
-import { FILTER_LABELS, day, duration } from '../attendance-format';
+import { FILTER_LABELS, day, delay, duration } from '../attendance-format';
 import {
   ATTENDANCE_CORRECT,
   type AttendanceQuery,
@@ -71,7 +71,8 @@ interface ReportRow {
   check_out: string;
   worked: string;
   status: string;
-  late_minutes: number;
+  late: string;
+  unscored_note: string;
   check_out_type: string;
   corrected: string;
   source: AttendanceRow;
@@ -269,7 +270,8 @@ export class AttendanceReportPage {
       check_out: this.at(row.check_out_at),
       worked: duration(row.worked_minutes) || EMPTY,
       status: FILTER_LABELS[row.status],
-      late_minutes: row.late_minutes,
+      late: row.late_minutes > 0 ? delay(row.late_minutes) : EMPTY,
+      unscored_note: row.unscored_note || EMPTY,
       check_out_type: !row.check_in_at
         ? EMPTY
         : row.is_open
@@ -311,7 +313,8 @@ export class AttendanceReportPage {
     { key: 'check_out', label: 'Salida', priority: 1 },
     { key: 'worked', label: 'Tiempo total', align: 'right', priority: 2 },
     { key: 'status', label: 'Estado', badge: true, badgeConfig: STATUS_BADGE, priority: 1 },
-    { key: 'late_minutes', label: 'Minutos tarde', align: 'right', priority: 2 },
+    { key: 'late', label: 'Retraso', align: 'right', priority: 2 },
+    { key: 'unscored_note', label: 'Motivo', priority: 3 },
     { key: 'check_out_type', label: 'Tipo de salida', priority: 3 },
     { key: 'corrected', label: 'Corregida', align: 'center', priority: 3 },
   ];
@@ -324,7 +327,8 @@ export class AttendanceReportPage {
       { key: 'check_in', label: 'Entrada', icon: 'log-in' },
       { key: 'check_out', label: 'Salida', icon: 'log-out' },
       { key: 'worked', label: 'Tiempo total', icon: 'timer' },
-      { key: 'late_minutes', label: 'Minutos tarde', icon: 'clock' },
+      { key: 'late', label: 'Retraso', icon: 'clock' },
+      { key: 'unscored_note', label: 'Motivo', icon: 'info' },
       { key: 'check_out_type', label: 'Tipo de salida', icon: 'user-check' },
       { key: 'corrected', label: 'Corregida', icon: 'pencil' },
     ],

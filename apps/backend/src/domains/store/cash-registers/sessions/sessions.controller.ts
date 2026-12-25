@@ -92,6 +92,14 @@ export class SessionsController {
     );
   }
 
+  @Get('difference-total')
+  @Permissions('store:cash_registers:read')
+  async getDifferenceTotal() {
+    return this.response_service.success(
+      await this.sessions_service.getDifferenceTotal(),
+    );
+  }
+
   // --- SSE routes ---
 
   @Sse(':id/ai-summary')

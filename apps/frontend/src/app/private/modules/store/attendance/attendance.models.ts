@@ -40,6 +40,10 @@ export interface AttendanceStatus {
     check_out_at: string | null;
     auto_close_at: string | null;
     late_minutes: number;
+    /** Resultado de la entrada; un servidor anterior no lo envía. */
+    status?: RowStatus;
+    /** Por qué hoy no cuenta, listo para leer. */
+    unscored_note?: string | null;
   } | null;
   place: (AttendancePlace & { label: string | null; max_accuracy_m: number }) | null;
 }
@@ -80,6 +84,8 @@ export interface AttendanceRow {
   check_out_at: string | null;
   worked_minutes: number | null;
   late_minutes: number;
+  /** Por qué no se calificó, listo para leer. */
+  unscored_note?: string | null;
   is_open: boolean;
   automatic_check_out: boolean;
   corrected: boolean;
