@@ -218,6 +218,28 @@ function classifyMovement(
   }
 }
 
+/** Saldo a favor del cliente: no entra ni sale de ninguna caja. */
+const CUSTOMER_BALANCE_METHODS = new Set(['wallet', 'store_credit']);
+
+/**
+ * Cobrar con saldo a favor no deja movimiento de caja (`shouldRecordCashMovement`),
+ * pero devolverlo sí: contarlo mostraría solo la salida y bajaría el total de la
+ * caja sin que saliera dinero. Se omite salvo que ese medio también haya entrado.
+ */
+function drawerMovements<T extends { type: string; payment_method?: string | null }>(
+  movements: readonly T[],
+): T[] {
+  const entered = new Set(
+    movements.filter((m) => m.type === 'sale').map((m) => m.payment_method),
+  );
+  return movements.filter(
+    (m) =>
+      m.type !== 'refund' ||
+      !CUSTOMER_BALANCE_METHODS.has(m.payment_method ?? '') ||
+      entered.has(m.payment_method),
+  );
+}
+
 /** QUI-1378 — reembolsos y anulaciones, con la misma clasificación del arqueo. */
 function moneyOutMovements(movements: readonly any[]): MoneyOutMovement[] {
   return movements.flatMap((m) => {
@@ -895,8 +917,9 @@ export class SessionsService {
         status: 'closed',
         actual_closing_amount,
       };
-      const consolidated = this.buildConsolidated(closing_view, movements);
-      const outflows = await this.buildOutflows(closing_view, movements);
+      const counted = drawerMovements(movements);
+      const consolidated = this.buildConsolidated(closing_view, counted);
+      const outflows = await this.buildOutflows(closing_view, counted);
       const inflows = this.buildInflows(closing_view, movements);
       const prev_summary =
         session.summary && typeof session.summary === 'object'
@@ -1427,7 +1450,12 @@ export class SessionsService {
       products_sold,
       reversals,
     ] = await Promise.all([
-      snap.outflows ? [] : this.buildOutflows(session, movements),
+      snap.outflows
+        ? []
+        : this.buildOutflows(
+            session,
+            session.status === 'closed' ? movements : drawerMovements(movements),
+          ),
       candidate_ids.length
         ? this.prisma.cash_register_movements.findMany({
             where: {
@@ -2395,9 +2423,10 @@ export class SessionsService {
       .toNumber();
     const non_cash_total = sales_total_d.minus(cash_sales_d).toNumber();
 
+    // Un cierre anterior sin desglose guardado se sigue mostrando como quedó.
     const { consolidated, cash_breakdown } = this.buildConsolidated(
       session,
-      movements,
+      session.status === 'closed' ? movements : drawerMovements(movements),
     );
 
     return {
