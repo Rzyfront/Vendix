@@ -103,6 +103,12 @@ export interface ImportAnalyzeAiJobData extends ImportJobSnapshot {
    * `resume_now` passes the barrier in the request, so its job has no flag.
    */
   resume?: 'at_reset';
+  /**
+   * Reread of pages (u4-06, §7.6): `accepted_at` is the one of its `reread`
+   * batches in `import_sources.ai_batches`, not of `ai_consent`, which may
+   * not exist and is never touched.
+   */
+  reread?: true;
 }
 
 export type ImportAnalyzeAiOutcome =

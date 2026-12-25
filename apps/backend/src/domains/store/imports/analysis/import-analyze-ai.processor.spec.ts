@@ -180,6 +180,23 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
     jest.restoreAllMocks();
   });
 
+  it('u4-06: una relectura lee con la aceptación de sus lotes aunque el run no tenga ai_consent, y vuelve a revisión', async () => {
+    runs[0].ai_consent = null;
+    const at = '2026-12-20T09:00:00.000Z';
+    let seen: Partial<ImportAiLaneReadContext> = {};
+    const processor = aiProcessorWith(
+      new ScriptedReader(async (ctx) => {
+        seen = { consent: ctx.consent, reread: ctx.reread };
+        return { outcome: 'read' };
+      }),
+    );
+    const data = aiSnapshot({ reread: true, accepted_at: at });
+    expect(await processor.process(fakeJob(data) as any, 't')).toEqual({ outcome: 'read' });
+    expect(seen).toEqual({ consent: null, reread: { accepted_at: at } });
+    expect(fastQueue.add.mock.calls[0][1]).toMatchObject({ phase: 'after_ai' });
+    expect(runs[0].ai_consent).toBeNull();
+  });
+
   describe('aislamiento del tenant', () => {
     it('restaura el contexto con runIsolated (nunca run) y un contexto estático previo de otra tienda no se filtra al job', async () => {
       // A previous `run` elsewhere left store 99 in the static fallback.

@@ -8,6 +8,7 @@ import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
   importAiResumeJobId,
+  type ImportAiConsent,
   type ImportRunStatus,
   type StageProgress,
 } from '../contracts/imports-contract';
@@ -208,7 +209,9 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     // the run.
     if ((run.ai_pause_seq ?? 0) !== data.pause_seq) return 'skipped';
     const consent = run.ai_consent;
-    if (!hasRegisteredAiConsent(consent)) {
+    // A reread (u4-06) carries its own acceptance in its batches, which the
+    // dispatcher checked and the reader reads.
+    if (!data.reread && !hasRegisteredAiConsent(consent)) {
       // Unreachable through the dispatcher (it only queues with an
       // acceptance). If the acceptance vanished anyway, the AI is never
       // called and the run does not hang in `analyzing` until its
@@ -229,7 +232,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     }
     // A job of an acceptance that was replaced (re-accepted in the same
     // pause) belongs to nobody: the job of the new acceptance reads.
-    if (consent.accepted_at !== data.accepted_at) return 'skipped';
+    if (!data.reread && (consent as ImportAiConsent).accepted_at !== data.accepted_at) return 'skipped';
 
     if (!(await this.slots.acquire(data.store_id, data.public_id))) {
       // Two runs of this store are reading (§8.4): this one waits its turn
@@ -269,7 +272,8 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     try {
       const result = await this.reader.read({
         run,
-        consent,
+        consent: data.reread ? null : (consent as ImportAiConsent),
+        ...(data.reread ? { reread: { accepted_at: data.accepted_at } } : {}),
         signal: controller.signal,
         // A newer revision (re-analysis, u2-04) stops this reading too: it
         // must not keep reading (and charging) nor write the new revision's

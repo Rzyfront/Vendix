@@ -234,11 +234,12 @@ function setup(
     ),
   };
   const repo = new MemoryStagingRepository(db);
+  const revalidateTable = jest.fn(async () => undefined);
   const staging = new ImportStagingWriterService(
     prisma,
     repo as never,
     { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
-    {} as never,
+    { revalidateTable } as never,
     { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined) } as never,
   );
   const runWriter = new ImportAnalysisRunWriter(prisma);
@@ -277,6 +278,8 @@ function setup(
   const tables = () => db.rows('import_tables');
   return {
     db,
+    prisma,
+    revalidateTable,
     reader,
     ctx,
     run,
@@ -1508,6 +1511,200 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       } finally {
         log.mockRestore();
       }
+    });
+  });
+
+  // ─── u4-06 ────────────────────────────────────────────────────────────────
+
+  /** `import_tables.updateMany` with the `run: { is }` predicate Postgres applies. */
+  function honourRunState(h: ReturnType<typeof setup>): void {
+    const delegate = h.prisma.import_tables as unknown as { updateMany: (a: any) => Promise<{ count: number }> };
+    const real = delegate.updateMany.bind(delegate);
+    delegate.updateMany = async (args) => {
+      const is = args.where?.run?.is;
+      if (is && Object.entries(is).some(([k, v]) => h.run()[k] !== v)) return { count: 0 };
+      return real(args);
+    };
+  }
+
+  it('u2-11: importación cancelada y purgada con una lectura en vuelo → document_header y column_map siguen sin datos', async () => {
+    const h = setup([{ id: 11, format: 'pdf', pending: [1] }], ok());
+    honourRunState(h);
+    const delegate = h.prisma.import_tables as unknown as { findFirst: (a: any) => Promise<unknown> };
+    const real = delegate.findFirst.bind(delegate);
+    delegate.findFirst = async (args) => {
+      const row = await real(args);
+      if (args.select?.document_header && h.run().status === 'analyzing') {
+        // The person cancels and the cleanup purges right before the write.
+        h.run().status = 'cancelled';
+        for (const t of h.tables()) Object.assign(t, { document_header: null, column_map: [] });
+      }
+      return row;
+    };
+    await h.reader.read(h.ctx());
+
+    expect(h.run().status).toBe('cancelled');
+    expect(h.tables()).toHaveLength(1);
+    expect(h.tables()[0]).toMatchObject({ document_header: null, column_map: [] });
+    expect(h.rows(11)).toEqual([]);
+  });
+
+  describe('volver a leer páginas (u4-06, §7.6)', () => {
+    const AT = '2026-12-20T09:00:00.000Z';
+    const batch = (pagesOf: number[], over: Partial<ImportAiBatch> = {}): ImportAiBatch => ({
+      pages: pagesOf,
+      mode: 'reread',
+      estimate: 4_500 * pagesOf.length,
+      tokens_in: 0,
+      tokens_out: 0,
+      calls: 0,
+      dedup_id: `import:${PUBLIC_ID}:11:${pagesOf[0]}:2`,
+      status: 'in_flight',
+      accepted_by: 5,
+      accepted_at: AT,
+      ...over,
+    });
+    const saved = (pagesOf: number[]) => batch(pagesOf, { mode: 'image', status: 'saved', tokens_in: 90, tokens_out: 60, calls: 1, accepted_at: '2026-12-14T10:00:00.000Z' });
+
+    function rereading(batches: ImportAiBatch[], script: Extract | Extract[], opts: Parameters<typeof setup>[2] = {}) {
+      const h = setup([{ id: 11, format: 'pdf', pending: [], ai_batches: batches }], script, opts);
+      Object.assign(h.source(11), { pages_total: 6 });
+      honourRunState(h);
+      const table = (key: string, page: number, cells: string[][], over: Record<string, unknown> = {}) => {
+        const t = h.db.insert('import_tables', {
+          run_id: RUN_ID,
+          store_id: STORE,
+          organization_id: ORG,
+          source_id: 11,
+          table_key: key,
+          layout: 'raw',
+          status: 'rereading',
+          target_key: 'products',
+          movement: 'create',
+          row_count: cells.length,
+          column_map: [
+            { column_index: 0, header: 'Producto', field: 'name', decided_by: 'user' },
+            { column_index: 1, header: 'Precio', field: 'base_price', decided_by: 'rules' },
+          ],
+          ...over,
+        });
+        cells.forEach((c, i) =>
+          h.db.insert('import_staging_rows', {
+            run_id: RUN_ID,
+            store_id: STORE,
+            organization_id: ORG,
+            table_id: t.id,
+            row_number: i + 1,
+            row_ref: `11:p${page}:f${i + 1}`,
+            raw: { cells: c },
+          }),
+        );
+        return t;
+      };
+      const read = () => h.reader.read({ ...h.ctx(), consent: null, reread: { accepted_at: AT } });
+      return { h, table, read };
+    }
+    const live = (h: ReturnType<typeof setup>) => h.tables().filter((t) => t.status !== 'skipped');
+
+    it('retry de la página 3 de la tabla con 3–4 failed_ai: la lee, sale de las fallidas y suma al gasto, no a since_consent', async () => {
+      const { h, read } = rereading([saved([1, 2]), batch([3, 4], { mode: 'image', status: 'failed', reason: 'provider_error', accepted_at: 'x' }), batch([3])], ok(200));
+      h.source(11).pages_failed_ai = [{ page: 3, code: 'provider_error' }, { page: 4, code: 'provider_error' }];
+      h.run().ai_usage = { total: 150, llm_tokens: 150, since_consent: 150, entries: [] };
+
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(h.calls.map((c) => c.variables?.page_range)).toEqual(['3']);
+      expect(h.source(11).pages_failed_ai).toEqual([{ page: 4, code: 'provider_error' }]);
+      expect(tableRows(h, 'ai-p3').map((r) => r.raw.cells[0])).toEqual(['Producto pág 3']);
+      expect(h.run().ai_usage).toMatchObject({ total: 350, llm_tokens: 350, since_consent: 150 });
+      expect(h.run().ai_consent).toBeNull();
+      expect(h.batches(11).at(-1)).toMatchObject({ mode: 'reread', status: 'saved', pages: [3], calls: 1 });
+      expect(h.revalidateTable).toHaveBeenCalledTimes(1);
+    });
+
+    it('«Mejorar con IA» sobre una página raw: reemplaza solo sus filas, conserva destino y mapeo, y la tabla pasa a origen L', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      const other = table('p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+      const old = table('p2', 2, [['Azu car', '2.0'], ['00', '']]);
+      const [column, target] = ['column', 'target'].map((kind) =>
+        h.db.insert('import_decisions', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: old.id, kind }),
+      );
+      await read();
+
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now).toMatchObject({ status: 'pending', target_key: 'products', movement: 'create', layout: 'grid' });
+      expect(now.column_map.map((c: { field: string }) => c.field)).toEqual(['name', 'base_price']);
+      expect(tableRows(h, 'ai-p2').map((r) => r.raw.cells)).toEqual([['Producto pág 2', '12.500']]);
+      expect(old).toMatchObject({ status: 'skipped', row_count: 0, decided_by: { replaced_by: String(now.id) } });
+      expect(tableRows(h, 'p2')).toEqual([]);
+      expect(h.db.rows('import_staging_rows', { table_id: other.id }).map((r) => r.raw.cells[0])).toEqual(['Arroz']);
+      expect(column.status).toBe('obsolete');
+      expect(target).toMatchObject({ status: 'open', table_id: now.id });
+    });
+
+    it('tabla de varias páginas: solo pierde las filas de la página releída y se valida otra vez', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      const shared = table('p1', 1, [['Arroz', '1.000']]);
+      h.db.insert('import_staging_rows', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: shared.id, row_number: 2, row_ref: '11:p2:f1', raw: { cells: ['x', 'y'] } });
+      await read();
+
+      expect(h.db.rows('import_staging_rows', { table_id: shared.id }).map((r) => r.row_ref)).toEqual(['11:p1:f1']);
+      expect(shared.status).toBe('pending');
+      expect(h.revalidateTable.mock.calls.map((c: unknown[]) => String(c[1]))).toEqual(
+        expect.arrayContaining([String(shared.id), String(h.tables().find((t) => t.table_key === 'ai-p2')!.id)]),
+      );
+    });
+
+    it.each([
+      ['el proveedor falla', async () => { throw timeout(); }],
+      ['la respuesta viene sin filas', ok(150, () => ({ document_kind: 'list', tables: [] }))],
+    ] as [string, Extract][])('si %s la página conserva sus filas y el run vuelve a revisión', async (_name, script) => {
+      const { h, table, read } = rereading([batch([2])], script);
+      const old = table('ai-p2', 2, [['Arroz', '1.000']]);
+
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(old.status).toBe('pending');
+      expect(tableRows(h, 'ai-p2')).toHaveLength(1);
+      expect(h.source(11).pages_failed_ai).toEqual([]);
+      expect(h.batches(11).at(-1)).toMatchObject({ status: 'failed' });
+      expect(h.run().error_detail).toBeNull();
+    });
+
+    it('sin saldo a mitad de camino: no pausa ni falla el run, y los lotes sin pedir salen de ai_batches', async () => {
+      const { h, table, read } = rereading([batch([1, 2]), batch([3])], ok());
+      const third = table('p3', 3, [['Arroz', '1.000']]);
+      h.pool.check.mockResolvedValueOnce({ allowed: true } as never).mockResolvedValue({ allowed: false } as never);
+
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(h.calls).toHaveLength(1);
+      expect(h.batches(11).map((b) => [b.pages, b.status])).toEqual([[[1, 2], 'saved']]);
+      expect(third.status).toBe('pending');
+      expect(h.run().status).toBe('analyzing');
+    });
+
+    it('tope = mini-estimado × 1,2: el lote que lo pasa no se pide', async () => {
+      const { h, read } = rereading([batch([1, 2], { estimate: 100 }), batch([3], { estimate: 100 })], ok(230));
+      await read();
+      expect(h.calls).toHaveLength(1);
+    });
+
+    it('al releer una página ya leída con IA queda una sola tabla viva de esa página', async () => {
+      const { h, table, read } = rereading([saved([1, 2]), batch([2])], ok());
+      table('ai-p2', 2, [['Viejo', '1']]);
+      await read();
+      expect(live(h).map((t) => t.table_key)).toEqual(['ai-p2-t2']);
+      expect(h.rows(11).map((r) => r.raw.cells[0])).toEqual(['Producto pág 2']);
+    });
+
+    it('cancelada durante la llamada: no toca las filas que había', async () => {
+      const { h, table, read } = rereading([batch([2])], async (o) => {
+        h2.run().status = 'cancelled';
+        return ok()(o);
+      });
+      const h2 = h;
+      table('p2', 2, [['Arroz', '1.000']]);
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(h.tables().map((t) => t.table_key)).toEqual(['p2']);
+      expect(tableRows(h, 'p2')).toHaveLength(1);
     });
   });
 });
