@@ -2,22 +2,27 @@ import { Global, INestApplication, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MODULE_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test } from '@nestjs/testing';
+import { ThrottlerModule } from '@nestjs/throttler';
 import * as jwt from 'jsonwebtoken';
 import request = require('supertest');
 import { AppModule } from '../../../app.module';
 import { AILoggingService } from '../../../ai-engine/ai-logging.service';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { REDIS_CLIENT } from '../../../common/redis/redis.module';
+import { EmailModule } from '../../../email/email.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { McpModule } from './mcp.module';
 
 /**
  * QUI-1385: la conexión MCP inicial está retirada.
  *
  * Recorre el grafo real de `AppModule`, monta por HTTP los módulos que
- * publiquen algo bajo `/mcp` y comprueba que ninguna dirección responde. Si
- * alguien vuelve a registrar el módulo, sus rutas aparecen aquí y falla.
+ * publiquen algo bajo `/mcp` y comprueba que ninguna dirección anterior
+ * responde. La única que existe es la nueva, `POST /api/mcp`, y no acepta la
+ * sesión de nadie: solo una llave de conexión. Otro módulo u otra ruta bajo
+ * `/mcp` aparece aquí y falla.
  */
 const JWT_SECRET = 'spec-secret';
 
@@ -64,6 +69,7 @@ function controllerPaths(controller: object): string[] {
 async function scanApp() {
   const seen = new Set<unknown>();
   const paths: string[] = [];
+  const mcpPaths: string[] = [];
   const mcpModules: ModuleClass[] = [];
   const queue: any[] = [AppModule];
   while (queue.length) {
@@ -73,9 +79,11 @@ async function scanApp() {
     queue.push(...imports);
     const own = controllers.flatMap(controllerPaths);
     paths.push(...own);
-    if (own.some((p) => /^mcp(\/|$)/.test(p))) mcpModules.push(type);
+    const mcp = own.filter((p) => /^mcp(\/|$)/.test(p));
+    mcpPaths.push(...mcp);
+    if (mcp.length) mcpModules.push(type);
   }
-  return { paths, mcpModules };
+  return { paths, mcpPaths, mcpModules };
 }
 
 const rows = [{ id: 1, key: 'spec_prompt', name: 'spec' }];
@@ -123,10 +131,14 @@ describe('Conexión MCP inicial retirada (QUI-1385)', () => {
   beforeAll(async () => {
     scan = await scanApp();
     const moduleRef = await Test.createTestingModule({
-      imports: [StubsModule, ...scan.mcpModules],
+      imports: [StubsModule, ThrottlerModule.forRoot([]), ...scan.mcpModules],
     })
       .overrideModule(PrismaModule)
       .useModule(EmptyModule)
+      .overrideModule(EmailModule)
+      .useModule(EmptyModule)
+      // Lo demás no se usa: una sesión se rechaza antes de leer nada.
+      .useMocker(() => ({}))
       .compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.setGlobalPrefix('api');
@@ -144,8 +156,9 @@ describe('Conexión MCP inicial retirada (QUI-1385)', () => {
     );
   });
 
-  it('ningún módulo de la aplicación publica rutas bajo /mcp', () => {
-    expect(scan.mcpModules.map((m) => m.name)).toEqual([]);
+  it('bajo /mcp solo está la conexión nueva, en una única dirección', () => {
+    expect(scan.mcpModules).toEqual([McpModule]);
+    expect(scan.mcpPaths).toEqual(['mcp']);
   });
 
   describe.each(ROLES)('sesión %s', (role) => {
@@ -165,6 +178,20 @@ describe('Conexión MCP inicial retirada (QUI-1385)', () => {
         .send(body);
 
       expect([byHeader.status, byQuery.status]).toEqual([404, 404]);
+    });
+
+    it('POST /api/mcp no acepta la sesión, ni en el encabezado ni en la dirección', async () => {
+      const body = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+      const byHeader = await request(app.getHttpServer())
+        .post('/api/mcp')
+        .set('Authorization', `Bearer ${token}`)
+        .send(body);
+      const byQuery = await request(app.getHttpServer())
+        .post('/api/mcp')
+        .query({ token })
+        .send(body);
+
+      expect([byHeader.status, byQuery.status]).toEqual([401, 401]);
     });
   });
 });

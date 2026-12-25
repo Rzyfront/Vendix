@@ -33,6 +33,7 @@ src/domains/auth/auth.service.start-menu.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts
+src/domains/auth/mcp-connections-permission.spec.ts
 src/domains/auth/panel-order.spec.ts
 src/domains/auth/permission-catalog.guard.spec.ts
 src/domains/auth/permission-role-coverage.guard.spec.ts
@@ -73,10 +74,16 @@ src/domains/store/cash-registers/close-notice/close-notice.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
+src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
+src/domains/store/mcp/catalog/mcp-catalog.spec.ts
+src/domains/store/mcp/catalog/mcp-output.spec.ts
+src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
+src/domains/store/mcp/connections/mcp-connections.service.spec.ts
 src/domains/store/mcp/mcp-retired.spec.ts
+src/domains/store/mcp/mcp.protocol.spec.ts
 src/domains/store/notifications/external/notice-deliveries.job.spec.ts
 src/domains/store/notifications/external/notice-deliveries.service.spec.ts
 src/domains/store/notifications/external/notice-delivery-status.spec.ts

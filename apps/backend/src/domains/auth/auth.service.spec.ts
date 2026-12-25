@@ -115,6 +115,7 @@ describe('AuthService Login Flow', () => {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn(),
     },
+    store_api_keys: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     // Acepta las dos formas de Prisma: callback interactivo y arreglo de
     // operaciones (resetPassword de staff usa el arreglo).
     $transaction: jest.fn((arg) =>
