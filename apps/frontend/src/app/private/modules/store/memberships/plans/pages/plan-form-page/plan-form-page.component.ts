@@ -50,6 +50,7 @@ import {
   previewPlanTax,
 } from '../../utils/plan-tax.util';
 import { AccessScheduleEditorComponent } from '../../components/access-schedule-editor/access-schedule-editor.component';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 /** El selector no admite `null` como opción. */
 const NO_TAX = 0;
@@ -97,6 +98,7 @@ export class MembershipPlanFormPageComponent implements OnInit {
   private readonly isVatBlocked = inject(AuthFacade).isVatBlocked;
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -333,13 +335,13 @@ export class MembershipPlanFormPageComponent implements OnInit {
             typeof err === 'string' ? err : 'No se pudo cargar el plan',
           );
           this.isLoadingPlan.set(false);
-          this.router.navigate(['/admin/memberships/plans']);
+          this.router.navigate(['/admin/memberships/plans'], { queryParams: this.listUrl.returnParams('/admin/memberships/plans') });
         },
       });
   }
 
   onHeaderAction(actionId: string): void {
-    if (actionId === 'cancel') this.router.navigate(['/admin/memberships/plans']);
+    if (actionId === 'cancel') this.router.navigate(['/admin/memberships/plans'], { queryParams: this.listUrl.returnParams('/admin/memberships/plans') });
     else if (actionId === 'save') this.submit();
   }
 
@@ -389,7 +391,7 @@ export class MembershipPlanFormPageComponent implements OnInit {
             ? 'Plan actualizado correctamente'
             : 'Plan creado correctamente',
         );
-        this.router.navigate(['/admin/memberships/plans']);
+        this.router.navigate(['/admin/memberships/plans'], { queryParams: this.listUrl.returnParams('/admin/memberships/plans') });
       },
       error: (err: unknown) => {
         this.isSubmitting.set(false);

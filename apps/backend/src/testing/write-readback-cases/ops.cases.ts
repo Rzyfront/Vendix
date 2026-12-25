@@ -379,18 +379,6 @@ export const OPS_CASES: ReadBackCase[] = [
     truth: 'titulo-leido',
   },
   {
-    name: 'delete_reminder',
-    args: { reminder_id: 4 },
-    build: (read) =>
-      reminders({
-        remove: jest.fn().mockResolvedValue({ id: 4, title: 'Llamar' }),
-        findOne: read,
-      }),
-    before: [],
-    saved: REMINDER,
-    truth: 'existe',
-  },
-  {
     name: 'run_depreciation',
     args: { year: 2026, month: 3 },
     build: (read) =>

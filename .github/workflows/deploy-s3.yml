@@ -245,3 +245,14 @@ jobs:
       - name: Clean old assets (QUI-1332)
         continue-on-error: true
         run: node apps/frontend/scripts/s3-releases.cjs cleanup ${{ env.S3_BUCKET }} apps/frontend/dist
+
+      # SEO-TECH-15: sin función nueva no corre «Verify marketing pages or roll back», y una guía o página
+      # comercial que no abre quedaba publicada con el deploy en verde. Aquí solo deja el job en rojo: no
+      # hay función anterior que restaurar. Va de último para no frenar el aviso de versión ni la limpieza.
+      - name: Verify marketing pages without a new function (SEO-TECH-15)
+        if: steps.spa_rewrite.outputs.changed != 'true'
+        env:
+          DIST_ID: ${{ env.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          export STATE_DIR="$RUNNER_TEMP/spa-rewrite"
+          infra/cloudfront/apply-spa-rewrite.sh verify-pages

@@ -129,7 +129,7 @@ describe('product-taxes.tools (QUI-1209)', () => {
 
   it('una carta de 50 platos hace UNA pregunta sobre el negocio, y se responde una vez', async () => {
     const dish = { product_type: 'prepared' };
-    const { run } = setup(
+    const { run, tools } = setup(
       [
         // La mitad sin impuesto y la mitad con IVA: es la misma pregunta.
         ...Array.from({ length: 50 }, (_, i) =>
@@ -141,33 +141,81 @@ describe('product-taxes.tools (QUI-1209)', () => {
     );
     const out = await run('review_product_taxes', { limit: 100 });
     expect(out.data.doubts.map((row: any) => row.product_id)).toEqual([51]);
-    expect(out.data.business_questions).toHaveLength(1);
-    const [question] = out.data.business_questions;
-    expect(question).toMatchObject({
-      fiscal_category_code: 'RESTAURANTE',
-      products: 50,
-      lowers_tax: 25,
-    });
+    const { business_question: question } = out.data;
+    expect(question).toMatchObject({ products: 50, lowers_tax: 25 });
     expect(question.question).toContain('franquicia');
-    expect(question.product_ids).toHaveLength(50);
+    expect(question.groups).toHaveLength(1);
+    const [{ fiscal_category_code, product_ids }] = question.groups;
+    expect(fiscal_category_code).toBe('RESTAURANTE');
+    expect(product_ids).toHaveLength(50);
     expect(out.summary).toContain('1 con duda');
     expect(out.summary).toContain('50 productos esperan una sola respuesta sobre tu negocio');
     expect(out.next_step).toContain('UNA sola vez');
 
     const confirmed = await run('review_product_taxes', {
-      proposals: question.product_ids.map((product_id: number) => ({
+      proposals: product_ids.map((product_id: number) => ({
         product_id,
-        fiscal_category_code: question.fiscal_category_code,
+        fiscal_category_code,
         confidence: 'media',
-        condition_ok: true,
+        not_franchise: true,
       })),
     });
-    expect(confirmed.data.business_questions).toBeUndefined();
+    expect(confirmed.data.business_question).toBeUndefined();
     expect(confirmed.data.batch_steps).toHaveLength(1);
-    expect(confirmed.data.batch_steps[0].arguments).toMatchObject({
-      condition_ok: true,
-      product_ids: question.product_ids,
+    const [step] = confirmed.data.batch_steps;
+    expect(step.arguments).toMatchObject({ not_franchise: true, product_ids });
+
+    // La respuesta viaja en la tarjeta: se lee al aprobar y vale al aplicar.
+    const card = await tools.get('assign_product_taxes')!.preview!(step.arguments, {} as any);
+    expect(card.message).toContain('tu negocio no opera bajo franquicia');
+    expect((await run('assign_product_taxes', step.arguments)).data.applied).toBe(50);
+  });
+
+  it('una carta mixta (platos, café y bar) hace UNA pregunta de franquicia', async () => {
+    const { run } = setup(
+      [
+        product(1, 'Zxqwv', IVA_19, { product_type: 'prepared' }),
+        product(2, 'Qwxzv', IVA_19, { product_type: 'prepared' }),
+        product(3, 'Vzxqw', IVA_19, { product_type: 'prepared' }),
+      ],
+      { industries: ['restaurant'] },
+    );
+    const out = await run('review_product_taxes', {
+      proposals: ['RESTAURANTE', 'CAFETERIA', 'BAR'].map((code, i) => ({
+        product_id: i + 1,
+        fiscal_category_code: code,
+        confidence: 'media',
+      })),
     });
+    const { business_question: question } = out.data;
+    expect(question).toMatchObject({ products: 3, lowers_tax: 3 });
+    expect(question.groups.map((g: any) => [g.fiscal_category_code, g.product_ids])).toEqual([
+      ['RESTAURANTE', [1]],
+      ['CAFETERIA', [2]],
+      ['BAR', [3]],
+    ]);
+    // «Solo lo preparado» sigue siendo de ese producto, no del negocio.
+    expect(out.data.doubts.map((row: any) => row.product_id)).toEqual([2]);
+    expect(out.data.doubts[0].why).toContain('Solo lo preparado');
+    expect(out.summary).toContain(
+      '3 productos esperan una sola respuesta sobre tu negocio y 1 de ellos, además, una propia.',
+    );
+    expect(out.data.batch_steps).toEqual([]);
+  });
+
+  it('con IVA y sin ser responsable no dice que está bien: avisa que no se puede vender', async () => {
+    const { run } = setup([product(1, 'Camisas', IVA_19)], { responsibilities: ['O-49'] });
+    const out = await run('review_product_taxes');
+    expect(out.summary).toContain('0 bien');
+    expect(out.summary).toContain(
+      '1 producto cobra IVA, pero tu tienda no figura como responsable de IVA: así no se puede vender.',
+    );
+    expect(out.data.vat_not_allowed).toMatchObject({ products: 1, product_ids: [1] });
+    expect(out.next_step).toContain('no digas que están bien');
+
+    const ok = await setup([product(1, 'Camisas', IVA_19)]).run('review_product_taxes');
+    expect(ok.summary).toContain('1 bien');
+    expect(ok.data.vat_not_allowed).toBeUndefined();
   });
 
   it('las dudas de cada producto se siguen preguntando una por una', async () => {
@@ -177,7 +225,7 @@ describe('product-taxes.tools (QUI-1209)', () => {
     ]);
     const out = await run('review_product_taxes');
     expect(out.data.doubts).toHaveLength(2);
-    expect(out.data.business_questions).toBeUndefined();
+    expect(out.data.business_question).toBeUndefined();
   });
 
   it('una lista de ids ilegible no se vuelve «todo el catálogo»', async () => {

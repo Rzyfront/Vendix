@@ -49,6 +49,7 @@ import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlDate,
   urlOneOf,
 } from '../../../../../../../shared/services/list-url-state.service';
@@ -994,6 +995,11 @@ export class MembershipAccessPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.logsFilters().page, this.logsFilters().limit);
+          if (last) {
+            this.onLogsPageChange(last);
+            return;
+          }
           this.logs.set(data);
           this.logsTotal.set(response.meta?.total ?? data.length);
           this.recalcGrantedToday(data);

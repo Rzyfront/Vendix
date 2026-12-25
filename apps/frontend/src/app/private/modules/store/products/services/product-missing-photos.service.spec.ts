@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
@@ -98,6 +99,30 @@ describe('ProductMissingPhotos', () => {
     await retry();
     expect(products.updateProduct).not.toHaveBeenCalled();
     expect(notice()?.description).toBe('No subió: foto 2');
+  });
+
+  it('una foto dañada dice el motivo y no ofrece reintentar', async () => {
+    uploadFile.and.returnValue(throwError(() => new HttpErrorResponse({
+      status: 422, error: { error_code: 'UPLOAD_IMAGE_UNREADABLE_001' },
+    })));
+    missing.notify(5, [{ label: 'foto 2', image }]);
+    await retry();
+    expect(notice()).toBeUndefined();
+    expect(toast.toasts().find((t) => t.title === 'No se agregó: foto 2')?.description).toContain('No pudimos leer esta foto');
+  });
+
+  it('sin permiso para cambiar el producto o la variante, tampoco', async () => {
+    const denied = { error_code: 'AUTH_PERM_001', message: 'Permisos insuficientes' };
+    products.updateProduct.and.returnValue(throwError(() => denied));
+    products.setVariantImage.and.returnValue(throwError(() => denied));
+    missing.notify(5, [
+      { label: 'foto 2', image },
+      { label: 'foto de Camisa Roja', image, variant: { id: 7, sku: 'ROJA', name: 'Camisa Roja' } },
+    ]);
+    await retry();
+    expect(notice()).toBeUndefined();
+    expect(toast.toasts().find((t) => t.title?.startsWith('No se agregó'))?.description)
+      .toBe('No tienes permiso para cambiar las fotos del producto');
   });
 
   it('si la foto ya subió, reintentar de nuevo no la sube otra vez', async () => {

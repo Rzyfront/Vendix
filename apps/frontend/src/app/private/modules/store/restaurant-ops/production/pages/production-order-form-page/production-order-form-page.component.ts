@@ -45,6 +45,7 @@ import {
 } from '../../../../products/interfaces/product.interface';
 import { RecipesService } from '../../../recipes/services';
 import { Recipe } from '../../../recipes/interfaces';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 interface ProductionFormControls {
   product_id: FormControl<number | null>;
@@ -78,6 +79,7 @@ export class ProductionOrderFormPageComponent implements OnInit {
   private readonly recipesService = inject(RecipesService);
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly isSubmitting = signal(false);
@@ -412,7 +414,7 @@ export class ProductionOrderFormPageComponent implements OnInit {
         next: (created) => {
           this.toastService.success('Orden de producción creada en estado draft');
           this.isSubmitting.set(false);
-          this.router.navigate(['/admin/restaurant-ops/production']);
+          this.router.navigate(['/admin/restaurant-ops/production'], { queryParams: this.listUrl.returnParams('/admin/restaurant-ops/production') });
         },
         error: (error) => {
           this.toastService.error(
@@ -426,6 +428,6 @@ export class ProductionOrderFormPageComponent implements OnInit {
   }
 
   onCancel(): void {
-    this.router.navigate(['/admin/restaurant-ops/production']);
+    this.router.navigate(['/admin/restaurant-ops/production'], { queryParams: this.listUrl.returnParams('/admin/restaurant-ops/production') });
   }
 }

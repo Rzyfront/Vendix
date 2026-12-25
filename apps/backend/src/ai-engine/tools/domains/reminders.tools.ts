@@ -18,7 +18,7 @@ import {
 } from '../../../domains/store/reminders/dto/reminders.dto';
 import { toolErrorMessage } from '../tool-error-guide';
 import { readBack } from './read-back';
-import { stillExists } from './read-back-existence';
+import { confirmGone, stillExists } from './read-back-existence';
 
 export interface ReminderToolDeps {
   remindersService: RemindersService;
@@ -411,7 +411,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           return JSON.stringify({
             deleted: removed,
             display: `🗑️ Eliminado: ${removed.title}`,
-            ...(await readBack(
+            ...confirmGone(await readBack(
               () => stillExists(() => remindersService.findOne(actor, id)),
               (fresh) => fresh,
               'list_reminders',

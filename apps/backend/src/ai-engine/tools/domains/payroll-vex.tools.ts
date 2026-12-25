@@ -29,6 +29,7 @@ import {
 } from '../../../common/reports/payroll-report.shared';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { readBack } from './read-back';
+import { PAYROLL_STATUS_LABELS } from './status-labels';
 
 /**
  * FV3 · TV3 (R1, R10 · RV1.1) — Vex en nómina, dentro de la tienda.
@@ -126,16 +127,6 @@ const GENDER_LABELS: Record<string, string> = {
   male: 'Masculino',
   female: 'Femenino',
   other: 'Otro',
-};
-const RUN_STATUS_LABELS: Record<string, string> = {
-  draft: 'Borrador',
-  calculated: 'Calculada',
-  approved: 'Aprobada',
-  sent: 'Enviada a la DIAN',
-  accepted: 'Aceptada por la DIAN',
-  rejected: 'Rechazada por la DIAN',
-  paid: 'Pagada',
-  cancelled: 'Cancelada',
 };
 const SETTINGS_FREQUENCY_LABELS: Record<string, string> = {
   MENSUAL: 'Mensual',
@@ -621,7 +612,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       )
       .map(
         (run: any) =>
-          `${run.payroll_number} (${isoDay(run.period_start)} al ${isoDay(run.period_end)}, ${RUN_STATUS_LABELS[run.status]?.toLowerCase() ?? run.status})`,
+          `${run.payroll_number} (${isoDay(run.period_start)} al ${isoDay(run.period_end)}, ${PAYROLL_STATUS_LABELS[run.status]?.toLowerCase() ?? run.status})`,
       );
 
     const frequency = RUN_FREQUENCY_LABELS[String(args.frequency)] ?? String(args.frequency);
@@ -1048,13 +1039,13 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
           applied: true,
           action: 'Nómina creada en borrador',
           payroll_number: run?.payroll_number,
-          status: RUN_STATUS_LABELS[run?.status] ?? 'Borrador',
+          status: PAYROLL_STATUS_LABELS[run?.status] ?? 'Borrador',
           period: `${isoDay(run?.period_start)} al ${isoDay(run?.period_end)}`,
           ...(await readBack(
             () => deps.payrollRunsService.findOne(run?.id) as Promise<any>,
             (fresh) => ({
               numero: fresh.payroll_number,
-              estado: RUN_STATUS_LABELS[fresh.status] ?? fresh.status,
+              estado: PAYROLL_STATUS_LABELS[fresh.status] ?? fresh.status,
               periodo: `${isoDay(fresh.period_start)} al ${isoDay(fresh.period_end)}`,
             }),
             'list_payroll_runs',
@@ -1263,7 +1254,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
         const items: any[] = run.payroll_items ?? [];
         if (!items.length) {
           return {
-            error: `La nómina ${run.payroll_number} está ${RUN_STATUS_LABELS[run.status]?.toLowerCase() ?? run.status} y aún no tiene empleados liquidados: calcúlala primero con calculate_payroll.`,
+            error: `La nómina ${run.payroll_number} está ${PAYROLL_STATUS_LABELS[run.status]?.toLowerCase() ?? run.status} y aún no tiene empleados liquidados: calcúlala primero con calculate_payroll.`,
           };
         }
         const matches = items.filter((item) =>

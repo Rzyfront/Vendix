@@ -49,6 +49,7 @@ import { membershipProgress } from '../../utils/membership-progress.util';
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../../../shared/services/list-url-state.service';
 
@@ -276,6 +277,11 @@ export class MembershipMembersListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.memberships.set(data);
           this.totalItems.set(response.meta?.total ?? data.length);
           this.recalculateStats(data);

@@ -42,6 +42,11 @@ export type OrderEventType =
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'
+  /** QUI-1378: alguien aclaró, desde el cierre de caja, qué se hizo con un
+   * producto entregado y cancelado. Solo deja la explicación: no mueve stock ni
+   * cambia la cancelación. Payload: `row_key`, `product_name`, `quantity`,
+   * `outcome` (`returned` | `lost` | `other`), `note`, `cash_session_id`. */
+  | 'item_outcome_explained'
   | 'shipping_assigned'
   /** pos-envio-flujo: precio de envío puesto a mano (cobro POS o editor de
    * órdenes). `amount` = bruto cobrado por envío. Payload

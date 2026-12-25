@@ -29,7 +29,7 @@ import {
 
 import { Menu, MenuStats } from '../../interfaces';
 import { MenusService } from '../../services';
-import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/restaurant-ops/menus',
@@ -201,6 +201,11 @@ export class MenusListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.menus.set(data);
           // `meta` es plano (`ResponseService.paginated`): `meta.total`.
           this.totalItems.set(response.meta?.total ?? data.length);

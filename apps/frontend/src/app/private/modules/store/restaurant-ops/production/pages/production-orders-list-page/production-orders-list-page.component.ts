@@ -45,8 +45,19 @@ import { formatYieldQuantity } from '../../services/yield-unit.util';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { formatStockWarningSummary } from '../../../../../../../core/utils/stock-shortage.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
 
 type StatusFilter = 'all' | ProductionOrderStatus;
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/restaurant-ops/production',
+  rules: { status: urlOneOf(['draft', 'in_progress', 'completed', 'cancelled']) },
+};
 
 @Component({
   selector: 'app-production-orders-list-page',
@@ -70,6 +81,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly sse = inject(ProductionSseService);
   private readonly settings = inject(StoreSettingsFacade);
@@ -310,6 +322,10 @@ export class ProductionOrdersListPageComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadOrders();
     this.loadStats();
     // Another screen (or device) moved an order: refresh without a spinner.
@@ -340,9 +356,14 @@ export class ProductionOrdersListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.orders.set(data);
           this.totalItems.set(
-            response.meta?.pagination?.total ?? data.length,
+            response.meta?.total ?? data.length,
           );
           this.isLoading.set(false);
         },
@@ -372,10 +393,16 @@ export class ProductionOrdersListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const raw = values['status'] as string | undefined;
     if (raw === 'draft' || raw === 'in_progress' || raw === 'completed' || raw === 'cancelled') {
@@ -383,7 +410,15 @@ export class ProductionOrdersListPageComponent implements OnInit {
     } else {
       this.statusFilter.set('all');
     }
-    this.filters.update((f) => ({ ...f, page: 1 }));
+  }
+
+  /** Búsqueda, filtros y página en la URL: sobreviven a abrir un registro y volver. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadOrders();
   }
 
@@ -392,12 +427,12 @@ export class ProductionOrdersListPageComponent implements OnInit {
     this.statusFilter.set('all');
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

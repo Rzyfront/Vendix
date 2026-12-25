@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
+import { readBackLine, withUnconfirmedNotice } from '../applied-output';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import { createAccountingTools } from './accounting.tools';
 import { createCashRegisterTools } from './cash-register.tools';
@@ -26,7 +27,10 @@ import { CATALOG_CASES } from '../../../testing/write-readback-cases/catalog.cas
 import { CRM_CASES } from '../../../testing/write-readback-cases/crm.cases';
 import { OPS_CASES } from '../../../testing/write-readback-cases/ops.cases';
 import { STOCK_CASES } from '../../../testing/write-readback-cases/stock.cases';
+import { createReminderTools } from './reminders.tools';
 import { createReturnTools } from './returns.tools';
+import { createShippingTools } from './shipping.tools';
+import { createTablesTools } from './tables.tools';
 import { createWithholdingTools } from './withholding.tools';
 import { createYearEndCloseVexTools } from './year-end-close-vex.tools';
 
@@ -1258,6 +1262,122 @@ describe('las escrituras responden lo que quedó guardado', () => {
       const answer = await remove((m) => m.mockRejectedValue(new Error('timeout')));
       expect(answer.verificado).toBe(false);
       expect(answer.nota).toMatch(/No lo repitas/);
+      expect(answer.resumen).toMatch(/^Se envió la eliminación/);
+    });
+  });
+
+  const reminderTools = (read: jest.Mock) =>
+    createReminderTools({
+      remindersService: {
+        findOne: read,
+        remove: jest.fn().mockResolvedValue({ id: 4, title: 'Llamar' }),
+      },
+    } as any);
+
+  it.each([
+    ['ya no aparece: comprobado', new NotFoundException(), true],
+    ['no pudo leer: sin confirmar', new Error('timeout'), false],
+  ])('delete_reminder: %s', async (_name, error, verificado) => {
+    const read = jest.fn().mockRejectedValue(error);
+    const answer = await call(reminderTools(read), 'delete_reminder', { reminder_id: 4 });
+    expect(answer.error).toBeUndefined();
+    expect(answer.verificado).toBe(verificado);
+    expect(JSON.stringify(answer)).toContain(verificado ? '"existe":false' : 'No lo repitas');
+  });
+
+  describe('un borrado que al releer sigue ahí no se da por hecho', () => {
+    const DELETIONS: Array<[string, Record<string, unknown>, (read: jest.Mock) => RegisteredTool[], unknown[], unknown]> = [
+      [
+        'delete_crm_tag',
+        { tag_id: 2 },
+        CRM_CASES.find((c) => c.name === 'delete_crm_tag')!.build,
+        [[{ id: 2, name: 'VIP' }]],
+        [{ id: 2, name: 'VIP' }],
+      ],
+      [
+        'manage_tables',
+        { action: 'remove', table_id: 3 },
+        (read) =>
+          createTablesTools({
+            tablesService: {
+              findOne: jest.fn().mockResolvedValue({ id: 3, name: 'Mesa 3', status: 'available' }),
+              remove: jest.fn().mockResolvedValue({}),
+              findAll: read,
+            },
+          } as any),
+        [],
+        { data: [{ id: 3 }] },
+      ],
+      [
+        'manage_shipping_method',
+        { action: 'remove', method_id: 6 },
+        (read) =>
+          createShippingTools({
+            methodsService: { findOne: read, removeFromStore: jest.fn().mockResolvedValue({}) },
+          } as any),
+        [{ id: 6, name: 'Moto' }],
+        { id: 6, name: 'Moto' },
+      ],
+      ['delete_reminder', { reminder_id: 4 }, reminderTools, [], { id: 4, title: 'Llamar' }],
+    ];
+
+    it.each(DELETIONS)('%s', async (name, args, build, before, saved) => {
+      const answer = await run(
+        { name, args, build, before, saved, truth: '' },
+        (read) => read.mockResolvedValue(saved),
+      );
+      expect(answer.error).toBeUndefined();
+      expect(answer.verificado).toBe(false);
+      expect(answer.quedo).toBeUndefined();
+      expect(answer.nota).toContain('todavía aparece');
+      const output = JSON.stringify(answer);
+      expect(withUnconfirmedNotice(output, 'Eliminada.', 300)).toMatch(/^Sin confirmar/);
+      expect(readBackLine(output)).toMatch(/^sin confirmar\. .*no quedó eliminado/);
+    });
+  });
+
+  it('los estados releídos se dicen en español', async () => {
+    const estado = async (name: string, status: string) => {
+      const c = CASES.find((entry) => entry.name === name)!;
+      const saved = { ...(c.saved as object), status };
+      const { quedo } = await run(c, (read) => read.mockResolvedValue(saved));
+      return quedo.estado ?? quedo.status;
+    };
+    expect(await estado('submit_exogenous_report', 'submitted')).toBe('Enviado');
+    expect(await estado('approve_payroll', 'approved')).toBe('Aprobada');
+    expect(await estado('pay_settlement', 'paid')).toBe('Pagada');
+    expect(await estado('approve_advance', 'repaying')).toBe('En descuento');
+    expect(await estado('create_payroll_novelty', 'applied')).toBe('Aplicada');
+    expect(await estado('approve_declaration', 'submitted')).toBe('Presentada');
+    // Un estado sin texto propio se muestra tal cual, no se pierde.
+    expect(await estado('approve_payroll', 'nuevo')).toBe('nuevo');
+  });
+
+  describe('generate_fiscal_obligations', () => {
+    const generate = (created: unknown[]) =>
+      call(
+        createFiscalTools({
+          ...FISCAL,
+          obligationsService: {
+            generateForContext: jest.fn().mockResolvedValue(created),
+            findOne: jest.fn().mockResolvedValue(OBLIGATION),
+          },
+        } as any),
+        'generate_fiscal_obligations',
+        { period_year: 2026 },
+      );
+
+    it('sin obligaciones no dice que comprobó algo', async () => {
+      const answer = await generate([]);
+      expect(answer.summary).toBe('No se generó ninguna obligación para ese periodo.');
+      expect(answer).not.toHaveProperty('verificado');
+      expect(answer).not.toHaveProperty('quedo');
+    });
+
+    it('con obligaciones responde lo guardado, en español', async () => {
+      const answer = await generate([OBLIGATION]);
+      expect(answer.verificado).toBe(true);
+      expect(answer.quedo.obligaciones[0].estado).toBe('Presentada');
     });
   });
 

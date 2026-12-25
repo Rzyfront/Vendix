@@ -32,6 +32,7 @@ import {
   toValidatedDto,
 } from './crm-tools.shared';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 import { pageParameters, pageRows } from '../tool-page';
 
 /**
@@ -635,14 +636,14 @@ export function createCrmTagTools(deps: CrmTagToolDeps): RegisteredTool[] {
               customers_affected: tag.customers_count ?? 0,
             },
             undefined,
-            await readBack(
+            confirmGone(await readBack(
               () => loadCatalog(deps),
               (all) => ({
                 tag_id: tagId,
                 existe: all.some((row) => row.id === tagId),
               }),
               'list_crm_tags',
-            ),
+            )),
           );
         } catch (error) {
           return crmToolFailure('eliminar la etiqueta', error);
