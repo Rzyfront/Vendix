@@ -440,6 +440,20 @@ function carryOver(entries, before, after) {
   return [...entries.filter((e) => !removed.has(e)), ...[...after].filter((s) => !before.has(s))];
 }
 
+const SPEC_LINE = /\.spec\.ts'?$/;
+const trimmedLines = (text) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+
+/** Pruebas que la rama agregó en ci.yml y no tienen lista: Importador y `test/agentic`. */
+function specsLeftBehind(baseText, oursText) {
+  const base = jobBlocks(baseText);
+  return Object.entries(jobBlocks(oursText)).flatMap(([job, block]) => {
+    const known = new Set(trimmedLines(base[job] ?? ''));
+    return trimmedLines(block)
+      .filter((l) => SPEC_LINE.test(l) && !known.has(l) && !(JOB_LIST[job] && blockSpecs(l).length))
+      .map((l) => `${job}: ${l}`);
+  });
+}
+
 function resolveConflict() {
   let theirs;
   try {
@@ -463,12 +477,12 @@ function resolveConflict() {
     for (const e of old) if (!entries.includes(e)) console.log(`- ${listFile(name)}: ${e}`);
   }
   git('add', CI_YML, LISTS_DIR);
-  // Lo que no sea una prueba ni el armazón de su paso hay que mirarlo a mano.
-  const known = new Set(baseText.split('\n').map((l) => l.trim()));
-  const rest = oursText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !known.has(l) && !l.startsWith('#') && !/^- name: |^(npx jest|--runTestsByPath)|\.spec\.ts'?$/.test(l));
+  // Lo que no sea el armazón de un paso ni una prueba ya trasladada hay que mirarlo a mano.
+  const known = new Set(trimmedLines(baseText));
+  const rest = [
+    ...trimmedLines(oursText).filter((l) => !known.has(l) && !SPEC_LINE.test(l) && !/^- name: |^(npx jest|--runTestsByPath)/.test(l)),
+    ...specsLeftBehind(baseText, oursText),
+  ];
   if (rest.length) console.log(`Revisa a mano, tu rama también cambió esto en ci.yml:\n  ${rest.join('\n  ')}`);
   return true;
 }

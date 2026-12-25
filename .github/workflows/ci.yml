@@ -86,10 +86,11 @@ jobs:
       - name: Listas de pruebas (existen y no se repiten)
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' }}
         run: node scripts/ci/specs.cjs validar
-      # `mobile` solo se activa con lo que corre todo (incluidos ci.yml y
-      # scripts/ci/) o con apps/mobile: basta para probar el selector.
+      # En todo PR (toma segundos): miran imports reales del repositorio, así que
+      # fallan en el PR que los cambia y no después, en develop, donde un fallo
+      # de Audits deja sin correr todos los demás trabajos.
       - name: Pruebas del selector
-        if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.mobile == 'true' }}
+        if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' }}
         run: node --test scripts/ci/specs.test.cjs
       # Las ocho auditorías sólo requieren bash/grep/node, no npm ci ni build.
       # !cancelled() ejecuta las siguientes aunque otra falle; sin
