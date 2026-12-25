@@ -748,7 +748,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
 
     it('la lista sale de Mesa 1 a Mesa 50, también al cambiar de página', async () => {
       db(fifty());
-      const pages = [];
+      const pages: Awaited<ReturnType<TablesService['findAll']>>[] = [];
       for (const page of [1, 2, 3]) {
         pages.push(await service.findAll({ page, limit: 20 } as any));
       }

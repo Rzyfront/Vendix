@@ -9,6 +9,7 @@ import {
   StoreUserMultiSelectComponent,
   ToastService,
 } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import {
   StoreUserLookupService,
   StoreUserOption,
@@ -180,6 +181,10 @@ describe('TableFormModalComponent — vista previa del grupo', () => {
         { provide: TablesService, useValue: service },
         { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
         { provide: StoreUserLookupService, useValue: { search: () => of([]), getById: () => of(null) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 0 },
+        },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(TableFormModalComponent);

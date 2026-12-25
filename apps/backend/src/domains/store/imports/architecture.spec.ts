@@ -729,6 +729,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/tables/tables.controller.ts#TablesController.create':
     SINGLE_RECORD,
+  'domains/store/tables/tables.controller.ts#TablesController.reorder':
+    SINGLE_RECORD,
   'domains/store/tables/tables.controller.ts#TablesController.update':
     SINGLE_RECORD,
   'domains/store/templates/variables/template-variables.controller.ts#TemplateVariablesController.validate':

@@ -20,6 +20,7 @@ import {
 import {
   compareTableNames,
   groupTablesByZone,
+  type OrderableTable,
   sortTables,
   tableZoneKey,
 } from './utils/table-order.util';
@@ -186,6 +187,10 @@ const TABLE_WAITERS_INCLUDE = {
     orderBy: { id: 'asc' },
   },
 } satisfies Prisma.tablesInclude;
+
+type TableWithWaiters = Prisma.tablesGetPayload<{
+  include: typeof TABLE_WAITERS_INCLUDE;
+}>;
 
 /**
  * Ids del pivote para exponerlos como `waiter_user_ids`, el mismo campo que
@@ -665,7 +670,7 @@ export class TablesService {
   /** QUI-1386 — las mesas por zona, en su orden actual, para reordenarlas. */
   async getOrder(): Promise<TableZoneOrder[]> {
     this.requireStoreId();
-    const tables = await this.prisma.tables.findMany({
+    const tables: OrderableTable[] = await this.prisma.tables.findMany({
       select: { id: true, name: true, zone: true, sort_order: true },
     });
     return groupTablesByZone(tables).map((group) => ({
@@ -688,11 +693,11 @@ export class TablesService {
     await this.prisma.$transaction(async (tx) => {
       await this.lockStoreTables(tx, storeId);
       // Explicit store_id: inside a transaction the client is not scoped.
-      const rows = await tx.tables.findMany({
+      const rows: OrderableTable[] = await tx.tables.findMany({
         where: { store_id: storeId },
         select: { id: true, name: true, zone: true },
       });
-      const inZone = new Map(
+      const inZone = new Map<number, OrderableTable>(
         rows
           .filter((table) => tableZoneKey(table.zone) === zone)
           .map((table) => [table.id, table]),
@@ -743,24 +748,30 @@ export class TablesService {
     const [all, matches] = await Promise.all([
       this.prisma.tables.findMany({
         select: { id: true, name: true, zone: true, sort_order: true },
-      }),
-      this.prisma.tables.findMany({ where, select: { id: true } }),
+      }) as Promise<OrderableTable[]>,
+      this.prisma.tables.findMany({ where, select: { id: true } }) as Promise<
+        Array<{ id: number }>
+      >,
     ]);
     const matching = new Set(matches.map((table) => table.id));
     const ordered = sortTables(all).filter((table) => matching.has(table.id));
     const total = ordered.length;
     const pageIds = ordered.slice(skip, skip + limit).map((table) => table.id);
-    const rows = await this.prisma.tables.findMany({
+    const rows: TableWithWaiters[] = await this.prisma.tables.findMany({
       where: { id: { in: pageIds } },
       include: TABLE_WAITERS_INCLUDE,
     });
-    const byId = new Map(rows.map((row) => [row.id, row]));
+    const byId = new Map<number, TableWithWaiters>(
+      rows.map((row) => [row.id, row]),
+    );
 
     return {
-      data: pageIds.flatMap((id) => byId.get(id) ?? []).map(({ table_waiters, ...table }) => ({
-        ...table,
-        waiter_user_ids: toWaiterUserIds(table_waiters),
-      })),
+      data: pageIds
+        .flatMap((id) => byId.get(id) ?? [])
+        .map(({ table_waiters, ...table }) => ({
+          ...table,
+          waiter_user_ids: toWaiterUserIds(table_waiters),
+        })),
       meta: {
         total,
         page,
