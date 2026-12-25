@@ -51,7 +51,6 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
 import { catchError, forkJoin, of } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -99,6 +98,7 @@ import {
 } from './orders-bulk.interface';
 import { PlanillasRutasService } from '../../planillas-rutas/services/planillas-rutas.service';
 import type { DispatchRoute } from '../../planillas-rutas/interfaces/planilla.interface';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 
 /**
  * `Order` enriquecido con `customer_name`, el campo que `orders-list` y esta
@@ -316,6 +316,7 @@ const GROUP_META: Array<Omit<BulkActionGroup, 'actions'>> = [
   styleUrl: './orders-bulk-page.component.scss',
 })
 export class OrdersBulkPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly ordersService = inject(StoreOrdersService);
   private readonly bulkService = inject(OrdersBulkService);
   private readonly bulkPrintService = inject(OrdersBulkPrintService);
@@ -324,7 +325,6 @@ export class OrdersBulkPageComponent {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
   private readonly toastService = inject(ToastService);
-  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -992,7 +992,7 @@ export class OrdersBulkPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/orders/sales']);
+      this.panelHistory.back('/admin/orders/sales');
       return;
     }
     if (actionId === 'print') {

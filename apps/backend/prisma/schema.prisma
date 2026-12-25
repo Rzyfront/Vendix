@@ -4392,6 +4392,26 @@ model credit_note_refund_items {
   @@index([refund_item_id])
 }
 
+/// QUI-1370 — respuesta de la persona al crear una nota crédito a mano sobre una
+/// venta que ya tenía reembolsos: una fila por cada reembolso que vio.
+/// `is_included` = la nota documenta también ese reembolso; `false` = es otra
+/// devolución. Sin filas = nunca se preguntó (notas anteriores, automáticas o de
+/// API): la contabilidad las compara por producto y unidades, como siempre.
+///
+/// La nota guiada por un reembolso (`invoices.refund_id`) no usa esta tabla.
+model credit_note_refund_answers {
+  id             Int       @id @default(autoincrement())
+  credit_note_id Int
+  refund_id      Int
+  is_included    Boolean
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  credit_note    invoices  @relation(fields: [credit_note_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  refund         refunds   @relation(fields: [refund_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([credit_note_id, refund_id])
+  @@index([refund_id])
+}
+
 model refunds {
   id                    Int                @id @default(autoincrement())
   order_id              Int
@@ -4432,6 +4452,7 @@ model refunds {
   /// CP-REFUND-FLOW-REDESIGN paso 7 — NCs vinculadas a este refund
   /// (`invoices.refund_id`). Back-relation, sin columna propia.
   invoices              invoices[]
+  credit_note_answers   credit_note_refund_answers[]
   orders                orders             @relation(fields: [order_id], references: [id], onUpdate: NoAction)
   payments              payments?          @relation(fields: [payment_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ar_payments           ar_payments?       @relation(fields: [ar_payment_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -9598,6 +9619,7 @@ model invoices {
   created_by_user          users?                     @relation("invoices_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   invoice_items            invoice_items[]
   credit_note_refund_items credit_note_refund_items[]
+  refund_answers           credit_note_refund_answers[]
   invoice_taxes            invoice_taxes[]
   withholding_calculations withholding_calculations[]
   invoice_retry_queue      invoice_retry_queue[]

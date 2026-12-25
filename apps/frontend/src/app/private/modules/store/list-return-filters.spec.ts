@@ -49,12 +49,15 @@ import { MenusService } from './restaurant-ops/menus/services';
 import { RecipesListPageComponent } from './restaurant-ops/recipes/pages/recipes-list-page/recipes-list-page.component';
 import { RecipesService } from './restaurant-ops/recipes/services';
 import { StoreSettingsService } from './settings/general/services/store-settings.service';
+import { OrgConsolidationDetailComponent } from '../organization/accounting/pages/consolidation/consolidation-detail.component';
 import { OrgConsolidationListComponent } from '../organization/accounting/pages/consolidation/consolidation-list.component';
 import { OrgAccountingService } from '../organization/accounting/services/org-accounting.service';
 import { OrgConsolidationService } from '../organization/accounting/services/org-consolidation.service';
 import { OrgTransfersComponent } from '../organization/inventory/pages/transfers/transfers.component';
 import { OrgInventoryService } from '../organization/inventory/services/org-inventory.service';
 import { OrgTransfersService } from '../organization/inventory/services/org-transfers.service';
+import { StoreSubscriptionDetailComponent } from '../organization/subscriptions/pages/store-detail/store-subscription-detail.component';
+import { OrgSubscriptionsService } from '../organization/subscriptions/services/org-subscriptions.service';
 import { PartnerDocumentsPageComponent } from '../api-partner/documents/documents-page.component';
 import { PartnerMerchantsPageComponent } from '../api-partner/merchants/merchants-page.component';
 import { PartnerDocumentsService } from '../api-partner/services/partner-documents.service';
@@ -306,6 +309,8 @@ describe('«Volver» conserva los filtros de la lista (QUI-1372)', () => {
     component: Type<unknown>;
     back: (page: any) => void;
     services: Array<[Type<unknown>, object]>;
+    /** El botón nombra el listado («Volver al listado»): va siempre ahí. */
+    namesDestination?: boolean;
   }> = [
     {
       name: 'edición masiva de clientes',
@@ -358,17 +363,43 @@ describe('«Volver» conserva los filtros de la lista (QUI-1372)', () => {
         [ContractsService, {}],
         [CurrencyFormatService, {}],
       ],
+      namesDestination: true,
+    },
+    {
+      name: 'detalle de una consolidación',
+      path: '/admin/accounting/consolidation',
+      component: OrgConsolidationDetailComponent,
+      back: (page: OrgConsolidationDetailComponent) => page.goBack(),
+      services: [
+        [OrgConsolidationService, { getSession: () => EMPTY }],
+        [ApiErrorService, {}],
+        [CurrencyFormatService, { loadCurrency: () => undefined }],
+      ],
+    },
+    {
+      name: 'suscripción de una tienda',
+      path: '/admin/subscriptions',
+      component: StoreSubscriptionDetailComponent,
+      back: (page: StoreSubscriptionDetailComponent) => page.goBack(),
+      services: [
+        [OrgSubscriptionsService, {}],
+        [CurrencyFormatService, {}],
+      ],
     },
   ];
 
   for (const test of cases) {
     it(test.name, () => {
+      // Sin pantalla anterior, «Atrás» (QUI-1374) abre el listado con `navigateByUrl(createUrlTree(…))`.
       const navigate = jasmine.createSpy('navigate').and.resolveTo(true);
+      const tree = {};
+      const createUrlTree = jasmine.createSpy('createUrlTree').and.returnValue(tree);
+      const navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
       TestBed.overrideComponent(test.component, { set: { template: '', imports: [] } });
       TestBed.configureTestingModule({
         providers: [
           provideZonelessChangeDetection(),
-          { provide: Router, useValue: { navigate, getCurrentNavigation: () => null } },
+          { provide: Router, useValue: { navigate, createUrlTree, navigateByUrl, getCurrentNavigation: () => null } },
           { provide: ActivatedRoute, useValue: route },
           ...[ToastService, DialogService, AuthFacade].map((provide) => ({ provide, useValue: {} })),
           ...test.services.map(([provide, useValue]) => ({ provide, useValue })),
@@ -377,7 +408,13 @@ describe('«Volver» conserva los filtros de la lista (QUI-1372)', () => {
       const params = { search: 'ana', page: '3' };
       spyOn(TestBed.inject(ListUrlStateService), 'returnParams').withArgs(test.path).and.returnValue(params);
       test.back(TestBed.createComponent(test.component).componentInstance);
-      expect(navigate).toHaveBeenCalledOnceWith([test.path], { queryParams: params });
+      if (test.namesDestination) {
+        expect(navigate).toHaveBeenCalledOnceWith([test.path], { queryParams: params });
+        return;
+      }
+      expect(createUrlTree).toHaveBeenCalledOnceWith([test.path], { queryParams: params });
+      expect(navigateByUrl).toHaveBeenCalledOnceWith(tree);
+      expect(navigate).not.toHaveBeenCalled();
     });
   }
 });

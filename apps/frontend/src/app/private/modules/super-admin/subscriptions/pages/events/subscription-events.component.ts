@@ -1,5 +1,5 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { FormBuilder, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { SubscriptionAdminService } from '../../services/subscription-admin.service';
@@ -14,6 +14,7 @@ import {
   EmptyStateComponent,
 } from '../../../../../../shared/components';
 import { EventDetailModalComponent } from '../../components/event-detail-modal.component';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-subscription-events',
@@ -34,7 +35,7 @@ import { EventDetailModalComponent } from '../../components/event-detail-modal.c
         <button
           type="button"
           class="p-2 rounded-lg hover:bg-gray-100 text-text-secondary"
-          (click)="router.navigate(['/super-admin/subscriptions/active'])"
+          (click)="panelHistory.back('/super-admin/subscriptions/active')"
         >
           <app-icon name="arrow-left" [size]="20"></app-icon>
         </button>
@@ -115,9 +116,9 @@ import { EventDetailModalComponent } from '../../components/event-detail-modal.c
   `,
 })
 export class SubscriptionEventsComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);
-  readonly router = inject(Router);
   private fb = inject(FormBuilder);
   private service = inject(SubscriptionAdminService);
 

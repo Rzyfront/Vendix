@@ -51,6 +51,7 @@ import {
   parseCheckoutOrigin,
   resolveCheckoutOutcome,
 } from './checkout-origin.util';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 // S2.1 — Map backend coupon validation `reason` codes to user-facing
 // Spanish copy. Kept inline (rather than i18n keys) to match the existing
@@ -913,7 +914,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
               Ocurrió un problema al calcular el detalle de tu cambio de plan. Intenta nuevamente o vuelve al catálogo.
             </p>
             <div class="flex flex-col sm:flex-row gap-3 justify-center">
-              <app-button variant="ghost" (clicked)="goBack()">Volver</app-button>
+              <app-button variant="ghost" (clicked)="panelHistory.back('/admin/subscription/plans')">Volver</app-button>
               <app-button variant="primary" (clicked)="retry()">
                 <app-icon name="refresh-cw" [size]="16" slot="icon" ></app-icon>
                 Reintentar
@@ -926,6 +927,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
   `,
 })
 export class CheckoutComponent implements OnInit {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);

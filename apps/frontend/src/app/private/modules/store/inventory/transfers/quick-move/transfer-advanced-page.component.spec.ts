@@ -370,6 +370,20 @@ describe('TransferAdvancedPageComponent — orden avanzada', () => {
     });
   });
 
+  it('«Atrás» sin pantalla anterior vuelve a la lista con sus filtros', () => {
+    setup();
+    const navigateByUrl = spyOn(router, 'navigateByUrl').and.resolveTo(true);
+    spyOn(TestBed.inject(ListUrlStateService), 'returnParams')
+      .withArgs('/admin/inventory/transfers')
+      .and.returnValue({ status: 'pending' });
+
+    component.onHeaderAction('back');
+
+    expect(String(navigateByUrl.calls.mostRecent().args[0])).toBe(
+      '/admin/inventory/transfers?status=pending',
+    );
+  });
+
   it('ofrece retomar un borrador guardado', () => {
     setup();
     component.onFromChange(1);

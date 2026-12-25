@@ -5,7 +5,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -35,6 +35,7 @@ import {
   TrialBalanceAccountRow,
   TrialBalanceReport,
 } from '../../services/org-consolidation.service';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 type ReportTab =
@@ -69,7 +70,7 @@ type ReportTab =
               (click)="goBack()"
             >
               <app-icon name="arrow-left" [size]="16"></app-icon>
-              Sesiones
+              Volver
             </button>
             @if (session(); as s) {
               <span
@@ -407,12 +408,12 @@ type ReportTab =
   `,
 })
 export class OrgConsolidationDetailComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly service = inject(OrgConsolidationService);
   private readonly listUrl = inject(ListUrlStateService);
   private readonly errors = inject(ApiErrorService);
   private readonly toast = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
-  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly currency = inject(CurrencyFormatService);
 
@@ -889,7 +890,7 @@ export class OrgConsolidationDetailComponent {
   }
 
   goBack(): void {
-    void this.router.navigate(['/admin/accounting/consolidation'], {
+    this.panelHistory.back('/admin/accounting/consolidation', {
       queryParams: this.listUrl.returnParams('/admin/accounting/consolidation'),
     });
   }

@@ -1,6 +1,6 @@
 import { Component, DestroyRef, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import {
   AlertBannerComponent,
   ButtonComponent,
@@ -37,6 +37,7 @@ import { WorkflowEditorStore } from './workflow-editor.store';
 import { EDITOR_PANEL_STYLES, isWideScreen, readPanelPref, writePanelPref } from './editor-panels';
 import type { WorkflowDefinitionV1 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { PlanPaywallService } from '../../../../../core/services/plan-paywall.service';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 
 type CenterView = 'canvas' | 'map' | 'matrix';
 
@@ -48,7 +49,6 @@ type CenterView = 'canvas' | 'map' | 'matrix';
   // extensions registered in the providers of this (lazy) route, not only root ones.
   providers: [WorkflowEditorStore, WorkflowEditorLookups, WorkflowNodeLibraryService],
   imports: [
-    RouterLink,
     AlertBannerComponent,
     ButtonComponent,
     CardComponent,
@@ -75,10 +75,10 @@ type CenterView = 'canvas' | 'map' | 'matrix';
   template: `
     <div class="flex w-full flex-col gap-3 overflow-x-hidden p-2 md:p-4">
       <header class="flex items-center gap-3">
-        <a routerLink="/admin/workflows" class="flex h-10 items-center gap-1 rounded-xl border border-border bg-surface px-3 text-xs font-semibold text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20">
+        <button type="button" (click)="panelHistory.back('/admin/workflows')" class="flex h-10 items-center gap-1 rounded-xl border border-border bg-surface px-3 text-xs font-semibold text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20">
           <app-icon name="arrow-up" [size]="14" class="-rotate-90" />
-          Flujos
-        </a>
+          Volver
+        </button>
         <div class="min-w-0 flex-1">
           <h1 class="truncate text-lg font-bold text-text-primary">{{ store.draft()?.name ?? store.row()?.name ?? 'Editor de flujo' }}</h1>
           <p class="truncate text-xs text-text-secondary">Diseña etapas, responsables y reglas. Los cambios se guardan solos.</p>
@@ -231,6 +231,7 @@ type CenterView = 'canvas' | 'map' | 'matrix';
   `,
 })
 export class WorkflowEditorPageComponent implements OnInit {
+  protected readonly panelHistory = inject(PanelHistoryService);
   protected readonly store = inject(WorkflowEditorStore);
   private readonly lookups = inject(WorkflowEditorLookups);
   private readonly api = inject(WorkflowsApiService);

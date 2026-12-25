@@ -101,8 +101,8 @@ export const VEX_COPY = {
     ],
   },
   page: {
-    back: 'Panel',
-    back_aria: 'Volver al panel',
+    back: 'Volver',
+    back_aria: 'Volver',
     open_chats: 'Abrir chats',
     open_log: 'Abrir bitácora',
     open_log_pending: (count: number) =>

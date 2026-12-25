@@ -127,6 +127,7 @@ import { TransferTableModalComponent } from '../../components/transfer-table-mod
 import { RoomChargeModalComponent } from '../../../../hospitality/reservations/components/room-charge-modal/room-charge-modal.component';
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { InHouseRoom } from '../../../../hospitality/reservations/interfaces/folio.interface';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 /** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
 interface SessionLine {
@@ -222,6 +223,7 @@ export class TableSessionPageComponent implements OnInit {
   private readonly storeOrdersService = inject(StoreOrdersService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly session = signal<TableSession | null>(null);
@@ -2423,6 +2425,7 @@ export class TableSessionPageComponent implements OnInit {
     void this.kdsSse.refreshSnapshot().catch(() => {
       this.toastService.error('La mesa se reasignó, pero no se pudo refrescar cocina. Actualiza el tablero KDS.');
     });
+    this.panelHistory.finish();
     void this.router.navigate(['/admin/restaurant-ops/tables/session', newSession.id]);
   }
 
@@ -2658,6 +2661,7 @@ export class TableSessionPageComponent implements OnInit {
           this.isChargingRoom.set(false);
           this.isRoomChargeOpen.set(false);
           this.toastService.success(result.message);
+          this.panelHistory.finish();
           this.router.navigate(['/admin/restaurant-ops/tables']);
         },
         error: (err: unknown) => {
@@ -2710,6 +2714,8 @@ export class TableSessionPageComponent implements OnInit {
     this.isClosing.set(true);
     return this.tablesService.closeSession(id).pipe(
       tap((s) => {
+        // Cerrada, «Atrás» ya no la reabre (QUI-1374).
+        this.panelHistory.finish();
         this.applyServerSession(s);
         this.seedKitchenStateFromOrder(s);
         this.loadReassignmentEvidence(s.order_id);
@@ -2742,6 +2748,7 @@ export class TableSessionPageComponent implements OnInit {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           if (s.closed_at) {
+            this.panelHistory.finish();
             this.toastService.success('Cobro realizado');
             this.leaveToFloor();
           } else if (s.paid_at && !this.hasPendingDelivery(s)) {

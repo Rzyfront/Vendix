@@ -16,6 +16,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { OrgSubscriptionsService } from '../../services/org-subscriptions.service';
 import { InvoiceEntry } from '../../interfaces/org-subscription.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-subscription-invoices',
@@ -109,6 +110,7 @@ import { InvoiceEntry } from '../../interfaces/org-subscription.interface';
   `,
 })
 export class SubscriptionInvoicesComponent implements OnInit {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
   private currencyService = inject(CurrencyFormatService);
   private toastService = inject(ToastService);
@@ -282,7 +284,7 @@ export class SubscriptionInvoicesComponent implements OnInit {
   }
 
   goBack(): void {
-    history.back();
+    this.panelHistory.back('/admin/subscriptions');
   }
 
   formatCurrency(value: number): string {

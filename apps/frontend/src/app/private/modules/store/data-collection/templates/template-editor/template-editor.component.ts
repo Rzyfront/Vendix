@@ -145,6 +145,7 @@ interface Selection {
         [showBackButton]="true"
         [backRoute]="returnPath()"
         [backQueryParams]="returnQuery()"
+        [backExplicit]="!!returnTo()"
         [actions]="headerActions()"
         (actionClicked)="onHeaderAction($event)"
       />
