@@ -45,6 +45,8 @@ import {
   isBulkValidationError,
 } from '@common/validators/bulk-validation.util';
 import { json, urlencoded } from 'express';
+import { requestTimingMiddleware } from '@common/observability/slow-requests';
+import { runtimePauses } from '@common/observability/runtime-pauses';
 import { requestIdMiddleware } from '@common/middleware/request-id.middleware';
 import { createHttpCompression } from '@common/middleware/http-compression.middleware';
 import { CORS_PREFLIGHT_MAX_AGE_SECONDS } from './common/cors/cors-preflight.constant';
@@ -216,6 +218,10 @@ async function bootstrapApi(role: VendixProcessRole) {
   // Sin `X-Powered-By: Express` (SEO-TECH-22): revela el framework a quien
   // escanee la API y no aporta nada al cliente.
   app.getHttpAdapter().getInstance().disable('x-powered-by');
+
+  // QUI-1396: el primero de todos, para contar también guards y parsers.
+  runtimePauses.start();
+  app.use(requestTimingMiddleware);
 
   // QUI-1049 P3 / QUI-1019: id de correlación por petición, ANTES de todo lo
   // demás (parsers, guards, pipes), para que cualquier error — incluso uno del

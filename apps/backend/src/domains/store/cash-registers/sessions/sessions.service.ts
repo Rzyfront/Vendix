@@ -294,6 +294,9 @@ export const BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES: readonly string[] = [
   'cash_out',
 ];
 
+const isManualMovement = (movement: { type: string }): boolean =>
+  BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES.includes(movement.type);
+
 /** QUI-1171 — lo único que recibe el navegador tras un cierre ciego. */
 export interface BlindCloseResult {
   id: number;
@@ -577,11 +580,21 @@ export class SessionsService {
    * Solo `true` lo activa: ausente o inválido = cierre normal.
    */
   async isBlindClose(): Promise<boolean> {
-    const settings = await this.settingsService.getSettings();
-    return (
-      (settings as { pos?: { cash_register?: { blind_close?: unknown } } })
-        ?.pos?.cash_register?.blind_close === true
-    );
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    // QUI-1396 — solo este valor: armar toda la configuración escribía en la
+    // base y leía tienda, dirección y logos para mirar un interruptor.
+    const row = await this.prisma.store_settings.findUnique({
+      where: { store_id },
+      select: { settings: true },
+    });
+    const settings = row?.settings as
+      | { pos?: { cash_register?: { blind_close?: unknown } } }
+      | null
+      | undefined;
+    return settings?.pos?.cash_register?.blind_close === true;
   }
 
   /**
@@ -624,11 +637,30 @@ export class SessionsService {
     session_status: string,
     movements: T[],
   ): Promise<T[]> {
-    if (session_status === 'closed') return movements;
-    if (!(await this.isBlindClose())) return movements;
-    return movements.filter((movement) =>
-      BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES.includes(movement.type),
-    );
+    return (await this.hidesAutomaticMovements(session_status))
+      ? movements.filter(isManualMovement)
+      : movements;
+  }
+
+  /**
+   * Movimientos de una sesión tal como los puede ver la persona (404 si la
+   * sesión no es de la tienda). QUI-1396 — el permiso para verlos y la lista se
+   * leen a la vez; nada sale sin pasar por la regla del cierre ciego.
+   */
+  async getVisibleSessionMovements(session_id: number) {
+    const [only_manual, movements] = await Promise.all([
+      this.getSessionStatus(session_id).then((status) =>
+        this.hidesAutomaticMovements(status),
+      ),
+      this.movements_service.findBySession(session_id),
+    ]);
+    return only_manual ? movements.filter(isManualMovement) : movements;
+  }
+
+  private async hidesAutomaticMovements(
+    session_status: string,
+  ): Promise<boolean> {
+    return session_status !== 'closed' && (await this.isBlindClose());
   }
 
   /** Estado de una sesión de la tienda (404 si no existe). */

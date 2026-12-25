@@ -165,6 +165,12 @@ export class TableSessionPageComponent extends TableAccountActions implements On
    */
   readonly deliveringItemId = signal<number | null>(null);
   /**
+   * QUI-1396 — líneas que se muestran entregadas mientras responde el servidor.
+   * Solo platos cuyo inventario ya se descontó en cocina: su entrega no mueve
+   * existencias ni dinero. Si el servidor la rechaza, la línea vuelve atrás.
+   */
+  private readonly deliveringNow = signal<ReadonlySet<number>>(new Set());
+  /**
    * QUI-655 — estado del modal de confirmacion de cocina. `pendingFireIds`
    * sobrevive al modal porque el confirm necesita los MISMOS ids que se
    * previsualizaron.
@@ -861,7 +867,9 @@ export class TableSessionPageComponent extends TableAccountActions implements On
    */
   isDelivered(item: TableSessionOrderItem): boolean {
     return (
-      item.delivered_at != null || this.kitchenStatusFor(item) === 'delivered'
+      item.delivered_at != null ||
+      this.deliveringNow().has(item.id) ||
+      this.kitchenStatusFor(item) === 'delivered'
     );
   }
 
@@ -1367,6 +1375,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (sessionId == null) return;
 
     this.deliveringItemId.set(item.id);
+    if (item.inventory_consumed_at_fire) this.showAsDelivered(item.id, true);
     this.tablesService
       .markItemDelivered(sessionId, item.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -1377,13 +1386,25 @@ export class TableSessionPageComponent extends TableAccountActions implements On
           // reemplaza en vez de recargar: una llamada menos y sin ventana en la
           // que la fila muestre el estado viejo.
           this.applyServerSession(session);
+          this.showAsDelivered(item.id, false);
           this.toastService.success('Item marcado como entregado');
         },
         error: (err: unknown) => {
           this.deliveringItemId.set(null);
+          this.showAsDelivered(item.id, false);
           this.onKitchenMutationError(err);
         },
       });
+  }
+
+  private showAsDelivered(itemId: number, on: boolean): void {
+    if (this.deliveringNow().has(itemId) === on) return;
+    this.deliveringNow.update((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
   }
 
   // ── `···` overflow menu (desktop dropdown + mobile action sheet) ───────
@@ -1403,8 +1424,25 @@ export class TableSessionPageComponent extends TableAccountActions implements On
    * Fetch pending manual payments for the order backing this session.
    * Renders the "Pagos por confirmar" list + per-row "Confirmar" CTA.
    * Silent: post-action refetches don't trigger the global loading state.
+   *
+   * QUI-1396 — un solo cobro llega como dos o tres avisos seguidos. Mientras
+   * hay una lectura en curso no se lanza otra: se anota y se repite UNA vez al
+   * terminar, así la lista queda con lo último sin pedirla de más.
    */
+  private paymentsLoading = false;
+  private paymentsStale = false;
   loadPendingPayments(sessionId: number, opts: { silent?: boolean } = {}): void {
+    if (opts.silent && this.paymentsLoading) {
+      this.paymentsStale = true;
+      return;
+    }
+    this.paymentsLoading = true;
+    const settled = () => {
+      this.paymentsLoading = false;
+      if (!this.paymentsStale) return;
+      this.paymentsStale = false;
+      this.loadPendingPayments(sessionId, { silent: true });
+    };
     if (!opts.silent) this.isLoadingPendingPayments.set(true);
     this.tablesService
       .listPayments(sessionId)
@@ -1414,15 +1452,18 @@ export class TableSessionPageComponent extends TableAccountActions implements On
           this.pendingPayments.set((rows ?? []).filter((row) => row.state === 'pending'));
           this.receivedPayments.set((rows ?? []).filter((row) => row.state !== 'pending'));
           if (!opts.silent) this.isLoadingPendingPayments.set(false);
+          settled();
         },
         error: () => {
           // Don't toast on refetch failures — they are usually background
           // and the next interaction will retry. Initial load still gets
           // a clear empty state.
-          if (opts.silent) return;
-          this.pendingPayments.set([]);
-          this.receivedPayments.set([]);
-          this.isLoadingPendingPayments.set(false);
+          if (!opts.silent) {
+            this.pendingPayments.set([]);
+            this.receivedPayments.set([]);
+            this.isLoadingPendingPayments.set(false);
+          }
+          settled();
         },
       });
   }

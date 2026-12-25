@@ -44,6 +44,11 @@ interface GroupRules {
   }>;
 }
 
+/** QUI-1396: lo leído una vez y compartido entre las líneas de una petición. */
+export interface OptionResolveMemo {
+  enabled?: Promise<boolean>;
+}
+
 const EMPTY: ResolvedOptions = { unit_price_delta: new Prisma.Decimal(0), snapshots: [] };
 
 /** Mensaje de la regla que falla, igual al que ve el cajero en el selector. */
@@ -174,17 +179,20 @@ export class OptionPricingService {
       channel?: 'ecommerce';
       /** Scheduled order: required groups apply even without `option_ids`. */
       scheduled?: boolean;
+      /** Same object for every line of one request: the store switch is read once. */
+      memo?: OptionResolveMemo;
     } = {},
   ): Promise<ResolvedOptions> {
     const ids = option_ids ?? [];
-    const { client, channel, scheduled } = options;
+    const { client, channel, scheduled, memo = {} } = options;
     if (!product_id) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_SELECTION_INVALID);
       return EMPTY;
     }
     // Cliente sin selector: nada que validar ni cobrar.
     if (option_ids === undefined && !scheduled) return EMPTY;
-    const enabled = await this.productOptions.isEnabled(store_id);
+    memo.enabled ??= this.productOptions.isEnabled(store_id);
+    const enabled = await memo.enabled;
     if (!enabled) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
       return EMPTY;
