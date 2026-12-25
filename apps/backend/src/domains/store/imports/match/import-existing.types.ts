@@ -36,8 +36,8 @@ export const IMPORT_EXISTING_CODES = {
   derived: 'derived_key',
 } as const;
 
-/** States the preview filters by (`GET …/rows?match=`). */
-export const IMPORT_MATCH_FILTERS = ['existing', 'possible', 'other_store'] as const;
+/** States the preview filters by (`GET …/rows?match=`); `none`: the rows that repeat nothing. */
+export const IMPORT_MATCH_FILTERS = ['existing', 'possible', 'other_store', 'none'] as const;
 export type ImportMatchFilter = (typeof IMPORT_MATCH_FILTERS)[number];
 
 /** Row with its stored `matched_by`: a `skip` that is still part of its table. */

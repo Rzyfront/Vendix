@@ -13,6 +13,7 @@ import { importRunViewFixture, importSourceFixture } from '../../state/import-ru
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE } from '../../../../../../../shared/constants/import-decisions';
 import type { ImportRunView } from '../../../../../../../shared/constants/imports-contract';
+import { importReviewProviders } from '../run/review/review.testing';
 import { environment } from '../../../../../../../../environments/environment';
 
 const BASE = `${environment.apiUrl}/store/imports`;
@@ -57,6 +58,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ImportProgressSse, useValue: { watch: () => NEVER } },
+        ...importReviewProviders(),
       ],
     });
     harness = await RouterTestingHarness.create();
@@ -260,7 +262,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     const view = importRunViewFixture({ sources: [big, other] });
     await openRun(view);
     buttonByText('Quitar archivo', step())!.click();
-    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1` })).flush(ok(null));
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1?revision=1` })).flush(ok(null));
     (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(ok({ ...view, sources: [other] }));
     await render();
     expect(http.match({ method: 'POST', url: `${BASE}/${view.public_id}/cancel` }).length).toBe(0);
@@ -278,7 +280,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     const view = importRunViewFixture({ sources: [big, importSourceFixture({ source_id: 2, file_name: 'b.xlsx' })] });
     await openRun(view);
     buttonByText('Quitar archivo', step())!.click();
-    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1` })).flush(
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1?revision=1` })).flush(
       { message: 'x' },
       { status: 404, statusText: 'Not Found' },
     );
@@ -293,7 +295,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     });
     await openRun(view);
     (step().querySelector('button[aria-label="Quitar b.xlsx"]') as HTMLButtonElement).click();
-    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/2` })).flush(ok(null));
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/2?revision=1` })).flush(ok(null));
     (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(
       ok({ ...view, sources: [importSourceFixture({ source_id: 1 })] }),
     );

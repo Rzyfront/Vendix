@@ -295,6 +295,9 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     });
     const repeated = await page(a, p, { match: 'existing' });
     expect(repeated.total).toBe(30);
+    // «Con dudas» does not repeat them (u5-03a).
+    expect((await page(a, p, { status: 'warning' })).total).toBeGreaterThanOrEqual(30);
+    expect((await page(a, p, { status: 'warning', match: 'none' })).rows.filter((row) => row.match)).toEqual([]);
     for (const [i, row] of repeated.rows.entries()) {
       expect(row.match).toEqual({ by: 'barcode', value: old[i].barcode, existing_id: old[i].id, label: old[i].name });
       expect(row.issues.map((x) => x.message).join()).toContain(`mismo código de barras ${old[i].barcode}`);

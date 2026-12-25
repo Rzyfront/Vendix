@@ -819,6 +819,9 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(rowsOf(w, tableId)[0].status).toBe('error'); // name is required
     const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
     expect(cols.required_missing).toEqual(['name']);
+    // D20: the fields to map by hand, with the name the person reads (u5-03a).
+    expect(cols.fields).toContainEqual({ key: 'name', label: 'Nombre', required: true });
+    expect(cols.fields).toContainEqual({ key: 'price', label: 'Precio', required: false });
     expect(cols.columns[0].samples).toEqual(['SKU-1', 'SKU-2']);
     await expectHttp(
       asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '1', { revision: run.revision, field: 'name' })),
@@ -865,6 +868,23 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     );
     await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision + 1, target_key: null }));
     expect(w.db.rows('import_tables', { id: tableId })[0].status).toBe('skipped');
+    // Revisar has to tell it from a table that loads: its rows and its module stay (u5-03a).
+    w.db.rows('import_tables', { id: tableId })[0].row_ledger = { received: 8 };
+    const left = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(left.tables[0]).toMatchObject({ left_out: true, received_rows: 8 });
+  });
+
+  it('«Con dudas» sin los repetidos: match=none deja solo las filas que no repiten nada (u5-03a)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
+    const rows = rowsOf(w, tableId);
+    for (const row of rows) row.status = 'warning';
+    rows[0].matched_by = 'sku';
+    rows[1].matched_by = 'name';
+    const page = (query: Record<string, unknown>) => asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, query));
+    expect((await page({ status: 'warning' })).total).toBe(3);
+    const doubts = await page({ status: 'warning', match: 'none' });
+    expect(doubts.rows.map((r) => r.row_number)).toEqual([rows[2].row_number]);
   });
 
   it('«Importar esta hoja»: una tabla ignorada recibe destino y vuelve al análisis', async () => {
