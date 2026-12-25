@@ -502,6 +502,34 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(asked).toHaveBeenCalledOnceWith('load');
   });
 
+  it('el total impreso no cuadra: la tarjeta dice la diferencia y no deja cargar hasta aceptarla (u4-03)', async () => {
+    const reason = 'El total impreso (1.250.000) no coincide con la suma de las líneas (1.205.000). Diferencia: 45.000.';
+    await open({
+      status: 'needs_input',
+      needs_input_reason: 'decisions',
+      can_confirm: false,
+      decisions: [
+        importDecisionFixture({
+          kind: 'document_total',
+          impact: 'high',
+          options: [{ value: 'accept:0a1b2c3d4e5f', label: 'Cargar con la diferencia' }],
+          details: { reason },
+        }),
+      ],
+    });
+    const asked = jasmine.createSpy('confirmRequested');
+    fixture.componentInstance.confirmRequested.subscribe(asked);
+    const card = el().querySelector<HTMLElement>('app-import-decision-card')!;
+    expect(card.textContent).toContain(reason);
+    primary().click();
+    await settle();
+    expect(asked).not.toHaveBeenCalled();
+    card.querySelector<HTMLInputElement>('input[value="accept:0a1b2c3d4e5f"]')!.click();
+    byText('Guardar decisión', card)!.click();
+    const saved = await accept('PATCH', '/decisions/90', { decisions: [], status: 'ready', can_confirm: true });
+    expect(saved.request.body).toEqual({ revision: 5, value: 'accept:0a1b2c3d4e5f' });
+  });
+
   it('dos archivos y uno pasa el máximo: al quitarlo se va el aviso y la primaria es «Analizar»', async () => {
     const big = importSourceFixture({
       source_id: 2,
