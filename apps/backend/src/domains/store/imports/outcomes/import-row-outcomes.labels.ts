@@ -21,7 +21,8 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_EXISTING_CODES.existing]: 'Ya existe en la tienda.',
   [IMPORT_EXISTING_CODES.possible]: 'Posible repetido: ya hay un registro muy parecido.',
   [IMPORT_EXISTING_CODES.otherStore]: 'Ya está registrado en otra tienda de tu organización.',
-  [IMPORT_OUTCOME_CODES.stockOfExisting]: 'El producto ya tenía sus existencias en la tienda.',
+  [IMPORT_OUTCOME_CODES.stockOfExisting]:
+    'Este producto ya existe: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla.',
   [IMPORT_OUTCOME_CODES.duplicateInFile]: 'Se repite en el archivo y se dejó otra fila en su lugar.',
   [IMPORT_OUTCOME_CODES.tableSkipped]: 'Elegiste no importar esta hoja.',
   [IMPORT_OUTCOME_CODES.notWritten]: 'La fila no se cargó.',

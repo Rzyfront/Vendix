@@ -80,6 +80,8 @@ import {
   ImportRevertService,
 } from './revert/import-revert.service';
 import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
+import { AccountingModule } from '../accounting/accounting.module';
+import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -121,6 +123,8 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
  *   dead undos and the D-1 notice `import_undo_expiring` (worker crons).
  * - u6-21: the result of every row and the count of a run (`outcomes/`),
  *   written by the load and never purged with the staging.
+ * - u6-22: the initial stock of what the run creates and its entries
+ *   (`ImportStockEntryCheck`, `stock_entry` of the run view).
  * - u6-01: the kept original (`archive/`): copied before «Importar», then
  *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u5-05: the one history of the store (`history/`): imports plus the
@@ -146,6 +150,8 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
     ImportCleanupModule,
     // Writer of the stock target (`InventoryAdjustmentsService`).
     InventoryAdjustmentsModule,
+    // Accounts of the initial stock (`AccountMappingService`, u6-22).
+    AccountingModule,
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
@@ -205,6 +211,7 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
     ImportRevertRunner,
     ImportRevertRecovery,
     ImportRowOutcomesService,
+    ImportStockEntryCheck,
     ImportHistoryService,
     InventoryAdjustmentsImportTargetsRegistrar,
   ],
