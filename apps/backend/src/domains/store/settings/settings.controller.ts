@@ -3,6 +3,7 @@ import {
   Get,
   Patch,
   Post,
+  Put,
   Body,
   Query,
   UseGuards,
@@ -15,6 +16,7 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { IsString } from 'class-validator';
 import { RequestContextService } from '@common/context/request-context.service';
+import { SavePanelOrderDto } from '../../auth/dto/save-panel-order.dto';
 import { UpdateStoreFiscalDataDto } from './dto/update-store-fiscal-data.dto';
 import { StoreSlugAvailabilityQueryDto } from '@common/dto/store-slug-availability-query.dto';
 
@@ -106,6 +108,19 @@ export class SettingsController {
       settings,
       'Settings updated successfully',
     );
+  }
+
+  /**
+   * QUI-1392 · Orden del panel para toda la tienda. Entrada propia y no una
+   * sección del PATCH: ese formulario reenvía los ajustes completos y un orden
+   * viejo pisaría el nuevo.
+   */
+  @Put('panel-order')
+  @Permissions('store:settings:update')
+  @ApiOperation({ summary: 'Set the order of the store panel' })
+  async savePanelOrder(@Body() dto: SavePanelOrderDto) {
+    const panel_order = await this.settingsService.savePanelOrder(dto);
+    return this.responseService.success({ panel_order }, 'Orden del panel guardado');
   }
 
   @Patch('fiscal-data')
