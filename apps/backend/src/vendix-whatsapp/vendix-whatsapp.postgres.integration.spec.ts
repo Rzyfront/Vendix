@@ -24,6 +24,7 @@ import { VendixWhatsappContentService } from '../domains/store/notifications/ven
 import {
   HELD_BY_QUIET_HOURS,
   VendixWhatsappDeliveriesJob,
+  WAITING_FOR_CLOSE,
 } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-deliveries.job';
 import { VendixWhatsappEligibilityService } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-eligibility.service';
 import { VendixWhatsappOutboxService } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-outbox.service';
@@ -294,6 +295,15 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         status: 'pending',
         next_attempt_at: { lte: new Date(Date.now() + 1000) },
       },
+      data: { next_attempt_at: new Date(Date.now() - 60_000) },
+    });
+    return job.dispatchBatch();
+  };
+
+  /** Otro ciclo, como si ya hubiera pasado la espera. */
+  const retryNow = async () => {
+    await db.notification_deliveries.updateMany({
+      where: { channel: 'vendix_whatsapp', status: 'pending' },
       data: { next_attempt_at: new Date(Date.now() - 60_000) },
     });
     return job.dispatchBatch();
@@ -622,6 +632,13 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(await queued[0]).toBe(0);
       await listener.handleOrderCreated({ ...event, channel: 'ecommerce' } as never);
       expect(await queued[1]).toBe(1);
+      // Vexi guarda su pedido en el canal de mostrador, pero sí se avisa.
+      const by_vexi = await createOrder();
+      await listener.handleOrderCreated({
+        ...event, order_id: by_vexi.id, channel: 'pos', created_by_agent: true,
+      } as never);
+      expect(await queued[2]).toBe(1);
+      await db.notification_deliveries.deleteMany({ where: { user_id: laura, payload: { path: ['data', 'order_id'], equals: by_vexi.id } } });
       await dispatch();
       expect(notices()).toHaveLength(1);
       expect((await usage.view(store)).messages).toBe(1);
@@ -711,6 +728,9 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       const data = { session_id: session.id, difference: -2000 };
       const build = (perms: string[], value: Record<string, unknown> = data, in_store = store) =>
         content.build(in_store, 'cash_discrepancy', value, new Set(perms)).then((c) => c?.detail);
+      expect((await content.build(store, 'cash_discrepancy', data, new Set()))!.path).toBe(
+        `/admin/cash-registers?cash_session=${session.id}`,
+      );
       expect(await build(['store:cash_registers:reports'])).toBe('faltan $2.000 en Caja 1');
       expect(await build(['store:cash_registers:read'])).toBe('Caja 1 no cuadró');
       expect(await build(['store:cash_registers:reports'], { session_id: session.id })).toBe('Caja 1 no cuadró');
@@ -957,6 +977,29 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(notices()).toHaveLength(0);
     });
 
+    it('quien recibe el cierre puede pedirlo también en su horario sin mensajes; nace apagado', async () => {
+      await connect(laura, newPhone());
+      const mine_close = async () =>
+        (await preferences.list(store, laura)).find(({ key }) => key === 'cash_close');
+      expect(await mine_close()).toBeUndefined();
+      expect(await code(preferences.update(store, laura, 'cash_close', { always: true }))).toBe(
+        'VENDIX_WHATSAPP_NOTICE_INVALID',
+      );
+      await addToCloses(laura);
+      expect(await mine_close()).toMatchObject({ enabled: true, always: false, chosen_by_store: true });
+      // La persona no lo enciende ni lo apaga: lo elige la tienda.
+      expect(await code(preferences.update(store, laura, 'cash_close', { enabled: false }))).toBe(
+        'VENDIX_WHATSAPP_NOTICE_INVALID',
+      );
+      await preferences.update(store, laura, 'cash_close', { always: true });
+      const clock = (ms: number) => new Date(Date.now() - 5 * 3_600_000 + ms).toISOString().slice(11, 16);
+      await links.setQuietHours(laura, { enabled: true, start: clock(-3_600_000), end: clock(3_600_000) });
+      await closes.enqueue(CLOSE, store, 12, {});
+      await dispatchCloses();
+      expect((await closeRows(laura)).at(-1)!.status).toBe('sent');
+      expect(notices()).toHaveLength(1);
+    });
+
     it('si el PDF no sube, reintenta y no gasta cupo ni duplica', async () => {
       await connect(laura, newPhone());
       await addToCloses(laura);
@@ -992,10 +1035,49 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         data: { session_id: session.id, difference: -2000 },
       });
       expect(await deliveries(laura)).toHaveLength(1);
+      // Mientras el cierre no salga, la diferencia espera sin gastar intentos.
       await dispatch();
+      expect((await deliveries(laura))[0]).toMatchObject({ status: 'pending', attempts: 0, error: WAITING_FOR_CLOSE });
       await dispatchCloses();
+      await retryNow();
       expect((await deliveries(laura))[0].status).toBe('skipped');
       expect(notices()).toHaveLength(1);
+    });
+
+    it('si el cierre no puede salir, la diferencia de caja sí llega', async () => {
+      await connect(laura, newPhone());
+      await wants(laura, 'cash_discrepancy');
+      await addToCloses(laura);
+      const register = await db.cash_registers.create({
+        data: { store_id: store, name: 'Caja 4', code: `C${++sequence}` } as never,
+      });
+      const session = await db.cash_register_sessions.create({
+        data: { store_id: store, cash_register_id: register.id, opened_by: laura, opening_amount: 0 } as never,
+      });
+      const pause = (status: string) =>
+        db.platform_whatsapp_templates.updateMany({
+          where: { name: VENDIX_WHATSAPP_TEMPLATES.cash_close.name },
+          data: { status },
+        });
+      await closes.enqueue(CLOSE, store, session.id, {});
+      await outbox.enqueue({
+        store_id: store,
+        type: 'cash_session_discrepancy',
+        flow_key: 'cash_session_discrepancy',
+        data: { session_id: session.id, difference: -2000 },
+      });
+      await pause('PAUSED');
+      try {
+        await dispatch();
+        await dispatchCloses();
+      } finally {
+        await pause('APPROVED');
+      }
+      expect((await closeRows(laura)).at(-1)!.status).toBe('failed');
+      await retryNow();
+      expect((await deliveries(laura))[0].status).toBe('sent');
+      expect(notices()).toHaveLength(1);
+      expect(notices()[0][0].template.name).toBe(VENDIX_WHATSAPP_TEMPLATES.cash_discrepancy.name);
     });
 
     it('la diferencia marcada «Enviar siempre» sale ya aunque el cierre espere el fin del horario', async () => {
@@ -1115,7 +1197,11 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     await dispatch();
     const token = notices()[0][0].template.buttons[0].value;
     const controller = new VendixWhatsappLinkController(prisma, env as never, notice_links);
+    // Tocar un botón cuenta como uso: quien solo lee sus avisos sigue conectado.
+    await db.platform_whatsapp_links.updateMany({ where: { user_id: laura }, data: { last_used_at: new Date(0) } });
     expect(await controller.detail(token)).toMatchObject({ url: `https://${hostname}/admin/orders/${order.id}` });
+    const used = await links.activeLink(laura);
+    expect(used!.last_used_at.getTime()).toBeGreaterThan(Date.now() - 60_000);
     expect(await controller.settings(token)).toMatchObject({ url: `https://${hostname}/admin/my-notifications` });
     await db.platform_whatsapp_messages.updateMany({
       where: { link_token: token },

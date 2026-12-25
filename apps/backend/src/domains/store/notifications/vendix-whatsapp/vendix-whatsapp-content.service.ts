@@ -73,11 +73,16 @@ export class VendixWhatsappContentService {
           detail: amount
             ? `${difference < 0 ? 'faltan' : 'sobran'} ${money(Math.abs(difference))} en ${register}`
             : `${register} no cuadró`,
-          path: '/admin/cash-registers',
+          path: cashSessionPath(Number(data.session_id)),
         };
       }
     }
   }
+}
+
+/** Cajas, con el detalle de esa sesión abierto. */
+export function cashSessionPath(session_id: number): string {
+  return `/admin/cash-registers?cash_session=${session_id}`;
 }
 
 function number(value: number): string {

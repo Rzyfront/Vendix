@@ -1094,7 +1094,10 @@ describe('orders.tools · contrato T4', () => {
         ],
         { kind: 'product' },
       );
-      const [dto, user] = deps.ordersService.create.mock.calls[0];
+      const [dto, user, options] = deps.ordersService.create.mock.calls[0];
+      // Se avisa como pedido de Vexi sin cambiar el canal con el que se cobra.
+      expect(options).toEqual({ created_by_agent: true });
+      expect(dto.channel).toBeUndefined();
       expect(dto.subtotal).toBe(10000);
       expect(dto.items[0].total_price).toBe(10000);
       expect(user).toEqual({ id: 9 });

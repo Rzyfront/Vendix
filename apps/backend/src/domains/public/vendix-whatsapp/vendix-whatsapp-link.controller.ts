@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Param, Redirect } from '@nestjs/common';
+import { Controller, Get, Header, Logger, Param, Redirect } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
 import { Public } from '../../../common/decorators/public.decorator';
@@ -15,6 +15,8 @@ import { storeAdminUrl } from '../../store/notifications/store-admin-url.util';
  */
 @Controller('public/vendix-whatsapp/r')
 export class VendixWhatsappLinkController {
+  private readonly logger = new Logger(VendixWhatsappLinkController.name);
+
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly config: ConfigService,
@@ -27,7 +29,8 @@ export class VendixWhatsappLinkController {
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
   @Redirect()
-  detail(@Param('token') token: string) {
+  async detail(@Param('token') token: string) {
+    await this.countAsUse(token);
     return this.resolve(token);
   }
 
@@ -38,6 +41,7 @@ export class VendixWhatsappLinkController {
   @Header('Referrer-Policy', 'no-referrer')
   @Redirect()
   async settings(@Param('token') token: string) {
+    await this.countAsUse(token);
     const stop = await this.stopUrl(token);
     if (stop) return { url: stop, statusCode: 302 };
     return this.resolve(token, SETTINGS_BUTTON_PATH);
@@ -71,9 +75,24 @@ export class VendixWhatsappLinkController {
     return /^[\w-]{32}$/.test(token)
       ? this.prisma.platform_whatsapp_messages.findFirst({
           where: { link_token: token, link_expires_at: { gt: new Date() } },
-          select: { store_id: true, user_id: true, kind: true, link_path: true },
+          select: { store_id: true, user_id: true, kind: true, link_path: true, link_id: true },
         })
       : null;
+  }
+
+  /** Tocar un botón cuenta como uso: quien solo lee sus avisos sigue conectado. */
+  private async countAsUse(token: string): Promise<void> {
+    try {
+      const message = await this.message(token);
+      if (!message?.link_id) return;
+      await this.prisma.platform_whatsapp_links.updateMany({
+        where: { id: message.link_id, status: 'active' },
+        data: { last_used_at: new Date() },
+      });
+    } catch (error) {
+      // El botón abre su pantalla aunque no se pueda anotar el uso.
+      this.logger.warn(`Link use not recorded: ${(error as Error)?.message}`);
+    }
   }
 
   private async resolve(token: string, path?: string): Promise<{ url: string; statusCode: number }> {

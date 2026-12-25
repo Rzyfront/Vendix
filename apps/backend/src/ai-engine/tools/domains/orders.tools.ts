@@ -1433,9 +1433,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa en ajustes de inventario.',
             });
           }
-          const created: any = await ordersService.create(validated.dto, {
-            id: context.user_id,
-          });
+          const created: any = await ordersService.create(
+            validated.dto,
+            { id: context.user_id },
+            { created_by_agent: true },
+          );
           return JSON.stringify({
             orden_creada: {
               order_id: created.id,

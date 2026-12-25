@@ -4,7 +4,22 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { MyNotificationsService } from '../my-notifications.service';
 import { NotificationRecipientsService } from '../notification-recipients.service';
 import { VendixWhatsappEligibilityService } from './vendix-whatsapp-eligibility.service';
-import { VENDIX_WHATSAPP_NOTICES, VendixWhatsappNotice } from './vendix-whatsapp-notices';
+import {
+  CASH_CLOSE_FLOW,
+  CASH_CLOSE_PREFERENCE,
+  VENDIX_WHATSAPP_NOTICES,
+  VendixWhatsappNotice,
+} from './vendix-whatsapp-notices';
+
+export interface VendixWhatsappNoticeView {
+  key: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  always: boolean;
+  /** Lo enciende la tienda, no la persona. */
+  chosen_by_store: boolean;
+}
 
 /** Qué avisos quiere cada persona por WhatsApp en cada tienda. */
 @Injectable()
@@ -22,19 +37,33 @@ export class VendixWhatsappPreferencesService {
   }
 
   /** Solo los que la tienda envía a esta persona y su permiso le deja ver. */
-  async list(store_id: number, user_id: number) {
-    const [notices, rows] = await Promise.all([
+  async list(store_id: number, user_id: number): Promise<VendixWhatsappNoticeView[]> {
+    const [notices, receives_close, rows] = await Promise.all([
       this.offered(store_id, user_id),
+      this.receivesClose(store_id, user_id),
       this.prisma.platform_whatsapp_preferences.findMany({ where: { store_id, user_id } }),
     ]);
     const saved = new Map(rows.map((row) => [row.notice, row]));
-    return notices.map((notice) => ({
+    const mine = notices.map((notice) => ({
       key: notice.key,
       label: notice.label,
       description: notice.description,
       enabled: saved.get(notice.key)?.enabled ?? false,
       always: saved.get(notice.key)?.always ?? false,
+      chosen_by_store: false,
     }));
+    if (!receives_close) return mine;
+    return [
+      ...mine,
+      {
+        key: CASH_CLOSE_PREFERENCE,
+        label: 'Cierres de caja',
+        description: 'La tienda te eligió para recibir el cierre completo.',
+        enabled: true,
+        always: saved.get(CASH_CLOSE_PREFERENCE)?.always ?? false,
+        chosen_by_store: true,
+      },
+    ];
   }
 
   async update(
@@ -43,18 +72,28 @@ export class VendixWhatsappPreferencesService {
     key: string,
     change: { enabled?: boolean; always?: boolean },
   ) {
-    const notice = (await this.offered(store_id, user_id)).find((item) => item.key === key);
-    if (!notice) throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_NOTICE_INVALID);
+    const close = key === CASH_CLOSE_PREFERENCE;
+    const allowed = close
+      ? change.enabled === undefined && (await this.receivesClose(store_id, user_id))
+      : (await this.offered(store_id, user_id)).some((item) => item.key === key);
+    if (!allowed) throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_NOTICE_INVALID);
     const data = {
       ...(change.enabled !== undefined ? { enabled: change.enabled } : {}),
       ...(change.always !== undefined ? { always: change.always } : {}),
     };
     await this.prisma.platform_whatsapp_preferences.upsert({
-      where: { store_id_user_id_notice: { store_id, user_id, notice: notice.key } },
-      create: { store_id, user_id, notice: notice.key, ...data },
+      where: { store_id_user_id_notice: { store_id, user_id, notice: key } },
+      create: { store_id, user_id, notice: key, ...data },
       update: data,
     });
     return this.list(store_id, user_id);
+  }
+
+  private async receivesClose(store_id: number, user_id: number): Promise<boolean> {
+    const count = await this.prisma.notice_recipients.count({
+      where: { store_id, flow_key: CASH_CLOSE_FLOW, channel: 'whatsapp', user_id, address: `user:${user_id}`, status: 'active' },
+    });
+    return count > 0;
   }
 
   private async offered(store_id: number, user_id: number): Promise<VendixWhatsappNotice[]> {
