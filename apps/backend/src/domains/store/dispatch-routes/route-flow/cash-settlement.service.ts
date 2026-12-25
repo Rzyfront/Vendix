@@ -207,6 +207,10 @@ export class CashSettlementService {
    *   cash_in/cash_out y trataría un `sale` como retiro; el asiento del
    *   recaudo ya lo genera `payment.received` (igual que POS, que tampoco lo
    *   emite para sus movimientos `sale`).
+   * - `cash_variance`: el recaudo entra por lo esperado, pero al cajón llega lo
+   *   que entregó el conductor. La diferencia sale (faltante) o entra (sobrante)
+   *   en la misma tx: ya se contabiliza con el cierre de la ruta, y sin este
+   *   movimiento el arqueo de la caja la contaba otra vez.
    */
   async recordRouteCloseMovements(
     tx: any,
@@ -216,6 +220,8 @@ export class CashSettlementService {
       route_number: string;
       session_id: number;
       responsible_user_id: number;
+      /** Entregado menos esperado, en efectivo. */
+      cash_variance?: number;
       stops: Array<{
         id: number;
         result?: string | null;
@@ -227,6 +233,7 @@ export class CashSettlementService {
       }>;
     },
   ) {
+    await this.recordRouteCashVariance(tx, input);
     const eligible = input.stops.filter(
       (s) =>
         (s.result === 'delivered' || s.result === 'partial') && !s.is_prepaid,
@@ -315,6 +322,41 @@ export class CashSettlementService {
       created.push({ id: movement.id, payment_method: method, amount, reference });
     }
     return created;
+  }
+
+  private async recordRouteCashVariance(
+    tx: any,
+    input: {
+      store_id: number;
+      route_id: number;
+      route_number: string;
+      session_id: number;
+      responsible_user_id: number;
+      cash_variance?: number;
+    },
+  ): Promise<void> {
+    const variance = Math.round((input.cash_variance ?? 0) * 100) / 100;
+    if (variance === 0) return;
+    const reference = `dispatch_route:${input.route_id}:close:variance`;
+    const existing = await tx.cash_register_movements.findFirst({
+      where: { store_id: input.store_id, reference },
+      select: { id: true },
+    });
+    if (existing) return;
+    await tx.cash_register_movements.create({
+      data: {
+        session_id: input.session_id,
+        store_id: input.store_id,
+        user_id: input.responsible_user_id,
+        type: variance < 0 ? 'cash_out' : 'cash_in',
+        amount: Math.abs(variance),
+        payment_method: 'cash',
+        reference,
+        notes: `${variance < 0 ? 'Faltante' : 'Sobrante'} de la ruta ${input.route_number}`,
+        source_type: 'dispatch_route_variance',
+        source_id: input.route_id,
+      } as Prisma.cash_register_movementsUncheckedCreateInput,
+    });
   }
 
   emitCashMovementRecorded(event: RecordedCashMovementEvent | null): void {
