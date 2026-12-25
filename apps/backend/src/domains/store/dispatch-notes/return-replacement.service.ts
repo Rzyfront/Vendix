@@ -23,10 +23,10 @@ import {
   replacementOrderMarker,
 } from './utils/return-replacement.util';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
-import { loadUndeliveredReturns } from '../invoicing/credit-notes/undelivered-return.util';
+import { loadUndeliveredReturns, takeUnits } from '../invoicing/credit-notes/undelivered-return.util';
 import {
   loadReturnRefunds,
-  refundsByReturn,
+  unitsNotRefunded,
 } from '../dispatch-routes/undelivered-returns/undelivered-return-money.util';
 import { replacedReturnIds } from '../dispatch-routes/utils/route-returned-units.util';
 import type { OrdersService } from '../orders/orders.service';
@@ -51,6 +51,23 @@ export interface ReturnReplacementSubject {
 
 const NOTE_REF = { id: true, dispatch_number: true, status: true } as const;
 const ORDER_REF = { id: true, order_number: true, state: true } as const;
+/** What a refund or a credit note already settled of a return. */
+interface SettledUnits {
+  credited: boolean;
+  refunded: boolean;
+  /** Units still owed per return line, in order; null = all of them. */
+  left: number[] | null;
+}
+const NOTHING_SETTLED: SettledUnits = { credited: false, refunded: false, left: null };
+
+/** Return lines with only the units still owed to the customer. */
+function owedLines(chain: Chain): Chain['ret']['dispatch_note_items'] {
+  const { left } = chain.settled;
+  return chain.ret.dispatch_note_items.map((line, index) =>
+    left ? { ...line, dispatched_quantity: Math.floor(left[index] ?? 0) } : line,
+  );
+}
+
 /** Sales-order states that no longer hold a replacement. */
 const CLOSED_ORDER_STATES = ['cancelled', 'refunded'] as const;
 
@@ -179,7 +196,7 @@ export class ReturnReplacementService {
     const dispatch_location_id =
       original?.dispatch_location_id ?? ret.to_location_id ?? null;
     const lines = buildReplacementLines(
-      ret.dispatch_note_items,
+      owedLines(chain),
       dispatch_location_id,
     );
     if (lines.length === 0) this.throwNoLines();
@@ -261,7 +278,8 @@ export class ReturnReplacementService {
       );
     }
 
-    const returned = ret.dispatch_note_items.filter(
+    // Charged at its price it is a new sale: what was refunded is not in the way.
+    const returned = (free_of_charge ? owedLines(chain) : ret.dispatch_note_items).filter(
       (l) => l.dispatched_quantity > 0,
     );
     if (returned.length === 0) this.throwNoLines();
@@ -511,30 +529,32 @@ export class ReturnReplacementService {
       active_replacement_order,
       settled: original?.order_id
         ? await this.settledWithoutReplacement(client, original.order_id, ret.id, tx)
-        : { credited: false, refunded: false },
+        : NOTHING_SETTLED,
     };
   }
 
   /**
    * QUI-1383: units whose money already went back (a refund) or that another
    * credit note already took off the invoice are not sent again for free.
+   * `left` = units of each return line still owed to the customer, in order.
    */
   private async settledWithoutReplacement(
     client: Client,
     order_id: number,
     return_id: number,
     tx?: Prisma.TransactionClient,
-  ): Promise<{ credited: boolean; refunded: boolean }> {
+  ): Promise<SettledUnits> {
     const store_id = RequestContextService.getContext()?.store_id;
-    if (!store_id) return { credited: false, refunded: false };
+    if (!store_id) return NOTHING_SETTLED;
     const { returns, refunds } = await loadReturnRefunds(client, { store_id, order_id });
-    if (!returns.some((row) => row.id === return_id)) return { credited: false, refunded: false };
+    if (!returns.some((row) => row.id === return_id)) return NOTHING_SETTLED;
     const replaced = await replacedReturnIds(
       client,
       store_id,
-      returns.map((row) => row.id).filter((id) => id !== return_id),
+      // Las partes con nota a mano (id negativo) no se reponen: ya están descontadas.
+      returns.map((row) => row.id).filter((id) => id > 0 && id !== return_id),
     );
-    const covered = refundsByReturn(
+    const open = unitsNotRefunded(
       refunds,
       returns.filter((row) => !row.is_unpaid && !replaced.has(row.id)),
     );
@@ -545,9 +565,17 @@ export class ReturnReplacementService {
         { store_id, order_ids: [order_id] },
       )
     ).find((item) => item.id === return_id);
+    const items = returns.find((item) => item.id === return_id)!.items;
+    const not_refunded = open.get(return_id) ?? items.map((item) => item.quantity);
+    // Una nota vieja sin registrar: sus unidades tampoco se deben.
+    const noted = new Map<number | null, number>(row?.untracked_units ?? []);
+    const left = items.map((item, index) =>
+      takeUnits(noted, item.order_item_id, not_refunded[index]),
+    );
     return {
       credited: !!row && (!!row.other_note || row.is_credited),
-      refunded: !!covered.get(return_id)?.is_whole,
+      refunded: left.length > 0 && left.every((quantity) => quantity <= 0),
+      left,
     };
   }
 
@@ -607,6 +635,7 @@ export class ReturnReplacementService {
       replacement_order,
       original_order: original_order ? this.orderRef(original_order) : null,
       can_create,
+      owed_units: chain.settled.left && owedLines(chain).map((line) => line.dispatched_quantity),
       destinations,
       blocked_reason,
       message: blocked_reason ? RETURN_REPLACEMENT_MESSAGES[blocked_reason] : null,

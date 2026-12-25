@@ -203,6 +203,7 @@ src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.tax-type.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.undelivered-return.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
+src/domains/store/invoicing/credit-notes/manual-return-note.util.spec.ts
 src/domains/store/invoicing/credit-notes/undelivered-return.util.spec.ts
 src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts

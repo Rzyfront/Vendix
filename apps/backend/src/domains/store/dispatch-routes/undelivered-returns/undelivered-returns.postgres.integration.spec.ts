@@ -5,6 +5,7 @@ import {
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
 import { ReturnReplacementService } from '../../dispatch-notes/return-replacement.service';
+import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
 import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
 import { CreditNotesService } from '../../invoicing/credit-notes/credit-notes.service';
@@ -69,6 +70,13 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     prisma,
     calculationService: refundMath,
   });
+  const noteFlow = new DispatchNoteFlowService(
+    prisma,
+    { emit: jest.fn() } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
   const service = new UndeliveredReturnsService(prisma, creditNotes, replacements, orderFlow);
   const listener = new ReturnCreditNoteAcceptedListener(orderFlow, {
     runInStoreContext: (_id: number, fn: () => Promise<unknown>) => fn(),
@@ -707,7 +715,7 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
   });
 
   /** El cuerpo que manda Facturación al hacer la nota parcial desde la factura. */
-  const fromInvoice = (s: Sale) =>
+  const fromInvoice = (s: Sale, quantity = 2, over: Record<string, unknown> = {}) =>
     asStaff(s, () =>
       creditNotes.createCreditNote({
         related_invoice_id: s.invoiceId,
@@ -716,13 +724,72 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
         items: [
           {
             source_invoice_item_id: s.invoiceItemId,
-            quantity: 2,
+            quantity,
             unit_price: 100,
             unit_code: 'NIU',
           },
         ],
+        ...over,
       }),
     );
+  const fromDelivery = (s: Sale, returnId = s.returnId) =>
+    asStaff(s, () =>
+      creditNotes.createCreditNote({
+        related_invoice_id: s.invoiceId,
+        return_dispatch_note_id: returnId,
+      }),
+    );
+  /** Otra entrega parcial de la misma orden. */
+  const secondReturn = async (s: Sale, quantity = 1): Promise<number> => {
+    sequence += 1;
+    const tag = `${run}-B${sequence}`;
+    const first = await db.dispatch_notes.findUniqueOrThrow({
+      where: { id: s.returnId },
+      include: { dispatch_note_items: true },
+    });
+    const line = {
+      product_id: s.productId,
+      ordered_quantity: quantity,
+      dispatched_quantity: quantity,
+      unit_price: 100,
+      total_price: 100 * quantity,
+      sales_order_item_id: first.dispatch_note_items[0].sales_order_item_id,
+    };
+    const base = { store_id: s.storeId, customer_id: customerId, customer_name: 'Cliente' };
+    const note = await db.dispatch_notes.create({
+      data: {
+        ...base,
+        dispatch_number: `RM-${tag}`,
+        status: 'delivered',
+        order_id: s.orderId,
+        dispatch_note_items: { create: [line] },
+      },
+    });
+    const ret = await db.dispatch_notes.create({
+      data: {
+        ...base,
+        dispatch_number: `DV-${tag}`,
+        status: 'received',
+        direction: 'inbound',
+        subtype: 'customer_return',
+        related_dispatch_id: note.id,
+        dispatch_note_items: { create: [line] },
+      },
+    });
+    await db.dispatch_route_stops.create({
+      data: {
+        route_id: s.routeId,
+        dispatch_note_id: note.id,
+        stop_sequence: 2,
+        status: 'partial',
+        result: 'partial',
+        partial_collection_mode: 'full',
+        return_dispatch_note_id: ret.id,
+        settled_at: new Date(),
+      },
+    });
+    return ret.id;
+  };
 
   it('hecha desde la factura por lo que volvió: también baja la deuda, una vez', async () => {
     const s = await sale({ credit: true });
@@ -918,5 +985,295 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     await asStaff(s, () => service.decide(s.returnId, 'replacement'));
     await asStaff(s, () => service.decide(s.returnId, 'later'));
     expect((await list(s))[0].status).toBe('pending');
+  });
+
+  describe('nota hecha a mano que no coincide justo con lo que volvió', () => {
+    it('a crédito y con otra unidad: la deuda baja por lo que volvió, una vez', async () => {
+      const s = await sale({ credit: true });
+      const note = await fromInvoice(s, 3);
+      expect((await list(s))[0]).toMatchObject({
+        status: 'note_open',
+        credit_note: { id: note.id },
+        total_amount: 238,
+        debt_reduction: 238,
+      });
+      expect((await debt(s)).order).toBe(595);
+      await Promise.all([accept(s, note.id), accept(s, note.id)]);
+      expect(await debt(s)).toEqual({ order: 357, receivable: 357, installments: [357, 0] });
+      expect(await list(s)).toEqual([]);
+    });
+
+    it('a crédito y por una de las dos: queda por decidir la otra y las dos bajan', async () => {
+      const s = await sale({ credit: true });
+      await accept(s, (await fromInvoice(s, 1)).id);
+      expect((await debt(s)).order).toBe(476);
+      expect((await list(s))[0]).toMatchObject({
+        status: 'pending',
+        items: [{ quantity: 1 }],
+        total_amount: 119,
+        debt_reduction: 119,
+      });
+      await accept(s, (await fromDelivery(s)).id);
+      expect(await debt(s)).toMatchObject({ order: 357, receivable: 357 });
+      expect(await list(s)).toEqual([]);
+    });
+
+    it('si el aviso se perdió, la lista corrige la deuda', async () => {
+      const s = await sale({ credit: true });
+      const note = await fromInvoice(s, 3);
+      await db.invoices.update({ where: { id: note.id }, data: { status: 'accepted' } });
+      expect(await list(s)).toEqual([]);
+      expect((await debt(s)).order).toBe(357);
+    });
+
+    it('junta dos entregas: baja por cada una y ninguna queda sin nota', async () => {
+      const s = await sale({ credit: true });
+      const other = await secondReturn(s);
+      const note = await fromInvoice(s, 3);
+      expect((await list(s)).map((row) => [row.id, row.status, row.total_amount])).toEqual([
+        [s.returnId, 'note_open', 238],
+        [other, 'note_open', 119],
+      ]);
+      await accept(s, note.id);
+      expect((await debt(s)).order).toBe(238);
+      expect(await list(s)).toEqual([]);
+    });
+
+    it('lo que lleva de una entrega no tapa lo que falta de la otra', async () => {
+      const s = await sale({ credit: true });
+      const other = await secondReturn(s, 2);
+      await accept(s, (await fromInvoice(s, 1)).id);
+      await accept(s, (await fromDelivery(s)).id);
+      expect((await debt(s)).order).toBe(357);
+      expect(await list(s)).toMatchObject([{ id: other, status: 'pending', total_amount: 238 }]);
+    });
+
+    it('de contado: queda a la vista cuánto devolver, solo por lo que volvió', async () => {
+      const s = await sale();
+      await accept(s, (await fromInvoice(s, 3)).id);
+      expect(await list(s)).toMatchObject([{ status: 'refund_due', refund_due: 238 }]);
+      await refundTwo(s);
+      expect(await list(s)).toEqual([]);
+    });
+
+    it('a crédito con abono: baja la deuda y el reembolso ofrece solo el resto', async () => {
+      const s = await sale({ credit: true });
+      await abono(s, 400);
+      await accept(s, (await fromInvoice(s, 3)).id);
+      expect((await debt(s)).order).toBe(0);
+      expect(await list(s)).toMatchObject([{ status: 'refund_due', refund_due: 43 }]);
+      expect((await quote(s, 2)).total_refund).toBe(43);
+    });
+
+    it('la unidad que la nota no lleva se reembolsa completa', async () => {
+      const s = await sale({ credit: true });
+      await abono(s, 300);
+      await accept(s, (await fromInvoice(s, 1)).id);
+      expect((await debt(s)).order).toBe(176);
+      expect((await quote(s, 2)).total_refund).toBe(119);
+    });
+
+    it('incluye el reembolso de una que tenía el cliente: baja solo lo de la ruta', async () => {
+      const s = await sale({ credit: true });
+      await abono(s, 300);
+      const refund = await refundUnits(s, 1);
+      await db.refund_items.updateMany({
+        where: { refund_id: refund.id },
+        data: { route_returned_quantity: 0 },
+      });
+      const note = await fromInvoice(s, 3, {
+        refund_answers: [{ refund_id: refund.id, is_included: true }],
+      });
+      await accept(s, note.id);
+      expect((await debt(s)).order).toBe(57);
+    });
+
+    it('incluye el reembolso de una que volvió con la ruta: baja solo la otra', async () => {
+      const s = await sale({ credit: true });
+      await abono(s, 300);
+      const refund = await refundUnits(s, 1);
+      const note = await fromInvoice(s, 2, {
+        refund_answers: [{ refund_id: refund.id, is_included: true }],
+      });
+      await accept(s, note.id);
+      expect((await debt(s)).order).toBe(176);
+      expect(await list(s)).toEqual([]);
+    });
+
+    it.each([
+      ['completed', 295],
+      ['failed', 57],
+    ] as const)('con un reembolso en trámite espera: si queda «%s», la deuda es %s', async (state, expected) => {
+      const s = await sale({ credit: true });
+      await abono(s, 300);
+      const note = await fromInvoice(s, 3);
+      const refund = await refundUnits(s, 2, 238, 'processing');
+      await accept(s, note.id);
+      expect((await debt(s)).order).toBe(295);
+      await db.refunds.update({ where: { id: refund.id }, data: { state } });
+      await asStaff(s, () => listener.handleRefund({ order_id: s.orderId, store_id: s.storeId }));
+      expect((await debt(s)).order).toBe(expected);
+    });
+
+    it('un descuento, un ajuste de precio o una anulación no bajan la deuda', async () => {
+      for (const note_concept_code of ['2', '3', '4']) {
+        const s = await sale({ credit: true });
+        await accept(s, (await fromInvoice(s, 3, { note_concept_code })).id);
+        expect((await debt(s)).order).toBe(595);
+      }
+    });
+
+    it('anulada antes de enviarla, todo vuelve a quedar por decidir', async () => {
+      const s = await sale({ credit: true });
+      const note = await fromInvoice(s, 3);
+      await db.invoices.update({ where: { id: note.id }, data: { status: 'voided' } });
+      expect((await list(s))[0]).toMatchObject({ status: 'pending', total_amount: 238 });
+      await accept(s, (await fromDelivery(s)).id);
+      expect((await debt(s)).order).toBe(357);
+    });
+  });
+
+  describe('reponer solo lo que se le debe al cliente', () => {
+    const sentUnits = async (s: Sale) =>
+      (
+        await db.dispatch_note_items.findMany({
+          where: { dispatch_note: { related_dispatch_id: s.returnId } },
+        })
+      ).map((line) => line.dispatched_quantity);
+
+    it.each([
+      ['de contado', false],
+      ['a crédito', true],
+    ])('%s con una de dos ya reembolsada: repone una', async (_name, credit) => {
+      const s = await sale({ credit });
+      if (credit) await abono(s, 595);
+      await refundUnits(s, 1);
+      expect((await list(s))[0]).toMatchObject({
+        can_replace: true,
+        replace_items: [{ product_name: 'Café', quantity: 1 }],
+      });
+      await asStaff(s, () => replacements.create(s.returnId, 'original_order'));
+      expect(await sentUnits(s)).toEqual([1]);
+      expect((await list(s))[0]).toMatchObject({
+        status: 'replacement_open',
+        items: [{ quantity: 1 }],
+      });
+    });
+
+    it('si la reembolsada la tenía el cliente, repone las dos', async () => {
+      const s = await sale();
+      const refund = await refundUnits(s, 1);
+      await db.refund_items.updateMany({
+        where: { refund_id: refund.id },
+        data: { route_returned_quantity: 0 },
+      });
+      expect((await list(s))[0].replace_items).toBeNull();
+      await asStaff(s, () => replacements.create(s.returnId, 'original_order'));
+      expect(await sentUnits(s)).toEqual([2]);
+    });
+
+    it('con una en una nota manual: repone la otra, y luego se ve lo que hay que devolver', async () => {
+      const s = await sale();
+      await accept(s, (await fromInvoice(s, 1)).id);
+      await asStaff(s, () => replacements.create(s.returnId, 'standalone'));
+      expect(await sentUnits(s)).toEqual([1]);
+      await db.dispatch_notes.updateMany({
+        where: { related_dispatch_id: s.returnId },
+        data: { status: 'delivered' },
+      });
+      expect(await list(s)).toMatchObject([{ status: 'refund_due', refund_due: 119 }]);
+    });
+
+    it('con una en una nota vieja sin registrar: repone la otra', async () => {
+      const s = await sale();
+      const note = await otherNote(s);
+      await db.invoice_items.updateMany({ where: { invoice_id: note.id }, data: { quantity: 1 } });
+      await asStaff(s, () => replacements.create(s.returnId, 'standalone'));
+      expect(await sentUnits(s)).toEqual([1]);
+    });
+
+    it('una reembolsada y la otra en nota: no queda nada por reponer', async () => {
+      const s = await sale();
+      const refund = await refundUnits(s, 1);
+      await fromInvoice(s, 1, { refund_answers: [{ refund_id: refund.id, is_included: false }] });
+      await expect(
+        asStaff(s, () => replacements.create(s.returnId, 'original_order')),
+      ).rejects.toMatchObject({ errorCode: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED' });
+    });
+  });
+
+  describe('dos notas por las mismas unidades', () => {
+    it('la segunda, desde la factura, pide confirmación; confirmada, la deuda baja una vez', async () => {
+      const s = await sale({ credit: true });
+      const first = await fromDelivery(s);
+      await expect(fromInvoice(s)).rejects.toMatchObject({
+        errorCode: 'INVOICING_RETURN_NOTE_005',
+        message: expect.stringContaining(first.invoice_number),
+      });
+      const second = await fromInvoice(s, 2, { confirm_repeated_units: true });
+      await accept(s, first.id);
+      await accept(s, second.id);
+      expect((await debt(s)).order).toBe(357);
+    });
+
+    it('dos personas a la vez desde la factura: queda una y la otra recibe el aviso', async () => {
+      const s = await sale({ credit: true });
+      const results = await Promise.allSettled([fromInvoice(s, 3), fromInvoice(s, 3)]);
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect(
+        results.flatMap((result) => (result.status === 'rejected' ? result.reason.errorCode : [])),
+      ).toEqual(['INVOICING_RETURN_NOTE_005']);
+    });
+
+    it('con la primera ya aceptada no estorba a una devolución nueva', async () => {
+      const s = await sale();
+      await accept(s, (await fromDelivery(s)).id);
+      await expect(fromInvoice(s, 1)).resolves.toMatchObject({ status: 'draft' });
+    });
+
+    it('la nota de la otra entrega no pide confirmar nada', async () => {
+      const s = await sale();
+      await secondReturn(s);
+      await fromDelivery(s);
+      await expect(fromInvoice(s, 1)).resolves.toMatchObject({ status: 'draft' });
+    });
+  });
+
+  describe('anular la devolución', () => {
+    const voidReturn = (s: Sale) =>
+      asStaff(s, () => noteFlow.void(s.returnId, { void_reason: 'Registrada por error' } as never));
+
+    it.each([
+      ['de la entrega', 'draft', (s: Sale) => fromDelivery(s)],
+      ['de la entrega', 'accepted', (s: Sale) => fromDelivery(s)],
+      ['hecha a mano', 'draft', (s: Sale) => fromInvoice(s, 3)],
+    ] as const)('con una nota %s en «%s» no se puede', async (_name, status, create) => {
+      const s = await sale();
+      const note = await create(s);
+      await db.invoices.update({ where: { id: note.id }, data: { status } });
+      await expect(voidReturn(s)).rejects.toMatchObject({
+        errorCode: 'DISPATCH_NOTE_VOID_RETURN_CREDITED',
+      });
+      const ret = await db.dispatch_notes.findUniqueOrThrow({ where: { id: s.returnId } });
+      expect(ret.status).toBe('received');
+    });
+
+    it('con la nota anulada, sí', async () => {
+      const s = await sale();
+      const note = await fromDelivery(s);
+      await db.invoices.update({ where: { id: note.id }, data: { status: 'voided' } });
+      await expect(voidReturn(s)).resolves.toMatchObject({ status: 'voided' });
+    });
+
+    it('a la vez que la nota: gana una sola', async () => {
+      const s = await sale();
+      const results = await Promise.allSettled([voidReturn(s), fromInvoice(s, 3), fromDelivery(s)]);
+      const ret = await db.dispatch_notes.findUniqueOrThrow({ where: { id: s.returnId } });
+      const linked =
+        (await db.dispatch_return_resolutions.count({ where: { return_dispatch_note_id: s.returnId } })) +
+        (await db.dispatch_return_manual_notes.count({ where: { return_dispatch_note_id: s.returnId } }));
+      expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+      expect(linked).toBe(ret.status === 'voided' ? 0 : 1);
+    });
   });
 });

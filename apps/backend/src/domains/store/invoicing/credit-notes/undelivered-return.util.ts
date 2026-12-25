@@ -9,6 +9,7 @@ import {
 import { VendixHttpException } from '../../../../common/errors';
 import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
 import { CreditNoteBalanceService } from './credit-note-balance.service';
+import { readManualItems, type ManualReturnItem } from './manual-return-note.util';
 import type { CreateInvoiceNoteItemDto } from './dto/create-invoice-note-item.dto';
 import { isDianUnitCode } from '../providers/dian-direct/constants/dian-unit-codes';
 
@@ -70,6 +71,19 @@ const STOP_SELECT = {
       },
       return_resolution: {
         select: { decision: true, credit_note_id: true, debt_applied_amount: true },
+      },
+      return_manual_notes: {
+        where: { credit_note: { is: OPEN_RETURN_NOTE_WHERE } },
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          items: true,
+          amount: true,
+          debt_applied_amount: true,
+          credit_note: {
+            select: { id: true, invoice_number: true, status: true, total_amount: true },
+          },
+        },
       },
     },
   },
@@ -172,6 +186,8 @@ export function planUndeliveredReturns(input: {
   invoices: ReadonlyArray<PlanInvoice>;
   /** Las que siguen sin nota propia, de la más antigua a la más nueva. */
   returns: ReadonlyArray<PlanReturn>;
+  /** Se llena con lo que una nota que no es de un reembolso ya descontó de cada una. */
+  noted?: Map<number, Map<number, number>>;
 }): Map<number, UndeliveredPlan> {
   const result = new Map<number, UndeliveredPlan>();
   const available = new Map<number, number>();
@@ -186,7 +202,12 @@ export function planUndeliveredReturns(input: {
     const candidates = (own.length ? own : input.invoices).filter(
       (invoice) => !(ret.uncollected && isBefore(ret.settled_at, invoice.created_at)),
     );
-    let best: { plan: UndeliveredPlan; total: number; used: Map<string, number> } | null = null;
+    let best: {
+      plan: UndeliveredPlan;
+      total: number;
+      used: Map<string, number>;
+      noted: Map<number, number>;
+    } | null = null;
 
     for (const invoice of candidates) {
       // Las aceptadas primero: un borrador solo cuenta por lo que ellas no cubren.
@@ -195,6 +216,7 @@ export function planUndeliveredReturns(input: {
       );
       const spent = new Map<string, number>();
       const taken = new Map<number, number>();
+      const noted = new Map<number, number>();
       let open_note_id: number | undefined;
       /** Descuenta hasta `wanted` de una bolsa compartida. */
       const absorb = (key: string, size: number, wanted: number): number => {
@@ -249,6 +271,9 @@ export function planUndeliveredReturns(input: {
               left,
             );
             left -= amount;
+            if (amount > 0 && !note.of_refund && line_id != null) {
+              noted.set(line_id, (noted.get(line_id) ?? 0) + amount);
+            }
             if (amount > 0 && note.is_open) open_note_id ??= note.id;
           }
         }
@@ -267,6 +292,7 @@ export function planUndeliveredReturns(input: {
         best = {
           total,
           used: spent,
+          noted,
           plan: {
             invoice_id: invoice.id,
             lines: [...taken].map(([source_invoice_item_id, quantity]) => ({
@@ -284,6 +310,7 @@ export function planUndeliveredReturns(input: {
     }
 
     if (!best) continue;
+    if (best.noted.size > 0) input.noted?.set(ret.id, best.noted);
     for (const [key, amount] of best.used) used.set(key, (used.get(key) ?? 0) + amount);
     if (best.total <= 0 && best.plan.open_note_id == null && !best.plan.is_credited) continue;
     for (const line of best.plan.lines) {
@@ -302,6 +329,16 @@ export interface ReturnNote {
   invoice_number: string;
   status: string;
   total_amount: Prisma.Decimal;
+}
+
+/** Nota hecha a mano que lleva unidades de esta devolución. */
+export interface ManualReturnNote {
+  id: number;
+  note: ReturnNote;
+  items: ManualReturnItem[];
+  /** Valor de esas unidades dentro de la nota. */
+  amount: number;
+  debt_applied_amount: number | null;
 }
 
 export interface UndeliveredReturn {
@@ -328,6 +365,12 @@ export interface UndeliveredReturn {
   other_note: ReturnNote | null;
   /** Notas aceptadas hechas por otro camino ya la descontaron completa. */
   is_credited: boolean;
+  /** Notas hechas a mano desde la factura que llevan parte (o todo) de ella. */
+  manual_notes?: ManualReturnNote[];
+  /** Por línea de la factura, lo que ya llevan sus notas vivas. */
+  noted_lines?: Array<ManualReturnItem & { note: ReturnNote }>;
+  /** Por línea de la orden, lo descontado por notas viejas que no se registraron. */
+  untracked_units?: ReadonlyMap<number, number>;
   /** Ya se le envió otra vez al cliente sin cobrarlo (o va en camino). */
   replaced: boolean;
   /** Lo que falta descontar de la factura; `null` = nada que decidir. */
@@ -340,6 +383,8 @@ export interface UndeliveredReturn {
       is_unreadable: boolean;
     };
     items: CreateInvoiceNoteItemDto[];
+    /** Línea de la orden de cada línea de la factura que se descuenta. */
+    order_items?: Record<number, number | null>;
   } | null;
 }
 
@@ -446,6 +491,7 @@ export async function loadUndeliveredReturns(
         status: true,
         total_amount: true,
         related_invoice_id: true,
+        invoice_items: { select: { source_invoice_item_id: true, quantity: true } },
       },
     }),
   ]);
@@ -467,10 +513,32 @@ export async function loadUndeliveredReturns(
   }
 
   const own_notes = linked.map((note) => ({ ...note, invoice_number: numberOf(note) }));
+  const manualOf = (stop: StopRow): ManualReturnNote[] =>
+    (stop.return_dispatch_note!.return_manual_notes ?? []).flatMap((row) =>
+      row.credit_note
+        ? {
+            id: row.id,
+            note: { ...row.credit_note, invoice_number: numberOf(row.credit_note) },
+            items: readManualItems(row.items),
+            amount: Number(row.amount),
+            debt_applied_amount:
+              row.debt_applied_amount == null ? null : Number(row.debt_applied_amount),
+          }
+        : [],
+    );
+  // Lo que una nota a mano ya lleva de una devolución no descuenta otra distinta.
+  const manual_units = new Map<string, number>();
+  for (const { note, items } of stops.flatMap(manualOf)) {
+    for (const item of items) {
+      const key = `${note.id}:${item.source_invoice_item_id}`;
+      manual_units.set(key, (manual_units.get(key) ?? 0) + item.quantity);
+    }
+  }
   const noteOf = (stop: StopRow) =>
     own_notes.find(
       (note) => note.id === stop.return_dispatch_note!.return_resolution?.credit_note_id,
     ) ?? null;
+  const untracked = new Map<number, Map<number, number>>();
   const rows: UndeliveredReturn[] = [];
   for (const order of orders) {
     const own_stops = stops.filter((stop) => stop.dispatch_note.order_id === order.id);
@@ -481,6 +549,7 @@ export async function loadUndeliveredReturns(
     );
     const paid_ids = paidReturnIds(order);
     const plans = planUndeliveredReturns({
+      noted: untracked,
       order_lines: order.order_items,
       refunds: order.refunds.map((refund) => ({
         created_at: refund.created_at,
@@ -495,6 +564,12 @@ export async function loadUndeliveredReturns(
           ...planned,
           credits: planned.credits.map((note) => ({
             ...note,
+            lines: new Map(
+              [...note.lines].map(([id, quantity]) => [
+                id,
+                units(quantity - (manual_units.get(`${note.id}:${id}`) ?? 0)),
+              ]),
+            ),
             kept: keptUnits(order.refunds.filter((refund) => note.refund_ids.includes(refund.id))),
           })),
         };
@@ -509,12 +584,21 @@ export async function loadUndeliveredReturns(
             paid_ids.has(stop.return_dispatch_note!.id),
           settled_at: stop.settled_at,
           invoice_id: stop.dispatch_note.invoice_id,
-          items: stop.return_dispatch_note!.dispatch_note_items,
+          items: withoutManualUnits(
+            stop.return_dispatch_note!.dispatch_note_items,
+            manualOf(stop),
+            order.order_items,
+          ),
         })),
     });
     for (const stop of own_stops) {
       const ret = stop.return_dispatch_note!;
       const plan = plans.get(ret.id);
+      const own_note = noteOf(stop);
+      const manual_notes = manualOf(stop);
+      // Si no queda nada por descontar, responde la nota a mano que la lleva.
+      const by_manual = !own_note && !plan?.lines.length && manual_notes.length > 0;
+      const open_manual = manual_notes.find(({ note }) => note.status !== 'accepted')?.note;
       const invoice = plan && order_invoices.find((row) => row.id === plan.invoice_id);
       rows.push({
         id: ret.id,
@@ -542,14 +626,30 @@ export async function loadUndeliveredReturns(
         }),
         decision: ret.return_resolution?.decision ?? null,
         debt_applied_amount: ret.return_resolution?.debt_applied_amount ?? null,
-        credit_note: noteOf(stop),
+        credit_note: own_note,
         other_note:
           (plan?.open_note_id != null &&
             plan_invoices
               .get(plan.invoice_id)
               ?.notes.find((note) => note.id === plan.open_note_id)) ||
+          (by_manual && open_manual) ||
           null,
-        is_credited: !!plan?.is_credited,
+        is_credited: !!plan?.is_credited || (by_manual && !open_manual && !plan?.open_note_id),
+        manual_notes,
+        noted_lines: [
+          ...(own_note?.invoice_items ?? []).flatMap((item) =>
+            item.source_invoice_item_id == null
+              ? []
+              : {
+                  order_item_id: null,
+                  source_invoice_item_id: item.source_invoice_item_id,
+                  quantity: Number(item.quantity),
+                  note: own_note!,
+                },
+          ),
+          ...manual_notes.flatMap(({ note, items }) => items.map((item) => ({ ...item, note }))),
+        ],
+        untracked_units: untracked.get(ret.id),
         replaced: replaced.has(ret.id),
         proposal:
           plan?.lines.length && invoice
@@ -572,12 +672,83 @@ export async function loadUndeliveredReturns(
                     ...(unit_code && isDianUnitCode(unit_code) ? { unit_code } : {}),
                   };
                 }),
+                order_items: Object.fromEntries(
+                  plan.lines.map(({ source_invoice_item_id: id }) => {
+                    const source = invoice.invoice_items.find((item) => item.id === id)!;
+                    return [
+                      id,
+                      source.financial_source_line?.source_order_item_id ??
+                        orderLineOfBilled(source, ret.dispatch_note_items, order.order_items),
+                    ];
+                  }),
+                ),
               }
             : null,
       });
     }
   }
   return rows;
+}
+
+/** Lo que falta de una devolución después de las unidades que ya lleva una nota a mano. */
+function withoutManualUnits<
+  T extends {
+    sales_order_item_id: number | null;
+    product_id: number;
+    product_variant_id: number | null;
+    dispatched_quantity: number;
+  },
+>(items: readonly T[], notes: readonly ManualReturnNote[], lines: readonly PlanOrderLine[]): T[] {
+  if (notes.length === 0) return [...items];
+  const taken = manualUnitsByLine(notes.flatMap((row) => row.items));
+  return items.map((item) => ({
+    ...item,
+    dispatched_quantity: takeUnits(
+      taken,
+      orderLineOf(item, lines),
+      Number(item.dispatched_quantity),
+    ),
+  }));
+}
+
+/** Unidades por línea de la orden. */
+export function manualUnitsByLine(items: readonly ManualReturnItem[]): Map<number | null, number> {
+  const result = new Map<number | null, number>();
+  for (const { order_item_id, quantity } of items) {
+    result.set(order_item_id, (result.get(order_item_id) ?? 0) + quantity);
+  }
+  return result;
+}
+
+/** Descuenta de la bolsa lo que quepa y devuelve lo que queda de `quantity`. */
+export function takeUnits(
+  pool: Map<number | null, number>,
+  line_id: number | null,
+  quantity: number,
+): number {
+  const taken = Math.min(pool.get(line_id) ?? 0, quantity);
+  if (taken > 0) pool.set(line_id, units((pool.get(line_id) ?? 0) - taken));
+  return units(quantity - taken);
+}
+
+/** Línea de la orden que devolvió la ruta y cobró esta línea de la factura. */
+function orderLineOfBilled(
+  billed: { product_id: number | null; product_variant_id: number | null; description: string | null },
+  returned: NonNullable<StopRow['return_dispatch_note']>['dispatch_note_items'],
+  lines: ReadonlyArray<PlanOrderLine>,
+): number | null {
+  for (const item of returned) {
+    const line_id = orderLineOf(item, lines);
+    const line = lines.find((row) => row.id === line_id);
+    const is_same =
+      billed.product_id != null
+        ? billed.product_id === item.product_id &&
+          (billed.product_variant_id == null ||
+            billed.product_variant_id === (item.product_variant_id ?? null))
+        : !!line?.product_name && (billed.description ?? '').trim() === line.product_name.trim();
+    if (is_same && !(line && isFree(line))) return line_id;
+  }
+  return null;
 }
 
 /** Por línea, las unidades de esos reembolsos que tenía el cliente. */
@@ -729,6 +900,8 @@ export async function returnNoteOfRefund(
   refund: {
     id: number;
     order_id: number;
+    /** Un reembolso anterior a la entrega no puede ser de lo que volvió en ella. */
+    created_at?: Date | null;
     refund_items: ReadonlyArray<{
       order_item_id: number;
       quantity: unknown;
@@ -762,6 +935,7 @@ export async function returnNoteOfRefund(
       },
     },
     select: {
+      settled_at: true,
       partial_collection_mode: true,
       return_dispatch_note: {
         select: {
@@ -793,7 +967,9 @@ export async function returnNoteOfRefund(
       )
     : new Set<number>();
   const stops = noted.filter(
-    (stop) => !is_uncollected(stop) || paid_ids.has(stop.return_dispatch_note!.id),
+    (stop) =>
+      (!is_uncollected(stop) || paid_ids.has(stop.return_dispatch_note!.id)) &&
+      !isBefore(refund.created_at, stop.settled_at),
   );
   if (stops.length === 0) return null;
   const [lines, earlier] = await Promise.all([
@@ -809,12 +985,17 @@ export async function returnNoteOfRefund(
           state: { notIn: [...VOID_REFUND_STATES] },
         },
         select: {
+          created_at: true,
           refund_items: {
             select: { order_item_id: true, quantity: true, route_returned_quantity: true },
           },
         },
       })
-      .then((list) => list.flatMap((row) => row.refund_items)),
+      .then((list) =>
+        list
+          .filter((row) => !stops.every((stop) => isBefore(row.created_at, stop.settled_at)))
+          .flatMap((row) => row.refund_items),
+      ),
   ]);
   const sum = (
     list: typeof rows,

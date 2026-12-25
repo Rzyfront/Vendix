@@ -191,6 +191,22 @@ describe('returnNoteOfRefund (QUI-1383)', () => {
     await expect(check(2, 0, 1, 500)).resolves.toMatchObject({ id: 5, whole: true });
   });
 
+  it('un reembolso anterior a la entrega no es de lo que volvió en ella', async () => {
+    const client = prisma(0);
+    const stops = await client.dispatch_route_stops.findMany();
+    const settled_at = new Date('2026-12-05T15:00:00Z');
+    client.dispatch_route_stops.findMany = async () => stops.map((stop) => ({ ...stop, settled_at }));
+    const refundedOn = (created_at: Date) =>
+      returnNoteOfRefund(client as never, {
+        id: 55,
+        order_id: 1,
+        created_at,
+        refund_items: [{ order_item_id: 11, quantity: 2 }],
+      });
+    await expect(refundedOn(new Date('2026-12-04T15:00:00Z'))).resolves.toBeNull();
+    await expect(refundedOn(new Date('2026-12-06T15:00:00Z'))).resolves.toMatchObject({ id: 5 });
+  });
+
   it('sin nota de una entrega parcial no hay nada que cruzar', async () => {
     await expect(check(2, 0, 0)).resolves.toBeNull();
   });

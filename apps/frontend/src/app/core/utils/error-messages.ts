@@ -1954,6 +1954,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La nota crédito de la entrega parcial ya incluye productos de este reembolso. No necesita otra nota.',
   INVOICING_RETURN_NOTE_004:
     'La nota crédito de la entrega parcial ya incluye una parte de este reembolso. Para lo que falta, crea la nota desde la factura con esas unidades.',
+  INVOICING_RETURN_NOTE_005:
+    'Ya hay una nota crédito sin aceptar por estas unidades de una entrega parcial.',
   INVOICING_REFUND_UNCONFIRMED_001:
     'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:
@@ -1994,6 +1996,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
+  DISPATCH_NOTE_VOID_RETURN_CREDITED:
+    'Estos productos están en una nota crédito. Anula primero la nota para anular la devolución.',
   DISPATCH_NOTE_VOID_INVOICED_REQUIRES_CREDIT_NOTE:
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
 
