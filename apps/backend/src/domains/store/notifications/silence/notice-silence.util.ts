@@ -19,6 +19,15 @@ export interface ReadyEmail {
 }
 
 /**
+ * Lo que la persona aún debe atender para que el correo que esperó tenga
+ * sentido. `notified_at` (ISO) es el vencimiento avisado: con otra hora, el
+ * recordatorio avisa de nuevo.
+ */
+export type NoticeSubject =
+  | { kind: 'reminder'; id: number; notified_at: string }
+  | { kind: 'workflow_tasks'; ids: number[] };
+
+/**
  * Avisos que nunca se silencian: la cuenta o la tienda puede quedar sin
  * acceso. Los códigos y los correos de seguridad (ingreso, contraseña, cuenta
  * bloqueada, celular conectado) no están aquí porque no pasan por los avisos:

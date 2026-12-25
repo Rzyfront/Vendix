@@ -594,6 +594,8 @@ export class WorkflowOutboxDispatcher {
         instanceId: instance.id,
         subject,
         message: payload.message,
+        // With `user_ids` it is a comment or an alert: it stands on its own.
+        taskIds: payload.user_ids ? undefined : payload.task_ids,
       });
       if (result === 'failed') failed.push(userId);
       else delivered.email.push(userId);

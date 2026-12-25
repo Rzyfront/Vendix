@@ -230,7 +230,13 @@ describe('UserReminderDueJob (QUI-580)', () => {
       expect(notifications.sendToUserDetailed).toHaveBeenCalledTimes(1);
       expect(email.sendEmail).not.toHaveBeenCalled();
       expect(silence.holdEmail).toHaveBeenCalledWith(
-        { store_id: 1, user_id: 10, type: 'reminder_due', dedupe_key: `user_reminder:1:${NOW.getTime()}` },
+        {
+          store_id: 1,
+          user_id: 10,
+          type: 'reminder_due',
+          dedupe_key: `user_reminder:1:${NOW.getTime()}`,
+          subject: { kind: 'reminder', id: 1, notified_at: NOW.toISOString() },
+        },
         {
           subject: expect.stringContaining('Llamar'),
           html: expect.stringContaining('Llamar'),

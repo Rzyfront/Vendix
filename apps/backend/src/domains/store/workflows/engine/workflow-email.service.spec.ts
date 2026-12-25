@@ -65,6 +65,11 @@ describe('WorkflowEmailService', () => {
         text: expect.stringContaining('/admin/workflows/instances/9'),
       },
     );
+    await svc.send({ ...input, taskIds: [31] });
+    expect(silence.holdEmail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subject: { kind: 'workflow_tasks', ids: [31] } }),
+      expect.anything(),
+    );
   });
 
   it('QUI-1196: con el correo del flujo apagado en la tienda se omite para todos', async () => {

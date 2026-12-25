@@ -70,7 +70,7 @@ interface NoticeTarget {
  * nothing (the claim stays, nothing to retry); its e-mail off = bell only.
  *
  * QUI-1395: in the quiet hours or pause of the owner the e-mail waits in
- * `notification_deliveries` and goes out at the end.
+ * `notification_deliveries` and goes out at the end, if it is still pending.
  */
 @Injectable()
 export class UserReminderDueJob {
@@ -266,6 +266,7 @@ export class UserReminderDueJob {
           type: REMINDER_DUE_NOTIFICATION,
           // One per claim: a reminder moved to another time notifies again.
           dedupe_key: `user_reminder:${reminder.id}:${now.getTime()}`,
+          subject: { kind: 'reminder', id: reminder.id, notified_at: now.toISOString() },
         },
         { subject: message.subject, html: message.html, text: message.text },
         now,

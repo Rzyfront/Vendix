@@ -16,6 +16,8 @@ export interface WorkflowEmailInput {
   /** `<reference> · <stage name>` style subject. */
   subject: string;
   message: string;
+  /** Tasks the notice asks to attend; a held e-mail is dropped once all are closed. */
+  taskIds?: number[];
 }
 
 const NOTIFICATION_TYPE = 'workflow_task';
@@ -86,6 +88,7 @@ export class WorkflowEmailService {
         user_id: input.userId,
         type: NOTIFICATION_TYPE,
         dedupe_key: `workflow_outbox:${input.outboxId}`,
+        subject: input.taskIds?.length ? { kind: 'workflow_tasks', ids: input.taskIds } : undefined,
       },
       { subject: input.subject, html, text },
     );

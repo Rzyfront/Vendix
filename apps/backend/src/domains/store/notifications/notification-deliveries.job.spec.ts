@@ -49,13 +49,18 @@ function build(opts: {
   workflowEmail?: string | null;
   /** Fin del horario sin molestar o de la pausa (QUI-1395). */
   silentUntil?: Date;
+  /** Cuántos siguen pendientes de lo que avisaba el correo que esperó. */
+  pending?: number;
 } = {}) {
   const updateMany = jest.fn().mockImplementation(({ where }) =>
     Promise.resolve({ count: where.attempts ? opts.buried ?? 0 : 1 }),
   );
   const queryRaw = jest.fn().mockResolvedValueOnce(opts.rows ?? [row()]).mockResolvedValue([]);
+  const pending = jest.fn().mockResolvedValue(opts.pending ?? 1);
   const prisma = {
     notification_deliveries: { updateMany },
+    user_reminders: { count: pending },
+    workflow_tasks: { count: pending },
     $queryRaw: queryRaw,
   } as any;
   const recipient =
@@ -111,6 +116,7 @@ function build(opts: {
     isStoreEmailEnabled,
     resolveFlowTemplateId,
     silentPeople,
+    pending,
   };
 }
 
@@ -207,6 +213,45 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       const { job, sendReady } = build({ rows: [ready], emailEnabled: false });
       expect(await job.dispatchBatch(20, NOW)).toMatchObject({ skipped: 1 });
       expect(sendReady).not.toHaveBeenCalled();
+    });
+
+    const about = (type: string, subject: object) =>
+      row({ type: type as ClaimedDelivery['type'], payload: { ...(ready.payload as object), subject } });
+    const reminder = about('reminder_due', { kind: 'reminder', id: 7, notified_at: '2026-12-28T03:00:00.000Z' });
+    const tasks = about('workflow_task', { kind: 'workflow_tasks', ids: [31, 32] });
+
+    it('el de un recordatorio sale solo si sigue sin hacer y a la misma hora', async () => {
+      const waiting = build({ rows: [reminder] });
+      expect(await waiting.job.dispatchBatch(20, NOW)).toMatchObject({ sent: 1 });
+      expect(waiting.pending).toHaveBeenCalledWith({
+        where: {
+          id: 7,
+          store_id: STORE_ID,
+          user_id: 5,
+          status: 'pending',
+          notified_at: new Date('2026-12-28T03:00:00.000Z'),
+        },
+      });
+      const done = build({ rows: [reminder], pending: 0 });
+      expect(await done.job.dispatchBatch(20, NOW)).toMatchObject({ skipped: 1, sent: 0 });
+      expect(done.sendReady).not.toHaveBeenCalled();
+    });
+
+    it('el de un paso de Flujos sale solo si queda alguna de sus tareas abierta', async () => {
+      const waiting = build({ rows: [tasks] });
+      expect(await waiting.job.dispatchBatch(20, NOW)).toMatchObject({ sent: 1 });
+      expect(waiting.pending).toHaveBeenCalledWith({
+        where: { id: { in: [31, 32] }, store_id: STORE_ID, status: { in: ['open', 'claimed'] } },
+      });
+      const closed = build({ rows: [tasks], pending: 0 });
+      expect(await closed.job.dispatchBatch(20, NOW)).toMatchObject({ skipped: 1, sent: 0 });
+      expect(closed.sendReady).not.toHaveBeenCalled();
+    });
+
+    it('el que solo informa (comentario o alerta) sale sin consultar nada', async () => {
+      const { job, pending } = build({ rows: [ready], pending: 0 });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ sent: 1 });
+      expect(pending).not.toHaveBeenCalled();
     });
 
     it('un rechazo del proveedor reintenta', async () => {

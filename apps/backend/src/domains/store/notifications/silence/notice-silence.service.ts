@@ -9,6 +9,7 @@ import {
   HELD_BY_SILENCE,
   NOTICE_SILENCE_CONFIG_KEY,
   NoticeSilence,
+  NoticeSubject,
   PauseLength,
   QuietSchedule,
   ReadyEmail,
@@ -82,13 +83,20 @@ export class NoticeSilenceService {
    * persona está en silencio, lo deja en `notification_deliveries` hasta el
    * final y devuelve `true` (no enviarlo ahora). `dedupe_key` identifica el
    * aviso: un reintento no lo encola dos veces. Si no se puede guardar, sale ya.
+   * Con `subject`, al terminar solo sale si eso sigue pendiente.
    */
   async holdEmail(
-    notice: { store_id: number; user_id: number; type: notification_type_enum; dedupe_key: string },
+    notice: {
+      store_id: number;
+      user_id: number;
+      type: notification_type_enum;
+      dedupe_key: string;
+      subject?: NoticeSubject;
+    },
     email: ReadyEmail,
     now = new Date(),
   ): Promise<boolean> {
-    const { store_id, user_id, type, dedupe_key } = notice;
+    const { store_id, user_id, type, dedupe_key, subject } = notice;
     const until = (await this.silentPeople(store_id, [user_id], type, 'email', now)).get(user_id);
     if (!until) return false;
     try {
@@ -102,7 +110,14 @@ export class NoticeSilenceService {
             dedupe_key,
             next_attempt_at: until,
             error: HELD_BY_SILENCE,
-            payload: { title: email.subject, body: '', url: null, flow_key: null, email: { ...email } },
+            payload: {
+              title: email.subject,
+              body: '',
+              url: null,
+              flow_key: null,
+              email: { ...email },
+              ...(subject && { subject: { ...subject } }),
+            },
           },
         ],
         skipDuplicates: true,

@@ -14,7 +14,7 @@ import {
 } from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
 import { NoticeSilenceService } from './silence/notice-silence.service';
-import { HELD_BY_SILENCE, ReadyEmail } from './silence/notice-silence.util';
+import { HELD_BY_SILENCE, NoticeSubject, ReadyEmail } from './silence/notice-silence.util';
 import {
   DELIVERY_BACKOFF_MINUTES,
   DELIVERY_BATCH,
@@ -81,7 +81,8 @@ type DeliveryOutcome =
  * Flujos y los recordatorios envían su propio correo; en silencio lo dejan aquí
  * ya armado (`payload.email`) y sale con las reglas de ese emisor: el correo del
  * flujo, sin el maestro de tienda ni plantilla. El de Flujos llega también a
- * dueños y administradores de la organización sin vínculo con la tienda.
+ * dueños y administradores de la organización sin vínculo con la tienda. Si lo
+ * que avisaba (`payload.subject`) ya se atendió mientras esperaba, no sale.
  */
 @Injectable()
 export class NotificationDeliveriesJob {
@@ -252,6 +253,10 @@ export class NotificationDeliveriesJob {
       return { status: 'skipped', reason: 'Flow e-mail is off in the store' };
     }
     if (payload.email) {
+      const subject = noticeSubject(row.payload);
+      if (subject && !(await this.stillPending(row, subject))) {
+        return { status: 'skipped', reason: 'Already attended while the e-mail waited' };
+      }
       return delivered(await this.email_service.sendReady(to, payload.email));
     }
     let master = masters.get(row.store_id);
@@ -287,6 +292,26 @@ export class NotificationDeliveriesJob {
       created_at: row.created_at,
       template_id,
     }));
+  }
+
+  /** El recordatorio sigue sin hacer y a la misma hora, o queda alguna tarea abierta. */
+  private async stillPending(row: ClaimedDelivery, subject: NoticeSubject): Promise<boolean> {
+    const { store_id, user_id } = row;
+    const found =
+      subject.kind === 'reminder'
+        ? await this.global_prisma.user_reminders.count({
+            where: {
+              id: subject.id,
+              store_id,
+              user_id,
+              status: 'pending',
+              notified_at: new Date(subject.notified_at),
+            },
+          })
+        : await this.global_prisma.workflow_tasks.count({
+            where: { id: { in: subject.ids }, store_id, status: { in: ['open', 'claimed'] } },
+          });
+    return found > 0;
   }
 
   private async finish(row: ClaimedDelivery, outcome: DeliveryOutcome): Promise<void> {
@@ -355,6 +380,12 @@ function readyEmail(value: unknown): ReadyEmail | null {
   return typeof subject === 'string' && typeof html === 'string' && typeof text === 'string'
     ? { subject, html, text }
     : null;
+}
+
+/** Lo escribe `holdEmail`; las filas de la cola normal no lo llevan. */
+function noticeSubject(payload: Prisma.JsonValue): NoticeSubject | null {
+  const { subject } = (payload ?? {}) as { subject?: NoticeSubject };
+  return subject ?? null;
 }
 
 function parsePayload(value: Prisma.JsonValue): NotificationDeliveryPayload {
