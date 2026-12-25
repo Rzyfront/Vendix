@@ -197,14 +197,14 @@ private carteraService = inject(CarteraService);
       variant: 'primary',
       action: (row: AccountReceivable) => this.openPaymentModal(row),
       show: (row: AccountReceivable) =>
-        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
+        row.status !== 'paid' && row.status !== 'written_off'},
     {
       label: 'Castigar',
       icon: 'x-circle',
       variant: 'danger',
       action: (row: AccountReceivable) => this.confirmWriteOff(row),
       show: (row: AccountReceivable) =>
-        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
+        row.status !== 'paid' && row.status !== 'written_off'},
   ];
 
   ngOnInit(): void {
@@ -346,8 +346,7 @@ loadReceivables(): void {
       partial: 'Parcial',
       overdue: 'Vencida',
       paid: 'Pagada',
-      written_off: 'Castigada',
-      cancelled: 'Cancelada'};
+      written_off: 'Castigada'};
     return labels[status] || status;
   }
 }

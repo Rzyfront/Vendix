@@ -260,7 +260,7 @@ import { initialPageSize } from '../../../../../../shared/utils/panel-reading.ut
               }
             </div>
 
-            @if (d.status !== 'paid' && d.status !== 'written_off' && d.status !== 'cancelled') {
+            @if (d.status !== 'paid' && d.status !== 'written_off') {
               <div class="flex justify-end gap-3 pt-4 border-t border-border">
                 <app-button variant="outline" size="sm" (clicked)="confirmWriteOff(d)">
                   <app-icon name="x-circle" [size]="14" slot="icon"></app-icon>
@@ -482,14 +482,14 @@ export class OrgReceivablesComponent {
       icon: 'banknote',
       variant: 'primary',
       action: (row: AccountReceivable) => this.openPaymentModal(row),
-      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled',
+      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off',
     },
     {
       label: 'Castigar',
       icon: 'x-circle',
       variant: 'danger',
       action: (row: AccountReceivable) => this.confirmWriteOff(row),
-      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled',
+      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off',
     },
   ];
 
@@ -672,7 +672,6 @@ export class OrgReceivablesComponent {
       overdue: 'Vencida',
       paid: 'Pagada',
       written_off: 'Castigada',
-      cancelled: 'Cancelada',
     };
     return labels[status] || status;
   }
