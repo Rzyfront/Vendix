@@ -333,6 +333,8 @@ interface ProductRefusal {
   error: string;
   product_id: number;
   by_run: boolean;
+  /** Several records of the store fit the SKU: none of them is the one of the row. */
+  ambiguous?: true;
 }
 
 /** One initial stock a run will write, before loading (§18.4.2). */
@@ -356,6 +358,13 @@ interface RunStockFacts {
   taken: Map<string, number>;
 }
 
+/** What the card `location` of a table offers (§5.3.2, §14.5). */
+export interface StockLocationCard {
+  options: ImportDecisionOption[];
+  /** Warehouse the person had chosen for the table and is no longer active. */
+  unavailable: string | null;
+}
+
 interface StoredDecision {
   kind: string;
   chosen: unknown;
@@ -369,6 +378,11 @@ const decisionReader = (decisions: readonly StoredDecision[]) =>
     const runWide = decisions.find((d) => d.kind === kind && d.table_id === null);
     return chosenValue((own ?? runWide)?.chosen);
   };
+
+const isAmbiguous = (product: ProductRef | ProductRefusal): boolean => 'ambiguous' in product;
+
+const ambiguousSkuMessage = (sku: string, found: readonly string[]): string =>
+  `Tu tienda tiene varios SKU que solo cambian en mayúsculas o minúsculas (${found.slice(0, 5).join(', ')}) y ninguno está escrito como «${sku}». Escríbelo igual al del producto`;
 
 const stockLineKey = (sku: string, locationId: number): string => `${textKey(sku)}:${locationId}`;
 
@@ -579,7 +593,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   /**
    * SKU → product or variant of the store, and the store's active locations.
    * As the rule of the repeated rows, capitals and outer spaces do not matter;
-   * the SKU written exactly the same wins. `runId`: marks what that run created.
+   * the SKU written exactly the same wins, and without one several SKUs that
+   * only differ in that are nobody's. `runId`: marks what that run created.
    */
   private async loadCatalog(
     db: Pick<Db, '$queryRaw'>,
@@ -656,14 +671,21 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         }),
       ];
       const exact = new Map<string, ProductRef | ProductRefusal>();
-      const loose = new Map<string, ProductRef | ProductRefusal>();
+      const loose = new Map<string, { ref: ProductRef | ProductRefusal; skus: Set<string> }>();
       for (const { sku, ref } of records) {
         const key = textKey(sku) as string;
         if (!exact.has(sku)) exact.set(sku, ref);
-        if (!loose.has(key)) loose.set(key, ref);
+        const alike = loose.get(key);
+        if (alike) alike.skus.add(sku.trim());
+        else loose.set(key, { ref, skus: new Set([sku.trim()]) });
       }
       for (const sku of new Set(skus)) {
-        const ref = exact.get(sku) ?? loose.get(textKey(sku) ?? '');
+        const alike = loose.get(textKey(sku) ?? '');
+        const ref =
+          exact.get(sku) ??
+          (alike && alike.skus.size > 1
+            ? { product_id: alike.ref.product_id, by_run: alike.ref.by_run, ambiguous: true as const, error: ambiguousSkuMessage(sku, [...alike.skus]) }
+            : alike?.ref);
         if (ref) products.set(sku, ref);
       }
     }
@@ -682,7 +704,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   /**
    * Location of a row: its column (name or code), else the table decision
-   * `location` (id), else the only active location of the store.
+   * `location` (id), else the only active location of the store. A decision
+   * for a warehouse that is no longer active never becomes another one.
    */
   private resolveLocation(
     catalog: Catalog,
@@ -702,7 +725,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const found = catalog.locations.find((l) => String(l.id) === String(decided));
       return found
         ? { location: found }
-        : { issue: issue('location', 'not_found', 'La bodega elegida ya no existe en esta tienda') };
+        : {
+            issue: issue('location', 'decision_required', 'La bodega que elegiste ya no está activa. Elige otra en la tarjeta de la tabla', 'warning'),
+          };
     }
     if (catalog.locations.length === 1) return { location: catalog.locations[0] };
     if (catalog.locations.length === 0) {
@@ -884,7 +909,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       };
       out.push(result);
       const product = catalog.products.get(text(row.data.sku) ?? '');
-      if (initial && product && !product.by_run) {
+      if (initial && product && !product.by_run && !isAmbiguous(product)) {
         // Whatever its quantity says: only what this run creates gets stock.
         result.action = 'skip';
         result.existing_id = product.product_id;
@@ -908,7 +933,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         continue;
       }
       if ('error' in product) {
-        result.issues.push(issue('sku', 'invalid', product.error));
+        result.issues.push(issue('sku', product.ambiguous ? 'ambiguous' : 'invalid', product.error));
         continue;
       }
       const location = this.resolveLocation(catalog, parsed.location, scope.decisions?.location);
@@ -978,7 +1003,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     if (parsed.unit_cost === null && owner.cost > 0) result.data = { ...row.data, unit_cost: money(owner.cost) };
     const { location, issue: problem } = this.resolveLocation(catalog, parsed.location, input.decided);
     if (!location) {
-      if (problem) result.issues.push(problem);
+      // Without any warehouse the row is right: the whole import waits until
+      // the store has one (`stock_entry.block`), and then it loads there.
+      if (problem && catalog.locations.length > 0) result.issues.push(problem);
       return;
     }
     const key = stockLineKey(owner.sku, location.id);
@@ -1104,18 +1131,21 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /**
-   * Options of the card `location` of a table (§5.3.2): the warehouses of the
-   * store, when it has several and some row with stock does not say its own.
-   * `null` = nothing to ask. The answer does not change it.
+   * Card `location` of a table (§5.3.2): the active warehouses of the store,
+   * when it has several and some row with stock does not say its own. With a
+   * single one there is nothing to ask, unless the person had chosen another
+   * that is gone: their stock never changes of warehouse in silence.
+   * `null` = nothing to ask. A valid answer does not change it.
    */
-  async locationOptions(
+  async locationCard(
     storeId: number,
     runId: number,
     table: { id: bigint; target_key: string | null },
-  ): Promise<ImportDecisionOption[] | null> {
+  ): Promise<StockLocationCard | null> {
     const db = this.prisma.withoutScope() as unknown as Db;
     const { locations } = await this.loadCatalog(db, storeId, [], null);
-    if (locations.length < 2) return null;
+    const unavailable = await this.unavailableLocation(runId, table.id, locations);
+    if (locations.length < (unavailable ? 1 : 2)) return null;
     let asks: boolean;
     if (table.target_key === this.key) {
       const [found] = await rows<{ yes: boolean }>(
@@ -1130,7 +1160,20 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const created = await this.created?.read(storeId, runId);
       asks = !!created?.column.some((row) => row.table_id === String(table.id));
     }
-    return asks ? locations.map((l) => ({ value: String(l.id), label: l.name, description: l.code })) : null;
+    if (!asks) return null;
+    return { options: locations.map((l) => ({ value: String(l.id), label: l.name, description: l.code })), unavailable };
+  }
+
+  /** The warehouse chosen for a table (or the one its open card asks to replace) when it is not active. */
+  private async unavailableLocation(runId: number, tableId: bigint, locations: readonly LocationRow[]): Promise<string | null> {
+    const card = (await this.prisma.import_decisions.findFirst({
+      where: { run_id: runId, table_id: tableId, kind: 'location', status: { not: 'obsolete' } },
+      select: { chosen: true, suggested: true },
+      orderBy: { id: 'asc' },
+    })) as { chosen: unknown; suggested: unknown } | null;
+    const details = (card?.suggested as { details?: { unavailable?: unknown } | null } | null)?.details;
+    const id = chosenValue(card?.chosen) ?? (typeof details?.unavailable === 'string' ? details.unavailable : null);
+    return id && !locations.some((l) => String(l.id) === id) ? id : null;
   }
 
   // ── Approval gate (SP21, §5.3.2) ───────────────────────────────────────────
@@ -1328,13 +1371,71 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   async requestRevertApprovals(items: ImportRunItem[]): Promise<InventoryApprovalCounts> {
     const db = this.prisma.withoutScope() as unknown as Db;
     const storeId = Number(RequestContextService.getStoreId());
-    const dtos: CreateAdjustmentDto[] = [];
-    for (const item of items) {
-      if (item.store_id !== storeId) continue;
-      const comp = await this.compensationFor(item, db);
-      if (comp && 'dto' in comp) dtos.push(comp.dto);
+    const governed = await this.storeIsGoverned();
+    const plan = governed ? await this.revertApprovals(await this.itemsToUndo(items, db, storeId), db) : [];
+    return this.requestGate(plan.map((p) => p.dto), db, storeId);
+  }
+
+  /** How those requests are going NOW, read-only (the undo preview). */
+  async revertApprovalState(items: ImportRunItem[], db: Db): Promise<InventoryApprovalCounts> {
+    const counts = { required: 0, approved: 0, rejected: 0, pending: 0 };
+    if (!(await this.storeIsGoverned())) return counts;
+    const storeId = Number(RequestContextService.getStoreId());
+    for (const { state } of await this.revertApprovals(await this.itemsToUndo(items, db, storeId), db)) {
+      if (state === 'free') continue;
+      counts.required += 1;
+      if (state !== 'missing') counts[state] += 1;
     }
-    return this.requestGate(dtos, db, storeId);
+    return counts;
+  }
+
+  /**
+   * Items nothing else keeps, as {@link laterActivity} sees them: what stays
+   * for another reason is not undone, so it asks for nothing and moves no
+   * stock. Both have to agree, or a request would never match.
+   */
+  private async itemsToUndo(items: ImportRunItem[], db: Db, storeId: number): Promise<ImportRunItem[]> {
+    const mine = items.filter((item) => item.store_id === storeId);
+    const { probed, signals } = await this.activityBesidesGate(mine, { tx: db, now: new Date() });
+    const stays = new Set(signals.map((signal) => signal.item_id));
+    return probed.filter((item) => !stays.has(item.id));
+  }
+
+  /**
+   * The compensation of each item as the undo will write it, and its request.
+   * The undo goes newest first, so the stock an item sees is the one the
+   * later adjustments of the same (product, variant, location) left: the
+   * request says `quantity_after`, and asked with today's stock it would stop
+   * matching as soon as the first of them was undone. A rejected one is not
+   * undone, so it moves nothing; behind one that still waits, the others wait
+   * too (`waits`).
+   */
+  private async revertApprovals(
+    items: readonly ImportRunItem[],
+    db: Db,
+    effectsOf?: (item: ImportRunItem) => ImportRunEffect[],
+    /** Fail closed (the probe): told of an item whose gate cannot be read, instead of throwing. */
+    onError?: (item: ImportRunItem, error: Error) => void,
+  ): Promise<{ item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[]> {
+    const out: { item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[] = [];
+    const onHand = new Map<string, number>();
+    const waiting = new Set<string>();
+    for (const item of [...items].sort((a, b) => b.id - a.id)) {
+      try {
+        const comp = await this.compensationFor(item, db, effectsOf?.(item), onHand);
+        if (!comp || !('dto' in comp)) continue;
+        const { state } = await this.approvalOf(comp.dto, db, item.store_id);
+        const settled = state === 'free' || state === 'approved';
+        out.push({ item_id: item.id, dto: comp.dto, state, waits: !settled || waiting.has(comp.key) });
+        if (state === 'rejected') continue;
+        onHand.set(comp.key, Number(comp.dto.quantity_after));
+        if (!settled) waiting.add(comp.key);
+      } catch (error) {
+        if (!onError) throw error;
+        onError(item, error as Error);
+      }
+    }
+    return out;
   }
 
   /**
@@ -1494,7 +1595,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         continue;
       }
       const product = catalog.products.get(text(row.data.sku) ?? '');
-      if (movement === 'initial_stock' && product && !product.by_run) {
+      if (movement === 'initial_stock' && product && !product.by_run && !isAmbiguous(product)) {
         // It was there when its turn came: nobody touches its stock (§18.4.2).
         results.push({
           row_id: rowId,
@@ -1513,7 +1614,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         continue;
       }
       if ('error' in product) {
-        fail('invalid', product.error, 'sku');
+        fail(product.ambiguous ? 'ambiguous' : 'invalid', product.error, 'sku');
         continue;
       }
       const location = this.resolveLocation(catalog, parsed.location, decided('location', tableId));
@@ -1963,8 +2064,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     item: ImportRunItem,
     db: Db,
     effects?: ImportRunEffect[],
+    /** Stock that later items of the same undo leave, by `key` ({@link revertApprovals}). */
+    onHand?: ReadonlyMap<string, number>,
   ): Promise<
-    | { dto: CreateAdjustmentDto; adjustment: ImportRunEffect; current: StockRow | null; change: number }
+    | { key: string; dto: CreateAdjustmentDto; adjustment: ImportRunEffect; current: StockRow | null; change: number }
     | { blocked: RevertBlockReason; incomplete?: true }
     | null
   > {
@@ -1986,10 +2089,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       adjustment.variant_id,
       adjustment.location_id as number,
     );
-    const after = (current?.quantity_on_hand ?? 0) - change;
+    const key = `${adjustment.product_id}:${adjustment.variant_id ?? 0}:${adjustment.location_id}`;
+    const after = (onHand?.get(key) ?? current?.quantity_on_hand ?? 0) - change;
     if (after < 0) return { blocked: 'stock_moved_after' };
     const runNumber = await this.runNumber(db, item);
     return {
+      key,
       dto: {
         product_id: adjustment.product_id as number,
         ...(adjustment.variant_id ? { product_variant_id: adjustment.variant_id } : {}),
@@ -2021,11 +2126,42 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * the window and foreign items. Never writes, never throws on a block.
    */
   async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    const { probed, effects, signals } = await this.activityBesidesGate(items, ctx);
+    // Asked once, like the load: nothing to read item by item in a store
+    // without flows. If it cannot be read, every item asks (fail closed).
+    const governed = probed.length > 0 && (await this.storeIsGoverned().catch(() => true));
+    if (!governed) return signals;
+    const stays = new Set(signals.map((signal) => signal.item_id));
+    const approval: LaterActivity[] = [];
+    // Never throws (contract): a gate that cannot be evaluated holds the
+    // item (fail closed, retried by «Reintentar los bloqueados»).
+    const plan = await this.revertApprovals(
+      probed.filter((item) => !stays.has(item.id)),
+      ctx.tx,
+      (item) => effects.filter((e) => e.item_id === item.id),
+      (item, error) => {
+        this.logger.warn(
+          `import undo ${ctx.revert_public_id}: gate of item ${item.id} not evaluated: ${error.message}`,
+        );
+        approval.push({ item_id: item.id, reason: 'approval_required' });
+      },
+    );
+    for (const { item_id, waits } of plan) if (waits) approval.push({ item_id, reason: 'approval_required' });
+    return mergeLaterActivity(signals, approval);
+  }
+
+  /** Every row of {@link laterActivity} but the approval gate. */
+  private async activityBesidesGate(
+    items: ImportRunItem[],
+    ctx: Pick<RevertCtx, 'tx' | 'now'>,
+  ): Promise<{ probed: ImportRunItem[]; effects: ImportRunEffect[]; signals: LaterActivity[] }> {
     const probe = await PosteriorActivityProbe.open(items, ctx);
-    if (!probe) return items.map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
+    if (!probe) {
+      return { probed: [], effects: [], signals: items.map((item) => ({ item_id: item.id, reason: 'not_found' as const })) };
+    }
     const probed = probe.probed(items);
     const effects = await probe.loadEffects(probed);
-    const costEffects = await probe.loadCostEffects();
+    const costEffects = await probe.loadCostEffects(probed);
     // An entry that was never announced (cost 0) is not «pending»: there is
     // nothing the listener could still write (§9.4 step 2, last row).
     const silent = new Set(
@@ -2036,29 +2172,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const entry = (await probe.entryPending(probed, effects)).filter(
       (signal) => !silent.has(signal.item_id),
     );
-    const approval: LaterActivity[] = [];
-    for (const item of probed) {
-      // Never throws (contract): a gate that cannot be evaluated holds the
-      // item (fail closed, retried by «Reintentar los bloqueados»).
-      try {
-        const comp = await this.compensationFor(
-          item,
-          ctx.tx,
-          effects.filter((e) => e.item_id === item.id),
-        );
-        if (!comp || !('dto' in comp)) continue;
-        const state = await this.approvalOf(comp.dto, ctx.tx, item.store_id);
-        if (state.state !== 'free' && state.state !== 'approved') {
-          approval.push({ item_id: item.id, reason: 'approval_required' });
-        }
-      } catch (error) {
-        this.logger.warn(
-          `import undo ${ctx.revert_public_id}: gate of item ${item.id} not evaluated: ${(error as Error).message}`,
-        );
-        approval.push({ item_id: item.id, reason: 'approval_required' });
-      }
-    }
-    return mergeLaterActivity(
+    const signals = mergeLaterActivity(
       probe.outOfRun(items),
       probe.windowExpired(items),
       await probe.stockMovedAfter(probed, effects),
@@ -2066,8 +2180,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       await probe.reservationsShort(probed, effects),
       entry,
       await probe.costRule(probed, costEffects),
-      approval,
     );
+    return { probed, effects, signals };
   }
 
   /**

@@ -40,9 +40,10 @@ import {
   PosteriorActivityProbe,
   mergeLaterActivity,
   type ProbeEntityTable,
+  type RevertItemReference,
 } from '../revert/posterior-activity.probe';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
-import { contextStoreId } from './import-adapter.helpers';
+import { contextStoreId, declareReferences } from './import-adapter.helpers';
 
 /**
  * Price-list target of the universal importer (odd/tasks/importador-universal
@@ -795,6 +796,16 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
    */
   async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
     return (await this.assess(items, ctx)).blocks;
+  }
+
+  /** §9.5: a price belongs to one product (and its variant), never to the others of the run. */
+  revertReferences(items: ImportRunItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
+    return declareReferences(items, this.key, ['products'], ctx, (ids, store) => importScopedSql`
+      SELECT o."id", l."entity", l."entity_id"
+      FROM "product_price_tier_overrides" o
+      JOIN "products" p ON p."id" = o."product_id" AND ${tenantSql(store, 'p')}
+      CROSS JOIN LATERAL (VALUES ('products', o."product_id"), ('product_variants', o."variant_id")) AS l("entity", "entity_id")
+      WHERE o."id" = ANY(${ids}::int[]) AND l."entity_id" IS NOT NULL`);
   }
 
   private async assess(

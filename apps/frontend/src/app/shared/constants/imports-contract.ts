@@ -1451,6 +1451,7 @@ export const IMPORT_DECISION_KINDS = [
   'movement',
   'column_movement',
   'location',
+  'segment',
   'duplicate',
   'price_change',
   'row_limit',
@@ -1483,6 +1484,7 @@ export const IMPORT_BLOCKING_DECISION_KINDS: readonly ImportDecisionKind[] = [
   'staging_capacity',
   'fiscal_not_ready',
   'approval',
+  'segment',
 ];
 
 export type ImportDecisionImpact = 'low' | 'high';
@@ -1889,8 +1891,8 @@ export interface ImportStockEntryView {
   without_location: number;
   /**
    * The tables with stock cannot be loaded: an account does not work (`path`
-   * says where to fix it), or they could not be checked now (`path` null and
-   * no keys: try again).
+   * says where to fix it), they could not be checked now, or the store has no
+   * active warehouse (`path` null and no keys: `message` says what to do).
    */
   block: { message: string; mapping_keys: string[]; path: string | null } | null;
   created?: number;
@@ -2334,6 +2336,14 @@ export interface ImportRevertPreview {
     rejected: number;
     pending: number;
   };
+  /** Records of the scope whose module has no undo: they stay in the store. */
+  unavailable: number;
+  /** The same ones by module, to name what stays. */
+  unavailable_by_module: { target: ImportRevertNode; count: number }[];
+  /** Rows of a cut load whose record we cannot recognise: they stay, to check by hand. */
+  unrecognised: number;
+  /** Texts to show as they come: soft dependencies (D17, §9.5) and who may use an approval. */
+  notices: string[];
 }
 
 // ─── source_module marks and job ids (always public_id) ─────────────────────

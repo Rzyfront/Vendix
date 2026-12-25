@@ -478,7 +478,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 122 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 125 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -487,10 +487,11 @@ describe('notification flow catalog', () => {
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends; plus the 5
       // booking states of the customer (feat notif-reservas-cliente); plus
-      // the two notices of the universal importer (u2-07); plus the CRM
-      // opportunity assignment notice (QUI-1220) and the 80 % voice-minutes
+      // the two notices of the universal importer (u2-07) and its D-1 undo
+      // notice (u3-13); plus the CRM opportunity assignment notice (QUI-1220)
+      // and the 80 % voice-minutes
       // warning split from the AI balance notice (QUI-1297).
-      expect(adminFlows).toHaveLength(124);
+      expect(adminFlows).toHaveLength(125);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -715,9 +716,10 @@ describe('notification flow catalog', () => {
     /**
      * New personal notices a later approved plan promises in the bell of the
      * person who caused them: the universal importer (SP13, 12-dic-2026,
-     * u2-07). They start on, bell only, without email nor padlock.
+     * u2-07; the D-1 undo notice, u3-13). They start on, bell only, without
+     * email nor padlock.
      */
-    const ON_BY_PLAN = ['import_needs_review', 'import_completed'];
+    const ON_BY_PLAN = ['import_needs_review', 'import_completed', 'import_undo_expiring'];
 
     it('the importer notices start on in the bell of a store without configuration (SP13)', () => {
       const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];

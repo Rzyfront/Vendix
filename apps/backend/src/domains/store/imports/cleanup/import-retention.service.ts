@@ -122,6 +122,13 @@ export function withoutImportMessages(value: unknown): unknown {
 }
 
 /**
+ * When a load ended. A failed one has no `completed_at`, and `applied_at` is
+ * when it STARTED: a load of hours counts from its last heartbeat (only the
+ * running load writes it; `GREATEST` ignores a null one).
+ */
+const END_SQL = Prisma.sql`COALESCE(r."completed_at", GREATEST(r."applied_at", r."heartbeat_at"), r."confirmed_at", r."created_at")`;
+
+/**
  * Retention of the staging and of the trace of an import (u2-11;
  * odd/tasks/importador-universal.md §4.4, §9.2, §18.2; D2, D8, D15, D21).
  *
@@ -221,7 +228,7 @@ export class ImportRetentionService {
         AND (r."expires_at" <= ${this.at(now)} OR r."created_at" <= ${draftMax}
           OR (r."expires_at" IS NULL AND r."created_at" <= ${draft})))
       OR (r."undo_until" IS NULL AND (r."status" = 'completed' OR (r."status" = 'failed' AND ${loadFailed}))
-        AND COALESCE(r."completed_at", r."applied_at", r."confirmed_at", r."created_at") <= ${finished})
+        AND ${END_SQL} <= ${finished})
     )`;
   }
 
