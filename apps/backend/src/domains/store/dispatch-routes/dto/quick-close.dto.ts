@@ -11,6 +11,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/dto/confirm-dispatch-note.dto';
 
 /** What happened with a remisión in the quick close. */
 export const QUICK_CLOSE_ACTIONS = ['deliver', 'release', 'reject'] as const;
@@ -136,4 +137,12 @@ export class QuickCloseDto extends QuickClosePreviewDto {
   @IsInt()
   @Min(1)
   cash_register_session_id?: number;
+
+  /** Units delivered without a serial: a route that left before asking them. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => ConfirmDispatchNoteItemSerialsDto)
+  item_serials?: ConfirmDispatchNoteItemSerialsDto[];
 }

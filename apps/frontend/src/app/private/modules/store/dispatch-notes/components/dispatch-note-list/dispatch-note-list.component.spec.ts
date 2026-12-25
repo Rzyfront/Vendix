@@ -122,6 +122,19 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
     expect(service.deliver).not.toHaveBeenCalled();
   });
 
+  it('un borrador que ya está en una ruta no ofrece «Eliminar»', () => {
+    const remove = list().table_actions.find((a) => a.label === 'Eliminar')!;
+    const draft = { ...note, status: 'draft' } as DispatchNote;
+    const shows = (dn: DispatchNote) => (remove.show as (dn: DispatchNote) => boolean)(dn);
+    expect(shows(draft)).toBeTrue();
+    expect(
+      shows({
+        ...draft,
+        dispatch_route_stops: [{ id: 1, status: 'pending', route: { id: 2, route_number: 'R-2' } }],
+      } as unknown as DispatchNote),
+    ).toBeFalse();
+  });
+
   /** QUI-1396 — el segundo toque no puede decir que la mercancía no entró. */
   describe('mientras otra petición la recibe', () => {
     const message =

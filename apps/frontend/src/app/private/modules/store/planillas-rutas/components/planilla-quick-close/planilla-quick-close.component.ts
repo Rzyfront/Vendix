@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -30,6 +31,8 @@ import {
   QuickCloseWithholding,
   RouteCloseOptions,
 } from '../../interfaces/planilla.interface';
+import { RouteSerialsComponent } from '../route-serials/route-serials.component';
+import { ConfirmDispatchNoteItemSerialsDto } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import { CARD_TERMINAL_DUE_LABEL } from '../../utils/card-terminal-due.util';
 
@@ -73,6 +76,7 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
     InputComponent,
     ModalComponent,
     QuantityControlComponent,
+    RouteSerialsComponent,
   ],
   template: `
     <app-modal
@@ -566,9 +570,11 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
         }
       </div>
     </app-modal>
+    <app-route-serials></app-route-serials>
   `,
 })
 export class PlanillaQuickCloseComponent implements OnInit {
+  private readonly serials = viewChild(RouteSerialsComponent);
   readonly routeId = input.required<number>();
   readonly routeNumber = input<string>('');
   readonly close = output<void>();
@@ -922,7 +928,7 @@ export class PlanillaQuickCloseComponent implements OnInit {
     this.receivedInput.set(toCents(amount) === toCents(expected) ? null : amount);
   }
 
-  submit(): void {
+  submit(item_serials?: ConfirmDispatchNoteItemSerialsDto[]): void {
     const p = this.preview();
     if (!p || !this.canSubmit()) return;
     const sessionId = this.sessionId();
@@ -935,6 +941,7 @@ export class PlanillaQuickCloseComponent implements OnInit {
         received_total: this.received(),
         ...(this.difference() !== 0 ? { difference_reason: this.reason().trim() } : {}),
         ...(sessionId !== null ? { cash_register_session_id: sessionId } : {}),
+        ...(item_serials ? { item_serials } : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -949,6 +956,7 @@ export class PlanillaQuickCloseComponent implements OnInit {
         },
         error: (e) => {
           this.submitting.set(false);
+          if (this.serials()?.ask(e, (s) => this.submit(s))) return;
           this.onError(e, true);
         },
       });

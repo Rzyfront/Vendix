@@ -7,6 +7,7 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { RouteSerialsDto } from './route-serials.dto';
 
 export class AddStopItemDto {
   @IsInt()
@@ -19,7 +20,7 @@ export class AddStopItemDto {
   stop_sequence?: number;
 }
 
-export class AddStopsDto {
+export class AddStopsDto extends RouteSerialsDto {
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
