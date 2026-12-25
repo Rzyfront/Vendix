@@ -95,7 +95,8 @@ describe('tiquete de despacho · detalle de cada línea (V17)', () => {
     const findFirst = jest.fn().mockResolvedValue({ id: 1, stores: {}, order_items: [] });
     const prisma = { orders: { findFirst }, store_settings: { findFirst: jest.fn() } };
     await new DispatchTicketDataProvider(prisma as any).fetchDocumentData(10, 1);
-    const include = findFirst.mock.calls[0][0].include.order_items.include;
+    const { include, where } = findFirst.mock.calls[0][0].include.order_items;
+    expect(where).toEqual({ cancelled_at: null });
     expect(Object.keys(include).sort()).toEqual([
       'order_item_options',
       'product_variants',
@@ -123,6 +124,34 @@ describe('tiquete de despacho · detalle de cada línea (V17)', () => {
       expect(html).toContain(text);
     }
     expect(html).not.toContain('BOOKING');
+  });
+
+  it.each([
+    ['1.500 g', { quantity: 1500, products: GRAMS }, 2.5],
+    ['12,5 kg', { quantity: 1, weight: '12.5', weight_unit: 'kg' }, 1.95],
+    ['1500 piezas', { quantity: 1500 }, 2.23],
+  ])('58 mm: %s cabe sin partir el número', (_name, line, numberEm) => {
+    const model = modelOf([{ ...LINES.cap, ...line }], { 4: line.quantity });
+    const html = compose(model, (def) => {
+      def.paper = { ...def.paper, format: 'thermal_58', width_mm: 58, is_roll: true };
+    });
+    const widthOf = (id: string) =>
+      Number(html.match(new RegExp(`<th data-column-id="${id}"[^>]*width: ([\\d.]+)%`))![1]);
+    // 48 mm imprimibles; Arial 9 pt; 4 px de relleno. Medido también en Chrome.
+    const neededMm = numberEm * 9 * 0.3528 + 1.06;
+    for (const id of ['col_qty', 'col_disp']) {
+      expect((widthOf(id) / 100) * 48).toBeGreaterThanOrEqual(neededMm);
+    }
+    const sum = ['col_idx', 'col_desc', 'col_qty', 'col_disp'].reduce((n, id) => n + widthOf(id), 0);
+    expect(sum).toBeCloseTo(100);
+  });
+
+  it('58 mm: si las cantidades caben, los anchos configurados no cambian', () => {
+    const html = compose(modelOf([LINES.cap], { 4: 1 }), (def) => {
+      def.paper = { ...def.paper, format: 'thermal_58', width_mm: 58, is_roll: true };
+    });
+    expect(html).toContain('width: 62%');
+    expect(html.match(/width: 15%/g)).toHaveLength(2);
   });
 
   it('producto simple: la fila sale igual que antes', () => {

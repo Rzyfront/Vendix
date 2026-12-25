@@ -1331,6 +1331,63 @@ export class PrintLayoutComposerService {
     `;
   }
 
+  /**
+   * Tiquete de despacho en rollo: en 58 mm la columna de cantidad (15 %) partía
+   * «1.500 g» en «1.5 / 00 / g». Se ensancha lo justo para que ningún número ni
+   * unidad se parta, y el espacio sale de la descripción (mínimo 30 %). Si todo
+   * cabe, los anchos configurados quedan intactos.
+   */
+  private fitDispatchQuantityColumns(
+    columns: PrintFormatDefinition['columns'],
+    section: any,
+    definition: PrintFormatDefinition,
+    items: StandardPrintDataModel['items'],
+  ): PrintFormatDefinition['columns'] {
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    const description = columns.find((c) => c.key === 'product_name');
+    if (!geometry.is_roll || !description || !columns.some((c) => c.key === 'dispatched_qty')) {
+      return columns;
+    }
+    const fontPt =
+      Number(this.resolveSectionStyle(section)?.fontSize) ||
+      definition.styles?.font_size_base_pt ||
+      9;
+    // Arial negrita (la del rollo): separador 0,28 em, dígito 0,56 em, letra hasta 0,89 em.
+    const wordMm = (word: string) =>
+      [...word].reduce((em, ch) => em + (/[.,]/.test(ch) ? 0.28 : /\d/.test(ch) ? 0.56 : 0.89), 0) *
+      fontPt *
+      0.3528;
+    const total = columns.reduce((sum, c) => sum + Number(c.width_percent || 0), 0);
+    const missing = (col: (typeof columns)[number]): number => {
+      const texts = items.map((item) =>
+        String(
+          col.key === 'quantity'
+            ? (item.quantity_formatted ?? item.quantity ?? '')
+            : (item.dispatched_qty_formatted ?? item.dispatched_qty ?? ''),
+        ),
+      );
+      const widest = Math.max(0, ...texts.flatMap((t) => t.split(/\s+/)).map(wordMm));
+      // 1,4 mm: relleno lateral de la celda (2 px por lado) más holgura.
+      const needed = Math.ceil(((widest + 1.4) / geometry.content_width_mm) * total);
+      return Math.max(0, needed - Number(col.width_percent || 0));
+    };
+    const extra = new Map(
+      columns
+        .filter((c) => c.key === 'quantity' || c.key === 'dispatched_qty')
+        .map((c) => [c.id, missing(c)] as const),
+    );
+    const wanted = [...extra.values()].reduce((sum, n) => sum + n, 0);
+    const available = Math.max(0, Number(description.width_percent || 0) - total * 0.3);
+    if (wanted === 0 || available === 0) return columns;
+    const share = Math.min(1, available / wanted);
+    const widen = (value: number) => Math.round(value * 100) / 100;
+    return columns.map((c) =>
+      c === description
+        ? { ...c, width_percent: widen(Number(c.width_percent) - wanted * share) }
+        : { ...c, width_percent: widen(Number(c.width_percent) + (extra.get(c.id) ?? 0) * share) },
+    );
+  }
+
   private renderItemsTableSection(
     section: any,
     definition: PrintFormatDefinition,
@@ -1338,7 +1395,12 @@ export class PrintLayoutComposerService {
     mode: 'dummy' | 'tokenized' = 'dummy',
   ): string {
     const items = data.items || [];
-    const columns = (definition.columns || []).filter((c) => c.enabled);
+    const columns = this.fitDispatchQuantityColumns(
+      (definition.columns || []).filter((c) => c.enabled),
+      section,
+      definition,
+      items,
+    );
 
     const theadThs = columns
       .map(

@@ -180,6 +180,7 @@ const transfer: ProviderFactory = async () => {
 
 const dispatchRoute: ProviderFactory = async () => {
   const prisma = {
+    dispatch_route_stops: { findMany: async () => [] },
     dispatch_routes: {
       findFirst: jest.fn().mockResolvedValue({
         id: 4,

@@ -2717,7 +2717,7 @@ private authFacade = inject(AuthFacade);
         productName: item.product_name || item.name || 'Producto',
         orderedQty: Number(item.quantity || 0),
         dispatchedQty: Number(item.quantity || 0),
-        ...dispatchTicketLineTexts(item),
+        ...(item.dispatch_texts ?? dispatchTicketLineTexts(item)),
       }),
     );
 

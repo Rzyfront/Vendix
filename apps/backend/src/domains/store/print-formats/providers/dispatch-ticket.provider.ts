@@ -78,6 +78,8 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
       where: { id, store_id: storeId },
       include: {
         order_items: {
+          // Lo cancelado no se entrega (contrato de `order_items.cancelled_at`).
+          where: { cancelled_at: null },
           include: {
             // Unidad de lo que se pesa y contenido de la caja (mismos datos que el recibo).
             products: {
@@ -358,7 +360,7 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           index: idx + 1,
           product_name: it.product_name,
           variant_sku: it.variant_sku || undefined,
-          variant_attributes: 
+          variant_attributes:
             printedVariantAttributes(it.variant_attributes) ??
             printedVariantAttributes(it.product_variants?.attributes) ??
             (it.product_variants?.name?.trim() || undefined),

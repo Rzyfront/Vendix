@@ -352,6 +352,7 @@ src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts
 src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
 src/domains/store/tables/utils/table-order.util.spec.ts
+src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts

@@ -6695,7 +6695,8 @@ export class OrderDetailsPageComponent {
    * las cantidades reales se ajustan en la remisión).
    */
   private buildDispatchTicketData(order: Order): DispatchTicketData {
-    const items = (order.order_items || []).map((item) => ({
+    const activeItems = (order.order_items || []).filter((item) => item.cancelled_at == null);
+    const items = activeItems.map((item) => ({
       sku:
         item.products?.sku ||
         item.product_variants?.sku ||

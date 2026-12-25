@@ -5,6 +5,11 @@ import {
 } from '../../orders/utils/order-line-quantity.util';
 import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { formatVariantAttributes } from '../../../../../shared/utils/variant-attributes.util';
+import { cartOptionLines, type CartItem } from '../../pos/models/cart.model';
+import {
+  resolveSaleUnitSnapshot,
+  resolveStockUnitsConsumed,
+} from '../../pos/utils/line-units.util';
 import type { DispatchTicketItem } from '../models/dispatch-ticket-data.model';
 
 type DispatchLineSource = OrderLineQuantitySource & {
@@ -51,4 +56,29 @@ export function dispatchTicketLineTexts(
     ...(quantity.includes(' ') ? { quantityText: quantity } : {}),
     details,
   };
+}
+
+/**
+ * Los mismos textos para una venta recién cobrada: el servidor no devuelve las
+ * líneas y la confirmación las arma del carrito, que usa otros nombres. Se
+ * calculan con lo mismo que el cobro envía a guardar.
+ */
+export function cartDispatchLineTexts(
+  item: CartItem,
+): Pick<DispatchTicketItem, 'quantityText' | 'details'> {
+  const saleUnit = resolveSaleUnitSnapshot(item);
+  return dispatchTicketLineTexts({
+    quantity: item.quantity,
+    stock_units_consumed: resolveStockUnitsConsumed(item),
+    sale_unit_code_snapshot: saleUnit.sale_unit_code,
+    sale_quantity_snapshot: saleUnit.sale_quantity,
+    weight: item.weight,
+    weight_unit: item.weight_unit,
+    variant_attributes: item.variant_attributes,
+    notes: item.notes,
+    order_item_options: cartOptionLines(item).map(({ label, note }) => ({
+      option_name: label,
+      note,
+    })),
+  });
 }
