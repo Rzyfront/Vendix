@@ -469,6 +469,7 @@
 **/restaurant-ops/kds/utils/kds-addon.util.spec.ts
 **/restaurant-ops/kds/utils/kds-closed-tickets.util.spec.ts
 **/restaurant-ops/kds/utils/kds-ticket-times.util.spec.ts
+**/restaurant-ops/kds/utils/kds-touch.util.spec.ts
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts

@@ -211,6 +211,7 @@ src/domains/store/invoicing/invoicing.service.remove-credit-note.spec.ts
 src/domains/store/invoicing/invoicing.service.spec.ts
 src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
+src/domains/store/kds/sessions/kds-sessions.service.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
@@ -252,6 +253,7 @@ src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
 src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
 src/domains/store/orders/order-history/item-price-override.util.spec.ts
+src/domains/store/orders/order-history/order-history.service.spec.ts
 src/domains/store/orders/orders-bulk.service.spec.ts
 src/domains/store/orders/orders.controller.spec.ts
 src/domains/store/orders/orders.editor-discount.spec.ts

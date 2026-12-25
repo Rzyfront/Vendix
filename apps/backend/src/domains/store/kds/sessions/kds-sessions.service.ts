@@ -322,21 +322,32 @@ export class KdsSessionsService {
    * Devuelve el conteo de filas estampadas (útil para logs y para
    * verificar que la primera acción tuvo efecto).
    */
-  async attributeOpenSessionToTicketConsumption(ticketId: number): Promise<number> {
+  async attributeOpenSessionToTicketConsumption(
+    ticketId: number,
+    /** Estación del ticket, si el llamador ya lo leyó en su tienda. */
+    ticketKdsId?: number,
+  ): Promise<number> {
     const { storeId } = this.requireContext();
 
     // Traer el ticket para conocer su kds_id. Filtro por store_id
     // explícito: defensa en profundidad contra un ticket creado en otra
     // tienda por una fuga del scope del backend.
-    const ticket = await this.prisma.kitchen_tickets.findFirst({
-      where: { id: ticketId, store_id: storeId },
-      select: { id: true, kds_id: true },
-    });
-    if (!ticket) return 0;
+    const kdsId =
+      ticketKdsId ??
+      (
+        await this.prisma.kitchen_tickets.findFirst({
+          where: { id: ticketId, store_id: storeId },
+          select: { id: true, kds_id: true },
+        })
+      )?.kds_id;
+    if (kdsId == null) return 0;
 
     // Sesión abierta de esta KDS. Si no hay, no imputamos nada: el
     // helper es idempotente y el tablero debería bloquear esta acción.
-    const openSession = await this.findOpenByKds(ticket.kds_id);
+    const openSession = await this.prisma.kds_sessions.findFirst({
+      where: { kds_id: kdsId, status: 'open' },
+      select: { id: true },
+    });
     if (!openSession) return 0;
 
     // Imputación: transactions cuyo order_item está en este ticket y
@@ -828,7 +839,11 @@ export class KdsSessionsService {
   async assertCanMutateStationTicket(ticketKdsId: number): Promise<void> {
     const { userId } = this.requireContext();
 
-    const session = await this.findOpenByKds(ticketKdsId);
+    // Solo lo que decide el guard: corre en cada toque de cocina (QUI-1396).
+    const session = await this.prisma.kds_sessions.findFirst({
+      where: { kds_id: ticketKdsId, status: 'open' },
+      select: { id: true, opened_by: true, opened_at: true, last_seen_at: true },
+    });
     if (!session) return; // caso 1
 
     // caso 2: dueño. Refresca lazy.
