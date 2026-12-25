@@ -52,6 +52,7 @@ describe('PaymentGatewayService', () => {
 
   beforeEach(async () => {
     const mockPrismaService = {
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       payments: {
         create: jest.fn(),
         update: jest.fn(),
@@ -574,6 +575,7 @@ describe('PaymentGatewayService', () => {
         store_payment_methods: ['findFirst', 'findUnique'],
         stores: ['findUnique'],
       });
+      prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) } as any;
 
       prismaMock.store_payment_methods.findFirst.mockResolvedValue(
         paymentMethodRow,
@@ -730,7 +732,11 @@ describe('PaymentGatewayService', () => {
 
   describe('B06: onSucceeded corre en la tx que confirma el pago', () => {
     const arrange = (methodType: string, status: payments_state_enum) => {
-      const tx = { payments: { update: jest.fn().mockResolvedValue({}) } };
+      const tx = {
+        payments: { update: jest.fn().mockResolvedValue({}) },
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'created' }]),
+      };
+      (prisma as any).payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
       (prisma as any).$transaction = jest.fn(async (fn: any) => fn(tx));
       jest.spyOn(service as any, 'validatePaymentData').mockResolvedValue(undefined);
       jest.spyOn(service as any, 'getPaymentMethod').mockResolvedValue({

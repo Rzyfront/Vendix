@@ -9,10 +9,22 @@ export const REFUND_ITEMS_NET_SELECT = {
   },
 } as const;
 
-/** `refunds` que necesita el saldo de una orden (`refundedBeforeDelivery`). */
+/**
+ * `refunds` que necesita el saldo de una orden (`getPaidTowardSale`). Va junto
+ * con el `id` de sus pagos y el `tip_amount` de la orden: sin ellos no se sabe
+ * qué cobro se devolvió.
+ */
 export const COMPLETED_REFUNDS_NET_SELECT = {
   where: { state: 'completed' },
-  select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+  select: {
+    state: true,
+    amount: true,
+    payment_id: true,
+    subtotal_refund: true,
+    tax_refund: true,
+    shipping_refund: true,
+    refund_items: REFUND_ITEMS_NET_SELECT,
+  },
 } as const;
 
 /**
@@ -75,6 +87,19 @@ export function isTipOnlyRefund(
     zero(refund.shipping_refund) &&
     amount.gt(0) &&
     amount.lte(orderTip)
+  );
+}
+
+/** Reembolso SOLO de envío: sin ítems y sin parte de productos. */
+export function isShippingOnlyRefund(refund: {
+  subtotal_refund?: Prisma.Decimal.Value | null;
+  shipping_refund?: Prisma.Decimal.Value | null;
+  refund_items?: ReadonlyArray<unknown> | null;
+}): boolean {
+  return (
+    (refund.refund_items ?? []).length === 0 &&
+    new Prisma.Decimal(refund.shipping_refund ?? 0).gt(0) &&
+    new Prisma.Decimal(refund.subtotal_refund ?? 0).isZero()
   );
 }
 

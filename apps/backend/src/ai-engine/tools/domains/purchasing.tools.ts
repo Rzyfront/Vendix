@@ -1684,6 +1684,10 @@ export function createPurchasingTools(
             purchase_order_id: purchaseOrderId,
             payment_id: paymentId,
             payment_status: saved.verificado ? saved.quedo.estado_pago : null,
+            // Retención descontada de este pago: de caja o banco salió menos.
+            ...(Number((payment as any)?.withholding_amount) > 0 && {
+              withholding_amount: Number((payment as any).withholding_amount),
+            }),
             ...saved,
           });
         } catch (error) {
