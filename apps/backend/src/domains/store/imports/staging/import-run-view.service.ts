@@ -358,7 +358,7 @@ export class ImportRunViewService {
   async view(
     run: StagingRunRecord,
   ): Promise<
-    ImportRunView & {
+    Omit<ImportRunView, 'tables'> & {
       tables: StagingTableView[];
       decisions: ImportDecisionView[];
       missing_permissions: StagingMissingPermission[];
