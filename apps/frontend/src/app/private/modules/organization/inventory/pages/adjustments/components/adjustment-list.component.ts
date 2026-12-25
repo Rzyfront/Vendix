@@ -13,6 +13,8 @@ import {
   TableAction,
   TableColumn,
 } from '../../../../../../../shared/components/index';
+import { IMPORT_MENU_ACTION } from '../../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../../../store/settings/imports/components/import-module-notice/import-module-notice.component';
 import {
   OrgAdjustment,
   OrgAdjustmentStatus,
@@ -48,6 +50,7 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportModuleNoticeComponent,
   ],
   template: `
     <div class="md:space-y-4">
@@ -63,6 +66,12 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
           (filterChange)="onFilterChange($event)"
           (clearAllFilters)="onClearFilters()"
           (actionClick)="onActionClick($event)"
+        />
+
+        <app-import-module-notice
+          target="org_inventory_adjustments"
+          [canImport]="canImport()"
+          (launch)="onActionClick(importAction)"
         />
 
         @if (isLoading()) {
@@ -121,6 +130,8 @@ export class OrgAdjustmentListComponent {
   readonly adjustments = input.required<OrgAdjustment[]>();
   readonly isLoading = input(false);
   readonly canCreate = input(false);
+  /** «Importar» (importador): hay una tienda donde abrirlo (SP33). */
+  readonly canImport = input(false);
   readonly paginationData = input({
     page: 1,
     limit: 25,
@@ -136,6 +147,8 @@ export class OrgAdjustmentListComponent {
   readonly approve = output<OrgAdjustment>();
   readonly cancel = output<OrgAdjustment>();
   readonly pageChange = output<number>();
+
+  protected readonly importAction = IMPORT_MENU_ACTION.action;
 
   searchTerm = '';
   filterValues: FilterValues = {};
@@ -187,6 +200,7 @@ export class OrgAdjustmentListComponent {
         variant: 'primary',
       });
     }
+    if (this.canImport()) actions.push(IMPORT_MENU_ACTION);
     return actions;
   });
 
