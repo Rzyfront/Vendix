@@ -24,6 +24,16 @@ export class CreateRefundItemDto {
   @Min(1)
   quantity: number;
 
+  /**
+   * QUI-1376 — de `quantity`, cuántas ya habían vuelto con la ruta de despacho.
+   * Solo hace falta cuando el resumen trae `route_return`; sin él, se toman
+   * primero las que volvieron con la ruta.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  route_returned_quantity?: number;
+
   @IsIn(['restock', 'write_off', 'no_return'])
   inventory_action: 'restock' | 'write_off' | 'no_return';
 

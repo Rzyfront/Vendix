@@ -31,7 +31,11 @@ import { Order } from '../../interfaces/order.interface';
 import { ServiceStationsService, type SessionCharge } from '../../../reservations/components/service-stations/service-stations.service';
 import { heldDepositApplicable, sessionPaidLines } from '../../../reservations/components/service-stations/session-page/utils/session-pre-bill.util';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
-import { sumPendingOnlineAbonos, sumSettledPayments } from '../../utils/order-settlement.util';
+import {
+  routeUndeliveredAmount,
+  sumPendingOnlineAbonos,
+  sumSettledPayments,
+} from '../../utils/order-settlement.util';
 import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -342,7 +346,9 @@ export class OrderPaymentModalComponent {
       return this.creditBalance();
     }
     const order = this.order();
-    const grandTotal = Number(order?.grand_total) || 0;
+    // QUI-1376: lo que una ruta no entregó ya salió del pago pendiente.
+    const grandTotal =
+      (Number(order?.grand_total) || 0) - routeUndeliveredAmount(order?.payments);
     const held = this.effectiveHeldDeposit();
     if (this.manualPaymentPending()) {
       // QUI-576 / M1 — la retención del cliente también salda la orden.
