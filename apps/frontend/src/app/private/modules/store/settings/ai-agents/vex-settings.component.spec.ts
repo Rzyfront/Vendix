@@ -1,14 +1,16 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { EMPTY, of } from 'rxjs';
 
 import { VexSettingsComponent } from './vex-settings.component';
 import { VexFloatingAvatarComponent } from '../../../../../shared/components/vex-floating-avatar/vex-floating-avatar.component';
 import { StoreSettingsService } from '../general/services/store-settings.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { SubscriptionAccessService } from '../../../../../core/services/subscription-access.service';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { VendixWhatsappService } from '../../my-notifications/vendix-whatsapp.service';
 import { AgentStatusService } from './agent-status.service';
 
 /** agentes-admin S1/S3: the Vex section owns the floating-avatar switch. */
@@ -42,6 +44,8 @@ describe('VexSettingsComponent (floating avatar)', () => {
           provide: ToastService,
           useValue: { success: jasmine.createSpy(), error: jasmine.createSpy() },
         },
+        { provide: VendixWhatsappService, useValue: { store: () => EMPTY } },
+        { provide: AuthFacade, useValue: { isOwner: () => true, hasAnyPermission: () => true } },
         {
           provide: AgentStatusService,
           useValue: { loadFor: () => Promise.resolve(null) },
