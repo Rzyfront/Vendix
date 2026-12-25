@@ -11,6 +11,7 @@ import {
   importMovementEnabled,
 } from '../../../../../../shared/constants/import-decisions';
 import {
+  type ImportAiRange,
   type ImportFormatClass,
   type ImportProgressEvent,
   type ImportRunView,
@@ -114,6 +115,15 @@ const uploadFailure = (error: unknown): Pick<ImportLocalFile, 'error' | 'open_im
 /** The import waits for the person about AI: permission or pause (§13.2). */
 export const importWaitsForAi = (view: Pick<ImportRunView, 'status' | 'needs_input_reason'>): boolean =>
   view.status === 'needs_input' && (view.needs_input_reason === 'ai_consent' || view.needs_input_reason === 'ai_quota');
+
+/** The files with only the chosen pages still waiting for AI, like the server leaves them. */
+const sourcesInRanges = (sources: readonly ImportSourceView[], ranges: readonly ImportAiRange[]): ImportSourceView[] =>
+  sources.map((source) => ({
+    ...source,
+    pages_unread: source.pages_unread.filter((page) =>
+      ranges.some(({ source_id, from, to }) => source_id === source.source_id && page >= from && page <= to),
+    ),
+  }));
 
 /** Why the answer about AI was not saved, in words the person can act on. */
 const aiAnswerErrorText = (error: unknown): string => {
@@ -451,7 +461,11 @@ export class ImportRunStore {
 
   /** Permission to read with AI: read (all or some pages), later or without AI. `null` when it was not saved. */
   readWithAi(answer: ImportAiReadAnswer): Promise<ImportAiAnswerResult | null> {
-    return this.answerAi((view) => this.analyzeApi.read(view.public_id, view.revision, answer));
+    return this.answerAi(
+      (view) => this.analyzeApi.read(view.public_id, view.revision, answer),
+      // The pages left out of the ranges will not be read: the progress counts without them from the start.
+      ({ sources }) => (answer.mode === 'range' ? sourcesInRanges(sources, answer.ranges ?? []) : sources),
+    );
   }
 
   /** «Reanudar ahora» / «Reanudar a las 15:40». Only ever called from a click of the person (SP8). */
@@ -461,6 +475,7 @@ export class ImportRunStore {
 
   private async answerAi(
     send: (view: ImportRunView) => Observable<ImportAiAnswerResult>,
+    sourcesAfter: (view: ImportRunView) => ImportSourceView[] = ({ sources }) => sources,
   ): Promise<ImportAiAnswerResult | null> {
     const view = this.viewSig();
     if (!view || this.busySig()) return null;
@@ -475,6 +490,7 @@ export class ImportRunStore {
         status,
         revision,
         needs_input_reason,
+        sources: sourcesAfter(view),
         ...(status === 'analyzing' ? { eta_range: null, message_key: 'imports.progress.reading_ai' } : {}),
       });
       void this.refresh();

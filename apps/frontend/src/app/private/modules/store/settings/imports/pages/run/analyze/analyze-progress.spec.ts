@@ -1,5 +1,7 @@
 import { IMPORT_ANALYZE_COPY as COPY } from '../../../constants/copy/analyze';
-import { analyzeOverallPercent, analyzePosition, recallStagePercent, rememberStagePercent } from './analyze-progress';
+import type { ImportProgressEvent } from '../../../../../../../../shared/constants/imports-contract';
+import { importRunViewFixture, importSourceFixture, pagesTo } from '../../../state/import-run.testing';
+import { analyzeAiReading, analyzeOverallPercent, analyzePosition, recallStagePercent, rememberStagePercent } from './analyze-progress';
 
 describe('Avance del análisis (u5-02a, §13.1)', () => {
   afterEach(() => sessionStorage.clear());
@@ -25,6 +27,52 @@ describe('Avance del análisis (u5-02a, §13.1)', () => {
     expect(analyzeOverallPercent(1, 100)).toBe(analyzeOverallPercent(2, 0));
     expect(analyzeOverallPercent(4, 50)).toBe(90);
     expect(analyzeOverallPercent(4, 100)).toBe(100);
+  });
+
+  describe('lectura con IA en varios trabajos del servidor', () => {
+    const pdf = (id: number, done: number, total: number, failed = 0) =>
+      importSourceFixture({
+        source_id: id,
+        format: 'pdf',
+        pages_done: done,
+        pages_unread: pagesTo(total).slice(done + failed),
+        pages_failed_ai: pagesTo(failed).map((page) => ({ page, code: 'timeout' })) as never,
+      });
+    const view = (...sources: ReturnType<typeof pdf>[]) =>
+      importRunViewFixture({ status: 'analyzing', revision: 2, sources });
+    const job = (source_id: number, pages_done: number, pages_total: number, percent = 0) =>
+      ({
+        public_id: 'imp_test_1',
+        status: 'analyzing',
+        stage: 'reading',
+        message_key: 'imports.progress.reading_ai',
+        source_id,
+        pages_done,
+        pages_total,
+        percent,
+      }) as ImportProgressEvent;
+
+    it('el trabajo que sigue cuenta desde lo ya leído, con la vista vieja o la nueva', () => {
+      for (const seen of [view(pdf(1, 0, 40)), view(pdf(1, 18, 40)), view(pdf(1, 20, 40))]) {
+        const reading = analyzeAiReading(seen, job(1, 4, 22, 18));
+        expect(reading.files[1]).toEqual({ read: 22, total: 40 });
+        expect(reading.percent).toBe(55);
+      }
+    });
+
+    it('una página que la IA no pudo leer también queda atrás', () => {
+      const reading = analyzeAiReading(view(pdf(1, 16, 40, 2)), job(1, 0, 22));
+      expect(reading.files[1]).toEqual({ read: 18, total: 40 });
+    });
+
+    it('nada baja dentro del mismo análisis; otro análisis empieza de cero', () => {
+      const first = analyzeAiReading(view(pdf(1, 0, 10), pdf(2, 0, 10)), job(1, 10, 10, 50));
+      const second = analyzeAiReading(view(pdf(1, 0, 10), pdf(2, 0, 10)), job(2, 0, 10, 50), first);
+      expect(second.files).toEqual({ 1: { read: 10, total: 10 }, 2: { read: 0, total: 10 } });
+      expect(second.percent).toBe(50);
+      const other = analyzeAiReading({ ...view(pdf(1, 0, 10)), revision: 3 }, null, second);
+      expect(other.percent).toBe(0);
+    });
   });
 
   it('el tiempo sale en segundos o minutos, sin rangos vacíos', () => {

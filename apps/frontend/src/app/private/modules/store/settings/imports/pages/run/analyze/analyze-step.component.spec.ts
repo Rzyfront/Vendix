@@ -30,7 +30,7 @@ import {
 } from '../../../../../../../../shared/constants/imports-contract';
 import { importReviewProviders } from '../review/review.testing';
 import { environment } from '../../../../../../../../../environments/environment';
-import { AnalyzeStepComponent, IMPORT_ANALYZE_RECHECK_MS } from './analyze-step.component';
+import { AnalyzeStepComponent, IMPORT_AI_WAKE_MS, IMPORT_ANALYZE_RECHECK_MS } from './analyze-step.component';
 
 const BASE = `${environment.apiUrl}/store/imports`;
 const TOTAL_ROWS = 5_000;
@@ -532,8 +532,58 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       expect(step()!.contains(document.activeElement)).toBeTrue();
     });
 
+    it('al reanudar ni la barra ni la página retroceden: el trabajo nuevo cuenta desde cero, la pantalla no', async () => {
+      const reading = { stage: 'reading', message_key: 'imports.progress.reading_ai', source_id: 1 } as const;
+      await open({ ...analyzing, message_key: 'imports.progress.reading_ai', sources: [scan] });
+      const page = (): string => step()!.querySelector('[data-testid="page"]')!.textContent!.trim();
+      emit({ ...reading, percent: 45, pages_done: 18, pages_total: 40 });
+      expect(page()).toContain('página 19 de 40');
+      expect(percent()).toBe(24);
+
+      emit({ status: 'needs_input', needs_input_reason: 'ai_quota', message_key: 'x' });
+      await answer(paused({ available_actions: ['resume_now', 'continue_partial', 'manual_entry'] }));
+      buttonByText('Reanudar ahora', banner()).click();
+      http
+        .expectOne(`${url}/ai-resume`)
+        .flush({ success: true, data: { revision: 2, status: 'analyzing', needs_input_reason: null } });
+      await settle();
+      await answer({ ...paused(), status: 'analyzing', needs_input_reason: null, message_key: 'imports.progress.reading_ai' });
+      expect(percent()).toBe(24);
+
+      emit({ ...reading, percent: 0, pages_done: 0, pages_total: 22 });
+      expect(page()).toContain('página 19 de 40');
+      expect(percent()).toBe(24);
+      emit({ ...reading, percent: 50, pages_done: 11, pages_total: 22 });
+      expect(page()).toContain('página 30 de 40');
+      expect(percent()).toBe(28);
+    });
+
+    it('al llegar la hora vuelve a leer la importación, sin reanudar por su cuenta', async () => {
+      const resets_at = new Date(Date.now() + 60_000).toISOString();
+      const view = paused();
+      const soon = { ...view, ai_consent: { ...view.ai_consent!, resets_at } };
+      await open(view);
+      buttonByText('Comprar recarga', banner()).click();
+      harness.detectChanges();
+      installClock();
+      jasmine.clock().mockDate(new Date());
+      step()!.querySelector<HTMLButtonElement>('[data-testid="close-topup"]')!.click();
+      await answer(soon);
+      jasmine.clock().tick(50_000);
+      http.expectNone(url);
+      jasmine.clock().tick(11_000);
+      await answer(soon);
+      jasmine.clock().tick(IMPORT_AI_WAKE_MS);
+      await answer({ ...soon, available_actions: ['resume_now', 'continue_partial', 'manual_entry'] });
+      expect(solids()).toEqual(['Reanudar ahora']);
+      jasmine.clock().tick(IMPORT_AI_WAKE_MS * 2);
+      http.expectNone(url);
+      http.expectNone(`${url}/ai-resume`);
+    });
+
     it('«Reanudar a las…» queda programado y lo dice', async () => {
       await open(paused());
+      expect(step()!.querySelector('[data-testid="add-cancels"]')).toBeNull();
       buttonByText('Reanudar el 4 dic.', banner()).click();
       const resume = http.expectOne(`${url}/ai-resume`);
       expect(resume.request.body).toEqual({ revision: 2, at_reset: true });
@@ -547,6 +597,9 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
         'Listo: seguiremos leyendo el 4 dic. 2099 a las 15:40.',
       );
       expect(buttonByText('Reanudar el', banner())).toBeUndefined();
+      expect(step()!.querySelector('[data-testid="add-cancels"]')!.textContent).toContain(
+        'Si agregas un archivo, se cancela la lectura programada',
+      );
     });
 
     it('«Agregar archivo» suma el archivo desde el permiso y se analiza solo; mientras analiza no se ofrece', async () => {
@@ -574,6 +627,40 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       await settle();
       await answer({ ...analyzing, revision: 4, sources: [scan, added] });
       expect(step()!.querySelector('[role="progressbar"]')).not.toBeNull();
+    });
+
+    /** Agrega desde el permiso un archivo que el servidor rechaza porque ya está en otra importación abierta. */
+    const addDuplicate = async (message: string, details: object): Promise<void> => {
+      await open(consent());
+      const picker = step()!.querySelector<HTMLInputElement>('app-import-analyze-added-files input[type="file"]')!;
+      const data = new DataTransfer();
+      data.items.add(new File(['a,b'], 'repetido.csv', { type: 'text/csv' }));
+      picker.files = data.files;
+      picker.dispatchEvent(new Event('change'));
+      await settle();
+      http.expectOne(`${url}/sources`).flush(
+        { error_code: 'IMPORT_RUN_STATE_CONFLICT', message, details: { reason: 'duplicate_active', ...details } },
+        { status: 409, statusText: 'Conflict' },
+      );
+      await settle();
+      await answer(consent());
+      http.expectNone(`${url}/analyze`);
+      expect(step()!.querySelector('app-import-analyze-added-files li')!.textContent).toContain(message);
+    };
+    const addedLink = (): HTMLAnchorElement | null => step()!.querySelector('app-import-analyze-added-files li a');
+
+    it('«Agregar archivo» con uno que ya está en otra importación abierta: el motivo y el enlace a ella', async () => {
+      await addDuplicate('Este archivo ya está en la importación #41, que sigue abierta. Continúa en ella.', {
+        run_public_id: 'imp_41',
+        run_number: 41,
+      });
+      expect(addedLink()!.textContent!.trim()).toBe('Abrir la importación #41');
+      expect(addedLink()!.getAttribute('href')).toBe('/admin/settings/imports/imp_41');
+    });
+
+    it('si no puede abrir esa otra importación, el motivo sin enlace', async () => {
+      await addDuplicate('Otra persona de la tienda tiene este archivo en una importación que sigue abierta.', {});
+      expect(addedLink()).toBeNull();
     });
 
     it('en la importación de otra persona se ve el permiso o la pausa, sin ningún botón', async () => {

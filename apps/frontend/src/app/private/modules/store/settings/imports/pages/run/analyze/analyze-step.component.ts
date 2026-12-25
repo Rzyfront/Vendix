@@ -8,10 +8,12 @@ import {
   computed,
   effect,
   inject,
+  linkedSignal,
   signal,
 } from '@angular/core';
 
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
+import type { ImportProgressEvent, ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
 import { AiTopupModalComponent } from '../../../../../subscription/components/ai-topup/ai-topup-modal.component';
 import { ImportAiConsentCardComponent } from '../../../components/import-ai-consent-card/import-ai-consent-card.component';
 import { ImportAiUsageChipComponent } from '../../../components/import-ai-usage-chip/import-ai-usage-chip.component';
@@ -22,8 +24,10 @@ import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore, importWaitsForAi } from '../../../state/import-run.store';
 import { AddedFilesComponent } from './added-files.component';
 import { AiPauseBannerComponent } from './ai-pause-banner.component';
-import { aiReadCount, importAiOn } from './analyze-ai-model';
+import { importAiOn } from './analyze-ai-model';
 import {
+  type AnalyzeAiReading,
+  analyzeAiReading,
   analyzeOverallPercent,
   analyzePosition,
   analyzeQueued,
@@ -44,6 +48,12 @@ const STAGE_ICONS: Readonly<Record<StageState, { name: string; css: string }>> =
 
 /** Wait before reading again an import the stream already took out of the analysis. */
 export const IMPORT_ANALYZE_RECHECK_MS = 4_000;
+
+/** Once the time the balance comes back arrives, the import is read again this often, this many times. */
+export const IMPORT_AI_WAKE_MS = 30_000;
+export const IMPORT_AI_WAKE_TRIES = 10;
+/** Longest wait a browser timer holds. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Screen «Analizando» (ODD §14.4, §13.1): one bar, the stages and one time,
@@ -113,7 +123,7 @@ export const IMPORT_ANALYZE_RECHECK_MS = 4_000;
           </section>
         }
         @if (canAdd()) {
-          <app-import-analyze-added-files />
+          <app-import-analyze-added-files [scheduled]="scheduled() !== null" />
         }
       }
     </div>
@@ -209,10 +219,24 @@ export class AnalyzeStepComponent {
 
   readonly slow = computed(() => this.position().slow);
 
+  /** Pages read with AI across the jobs of this analysis; it never goes back. */
+  private readonly aiReading = linkedSignal<
+    { view: ImportRunView | null; event: ImportProgressEvent | null },
+    AnalyzeAiReading | null
+  >({
+    source: () => ({ view: this.store.view(), event: this.store.progress() }),
+    computation: ({ view, event }, previous) =>
+      view && this.position().stage === 'reading_ai'
+        ? analyzeAiReading(view, event, previous?.value ?? undefined)
+        : null,
+  });
+
   readonly percent = computed(() => {
     const view = this.store.view();
     if (!view) return 0;
     const { index, stage } = this.position();
+    const reading = this.aiReading();
+    if (reading) return analyzeOverallPercent(index, reading.percent, analyzeStages(this.withAi()).length);
     const known = [stagePercentOf(view, this.store.progress()), recallStagePercent(view)].find(
       (progress) => progress?.stage === stage,
     );
@@ -248,14 +272,14 @@ export class AnalyzeStepComponent {
     const view = this.store.view();
     if (!view || this.position().stage !== 'reading_ai') return null;
     if (analyzeQueued(view.message_key)) return this.copy.waitingTurn;
-    const event = this.store.progress();
-    if (event?.status === 'analyzing' && event.pages_total && event.pages_done !== undefined) {
-      return this.copy.page(Math.min(event.pages_done + 1, event.pages_total), event.pages_total);
-    }
-    const source = view.sources.find((candidate) => candidate.pages_unread.length > 0);
-    if (!source) return null;
-    const { done, total } = aiReadCount([source]);
-    return this.copy.page(Math.min(done + 1, total), total);
+    const reading = this.aiReading();
+    if (!reading) return null;
+    const next = view.sources.find(({ source_id }) => {
+      const file = reading.files[source_id];
+      return file && file.read < file.total;
+    });
+    const file = reading.files[reading.current ?? next?.source_id ?? -1];
+    return file ? this.copy.page(Math.min(file.read + 1, file.total), file.total) : null;
   });
 
   /** The AI line: only while the importer uses AI and there is something to say (§14.4, D21). */
@@ -279,6 +303,16 @@ export class AnalyzeStepComponent {
     return asked && view && asked.public_id === view.public_id && !view.ai_consent?.resume_error ? asked : null;
   });
 
+  /** When the balance is back; a text, so reading the import again does not restart the wait. */
+  private readonly wakeAt = computed(() => {
+    const view = this.store.view();
+    if (!view || !this.waiting()) return null;
+    const scheduled = this.scheduled();
+    // «Reanudar ahora» is already on screen: nothing else to wait for.
+    if (!scheduled && view.available_actions.includes('resume_now')) return null;
+    return scheduled?.at ?? view.ai_consent?.resets_at ?? null;
+  });
+
   /** Changes only with the stage: never read out per percentage (P7). */
   readonly announcement = computed(() => {
     const { index, stage } = this.position();
@@ -289,7 +323,32 @@ export class AnalyzeStepComponent {
     effect(() => {
       const view = this.store.view();
       const progress = view && stagePercentOf(view, this.store.progress());
-      if (progress) rememberStagePercent(progress);
+      const reading = this.aiReading();
+      if (view && reading && this.analyzing()) {
+        const { public_id, revision, percent } = reading;
+        rememberStagePercent({ public_id, revision, stage: 'reading_ai', percent });
+      } else if (progress) rememberStagePercent(progress);
+    });
+
+    // Waiting has no stream: when the balance is back the import is read
+    // again, so what was scheduled (or «Reanudar ahora») shows on its own.
+    // It only reads the import; it never resumes the reading (SP8).
+    effect((onCleanup) => {
+      const at = Date.parse(this.wakeAt() ?? '');
+      if (Number.isNaN(at)) return;
+      let tries = 0;
+      let timer: ReturnType<typeof setTimeout>;
+      const wait = (ms: number): void => {
+        timer = setTimeout(() => {
+          const left = at - Date.now();
+          if (left > 0) return wait(left);
+          void this.store.refresh();
+          tries += 1;
+          if (tries < IMPORT_AI_WAKE_TRIES) wait(IMPORT_AI_WAKE_MS);
+        }, Math.min(ms, MAX_TIMER_MS));
+      };
+      wait(Math.max(0, at - Date.now()));
+      onCleanup(() => clearTimeout(timer));
     });
 
     // The stream said the analysis ended but reading the import failed: with

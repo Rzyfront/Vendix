@@ -74,6 +74,61 @@ export function stagePercentOf(
   };
 }
 
+/** What is read of each file with AI in one analysis, and its share of the stage. */
+export interface AnalyzeAiReading {
+  public_id: string;
+  revision: number;
+  /** `source_id` → pages behind us (read, or tried without success) and pages in all. */
+  files: Readonly<Record<number, { read: number; total: number }>>;
+  /** File being read; `null` when the server did not say. */
+  current: number | null;
+  /** 0..100 of the stage «Leer con IA». */
+  percent: number;
+}
+
+/**
+ * Each job of the server counts from zero only the pages IT has to read, so
+ * after a pause (or a long reading that goes on in another job) its «0 of 22»
+ * is page 19 of 40. The pages of the import (`sources[]`) are the total and
+ * those of the job are its last ones. Within one analysis nothing goes back:
+ * an answer older than the stream keeps what was already seen.
+ */
+export function analyzeAiReading(
+  view: Pick<ImportRunView, 'public_id' | 'revision' | 'sources'>,
+  event: ImportProgressEvent | null,
+  previous?: AnalyzeAiReading,
+): AnalyzeAiReading {
+  const live = stagePercentOf(view, event)?.stage === 'reading_ai' ? event : null;
+  const before = previous?.public_id === view.public_id && previous.revision === view.revision ? previous : null;
+  const files: Record<number, { read: number; total: number }> = {};
+  let [read, total] = [0, 0];
+  for (const source of view.sources) {
+    const behind = (source.pages_done ?? 0) + source.pages_failed_ai.length;
+    const pages = behind + source.pages_unread.length;
+    if (pages === 0) continue;
+    const inJob =
+      live?.source_id === source.source_id && live.pages_total && live.pages_done !== undefined
+        ? pages - live.pages_total + live.pages_done
+        : 0;
+    const file = {
+      read: Math.min(pages, Math.max(behind, inJob, before?.files[source.source_id]?.read ?? 0)),
+      total: pages,
+    };
+    files[source.source_id] = file;
+    read += file.read;
+    total += file.total;
+  }
+  const recalled = before ? null : recallStagePercent(view);
+  const seen = before?.percent ?? (recalled?.stage === 'reading_ai' ? recalled.percent : 0);
+  return {
+    public_id: view.public_id,
+    revision: view.revision,
+    files,
+    current: live?.source_id ?? before?.current ?? null,
+    percent: Math.max(total > 0 ? (read * 100) / total : 0, live?.percent ?? 0, seen),
+  };
+}
+
 /**
  * The ONE bar: the server reports 0..100 per stage, so each stage is an equal
  * part of the whole and the bar never goes back to 0 between stages.

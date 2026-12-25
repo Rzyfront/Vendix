@@ -76,6 +76,9 @@ export const IMPORT_ANALYZE_COPY = {
   addFile: 'Agregar archivo',
   addedFiles: 'Archivos agregados',
   addedPending: 'Falta analizarlo',
+  /** Next to «Agregar archivo» while the reading waits for the balance. */
+  addCancelsSchedule:
+    'Si agregas un archivo, se cancela la lectura programada y te pediremos permiso otra vez para lo que falta',
 } as const;
 
 const pages = (n: number): string => `${importThousands(n)} ${n === 1 ? 'página' : 'páginas'}`;

@@ -237,6 +237,14 @@ describe('ImportRunStore · la IA y los archivos (u5-02)', () => {
     http.expectOne(url).flush(ok({ ...waiting, status: 'analyzing', needs_input_reason: null, revision: 4 }));
   });
 
+  it('al elegir páginas, las que quedan fuera ya no cuentan como pendientes', async () => {
+    const answering = store.readWithAi({ mode: 'range', ranges: [{ source_id: 1, from: 2, to: 2 }] });
+    http.expectOne(`${url}/ai-read`).flush(ok({ revision: 4, status: 'analyzing', needs_input_reason: null }));
+    await answering;
+    expect(store.view()?.sources[0].pages_unread).toEqual([2]);
+    http.expectOne(url).flush(ok({ ...waiting, status: 'analyzing', needs_input_reason: null, revision: 4 }));
+  });
+
   const refusals: [string, string][] = [
     ['IMPORT_RUN_REVISION_CONFLICT', 'La importación cambió mientras decidías. Ya ves lo último: elige otra vez'],
     ['IMPORT_AI_RANGE_INVALID', 'Las páginas por leer cambiaron. Ya ves lo último: elige otra vez'],

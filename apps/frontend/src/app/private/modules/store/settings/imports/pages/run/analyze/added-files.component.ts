@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, viewChild } from '@angular/core';
+import { RouterLink } from '@angular/router';
 
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
@@ -11,6 +12,7 @@ import {
   IMPORT_UPLOAD_COPY,
   importThousands,
 } from '../../../constants/copy/common';
+import { IMPORTS_BASE_ROUTE } from '../../../constants/import-return';
 import { importShortDate } from '../../../constants/copy/history';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
@@ -24,7 +26,7 @@ import { formatStoreDate } from '../../../../../../../../shared/utils/date.util'
 @Component({
   selector: 'app-import-analyze-added-files',
   standalone: true,
-  imports: [ButtonComponent, IconComponent],
+  imports: [ButtonComponent, IconComponent, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -36,6 +38,14 @@ import { formatStoreDate } from '../../../../../../../../shared/utils/date.util'
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-text-primary">{{ line.name }}</span>
                 <span class="text-xs" [class]="line.failed ? 'text-error' : 'text-text-secondary'">{{ line.text }}</span>
+                @if (line.openImport; as open) {
+                  <a
+                    class="mt-1 flex min-h-8 w-fit items-center rounded text-xs font-medium text-text-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    [routerLink]="[importsRoute, open.public_id]"
+                  >
+                    {{ upload.openImport(open.number) }}
+                  </a>
+                }
               </span>
               <app-button variant="ghost" size="sm" [ariaLabel]="upload.removeFile(line.name)" (clicked)="line.remove()">
                 <app-icon slot="icon" name="x" [size]="14" />
@@ -60,6 +70,9 @@ import { formatStoreDate } from '../../../../../../../../shared/utils/date.util'
           </app-button>
         }
       </div>
+      @if (scheduled()) {
+        <p class="text-xs text-text-secondary" data-testid="add-cancels">{{ copy.addCancelsSchedule }}</p>
+      }
       <input
         #picker
         type="file"
@@ -78,6 +91,10 @@ export class AddedFilesComponent {
   private readonly settings = inject(StoreSettingsFacade);
   private readonly picker = viewChild.required<ElementRef<HTMLInputElement>>('picker');
 
+  /** The person asked to go on when the balance is back: analyzing a new file cancels it. */
+  readonly scheduled = input(false);
+
+  readonly importsRoute = IMPORTS_BASE_ROUTE;
   readonly copy = IMPORT_ANALYZE_COPY;
   readonly upload = IMPORT_UPLOAD_COPY;
   readonly accept = IMPORT_ACCEPT_ATTRIBUTE;
@@ -102,6 +119,7 @@ export class AddedFilesComponent {
         name: source.file_name,
         text: this.noticeOf(source),
         failed: !!source.error || !!source.row_limit,
+        openImport: null,
         remove: () => void this.store.removeSource(source.source_id),
       })),
       ...this.store
@@ -112,6 +130,7 @@ export class AddedFilesComponent {
           name: file.name,
           text: file.error ?? this.upload.uploading(file.percent),
           failed: !!file.error,
+          openImport: file.open_import ?? null,
           remove: () => void this.store.removeFile(file.id),
         })),
     ];
