@@ -96,8 +96,13 @@ export class SessionsController {
 
   @Sse(':id/ai-summary')
   @Permissions('store:cash_registers:read')
-  streamAISummary(@Param('id') id: string): Observable<MessageEvent> {
-    return this.sessions_service.streamClosingSummary(+id);
+  streamAISummary(
+    @Param('id') id: string,
+    @Query('regenerate') regenerate?: string,
+  ): Observable<MessageEvent> {
+    return this.sessions_service.streamClosingSummary(+id, {
+      regenerate: regenerate === 'true',
+    });
   }
 
   // --- Parameter routes AFTER ---

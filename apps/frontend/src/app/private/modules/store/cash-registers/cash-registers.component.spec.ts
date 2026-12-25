@@ -74,6 +74,16 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
     expect(component.open_sessions_count()).toBe(1);
   });
 
+  it('un resumen con IA nuevo queda en la fila sin volver a pedir la lista', () => {
+    const component = create();
+    component.onTabChange('closings');
+    getSessionHistory.calls.reset();
+    component.onAiSummaryChange({ sessionId: 2, summary: 'Nuevo' });
+    expect(component.closings()[0].ai_summary).toBe('Nuevo');
+    expect(component.sessions().map((session) => session.ai_summary)).toEqual([undefined, 'Nuevo']);
+    expect(getSessionHistory).not.toHaveBeenCalled();
+  });
+
   it('el rango de apertura se le pide al servidor y no mueve los indicadores', () => {
     const component = create();
     const range = { date_from: '2026-12-01T08:00', date_to: '2026-12-05T17:30' };
