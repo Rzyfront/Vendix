@@ -237,6 +237,33 @@ describe('InvoicingService.createFromOrder — crédito: due_date y medio de pag
       expect(text).not.toMatch(/null|Anúlala/);
     });
 
+    it('los impuestos por línea se guardan en la misma transacción que la factura', async () => {
+      const tx = {
+        $queryRaw: jest.fn(),
+        invoices: { findFirst: jest.fn().mockResolvedValue(null), create: prisma.invoices.create },
+        invoice_items: { findMany: jest.fn().mockResolvedValue([{ id: 501 }]) },
+        invoice_taxes: { createMany: jest.fn().mockRejectedValue(new Error('db down')) },
+      };
+      let rolled_back = false;
+      prisma.$transaction.mockImplementation(async (fn: any) => {
+        try {
+          return await fn(tx);
+        } catch (error) {
+          rolled_back = true;
+          throw error;
+        }
+      });
+
+      await expect(create({})).rejects.toThrow('db down');
+
+      expect(rolled_back).toBe(true);
+      expect(tx.invoice_taxes.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        invoice_id: 7001,
+        invoice_item_id: 501,
+      });
+      expect(prisma.invoice_taxes.createMany).not.toHaveBeenCalled();
+    });
+
     it('la revisión con la venta bloqueada sigue siendo de la misma tienda', async () => {
       await create({});
       expect(prisma.invoices.findFirst.mock.calls[1][0].where).toMatchObject({

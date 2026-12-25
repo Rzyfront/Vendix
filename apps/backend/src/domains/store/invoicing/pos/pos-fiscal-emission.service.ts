@@ -197,8 +197,27 @@ export class PosFiscalEmissionService {
     const code = this.errorCodeOf(error);
     return (
       code === ErrorCodes.INVOICING_STATUS_001.code ||
-      code === ErrorCodes.FISCAL_SEND_IN_PROGRESS.code
+      code === ErrorCodes.FISCAL_SEND_IN_PROGRESS.code ||
+      this.alreadyAcceptedByDian(error)
     );
+  }
+
+  /**
+   * La DIAN acaba de aceptar el envío de otro emisor y la factura aún no lo
+   * refleja. El mismo código sin ese estado significa «el contenido cambió» o
+   * «transmisión cancelada», y eso sí es un fallo.
+   */
+  private alreadyAcceptedByDian(error: unknown): boolean {
+    if (
+      !(error instanceof VendixHttpException) ||
+      error.errorCode !== ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT.code
+    ) {
+      return false;
+    }
+    const { details } = error.getResponse() as {
+      details?: { transmission_status?: unknown };
+    };
+    return details?.transmission_status === 'accepted';
   }
 
   /**
@@ -418,7 +437,7 @@ export class PosFiscalEmissionService {
           return this.failed(
             order_id,
             null,
-            `La factura ${created.invoice_number} se creó pero no se pudo releer en el alcance de la tienda.`,
+            `La factura del pedido #${order_id} se creó pero no se pudo releer en el alcance de la tienda.`,
           );
         }
       } catch (error) {

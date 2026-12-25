@@ -505,6 +505,20 @@ describe('PosFiscalEmissionService', () => {
       expect((await ctx.service.emitForOrder(1)).state).toBe('pending');
       expectNoFailureTrace(ctx);
     });
+
+    it.each([
+      ['pending', { transmission_status: 'accepted' }],
+      ['failed', { transmission_status: 'cancelled' }],
+      ['failed', { fiscal_transmission_id: 9 }],
+    ])('conflicto de envío: responde `%s` con %j', async (state, details) => {
+      const ctx = createService();
+      ctx.invoice_flow.send.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT, undefined, details),
+      );
+
+      expect((await ctx.service.emitForOrder(1)).state).toBe(state);
+      if (state === 'pending') expectNoFailureTrace(ctx);
+    });
   });
 
   it('la tienda que no emite se responde sin leer la venta', async () => {

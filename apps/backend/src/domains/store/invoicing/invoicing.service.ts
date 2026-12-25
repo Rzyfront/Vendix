@@ -4388,18 +4388,24 @@ export class InvoicingService {
           orderBy: { id: 'desc' },
         });
         if (existing) throw this.alreadyInvoicedError(existing);
-        return tx.invoices.create(invoice_args);
+        const draft = await tx.invoices.create(invoice_args);
+        // Los impuestos por línea nacen con la factura: si fallan no queda un
+        // borrador incompleto, y otro emisor nunca la ve sin ellos.
+        if (split_order_line_taxes) {
+          await this.persistLineTaxes(
+            draft.id,
+            persistedLineTaxes,
+            persistedHeaderTaxRows,
+            tx,
+          );
+        }
+        return draft;
       },
       { maxWait: 10_000, timeout: 30_000 },
     );
 
     let created = invoice;
     if (split_order_line_taxes) {
-      await this.persistLineTaxes(
-        invoice.id,
-        persistedLineTaxes,
-        persistedHeaderTaxRows,
-      );
       created =
         (await this.prisma.invoices.findFirst({
           where: { id: invoice.id },
