@@ -1,0 +1,314 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
+import type Redis from 'ioredis';
+import { AuditResource, AuditService } from '@common/audit/audit.service';
+import {
+  RequestContext,
+  RequestContextService,
+} from '../../../../common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
+import {
+  activePermissionNames,
+  resolveStoreAccessContext,
+} from '../../../../common/utils/user-store-permissions.util';
+import { EmailService } from '../../../../email/email.service';
+import { buildNotificationEmail } from '../../../../email/templates/notification-email.template';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { MCP_KEYS_WHERE } from '../../integrations/api-keys/api-key.util';
+import {
+  ApiKeyOwnerScope,
+  PUBLIC_SELECT,
+  StoreApiKeysService,
+} from '../../integrations/api-keys/store-api-keys.service';
+import { McpActivityService } from '../activity/mcp-activity.service';
+import type { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
+import { mcpException } from '../mcp-error';
+import {
+  MCP_CONNECT_PERMISSION,
+  MCP_CONSENT_TEXT,
+  MCP_CONSENT_VERSION,
+  MCP_MANAGE_PERMISSION,
+  MCP_PASSWORD_ATTEMPTS,
+  MCP_PASSWORD_WINDOW_SECONDS,
+  MCP_PERSONAL_DATA_SCOPE,
+} from '../mcp.constants';
+import { isMcpOpen, McpSettingsService } from '../settings/mcp-settings.service';
+
+const CONNECTION_SELECT = {
+  ...PUBLIC_SELECT,
+  acting_user: { select: { id: true, first_name: true, last_name: true } },
+} as const;
+
+type ConnectionStatus = 'active' | 'expired' | 'revoked';
+
+interface ConnectionRow {
+  id: number;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  acting_user_id: number;
+  last_used_at: Date | null;
+  last_used_ip: string | null;
+  expires_at: Date | null;
+  revoked_at: Date | null;
+  created_at: Date;
+  acting_user?: {
+    id: number;
+    first_name: string | null;
+    last_name: string | null;
+  };
+}
+
+/**
+ * Conexiones de IA de la tienda, desde el panel. Cada persona crea la suya y
+ * nadie puede crear una a nombre de otra; quien administra ve y desconecta
+ * todas.
+ */
+@Injectable()
+export class McpConnectionsService {
+  private readonly logger = new Logger(McpConnectionsService.name);
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly keys: StoreApiKeysService,
+    private readonly settings: McpSettingsService,
+    private readonly activity: McpActivityService,
+    private readonly audit: AuditService,
+    private readonly email: EmailService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+  ) {}
+
+  async getSettings() {
+    const { owner, manages } = this.session();
+    return {
+      ...(await this.settings.switches(owner.store_id)),
+      can_manage: manages,
+      endpoint: McpSettingsService.endpoint(),
+      consent: { version: MCP_CONSENT_VERSION, text: MCP_CONSENT_TEXT },
+    };
+  }
+
+  async setEnabled(enabled: boolean) {
+    return this.settings.setEnabled(this.session().owner, enabled);
+  }
+
+  async list(now = new Date()) {
+    const { owner, manages } = this.session();
+    const rows = await this.prisma.store_api_keys.findMany({
+      where: {
+        store_id: owner.store_id,
+        ...MCP_KEYS_WHERE,
+        ...(manages ? {} : { acting_user_id: owner.user_id }),
+      },
+      select: CONNECTION_SELECT,
+      orderBy: { id: 'desc' },
+      take: 200,
+    });
+    return rows.map((row) => toView(row, owner.user_id, now));
+  }
+
+  /** El secreto viaja una sola vez, en esta respuesta. */
+  async create(dto: CreateMcpConnectionDto, now = new Date()) {
+    const { owner } = this.session();
+    if (!isMcpOpen(await this.settings.switches(owner.store_id))) {
+      throw mcpException('MCP_DISABLED');
+    }
+    // La misma lectura que hará la conexión: una llave que nunca serviría
+    // (soporte de Vendix dentro de la tienda, por ejemplo) no se crea.
+    const access = await resolveStoreAccessContext(
+      this.prisma,
+      owner.user_id,
+      owner.store_id,
+      now,
+    );
+    if (!access?.permissions?.includes(MCP_CONNECT_PERMISSION)) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    }
+    await this.assertPassword(owner.user_id, dto.password);
+
+    const { secret, ...row } = await this.keys.createFor(
+      owner,
+      {
+        name: dto.name,
+        scopes: [
+          'mcp:read',
+          ...(dto.personal_data ? [MCP_PERSONAL_DATA_SCOPE] : []),
+        ],
+        expires_in_days: dto.expires_in_days,
+      },
+      now,
+      'mcp',
+    );
+    await this.audit.log({
+      userId: owner.user_id,
+      storeId: owner.store_id,
+      organizationId: owner.organization_id,
+      action: 'MCP_CONNECTION_CREATED',
+      resource: AuditResource.SETTINGS,
+      resourceId: row.id,
+      newValues: {
+        name: row.name,
+        scopes: row.scopes,
+        expires_at: row.expires_at,
+        consent_version: dto.consent_version,
+      },
+    });
+    await this.notify(owner, row.name);
+    return { ...toView(row, owner.user_id, now), secret };
+  }
+
+  /** Corta al instante: la llave se lee de la base en cada petición. */
+  async revoke(id: number, now = new Date()) {
+    const { owner, manages } = this.session();
+    const row = await this.find(id, owner, manages);
+    if (!row.revoked_at) {
+      await this.prisma.store_api_keys.updateMany({
+        where: { id: row.id, store_id: owner.store_id, revoked_at: null },
+        data: { revoked_at: now },
+      });
+      await this.audit.log({
+        userId: owner.user_id,
+        storeId: owner.store_id,
+        organizationId: owner.organization_id,
+        action: 'MCP_CONNECTION_REVOKED',
+        resource: AuditResource.SETTINGS,
+        resourceId: row.id,
+        newValues: { name: row.name, acting_user_id: row.acting_user_id },
+      });
+    }
+    return toView(
+      { ...row, revoked_at: row.revoked_at ?? now },
+      owner.user_id,
+      now,
+    );
+  }
+
+  async activityOf(id: number, page: number, limit: number) {
+    const { owner, manages } = this.session();
+    const row = await this.find(id, owner, manages);
+    return this.activity.list(owner.store_id, row.id, page, limit);
+  }
+
+  /** Una conexión ajena o de otra tienda «no existe» para quien no administra. */
+  private async find(
+    id: number,
+    owner: ApiKeyOwnerScope,
+    manages: boolean,
+  ): Promise<ConnectionRow> {
+    const row = await this.prisma.store_api_keys.findFirst({
+      where: {
+        id,
+        store_id: owner.store_id,
+        ...MCP_KEYS_WHERE,
+        ...(manages ? {} : { acting_user_id: owner.user_id }),
+      },
+      select: CONNECTION_SELECT,
+    });
+    if (!row) throw mcpException('MCP_CONNECTION_NOT_FOUND');
+    return row;
+  }
+
+  private session(): { owner: ApiKeyOwnerScope; manages: boolean } {
+    const context: RequestContext | undefined =
+      RequestContextService.getContext();
+    if (
+      !context?.store_id ||
+      !context.organization_id ||
+      !context.user_id ||
+      context.auth_source === 'api_key'
+    ) {
+      throw mcpException('MCP_CONNECTION_NOT_FOUND');
+    }
+    return {
+      owner: {
+        store_id: context.store_id,
+        organization_id: context.organization_id,
+        user_id: context.user_id,
+      },
+      manages:
+        context.is_super_admin ||
+        activePermissionNames(context.permissions).includes(
+          MCP_MANAGE_PERMISSION,
+        ),
+    };
+  }
+
+  private async assertPassword(
+    user_id: number,
+    password: string,
+  ): Promise<void> {
+    const key = `mcp:password:${user_id}`;
+    // Se cuenta antes de comparar: intentos en paralelo no pasan del límite.
+    await this.redis.set(key, 0, 'EX', MCP_PASSWORD_WINDOW_SECONDS, 'NX');
+    if ((await this.redis.incr(key)) > MCP_PASSWORD_ATTEMPTS) {
+      throw mcpException('MCP_TOO_MANY_ATTEMPTS');
+    }
+    const user = await this.prisma.users.findUnique({
+      where: { id: user_id },
+      select: { password: true },
+    });
+    if (!user?.password || !(await bcrypt.compare(password, user.password))) {
+      throw mcpException('MCP_PASSWORD_INVALID');
+    }
+    await this.redis.del(key);
+  }
+
+  /** Aviso de seguridad. Nunca lleva la llave ni impide crear la conexión. */
+  private async notify(owner: ApiKeyOwnerScope, name: string): Promise<void> {
+    try {
+      const [user, store] = await Promise.all([
+        this.prisma.users.findUnique({
+          where: { id: owner.user_id },
+          select: { email: true, first_name: true },
+        }),
+        this.prisma.stores.findUnique({
+          where: { id: owner.store_id },
+          select: { name: true },
+        }),
+      ]);
+      if (!user?.email) return;
+      const message = buildNotificationEmail({
+        firstName: user.first_name,
+        storeName: store?.name ?? null,
+        title: 'Conectaste una inteligencia artificial',
+        body: `La conexión «${name}» ya puede consultar ${store?.name ?? 'tu tienda'} con tus permisos. Si no fuiste tú, cambia tu contraseña: eso la desconecta.`,
+        actionUrl: null,
+      });
+      await this.email.sendEmail(
+        user.email,
+        message.subject,
+        message.html,
+        message.text,
+      );
+    } catch (error) {
+      this.logger.error(`MCP connection e-mail failed: ${(error as Error)?.name}`);
+    }
+  }
+}
+
+function toView(row: ConnectionRow, viewer: number, now: Date) {
+  const status: ConnectionStatus = row.revoked_at
+    ? 'revoked'
+    : row.expires_at && row.expires_at <= now
+      ? 'expired'
+      : 'active';
+  return {
+    id: row.id,
+    name: row.name,
+    prefix: row.prefix,
+    status,
+    personal_data: row.scopes.includes(MCP_PERSONAL_DATA_SCOPE),
+    is_mine: row.acting_user_id === viewer,
+    user_name: row.acting_user
+      ? [row.acting_user.first_name, row.acting_user.last_name]
+          .filter(Boolean)
+          .join(' ')
+      : null,
+    last_used_at: row.last_used_at,
+    last_used_ip: row.last_used_ip,
+    expires_at: row.expires_at,
+    revoked_at: row.revoked_at,
+    created_at: row.created_at,
+  };
+}

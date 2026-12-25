@@ -311,6 +311,9 @@ export class StorePrismaService extends BasePrismaService {
     'workflow_public_links',
     // API keys por tienda (bloque 13): `store_id` propio NOT NULL.
     'store_api_keys',
+    // Conexión de una IA externa (QUI-1385): ambas con `store_id` NOT NULL.
+    'store_mcp_settings',
+    'mcp_activity',
     // Webhooks salientes de Flujos (bloque 13): ambas llevan `store_id` NOT NULL.
     'workflow_webhook_endpoints',
     'workflow_webhook_deliveries',
@@ -2456,6 +2459,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get store_api_keys() {
     return this.scoped_client.store_api_keys;
+  }
+
+  get store_mcp_settings() {
+    return this.scoped_client.store_mcp_settings;
+  }
+
+  get mcp_activity() {
+    return this.scoped_client.mcp_activity;
   }
 
   get workflow_webhook_endpoints() {

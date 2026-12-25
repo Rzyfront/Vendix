@@ -863,6 +863,8 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
       viewSensitive('store:security:read', 'Ver sesiones e intentos de acceso', 'seguridad auditoría dispositivos'),
       actSensitive('store:security:sessions:close', 'Cerrar sesiones del personal', 'seguridad sacar dispositivos'),
       actSensitive('store:integrations:api_keys', 'Administrar llaves de conexión', 'api integraciones webhooks crear revocar'),
+      actSensitive('store:integrations:mcp', 'Conectar una inteligencia artificial', 'ia mcp claude conectores llave'),
+      actSensitive('store:integrations:mcp:manage', 'Administrar las conexiones de inteligencia artificial', 'ia mcp claude conectores encender desconectar'),
     ],
   },
   {

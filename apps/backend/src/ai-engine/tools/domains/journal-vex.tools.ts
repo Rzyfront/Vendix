@@ -539,6 +539,7 @@ export function createJournalVexTools(
               }
             : {}),
           totals: ledger.totals,
+          ...(ledger.privacy_note ? { privacy_note: ledger.privacy_note } : {}),
           movements_shown: Math.min(shown_lines, total_lines),
           movements_total: total_lines,
           ...(ledger.lines_truncated

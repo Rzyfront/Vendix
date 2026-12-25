@@ -1,4 +1,5 @@
 import { loadSessionIntakeAnswers } from '../../store/service-sessions/utils/session-intake-answers.util';
+import { revokeMcpKeysOfUser } from '../../store/integrations/api-keys/api-key.util';
 import { resolveOrderLinePrintedGross } from 'src/domains/store/taxes/utils/final-price.util';
 import {
   Injectable,
@@ -237,6 +238,8 @@ export class AccountService {
       where: { id: user_id },
       data: { password: hashed_password, updated_at: new Date() },
     });
+    // La misma persona puede ser empleada: su contraseña es una sola.
+    await revokeMcpKeysOfUser(this.prisma.withoutScope(), user_id);
 
     return { message: 'Password changed successfully' };
   }

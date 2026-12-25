@@ -34,10 +34,15 @@ export interface JwtPayload {
   sid?: string; // QUI-1093: llave de la sesión del dispositivo (refresh_tokens.session_key)
 }
 
-/** Staff apps besides STORE_ADMIN whose session Seguridad can close (QUI-1228). */
+/**
+ * Staff apps besides STORE_ADMIN whose session Seguridad can close: the store's
+ * (QUI-1228) or the person's own «Mi perfil › Seguridad» (QUI-1394).
+ */
 const CLOSABLE_STAFF_APP_TYPES: readonly JwtAppType[] = [
   'STORE_DELIVERY',
   'ORG_ADMIN',
+  'VENDIX_ADMIN',
+  'API_PARTNER_ADMIN',
 ];
 
 @Injectable()
