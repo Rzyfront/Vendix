@@ -374,6 +374,11 @@ function build() {
   const capabilities = new ImportPlanCapabilitiesService(poolFake as any);
   const hooks = { afterMove: jest.fn(async () => undefined) };
   const progress = { publish: jest.fn(async () => true), publishPersisted: jest.fn(async () => true) };
+  /** u4-06: the reread rescue has its own spec; here, who the sweep hands the run to. */
+  const rereads = {
+    acceptanceOf: jest.fn(async (): Promise<string | null> => null),
+    rescue: jest.fn(async () => true),
+  };
   const pause = new AiPauseService(
     prisma,
     dispatcher,
@@ -383,6 +388,7 @@ function build() {
     hooks as any,
     subscription as any,
     progress as any,
+    rereads as any,
   );
   const runWriter = new ImportAnalysisRunWriter(prisma);
   const staging = new ImportStagingWriterService(
@@ -461,6 +467,7 @@ function build() {
     reader,
     processor,
     progress,
+    rereads,
     fastLane,
     fastJobs,
     subscription,
@@ -2211,7 +2218,7 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       expect(await sweep(w)).toEqual({ ...NOTHING, failed: 1 });
     });
 
-    it('si BullMQ no responde, o hay un job vivo o una relectura de páginas de esa importación, no cambia nada', async () => {
+    it('si BullMQ no responde, o hay un job vivo de esa importación, no cambia nada', async () => {
       const w = build();
       const { run } = await analysing(w);
       w.fastJobs.clear();
@@ -2220,12 +2227,32 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       getJobs.mockRestore();
       w.fastJobs.set('otro-id', { state: 'delayed', data: { run_id: run.id, revision: runRow(w, run).revision } });
       expect(await sweep(w)).toEqual(NOTHING);
+      expect(runRow(w, run).status).toBe('analyzing');
+      expect(w.fastJobs.size).toBe(1);
+    });
+
+    it('una relectura de páginas sin job va a su rescate, nunca a la tarjeta de permiso ni a un análisis nuevo; con su job vivo no se toca', async () => {
+      const w = build();
+      const { run } = await analysing(w);
       w.fastJobs.clear();
       const [source] = w.db.rows('import_sources', { run_id: run.id });
-      source.ai_batches = [{ pages: [1], mode: 'reread', status: 'in_flight', dedup_id: 'x', estimate: 1 }];
+      const at = '2026-12-20T09:00:00.000Z';
+      source.ai_batches = [{ pages: [1], mode: 'reread', status: 'in_flight', dedup_id: 'x', estimate: 1, accepted_at: at }];
+      w.rereads.acceptanceOf.mockResolvedValue(at);
+
+      const alive = jest.spyOn(w.dispatcher, 'hasLiveReread').mockResolvedValue(true);
       expect(await sweep(w)).toEqual(NOTHING);
-      expect(runRow(w, run).status).toBe('analyzing');
+      expect(w.rereads.rescue).not.toHaveBeenCalled();
+
+      alive.mockResolvedValue(false);
+      w.progress.publishPersisted.mockClear();
+      expect(await sweep(w)).toEqual(NOTHING);
+      expect(w.rereads.rescue).toHaveBeenCalledTimes(1);
+      expect(w.rereads.rescue).toHaveBeenCalledWith(expect.objectContaining({ id: run.id }), { accepted_at: at, cutoff: expect.any(Date) });
+      // The author's open screen leaves «Leyendo».
+      expect(w.progress.publishPersisted).toHaveBeenCalledTimes(1);
       expect(w.fastJobs.size).toBe(0);
+      expect(runRow(w, run).status).toBe('analyzing');
     });
   });
 

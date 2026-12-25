@@ -132,6 +132,7 @@ describe('ImportAnalyzeProcessor', () => {
   const processorWith = (
     pipeline: ImportAnalysisPipeline,
     estimates: AiEstimatePort = new NoImportAiEstimate(),
+    rereads?: { rescue: jest.Mock },
   ) =>
     new ImportAnalyzeProcessor(
       service,
@@ -140,6 +141,7 @@ describe('ImportAnalyzeProcessor', () => {
       new ImportProgressPublisher(sse as any, prisma as any),
       new ImportAnalysisRunWriter(prisma as any),
       estimates,
+      rereads as any,
     );
   const progressEvents = () => sse.pushToUser.mock.calls.map((call) => call[2]);
 
@@ -829,6 +831,34 @@ describe('ImportAnalyzeProcessor', () => {
       ).toEqual({ outcome: 'analyzed' });
       expect(phases).toEqual(['after_ai']);
       expect(runs[0]).toMatchObject({ status: 'ready', lane: 'ai' });
+    });
+
+    it('u4-06: si falla la pasada que cierra una relectura, vuelve a la revisión; sin relectura termina failed', async () => {
+      const accepted_at = '2026-12-20T09:00:00.000Z';
+      const rescue = jest.fn(async () => {
+        runs[0].status = 'ready';
+        return true;
+      });
+      const processor = processorWith(
+        new ScriptedPipeline(async () => Promise.reject(new Error('boom'))),
+        undefined,
+        { rescue },
+      );
+      const last = () => processor.process(fakeJob(snapshot({ phase: 'after_ai' })) as any, 't');
+      Object.assign(runs[0], {
+        status: 'analyzing',
+        ai_usage: { reread: { accepted_at, revision: 0, pause_seq: 0, tables: {} } },
+      });
+      await expect(last()).rejects.toThrow('IMPORT_ANALYSIS_FAILED');
+      expect(rescue).toHaveBeenCalledWith({ id: 1, store_id: 7, revision: 0, ai_pause_seq: 0 }, { accepted_at });
+      expect(runs[0].status).toBe('ready');
+
+      // The mark of an earlier revision says nothing about this analysis.
+      runs[0].status = 'analyzing';
+      runs[0].ai_usage.reread.revision = -1;
+      await expect(last()).rejects.toThrow('IMPORT_ANALYSIS_FAILED');
+      expect(rescue).toHaveBeenCalledTimes(1);
+      expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
     });
   });
   /**

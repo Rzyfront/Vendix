@@ -15,8 +15,10 @@ export const IMPORT_AI_FINAL_SOURCE_FAILURES: ReadonlySet<string> = new Set([
 /** What the AI lane hands the reader for one accepted run. */
 export interface ImportAiLaneReadContext {
   run: ImportRunRow;
-  /** The registered acceptance (never null: the processor checked it). */
-  consent: ImportAiConsent;
+  /** The registered acceptance (the processor checked it); `null` only with `reread`. */
+  consent: ImportAiConsent | null;
+  /** Reads only the `reread` batches registered with this acceptance (u4-06, §7.6). */
+  reread?: { accepted_at: string };
   /** Aborted when the job must stop (shutdown, cancellation). */
   signal: AbortSignal;
   /** `true` once the user cancelled the run (check between batches). */

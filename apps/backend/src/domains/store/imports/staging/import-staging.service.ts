@@ -12,6 +12,7 @@ import {
   IMPORT_MOVEMENT_CATALOG,
   IMPORT_TARGET_MOVEMENTS,
   importCanLoad,
+  importAiBatchDedupId,
   isImportMovementKind,
   isImportTargetKey,
   type FieldSpec,
@@ -884,7 +885,7 @@ export class ImportStagingService {
         await this.forEachRow(run.id, table.id, async (rows) => {
           for (const row of rows) {
             const page = rowPage(row.row_ref);
-            const tablePage = /^(?:ai-)?p(\d+)$/.exec(table.table_key);
+            const tablePage = /^(?:ai-)?p(\d+)(?:-?t\d+)?$/.exec(table.table_key);
             if ((page !== null && set.has(page)) || (page === null && tablePage && set.has(Number(tablePage[1])))) doomed.push(row.id);
           }
         });
@@ -908,18 +909,56 @@ export class ImportStagingService {
         data: {
           pages_failed_ai: json(failed.filter((p) => !set.has(p.page))),
           pages_pending: (source.pages_pending ?? []).filter((p) => !set.has(p)),
-          ai_batches: json(
-            batches.map((b) =>
-              b.status === 'failed' && Array.isArray(b.pages) && (b.pages as number[]).some((p) => set.has(p))
-                ? { ...b, status: 'excluded' }
-                : b,
-            ),
-          ),
+          ai_batches: json(this.excludedBatches(run.public_id, source, batches, set)),
         },
       });
       await this.decisions.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
       return { revision: bumped.revision, rows_removed };
     });
+  }
+
+  /**
+   * `ai_batches` without those pages: the failed batches become `excluded`
+   * (a batch of two pages with one left out is cut, the other stays failed),
+   * and the pages whose last batch is not one of those get their own `excluded` mark, so
+   * «Mejorar con IA» never brings back a page the person left out (§7.6).
+   */
+  private excludedBatches(
+    publicId: string,
+    source: StagingSourceRecord,
+    batches: Record<string, unknown>[],
+    set: ReadonlySet<number>,
+  ): Record<string, unknown>[] {
+    const out = batches.flatMap((b) => {
+      const pages = Array.isArray(b.pages) ? (b.pages as number[]) : [];
+      const gone = pages.filter((p) => set.has(p));
+      if (b.status !== 'failed' || !gone.length) return [b];
+      const kept = pages.filter((p) => !set.has(p));
+      return [
+        { ...b, pages: gone, status: 'excluded' },
+        ...(kept.length ? [{ ...b, pages: kept, estimate: 0, tokens_in: 0, tokens_out: 0, calls: 0 }] : []),
+      ];
+    });
+    // The LAST batch of a page says how it ended (a page read after failing
+    // has a `saved` one behind its failed batch).
+    const last = (p: number) => out.filter((b) => Array.isArray(b.pages) && (b.pages as number[]).includes(p) && b.split !== true).pop();
+    const rest = [...set].filter((p) => last(p)?.status !== 'excluded').sort((a, b) => a - b);
+    // A text the AI never read cannot be read again: it needs no mark.
+    const isText = (source.format_class === 'text' || source.format_class === 'json') && batches.length > 0;
+    if (rest.length && (isText || source.format_class === 'pdf' || source.format_class === 'image')) {
+      out.push({
+        pages: rest,
+        mode: isText ? 'free_text' : 'image',
+        estimate: 0,
+        tokens_in: 0,
+        tokens_out: 0,
+        calls: 0,
+        dedup_id: importAiBatchDedupId(publicId, source.id, rest[0], 0),
+        status: 'excluded',
+        reason: 'skipped',
+      });
+    }
+    return out;
   }
 
   /**

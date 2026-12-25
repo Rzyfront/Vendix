@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -25,6 +25,7 @@ import {
 } from './import-analysis-pipeline';
 import { AiEstimatePort } from './ai-estimate.port';
 import { hasRegisteredAiConsent, isAiConsentAcceptedBefore } from './ai-consent';
+import { ImportRereadRescueService, rereadMarkOf } from './import-reread-rescue.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { IMPORT_ANALYSIS_FAILED_MESSAGE, markRunningFailed } from './import-analysis-progress';
 import {
@@ -104,6 +105,8 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     private readonly progress: ImportProgressPublisher,
     private readonly writer: ImportAnalysisRunWriter,
     private readonly estimates: AiEstimatePort,
+    /** u4-06: the pass that closes a reread never ends its import in `failed`. */
+    @Optional() private readonly rereads?: ImportRereadRescueService,
   ) {
     super();
   }
@@ -379,7 +382,8 @@ export class ImportAnalyzeProcessor extends WorkerHost {
   /**
    * Leaves the run `failed` with its closed `failure_code`, the progress
    * reached and the running stage marked failed with a Spanish explanation.
-   * `false` if it was cancelled meanwhile.
+   * `false` if it was cancelled meanwhile. The pass after a reread (u4-06)
+   * goes back to the preview the person already had, never to `failed`.
    */
   private async fail(
     run: ImportRunRow,
@@ -387,6 +391,17 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     message: string,
     failureCode: ImportRunFailureCode,
   ): Promise<boolean> {
+    const reread = rereadMarkOf(run as AiAwareRunRow);
+    if (reread && this.rereads) {
+      const rescued = await this.rereads.rescue(
+        { id: run.id, store_id: run.store_id, revision: run.revision, ai_pause_seq: reread.pause_seq },
+        { accepted_at: reread.accepted_at },
+      );
+      if (rescued) {
+        await this.progress.publishPersisted({ public_id: run.public_id, store_id: run.store_id, revision: run.revision });
+      }
+      return rescued;
+    }
     const stageProgress = markRunningFailed(progress, message);
     const failed = await this.writer.fail(run, failureCode, stageProgress);
     if (failed) await this.publish(run, 'failed', stageProgress);
