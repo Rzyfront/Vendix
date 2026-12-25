@@ -1292,6 +1292,13 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * campo: son las dos mitades de un único acto de entrega de efectivo, y
    * cruzar el recibido de un pago con el vuelto de otro imprimiría una cuenta
    * que nunca ocurrió.
+   *
+   * El abono a crédito guarda el recibido en la raíz de `gateway_response`, no
+   * en `metadata`: se leen los dos lugares.
+   *
+   * Con más de un cobro en efectivo (venta y abono, o varios abonos) no se
+   * emite ninguno de los dos: la tirilla suma lo pagado por todos, y el recibido
+   * de uno solo no cuadraría con esa suma.
    */
   private resolveCashTender(payments: any[]): {
     amount_received?: number;
@@ -1305,24 +1312,23 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     const isPlainObject = (value: unknown): value is Record<string, unknown> =>
       typeof value === 'object' && value !== null && !Array.isArray(value);
 
-    for (const payment of payments || []) {
-      if (!payment || payment.state !== 'succeeded') continue;
-      // Multimétodo: sólo el tramo en efectivo entrega y devuelve billetes.
-      if (payment.store_payment_method?.system_payment_method?.type !== 'cash') {
-        continue;
-      }
+    // Multimétodo: sólo el tramo en efectivo entrega y devuelve billetes.
+    const cashPayments = (payments || []).filter(
+      (payment) =>
+        payment?.state === 'succeeded' &&
+        payment.store_payment_method?.system_payment_method?.type === 'cash',
+    );
+    if (cashPayments.length !== 1) return {};
 
-      const gateway = payment.gateway_response;
-      if (!isPlainObject(gateway)) continue;
+    const gateway = cashPayments[0].gateway_response;
+    if (!isPlainObject(gateway)) return {};
 
-      const metadata = isPlainObject(gateway.metadata) ? gateway.metadata : {};
-      const received = finite(metadata.amount_received);
-      const change = finite(gateway.change);
-      if (received === undefined && change === undefined) continue;
-
-      return { amount_received: received, change_due: change };
-    }
-    return {};
+    const metadata = isPlainObject(gateway.metadata) ? gateway.metadata : {};
+    return {
+      amount_received:
+        finite(metadata.amount_received) ?? finite(gateway.amount_received),
+      change_due: finite(gateway.change),
+    };
   }
 
   /**

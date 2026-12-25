@@ -130,6 +130,43 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
     expect(row('f_paym')).toBe('Método de Pago (Datáfono): $7.000');
   });
 
+  /** Forma que guarda el abono a crédito: el recibido va en la raíz. */
+  const creditTender = (received: number | undefined, change: number) => ({
+    payment_type: 'direct',
+    amount_received: received,
+    change,
+    payment_reference: null,
+    metadata: { payment_kind: 'credit_payment' },
+  });
+
+  it.each(papers)('%s: abono de $5.000 con billete de $20.000', async (_name, paper) => {
+    const { row } = await print(
+      {
+        payment_form: '2',
+        total_paid: 5000,
+        remaining_balance: 13000,
+        payments: [payment('cash', 5000, creditTender(20000, 15000))],
+      },
+      paper,
+    );
+    expect(row('f_paym')).toBe('Método de Pago (Efectivo): $5.000');
+    expect(row('f_recv')).toBe('Efectivo Recibido: $20.000');
+    expect(row('f_chg')).toBe('Cambio / Vuelto: $15.000');
+  });
+
+  it.each([
+    ['venta y abono', cashTender(10000, 0), creditTender(20000, 12000)],
+    ['dos abonos', creditTender(20000, 10000), creditTender(8000, 0)],
+    ['un cobro viejo sin datos y un abono', null, creditTender(20000, 12000)],
+  ])('dos cobros en efectivo (%s): suma lo pagado, sin recibido ni vuelto', async (_name, a, b) => {
+    const { row } = await print({
+      payments: [payment('cash', 10000, a), payment('cash', 8000, b)],
+    });
+    expect(row('f_paym')).toContain('$18.000');
+    expect(row('f_recv')).toBeNull();
+    expect(row('f_chg')).toBeNull();
+  });
+
   it('orden facturada: lo pagado usa el mismo formato que sus filas vecinas', async () => {
     const { row } = await print(
       { payments: [payment('cash', 18000, cashTender(20000, 2000))] },
