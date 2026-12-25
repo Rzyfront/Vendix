@@ -1,11 +1,11 @@
 ---
 name: vendix-panel-ui
 description: >
-  Panel UI module visibility: industry rules (INDUSTRY_HIDDEN_MODULES), store/user panel_ui, MenuFilterService, sidebar filtering. Trigger: adding sidebar modules, panel_ui config, debugging why a module is hidden (visibility vs permissions).
+  Panel UI module visibility: industry rules (INDUSTRY_HIDDEN_MODULES), store/user panel_ui, MenuFilterService, sidebar filtering, menu order (panel_order). Trigger: adding sidebar modules, panel_ui config, ordering the menu, debugging why a module is hidden (visibility vs permissions).
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "1.6"
+  version: "1.7"
   scope: [root]
   auto_invoke:
     - "Adding modules or submodules to the sidebar"
@@ -71,6 +71,22 @@ The lock means "an upgrade unlocks this"; only the plan can promise that. A lock
 - An unmapped leaf with no children is silently dropped. No entry skips `panel_ui` (QUI-1213): an entry whose key the editor may not carry uses `panelUiOptOut: true` + its real `panelUiKey` (visible unless the user, or the store/org ceiling, says `false`; the URL guards apply the same rule through `closedByOptOutPanel`). The only always-visible exception is `ownerAlwaysVisible` (owner keeps Configuración → General and Usuarios). A screen that is only configured is not a module: it lives in Configuración without a key; `permissionOnly: true` + its route in `ADMINISTRATION_PERMISSION_ROUTES` opens it by permission alone, even with its group switched off, and shows nothing else of the group (Impresoras / Vendix Print). Role gates still go in `passesAuthorizationGates()`.
 - Module tree UI exists only in `app-panel-ui-modules-editor`; consumers own persistence.
 
+## Menu order (`panel_order`, QUI-1392)
+
+Order is separate from on/off: `panel_ui` never carries it and `panel_order` never shows or hides anything. Resolved list by list: **person → store → recommended**. Nothing is saved until someone sorts.
+
+| Layer | Stored in | Written by |
+| --- | --- | --- |
+| Person | `user_settings.config.panel_order.STORE_ADMIN` | `PUT /auth/panel-order`: whoever is signed in, only their own |
+| Store | `store_settings.settings.panel_order.STORE_ADMIN` | `PUT /store/settings/panel-order`, `store:settings:update` |
+| Recommended | `RECOMMENDED_PANEL_ORDER` (`panel-order.ts`, two byte-identical copies) | Code |
+
+- Shape `{ modules: string[], submodules: { [module]: string[] } }`. Empty lists = back to the next layer. The generic settings writes (`PUT /auth/settings`, `PATCH /store/settings`) keep the stored order and ignore the one they receive.
+- Keys are the `orderKey` of the menu entry: unique in its group, **not** a `panel_ui` key (several entries can share one `panel_ui` key).
+- `MenuFilterService` sorts **after** filtering (`orderMenuItems`), and `firstActiveModuleRoute` lands on the first module of that order. Unknown keys are ignored; an entry missing from a saved order goes next to its recommended neighbor.
+- **Never move entries of the `STORE_ADMIN_MENU_ITEMS` literal to change the order**: `findItemByModuleKey` takes the first entry with the key, so moving a group changes what the URL guard and Vexi answer. Change `RECOMMENDED_PANEL_ORDER`.
+- Screens that sort use `PANEL_CATALOG` (name, icon, description), `resolvePanelOrder`, `PanelOrderService` and `app-module-card`; never a second list.
+
 ## Industry rules (single source)
 
 All per-industry rules live in `apps/frontend/src/app/shared/constants/industry-modules.constant.ts` (`INDUSTRY_HIDDEN_MODULES`). Never inline in `MenuFilterService`, `settings-modal`, `store-user-edit-modal` or any component.
@@ -88,8 +104,9 @@ For keys hidden by industry or by store panel UI: render the toggle **disabled**
 3. Add key to `APP_MODULES` (`app-modules.constant.ts`) under the right parent (`children[]`). Without it admins cannot toggle it per user (#1 cause of "visible but not configurable").
 4. Map the label in `MenuFilterService.moduleKeyMap` and register the key/route in `store-module-catalog.constant.ts` (also feeds `resolveKeysForRoute()` for `panelUiGuard`).
 5. Add the menu item to the owning layout and the lazy route (`vendix-frontend-routing`).
-6. Add backend permission + guard for its APIs.
-7. If industry-specific, add the rule in `INDUSTRY_HIDDEN_MODULES`.
+6. Give the entry its `orderKey` and put that key in its recommended place in **both** copies of `panel-order.ts`; add its line in `panel-catalog.constant.ts` if `APP_MODULES` has no description. `panel-order.util.spec.ts` and `panel-order.parity.spec.ts` fail otherwise. Saved orders need no migration.
+7. Add backend permission + guard for its APIs.
+8. If industry-specific, add the rule in `INDUSTRY_HIDDEN_MODULES`.
 
 Submodule keys follow `parent_child` (`orders_sales`, `settings_domains`) unless existing code differs. Drift tests: `menu-filter.service.spec.ts`, `apps/backend/src/common/services/default-panel-ui.service.spec.ts`.
 
