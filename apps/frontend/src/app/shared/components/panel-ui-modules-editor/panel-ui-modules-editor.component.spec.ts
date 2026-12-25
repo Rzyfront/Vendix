@@ -1,0 +1,236 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import { type CdkDragDrop, CdkDropList } from '@angular/cdk/drag-drop';
+import { provideZonelessChangeDetection } from '@angular/core';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+
+import { resolvePanelOrder } from '../../../core/utils/panel-order.util';
+import { APP_MODULES } from '../../constants/app-modules.constant';
+import { PANEL_CATALOG_WITH_APPS } from '../../constants/panel-catalog.constant';
+import { type PanelCard, searchPanelCards } from './panel-cards.model';
+import { type PanelModuleNode, keysInside, panelModulesTree } from './panel-modules-tree';
+import { PanelUiModulesEditorComponent } from './panel-ui-modules-editor.component';
+
+type Modules = Record<string, boolean>;
+
+describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
+  let fixture: ComponentFixture<PanelUiModulesEditorComponent>;
+  let el: HTMLElement;
+  let emitted: Modules[];
+
+  async function setup(inputs: Record<string, unknown> = {}) {
+    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection()] });
+    fixture = TestBed.createComponent(PanelUiModulesEditorComponent);
+    fixture.componentRef.setInput('appType', 'STORE_ADMIN');
+    fixture.componentRef.setInput('value', {});
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    emitted = [];
+    // As every consumer does: merge what comes and give it back.
+    fixture.componentInstance.valueChange.subscribe((next) => {
+      emitted.push(next);
+      fixture.componentRef.setInput('value', { ...fixture.componentInstance.value(), ...next });
+    });
+    await fixture.whenStable();
+    el = fixture.nativeElement;
+  }
+
+  const card = (id: string) => el.querySelector<HTMLElement>(`[data-testid="panel-card-${id}"]`)!;
+  const toggleOf = (id: string) => card(id).querySelector<HTMLButtonElement>('app-toggle button')!;
+  const click = async (button: HTMLElement) => {
+    button.click();
+    await fixture.whenStable();
+  };
+  const open = (id: string) => click(card(id).querySelector<HTMLElement>('button.main')!);
+  const names = () =>
+    [...el.querySelectorAll('.cards > app-module-card')].map((item) => item.querySelector('.name')!.textContent);
+
+  it('empieza con todas las tarjetas cerradas y cuenta los submódulos encendidos', async () => {
+    await setup({ value: { orders_layaway: false } });
+    expect(el.querySelectorAll('.children').length).toBe(0);
+    expect(card('orders').querySelector('.pill')!.textContent).toBe('8 de 9');
+    expect(card('dashboard').querySelector('.pill')).toBeNull();
+  });
+
+  it('sin orden que guardar no hay agarre; con orden, también en Panel Principal y Configuración', async () => {
+    await setup();
+    expect(el.querySelector('.grip')).toBeNull();
+    fixture.componentRef.setInput('order', resolvePanelOrder(null, null));
+    await fixture.whenStable();
+    expect(card('dashboard').querySelector('.grip')).not.toBeNull();
+    expect(card('settings').querySelector('.grip')).not.toBeNull();
+    fixture.componentRef.setInput('readOnly', true);
+    await fixture.whenStable();
+    expect(el.querySelector('.grip')).toBeNull();
+  });
+
+  it('apagar un módulo apaga sus submódulos y encenderlo los enciende todos', async () => {
+    await setup({ value: { orders_layaway: false } });
+    await click(toggleOf('orders'));
+    expect(emitted[0]).toEqual(jasmine.objectContaining({ orders: false, orders_sales: false, payments: false }));
+    expect(emitted[0]['products']).toBeTrue();
+    await click(toggleOf('orders'));
+    expect(emitted[1]).toEqual(jasmine.objectContaining({ orders: true, orders_sales: true, orders_layaway: true }));
+    expect(card('orders').querySelector('.pill')!.textContent).toBe('9 de 9');
+  });
+
+  it('lo apagado por la industria o la tienda se ve bloqueado y no se guarda', async () => {
+    await setup({
+      value: { orders_contracts: true },
+      hiddenByIndustry: ['orders_contracts'],
+      hiddenByStore: ['orders_layaway'],
+    });
+    await open('orders');
+    expect(card('orders-orders_contracts').textContent).toContain('Industria');
+    expect(card('orders-orders_layaway').textContent).toContain('Tienda');
+    expect(toggleOf('orders-orders_contracts').disabled).toBeTrue();
+    await click(toggleOf('orders'));
+    await click(toggleOf('orders'));
+    for (const next of emitted) {
+      expect('orders_contracts' in next).toBeFalse();
+      expect('orders_layaway' in next).toBeFalse();
+    }
+  });
+
+  it('encender un submódulo de un módulo apagado enciende solo ese', async () => {
+    await setup({ value: { orders: false } });
+    await open('orders');
+    await click(toggleOf('orders-payments'));
+    expect(emitted[0]).toEqual(jasmine.objectContaining({ orders: true, payments: true, orders_sales: false }));
+  });
+
+  it('sin su último submódulo, el módulo de la tienda también se apaga', async () => {
+    await setup();
+    await open('memberships');
+    for (const key of ['memberships_access', 'memberships_members']) await click(toggleOf(`memberships-${key}`));
+    expect(emitted.at(-1)!['memberships']).toBeTrue();
+    await click(toggleOf('memberships-memberships_plans'));
+    expect(emitted.at(-1)!['memberships']).toBeFalse();
+  });
+
+  it('Finanzas se enciende y apaga por lo que tiene adentro, sin tocar Configuración', async () => {
+    await setup();
+    await click(toggleOf('finance'));
+    expect(emitted[0]).toEqual(jasmine.objectContaining({ expenses: false, payroll: false, payroll_runs: false, settings: true }));
+    expect(toggleOf('finance').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('un submódulo que depende de otro lo dice y no tiene interruptor propio', async () => {
+    await setup();
+    await open('orders');
+    expect(card('orders-orders_payment_requests').textContent).toContain('Va con «Agenda»');
+    expect(card('orders-orders_payment_requests').querySelector('app-toggle')).toBeNull();
+  });
+
+  it('lo que vive dentro de un submódulo conserva su interruptor', async () => {
+    await setup();
+    await open('finance');
+    await click(card('finance-payroll').querySelector<HTMLElement>('.sections-button')!);
+    const section = [...card('finance-payroll').querySelectorAll<HTMLElement>('.section')].find((item) =>
+      item.textContent?.includes('Novedades'),
+    )!;
+    await click(section);
+    expect(emitted[0]).toEqual(jasmine.objectContaining({ payroll: true, payroll_novelties: false, payroll_runs: true }));
+  });
+
+  it('ordena con el mouse o el dedo, y con el teclado lo dice en voz alta', async () => {
+    await setup({ order: resolvePanelOrder(null, null) });
+    const announce = spyOn(TestBed.inject(LiveAnnouncer), 'announce').and.resolveTo();
+    const orders: { module: string | null; keys: string[] }[] = [];
+    fixture.componentInstance.orderChange.subscribe((change) => {
+      orders.push(change);
+      const order = fixture.componentInstance.order()!;
+      fixture.componentRef.setInput(
+        'order',
+        change.module === null
+          ? { ...order, modules: change.keys }
+          : { ...order, submodules: { ...order.submodules, [change.module]: change.keys } },
+      );
+    });
+
+    const list = fixture.debugElement.query(By.directive(CdkDropList));
+    const from = names().indexOf('Productos');
+    list.triggerEventHandler('cdkDropListDropped', { previousIndex: from, currentIndex: 0 } as CdkDragDrop<unknown>);
+    await fixture.whenStable();
+    expect(names()[0]).toBe('Productos');
+    expect(orders[0].module).toBeNull();
+    expect(orders[0].keys.length).toBe(PANEL_CATALOG_WITH_APPS.length);
+
+    const press = async (id: string, key: string) => {
+      card(id).querySelector('.grip')!.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }));
+      await fixture.whenStable();
+    };
+    await press('products', 'ArrowDown');
+    expect(names().slice(0, 2)).toEqual(['Panel Principal', 'Productos']);
+    expect(announce).toHaveBeenCalledWith(`Productos, posición 2 de ${names().length}`);
+    await press('settings', 'Home');
+    expect(names()[0]).toBe('Configuración');
+
+    await open('orders');
+    await press('orders-payments', 'ArrowUp');
+    expect(orders.at(-1)!.module).toBe('orders');
+    expect(orders.at(-1)!.keys.slice(0, 2)).toEqual(['payments', 'orders_sales']);
+  });
+
+  it('las organizaciones usan las mismas tarjetas', async () => {
+    await setup({ appType: 'ORG_ADMIN', value: { stores: false } });
+    expect(names().length).toBe(APP_MODULES.ORG_ADMIN.length);
+    expect(toggleOf('stores').getAttribute('aria-pressed')).toBe('false');
+    await click(toggleOf('settings'));
+    expect(emitted[0]).toEqual(jasmine.objectContaining({ stores: false, settings: false, settings_operations: false }));
+  });
+
+  it('la vista previa sigue lo encendido y el orden', async () => {
+    await setup({ preview: true, value: { pos: false } });
+    const menu = () => [...el.querySelectorAll('.preview li')].map((item) => item.textContent!.trim());
+    expect(menu()).not.toContain('Punto de Venta');
+    await click(toggleOf('pos'));
+    expect(menu().slice(0, 2)).toEqual(['Panel Principal', 'Punto de Venta']);
+  });
+});
+
+describe('panelModulesTree', () => {
+  const flat = (nodes: readonly PanelModuleNode[]): PanelModuleNode[] =>
+    nodes.flatMap((node) => [node, ...flat(node.children)]);
+
+  it('ningún módulo se queda sin interruptor ni tiene dos', () => {
+    const keys = panelModulesTree('STORE_ADMIN').flatMap(keysInside);
+    expect(new Set(keys).size).toBe(keys.length);
+    const expected = APP_MODULES.STORE_ADMIN.flatMap((module) => [module, ...(module.children ?? [])])
+      .filter((module) => !module.retired)
+      .map((module) => module.key);
+    expect(expected.filter((key) => !keys.includes(key))).toEqual([]);
+  });
+
+  it('con Apps apagado, «Tienda en línea» vuelve a ser una sola tarjeta', () => {
+    const ecommerce = (apps: boolean) => panelModulesTree('STORE_ADMIN', apps).find((node) => node.key === 'ecommerce')!;
+    expect(ecommerce(false).owns).toEqual(['ecommerce']);
+    expect(ecommerce(false).children).toEqual([]);
+    expect(ecommerce(true).children.map((child) => child.key)).toEqual(['apps', 'ecommerce', 'customers_crm']);
+    expect(flat(panelModulesTree('OTRO'))).toEqual([]);
+  });
+});
+
+describe('searchPanelCards', () => {
+  const entry = (label: string, children: PanelCard[] = [], description = ''): PanelCard => ({
+    key: label, label, description, on: true, hasSwitch: true, locked: false, children,
+  });
+  const cards = [
+    entry('Órdenes', [entry('Cotizaciones'), entry('Pagos')], 'Ventas, pagos y cotizaciones'),
+    entry('Productos', [entry('Lista')]),
+  ];
+
+  it('«cotizaciones» abre el módulo que la contiene, aunque su descripción también la nombre', () => {
+    const [match, ...others] = searchPanelCards(cards, 'cotizaciones');
+    expect(others).toEqual([]);
+    expect(match.open).toBeTrue();
+    expect(match.card.children.map((child) => child.label)).toEqual(['Cotizaciones']);
+  });
+
+  it('no distingue tildes ni mayúsculas, y por nombre muestra todo lo de adentro', () => {
+    const [match] = searchPanelCards(cards, 'ORDENES');
+    expect(match.open).toBeFalse();
+    expect(match.card.children.length).toBe(2);
+    expect(searchPanelCards(cards, 'xyz')).toEqual([]);
+    expect(searchPanelCards(cards, ' ').length).toBe(2);
+  });
+});

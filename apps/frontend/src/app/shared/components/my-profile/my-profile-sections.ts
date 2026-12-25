@@ -21,13 +21,6 @@ export type MyProfileSectionId =
   | 'apariencia'
   | 'asistencia';
 
-/**
- * «Mi panel» (the order of the person's own menu) is QUI-1392. The section is
- * declared but stays hidden until that work ships and flips this flag; the
- * module editor lives in «Apariencia» meanwhile.
- */
-export const MY_PANEL_SECTION_ENABLED = false;
-
 export interface MyProfileSection {
   id: MyProfileSectionId;
   label: string;
@@ -74,9 +67,11 @@ export const MY_PROFILE_SECTIONS: readonly MyProfileSection[] = [
   {
     id: 'panel',
     label: 'Mi panel',
-    hint: 'El orden de tu menú',
+    hint: 'Tu menú, a tu gusto',
     icon: 'layout-grid',
-    enabled: MY_PANEL_SECTION_ENABLED,
+    enabled: true,
+    // Super admin and partners have no menu of their own to arrange.
+    appTypes: ['ORG_ADMIN', 'STORE_ADMIN'],
   },
   {
     id: 'apariencia',

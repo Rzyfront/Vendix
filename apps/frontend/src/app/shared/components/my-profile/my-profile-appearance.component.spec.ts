@@ -8,11 +8,9 @@ import { ThemeService } from '../../../core/services/theme.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 import * as AuthActions from '../../../core/store/auth/auth.actions';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
-import { GlobalFacade } from '../../../core/store/global.facade';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../toast/toast.service';
 import { MyProfileAppearanceComponent } from './my-profile-appearance.component';
-import { MyProfileModulesComponent } from './my-profile-modules.component';
 
 describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
   const stored = {
@@ -38,11 +36,9 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     owner = false,
     appType = 'STORE_ADMIN',
     vex = false,
-    defaults = {} as Record<string, boolean>,
-    storeModules = {} as Record<string, boolean>,
     firstRead = null as Observable<unknown> | null,
   } = {}) {
-    const read = of({ data: { ...stored, default_panel_ui: { STORE_ADMIN: defaults } } });
+    const read = of({ data: { ...stored, default_panel_ui: { STORE_ADMIN: {} } } });
     getSettings = jasmine.createSpy('getSettings').and.returnValue(read);
     if (firstRead) getSettings.and.returnValues(firstRead, read);
     setDefaultPanelUi = jasmine.createSpy('setDefaultPanelUi');
@@ -67,13 +63,10 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
             ownerFlag: signal(owner),
             adminFlag: signal(false),
             userSettings: signal({ app_type: appType }),
-            userIndustries: signal([]),
-            storeSettings: signal({ panel_ui: { STORE_ADMIN: storeModules } }),
             setDefaultPanelUi,
             updateUserSettings,
           },
         },
-        { provide: GlobalFacade, useValue: { userContext: signal(null) } },
         { provide: StoreSettingsFacade, useValue: { vexEnabled: signal(vex) } },
         { provide: ToastService, useValue: { error: () => undefined } },
         { provide: ThemeService, useValue: theme },
@@ -142,7 +135,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     expect(el.querySelector<HTMLButtonElement>('[data-testid="ui-scale-reset"]')!.disabled).toBeTrue();
   });
 
-  it('guardar conserva las demás preferencias y los módulos de quien no los edita', async () => {
+  it('guardar conserva las demás preferencias y los módulos, que ya no se editan aquí', async () => {
     const { page, scale, pick, button, answer } = await setup();
     await pick('ui-scale-normal');
     button('Guardar cambios')!.click();
@@ -177,7 +170,6 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
       const { fixture, page, el, button } = await setup({ owner: true, firstRead: failure });
       expect(el.textContent).toContain('No pudimos cargar tus preferencias.');
       expect(button('Guardar cambios')).toBeUndefined();
-      expect(el.querySelector('app-my-profile-modules')).toBeNull();
       expect(setDefaultPanelUi).not.toHaveBeenCalled();
 
       button('Reintentar')!.click();
@@ -221,62 +213,13 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     expect(preferences.ui_scale).toBe('medium');
   });
 
-  it('el dueño guarda sus módulos junto con lo demás; «Descartar» los devuelve', async () => {
-    const { fixture, page, button } = await setup({ owner: true });
-    const modules = fixture.debugElement.query((d) => d.componentInstance instanceof MyProfileModulesComponent)
-      .componentInstance as MyProfileModulesComponent;
-    const change = (next: Record<string, boolean>) =>
-      (modules as unknown as { onChange(next: Record<string, boolean>): void }).onChange(next);
-
-    change({ orders: true });
-    await fixture.whenStable();
-    expect(page.hasUnsavedChanges()).toBeTrue();
-    button('Descartar')!.click();
-    await fixture.whenStable();
-    expect(page.hasUnsavedChanges()).toBeFalse();
-
-    change({ orders: true });
-    await fixture.whenStable();
-    button('Guardar cambios')!.click();
-    const { panel_ui } = updateUserSettings.calls.mostRecent().args[0].config;
-    expect(panel_ui.STORE_ADMIN.pos).toBeTrue();
-    expect(panel_ui.STORE_ADMIN.orders).toBeTrue();
-    expect(panel_ui.ORG_ADMIN).toBeUndefined();
-  });
-
-  it('un módulo nuevo se puede guardar, salvo que la tienda lo oculte', async () => {
-    const defaults = { products: true };
-    expect((await setup({ owner: true, defaults })).button('Guardar cambios')!.disabled).toBeFalse();
-    TestBed.resetTestingModule();
-    const hidden = await setup({ owner: true, defaults, storeModules: { products: false } });
-    expect(hidden.button('Guardar cambios')!.disabled).toBeTrue();
-  });
-
-  it('no deja guardar vacío el menú de un panel que ya no está en pantalla', async () => {
-    const { fixture, el, pick, button } = await setup({ owner: true });
-    const modules = fixture.debugElement.query((d) => d.componentInstance instanceof MyProfileModulesComponent)
-      .componentInstance as unknown as { onChange(next: Record<string, boolean>): void };
-    await pick('modules-panel-ORG_ADMIN');
-    modules.onChange({ stores: false });
-    await pick('modules-panel-STORE_ADMIN');
-    modules.onChange({ orders: true });
-    await fixture.whenStable();
-    expect(el.textContent).toContain('Deja al menos un módulo encendido en Organización.');
-    expect(button('Guardar cambios')!.disabled).toBeTrue();
-
-    await pick('modules-panel-ORG_ADMIN');
-    expect(el.textContent).toContain('Deja al menos un módulo encendido.');
-    modules.onChange({ stores: true });
-    await fixture.whenStable();
-    expect(button('Guardar cambios')!.disabled).toBeFalse();
-  });
-
-  it('el súper administrador no ve módulos; la voz es de quien puede usar a Vex', async () => {
+  it('los módulos están en «Mi panel»; la voz es de quien puede usar a Vex', async () => {
     const admin = await setup({ owner: true, appType: 'VENDIX_ADMIN', vex: true });
-    expect(admin.el.querySelector('app-my-profile-modules')).toBeNull();
     expect(admin.page['hasVoice']()).toBeFalse();
     TestBed.resetTestingModule();
-    expect((await setup({ owner: true, vex: true })).page['hasVoice']()).toBeTrue();
+    const owner = await setup({ owner: true, vex: true });
+    expect(owner.page['hasVoice']()).toBeTrue();
+    expect(owner.el.querySelector('app-panel-ui-modules-editor, app-panel-cards')).toBeNull();
     TestBed.resetTestingModule();
     expect((await setup({ vex: true })).page['hasVoice']()).toBeFalse();
   });

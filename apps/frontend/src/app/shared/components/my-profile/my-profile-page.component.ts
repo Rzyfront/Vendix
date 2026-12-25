@@ -27,6 +27,7 @@ import { SpinnerComponent } from '../spinner/spinner.component';
 import { UserAvatarComponent } from '../user-avatar/user-avatar.component';
 import { MyProfileAppearanceComponent } from './my-profile-appearance.component';
 import { MyProfileDataComponent } from './my-profile-data.component';
+import { MyProfilePanelComponent } from './my-profile-panel.component';
 import { MyProfileSecurityComponent } from './my-profile-security.component';
 import { MyProfileStartMenuComponent } from './my-profile-start-menu.component';
 import { MY_PROFILE_PATH, panelRootOf, resolveMyProfileSection, visibleMyProfileSections } from './my-profile-sections';
@@ -58,6 +59,7 @@ const WIDE_SCREEN = '(min-width: 1024px)';
     MyProfileSecurityComponent,
     MyProfileAppearanceComponent,
     MyProfileStartMenuComponent,
+    MyProfilePanelComponent,
     MyNotificationsComponent,
     MyAttendanceComponent,
   ],
@@ -177,6 +179,13 @@ const WIDE_SCREEN = '(min-width: 1024px)';
                 <!-- Store module code: loaded only when this section opens. -->
                 @defer (on immediate) {
                   <app-my-notifications #body />
+                } @placeholder {
+                  <ng-container [ngTemplateOutlet]="waiting" />
+                }
+              }
+              @case ('panel') {
+                @defer (on immediate) {
+                  <app-my-profile-panel #body />
                 } @placeholder {
                   <ng-container [ngTemplateOutlet]="waiting" />
                 }

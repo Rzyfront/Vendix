@@ -229,6 +229,18 @@ export class VexiUiCommandService {
 
     const diagnosis = this.menuFilter.diagnoseModule(entry.key);
 
+    // QUI-1392: it is available, the person took it out of their own menu.
+    if (diagnosis.visible && this.menuFilter.isHiddenByPerson?.(entry.key)) {
+      return JSON.stringify({
+        key: entry.key,
+        label: entry.label,
+        visible: false,
+        detail: `${entry.label} está encendido, pero lo ocultaste en Mi panel.`,
+        fix_path: '/admin/mi-perfil/panel',
+        next_step: 'Explícale la causa y ofrécele llevarlo a Mi panel para mostrarlo de nuevo.',
+      });
+    }
+
     if (diagnosis.visible) {
       return JSON.stringify({
         key: entry.key,

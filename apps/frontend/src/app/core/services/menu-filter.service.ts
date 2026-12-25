@@ -43,7 +43,14 @@ import {
 } from './access-gate.service';
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
-import { orderMenuItems, resolvePanelOrder, savedPanelOrder } from '../utils/panel-order.util';
+import {
+  hideMenuItems,
+  orderMenuItems,
+  panelOfMenu,
+  resolvePanelOrder,
+  savedPanelHidden,
+  savedPanelOrder,
+} from '../utils/panel-order.util';
 import { registerStoreSwitchReset } from '../utils/store-scoped-cache';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { OrganizationStoreFiscalStatusService } from './organization-store-fiscal-status.service';
@@ -332,6 +339,19 @@ export class MenuFilterService {
   );
   private readonly panelOrder$ = toObservable(this.panelOrder);
 
+  /** QUI-1392: what this person hid from their own menu («Mi panel»), by panel. */
+  private readonly panelHidden = computed(
+    () => {
+      const config = this.authFacade.userSettings?.()?.config;
+      return {
+        STORE_ADMIN: savedPanelHidden(config, 'STORE_ADMIN'),
+        ORG_ADMIN: savedPanelHidden(config, 'ORG_ADMIN'),
+      };
+    },
+    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  private readonly panelHidden$ = toObservable(this.panelHidden);
+
   constructor() {
     // QUI-1395: al cambiar de entorno no hay recarga y los guards de entrada
     // corren antes de montar el panel nuevo: el menú registrado es del anterior.
@@ -615,6 +635,30 @@ export class MenuFilterService {
    * person can open: it does not replace the sidebar tree the guards read.
    */
   filteredTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
+    return combineLatest([this.availableTree$(menuItems), this.panelHidden$]).pipe(
+      map(([available]) => this.withoutHidden(available)),
+    );
+  }
+
+  /**
+   * QUI-1392: takes out what the person hid in «Mi panel». It is a preference,
+   * not a permission: the guards do not read it, so a link still opens.
+   */
+  private withoutHidden(items: MenuItem[]): MenuItem[] {
+    return hideMenuItems(items, this.panelHidden()[panelOfMenu(items)], !!this.authFacade.isOwner?.());
+  }
+
+  /** The person hid this module (or the group it lives in) in «Mi panel». */
+  isHiddenByPerson(moduleKey: string): boolean {
+    const tree = this.currentMenuTree();
+    const item = this.findItemByModuleKey(tree, moduleKey);
+    if (!item) return false;
+    const shown = this.withoutHidden(tree).flatMap((entry) => [entry, ...(entry.children ?? [])]);
+    return !shown.some((entry) => entry.label === item.label && entry.route === item.route);
+  }
+
+  /** Whole menu the person may see, already sorted, before what they hid themselves. */
+  availableTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
     return combineLatest([
       this.authFacade.getVisibleModules$(),
       this.authFacade.userStoreType$,
@@ -2303,7 +2347,8 @@ export class MenuFilterService {
     // el mismo filtro. El terminal correcto (NO_ACCESS
     // para no-owner, TERMINAL para owner) sale sin condicional nuevo.
     const tree = orderMenuItems(modules?.length ? modules : this.coldMenuTree(), this.panelOrder());
-    const route = this.firstVisibleRoute(tree);
+    // Lo que la persona ocultó no es su página de llegada, salvo que no quede otra.
+    const route = this.firstVisibleRoute(this.withoutHidden(tree)) ?? this.firstVisibleRoute(tree);
     if (route) return route;
     if (this.authFacade.isOwner()) return PANEL_UI_TERMINAL_ROUTE;
     return this.firstPermissionOnlyRoute(tree) ?? PANEL_UI_NO_ACCESS_ROUTE;

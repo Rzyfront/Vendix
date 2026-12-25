@@ -158,6 +158,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ese slug ya está en uso en otra tienda de la organización. Elige otro.',
   STORE_SLUG_INVALID:
     'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
+  AUTH_PANEL_HIDDEN_001: 'Deja al menos un módulo visible en tu panel.',
   AUTH_PERM_001: 'No tiene permisos para realizar esta acción.',
   AUTH_PERM_ADJUSTMENTS_001:
     'Solo el dueño o el contador pueden aprobar ajustes.',

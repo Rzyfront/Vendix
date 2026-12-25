@@ -18,7 +18,7 @@ import {
 } from '../../shared/constants/store-module-catalog.constant';
 import { APP_MODULES } from '../../shared/constants/app-modules.constant';
 import { getModulesHiddenByIndustries } from '../../shared/constants/industry-modules.constant';
-import { BehaviorSubject, firstValueFrom, map, of, take } from 'rxjs';
+import { BehaviorSubject, type Observable, firstValueFrom, map, of, take } from 'rxjs';
 import { AccessGateService } from './access-gate.service';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
@@ -561,6 +561,9 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
     storeSettings$: unknown;
     userOrganization$: unknown;
     activeFiscalAreas$: unknown;
+    currentAppPanelUi$: unknown;
+    userPermissions$: unknown;
+    userSettings: ReturnType<typeof signal<any>>;
   };
 
   beforeEach(() => {
@@ -579,15 +582,18 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
       hasAnyPermission: jasmine.createSpy('hasAnyPermission').and.returnValue(false),
       isOwner: jasmine.createSpy('isOwner').and.returnValue(false),
       isAdmin: jasmine.createSpy('isAdmin').and.returnValue(false),
-      getVisibleModules$: jasmine.createSpy('getVisibleModules$'),
+      getVisibleModules$: jasmine.createSpy('getVisibleModules$').and.returnValue(of(['pos', 'products'])),
       // QUI-1099: el árbol en frío es el del sidebar, que incluye el
       // «Asistente fiscal» (lee el app type para su permiso).
       selectedAppType: signal<string | null>('STORE_ADMIN'),
-      userStoreType$: null,
-      userIndustries$: null,
-      storeSettings$: null,
-      userOrganization$: null,
-      activeFiscalAreas$: null,
+      userStoreType$: of('physical'),
+      userIndustries$: of(['retail']),
+      storeSettings$: of(null),
+      userOrganization$: of(null),
+      activeFiscalAreas$: of([]),
+      currentAppPanelUi$: of(null),
+      userPermissions$: of([]),
+      userSettings: signal<any>(null),
     };
 
     TestBed.configureTestingModule({
@@ -663,6 +669,25 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
     authFacade.isModuleVisible.and.returnValue(false);
     const route = service.firstActiveModuleRoute([]);
     expect(route).toBe('/admin/no-access');
+  });
+
+  it('QUI-1392: lo que la persona oculta sale de su menú y de su entrada, no de lo que puede ver', async () => {
+    const visible = ['pos', 'products', 'orders', 'orders_sales'];
+    authFacade.isModuleVisible.and.callFake((key: string) => visible.includes(key));
+    authFacade.userSettings.set({ config: { panel_hidden: { STORE_ADMIN: { modules: ['pos'], submodules: {} } } } });
+    const menu: MenuItem[] = [
+      { orderKey: 'pos', label: 'Punto de Venta', route: '/admin/pos', icon: '' },
+      { orderKey: 'products', label: 'Productos', route: '/admin/products', icon: '' },
+    ];
+    const keys = async (tree: Observable<MenuItem[]>) => (await firstValueFrom(tree)).map((item) => item.orderKey);
+    expect(await keys(service.availableTree$(menu))).toContain('pos');
+    expect(await keys(service.filteredTree$(menu))).not.toContain('pos');
+    expect(service.firstActiveModuleRoute([])).not.toBe('/admin/pos');
+
+    // Mostrar no abre nada: lo que el negocio apagó sigue afuera aunque nadie lo oculte.
+    visible.splice(visible.indexOf('products'), 1);
+    authFacade.userSettings.set({ config: {} });
+    expect(service.diagnose(menu[1]).visible).toBeFalse();
   });
 
   it('un propietario (owner) siempre tiene acceso al panel y no cae a /admin/no-access', () => {

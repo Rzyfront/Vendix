@@ -1,7 +1,7 @@
 import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { createAction, props } from '@ngrx/store';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
-import type { PanelOrder } from '../../../shared/constants/panel-order';
+import type { HideablePanel, PanelOrder } from '../../../shared/constants/panel-order';
 
 export const login = createAction(
   '[Auth] Login',
@@ -88,6 +88,8 @@ export const refreshTokenSuccess = createAction(
     tokens: { access_token: string; refresh_token: string };
     /** QUI-1375 · Si la tienda lleva asistencia, según el servidor. */
     attendance_enabled?: boolean;
+    /** QUI-1392 · Orden del menú de la tienda; `null` = sin orden, ausente = no se sabe. */
+    panel_order?: { STORE_ADMIN: PanelOrder } | null;
   }>(),
 );
 
@@ -340,7 +342,7 @@ export const setDefaultPanelUi = createAction(
 // Mark Panel UI key as seen (remove "Nuevo" badge)
 export const markPanelUiSeen = createAction(
   '[Auth] Mark Panel UI Seen',
-  props<{ key: string; app_type: string }>(),
+  props<{ keys: string[]; app_type: string }>(),
 );
 
 export const markPanelUiSeenSuccess = createAction(
@@ -367,6 +369,12 @@ export const bannerDismissalsSynced = createAction(
 export const panelOrderSynced = createAction(
   '[Auth] Panel Order Synced',
   props<{ panel_order: { STORE_ADMIN: PanelOrder } | null }>(),
+);
+
+/** QUI-1392 · What the person hid from their own menu, already saved; `null` = nothing. */
+export const panelHiddenSynced = createAction(
+  '[Auth] Panel Hidden Synced',
+  props<{ panel_hidden: Partial<Record<HideablePanel, PanelOrder>> | null }>(),
 );
 
 export const markPanelUiSeenFailure = createAction(

@@ -373,6 +373,7 @@ export class AuthEffects {
                   '',
               },
               attendance_enabled: (response.data ?? response)?.attendance_enabled,
+              panel_order: (response.data ?? response)?.panel_order,
             });
           }),
           catchError((error) =>
@@ -688,8 +689,8 @@ export class AuthEffects {
   markPanelUiSeen$ = createEffect(() =>
     this.actions$.pipe(
       ofType(AuthActions.markPanelUiSeen),
-      mergeMap(({ key, app_type }) =>
-        this.authService.markPanelUiSeen(key, app_type).pipe(
+      mergeMap(({ keys, app_type }) =>
+        this.authService.markPanelUiSeen(keys, app_type).pipe(
           map((response: any) => {
             if (response?.success && response.data?.config) {
               return AuthActions.markPanelUiSeenSuccess({

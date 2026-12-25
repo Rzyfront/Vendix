@@ -523,7 +523,7 @@ interface RoleScopeGroup {
                     [hiddenByIndustry]="hiddenByIndustry()"
                     [hiddenByStore]="hiddenByStore()"
                     [searchable]="true"
-                    [parentSync]="true"
+                    [appsEnabled]="appsEnabled()"
                     [readOnly]="!canManageUsers()"
                     (valueChange)="onEditorValueChange($event)"
                   />
@@ -923,6 +923,10 @@ export class StoreUserEditModalComponent implements OnChanges {
     if (this.activePanelUITab() !== 'STORE_ADMIN') return [];
     return getModulesHiddenByIndustries(this.authFacade.userIndustries());
   });
+
+  protected readonly appsEnabled = computed(
+    () => this.authFacade.storeSettings()?.apps?.enabled === true,
+  );
 
   readonly hiddenByStore = computed<string[]>(() => {
     if (this.activePanelUITab() !== 'STORE_ADMIN') return [];

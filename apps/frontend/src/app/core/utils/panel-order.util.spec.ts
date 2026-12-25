@@ -1,9 +1,23 @@
 import type { MenuItem } from '../../shared/components/sidebar/sidebar.component';
 import { ICON_REGISTRY } from '../../shared/components/icon/icons.registry';
 import { PANEL_CATALOG } from '../../shared/constants/panel-catalog.constant';
-import { RECOMMENDED_PANEL_ORDER } from '../../shared/constants/panel-order';
+import {
+  ORG_PANEL_NODES,
+  PANEL_ENTRY_SWITCHES,
+  RECOMMENDED_PANEL_ORDER,
+} from '../../shared/constants/panel-order';
+import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/organization-admin-menu-items';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
-import { orderMenuItems, resolvePanelOrder, savedPanelOrder, sortByPanelOrder } from './panel-order.util';
+import {
+  changePanelOrder,
+  hideMenuItems,
+  movePanelKey,
+  orderMenuItems,
+  resolvePanelOrder,
+  savedPanelHidden,
+  savedPanelOrder,
+  sortByPanelOrder,
+} from './panel-order.util';
 
 const RECOMMENDED = RECOMMENDED_PANEL_ORDER.map((node) => node.key);
 
@@ -109,5 +123,75 @@ describe('catálogo del panel (QUI-1392)', () => {
         expect(entry.description).withContext(entry.key).not.toBe('');
       }
     }
+  });
+});
+
+describe('lo que cada persona oculta de su menú (QUI-1392)', () => {
+  const items: MenuItem[] = [
+    { orderKey: 'pos', label: 'Punto de Venta', icon: '' },
+    {
+      orderKey: 'orders',
+      label: 'Órdenes',
+      icon: '',
+      children: [
+        { orderKey: 'orders_sales', label: 'Ventas', icon: '' },
+        { orderKey: 'payments', label: 'Pagos', icon: '' },
+      ],
+    },
+    { orderKey: 'settings', label: 'Configuración', icon: '' },
+  ];
+  const shown = (modules: string[], submodules: Record<string, string[]> = {}, isOwner = false) =>
+    hideMenuItems(items, { modules, submodules }, isOwner).map((item) => [
+      item.orderKey,
+      ...(item.children ?? []).map((child) => child.orderKey),
+    ]);
+
+  it('quita módulos y submódulos, y el grupo que queda sin nada', () => {
+    expect(shown(['pos'], { orders: ['payments'] })).toEqual([['orders', 'orders_sales'], ['settings']]);
+    expect(shown([], { orders: ['payments', 'orders_sales'] })).toEqual([['pos'], ['settings']]);
+  });
+
+  it('nunca deja el menú vacío ni al dueño sin Configuración', () => {
+    expect(shown(['pos', 'orders', 'settings']).length).toBe(3);
+    expect(shown(['pos', 'orders', 'settings'], {}, true)).toEqual([['settings']]);
+  });
+
+  it('lee lo guardado aunque venga incompleto o dañado', () => {
+    expect(savedPanelHidden(null, 'STORE_ADMIN')).toEqual({ modules: [], submodules: {} });
+    expect(
+      savedPanelHidden({ panel_hidden: { STORE_ADMIN: { modules: ['pos', 3], submodules: { orders: 'x' } } } }, 'STORE_ADMIN'),
+    ).toEqual({ modules: ['pos'], submodules: { orders: [] } });
+  });
+
+  it('las claves que comparte el servidor son las del menú real', () => {
+    const difference = (entry: { key: string; panelKeys: readonly string[] }) =>
+      JSON.stringify(PANEL_ENTRY_SWITCHES.STORE_ADMIN[entry.key] ?? [entry.key]) !== JSON.stringify(entry.panelKeys);
+    const entries = PANEL_CATALOG.flatMap((module) => [module, ...module.children]);
+    expect(entries.filter(difference).map((entry) => entry.key)).toEqual([]);
+  });
+
+  it('cada entrada del menú de la organización tiene su clave conocida', () => {
+    const tree = ORG_ADMIN_MENU_ITEMS.map((item) => ({
+      key: item.hideKey,
+      ...(item.children && { children: item.children.map((child) => child.hideKey) }),
+    }));
+    expect(tree as unknown).toEqual(ORG_PANEL_NODES);
+  });
+});
+
+describe('mover una entrada', () => {
+  it('queda junto a su nuevo vecino y lo que no se ve no se mueve', () => {
+    const full = ['a', 'oculto', 'b', 'c'];
+    expect(movePanelKey(full, ['a', 'b', 'c'], 'c', 0)).toEqual(['c', 'a', 'oculto', 'b']);
+    expect(movePanelKey(full, ['a', 'b', 'c'], 'a', 1)).toEqual(['oculto', 'b', 'a', 'c']);
+    expect(movePanelKey(full, ['a', 'b', 'c'], 'a', 9)).toEqual(['oculto', 'b', 'c', 'a']);
+  });
+
+  it('solo guarda las listas que la persona ordenó', () => {
+    const order = changePanelOrder(null, { module: 'orders', keys: ['payments', 'orders_sales'] });
+    expect(order).toEqual({ modules: [], submodules: { orders: ['payments', 'orders_sales'] } });
+    const next = changePanelOrder(order, { module: null, keys: RECOMMENDED });
+    expect(next.modules).toEqual(RECOMMENDED);
+    expect(Object.keys(next.submodules)).toEqual(['orders']);
   });
 });

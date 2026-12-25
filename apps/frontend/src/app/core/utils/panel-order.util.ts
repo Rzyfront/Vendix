@@ -1,7 +1,10 @@
 import type { MenuItem } from '../../shared/components/sidebar/sidebar.component';
 import {
+  OWNER_KEPT_ENTRIES,
+  PANEL_HIDDEN_KEY,
   PANEL_ORDER_KEY,
   RECOMMENDED_PANEL_ORDER,
+  type HideablePanel,
   type PanelOrder,
 } from '../../shared/constants/panel-order';
 
@@ -65,6 +68,29 @@ export function resolvePanelOrder(user: unknown, store: unknown): PanelOrder {
   };
 }
 
+/** New order of one list: the modules (`module: null`) or the submodules of one. */
+export interface PanelListOrder {
+  module: string | null;
+  keys: string[];
+}
+
+/** Order to save after sorting one list; the lists nobody sorted keep following the next source. */
+export function changePanelOrder(saved: unknown, change?: PanelListOrder): PanelOrder {
+  const lists = asRecord(saved);
+  const complete = resolvePanelOrder(saved, null);
+  const known = Object.keys(asRecord(lists?.['submodules']) ?? {}).filter(
+    (key) => complete.submodules[key] && savedList(asRecord(lists?.['submodules'])?.[key], complete.submodules[key]),
+  );
+  const order: PanelOrder = {
+    modules: savedList(lists?.['modules'], complete.modules) ? complete.modules : [],
+    submodules: Object.fromEntries(known.map((key) => [key, complete.submodules[key]])),
+  };
+  if (!change) return order;
+  return change.module === null
+    ? { ...order, modules: change.keys }
+    : { ...order, submodules: { ...order.submodules, [change.module]: change.keys } };
+}
+
 /** Stable sort; an entry the order does not know stays after its neighbor. */
 export function sortByPanelOrder<T>(
   items: readonly T[],
@@ -91,4 +117,72 @@ export function orderMenuItems(items: readonly MenuItem[], order: PanelOrder): M
       ? { ...item, children: sortByPanelOrder(item.children, children, keyOf) }
       : item;
   });
+}
+
+/**
+ * Full list after moving `key` to the position `index` of the list on screen,
+ * which can lack entries this person or store does not see: those stay put.
+ */
+export function movePanelKey(
+  full: readonly string[],
+  shown: readonly string[],
+  key: string,
+  index: number,
+): string[] {
+  const others = shown.filter((other) => other !== key);
+  const position = Math.max(0, Math.min(index, others.length));
+  const result = full.filter((other) => other !== key);
+  const at = position ? result.indexOf(others[position - 1]) + 1 : others.length ? result.indexOf(others[0]) : 0;
+  result.splice(at, 0, key);
+  return result;
+}
+
+/** Identity of an entry for «Mi panel», in any of the two panels. */
+export const panelEntryKey = (item: MenuItem): string | undefined => item.orderKey ?? item.hideKey;
+
+/** Panel a menu tree belongs to. */
+export const panelOfMenu = (items: readonly MenuItem[]): HideablePanel =>
+  items.some((item) => item.hideKey) ? 'ORG_ADMIN' : 'STORE_ADMIN';
+
+/** What the person hid from their own menu (`user_settings.config`), always complete. */
+export function savedPanelHidden(config: unknown, panel: HideablePanel): PanelOrder {
+  const saved = asRecord(asRecord(asRecord(config)?.[PANEL_HIDDEN_KEY])?.[panel]);
+  const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : [];
+  return {
+    modules: strings(saved?.['modules']),
+    submodules: Object.fromEntries(
+      Object.entries(asRecord(saved?.['submodules']) ?? {}).map(([key, keys]) => [key, strings(keys)]),
+    ),
+  };
+}
+
+/** Entries that stay whatever the person hid: the owner never loses Configuración. */
+const keptEntries = (panel: HideablePanel, isOwner: boolean): readonly string[] =>
+  isOwner ? OWNER_KEPT_ENTRIES[panel] : [];
+
+/**
+ * QUI-1392 · Last step of the menu: takes out what the person hid. It only
+ * subtracts from what already passed every other filter. A group left with
+ * nothing inside goes too, and a menu that would end up empty is shown whole.
+ */
+export function hideMenuItems(
+  items: readonly MenuItem[],
+  hidden: PanelOrder,
+  isOwner: boolean,
+): MenuItem[] {
+  const kept = keptEntries(panelOfMenu(items), isOwner);
+  const isHidden = (keys: readonly string[] | undefined, item: MenuItem) => {
+    const key = panelEntryKey(item);
+    return !!key && !!keys?.includes(key) && !kept.includes(key);
+  };
+
+  const visible = items.flatMap((item) => {
+    if (isHidden(hidden.modules, item)) return [];
+    const hiddenChildren = hidden.submodules[panelEntryKey(item) ?? ''];
+    if (!item.children?.length || !hiddenChildren?.length) return [item];
+    const children = item.children.filter((child) => !isHidden(hiddenChildren, child));
+    return children.length ? [{ ...item, children }] : [];
+  });
+  return visible.length ? visible : [...items];
 }

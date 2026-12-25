@@ -1,3 +1,4 @@
+import { CdkScrollable } from '@angular/cdk/scrolling';
 import { DOCUMENT } from '@angular/common';
 import {
   Component,
@@ -66,6 +67,7 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
   selector: 'app-store-admin-layout',
   standalone: true,
   imports: [
+    CdkScrollable,
     RouterModule,
     SidebarComponent,
     HeaderComponent,
@@ -245,6 +247,7 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         <!-- Page Content -->
         <main
           appPullToRefresh
+          cdkScrollable
           [ptrDisabled]="isPosRoute()"
           (pullRefresh)="reloadPage()"
           class="flex-1 flex flex-col min-h-0 transition-all duration-300 ease-in-out"

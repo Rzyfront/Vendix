@@ -11,13 +11,14 @@
 - Layouts: `apps/frontend/src/app/private/layouts/store-admin/store-admin-layout.component.ts`, `.../organization-admin/organization-admin-layout.component.ts`
 - `apps/frontend/src/app/core/models/store-settings.interface.ts` (`GeneralSettings.industries`)
 - Order (QUI-1392): `shared/constants/panel-order.ts`, `shared/constants/panel-catalog.constant.ts`, `core/utils/panel-order.util.ts`, `core/services/panel-order.service.ts`, `shared/components/module-card/`
+- «Mi panel»: `shared/components/my-profile/my-profile-panel.component.ts`. Store: `private/modules/store/settings/center/editors/modules.editor.ts`
 
 ## `PANEL_CATALOG` — what a sorting screen must know
 
 - `key` is the `orderKey`; the switches are in `panelKeys`. They can be shared: «Asistente fiscal» borrows `settings`, «Historial de cargas» borrows `settings_general`, several hotel entries share `hospitality_reservations`. Switching one off affects the others.
 - «Finanzas» has no switch of its own (`panelKeys: []`), nor do screens opened by permission alone.
 - The third level of `APP_MODULES` (tabs of invoicing, accounting, payroll) has a switch but no order.
-- `ecommerce` is «Tienda en línea» or the «Apps» group, depending on the store.
+- `ecommerce` is «Tienda en línea» or the «Apps» group, depending on the store (`PANEL_CATALOG_WITH_APPS`).
 
 ## Industry snapshot fallback
 
@@ -54,25 +55,32 @@ The sidebar joins `allMenuItems` ↔ `APP_MODULES` ↔ `PANEL_UI_FALLBACK` by Sp
 
 Drift tests: `menu-filter.service.spec.ts` (`MODULE_ROUTES` ⊆ `APP_MODULES` both ways); `apps/backend/src/common/services/default-panel-ui.service.spec.ts` parses backend fallback + frontend constant with `readFileSync` (backend/frontend drift).
 
-## `app-panel-ui-modules-editor` (single render source)
+## `app-panel-ui-modules-editor` (single editor of what is on)
 
-Storage-agnostic module tree (grouping, "Herramientas Directas", parent/child cascade, gating, search, "Nuevo"). Never re-implement the tree.
+Storage-agnostic. Turns `panel_ui` into cards (`panel-modules-tree.ts`: grouping and cascade) and draws them with `app-panel-cards` (search, drag, keyboard, announcements, preview). `app-panel-cards` knows no storage or `panel_ui`: it takes `PanelCard[]` and emits `toggled` and `moved`.
 
 | Member | Meaning |
 | --- | --- |
-| `appType` (required) | `APP_MODULES[appType]` to render |
-| `value` (required) | Resolved `Record<string,boolean>`; absent / `true` = allowed |
-| `hiddenByIndustry` / `hiddenByStore` | Gated keys → disabled + badge "Industria"/"Tienda" |
-| `newKeys` | Keys with "Nuevo" |
-| `searchable`, `parentSync`, `readOnly` | UI toggles |
+| `appType` (required) | Panel to render |
+| `value` (required) | Resolved `Record<string,boolean>`; absent / `true` = on |
+| `hiddenByIndustry` / `hiddenByStore` | Gated keys → off, disabled + badge "Industria"/"Tienda" |
+| `order` | Resolved `PanelOrder`; without it there is no grip |
+| `preview` | «Así se verá el menú», only on wide screens |
+| `appsEnabled` | `store_settings.apps.enabled`: «Apps» group or «Tienda en línea» |
+| `searchable`, `readOnly` | UI toggles |
 | `valueChange` (output) | Full map for the `app_type`, omitting gated keys |
+| `orderChange` (output) | `{ module, keys }`: the list that changed; apply with `changePanelOrder` |
+| `[slot=actions]` | Buttons next to the search |
 
-| Consumer | Storage | Save semantics |
+| Consumer | Sorts | Save semantics |
 | --- | --- | --- |
-| `general-settings-form` (store, `/admin/settings/general`, card "Módulos de la Tienda") | mirror of `panelUi` input | emits `{ STORE_ADMIN: { key:false } }` (only OFF keys) |
-| `shared/components/my-profile/my-profile-modules` (own config: «Mi perfil» → Apariencia, owner/admin only; moves to «Mi panel» with QUI-1392) | signal `values()[appType]` | `mergeInto(config)`, called by the save of Apariencia; gated keys keep their stored value |
-| `private/modules/store/settings/users/components/store-user-edit-modal` | signal `localPanelUI` | `buildPanelUIDiff` vs `originalPanelUI`, excludes gated |
-| `private/modules/organization/users/components/user-config-modal` | `localPanelUi` per `app_type` | full nested map; `STORE_ECOMMERCE`/`VENDIX_LANDING` on "Avanzado (JSON)" |
+| `settings/center/editors/modules.editor` («Módulos de la tienda») | Yes | on/off as part of the store settings; the order through `PanelOrderService.saveStoreOrder`, both with the same «Guardar cambios» |
+| `general-settings-form` | No | emits `{ STORE_ADMIN: { key:false } }` (only OFF keys) |
+| `private/modules/store/settings/users/components/store-user-edit-modal` | No | `buildPanelUIDiff` vs `originalPanelUI`, excludes gated |
+| `private/modules/organization/users/components/user-config-modal` | No | full nested map; `STORE_ECOMMERCE`/`VENDIX_LANDING` on "Avanzado (JSON)" |
+| `super-admin/tenants/config/pages/tenant-modules` | No | what the tenant screen saves |
+
+«Mi panel» (`my-profile-panel`) uses `app-panel-cards` directly: its cards are the menu the person already sees and its switches write `panel_hidden`.
 
 Gating applies to `STORE_ADMIN` only (industries are store-scoped; `ORG_ADMIN` untouched).
 

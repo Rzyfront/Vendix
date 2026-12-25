@@ -262,16 +262,17 @@ describe('Seguridad de la tienda', () => {
     editor.componentRef.setInput('appType', 'STORE_ADMIN');
     editor.componentRef.setInput('value', { settings_appearance: false });
     editor.detectChanges();
-    const settings = editor.componentInstance
-      .filteredModulesWithChildren()
-      .find(({ key }) => key === 'settings');
-    const keys = settings?.children?.map(({ key }) => key);
-    expect(keys).toContain('settings_security');
-    expect(keys).not.toContain('settings_appearance');
+    const card = (key: string) =>
+      (editor.nativeElement as HTMLElement).querySelector(`[data-testid="panel-card-${key}"]`);
+    card('settings')!.querySelector<HTMLButtonElement>('button.main')!.click();
+    editor.detectChanges();
+    expect(card('settings-settings_security')).not.toBeNull();
+    expect(card('settings-settings_appearance')).toBeNull();
 
     let emitted: Record<string, boolean> = {};
     editor.componentInstance.valueChange.subscribe((v) => (emitted = v));
-    editor.componentInstance.onToggle('settings_security');
+    card('settings-settings_security')!.querySelector<HTMLButtonElement>('app-toggle button')!.click();
+    expect(emitted['settings_security']).toBeFalse();
     expect(emitted['settings_appearance']).toBeFalse();
   });
 });

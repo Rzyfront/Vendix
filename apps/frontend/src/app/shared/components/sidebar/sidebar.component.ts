@@ -45,6 +45,12 @@ export interface MenuItem {
    * and it never decides visibility.
    */
   orderKey?: string;
+  /**
+   * QUI-1392: the same identity in the organization sidebar, which has no order
+   * of its own (`ORG_PANEL_NODES`). It is only good for hiding the entry in
+   * «Mi panel».
+   */
+  hideKey?: string;
   badge?: string;
   action?: (item: MenuItem) => void;
   /**

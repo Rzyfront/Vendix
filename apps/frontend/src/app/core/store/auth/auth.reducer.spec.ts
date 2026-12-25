@@ -177,6 +177,34 @@ describe('authReducer · asistencia de la tienda (QUI-1375)', () => {
   });
 });
 
+describe('authReducer · orden del menú de la tienda en la renovación (QUI-1392)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const tokens = { access_token: 'a', refresh_token: 'r' };
+  const order = (modules: string[]) => ({ STORE_ADMIN: { modules, submodules: {} } });
+  const session = {
+    ...initialAuthState,
+    store_settings: { general: { name: 'Norte' }, panel_order: order(['pos']) } as any,
+  };
+  const renew = (panel_order?: ReturnType<typeof order> | null) =>
+    authReducer(session, AuthActions.refreshTokenSuccess({ tokens, panel_order })).store_settings;
+
+  it('trae el orden nuevo y lo quita si la tienda volvió al recomendado', () => {
+    expect(renew(order(['products']))).toEqual({
+      general: { name: 'Norte' },
+      panel_order: order(['products']),
+    } as any);
+    expect(renew(null)?.panel_order).toBeUndefined();
+    expect(renew(null)?.general?.name).toBe('Norte');
+  });
+
+  it('no toca los ajustes si no cambió o si el servidor no lo manda', () => {
+    expect(renew(order(['pos']))).toBe(session.store_settings);
+    expect(renew(undefined)).toBe(session.store_settings);
+  });
+});
+
 describe('authReducer panelOrderSynced (QUI-1392)', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
@@ -190,6 +218,23 @@ describe('authReducer panelOrderSynced (QUI-1392)', () => {
     expect(ordered.user_settings).toEqual({ app_type: 'STORE_ADMIN', config: { ...config, panel_order } });
 
     const back = authReducer(ordered, AuthActions.panelOrderSynced({ panel_order: null }));
+    expect(back.user_settings.config).toEqual(config);
+  });
+});
+
+describe('authReducer panelHiddenSynced (QUI-1392)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it('cambia solo lo que la persona ocultó, no lo que tiene habilitado', () => {
+    const panel_hidden = { STORE_ADMIN: { modules: ['pos'], submodules: {} } };
+    const config = { panel_ui: { STORE_ADMIN: { pos: true } } };
+    const session = { ...initialAuthState, user_settings: { app_type: 'STORE_ADMIN', config } };
+
+    const hidden = authReducer(session, AuthActions.panelHiddenSynced({ panel_hidden }));
+    expect(hidden.user_settings.config).toEqual({ ...config, panel_hidden });
+
+    const back = authReducer(hidden, AuthActions.panelHiddenSynced({ panel_hidden: null }));
     expect(back.user_settings.config).toEqual(config);
   });
 });

@@ -14,8 +14,8 @@ enlaza a ella.
 | `datos` | `app-my-profile-data` | Todos los paneles |
 | `seguridad` | `app-my-profile-security` (contraseña y `auth/sessions`) | Todos |
 | `notificaciones` | `app-my-notifications` + `app-my-notice-rules` («Avisos a mi manera») + `app-my-whatsapp` | Tienda |
-| `panel` | Oculta hasta QUI-1392 (`MY_PANEL_SECTION_ENABLED`) | - |
-| `apariencia` | `app-my-profile-start-menu` («Inicio y menú») y `app-my-profile-appearance`, `-voice` y `-modules` | Todos; inicio y favoritos, solo tienda |
+| `panel` | `app-my-profile-panel` («Mi panel»: ordenar y ocultar su menú) | Tienda y organización |
+| `apariencia` | `app-my-profile-start-menu` («Inicio y menú») y `app-my-profile-appearance` y `-voice` | Todos; inicio y favoritos, solo tienda |
 | `asistencia` | `app-my-attendance` | Tienda que la lleva |
 
 - **Agregar una sección:** una entrada en `MY_PROFILE_SECTIONS` y su `@case` en
@@ -27,8 +27,11 @@ enlaza a ella.
 - **Enlaces viejos:** `legacyMyProfileLinkGuard` lleva `?mi-perfil=<pestaña>` a su
   sección; `/admin/my-notifications` (correos de avisos) abre Notificaciones.
 - **Apariencia:** cada elección se ve al instante y se guarda con «Guardar
-  cambios», también los módulos (`mergeInto`). `PUT auth/settings` reemplaza
+  cambios». `PUT auth/settings` reemplaza
   todo `config`: siempre se guarda sobre uno recién leído. Una lectura que
   responde HTTP 200 con `success: false` es un error: no se guarda sobre ella.
+- **Mi panel** (QUI-1392): solo muestra lo que la persona ya puede ver y guarda
+  aparte lo que oculta (`PUT auth/panel-hidden`) y su orden. Nunca cambia
+  `panel_ui` ni nombra la configuración de la tienda.
 - **Inicio y menú** (QUI-1395): cada elección se guarda sola; no pasa por
   «Guardar cambios» ni cuenta como cambio sin guardar.

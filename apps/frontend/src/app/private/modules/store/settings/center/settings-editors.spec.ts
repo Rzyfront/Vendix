@@ -1,5 +1,5 @@
 import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { type Type, provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -14,6 +14,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyService } from '../../../../../services/currency.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { PanelUiModulesEditorComponent } from '../../../../../shared/components/panel-ui-modules-editor/panel-ui-modules-editor.component';
+import { RECOMMENDED_PANEL_ORDER } from '../../../../../shared/constants/panel-order';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { WeeklyHoursEditorComponent } from '../../../../../shared/components/weekly-hours-editor/weekly-hours-editor.component';
@@ -36,6 +37,8 @@ import { SETTINGS_SECTIONS } from './settings-catalog';
 import { SettingsDraftService } from './settings-draft.service';
 import { SettingsEditorStore, writePath } from './settings-editor.store';
 import { SETTINGS_FIELDS, type SettingsFieldsGroup } from './settings-fields';
+
+const RECOMMENDED_KEYS = RECOMMENDED_PANEL_ORDER.map((node) => node.key);
 
 /** QUI-1228 (T5) · Editing here saves what the person changed and nothing else. */
 describe('Configuración · editores de General', () => {
@@ -132,6 +135,7 @@ describe('Configuración · editores de General', () => {
           useValue: {
             isRestaurant: signal(false), isOwner: signal(true), isAdmin: signal(false), hasAnyRole: () => false, hasAnyPermission: () => false,
             updateStoreLogo: () => undefined, updateStoreSlug: () => undefined,
+            storeSettings: signal({}), updateStoreSettings: () => undefined,
           },
         },
       ],
@@ -468,6 +472,45 @@ describe('Configuración · editores de General', () => {
     await store.save();
     const saved = (sent[0]['panel_ui'] as Record<string, unknown>)['STORE_ADMIN'];
     expect(saved).toEqual({ restaurant_ops: false, customers: false });
+  });
+
+  it('el orden de los módulos va en el mismo «Guardar cambios» y, si falla, no se pierde', async () => {
+    const { fixture } = await open(ModulesEditor);
+    const http = TestBed.inject(HttpTestingController);
+    const list = fixture.debugElement.query(By.directive(PanelUiModulesEditorComponent));
+    const first = () =>
+      (fixture.nativeElement as HTMLElement).querySelector('app-panel-cards .cards app-module-card .name')!.textContent;
+    const recommended = () =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="recommended-order"] button')!;
+    expect(first()).toBe('Panel Principal');
+    expect(recommended().disabled).toBeTrue();
+
+    list.triggerEventHandler('orderChange', { module: null, keys: ['products', ...RECOMMENDED_KEYS.filter((key) => key !== 'products')] });
+    await settle(fixture);
+    expect(first()).toBe('Productos');
+    expect(drafts().dirty()).toBeTrue();
+
+    const failed = drafts().save();
+    http.expectOne((request) => request.url.endsWith('/store/settings/panel-order')).flush({ success: false, message: 'x' });
+    expect(await failed).toBeFalse();
+    await settle(fixture);
+    expect(first()).toBe('Productos');
+    expect(drafts().dirty()).toBeTrue();
+
+    const saved = drafts().save();
+    const request = http.expectOne((candidate) => candidate.url.endsWith('/store/settings/panel-order'));
+    expect(request.request.body.modules[0]).toBe('products');
+    expect(request.request.body.submodules).toEqual({});
+    request.flush({ success: true, data: { panel_order: { STORE_ADMIN: request.request.body } } });
+    expect(await saved).toBeTrue();
+    expect(drafts().dirty()).toBeFalse();
+    expect(sent).toEqual([]);
+
+    await settle(fixture);
+    recommended().click();
+    await settle(fixture);
+    expect(first()).toBe('Panel Principal');
+    expect(drafts().dirty()).toBeTrue();
   });
 
   it('cambiar el tipo de tienda avisa qué sale del menú; el guardado no avisa', async () => {
