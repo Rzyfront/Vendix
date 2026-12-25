@@ -159,14 +159,38 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       expect(failures.recordSkip).not.toHaveBeenCalled();
     });
 
-    it('sin medio de pago: DR caja, como el resto del motor', async () => {
-      const { service, create } = buildSpied({ creditSalePosted: true });
+    it.each([null, undefined, '  '])(
+      'sin medio de pago (%p): DR caja con aviso en la bandeja, nunca en silencio',
+      async (payment_method) => {
+        const { service, create, failures } = buildSpied({ creditSalePosted: true });
+
+        await service.onArPaymentRegistered({ ...baseEvent, payment_method });
+        await new Promise((r) => setImmediate(r));
+
+        expect(linesOf(create)[0]).toEqual(
+          expect.objectContaining({ account_code: '110505', debit_amount: 300000 }),
+        );
+        expect(failures.recordSkip).toHaveBeenCalledTimes(1);
+        expect(failures.recordSkip).toHaveBeenCalledWith(
+          expect.objectContaining({
+            cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+            organization_id: ORG,
+            store_id: STORE,
+            source_type: 'ar_payment.payment_method',
+            source_id: 900,
+            detail: expect.stringContaining('sin medio de pago'),
+          }),
+        );
+      },
+    );
+
+    it('un aviso que falla no impide el asiento del abono sin medio', async () => {
+      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+      failures.recordSkip.mockRejectedValue(new Error('bandeja caída'));
 
       await service.onArPaymentRegistered({ ...baseEvent, payment_method: null });
 
-      expect(linesOf(create)[0]).toEqual(
-        expect.objectContaining({ account_code: '110505', debit_amount: 300000 }),
-      );
+      expect(create).toHaveBeenCalledTimes(1);
     });
 
     // El cheque (opción de Cartera) no tiene llave propia en el motor: cae a

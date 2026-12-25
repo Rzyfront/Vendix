@@ -13495,8 +13495,11 @@ export class AutoEntryService {
    * sabe si entró dinero. Va a la transitoria con aviso para que el contador
    * lo clasifique (contrato §3), no a otra cuenta real.
    *
-   * Solo se arma cuando el asiento se va a crear: el aviso de medio no
-   * reconocido de `resolveCashBankKey` acompaña siempre al asiento.
+   * Sin medio (Vexi y flujos, donde es opcional): sigue en Caja, con aviso en
+   * la bandeja. `resolveCashBankKey` solo avisa de un medio no reconocido.
+   *
+   * Solo se arma cuando el asiento se va a crear: los avisos del medio
+   * acompañan siempre al asiento.
    */
   private async buildArPaymentEntry(
     data: {
@@ -13523,6 +13526,21 @@ export class AutoEntryService {
       source_type: 'ar_payment',
       source_id: data.ar_payment_id,
     });
+    if (!payment_method) {
+      void Promise.resolve(
+        this.entry_failure_service.recordSkip({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          source_type: fitNoticeType('ar_payment', '.payment_method'),
+          source_id: data.ar_payment_id,
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+          detail:
+            `el abono #${data.ar_payment_id} de la CxC #${data.ar_id} se registró sin medio de ` +
+            `pago; el dinero se asentó en Caja (${cash_bank_key}). Si entró a un banco, ` +
+            `reclasifica el asiento.`,
+        }),
+      ).catch(() => undefined);
+    }
     // El motor nunca busca al tercero: escribe nombre y NIT del snapshot del
     // evento (sin ellos la línea sale «-» y el auxiliar por tercero no lo agrupa).
     const customer_third_party: AutoEntryThirdParty = {
