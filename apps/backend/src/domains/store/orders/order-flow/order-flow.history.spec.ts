@@ -194,6 +194,7 @@ describe('OrderFlowService.payOrder — payment_registered / state_changed', () 
   it('delivered sin pago liquidado: registra payment_registered por tramo y NO un state_changed a finished', async () => {
     let paySeq = 500;
     const prismaMock: any = {
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       // `createLegPayments` corre dentro de `this.prisma.$transaction(async
       // (tx) => …)` (commit bb6ba552c); resolver con el MISMO `prismaMock`
@@ -335,7 +336,7 @@ describe('OrderFlowService.payOrder — payment_registered / state_changed', () 
       },
       // Real OrderHistoryService target: la ÚNICA forma de probar "NO
       // registra" es dejar correr la guarda real (fromState === toState).
-      order_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn().mockResolvedValue({ id: 1 }) },
     };
 
     const orderHistoryService = new OrderHistoryService({} as any);
@@ -599,6 +600,7 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
       invoices: ['findFirst'],
       ar_payments: ['findMany'],
     });
+    prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) } as any;
     // B16: la reversa de caja corre en la tx de cancelPayment; sin `sale` no hay nada que compensar.
     prismaMock.cash_register_movements = { findMany: jest.fn().mockResolvedValue([]) } as any;
     prismaMock.ar_payments?.findMany.mockResolvedValue([]);
@@ -917,6 +919,7 @@ describe('OrderFlowService.cancelPayment — D: el stock comprometido no bloquea
       ar_payments: ['findMany'],
       order_items: ['updateMany', 'update'],
     });
+    prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) } as any;
     // B16: la reversa de caja corre en la tx de cancelPayment; sin `sale` no hay nada que compensar.
     prismaMock.cash_register_movements = { findMany: jest.fn().mockResolvedValue([]) } as any;
     prismaMock.ar_payments?.findMany.mockResolvedValue([]);

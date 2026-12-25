@@ -313,6 +313,26 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     fixture.destroy();
   });
 
+  it('no vuelve a cobrar lo que la ruta condonó por no entregado', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    const order = {
+      grand_total: 130000,
+      written_off_amount: 30000,
+      payments: [{ id: 1, state: 'succeeded', amount: 30000 }, { id: 2, state: 'succeeded', amount: 70000 }],
+      refunds: [{ state: 'completed', amount: 30000, payment_id: 1, refund_items: [] }],
+    };
+    const show = (extra: object, remaining: number) => {
+      fixture.componentRef.setInput('remainingBalance', remaining);
+      fixture.componentRef.setInput('order', { ...order, ...extra } as never);
+      fixture.detectChanges();
+      return fixture.componentInstance.chargeAmount();
+    };
+    expect(show({}, 30000)).toBe(30000);
+    // Sin condonación, un saldo guardado viejo no baja lo que se cobra.
+    expect(show({ written_off_amount: 0 }, 30000)).toBe(60000);
+    fixture.destroy();
+  });
+
   it('no aplica el tope manual fuera del contexto manual', () => {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', false);

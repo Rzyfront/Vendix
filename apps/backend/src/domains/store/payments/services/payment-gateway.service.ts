@@ -198,7 +198,7 @@ export class PaymentGatewayService {
           });
         }).catch(async (error: unknown) => {
           await this.releaseUnrecordedCharge(
-            payment,
+            { ...payment, store_id: paymentData.storeId },
             paymentMethod.system_payment_method?.type,
             error,
           );
@@ -230,22 +230,39 @@ export class PaymentGatewayService {
    * cobrar otra vez. Monedero y pasarelas no se tocan: ese dinero ya se movió.
    */
   private async releaseUnrecordedCharge(
-    payment: { id: number; order_id: number; gateway_response?: unknown },
+    payment: { id: number; order_id: number; store_id: number; amount: unknown; gateway_response?: unknown },
     methodType: string | null | undefined,
     cause: unknown,
   ): Promise<void> {
     if (!['cash', 'card', 'bank_transfer'].includes(methodType ?? '')) return;
-    await this.prisma.payments
-      .updateMany({
-        where: { id: payment.id, state: 'pending' },
-        data: {
-          state: 'cancelled',
-          gateway_response: {
-            ...((payment.gateway_response as Prisma.JsonObject | null) ?? {}),
-            cancel_reason: cause instanceof VendixHttpException ? cause.errorCode : 'charge_not_recorded',
+    const reason = cause instanceof VendixHttpException ? cause.errorCode : 'charge_not_recorded';
+    await this.prisma
+      .$transaction(async (tx) => {
+        const { count } = await tx.payments.updateMany({
+          where: { id: payment.id, state: 'pending' },
+          data: {
+            state: 'cancelled',
+            gateway_response: {
+              ...((payment.gateway_response as Prisma.JsonObject | null) ?? {}),
+              cancel_reason: reason,
+            },
+            updated_at: new Date(),
           },
-          updated_at: new Date(),
-        },
+        });
+        if (count !== 1) return;
+        await this.orderHistory?.record(tx, {
+          orderId: payment.order_id,
+          storeId: payment.store_id,
+          type: 'payment_cancelled',
+          paymentId: payment.id,
+          amount: String(payment.amount),
+          // Lo lee una persona en el historial de la orden.
+          payload: {
+            reason: reason === ErrorCodes.CASH_SESSION_REQUIRED_001.code
+              ? 'La caja se cerró antes de registrar el cobro'
+              : 'El cobro no se pudo registrar',
+          },
+        });
       })
       .catch((error: unknown) =>
         this.logger.error(
@@ -1035,6 +1052,14 @@ export class PaymentGatewayService {
               },
             );
           }
+        }
+
+        // Two charges at once both passed the check made before the lock: the
+        // second one sees here the payment the first one left.
+        if (!(await this.validatorService.validatePaymentAmount(
+          paymentData.amount, paymentData.orderId, undefined, tx,
+        ))) {
+          throw new PaymentError(PaymentErrorCodes.INVALID_AMOUNT, 'Invalid payment amount');
         }
 
         return tx.payments.create({

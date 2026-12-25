@@ -9,7 +9,7 @@ import { PaymentValidatorService } from './services/payment-validator.service';
  */
 type Row = Record<string, any>;
 
-function build(input: { order?: Row; payments?: Row[]; refunds?: Row[]; abonos?: number[]; method?: string } = {}) {
+function build(input: { order?: Row; payments?: Row[]; refunds?: Row[]; writeOffs?: number[]; abonos?: number[]; method?: string } = {}) {
   let db = {
     order: {
       id: 1, store_id: 3, state: 'created', payment_form: '1', currency: 'COP', grand_total: 100000,
@@ -53,13 +53,21 @@ function build(input: { order?: Row; payments?: Row[]; refunds?: Row[]; abonos?:
       })),
     },
     stores: { findUnique: jest.fn(async () => ({ id: 3 })) },
+    order_events: { findMany: jest.fn(async () => (input.writeOffs ?? []).map((amount) => ({ amount }))) },
     accounts_receivable: { findMany: jest.fn(async () => []) },
     ar_payments: { findMany: jest.fn(async () => (input.abonos ?? []).map((amount) => ({ amount }))) },
     order_installments: { findMany: jest.fn(async () => []), update: jest.fn() },
     $queryRaw: jest.fn(async () => [{ id: 1, state: db.order.state }]),
   };
   // Si algo falla adentro, nada de lo escrito queda.
-  prisma.$transaction = jest.fn(async (run: any) => {
+  // Los pagos toman el candado del pedido: las transacciones van una tras otra.
+  let last: Promise<unknown> = Promise.resolve();
+  prisma.$transaction = jest.fn((run: any) => {
+    const next = last.then(() => transaction(run));
+    last = next.catch(() => undefined);
+    return next;
+  });
+  const transaction = async (run: any) => {
     const before = structuredClone(db);
     try {
       return await run(prisma);
@@ -67,9 +75,10 @@ function build(input: { order?: Row; payments?: Row[]; refunds?: Row[]; abonos?:
       db = before;
       throw error;
     }
-  });
+  };
+  const record = jest.fn();
   const gateway = new PaymentGatewayService(
-    prisma as any, new PaymentValidatorService(prisma as any), {} as any, undefined, { record: jest.fn() } as any,
+    prisma as any, new PaymentValidatorService(prisma as any), {} as any, undefined, { record } as any,
   );
   gateway.registerProcessor(input.method ?? 'cash', {
     isEnabled: () => true,
@@ -86,6 +95,7 @@ function build(input: { order?: Row; payments?: Row[]; refunds?: Row[]; abonos?:
     get order() { return db.order; },
     get payments() { return db.payments; },
     getActiveSession,
+    record,
     recordSale: service.movementsService.recordSaleMovement as jest.Mock,
     charge: (amount: number, onSucceeded = service.counterSaleOptions().onSucceeded) => gateway.processPayment(
       { orderId: 1, storeId: 3, storePaymentMethodId: 8, amount, currency: 'COP', idempotencyKey: 'k' } as any,
@@ -101,14 +111,17 @@ afterEach(() => jest.restoreAllMocks());
 
 describe('Abono cobrado por mostrador: el saldo del pedido baja (vexr-1)', () => {
   it.each([
-    ['contado', {}, 40000, 40000, 60000],
-    ['contraentrega', { state: 'shipped', remaining_balance: 100000 }, 40000, 40000, 60000],
-    ['con propina y envío en el total', { grand_total: 115000, tip_amount: 5000, shipping_cost: 10000 }, 40000, 40000, 75000],
-    ['pagado completo', {}, 100000, 100000, 0],
+    ['contado', {}, 40000, 40000, 60000, []],
+    ['contraentrega', { state: 'shipped', remaining_balance: 100000 }, 40000, 40000, 60000, []],
+    ['con propina y envío en el total', { grand_total: 115000, tip_amount: 5000, shipping_cost: 10000 }, 40000, 40000, 75000, []],
+    ['pagado completo', {}, 100000, 100000, 0, []],
     // La ruta condonó 30.000 que no entregó: siguen sin cobrarse.
-    ['ruta «solo lo entregado»', { state: 'delivered', remaining_balance: 70000 }, 40000, 40000, 30000],
-  ])('%s', async (_name, order, amount, total_paid, remaining_balance) => {
-    const h = build({ order });
+    ['ruta «solo lo entregado»', { state: 'delivered', remaining_balance: 70000 }, 40000, 40000, 30000, [30000]],
+    // El saldo guardado quedó atrás: el total subió al asignar el envío.
+    ['pedido por WhatsApp con envío asignado después', { grand_total: 110000, remaining_balance: 100000 }, 40000, 40000, 70000, []],
+    ['envío asignado y ruta «solo lo entregado»', { state: 'delivered', grand_total: 110000, remaining_balance: 70000 }, 40000, 40000, 40000, [30000]],
+  ] as Array<[string, Row, number, number, number, number[]]>)('%s', async (_name, order, amount, total_paid, remaining_balance, writeOffs) => {
+    const h = build({ order, writeOffs });
     await h.charge(amount);
     expect(h.order).toMatchObject({ total_paid, remaining_balance });
     expect(h.recordSale).toHaveBeenCalledTimes(1);
@@ -121,6 +134,37 @@ describe('Abono cobrado por mostrador: el saldo del pedido baja (vexr-1)', () =>
     expect(h.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
     await expect(h.charge(30001)).rejects.toBeDefined();
     expect(h.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+  });
+
+  it('mesa con consumo después del abono: el segundo abono no borra lo consumido', async () => {
+    const h = build();
+    await h.charge(40000);
+    h.order.grand_total = 150000;
+    await h.charge(60000);
+    expect(h.order).toMatchObject({ total_paid: 100000, remaining_balance: 50000 });
+  });
+
+  it('no recibe lo que la ruta condonó', async () => {
+    const h = build({ order: { state: 'delivered', remaining_balance: 70000 }, writeOffs: [30000] });
+    await expect(h.charge(100000)).rejects.toBeDefined();
+    expect(h.payments).toEqual([]);
+    await h.charge(70000);
+    expect(h.order).toMatchObject({ total_paid: 70000, remaining_balance: 0 });
+  });
+
+  it('dos cobros del mismo saldo a la vez: entra uno solo', async () => {
+    const h = build();
+    const results = await Promise.allSettled([h.charge(100000), h.charge(100000)]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(h.payments).toHaveLength(1);
+  });
+
+  // La tienda en línea deja un pago pendiente por el total: ese pedido se cobra con
+  // «Pagar», no con un abono de mostrador.
+  it('contraentrega de la tienda en línea: el pago pendiente ocupa el saldo', async () => {
+    const h = build({ order: { remaining_balance: 100000 }, payments: [{ state: 'pending', amount: 100000 }] });
+    await expect(h.charge(40000)).rejects.toBeDefined();
+    expect(h.order).toMatchObject({ remaining_balance: 100000 });
   });
 
   it('a crédito cuenta también lo abonado en Cartera', async () => {
@@ -155,6 +199,10 @@ describe('La caja se cierra durante la venta (pre-vex-flujo)', () => {
       { state: 'cancelled', gateway_response: { cancel_reason: 'CASH_SESSION_REQUIRED_001' } },
     ]);
     expect(h.order).toMatchObject({ state: 'created', total_paid: 0 });
+    // El historial explica el pago anulado.
+    expect(h.record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      orderId: 1, storeId: 3, type: 'payment_cancelled', paymentId: 1, payload: { reason: 'La caja se cerró antes de registrar el cobro' },
+    }));
 
     await h.charge(100000);
     expect(h.payments.map((row) => row.state)).toEqual(['cancelled', 'succeeded']);

@@ -28,6 +28,7 @@ import { OrganizationPrismaService } from '../../../prisma/services/organization
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
+import { lockStoreSettings } from '../../../common/utils/store-settings-lock.util';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import {
   StoreSlugAvailability,
@@ -677,7 +678,7 @@ export class SettingsService {
         // `notifications` (low stock switch, days, hours) under the same row
         // lock. The section is rebuilt from the row as it is now, plus only
         // the keys this PATCH sends, so a save made meanwhile is kept.
-        await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${store_id} FOR UPDATE`;
+        await lockStoreSettings(tx, store_id);
         const fresh = await tx.store_settings.findUnique({
           where: { store_id },
           select: { settings: true },
@@ -1635,7 +1636,7 @@ export class SettingsService {
     changes: Partial<NonNullable<StoreSettings['branding']>>,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx: any) => {
-      await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
+      await lockStoreSettings(tx, storeId);
       const row = await tx.store_settings.findUnique({ where: { store_id: storeId } });
       const current = mergeStoreSettingsWithDefaults(row?.settings);
       const settings = {
@@ -2108,11 +2109,6 @@ export class SettingsService {
       nextFiscalData,
     );
 
-    const updatedSettings: StoreSettings = {
-      ...currentSettings,
-      fiscal_data: nextFiscalData as StoreSettings['fiscal_data'],
-    };
-
     // C7e: NIT anterior = JSON (par nit/tax_id) o, si no había, la columna,
     // leído ANTES de que la proyección la reescriba.
     let previousNit: string | null | undefined = pickIdentityNit(
@@ -2131,6 +2127,13 @@ export class SettingsService {
     }
 
     await this.prisma.$transaction(async (tx: any) => {
+      // Solo cambia los datos fiscales, sobre lo guardado ahora por otras pantallas.
+      await lockStoreSettings(tx, store_id);
+      const fresh = await tx.store_settings.findUnique({ where: { store_id } });
+      const updatedSettings: StoreSettings = {
+        ...mergeStoreSettingsWithDefaults(fresh?.settings),
+        fiscal_data: nextFiscalData as StoreSettings['fiscal_data'],
+      };
       await tx.store_settings.upsert({
         where: { store_id },
         update: {

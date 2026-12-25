@@ -81,6 +81,7 @@ describe('PaymentValidatorService', () => {
 
   beforeEach(async () => {
     const mockPrismaService = {
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       orders: {
         findUnique: jest.fn(),
       },

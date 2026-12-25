@@ -31,7 +31,7 @@ import { Order } from '../../interfaces/order.interface';
 import { ServiceStationsService, type SessionCharge } from '../../../reservations/components/service-stations/service-stations.service';
 import { heldDepositApplicable, sessionPaidLines } from '../../../reservations/components/service-stations/session-page/utils/session-pre-bill.util';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
-import { paidTowardSale, sumPendingOnlineAbonos } from '../../utils/order-settlement.util';
+import { forgivenByRoute, paidTowardSale, sumPendingOnlineAbonos } from '../../utils/order-settlement.util';
 import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -356,10 +356,13 @@ export class OrderPaymentModalComponent {
     // QUI-1360: with money still in force (another charge was voided) only the rest is
     // charged. The balance also knows what was given back before delivery.
     const settled = paidTowardSale(order);
+    const forgiven = forgivenByRoute(order, grandTotal - settled, this.remainingBalance());
     const owed =
-      settled > 0 && this.remainingBalance() > 0
-        ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
-        : grandTotal;
+      forgiven > 0
+        ? grandTotal - settled - forgiven
+        : settled > 0 && this.remainingBalance() > 0
+          ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
+          : grandTotal;
     return held > 0 ? Math.max(0, Math.round((owed - held) * 100) / 100) : Math.round(owed * 100) / 100;
   });
 

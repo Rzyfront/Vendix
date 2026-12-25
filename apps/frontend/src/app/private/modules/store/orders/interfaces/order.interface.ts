@@ -245,6 +245,8 @@ export interface Order {
    * el backend con la misma regla del filtro «Sin pagar».
    */
   pending_balance?: number;
+  /** Detalle: lo que una ruta condonó por no entregado (`grand_total` no baja). */
+  written_off_amount?: number;
   /** Presentation-only badge derived from state + completed refund coverage. */
   list_state?: OrderState | 'partially_refunded';
   /**

@@ -1,8 +1,8 @@
-import type { Prisma, payments_state_enum } from '@prisma/client';
+import { Prisma, type payments_state_enum } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
-import { getPaidTowardSale, returnedCharges, type getSettledOrderAmount } from '../services/payment-validator.service';
+import { forgivenByRoute, getPaidTowardSale, returnedCharges, type getSettledOrderAmount } from '../services/payment-validator.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { creditMoneyCents, fromCents, toCents } from './credit-payment-legs.util';
 
@@ -220,8 +220,9 @@ export function assertWithinCreditBalance(
  * (interest and forgiven installments included), not the order total.
  *
  * `received`: the payment just settled, when the order may come from a route that
- * wrote off what it did not deliver. A stored balance below what was owed is kept
- * and only goes down by that payment; recomputing it would charge the write-off.
+ * wrote off what it did not deliver: that part stays out (`forgivenByRoute`). Any
+ * other stored balance below what is owed fell behind a total that grew
+ * (shipping assigned, more products at the table) and is recomputed.
  */
 export async function syncOrderBalanceFromPayments(
   tx: Prisma.TransactionClient,
@@ -290,9 +291,11 @@ export async function syncOrderBalanceFromPayments(
     }
   }
   let remaining = Math.round(Math.max(owed - totalPaid, 0) * 100) / 100;
-  const stored = toCents(order.remaining_balance);
-  if (!isCredit && received > 0 && stored > 0 && stored < toCents(remaining) + toCents(received)) {
-    remaining = fromCents(Math.max(stored - toCents(received), 0));
+  if (!isCredit && received > 0) {
+    // The stored balance does not count this payment yet.
+    const owedBefore = new Prisma.Decimal(owed).minus(totalPaid).plus(received);
+    const forgiven = await forgivenByRoute(tx, { ...order, payments }, owedBefore);
+    remaining = fromCents(Math.max(toCents(remaining) - toCents(forgiven), 0));
   }
   await tx.orders.update({
     where: { id: orderId },

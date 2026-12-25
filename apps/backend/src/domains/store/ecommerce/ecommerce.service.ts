@@ -1,4 +1,6 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { lockStoreSettings } from '../../../common/utils/store-settings-lock.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   EcommerceSettingsDto,
@@ -144,8 +146,25 @@ export class EcommerceService {
     };
   }
 
-  private async findStoreSettings(store_id: number) {
-    return this.prisma.store_settings.findFirst({
+  /** Swaps only `ecommerce` in, over what the other screens have saved by now. */
+  private async saveEcommerce(store_id: number, ecommerce: EcommerceSettings) {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await this.findStoreSettings(store_id, tx);
+      const settings = { ...mergeStoreSettingsWithDefaults(row?.settings), ecommerce } as any;
+      await tx.store_settings.upsert({
+        where: { store_id },
+        update: { settings, updated_at: new Date() },
+        create: { store_id, settings },
+      });
+    });
+  }
+
+  private async findStoreSettings(
+    store_id: number,
+    client: Pick<Prisma.TransactionClient, 'store_settings'> | StorePrismaService = this.prisma,
+  ) {
+    return (client as Prisma.TransactionClient).store_settings.findFirst({
       where: { store_id },
     });
   }
@@ -364,27 +383,7 @@ export class EcommerceService {
       },
     } as EcommerceSettings;
 
-    const settingsPayload = {
-      ...currentSettings,
-      ecommerce: updatedEcommerce,
-    };
-
-    if (storeSettings) {
-      await this.prisma.store_settings.updateMany({
-        where: { store_id },
-        data: {
-          settings: settingsPayload as any,
-          updated_at: new Date(),
-        },
-      });
-    } else {
-      await this.prisma.store_settings.create({
-        data: {
-          store_id,
-          settings: settingsPayload as any,
-        },
-      });
-    }
+    await this.saveEcommerce(store_id, updatedEcommerce);
 
     return {
       ecommerceUrl,
@@ -455,24 +454,9 @@ export class EcommerceService {
     }
     const preparedEcommerce = draft.ecommerce;
 
-    // Save to store_settings.settings.ecommerce (single source of truth)
-    const updatedSettings = {
-      ...draft.settings,
-      // Keep store branding unchanged (no sync from ecommerce)
-      ecommerce: preparedEcommerce,
-    };
-
-    await this.prisma.store_settings.upsert({
-      where: { store_id },
-      update: {
-        settings: updatedSettings as any,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id,
-        settings: updatedSettings as any,
-      },
-    });
+    // Save to store_settings.settings.ecommerce (single source of truth). The store
+    // branding stays unchanged (no sync from ecommerce).
+    await this.saveEcommerce(store_id, preparedEcommerce);
 
     // Ensure ecommerce domain exists (for hostname only, no config duplication)
     let domain = await this.prisma.domain_settings.findFirst({
@@ -584,22 +568,7 @@ export class EcommerceService {
     } as EcommerceSettings;
 
     // 3. Persist the full settings object with only ecommerce swapped in.
-    const updatedSettings = {
-      ...currentSettings,
-      ecommerce: updatedEcommerce,
-    };
-
-    await this.prisma.store_settings.upsert({
-      where: { store_id },
-      update: {
-        settings: updatedSettings as any,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id,
-        settings: updatedSettings as any,
-      },
-    });
+    await this.saveEcommerce(store_id, updatedEcommerce);
 
     return updatedEcommerce;
   }
@@ -613,27 +582,30 @@ export class EcommerceService {
     const store_id = RequestContextService.getStoreId();
     if (!store_id) throw new Error('Store ID not found in context');
 
-    const row = await this.findStoreSettings(store_id);
-    // The stored JSON as it is, so no default is written along with the change.
-    const stored = this.isRecord(row?.settings)
-      ? row.settings
-      : { ...mergeStoreSettingsWithDefaults(null) };
-    const ecommerce = deepMergeSettings(
-      this.isRecord(stored.ecommerce) ? stored.ecommerce : { enabled: false },
-      JSON.parse(JSON.stringify(dto)),
-    );
-    const settings = { ...stored, ecommerce } as any;
+    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await this.findStoreSettings(store_id, tx);
+      // The stored JSON as it is, so no default is written along with the change.
+      const stored = this.isRecord(row?.settings)
+        ? row.settings
+        : { ...mergeStoreSettingsWithDefaults(null) };
+      const ecommerce = deepMergeSettings(
+        this.isRecord(stored.ecommerce) ? stored.ecommerce : { enabled: false },
+        JSON.parse(JSON.stringify(dto)),
+      );
+      const settings = { ...stored, ecommerce } as any;
 
-    if (row) {
-      await this.prisma.store_settings.updateMany({
-        where: { store_id },
-        data: { settings, updated_at: new Date() },
-      });
-    } else {
-      await this.prisma.store_settings.create({ data: { store_id, settings } });
-    }
+      if (row) {
+        await tx.store_settings.updateMany({
+          where: { store_id },
+          data: { settings, updated_at: new Date() },
+        });
+      } else {
+        await tx.store_settings.create({ data: { store_id, settings } });
+      }
 
-    return ecommerce;
+      return ecommerce;
+    });
   }
 
   /**

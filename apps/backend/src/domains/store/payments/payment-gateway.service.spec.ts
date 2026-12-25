@@ -52,6 +52,7 @@ describe('PaymentGatewayService', () => {
 
   beforeEach(async () => {
     const mockPrismaService = {
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       payments: {
         create: jest.fn(),
         update: jest.fn(),
@@ -555,6 +556,7 @@ describe('PaymentGatewayService', () => {
         store_payment_methods: ['findFirst', 'findUnique'],
         stores: ['findUnique'],
       });
+      prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) } as any;
 
       prismaMock.store_payment_methods.findFirst.mockResolvedValue(
         paymentMethodRow,

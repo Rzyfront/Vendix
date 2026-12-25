@@ -218,6 +218,7 @@ import {
   type CancellationRefundOutcome,
 } from './services/refund-flow.service';
 import {
+  forgivenByRoute,
   getPaidTowardSale,
   getSettledOrderAmount,
   isOrderFullyPaid,
@@ -2812,7 +2813,16 @@ export class OrderFlowService {
     const completedRefunds = await this.completedRefundsOf(this.prisma, order);
     const settledAmount = getPaidTowardSale({ ...order, refunds: completedRefunds })
       .plus(heldDepositToApply);
-    if (isOrderFullyPaid({ ...order, refunds: completedRefunds }, settledAmount)) {
+    // Lo que la ruta condonó por no entregado no se cobra: se paga el mismo saldo
+    // que muestran el detalle y Vex.
+    const owedAmount = new Prisma.Decimal(order.grand_total).minus(settledAmount);
+    const forgivenAmount = ['shipped', 'delivered', 'finished'].includes(preClaimState ?? '')
+      ? await forgivenByRoute(this.prisma, { ...order, refunds: completedRefunds }, owedAmount)
+      : new Prisma.Decimal(0);
+    if (
+      isOrderFullyPaid({ ...order, refunds: completedRefunds }, settledAmount) ||
+      (forgivenAmount.gt(0) && owedAmount.minus(forgivenAmount).lte(0.01))
+    ) {
       if (preClaimState && preClaimState !== 'draft') {
         await this.prisma.orders.updateMany({
           where: { id: orderId, state: 'processing' },
@@ -3157,8 +3167,8 @@ export class OrderFlowService {
     // Existing partial abonos remain valid; charge only the outstanding
     // balance, including any tip just persisted above.
     const amountToCharge = new Prisma.Decimal(order.grand_total)
-      .minus(settledAmount).toNumber();
-    const paidBalance = new Prisma.Decimal(order.grand_total).toNumber();
+      .minus(settledAmount).minus(forgivenAmount).toNumber();
+    const paidBalance = new Prisma.Decimal(order.grand_total).minus(forgivenAmount).toNumber();
     const settledBalanceMetadata = {
       total_paid: paidBalance,
       remaining_balance: 0,
@@ -5529,10 +5539,14 @@ export class OrderFlowService {
               freshOrder.remaining_balance,
             )
           : new Prisma.Decimal(freshOrder.grand_total).minus(removedTip);
+      // Anular el cobro no vuelve a cobrar lo que la ruta condonó.
+      const forgiven = freshIsFulfilledCancel
+        ? await forgivenByRoute(tx, { ...freshOrder, payments: [] }, owed.minus(stillPaid))
+        : new Prisma.Decimal(0);
       const unpaidTotals = {
         ...tipTotals,
         total_paid: stillPaid,
-        remaining_balance: Prisma.Decimal.max(owed.minus(stillPaid), 0),
+        remaining_balance: Prisma.Decimal.max(owed.minus(stillPaid).minus(forgiven), 0),
       };
       if (creditPaid) {
         await this.restoreInstallmentsAfterVoid(

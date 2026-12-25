@@ -164,6 +164,37 @@ export function getCommittedAmount(
     );
 }
 
+/**
+ * What a route forgave because it was not delivered (`balance_adjusted`) and is
+ * still out of `owed`, the balance of the sale before that. `grand_total` never
+ * went down, so only the event tells it from a stored balance that merely fell
+ * behind a total that grew. Never more than the gap with the stored balance: when
+ * that one already owes the money again, nothing is forgiven twice. Credit sales
+ * keep their own debt.
+ */
+export async function forgivenByRoute(
+  client: Pick<Prisma.TransactionClient, 'order_events'>,
+  order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'> & {
+    id: number;
+    payment_form?: string | null;
+    remaining_balance?: MonetaryValue | null;
+  },
+  owed: Prisma.Decimal,
+): Promise<Prisma.Decimal> {
+  const none = new Prisma.Decimal(0);
+  if (order.payment_form === '2' || owed.lte(0)) return none;
+  const events = await client.order_events.findMany({
+    where: { order_id: order.id, event_type: 'balance_adjusted' },
+    select: { amount: true },
+  });
+  const writtenOff = events.reduce((sum, event) => sum.plus(event.amount ?? 0), none);
+  const onRecord = Prisma.Decimal.max(
+    order.remaining_balance ?? 0,
+    Prisma.Decimal.min(getReturnedChargesAmount(order), owed),
+  );
+  return Prisma.Decimal.max(Prisma.Decimal.min(writtenOff, owed.minus(onRecord)), 0);
+}
+
 /** `paid`: only when the caller counts money that is not in `payments` yet. */
 export function isOrderFullyPaid(
   order: OrderSettlementSnapshot,
@@ -300,9 +331,12 @@ export class PaymentValidatorService {
     amount: number,
     orderId: number,
     excludedPaymentId?: number,
+    /** Checks again inside the transaction that holds the order lock. */
+    tx?: Prisma.TransactionClient,
   ): Promise<boolean> {
+    const client = (tx ?? this.prisma) as Prisma.TransactionClient;
     try {
-      const order = await this.prisma.orders.findUnique({
+      const order = await client.orders.findUnique({
         where: { id: orderId },
         include: {
           payments: {
@@ -324,12 +358,16 @@ export class PaymentValidatorService {
         return false;
       }
 
+      const owed = new Prisma.Decimal(order.grand_total).minus(getPaidTowardSale(order));
       const remainingAmount = new Prisma.Decimal(order.grand_total)
         .minus(getCommittedAmount(order))
+        .minus(await forgivenByRoute(client, order, owed))
         .toNumber();
 
       return amount > 0 && amount <= remainingAmount;
     } catch (error) {
+      // Inside a transaction the failure is the caller's (it may have to retry).
+      if (tx) throw error;
       return false;
     }
   }

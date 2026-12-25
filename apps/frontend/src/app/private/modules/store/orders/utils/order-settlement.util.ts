@@ -138,6 +138,21 @@ export function paidTowardSale(order: PaidOrder | null | undefined): number {
   );
 }
 
+/**
+ * Lo que la ruta condonó y sigue sin deberse. Espejo de `forgivenByRoute` del
+ * servidor: `owed` es el total menos lo pagado y `remaining` el saldo guardado.
+ */
+export function forgivenByRoute(
+  order: (PaidOrder & Partial<Pick<Order, 'written_off_amount'>>) | null | undefined,
+  owed: number,
+  remaining: number,
+): number {
+  const onRecord = Math.max(remaining, Math.min(returnedChargesAmount(order), owed));
+  return round2(
+    Math.max(Math.min(toFiniteNumber(order?.written_off_amount) ?? 0, owed - onRecord), 0),
+  );
+}
+
 export type SufferedWithholdingType = 'retefuente' | 'reteiva' | 'reteica';
 
 export const WITHHOLDING_TYPE_LABELS: Readonly<

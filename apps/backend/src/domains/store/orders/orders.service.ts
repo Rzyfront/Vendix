@@ -2499,7 +2499,12 @@ export class OrdersService {
           },
         },
         // QUI-1311 — orden anterior o nueva cuando una vaciada con dinero siguió en otra.
-        order_events: ORDER_LINK_EVENTS,
+        // Y lo que una ruta condonó por no entregado (`balance_adjusted`).
+        order_events: {
+          ...ORDER_LINK_EVENTS,
+          where: { event_type: { in: [ORDER_LINK_EVENTS.where.event_type, 'balance_adjusted'] } },
+          select: { ...ORDER_LINK_EVENTS.select, event_type: true, amount: true },
+        },
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
         // + horario para el aviso de programación del detalle.
         fulfillment_schedule: {
@@ -2885,6 +2890,10 @@ export class OrdersService {
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
+      // La ventana de cobro no pide lo que la ruta condonó.
+      written_off_amount: (order.order_events ?? [])
+        .filter((event) => event.event_type === 'balance_adjusted')
+        .reduce((sum, event) => sum + Number(event.amount ?? 0), 0),
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.
