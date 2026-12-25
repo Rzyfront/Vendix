@@ -12,7 +12,7 @@ import {
 
 export type PracticedWithholdingLine = WithholdingLine & { name: string | null };
 
-type PracticedConcept = LinkableConcept & {
+export type PracticedConcept = LinkableConcept & {
   id: number;
   code: string;
   name: string;

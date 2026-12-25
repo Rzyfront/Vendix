@@ -1,3 +1,4 @@
+import { PracticedConcept } from '../../withholding-tax/practiced-withholding-lines';
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
@@ -73,7 +74,7 @@ export class SupportDocumentsService {
         select: { settings: true },
       }),
     ]);
-    const effective = await applyOfficialWithholding(
+    const effective = await applyOfficialWithholding<PracticedConcept>(
       this.prisma.withoutScope(),
       concepts,
       date,

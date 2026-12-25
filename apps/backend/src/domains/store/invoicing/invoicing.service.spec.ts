@@ -380,6 +380,55 @@ describe('InvoicingService support adjustment notes', () => {
       });
       expect(generator.generateNextNumber).not.toHaveBeenCalled();
     });
+
+    describe('corregir un rechazado', () => {
+      const rejected = {
+        ...original,
+        status: 'rejected',
+        supplier_id: supplier.id,
+        issue_date: new Date('2026-06-09T00:00:00.000Z'),
+        invoice_items: [],
+        invoice_taxes: [],
+      };
+      const setup = (claimed: number) => {
+        const { service, prisma, generator } = createService();
+        prisma.invoices.findFirst.mockResolvedValue(rejected);
+        prisma.invoices.updateMany = jest.fn().mockResolvedValue({ count: claimed });
+        prisma.invoices.update = jest.fn().mockResolvedValue(rejected);
+        const correct = (options?: { correct_support?: boolean }) =>
+          RequestContextService.run(requestContext, () =>
+            service.update(100, { notes: 'corregido' } as any, options),
+          );
+        return { prisma, generator, correct };
+      };
+
+      it('conserva el número y descarta el PDF anterior', async () => {
+        const { prisma, generator, correct } = setup(1);
+        await correct({ correct_support: true });
+        expect(prisma.invoices.updateMany).toHaveBeenCalledWith({
+          where: { id: 100, status: 'rejected' },
+          data: expect.objectContaining({ pdf_url: null }),
+        });
+        expect(prisma.invoices.update.mock.calls[0][0].data.invoice_number).toBeUndefined();
+        expect(generator.generateNextNumber).not.toHaveBeenCalled();
+      });
+
+      it('no pisa el documento si cambió mientras se corregía', async () => {
+        const { prisma, correct } = setup(0);
+        await expect(correct({ correct_support: true })).rejects.toMatchObject({
+          errorCode: 'INVOICING_REJECTED_CORRECTION_001',
+        });
+        expect(prisma.invoices.update).not.toHaveBeenCalled();
+      });
+
+      it('la edición normal sigue sin tocar un rechazado', async () => {
+        const { prisma, correct } = setup(1);
+        await expect(correct()).rejects.toMatchObject({
+          errorCode: 'INVOICING_REJECTED_CORRECTION_001',
+        });
+        expect(prisma.invoices.update).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('findAll retry_status', () => {

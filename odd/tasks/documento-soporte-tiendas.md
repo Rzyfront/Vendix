@@ -31,9 +31,13 @@ sin salir de Vendix ni rehacer cuentas a mano.
 
 ## Tasks
 
-- [ ] T1 Servidor: retenciones declaradas, cuenta del gasto, adjunto, faltantes del proveedor
-- [ ] T2 Servidor: «en proceso», corregir, nota de ajuste que resta, PDF de la nota, aviso de declaración
-- [ ] T3 Pantallas: alta, detalle, corrección, ajuste
-- [ ] T4 Specs, PR y reporte
+- [x] T1 Servidor: retenciones declaradas, cuenta del gasto, adjunto, faltantes del proveedor
+- [x] T2 Servidor: «en proceso», corregir, nota de ajuste que resta, PDF de la nota, aviso de declaración
+- [x] T3 Pantallas: alta, detalle, corrección, ajuste
+- [x] T4 Specs, PR y reporte
 
 ## Log
+
+- 2026-12-24: servidor, pantallas y specs terminados. develop unido sin conflictos (#2152, QUI-1377).
+- La primera pasada de specs encontró que el reenvío guardaba los datos del proveedor antes de comprobar el plazo de 48 h. Ahora solo los guarda si el reenvío sigue.
+- Specs del servidor del cambio: 23 archivos, 535 pruebas en verde. Tipos del módulo de facturación en verde. Las pruebas y la compilación de pantalla las corre GitHub.
