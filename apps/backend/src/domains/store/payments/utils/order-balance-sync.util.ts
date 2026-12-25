@@ -20,7 +20,7 @@ type SalePayment = Parameters<typeof creditMoneyCents>[0] &
  */
 const GIVEN_BACK_KEY = 'given_back_amount';
 
-const givenBackCents = (payment: { gateway_response?: unknown }): number =>
+export const givenBackCents = (payment: { gateway_response?: unknown }): number =>
   toCents((payment.gateway_response as Record<string, unknown> | null | undefined)?.[GIVEN_BACK_KEY]);
 
 /** Settled payments, without the online money left to reconcile. */
@@ -226,7 +226,9 @@ const CREDIT_SOURCES = ['credit_sale', 'order'];
 const receivablesOf = (tx: Prisma.TransactionClient, order: { id: number; store_id: number }) =>
   tx.accounts_receivable.findMany({
     where: { store_id: order.store_id, source_type: { in: CREDIT_SOURCES }, source_id: order.id },
-    select: { id: true, paid_amount: true, balance: true, cancelled_amount: true, due_date: true },
+    select: {
+      id: true, status: true, paid_amount: true, balance: true, cancelled_amount: true, due_date: true,
+    },
     orderBy: { id: 'asc' },
   });
 
@@ -272,27 +274,11 @@ async function reopenCreditDebt(
       },
     });
   }
-  let left = cents;
-  for (const row of (await receivablesOf(tx, order)).reverse()) {
-    const part = Math.min(left, toCents(row.paid_amount));
-    if (part <= 0) continue;
-    left -= part;
-    const stillPaid = toCents(row.paid_amount) - part;
-    await tx.accounts_receivable.update({
-      where: { id: row.id },
-      data: {
-        paid_amount: fromCents(stillPaid),
-        balance: fromCents(toCents(row.balance) + part),
-        status: row.due_date < new Date() ? 'overdue' : stillPaid > 0 ? 'partial' : 'open',
-        updated_at: new Date(),
-      },
-    });
-  }
   const installments = await tx.order_installments.findMany({
     where: { order_id: order.id, amount_paid: { gt: 0 } },
     orderBy: { installment_number: 'desc' },
   });
-  left = cents;
+  let left = cents;
   for (const row of installments) {
     const part = Math.min(left, toCents(row.amount_paid));
     if (part <= 0) break;
@@ -305,6 +291,33 @@ async function reopenCreditDebt(
         remaining_balance: fromCents(toCents(row.remaining_balance) + part),
         state: row.due_date < new Date() ? 'overdue' : stillPaid > 0 ? 'partial' : 'pending',
         paid_at: null,
+      },
+    });
+  }
+  // La cuenta vence con la primera cuota que vuelve a deberse.
+  const next = await tx.order_installments.findFirst({
+    where: { order_id: order.id, state: { in: ['pending', 'partial', 'overdue'] } },
+    orderBy: { installment_number: 'asc' },
+    select: { due_date: true },
+  });
+  left = cents;
+  for (const row of (await receivablesOf(tx, order)).reverse()) {
+    const part = Math.min(left, toCents(row.paid_amount));
+    if (part <= 0) continue;
+    left -= part;
+    const stillPaid = toCents(row.paid_amount) - part;
+    const due_date = next?.due_date ?? row.due_date;
+    await tx.accounts_receivable.update({
+      where: { id: row.id },
+      data: {
+        paid_amount: fromCents(stillPaid),
+        balance: fromCents(toCents(row.balance) + part),
+        due_date,
+        // Una cuenta castigada sigue castigada: su saldo ya se llevó a gasto.
+        ...(row.status === 'written_off'
+          ? {}
+          : { status: due_date < new Date() ? 'overdue' : stillPaid > 0 ? 'partial' : 'open' }),
+        updated_at: new Date(),
       },
     });
   }
@@ -330,7 +343,7 @@ export async function forgiveCreditDebt(
       data: {
         cancelled_amount: fromCents(toCents(row.cancelled_amount) + part),
         balance: fromCents(balance),
-        ...(balance === 0 ? { status: 'paid' } : {}),
+        ...(balance === 0 && row.status !== 'written_off' ? { status: 'paid' } : {}),
         updated_at: new Date(),
       },
     });
@@ -432,7 +445,7 @@ export async function creditPaidAmount(
     const settled = mirrors
       .filter((row) => row.payment_id === payment.id)
       .reduce((total, row) => total + toCents(row.amount), 0);
-    return sum + Math.max(settled - creditSettledCents([payment]), 0);
+    return sum + Math.max(settled - creditSettledCents([payment]) - givenBackCents(payment), 0);
   }, 0);
   return fromCents(
     creditSettledCents(order.payments) + withheld + (await receivableAbonosCents(client, order)),

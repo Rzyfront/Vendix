@@ -866,6 +866,27 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.events('payment.voided').map((e: any) => [e.payment_id, e.amount])).toEqual([[502, 60000]]);
     });
 
+    it.each([[true], [false]])('QUI-1397: lo devuelto que el cliente volvió a deber no cuenta como abonado (en cartera: %s)', async (mirrored) => {
+      const h = build({ state: 'delivered' });
+      await h.pay({ store_payment_method_id: CASH, amount: 50000 });
+      await h.pay({ store_payment_method_id: TRANSFER, amount: 10000 });
+      h.openReceivable();
+      // Del primer abono se devolvieron 20.000 que «lo sigue debiendo»: pagado 40.000, debe 60.000.
+      Object.assign(h.db().payments[0], {
+        state: 'partially_refunded', gateway_response: { given_back_amount: 20000 },
+      });
+      Object.assign(h.db().order, { total_paid: 40000, remaining_balance: 60000, state: 'delivered' });
+      Object.assign(h.db().installments[0], { amount_paid: 40000, remaining_balance: 10000, state: 'partial' });
+      Object.assign(h.db().installments[1], { amount_paid: 0, remaining_balance: 50000, state: 'pending' });
+      Object.assign(cartera(h), { paid_amount: 40000, balance: 60000, status: 'partial' });
+      if (!mirrored) h.db().arPayments.shift();
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 30000, remaining_balance: 70000 });
+      expect(cuotas(h)).toEqual([[30000, 20000, 'partial'], [0, 50000, 'pending']]);
+      expect(cartera(h)).toMatchObject({ paid_amount: 30000, balance: 70000 });
+    });
+
     it('un pago con reembolso parcial que no está en la cartera sigue contando en la orden', async () => {
       const h = build({ state: 'delivered' });
       h.db().installments.forEach((i: any) => { i.remaining_balance = 40000; });

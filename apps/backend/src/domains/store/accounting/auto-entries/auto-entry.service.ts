@@ -29,10 +29,14 @@ import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/da
 import { isLineClosed } from '../../orders/shared/emptied-order.util';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import {
+  type Cents,
   type ReturnedChargeSale,
   type ReturnedSaleParts,
+  UNTYPED,
   closingSale,
+  partsOf,
   readReturnedCharge,
+  total as totalOfParts,
 } from '../../payments/utils/returned-charge-parts.util';
 import { proportionalShippingTaxCents } from '../../shipping/utils/shipping-tax.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
@@ -11038,7 +11042,8 @@ export class AutoEntryService {
       organization_id: number;
       store_id?: number;
       user_id?: number;
-      before: ReturnedSaleParts;
+      /** `null`: that refund did not save it; it is read from its own entry. */
+      before: ReturnedSaleParts | null;
       after: ReturnedSaleParts;
     },
     transaction: Prisma.TransactionClient,
@@ -11050,7 +11055,13 @@ export class AutoEntryService {
         [{ source_type: 'refund.completed', ids: [refund_id] }],
         transaction,
       );
-      if (!refund) throw new Error(`La devolución #${refund_id} todavía no tiene su asiento`);
+      if (!refund) {
+        throw new Error(
+          data.before
+            ? `La devolución #${refund_id} todavía no tiene su asiento`
+            : `La devolución #${refund_id} quedó como descuento, pero es anterior y no tiene asiento ni desglose. Registra a mano la salida del dinero y la rebaja de la venta con su impuesto.`,
+        );
+      }
       const receivable = refund.lines.find(
         (line) => line.description === RETURNED_COLLECTION_LINE,
       );
@@ -11060,7 +11071,7 @@ export class AutoEntryService {
       );
       const undone: ReturnedSaleParts = receivable
         ? { amount: tip_amount, subtotal: 0, tax_amount: 0, tax_breakdown: [], shipping: 0, tip_amount }
-        : data.before;
+        : (data.before ?? this.saleUndoneBy(refund_id, refund.lines, tip_amount, data.after.amount));
       const change = closingSale({
         ...data.after, payment_id: 0, left_debt: false, correction: undone,
       });
@@ -11107,6 +11118,38 @@ export class AutoEntryService {
         transaction,
       );
     });
+  }
+
+  /**
+   * What the entry of an old refund took out of the sale, when the refund did not save
+   * it. If the entry does not explain the whole refund, nothing is guessed: a person
+   * reviews it.
+   */
+  private saleUndoneBy(
+    refund_id: number,
+    entry_lines: readonly { description: string; debit_amount: number; credit_amount: number }[],
+    tip_amount: number,
+    amount: number,
+  ): ReturnedSaleParts {
+    const cents: Cents = { subtotal: 0, tip: Number(toCents(tip_amount)) };
+    for (const line of entry_lines) {
+      const undone = saleReversalLine(line);
+      if (!undone) continue;
+      const component = reversalComponent(undone.label);
+      const key =
+        component === 'base'
+          ? 'subtotal'
+          : undone.label === REFUND_TAX_LINE
+            ? UNTYPED
+            : component;
+      cents[key] = (cents[key] ?? 0) + Number(undone.cents);
+    }
+    if (totalOfParts(cents) !== Number(toCents(amount)) || Object.values(cents).some((value) => value < 0)) {
+      throw new Error(
+        `El asiento de la devolución #${refund_id} no explica todo lo devuelto. Registra a mano la rebaja de la venta con su impuesto.`,
+      );
+    }
+    return partsOf(cents);
   }
 
   /** DR of the sale a discount takes out: products, shipping, tip and typed taxes. */

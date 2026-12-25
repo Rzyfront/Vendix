@@ -34,9 +34,10 @@ export interface ManualRefundDeliveryPayload {
   returned_charge?: ReturnedChargeSale;
   /**
    * QUI-1397 — esa devolución ya se había asentado como deuda y alguien la dejó como
-   * descuento después. No mueve dinero: solo pasa de `before` a `after`.
+   * descuento después. No mueve dinero: solo pasa de `before` a `after`. `before: null`:
+   * una devolución vieja que no guardó su desglose; se lee de su asiento.
    */
-  discounted?: { before: ReturnedChargeSale; after: ReturnedChargeSale };
+  discounted?: { before: ReturnedChargeSale | null; after: ReturnedChargeSale };
 }
 
 /**

@@ -446,7 +446,7 @@ function build(sold: Sale = SALE) {
   }
 
   return {
-    total, order, invoice, pay, service, gateway, processor, emitter, answer, wallet, cash_register, autoEntry, settled,
+    total, order, invoice, pay, problems, service, gateway, processor, emitter, answer, wallet, cash_register, autoEntry, settled,
     rows: (name: string) => list(name),
     refund: async (amount: number, order_effect: Effect | undefined, extra: Row = {}) => {
       const result = await service.refund(
@@ -706,6 +706,29 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
     }
   });
 
+  it('si el descuento ya no cabe cuando responde la pasarela, queda debiendo y se dice', async () => {
+    const h = build({ ...SALE, shipping: 30000 });
+    await h.pay({ amount: 130000, method: 'stripe' });
+    h.processor.refundPayment.mockImplementationOnce(async (_id: string, amount?: number) => {
+      h.rows('order_items')[0].refunded_amount = 90000;
+      return { success: true, status: 'succeeded', refundId: 're_1', amount: amount ?? 0, gatewayResponse: { id: 're' } };
+    });
+    expect(await h.refund(20000, 'discount')).toMatchObject({ pending: false, left_owed: true });
+    expect(h.rows('refunds')[0].order_effect).toBe('owed');
+    expect(h.seen()).toEqual({ total: 130000, paid: 110000, owed: 20000 });
+  });
+
+  it('guarda el impuesto que bajó, para que la declaración lo reste en su período', async () => {
+    const h = build(MIXED);
+    await h.pay({ amount: h.total });
+    const before = cents(h.order().tax_amount);
+    await h.refund(15000, 'discount');
+    const taxes: { tax_type: string; tax_rate: number; tax_amount: number }[] =
+      h.rows('refunds')[0].gateway_response.discounted_taxes;
+    expect(taxes.map((row) => [row.tax_type, row.tax_rate])).toEqual([['iva', 0.19], ['inc', 0.08]]);
+    expect(taxes.reduce((sum, row) => sum + cents(row.tax_amount), 0)).toBe(before - cents(h.order().tax_amount));
+  });
+
   it('contra entrega: el cobro pendiente pide lo que el pedido debe ahora', async () => {
     for (const [effect, asks] of [['owed', 60000], ['discount', 40000]] as [Effect, number][]) {
       const h = build({ ...SALE, state: 'shipped' });
@@ -776,6 +799,34 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       expect(receivable(h).balance).toBe(40000);
     });
 
+    it('una cuenta castigada sigue castigada, con cualquiera de las dos', async () => {
+      for (const [effect, balance] of [['owed', 60000], ['discount', 40000]] as [Effect, number][]) {
+        const h = await credit();
+        receivable(h).status = 'written_off';
+        await h.refund(20000, effect);
+        expect(receivable(h)).toMatchObject({ status: 'written_off', balance });
+        expect(h.order().remaining_balance).toBe(balance);
+      }
+    });
+
+    it('la cuenta vence con la primera cuota que vuelve a deberse', async () => {
+      const h = await credit();
+      const past = new Date(Date.now() - 86_400_000);
+      h.rows('order_installments')[0].due_date = past;
+      await h.refund(20000, 'owed');
+      expect(receivable(h)).toMatchObject({ due_date: past, status: 'overdue' });
+    });
+
+    it('un abono posterior de otra cuota no impide dejarla como descuento', async () => {
+      const h = await credit();
+      await h.refund(20000, 'owed');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await h.pay({ amount: 10000, method: 'stripe' });
+      await h.mark();
+      expect(h.order()).toMatchObject({ grand_total: 80000, remaining_balance: 30000 });
+      expect(receivable(h).balance).toBe(30000);
+    });
+
     it('la que quedó debiendo se puede dejar después como descuento', async () => {
       const h = await credit();
       await h.refund(20000, 'owed');
@@ -794,7 +845,7 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       await h.refund(20000, 'owed');
       if (invoiced) expect(h.balance().cartera).toBe(20000);
       expect((await h.service.getOptions(ORDER)).debts).toEqual([{ refund_id: 900, amount: 20000, blocked_reason: null }]);
-      expect(await h.mark()).toEqual({ refund_id: 900, discount: 20000 });
+      expect(await h.mark()).toEqual({ refund_id: 900, discount: 20000, accounting_review: false });
       expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
       expect(h.balance()).toEqual({ dinero: 80000, venta: -67226.89, iva: -12773.11 });
       expect(h.processor.refundPayment).toHaveBeenCalledTimes(1);
@@ -826,6 +877,40 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
         await expect(h.mark()).rejects.toMatchObject({ errorCode: ErrorCodes.REF_ORDER_EFFECT_PAID_001.code });
         expect(h.order().grand_total).toBe(100000);
       }
+    });
+
+    /** Una devolución de antes: no guardó su desglose. */
+    const withoutSplit = (h: Harness) => {
+      delete h.rows('refunds')[0].gateway_response.returned_charge;
+      h.rows('refunds')[0].order_effect = null;
+    };
+
+    it('una vieja sin desglose pero con su asiento: contabilidad baja igual que el pedido', async () => {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      await h.refund(20000, 'owed');
+      withoutSplit(h);
+      expect(await h.mark()).toEqual({ refund_id: 900, discount: 20000, accounting_review: false });
+      expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+      expect(h.balance()).toEqual({ dinero: 80000, venta: -67226.89, iva: -12773.11 });
+      booksMatchOrder(h);
+    });
+
+    it('una vieja sin desglose ni asiento: queda pendiente para contabilidad y se avisa', async () => {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      const books = h.balance();
+      await h.refund(20000, 'owed');
+      withoutSplit(h);
+      const entries = h.rows('accounting_entries');
+      entries.splice(entries.findIndex((entry) => entry.source_type === 'refund.completed'), 1);
+      expect(await h.service.markAsDiscount(ORDER, 900, 'Se lo perdoné', USER.id)).toMatchObject({
+        discount: 20000, accounting_review: true,
+      });
+      expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+      expect(h.balance()).toEqual(books);
+      expect(h.rows('accounting_entry_failures').filter((row) => !row.resolved_at)).toHaveLength(1);
+      expect(h.problems.splice(0)[0].message).toContain('Registra a mano');
     });
 
     it('dos personas a la vez: se rebaja una sola vez', async () => {

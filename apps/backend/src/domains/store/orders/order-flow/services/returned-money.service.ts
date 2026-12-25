@@ -246,12 +246,12 @@ export class ReturnedMoneyService {
         actorUserId: user_id,
         payload: { refund_id: refundId, reason, later: true },
       });
-      const { cents, before, after } = forgiven;
-      if (!before || !after) return { cents, delivery_id: null, order };
+      const { cents, before } = forgiven;
       const payload: ManualRefundDeliveryPayload = {
         version: 1, refund_id: refundId, order_id: orderId, organization_id,
         store_id: order.store_id, user_id, payout_channel: 'gateway', prior_refund_ids: [],
-        discounted: { before, after },
+        // Sin desglose guardado, el asiento se arma con el de esa devolución (o queda por revisar).
+        discounted: { before, after: forgiven.after ?? forgiven.sale },
       };
       const row = await tx.accounting_entry_failures.create({
         data: {
@@ -265,20 +265,26 @@ export class ReturnedMoneyService {
         },
         select: { id: true },
       });
-      return { cents, delivery_id: row.id, order };
+      return { cents, delivery_id: row.id, split: before != null, order };
     }, { timeout: 20_000, maxWait: 5_000 });
 
     // El descuento ya quedó: un asiento que falle se reintenta solo.
-    if (result.delivery_id != null) {
-      await this.delivery.deliver(result.delivery_id).catch((error: unknown) =>
-        this.logger.error(`Refund #${refundId}: discount entry pending: ${error}`));
-    }
+    let posted = true;
+    await this.delivery.deliver(result.delivery_id).catch((error: unknown) => {
+      posted = false;
+      this.logger.error(`Refund #${refundId}: discount entry pending: ${error}`);
+    });
     const event: RefundDiscountedEvent = {
       refund_id: refundId, order_id: orderId, store_id: result.order.store_id,
       organization_id: result.order.stores.organization_id,
     };
     this.events.emit(REFUND_DISCOUNTED_EVENT, event);
-    return { refund_id: refundId, discount: fromCents(result.cents) };
+    return {
+      refund_id: refundId,
+      discount: fromCents(result.cents),
+      // Una devolución vieja sin asiento ni desglose no se arregla sola: la revisa contabilidad.
+      accounting_review: !posted && !result.split,
+    };
   }
 
   private debtBlock(sale: ReturnedMoneyOrder, debt: { cents: number; paid_again: boolean }) {
@@ -512,6 +518,21 @@ export class ReturnedMoneyService {
       },
       user,
     );
-    return { pending: !success, message: success ? null : message };
+    if (!success) return { pending: true, message };
+    if (dto.order_effect !== 'discount') return { pending: false, message: null };
+    // El pedido pudo cambiar mientras la pasarela respondía (`applyOrderEffect`).
+    const saved = await this.prisma.refunds.findFirst({
+      where: { payment_id: payment.id, state: 'completed' },
+      orderBy: { id: 'desc' },
+      select: { order_effect: true },
+    });
+    const left_owed = saved?.order_effect === 'owed';
+    return {
+      pending: false,
+      left_owed,
+      message: left_owed
+        ? 'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.'
+        : null,
+    };
   }
 }

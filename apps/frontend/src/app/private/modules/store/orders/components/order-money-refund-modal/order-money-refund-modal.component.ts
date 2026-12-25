@@ -58,8 +58,17 @@ export interface MoneyRefundDebt {
   amount: number;
 }
 
-/** Cómo quedó: `pending` = la pasarela todavía no confirma. */
-export type MoneyRefundOutcome = 'done' | 'pending' | 'discounted';
+/**
+ * Cómo quedó. `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya
+ * no cabía y el cliente lo sigue debiendo. `accounting_review`: quedó como descuento,
+ * pero contabilidad debe registrarlo a mano.
+ */
+export type MoneyRefundOutcome =
+  | 'done'
+  | 'pending'
+  | 'discounted'
+  | 'left_owed'
+  | 'accounting_review';
 
 /**
  * QUI-1397 — devolver dinero sin que vuelva el producto. La persona elige si el
@@ -454,7 +463,7 @@ export class OrderMoneyRefundModalComponent {
     if (debt) {
       this.run(
         this.orders.markRefundAsDiscount(String(orderId), debt.refund_id, this.reason().trim()),
-        () => 'discounted',
+        (result) => (result?.accounting_review ? 'accounting_review' : 'discounted'),
       );
       return;
     }
@@ -467,7 +476,7 @@ export class OrderMoneyRefundModalComponent {
         reason: this.reason().trim(),
         expected_paid: this.preview()!.now.paid,
       }),
-      (result) => (result?.pending ? 'pending' : 'done'),
+      (result) => (result?.pending ? 'pending' : result?.left_owed ? 'left_owed' : 'done'),
     );
   }
 

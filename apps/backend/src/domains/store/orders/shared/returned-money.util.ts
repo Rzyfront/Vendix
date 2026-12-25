@@ -19,6 +19,8 @@ import {
 import { forgiveCreditDebt } from '../../payments/utils/order-balance-sync.util';
 import {
   type Cents,
+  DISCOUNTED_TAXES_KEY,
+  type DiscountedTax,
   RETURNED_CHARGE_KEY,
   type ReturnedChargeSale,
   UNTYPED,
@@ -66,6 +68,8 @@ export interface DiscountPlan {
   discount_change: number;
   /** Venta que sale del pedido, para contabilidad. */
   sale: Cents;
+  /** Impuesto que baja en cada fila guardada, para la declaración de IVA. */
+  taxes: DiscountedTax[];
 }
 
 /** Productos del pedido que todavía se pueden rebajar, en centavos. */
@@ -104,6 +108,7 @@ export function planReturnedMoneyDiscount(
 
   let sale: Cents = { subtotal: 0 };
   let tax_change = 0;
+  const dropped: DiscountedTax[] = [];
   const planned = lines.map(({ item, line, gross }, index) => {
     const rows = item.order_item_taxes ?? [];
     const target = gross - shares[index];
@@ -145,6 +150,15 @@ export function planReturnedMoneyDiscount(
       }, {});
       return total(cents_of) === sum ? cents_of : { [UNTYPED]: sum };
     };
+    rows.forEach((row, k) => {
+      const change = toCents(row.tax_amount) - (taxes[k] ?? 0);
+      if (change === 0) return;
+      dropped.push({
+        tax_type: (row.tax_type as string | null | undefined) ?? null,
+        tax_rate: Number(row.tax_rate ?? 0),
+        tax_amount: fromCents(change),
+      });
+    });
     sale = plus(sale, { subtotal: toCents(line.base) - base });
     sale = plus(sale, plus(typed(before, tax_before), typed(taxes, tax_total), -1));
     return {
@@ -169,6 +183,7 @@ export function planReturnedMoneyDiscount(
     // total = subtotal + impuesto + envío + propina − descuento.
     discount_change: fromCents(tax_change + cents),
     sale,
+    taxes: dropped,
   };
 }
 
@@ -265,7 +280,8 @@ export function returnedMoneyDebt(
   const owed = owedNowCents(order);
   const byBalance = Math.max(sum(debts) - owed, 0);
   const since = refund.processed_at ?? refund.created_at;
-  const received = order.payments
+  // A crédito, un abono posterior puede ser de otra cuota: solo decide el saldo.
+  const received = order.payment_form === '2' ? 0 : order.payments
     .filter((payment) => RECEIVED.includes(payment.state))
     .filter((payment) => {
       const at = payment.paid_at ?? payment.created_at;
@@ -320,6 +336,8 @@ export interface ForgivenMoney {
   before: ReturnedChargeSale | null;
   /** Lo que ahora devolvió, con `left_debt: false`. */
   after: ReturnedChargeSale | null;
+  /** Lo que el descuento sacó del pedido, aunque la devolución no guardara su desglose. */
+  sale: ReturnedChargeSale;
 }
 
 /**
@@ -382,19 +400,22 @@ export async function forgiveReturnedMoney(
       order_effect_reason: params.reason,
       order_effect_by_user_id: params.user_id,
       order_effect_at: new Date(),
-      ...(after
-        ? {
-            gateway_response: {
-              ...(saved as Prisma.JsonObject),
-              [RETURNED_CHARGE_KEY]: after,
-              [REFUND_TIP_KEY]: after.tip_amount,
-            } as unknown as Prisma.InputJsonObject,
-          }
-        : {}),
+      gateway_response: {
+        ...(saved && typeof saved === 'object' && !Array.isArray(saved)
+          ? (saved as Prisma.JsonObject)
+          : saved == null
+            ? {}
+            : { message: saved }),
+        [DISCOUNTED_TAXES_KEY]: plan.taxes,
+        ...(after ? { [RETURNED_CHARGE_KEY]: after, [REFUND_TIP_KEY]: after.tip_amount } : {}),
+      } as unknown as Prisma.InputJsonObject,
       updated_at: new Date(),
     },
   });
-  return { cents, before, after };
+  const sale: ReturnedChargeSale = {
+    ...partsOf(plan.sale), payment_id: refund.payment_id ?? 0, left_debt: false,
+  };
+  return { cents, before, after, sale };
 }
 
 /** Total, pagado y saldo del pedido con cada opción, antes de confirmar. */

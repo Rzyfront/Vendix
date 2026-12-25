@@ -1579,6 +1579,10 @@ export class SessionsService {
             coupon_code: true,
             order_number: true,
             state: true,
+            refunds: {
+              where: { state: 'completed', order_discount_amount: { gt: 0 } },
+              select: { order_discount_amount: true },
+            },
           },
         })
       : [];
@@ -1795,7 +1799,12 @@ export class SessionsService {
         );
       }
       // Un cobro anulado ya no paga la orden (ni su propina).
-      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0);
+      // Lo devuelto que quedó como descuento tampoco: ya salió del total (QUI-1397).
+      const discounted_c = (o.refunds ?? []).reduce(
+        (sum: number, row: any) => sum + toCents(row.order_discount_amount),
+        0,
+      );
+      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0) - discounted_c;
       if (paid_c < total_c) {
         sales_match = false;
         integrity_notes.push(

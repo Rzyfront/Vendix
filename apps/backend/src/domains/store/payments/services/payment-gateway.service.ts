@@ -61,7 +61,7 @@ import {
   REFUND_TIP_KEY,
   UNBOOKED_REFUND_KEY,
 } from '../../accounting/auto-entries/manual-refund-accounting.util';
-import { RETURNED_CHARGE_KEY } from '../utils/returned-charge-parts.util';
+import { DISCOUNTED_TAXES_KEY, RETURNED_CHARGE_KEY } from '../utils/returned-charge-parts.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import type { ChargeLineTaxes } from '../interfaces/charge-line-taxes.interface';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -1546,7 +1546,7 @@ export class PaymentGatewayService {
           const row = await db.refunds.findFirst({ where, select: { gateway_response: true } });
           const saved = (row?.gateway_response ?? {}) as Prisma.JsonObject;
           const kept = Object.fromEntries(
-            [RETURNED_CHARGE_KEY, REFUND_TIP_KEY, UNBOOKED_REFUND_KEY]
+            [RETURNED_CHARGE_KEY, DISCOUNTED_TAXES_KEY, REFUND_TIP_KEY, UNBOOKED_REFUND_KEY]
               .filter((key) => key in saved)
               .map((key) => [key, saved[key]]),
           );

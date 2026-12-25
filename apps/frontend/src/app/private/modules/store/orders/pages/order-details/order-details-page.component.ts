@@ -6419,6 +6419,14 @@ export class OrderDetailsPageComponent {
       this.toastService.warning(
         'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
       );
+    } else if (outcome === 'left_owed') {
+      this.toastService.warning(
+        'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.',
+      );
+    } else if (outcome === 'accounting_review') {
+      this.toastService.warning(
+        'La devolución quedó como descuento, pero es antigua y no tiene su asiento contable. Pide a contabilidad que la registre.',
+      );
     } else {
       this.toastService.success(
         outcome === 'discounted' ? 'La devolución quedó como descuento' : 'Dinero devuelto',

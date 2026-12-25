@@ -926,11 +926,11 @@ export class StoreOrdersService {
     );
   }
 
-  /** `pending`: la pasarela todavía no confirma. */
+  /** `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya no cabía. */
   refundMoney(
     orderId: string,
     dto: CreateMoneyRefundRequest,
-  ): Observable<{ pending?: boolean; message?: string | null }> {
+  ): Observable<{ pending?: boolean; left_owed?: boolean; message?: string | null }> {
     return this.unwrap(
       this.http.post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/refund/money`, dto),
     );
@@ -940,7 +940,7 @@ export class StoreOrdersService {
     orderId: string,
     refundId: number,
     reason: string,
-  ): Observable<{ refund_id: number; discount: number }> {
+  ): Observable<{ refund_id: number; discount: number; accounting_review?: boolean }> {
     return this.unwrap(
       this.http.patch<any>(
         `${this.apiUrl}/store/orders/${orderId}/flow/refunds/${refundId}/discount`,

@@ -675,6 +675,8 @@ describe('FinancialAnalyticsService', () => {
         .map((call: unknown[]) => sqlOf(call))
         .find((s: string) => /AS cancelled_amount/.test(s));
       expect(sql).toContain('oi.cancelled_at IS NOT NULL');
+      // QUI-1397: lo que quedó como descuento ya bajó el total de la orden.
+      expect(sql).toContain('COALESCE(line.amount, 0) + COALESCE(r.order_discount_amount, 0)');
       expect(sql).toContain('o.store_id =');
       expect(sql).toContain('r.created_at >=');
     });

@@ -1429,12 +1429,14 @@ export class FinancialAnalyticsService {
 
   /**
    * Refunded money whose sale is ALREADY OUT of the period's order totals, so
-   * subtracting it again would count it twice. Two cases:
+   * subtracting it again would count it twice. Three cases:
    *
    * - CANCELLED lines (refund before delivery): the line left the order's
    *   subtotal, tax and `grand_total`, while `refunds` keeps the full amount.
    *   SQL twin of `refundedOnCancelledLines`. Its freight is NOT here:
    *   `shipping_cost` is never lowered on an order that is still a sale.
+   * - Money returned that stayed as a DISCOUNT (QUI-1397): it already lowered
+   *   `grand_total`. Its refund carries no subtotal nor tax, so only `amount` counts.
    * - CANCELLED orders (QUI-1311, a refunded order can be cancelled): absent
    *   from {@link REVENUE_STATES}, so the whole refund counts, freight included.
    *
@@ -1457,7 +1459,7 @@ export class FinancialAnalyticsService {
     >`
       SELECT
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN r.amount
-          ELSE COALESCE(line.amount, 0) END), 0) AS cancelled_amount,
+          ELSE COALESCE(line.amount, 0) + COALESCE(r.order_discount_amount, 0) END), 0) AS cancelled_amount,
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.subtotal_refund, 0)
           ELSE COALESCE(line.amount, 0) - COALESCE(line.tax, 0) END), 0) AS cancelled_subtotal,
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.tax_refund, 0)

@@ -206,4 +206,25 @@ describe('OrderMoneyRefundModalComponent — QUI-1397', () => {
     expect(api.refundMoney).not.toHaveBeenCalled();
     expect(outcomes).toEqual(['discounted']);
   });
+
+  it('avisa si una devolución vieja queda pendiente de contabilidad', () => {
+    api.markRefundAsDiscount.and.returnValue(
+      of({ refund_id: 9, discount: 20000, accounting_review: true }),
+    );
+    const modal = open({ refund_id: 9, amount: 20000 });
+    modal.reason.set('Se lo perdoné');
+    modal.submit();
+    expect(outcomes).toEqual(['accounting_review']);
+  });
+
+  it('avisa si el descuento ya no cabía y el cliente lo sigue debiendo', () => {
+    api.refundMoney.and.returnValue(of({ pending: false, left_owed: true }));
+    const modal = open();
+    type('20000');
+    modal.method.set('cash');
+    modal.orderEffect.set('discount');
+    modal.reason.set('Demora');
+    modal.submit();
+    expect(outcomes).toEqual(['left_owed']);
+  });
 });

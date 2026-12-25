@@ -920,6 +920,8 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     type RefundInput = {
       date: string; tax: number; base?: number; items?: any[]; created?: string;
       state?: string; shipping?: number; amount?: number;
+      /** Fecha en que quedó como descuento: bajó 3.800 de IVA y 500 de INC. */
+      discounted?: string;
     };
 
     /** Borrador del bimestre que termina en `period_month` para una sola venta y sus devoluciones. */
@@ -940,6 +942,14 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         tax_refund: refund.tax, subtotal_refund: refund.base ?? refund.tax / 0.19, refund_items: refund.items ?? [],
         shipping_refund: refund.shipping ?? 0,
         amount: refund.amount ?? (refund.base ?? refund.tax / 0.19) + refund.tax + (refund.shipping ?? 0),
+        ...(refund.discounted
+          ? {
+              order_discount_amount: refund.amount, order_effect_at: new Date(refund.discounted),
+              gateway_response: { discounted_taxes: [
+                { tax_type: 'iva', tax_rate: 0.19, tax_amount: 3800 }, { tax_type: 'inc', tax_rate: 0.08, tax_amount: 500 },
+              ] },
+            }
+          : {}),
       }));
       prisma.orders.findMany.mockImplementation(async ({ where, select }: any) =>
         matches(row, where) ? [project(row, select)] : []);
@@ -1007,6 +1017,47 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         { date: '2026-02-12', tax: 7000 }, { date: '2026-03-05', tax: 12000 },
       ]);
       expect(preview.totals.generated_tax_amount).toBe(12000);
+    });
+
+    describe('QUI-1397: dinero devuelto que quedó como descuento', () => {
+      const at = (date: string) => new Date(date);
+      /** 119.000 con 19.000 de IVA; 23.800 devueltos como descuento bajan 3.800. */
+      const months = async (input: { discounted: string; order?: any; refunds?: RefundInput[] }) => {
+        const order = {
+          ...sale('finished', '2026-02-10'), grand_total: 95200,
+          order_items: [{ cancelled_at: null, order_item_taxes: [{ tax_type: 'iva', tax_rate: 0.19, tax_amount: 15200 }] }],
+          ...input.order,
+        };
+        const out: any[] = [];
+        for (const period_month of [2, 4]) {
+          const refunds: RefundInput[] = [
+            { date: '2026-02-11', tax: 0, amount: 23800, discounted: input.discounted }, ...(input.refunds ?? []),
+          ];
+          out.push(await previewOf(order, refunds, period_month));
+        }
+        return out.map((preview) => [
+          Number(preview.totals.generated_tax_amount), Number(preview.totals.taxable_base_amount),
+        ]);
+      };
+
+      it('en otro período: la venta conserva su IVA y el descuento lo resta donde se dio', async () => {
+        expect(await months({ discounted: '2026-03-05' })).toEqual([[19000, 100000], [-3800, -20000]]);
+      });
+
+      it('en el mismo período: queda el IVA rebajado, una sola vez', async () => {
+        expect(await months({ discounted: '2026-02-20' })).toEqual([[15200, 80000], [0, 0]]);
+      });
+
+      it('antes de la fecha de la venta: ya se vendió por menos', async () => {
+        expect(await months({ discounted: '2026-02-20', order: { completed_at: at('2026-03-10') } }))
+          .toEqual([[0, 0], [15200, 80000]]);
+      });
+
+      it('y luego se devuelve el resto: entre los dos períodos queda en cero', async () => {
+        expect(await months({
+          discounted: '2026-03-05', order: { state: 'refunded' }, refunds: [{ date: '2026-03-20', tax: 15200 }],
+        })).toEqual([[19000, 100000], [-19000, -100000]]);
+      });
     });
 
     describe('venta cancelada: solo cuenta si alguna vez se reconoció', () => {

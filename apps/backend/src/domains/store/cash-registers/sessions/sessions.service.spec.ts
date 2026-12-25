@@ -2108,6 +2108,15 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(r.integrity.notes.join(' ')).toContain('ORD-1');
     });
 
+    it('QUI-1397: lo devuelto como descuento ya salió del total: sin aviso de exceso', async () => {
+      wire(base, [{ ...ord(1, 80000), refunds: [{ order_discount_amount: 20000 }] }]);
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([
+        { id: 40, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) },
+      ]);
+      const r = await service.getCloseReport(SESSION_ID);
+      expect(r.integrity).toEqual({ sales_match: true, notes: [] });
+    });
+
     it('un cobro anulado no cuenta como pagado: sin aviso de exceso, ni al volver a cobrar', async () => {
       const paid = { id: 40, type: 'sale', amount: 110000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) };
       const voided = { id: 41, type: 'refund', amount: 110000, payment_method: 'cash', reference: 'payment_cancelled', order_id: 1, session_id: SESSION_ID, created_at: T(15) };

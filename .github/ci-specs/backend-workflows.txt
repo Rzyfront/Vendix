@@ -258,6 +258,7 @@ src/domains/store/orders/order-history/item-price-override.util.spec.ts
 src/domains/store/orders/order-history/order-history.service.spec.ts
 src/domains/store/orders/orders-bulk.service.spec.ts
 src/domains/store/orders/orders.controller.spec.ts
+src/domains/store/orders/orders.coupon.spec.ts
 src/domains/store/orders/orders.editor-discount.spec.ts
 src/domains/store/orders/orders.service.lodging-timeline.spec.ts
 src/domains/store/orders/orders.service.seller.spec.ts

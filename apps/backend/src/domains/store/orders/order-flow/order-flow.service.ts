@@ -276,6 +276,7 @@ import {
 } from '../../payments/utils/credit-payment-legs.util';
 import {
   assertWithinCreditBalance,
+  givenBackCents,
   syncOrderBalanceFromPayments,
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
@@ -5200,15 +5201,23 @@ export class OrderFlowService {
         (row) => isHeld(row) && (row.payment_id == null || !voidedIds.includes(row.payment_id)),
       ),
     );
-    const looseCents = order.payments
-      .filter(
-        (payment) =>
-          ['captured', 'partially_refunded', 'refunded'].includes(payment.state) &&
-          !mirrored.has(payment.id),
-      )
-      .reduce((sum, payment) => sum + creditMoneyCents(payment), 0);
+    const loose = order.payments.filter(
+      (payment) =>
+        ['captured', 'partially_refunded', 'refunded'].includes(payment.state) &&
+        !mirrored.has(payment.id),
+    );
+    const looseCents = loose.reduce((sum, payment) => sum + creditMoneyCents(payment), 0);
+    // QUI-1397 — lo devuelto que el cliente volvió a deber ya no está abonado, y su
+    // fila en Cuentas por cobrar conserva el abono completo.
+    const counted = new Set([
+      ...loose.map((payment) => payment.id),
+      ...rows.filter((row) => isHeld(row)).map((row) => row.payment_id),
+    ]);
+    const givenBack = order.payments
+      .filter((payment) => counted.has(payment.id) && !voidedIds.includes(payment.id))
+      .reduce((sum, payment) => sum + givenBackCents(payment), 0);
     return {
-      total: new Prisma.Decimal(fromCents(mirroredCents + looseCents)),
+      total: new Prisma.Decimal(fromCents(mirroredCents + looseCents - givenBack)),
       receivableOnly: new Prisma.Decimal(
         fromCents(sumRows(rows.filter((row) => row.payment_id == null && isHeld(row)))),
       ),
