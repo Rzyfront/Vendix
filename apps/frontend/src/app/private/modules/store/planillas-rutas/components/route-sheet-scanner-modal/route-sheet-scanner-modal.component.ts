@@ -86,8 +86,14 @@ interface EditableStopDecision {
    * never collected: the collection fields are hidden and 0 is sent.
    */
   is_prepaid: boolean;
-  /** What is really owed on the stop (0 when prepaid). */
+  /**
+   * What is really owed on the stop (0 when prepaid), before the other rows of
+   * the same order: read it with `pendingFor`.
+   */
   pending_amount: number;
+  /** Order of the remisión and its balance, shared by all its rows. */
+  order_id: number | null;
+  order_balance: number | null;
   /** «Por cobrar con datáfono» (0 when it does not apply). */
   card_due_amount: number;
   // Editable fields
@@ -447,8 +453,8 @@ interface EditableStopDecision {
                       @if (itemsFor(stop).length > 0) {
                         <app-partial-delivery-editor
                           [items]="itemsFor(stop)"
-                          [pendingAmount]="stop.pending_amount"
-                          [isPrepaid]="stop.is_prepaid"
+                          [pendingAmount]="pendingFor(stop)"
+                          [isPrepaid]="owesNothing(stop)"
                           [cardDue]="stop.card_due_amount"
                           [isCredit]="isCreditStop(stop)"
                           (valueChange)="updatePartial(i, $event)"
@@ -481,8 +487,8 @@ interface EditableStopDecision {
                     </div>
                   }
 
-                  @if (isCollectable(stop)) {
-                    @if (stop.is_prepaid) {
+                  @if (receivesGoods(stop) && !stop.is_prepaid) {
+                    @if (owesNothing(stop)) {
                       <div class="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
                         <strong>Pagada.</strong> Esta orden ya está pagada: no hay nada que
                         cobrar, solo se confirma la entrega.
@@ -788,21 +794,61 @@ export class RouteSheetScannerModalComponent {
       .reduce((sum, s) => sum + (s.collected_amount || 0), 0),
   );
 
-  /** Delivered, not prepaid, resolved and not yet settled: the only rows with a collection. */
-  isCollectable(stop: EditableStopDecision): boolean {
+  /** Resolved, not yet settled and delivered (whole or in part). */
+  receivesGoods(stop: EditableStopDecision): boolean {
     return (
       stop.stop_id !== null &&
       !stop.already_settled &&
-      (stop.outcome === 'delivered' || stop.outcome === 'partial') &&
-      !stop.is_prepaid
+      (stop.outcome === 'delivered' || stop.outcome === 'partial')
     );
+  }
+
+  /** Delivered and with something owed: the only rows with a collection. */
+  isCollectable(stop: EditableStopDecision): boolean {
+    return this.receivesGoods(stop) && !this.owesNothing(stop);
+  }
+
+  /**
+   * What each row owes once the previous rows of the same order took their part
+   * of its balance, in the order they are confirmed (same rule as the backend).
+   * Without it, two remisiones of one order with an advance ask for too much.
+   */
+  private readonly pendingByRow = computed(() => {
+    const balances = new Map<number, number>();
+    const pending = new Map<EditableStopDecision, number>();
+    const cents = (value: number) => Math.round((value || 0) * 100);
+    for (const stop of this.keptStops()) {
+      if (stop.order_id === null || stop.order_balance === null) continue;
+      const balance = balances.get(stop.order_id) ?? cents(stop.order_balance);
+      const owed = Math.max(Math.min(cents(stop.pending_amount), balance), 0);
+      pending.set(stop, owed / 100);
+      if (!this.receivesGoods(stop)) continue;
+      const undelivered =
+        stop.outcome === 'partial' &&
+        stop.partial?.partial_collection_mode === 'delivered_only'
+          ? cents(stop.partial.undelivered_amount)
+          : 0;
+      // The undelivered value leaves the balance; the rest is collected here.
+      const collected = Math.max(owed - undelivered, 0);
+      balances.set(stop.order_id, Math.max(balance - undelivered - collected, 0));
+    }
+    return pending;
+  });
+
+  pendingFor(stop: EditableStopDecision): number {
+    return this.pendingByRow().get(stop) ?? stop.pending_amount;
+  }
+
+  /** Paid before the route, or by the previous rows of the same order. */
+  owesNothing(stop: EditableStopDecision): boolean {
+    return stop.is_prepaid || (stop.pending_amount > 0 && this.pendingFor(stop) <= 0);
   }
 
   /** What the row must collect: the editor's amount for a partial delivery. */
   owedFor(stop: EditableStopDecision): number {
     return stop.outcome === 'partial' && stop.partial
       ? stop.partial.expected_amount
-      : stop.pending_amount;
+      : this.pendingFor(stop);
   }
 
   /** Dispatch-note lines of the stop (from the route the modal received). */
@@ -1123,6 +1169,8 @@ export class RouteSheetScannerModalComponent {
       already_settled: alreadySettled,
       is_prepaid: isPrepaid,
       pending_amount: isPrepaid ? 0 : (s.current?.pending_amount ?? netTotal),
+      order_id: s.current?.order_id ?? null,
+      order_balance: s.current?.order_balance ?? null,
       card_due_amount: cardTerminalDue(s.current),
       // Delivery suggestion only: what the sheet does not mark as delivered
       // stays pending (rejecting/releasing needs a reason from the operator).
@@ -1194,7 +1242,7 @@ export class RouteSheetScannerModalComponent {
     const amountChanged = stop.partial?.expected_amount !== value.expected_amount;
     this.patchStop(
       index,
-      amountChanged && !stop.is_prepaid
+      amountChanged && !this.owesNothing(stop)
         ? { partial: value, collected_amount: value.expected_amount }
         : { partial: value },
     );

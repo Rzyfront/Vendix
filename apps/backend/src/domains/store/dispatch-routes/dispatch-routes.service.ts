@@ -40,13 +40,14 @@ import {
   overdueDispatchRoutesWhere,
   startOfStoreToday,
 } from './reminders/dispatch-route-overdue';
+import { isFinalRoute, withLiveRouteTotals } from './utils/release-note-stops';
 import {
   buildStopsData,
+  ROUTE_TOTALS_STOP_SELECT,
   computeRouteTotals,
   buildRouteReconciliation,
   deriveStopIsPrepaid,
   derivePendingAmount,
-  resolveIsPrepaid,
   RouteReconciliation,
   ReconciliationStopInput,
   RouteStopNoteInput,
@@ -708,7 +709,7 @@ export class DispatchRoutesService {
     ]);
 
     return {
-      data,
+      data: await withLiveRouteTotals(this.prisma, data),
       pagination: {
         total,
         page,
@@ -821,7 +822,19 @@ export class DispatchRoutesService {
       ...route,
       stops: stops_with_alias,
     });
-    return { ...route, stops: stops_with_alias, reconciliation };
+    return {
+      ...route,
+      // Open route: the header follows the live balance, like the
+      // reconciliation (QUI-1376). A finished one keeps what it saved.
+      ...(isFinalRoute(route.status)
+        ? {}
+        : {
+            total_to_collect: new Prisma.Decimal(reconciliation.total_to_collect),
+            total_prepaid: new Prisma.Decimal(reconciliation.total_prepaid),
+          }),
+      stops: stops_with_alias,
+      reconciliation,
+    };
   }
 
   /**
@@ -873,6 +886,7 @@ export class DispatchRoutesService {
       partial_collection_mode: stop.partial_collection_mode,
       undelivered_amount: Number(stop.undelivered_amount ?? 0),
       withholding_amount: Number(stop.withholding_amount ?? 0),
+      order_id: stop.dispatch_note?.order_id,
       order_remaining_balance:
         stop.dispatch_note?.order?.remaining_balance == null
           ? null
@@ -908,13 +922,7 @@ export class DispatchRoutesService {
     const route = await this.prisma.dispatch_routes.findFirst({
       where: { id, store_id },
       include: {
-        stops: {
-          select: {
-            dispatch_note_id: true,
-            stop_sequence: true,
-            is_prepaid: true,
-          },
-        },
+        stops: { select: ROUTE_TOTALS_STOP_SELECT },
       },
     });
     if (!route) throw new NotFoundException(`Ruta #${id} no encontrada`);
@@ -966,6 +974,8 @@ export class DispatchRoutesService {
         grand_total: true,
         needs_collection: true,
         invoice: { select: { id: true, status: true, payment_date: true } },
+        // Live balance: an advance is not collected again (QUI-1376).
+        order: { select: { remaining_balance: true } },
       },
     });
     if (new_notes.length !== unique_new_ids.length) {
@@ -1025,6 +1035,7 @@ export class DispatchRoutesService {
       where: { id: { in: existing_note_ids_list }, store_id },
       select: {
         id: true,
+        order_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { payment_date: true } },
@@ -1036,29 +1047,10 @@ export class DispatchRoutesService {
     );
     for (const n of existing_notes_full) all_notes_by_id.set(n.id, n);
 
-    const all_stops_data = [
-      ...route.stops.map((s) => {
-        const note = all_notes_by_id.get(s.dispatch_note_id);
-        return {
-          dispatch_note_id: s.dispatch_note_id,
-          stop_sequence: s.stop_sequence,
-          is_extra_route: false,
-          // DERIVE from the live note payment state instead of the frozen
-          // persisted stop boolean, so totals match the read-path derivation.
-          is_prepaid: note ? resolveIsPrepaid(note) : s.is_prepaid,
-          collected_amount: 0,
-          anticipo_amount: 0,
-          change_amount: 0,
-          withholding_amount: 0,
-          credit_amount: 0,
-          notes: null,
-        };
-      }),
-      ...new_stops_data,
-    ];
     const { total_to_collect, total_prepaid } = computeRouteTotals(
-      all_stops_data,
+      new_stops_data,
       all_notes_by_id,
+      route.stops,
     );
 
     // Insert the new stops, refresh route totals, and auto-confirm any draft

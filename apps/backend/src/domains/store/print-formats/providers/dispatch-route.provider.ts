@@ -3,6 +3,7 @@ import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { customerDisplayName } from '../../../../common/helpers/customer-display-name.helper';
+import { withLiveRouteTotals } from '../../dispatch-routes/utils/release-note-stops';
 import { IDocumentDataProvider } from '../interfaces/document-data-provider.interface';
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
@@ -110,7 +111,8 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
       );
     }
 
-    return this.mapRouteToPrintData(route);
+    const [live] = await withLiveRouteTotals(this.prisma, [route]);
+    return this.mapRouteToPrintData(live);
   }
 
   async getSampleData(_storeId?: number): Promise<StandardPrintDataModel> {

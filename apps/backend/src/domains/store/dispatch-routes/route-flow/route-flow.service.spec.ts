@@ -1406,6 +1406,51 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       expect(eventEmitterMock.emit).not.toHaveBeenCalled();
     });
 
+    describe('dos remisiones de la misma orden con abono (QUI-1376)', () => {
+      // Orden de 400 con abono de 100: se deben 300 entre dos remisiones de 200.
+      beforeEach(() => {
+        for (const [id, dispatch_note_id] of [[55, 900], [56, 901]]) {
+          const stop = buildStop({ id, dispatch_note_id });
+          stopsById[id] = {
+            ...stop,
+            dispatch_note: {
+              ...stop.dispatch_note,
+              id: dispatch_note_id,
+              order_id: 77,
+              order: { remaining_balance: 300, payment_form: '1' },
+            },
+          };
+        }
+      });
+      const settle = (...amounts: number[]) =>
+        service.settleStopsAtomically(
+          ROUTE_ID,
+          amounts.map((collected_amount, i) => ({
+            kind: 'settle',
+            stop_id: 55 + i,
+            dto: { result: 'delivered', collected_amount, payment_method: 'cash' } as any,
+          })),
+        );
+
+      it('pide 200 y 100, no 200 y 200', async () => {
+        await expect(settle(200, 200)).rejects.toMatchObject({
+          errorCode: 'DISPATCH_ROUTE_BATCH_INVALID',
+        });
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+        await expect(settle(200, 100)).resolves.toHaveLength(2);
+      });
+
+      it('la que ya no debe nada queda como pagada, sin recaudo', async () => {
+        stopsById[55].dispatch_note.order.remaining_balance = 200;
+        stopsById[56].dispatch_note.order.remaining_balance = 200;
+        await settle(200, 0);
+        const written = prismaMock.dispatch_route_stops.updateMany.mock.calls.map(
+          ([{ data }]: any) => [data.collected_amount, data.payment_method],
+        );
+        expect(written).toEqual([[200, 'cash'], [0, 'prepaid']]);
+      });
+    });
+
     it('un error inesperado al validar (no HTTP) se propaga tal cual', async () => {
       prismaMock.dispatch_route_stops.findFirst.mockRejectedValueOnce(new Error('db down'));
       await expect(
