@@ -636,7 +636,8 @@ export class ImportApplyRepository {
    * an `updated` (or a second `created`) over an entity that already has a
    * `created`/`updated` item of the run goes INTO that item through the
    * partial unique index of u1-01 — it keeps `action` and `before` of the
-   * first, takes `after`/`after_hash` of the last state and appends its
+   * first (a column only the later one changed adds its own `before`, so the
+   * undo also restores it), takes `after`/`after_hash` of the last state and appends its
    * `row_ref` to `normalized_row` (once: a retried page never appends twice).
    * Other actions use the plain unique `(run_id, entity, entity_id, action)`.
    * Returns the item id.
@@ -690,6 +691,11 @@ export class ImportApplyRepository {
         ? Prisma.empty
         : Prisma.sql`ON CONFLICT ${conflict}
         DO UPDATE SET
+          "before" = CASE
+            WHEN i."action" = 'updated' AND EXCLUDED."action" = 'updated' AND i."before" IS NOT NULL
+              THEN COALESCE(EXCLUDED."before", '{}'::jsonb) || i."before"
+            ELSE i."before"
+          END,
           "after" = COALESCE(EXCLUDED."after", i."after"),
           "after_hash" = COALESCE(EXCLUDED."after_hash", i."after_hash"),
           "receipt" = COALESCE(i."receipt", EXCLUDED."receipt"),
