@@ -1,7 +1,7 @@
 ---
 {
   "name": "carga-masiva-servicios",
-  "description": "Mapear, validar y cargar masivamente hasta 500 planes de servicio o estaciones de servicio desde Excel o CSV con aprobación humana.",
+  "description": "Respaldo de importar-datos: mapear, validar y cargar masivamente hasta 500 planes de servicio o estaciones de servicio desde Excel o CSV con aprobación humana.",
   "metadata": {
     "version": "1.0.0",
     "owner": "vendix-domain-maintainers",
@@ -207,6 +207,7 @@
 # carga-masiva-servicios
 
 ## activation
+Si tienes `import_start`, no sigas aquí: carga el proceso `importar-datos`. Este es el respaldo para cuando no está o para terminar una carga ya empezada.
 Usar cuando la persona quiera importar masivamente planes de servicio (paquetes, salidas, cupos) o estaciones de servicio (bahías, sillas, salas, canchas) desde Excel o CSV (hasta 500 registros).
 
 ## inputs
@@ -231,6 +232,7 @@ Ejemplo de fila (estación):
 Planes usan permiso `store:products:create` (`store/bulk-import/services/apply`); estaciones usan `store:reservations:update` (`store/bulk-import/service-stations/apply`). Si un archivo mezcla ambos tipos, pedir separarlos o elegir `service_kind`.
 
 ## steps
+Si tienes `import_start`, usa `importar-datos`, no estos pasos.
 - `map` (inicio) → `bulk_map_columns` v1: Identifica columnas de planes o estaciones.
 - `validate` (map) → `bulk_services` v1: Valida reglas de negocio y entrega el `apply_endpoint` exacto.
 - `apply` (validate) → `write_endpoint` v1: Aplica en el `apply_endpoint` devuelto tras aprobación humana.
