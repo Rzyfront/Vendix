@@ -1,4 +1,5 @@
 import type { HomePanelSettings } from '../../../../common/access/home-panels';
+import type { StoredPanelOrder } from '@common/utils/panel-order.util';
 import type { FiscalStatusBlock } from '@common/interfaces/fiscal-status.interface';
 import type { StoreIndustry } from '../../stores/dto/index';
 
@@ -580,6 +581,9 @@ export interface StoreSettings {
 
   // Panel UI - Control de módulos disponibles a nivel de tienda
   panel_ui?: PanelUISettings;
+
+  /** QUI-1392 - Order of the panel; only `PUT /store/settings/panel-order` writes it */
+  panel_order?: StoredPanelOrder;
 
   /** @deprecated Use module_flows.accounting instead */
   accounting_flows?: AccountingFlowsSettings;

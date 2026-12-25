@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma, serial_status_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { stockBatchOf } from '../shared/helpers/stock-batch.helper';
 import { InventorySerialNumbersService } from './inventory-serial-numbers.service';
 
 /**
@@ -39,10 +40,13 @@ export class SerialNumberEnforcementService {
     tx?: Prisma.TransactionClient,
   ): Promise<boolean> {
     const prisma = this.client(tx);
-    const product = await prisma.products.findFirst({
-      where: { id: product_id },
-      select: { requires_serial_numbers: true },
-    });
+    const batch = stockBatchOf(tx);
+    const product = batch
+      ? await batch.product(product_id)
+      : await prisma.products.findFirst({
+          where: { id: product_id },
+          select: { requires_serial_numbers: true },
+        });
     return product?.requires_serial_numbers === true;
   }
 

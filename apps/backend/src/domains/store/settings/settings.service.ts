@@ -70,6 +70,8 @@ import {
   resolveIdentityNit,
   tryResolveTenantFiscalIdentity,
 } from '@common/helpers/fiscal-identity.helper';
+import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
+import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { assertCanChangeOverbooking } from '../hospitality/unit-types/overbooking-permission';
 import {
@@ -713,6 +715,10 @@ export class SettingsService {
           mergeModuleFlows(stored.module_flows, sent.module_flows),
           { accounting: sent.accounting_flows ?? {} },
         );
+        // QUI-1392: el orden del panel tiene su propia entrada; aquí se conserva
+        // el guardado, aunque haya cambiado desde que se leyó `merged`.
+        if (stored.panel_order) settings.panel_order = stored.panel_order;
+        else delete settings.panel_order;
         if (change) {
           await assertStoreSlugAvailable(tx.stores, {
             organization_id: change.organization_id,
@@ -1430,6 +1436,58 @@ export class SettingsService {
     }
 
     return mergeStoreSettingsWithDefaults(result.settings);
+  }
+
+  /**
+   * QUI-1392 — orden de los módulos para toda la tienda. Solo escribe
+   * `panel_order`: lo encendido y apagado (`panel_ui`) queda igual. Sin orden
+   * que guardar se quita la llave y la tienda vuelve al orden recomendado.
+   */
+  async savePanelOrder(order: PanelOrder): Promise<StoredPanelOrder | null> {
+    const context = RequestContextService.getContext();
+    const store_id = context?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+
+    const next = toStoredPanelOrder(order);
+    await this.ensureDefaults(store_id);
+    const previous = await this.prisma.$transaction(async (tx: any) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await tx.store_settings.findUnique({
+        where: { store_id },
+        select: { settings: true },
+      });
+      const { [PANEL_ORDER_KEY]: saved, ...rest } = (row?.settings ??
+        {}) as Record<string, unknown>;
+      if (next || saved !== undefined) {
+        await tx.store_settings.update({
+          where: { store_id },
+          data: {
+            settings: next ? { ...rest, [PANEL_ORDER_KEY]: next } : rest,
+            updated_at: new Date(),
+          },
+        });
+      }
+      return saved ?? null;
+    });
+    this.emitSettingsUpdated(store_id);
+
+    try {
+      await this.auditService.logUpdate(
+        context.user_id!,
+        AuditResource.SETTINGS,
+        store_id,
+        null,
+        { [PANEL_ORDER_KEY]: { old: previous, new: next } },
+        { sections_updated: [PANEL_ORDER_KEY], store_id },
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create audit log for panel order: ${(error as Error).message}`,
+      );
+    }
+    return next;
   }
 
   async resetToDefault(): Promise<StoreSettings> {
