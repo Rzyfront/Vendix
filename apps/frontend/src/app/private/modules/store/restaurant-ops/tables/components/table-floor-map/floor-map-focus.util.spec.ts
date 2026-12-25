@@ -296,6 +296,14 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     expect(center(to).x).toBeGreaterThan(center(manual).x);
   });
 
+  it('con el mapa entre filas, la flecha va a la mesa que se ve de ese lado aunque esté algo cortada', () => {
+    const screen = { width: 700, height: 400 };
+    const tables = [{ x: 118, y: 78 }, { x: 610, y: 86 }, { x: 847, y: 76 }];
+    const to = focusFloorPart(tables, { x: 177, y: 78, zoom: 1 }, screen, 'left')!;
+    expect((screen.width / 2 - to.x) / to.zoom).toBeCloseTo(118, 3);
+    expect((middleYOf(screen.height) - to.y) / to.zoom).toBeCloseTo(78, 3);
+  });
+
   it('sin mesas no hay nada que enfocar', () => {
     expect(focusFloorPart([], { x: 0, y: 0, zoom: 1 }, size, 'up')).toBeNull();
   });

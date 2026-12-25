@@ -190,10 +190,12 @@ export function focusFloorPart(
   // Las mesas de la franja que se está viendo: arriba y luego derecha es la
   // esquina de arriba a la derecha, aunque abajo haya otras más a la derecha.
   const visible = visibleAround(tables, cross, center[cross], reach(cross, view.zoom));
+  // Con el mapa entre franjas cuenta también la mesa algo cortada: basta su centro.
+  const near = tables.filter((t) => Math.abs(t[cross] - center[cross]) <= reach(cross, view.zoom) / 2 + EPSILON);
   const band =
     partsOf(tables, cross, reach(cross, view.zoom)).find(
       (part) => Math.abs(middleOf(part, cross) - center[cross]) <= CARD[cross] * 0.1,
-    ) ?? (visible.length > 0 ? visible : tables);
+    ) ?? (near.length > 0 ? near : tables);
 
   const next = nextOf(band);
   if (next) {
