@@ -29,6 +29,16 @@ describe('B1 · retención', () => {
   const filasDe = (base: Base, imp: Importacion): Promise<number> =>
     base.numero('SELECT count(*) FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [imp.id]);
 
+  /** Productos de la tienda sin existencias ni ítem que los una a la importación. */
+  const sinRastro = (t: Tienda, imp: Importacion): Promise<number> =>
+    new Base(e, t).numero(
+      `SELECT count(*) FROM products p WHERE p.store_id = $1
+         AND NOT EXISTS (SELECT 1 FROM stock_levels s WHERE s.product_id = p.id AND s.quantity_on_hand <> 0)
+         AND NOT EXISTS (SELECT 1 FROM import_run_items i JOIN import_runs r ON r.id = i.run_id
+                         WHERE r.public_id = $2 AND i.entity = 'products' AND i.entity_id::text = p.id::text)`,
+      [t.store_id, imp.id],
+    );
+
   it('R01 · tomada por otra conexión: el barrido la salta; al soltarla, la purga', async () => {
     const t = await crearTienda(e);
     const base = new Base(e, t);
@@ -57,7 +67,7 @@ describe('B1 · retención', () => {
     anotarEvidencia('R01', { retenida: 20, despues: 0, pasada: siguiente });
   });
 
-  it('R02 · la purga compite con «Continuar»: gana una y nunca queda a medias', async () => {
+  it('R02 · la purga compite con «Continuar»: gana una; si gana la purga, el recuento queda corto (D4, defecto conocido)', async () => {
     const vistas: unknown[] = [];
     // La petición tarda más en llegar que la purga: se retrasa la purga por pasos
     // para que unas veces gane una y otras la otra.
@@ -76,14 +86,30 @@ describe('B1 · retención', () => {
         await exigirCuadre(imp, { recibidas: 150, created: 150 });
         expect(await base.productos()).toBe(150);
         expect(await base.existencias()).toBe(750);
+        expect(await base.asentados(150)).toEqual({ n: 150, total: 1_500_000, descuadrados: 0 });
       } else {
         expect(res.status).toBe(409);
-        // Cerrada: el recuento cuadra con lo que sí quedó escrito.
-        const total = imp.vista.tally.total;
-        expect(total.received).toBe(150);
-        expect(Object.values(total.outcomes as Record<string, number>).reduce((a, b) => a + b, 0)).toBe(150);
+        expect([imp.vista.status, imp.vista.close_reason]).toEqual(['completed', 'auto_closed']);
+        // DEFECTO CONOCIDO (D4 del informe, lo arregla u6-32): los productos de la
+        // página cortada SÍ quedaron en el catálogo, pero el cierre automático no los
+        // reconoce. El recuento dice 100 creados y 50 pendientes; la base tiene 150,
+        // y esos 50 están sin existencias, sin asiento y sin ítem de la importación.
+        // Cuando u6-32 lo arregle, estas cifras deben fallar y corregirse aquí.
+        await exigirCuadre(imp, { recibidas: 150, created: 100, pending: 50 });
+        expect(await base.productos()).toBe(150);
+        expect(await base.existencias()).toBe(500);
+        expect(await base.asentados(100)).toEqual({ n: 100, total: 1_000_000, descuadrados: 0 });
+        expect(await sinRastro(t, imp)).toBe(50);
       }
-      vistas.push({ retraso, continuar: res.status, codigo: res.body?.error_code, estado: imp.vista.status, recuento: imp.vista.tally?.total.outcomes });
+      vistas.push({
+        retraso,
+        continuar: res.status,
+        codigo: res.body?.error_code,
+        estado: imp.vista.status,
+        cierre: imp.vista.close_reason,
+        recuento: imp.vista.tally?.total.outcomes,
+        base: { productos: await base.productos(), existencias: await base.existencias(), asientos: (await base.asientos()).n, productos_sin_rastro: await sinRastro(t, imp) },
+      });
     }
     anotarEvidencia('R02', { vistas });
     expect(new Set(vistas.map((v: any) => v.continuar))).toEqual(new Set([200, 409]));

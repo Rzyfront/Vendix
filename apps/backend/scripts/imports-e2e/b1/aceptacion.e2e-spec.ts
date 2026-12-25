@@ -335,10 +335,12 @@ describe('B1 · archivos realistas', () => {
     // La página 2 ya escribió sus productos, pero su transacción se pierde.
     await cortarCarga(e, imp, async () => (await base.productos()) >= 200);
     const alCorte = await base.productos();
-    expect(alCorte).toBeGreaterThanOrEqual(200);
-    expect(alCorte).toBeLessThan(250);
     expect(imp.vista.status).toBe('partial');
-    const parcial = imp.vista.tally?.total ?? null;
+    const parcial = imp.vista.tally.total;
+    // Mientras nadie pulse «Continuar», la base va adelante del recuento: los 100
+    // productos de la página cortada ya existen, sin inventario, y salen como pendientes.
+    expect([alCorte, parcial.received, parcial.outcomes.created, parcial.outcomes.pending]).toEqual([200, 250, 100, 150]);
+    expect(await base.existencias()).toBe(500);
 
     await imp.exigir('POST', '/continue', { revision: imp.vista.revision });
     await imp.asentar();
@@ -371,6 +373,9 @@ describe('B1 · archivos realistas', () => {
   it('C14 · hoja de existencias de productos ya cargados: `stock_of_existing`', async () => {
     const { t, base } = await nueva();
     await (await abrir(t, await excel('uno.xlsx', [hojaProductos(filasProducto(3, 'SE'))]))).cargar();
+    // Los 3 asientos del stock inicial: 3 × 5 × 2.000.
+    const asientos = await base.asentados(3);
+    expect(asientos).toEqual({ n: 3, total: 30_000, descuadrados: 0 });
     const imp = await abrir(t, await excel('existencias.xlsx', [
       { nombre: 'Existencias', filas: [['Código', 'Cantidad'], ['SE-00001', 50], ['SE-00002', 60], ['SE-00003', 70]] },
     ]));
@@ -381,7 +386,9 @@ describe('B1 · archivos realistas', () => {
     await exigirCuadre(imp, { recibidas: 3, existing: 3 });
     expect([...new Set((await imp.resultados()).map((r) => r.failure_code))]).toEqual(['stock_of_existing']);
     expect(await base.existencias()).toBe(15);
-    anotar('C14', imp);
+    await espera(1_500); // los asientos salen de un evento: uno de más llegaría aquí
+    expect(await base.asientos()).toEqual(asientos);
+    anotar('C14', imp, { asientos });
   });
 
   it('C15 · clientes homónimos sin documento', async () => {
@@ -525,8 +532,32 @@ describe('B1 · archivos realistas', () => {
     const { t: b, base: baseB } = await nueva();
     const archivo = await excel('igual.xlsx', [hojaProductos(filasProducto(3, 'DT'))]);
     const deA = await abrir(a, archivo);
-    await deA.cargar();
     const ruta = `store/imports/${deA.id}`;
+    // Lista para cargar: el dueño de la otra tienda no la confirma, no la edita y no la cancela.
+    await deA.ver();
+    expect(deA.vista.status).toBe('ready');
+    const { revision } = deA.vista;
+    const tabla = deA.tabla('products').table_id;
+    const filas = await deA.filas(tabla);
+    const ajenos: Record<string, number> = {};
+    for (const [metodo, sufijo, json] of [
+      ['POST', '/confirm', { revision }],
+      ['PATCH', `/tables/${tabla}/rows/${encodeURIComponent(filas[0].row_ref)}`, { revision, cells: { 0: 'AJENO' } }],
+      ['PATCH', `/tables/${tabla}/target`, { revision, target_key: 'suppliers' }],
+      ['DELETE', `/sources/${deA.vista.sources[0].source_id}?revision=${revision}`, undefined],
+      ['POST', '/cancel', { revision }],
+    ] as const) {
+      const { status } = await e.llamar(metodo, ruta + sufijo, { token: b.dueno.token, json });
+      ajenos[`${metodo} ${sufijo.replace(/\?.*/, '').replace(/\/\d+/g, '/:id').replace(/rows\/.+/, 'rows/:ref')}`] = status;
+      expect([sufijo, status]).toEqual([sufijo, 404]);
+    }
+    await deA.ver();
+    expect([deA.vista.status, deA.vista.revision]).toEqual(['ready', revision]);
+    expect(await deA.filas(tabla)).toEqual(filas);
+    // Las mismas peticiones, hechas por su dueño, sí sirven: el 404 es por la tienda.
+    await deA.exigir('PATCH', `/tables/${tabla}/rows/${encodeURIComponent(filas[0].row_ref)}`, { revision, cells: { 0: 'DT-PROPIO' } });
+    await deA.cargar();
+    await exigirCuadre(deA, { recibidas: 3, created: 3 });
     for (const [metodo, sufijo] of [['GET', ''], ['GET', '/outcomes'], ['GET', '/export/imported'], ['GET', `/sources/${deA.vista.sources[0].source_id}/original`]]) {
       expect([sufijo, (await e.llamar(metodo, ruta + sufijo, { token: b.dueno.token })).status]).toEqual([sufijo, 404]);
     }
@@ -535,7 +566,7 @@ describe('B1 · archivos realistas', () => {
     await deB.cargar();
     await exigirCuadre(deB, { recibidas: 3, created: 3 });
     expect(await baseB.productos()).toBe(3);
-    anotar('C22', deB);
+    anotar('C22', deB, { intentos_de_la_otra_tienda: ajenos });
   });
 
   it('C23 · cliente de otra tienda de la organización: ni sus datos ni un enlace', async () => {

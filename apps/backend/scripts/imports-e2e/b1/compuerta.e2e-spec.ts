@@ -57,7 +57,7 @@ describe('B1 · compuerta y vías viejas', () => {
     anotarEvidencia('G01', visto);
   });
 
-  it('G02 · destinos y movimientos de otras entregas: cerrados al crear, mover y cambiar', async () => {
+  it('G02 · destinos y movimientos de otras entregas: cerrados al crear, mover, cambiar y responder una tarjeta', async () => {
     const imp = await new Importacion(e, t).crear();
     await imp.subir(await excel('g2.xlsx', [hojaProductos(filasProducto(2, 'G2'))]));
     await imp.analizar();
@@ -81,11 +81,51 @@ describe('B1 · compuerta y vías viejas', () => {
     for (const movement of ['stock_count', 'stock_adjustment']) {
       expect((await imp.pedir('PATCH', `/tables/${id}/target`, { revision: imp.vista.revision, target_key: 'inventory_adjustments', movement })).status).toBe(422);
     }
+    // Al crear la importación desde un módulo o con un movimiento apagado.
+    const importaciones = () => base.numero('SELECT count(*) FROM import_runs WHERE store_id = $1', [t.store_id]);
+    const crear = (context: unknown) => e.llamar('POST', 'store/imports', { token: t.dueno.token, json: { context } });
+    const antes = await importaciones();
+    const contextos: Record<string, unknown> = {};
+    for (const module of apagados) {
+      const res = await crear({ module });
+      contextos[module] = [res.status, res.body?.details?.reason];
+      expect([module, res.status, res.body?.details?.reason]).toEqual([module, 422, 'target_off']);
+    }
+    for (const movement of ['update', 'upsert', 'price_update', 'stock_count', 'stock_adjustment']) {
+      const res = await crear({ module: 'products', movement });
+      contextos[`products/${movement}`] = [res.status, res.body?.details?.reason];
+      expect([movement, res.status, res.body?.details?.reason]).toEqual([movement, 422, 'movement_off']);
+    }
+    expect(await importaciones()).toBe(antes);
+    // Control: con lo encendido, la misma llamada sí crea.
+    expect((await crear({ module: 'products', movement: 'create' })).status).toBe(201);
+
+    // Al responder una tarjeta con un valor que ella no ofrece.
+    const cartas = await new Importacion(e, t).crear();
+    await cartas.subir(await excel('g2-tarjetas.xlsx', [
+      { nombre: 'Existencias', filas: [['Código', 'Cantidad'], ['G2-1', 5]] },
+      { nombre: 'Hoja1', filas: [['Nombre', 'NIT'], ['Distribuidora Uno', '900123456'], ['Distribuidora Dos', '900123457']] },
+    ]));
+    await cartas.analizar();
+    const abiertas = (await cartas.decisiones()).filter((d) => d.status === 'open');
+    const respuestas: Record<string, unknown> = {};
+    for (const [kind, valores] of [['movement', ['stock_count', 'stock_adjustment']], ['target', apagados]] as const) {
+      const carta = abiertas.find((d) => d.kind === kind);
+      expect([kind, !!carta]).toEqual([kind, true]);
+      expect(carta.options.map((o: any) => o.value).filter((v: string) => (valores as readonly string[]).includes(v))).toEqual([]);
+      for (const value of valores) {
+        const res = await cartas.pedir('PATCH', `/decisions/${carta.id}`, { revision: cartas.vista.revision, value });
+        respuestas[`${kind}/${value}`] = [res.status, res.body?.message];
+        expect([kind, value, res.status]).toEqual([kind, value, 422]);
+      }
+    }
+    expect((await cartas.decisiones()).filter((d) => d.status === 'open')).toEqual(abiertas);
+
     const ia = await imp.pedir('POST', '/ai-read', { revision: imp.vista.revision, mode: 'all' });
     expect([ia.status, ia.body?.details?.reason]).toEqual([409, 'ai_off']);
     await imp.ver();
     expect(imp.vista.tables.map((x: any) => [x.target, x.movement])).toEqual([['products', 'create']]);
-    anotarEvidencia('G02', { motivos });
+    anotarEvidencia('G02', { motivos, contextos, respuestas });
   });
 
   it('G03 · deshacer: cerrado en la vista previa y al pedirlo', async () => {
