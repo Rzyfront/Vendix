@@ -17,6 +17,11 @@ import {
   saveStoreWhatsappUsername,
 } from './store-whatsapp-username';
 import { storeAddressWhere } from './store-address-where';
+import {
+  orderBalanceDue,
+  pendingBalanceOrderWhere,
+} from '../orders/shared/pending-balance.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -91,6 +96,14 @@ const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
   order_state_enum.refunded,
   order_state_enum.draft,
 ];
+
+/** Lo que `orderBalanceDue` necesita, además del estado y el total. */
+const ORDER_BALANCE_SELECT = {
+  remaining_balance: true,
+  payment_form: true,
+  payments: { select: { state: true, amount: true, withheld_amount: true } },
+  refunds: COMPLETED_REFUNDS_NET_SELECT,
+} as const;
 
 /**
  * Dirección FISCAL (type `billing`) expuesta junto a la ficha del cliente.
@@ -2648,7 +2661,7 @@ export class CustomersService {
         channel: true,
         grand_total: true,
         total_paid: true,
-        remaining_balance: true,
+        ...ORDER_BALANCE_SELECT,
         currency: true,
         created_at: true,
         completed_at: true,
@@ -2667,17 +2680,28 @@ export class CustomersService {
     }) as Promise<any>;
   }
 
-  /** Live balance aggregate (excludes cancelled/refunded/draft). */
-  async getOpenBalanceForAgent(customerId: number) {
-    return this.prisma.orders.aggregate({
+  /**
+   * Lo que debe el cliente (sin canceladas, reembolsadas ni borradores), con el
+   * mismo saldo que el detalle de cada orden: `remaining_balance` solo no sirve,
+   * nace en 0 en las órdenes POS sin cobrar.
+   */
+  async getOpenBalanceForAgent(
+    customerId: number,
+  ): Promise<{ orders: number; amount: number }> {
+    const orders = await this.prisma.orders.findMany({
       where: {
-        customer_id: customerId,
-        state: { notIn: NON_PURCHASE_ORDER_STATES },
-        remaining_balance: { gt: 0 },
+        AND: [
+          pendingBalanceOrderWhere(),
+          {
+            customer_id: customerId,
+            state: { notIn: NON_PURCHASE_ORDER_STATES },
+          },
+        ],
       },
-      _count: { _all: true },
-      _sum: { remaining_balance: true },
-    }) as Promise<any>;
+      select: { state: true, grand_total: true, ...ORDER_BALANCE_SELECT },
+    });
+    const due = orders.map(orderBalanceDue).filter((balance) => balance > 0);
+    return { orders: due.length, amount: due.reduce((sum, b) => sum + b, 0) };
   }
 
   async getBookingsCountForAgent(customerId: number) {

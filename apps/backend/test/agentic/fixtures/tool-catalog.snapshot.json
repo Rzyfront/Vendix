@@ -6858,7 +6858,7 @@
 },
 "amount": {
 "type": "number",
-"description": "Monto a cobrar. Si es menor que el saldo queda como pago parcial; si no viene se cobra el saldo total."
+"description": "Monto a cobrar; si no viene se cobra el saldo total. Uno menor es un abono: solo con payment_type direct y la orden en pending_payment."
 },
 "amount_received": {
 "type": "number",

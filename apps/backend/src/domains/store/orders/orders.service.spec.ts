@@ -827,6 +827,39 @@ describe('OrdersService', () => {
         // La proyección de pagos sigue sin salir en la respuesta.
         expect((result.data[1] as any).payments).toBeUndefined();
       });
+
+      it('balance_due es el saldo del detalle, también al buscar por id (QUI-1371)', async () => {
+        const base = { payment_form: '1', payments: [], refunds: [], order_items: [] };
+        const rows = [
+          { ...base, id: 1, state: 'created', grand_total: 45_000, remaining_balance: 0 },
+          // Contraentrega a la que le quitaron productos: la columna quedó vieja.
+          { ...base, id: 2, state: 'created', grand_total: 45_000, remaining_balance: 60_000 },
+          { ...base, id: 3, state: 'cancelled', grand_total: 45_000, remaining_balance: 45_000 },
+          { ...base, id: 4, state: 'finished', grand_total: 45_000, remaining_balance: 20_000, payment_form: '2' },
+          // Pagó 100.000, se le devolvió un producto de 40.000 antes de entregar y luego sumó 10.000.
+          {
+            ...base, id: 5, state: 'processing', grand_total: 70_000, remaining_balance: 10_000,
+            payments: [{ state: 'succeeded', amount: 100_000, withheld_amount: 0 }],
+            refunds: [{ state: 'completed', amount: 40_000, refund_items: [{ refund_amount: 40_000, tax_amount: 0, order_items: { cancelled_at: '2026-12-24' } }] }],
+          },
+        ];
+        const expected = [45_000, 45_000, 0, 20_000, 10_000];
+        // La consulta de la lista no pide el estado del reembolso.
+        mockPrismaService.orders.findMany.mockResolvedValue(
+          rows.map((row) => ({ ...row, refunds: row.refunds.map(({ state: _state, ...refund }: any) => refund) })),
+        );
+        mockPrismaService.orders.count.mockResolvedValue(rows.length);
+
+        const result = await service.findAll({} as any);
+        expect(result.data.map((o: any) => o.balance_due)).toEqual(expected);
+
+        for (const [index, row] of rows.entries()) {
+          mockPrismaService.orders.findFirst.mockResolvedValueOnce(row);
+          expect((await service.findOrderByIdForAgent(row.id)).balance_due).toBe(expected[index]);
+        }
+        mockPrismaService.orders.findFirst.mockResolvedValueOnce(null);
+        expect(await service.findOrderByIdForAgent(99)).toBeNull();
+      });
     });
 
     describe('QUI-1311 — «Cancelar» de una orden sin ítems activos', () => {

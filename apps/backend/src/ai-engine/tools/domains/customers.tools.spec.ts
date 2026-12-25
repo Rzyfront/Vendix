@@ -211,6 +211,10 @@ describe('customers.tools · contrato T4', () => {
         addresses: [],
       });
       deps.customersService.getRecentOrdersForAgent.mockResolvedValue([]);
+      deps.customersService.getOpenBalanceForAgent.mockResolvedValue({
+        orders: 0,
+        amount: 0,
+      });
       deps.customersService.getTopProductsForAgent.mockResolvedValue([]);
 
       for (const [name, args] of [
@@ -309,6 +313,7 @@ describe('customers.tools · contrato T4', () => {
           grand_total: 100000,
           total_paid: 100000,
           remaining_balance: 0,
+          payments: [{ state: 'succeeded', amount: 100000 }],
           currency: 'COP',
           created_at: new Date('2026-08-20T10:00:00.000Z'),
           completed_at: new Date('2026-08-20T11:00:00.000Z'),
@@ -321,6 +326,7 @@ describe('customers.tools · contrato T4', () => {
           grand_total: 50000,
           total_paid: 25000,
           remaining_balance: 25000,
+          payments: [{ state: 'succeeded', amount: 25000 }],
           currency: 'COP',
           created_at: new Date('2026-08-25T10:00:00.000Z'),
           completed_at: null,
@@ -333,8 +339,8 @@ describe('customers.tools · contrato T4', () => {
         _min: { created_at: new Date('2026-06-01T10:00:00.000Z') },
       });
       deps.customersService.getOpenBalanceForAgent.mockResolvedValue({
-        _count: { _all: 1 },
-        _sum: { remaining_balance: 25000 },
+        orders: 1,
+        amount: 25000,
       });
       deps.customersService.getBookingsCountForAgent.mockResolvedValue(2);
       deps.customersService.getTopProductsForAgent.mockResolvedValue([
@@ -377,7 +383,7 @@ describe('customers.tools · contrato T4', () => {
         open_balance: {
           orders_with_balance: 1,
           amount_due: 25000,
-          note: 'Suma de remaining_balance de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
+          note: 'Suma del saldo por cobrar de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
         },
         bookings_count: 2,
         recent_orders: [

@@ -19,6 +19,7 @@ import { pageParameters, pageRows } from '../tool-page';
 import { resolveDianPartyTaxScheme } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-codes';
 import { toDianTaxLevelCode } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-level-codes';
 import { givenArg } from '../tool-args.validator';
+import { readBack } from './read-back';
 
 export interface InvoicingToolDeps {
   invoicingService: InvoicingService;
@@ -231,6 +232,36 @@ export function createInvoicingTools(
     s3Service,
     planEmissionGate,
   } = deps;
+
+  /**
+   * Relee la factura con la misma lectura de su pantalla. Si quedó en un estado
+   * distinto de los esperados, la respuesta lo dice en vez de darla por hecha.
+   */
+  async function readInvoiceBack(
+    invoiceId: number | null,
+    expected: readonly string[],
+    extra: (invoice: any) => Record<string, unknown> = () => ({}),
+  ) {
+    const check = await readBack(
+      async () => (invoiceId ? invoicingService.findOne(invoiceId) : null),
+      (invoice: any) => ({
+        numero: invoice.invoice_number ?? null,
+        estado: String(invoice.status),
+        total: toNumberOrNull(invoice.total_amount),
+        ...extra(invoice),
+      }),
+      invoiceId
+        ? `get_invoice_status (invoice_id ${invoiceId})`
+        : 'list_invoices',
+    );
+    if (!check.verificado || expected.includes(check.quedo.estado)) return check;
+    return {
+      ...check,
+      nota: `Ojo: la factura quedó en «${check.quedo.estado}», no en «${expected[0]}». Dilo así; no digas que quedó hecho ni lo repitas sin mirar antes get_invoice_status.`,
+      // Para la persona: es lo que muestra un plan de varios pasos.
+      summary: `Ojo: la factura ${check.quedo.numero ?? ''} no quedó como se pidió. Revisa su estado en Facturación.`.replace('  ', ' '),
+    };
+  }
 
   /**
    * Cadena habilitante de F-30, resuelta de frente y en orden determinista:
@@ -833,14 +864,19 @@ export function createInvoicingTools(
             'Revisa los bloqueantes con get_emit_readiness.',
           );
         }
+        const check = await readInvoiceBack(invoiceId, [
+          'validated',
+          'sent',
+          'accepted',
+        ]);
         return JSON.stringify({
           invoice_id: validated?.id ?? invoiceId,
-          invoice_number: validated?.invoice_number ?? null,
-          status: validated?.status ?? 'validated',
-          total_amount: toNumberOrNull(validated?.total_amount),
-          enables: 'send_invoice_dian',
+          ...check,
+          ...(check.verificado &&
+            check.quedo.estado === 'validated' && {
+              enables: 'send_invoice_dian',
+            }),
           // C opt-in: only the explicit domain result is an effect receipt.
-          // Fallback IDs/status above preserve the legacy display ABI, not proof.
           ...(validated?.success !== false &&
           !validated?.error &&
           toPositiveInt(validated?.id) === invoiceId &&
@@ -967,11 +1003,11 @@ export function createInvoicingTools(
         }
         return JSON.stringify({
           invoice_id: sent?.id ?? invoiceId,
-          invoice_number: sent?.invoice_number ?? null,
-          status: sent?.status ?? 'sent',
-          send_status: sent?.send_status ?? null,
-          transmission_status: sent?.transmission_status ?? null,
-          cufe: sent?.cufe ?? sent?.cude ?? null,
+          ...(await readInvoiceBack(invoiceId, ['sent', 'accepted'], (invoice) => ({
+            estado_envio: invoice.send_status ?? null,
+            estado_dian: invoice.transmission_status ?? null,
+            cufe: invoice.cufe ?? invoice.cude ?? null,
+          }))),
           is_resend: gate.is_resend,
           issuer_dian: gate.issuer_dian,
           resolution_used: {
@@ -1205,10 +1241,10 @@ export function createInvoicingTools(
         }
         return JSON.stringify({
           invoice_id: updated?.id ?? invoiceId,
-          invoice_number: updated?.invoice_number ?? null,
           action,
-          status: updated?.status ?? target,
-          note_attached: note !== null,
+          ...(await readInvoiceBack(invoiceId, [target], (saved) =>
+            note ? { nota_guardada: saved.notes ?? null } : {},
+          )),
         });
       },
     },
@@ -1306,17 +1342,24 @@ export function createInvoicingTools(
             'Verifica con get_order que la orden exista y no esté ya facturada.',
           );
         }
+        const check = await readInvoiceBack(
+          toPositiveInt(created?.id),
+          ['draft', 'validated', 'sent', 'accepted'],
+          (invoice) => ({
+            subtotal: toNumberOrNull(
+              invoice.subtotal_amount ?? invoice.subtotal,
+            ),
+            impuestos: toNumberOrNull(invoice.tax_amount),
+          }),
+        );
         return JSON.stringify({
           invoice_id: created?.id ?? null,
-          invoice_number: created?.invoice_number ?? null,
-          status: created?.status ?? 'draft',
           order_id: orderId,
-          subtotal: toNumberOrNull(
-            created?.subtotal_amount ?? created?.subtotal,
-          ),
-          tax_amount: toNumberOrNull(created?.tax_amount),
-          total_amount: toNumberOrNull(created?.total_amount),
-          next_step: 'Evalúa el borrador con get_emit_readiness.',
+          ...check,
+          ...(check.verificado &&
+            check.quedo.estado === 'draft' && {
+              next_step: 'Evalúa el borrador con get_emit_readiness.',
+            }),
           ...(created?.success !== false &&
           !created?.error &&
           toPositiveInt(created?.id) !== null &&

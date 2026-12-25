@@ -64,7 +64,8 @@ describe('order.adapter', () => {
       delivery_type: 'delivery',
       grand_total: 100.456,
       total_paid: 40,
-      remaining_balance: 60.456,
+      remaining_balance: 0,
+      balance_due: 60.456,
       dispatch_fulfillment: 'partial',
       order_items: [{ id: 1 }, { id: 2 }],
       created_at: '2026-01-01T00:00:00.000Z',
@@ -88,6 +89,11 @@ describe('order.adapter', () => {
         creada: '2026-01-01T00:00:00.000Z',
       });
       expect('note' in row).toBe(false);
+    });
+
+    it('sin saldo calculado responde null, nunca $0 (QUI-1371)', () => {
+      const row = compactOrder({ ...ORDER, balance_due: undefined });
+      expect(row.saldo_pendiente).toBeNull();
     });
 
     it('sad: sin identidad mínima, la fila porta note y no inventa', () => {
