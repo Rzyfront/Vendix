@@ -39,6 +39,7 @@ import {
   ImportRevertService,
   PrismaImportRevertStore,
   PrismaImportRevertTransactions,
+  isRevertSerializationFailure,
   type ImportRevertJobData,
   type ImportRevertRequest,
   type ImportRevertRunRow,
@@ -160,7 +161,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
   }
 
   /** `ahead` = products of another sheet of the same file, loaded first. */
-  async function createRun(who: SpecStore, target: ImportTargetKey, rows: Data[], movement = 'create', ahead: Data[] = []): Promise<ImportApplyJobData> {
+  async function createRun(who: SpecStore, target: ImportTargetKey, rows: Data[], movement = 'create', ahead: Data[] = [], aheadOf: ImportTargetKey = 'products'): Promise<ImportApplyJobData> {
     const tenant = { store_id: who.store_id, organization_id: who.organization_id };
     const run = await db().import_runs.create({
       data: { ...tenant, user_id: who.user_id, number: ++sequence, status: 'queued', apply_job_id: JOB, confirmed_revision: 0 },
@@ -169,7 +170,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       data: { ...tenant, run_id: run.id, file_name: 'carga.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
     const sheets = [
-      ...(ahead.length > 0 ? [{ target: 'products' as ImportTargetKey, movement: 'create', rows: ahead }] : []),
+      ...(ahead.length > 0 ? [{ target: aheadOf, movement: aheadOf === 'products' ? 'create' : movement, rows: ahead }] : []),
       { target, movement, rows },
     ];
     for (const [n, sheet] of sheets.entries()) {
@@ -284,6 +285,24 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     jest.replaceProperty(adjustments, 'costingService', costing);
     jest.replaceProperty(adjustments, 'costingMethodResolver', new CostingMethodResolverService(global));
     jest.replaceProperty(adjustments.stockLevelManager, 'costingService', costing);
+  }
+  /** A published flow governs the adjustments of the store from now on. */
+  async function govern(who: SpecStore, tag: string): Promise<void> {
+    await db().stores.update({ where: { id: who.store_id }, data: { industries: ['administration'] } });
+    const definition = await db().workflow_definitions.create({
+      data: {
+        organization_id: who.organization_id, store_id: who.store_id, key: `govern-${tag}`,
+        created_by_user_id: who.user_id, name: 'Aprobar ajustes', status: 'active',
+      },
+    });
+    const version = await db().workflow_versions.create({
+      data: {
+        store_id: who.store_id, definition_id: definition.id, version: 1, published_by_user_id: who.user_id,
+        schema_version: 'vendix.workflow/v1', definition_hash: 'b'.repeat(64),
+        definition: { governs: { operation: 'inventory_adjustment.create', min_amount: 0 } },
+      },
+    });
+    await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
   }
   const failure = async (promise: Promise<unknown>): Promise<any> =>
     promise.then(
@@ -449,6 +468,19 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await outcomesOf(job)).toEqual(['error', 'created', 'created']);
   });
 
+  it('marked rows that are not in the file any more: said, never in silence, and the undo does not wait for them', async () => {
+    const rows = suppliers(uid());
+    const job = await createRun(a, 'suppliers', rows);
+    await cut(a, job, 'suppliers');
+    const [first] = await rowsOf(job);
+    await db().import_staging_rows.delete({ where: { id: first.id } });
+    expect((await preview(a, job)).summary).toBe('Se desharán 2 · 1 para revisar');
+    expect(await inStore(a, () => service.start(job.public_id, { scope: 'all' }))).toMatchObject({ unrecognised: 1 });
+    const { data, id } = queue.jobs[queue.jobs.length - 1];
+    expect(await inStore(a, () => runner.execute(data, id))).toBe('reverted');
+    expect((await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } })).page_mark).toBeNull();
+  });
+
   it('a product knows its categories and its brand; undoing only the category drags it with its stock', async () => {
     const tag = uid();
     const job = await createRun(a, 'products', products(tag));
@@ -590,9 +622,67 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await cost()).toBe(5);
   });
 
+  describe('a size added to a product that was already in the store (§5.3.1)', () => {
+    async function added(who: SpecStore) {
+      const tag = uid();
+      const old = await db().products.create({
+        data: { store_id: who.store_id, name: `Camiseta ${tag}`, slug: `camiseta-${tag}`, sku: `T-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
+      });
+      const job = await createRun(
+        who,
+        'products',
+        [{ parent_sku: `T-${tag}`, sku: `T-${tag}-XL`, variant_size: 'XL', base_price: 13_000, cost_price: 4_100, stock_quantity: 6 }],
+        'upsert',
+      );
+      realCosting();
+      expect(await load(who, job)).toBe('completed');
+      const size = await db().product_variants.findFirstOrThrow({ where: { sku: `T-${tag}-XL` } });
+      expect(size.product_id).toBe(old.id);
+      const stock = async () =>
+        Number((await db().stock_levels.aggregate({ where: { product_variant_id: size.id }, _sum: { quantity_on_hand: true } }))._sum.quantity_on_hand ?? 0);
+      expect(await stock()).toBe(6);
+      const sizeItem = async () => (await itemsOf(job)).find((i) => i.entity === 'product_variants');
+      return { job, old, size, stock, sizeItem };
+    }
+    const ZEROED = { revert_status: 'blocked', revert_reason: 'used_downstream', revert_message: 'imports.revert.products.variant_zeroed' };
+
+    it('the undo leaves it in 0 and says «XL quedó en 0»', async () => {
+      const who = await createStore('T');
+      const { job, old, size, stock, sizeItem } = await added(who);
+      expect((await preview(who, job)).preview).toMatchObject({
+        to_revert: 1, blocked_total: 1, blocked: [expect.objectContaining({ revert_reason: 'used_downstream' })],
+      });
+      expect(await undo(who, job)).toBe('partially_reverted');
+      expect(await stock()).toBe(0);
+      expect(await db().product_variants.count({ where: { id: size.id } })).toBe(1);
+      expect(await db().products.findUnique({ where: { id: old.id } })).toMatchObject({ state: 'active' });
+      expect(await sizeItem()).toMatchObject(ZEROED);
+      // Trying again neither moves stock nor loses the text.
+      await undo(who, job, { scope: 'all', retry: 'blocked' });
+      expect(await stock()).toBe(0);
+      expect(await sizeItem()).toMatchObject(ZEROED);
+    });
+
+    it('sold afterwards: neither its stock nor the size are touched', async () => {
+      const who = await createStore('V');
+      const { job, old, size, stock, sizeItem } = await added(who);
+      const { id: location } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+      await db().stock_levels.updateMany({ where: { product_variant_id: size.id }, data: { quantity_on_hand: 5, quantity_available: 5 } });
+      await db().inventory_movements.create({
+        data: {
+          organization_id: who.organization_id, product_id: old.id, product_variant_id: size.id, from_location_id: location,
+          quantity: 1, movement_type: 'sale', created_at: new Date(Date.now() + 1000),
+        },
+      });
+      await undo(who, job);
+      expect(await stock()).toBe(5);
+      expect(await sizeItem()).toMatchObject({ ...ZEROED, revert_message: 'imports.revert.products.variant_used' });
+      expect((await itemsOf(job)).find((i) => i.entity === 'inventory_adjustments')).toMatchObject({ revert_reason: 'stock_moved_after' });
+    });
+  });
+
   it('a store that asks for approval: requested, approved and tried again, the stock goes out once (SP21)', async () => {
     const who = await createStore('G');
-    const tenant = { organization_id: who.organization_id, store_id: who.store_id };
     const tag = uid();
     const product = await db().products.create({
       data: { store_id: who.store_id, name: `Base ${tag}`, slug: `base-${tag}`, sku: `G-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
@@ -609,19 +699,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     };
     expect(await stock()).toBe(10);
 
-    // A published flow governs the adjustments from now on.
-    await db().stores.update({ where: { id: who.store_id }, data: { industries: ['administration'] } });
-    const definition = await db().workflow_definitions.create({
-      data: { ...tenant, key: `govern-${tag}`, created_by_user_id: who.user_id, name: 'Aprobar ajustes', status: 'active' },
-    });
-    const version = await db().workflow_versions.create({
-      data: {
-        store_id: who.store_id, definition_id: definition.id, version: 1, published_by_user_id: who.user_id,
-        schema_version: 'vendix.workflow/v1', definition_hash: 'b'.repeat(64),
-        definition: { governs: { operation: 'inventory_adjustment.create', min_amount: 0 } },
-      },
-    });
-    await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
+    await govern(who, tag);
 
     expect((await preview(who, job)).preview).toMatchObject({ to_revert: 0, blocked_total: 1, approval: { required: 1, requested: 0 } });
     expect(await undo(who, job)).toBe('completed');
@@ -640,6 +718,36 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await db().inventory_adjustments.count({ where: { product_id: product.id } })).toBe(2);
     expect((await gates()).map((g: any) => [g.status, g.consumed_at !== null])).toEqual([['approved', true]]);
     expect((await failure(undo(who, job))).getStatus()).toBe(409);
+  });
+
+  it('two adjustments of one product and warehouse: one round of approvals is enough to undo both', async () => {
+    const who = await createStore('H');
+    const tag = uid();
+    const product = await db().products.create({
+      data: { store_id: who.store_id, name: `Doble ${tag}`, slug: `doble-${tag}`, sku: `D-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
+    });
+    const { id: location_id } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+    await db().stock_levels.create({ data: { product_id: product.id, location_id, quantity_on_hand: 0, quantity_available: 0 } });
+    // Two sheets: inside one, the repeated SKU is rejected.
+    const job = await createRun(who, 'inventory_adjustments', [{ sku: `D-${tag}`, quantity: 15 }], 'stock_count', [{ sku: `D-${tag}`, quantity: 10 }], 'inventory_adjustments');
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const stock = async () => Number((await db().stock_levels.findFirstOrThrow({ where: { product_id: product.id } })).quantity_on_hand);
+    expect([await stock(), (await itemsOf(job)).length]).toEqual([15, 2]);
+    await govern(who, tag);
+
+    expect((await preview(who, job)).preview).toMatchObject({ to_revert: 0, blocked_total: 2, approval: { required: 2, requested: 0 } });
+    await inStore(who, () => service.requestApproval(job.public_id));
+    const gates = () => db().workflow_approval_gates.findMany({ where: { store_id: who.store_id }, orderBy: { id: 'asc' } });
+    expect(await gates()).toHaveLength(2);
+    // Only one is approved: the preview says it without asking again.
+    await db().workflow_approval_gates.update({ where: { id: (await gates())[0].id }, data: { status: 'approved' } });
+    expect((await preview(who, job)).preview.approval).toMatchObject({ requested: 2, approved: 1, pending: 1 });
+    await db().workflow_approval_gates.updateMany({ where: { store_id: who.store_id }, data: { status: 'approved' } });
+    expect((await preview(who, job)).preview).toMatchObject({ to_revert: 2, blocked_total: 0 });
+    expect(await undo(who, job)).toBe('reverted');
+    expect(await stock()).toBe(0);
+    expect(await gates()).toHaveLength(2);
   });
 
   describe('members: a new one, and two who already were customers (§9.5)', () => {
@@ -746,6 +854,17 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await undo(a, job)).toBe('reverted');
     expect(calls).toEqual([1, 2]);
     expect(await shown(a, 'suppliers', rows)).toBe(0);
+  });
+
+  it('the query after a conflict somebody caught is recognised as retryable (25P02 in a model query)', async () => {
+    const { store_id } = a;
+    const seen = await failure(
+      new PrismaImportRevertTransactions(prisma).serializable(async (tx) => {
+        await tx.$executeRawUnsafe('SELECT 1/0').catch(() => undefined);
+        await tx.products.findFirst({ where: { store_id } });
+      }, { timeout: 5_000, maxWait: 5_000 }),
+    );
+    expect(isRevertSerializationFailure(seen)).toBe(true);
   });
 
   // ─── The SQL of the store ─────────────────────────────────────────────────
