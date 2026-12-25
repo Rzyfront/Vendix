@@ -93,6 +93,10 @@ export interface StagingExtractedRow {
   confidence?: number | null;
   /** Why the extractor doubts the row (kept in `raw.doubt`, shown as a warning). */
   doubt?: StagingRowDoubt;
+  /** Positions in `cells` the model was not sure of. */
+  uncertain?: number[];
+  /** Positions in `cells` with a value that could not be put back. */
+  unrecovered?: number[];
 }
 
 export interface StagingTableInput {
@@ -187,6 +191,8 @@ export class ImportStagingWriterService {
             cells: r.cells.map((c) => (c == null ? '' : String(c))),
             ...(r.file ? { file: r.file } : {}),
             ...(r.doubt ? { doubt: { code: r.doubt.code, message: r.doubt.message } } : {}),
+            ...(r.uncertain?.length ? { uncertain: r.uncertain } : {}),
+            ...(r.unrecovered?.length ? { unrecovered: r.unrecovered } : {}),
           },
           extraction_confidence: r.confidence ?? null,
         };
@@ -207,12 +213,18 @@ export class ImportStagingWriterService {
     await this.validation.revalidateTable(run, tableId, checkpoint);
   }
 
+  /** Checks what the AI read so far (E4, u4-03): also when the read stops half way. */
+  async checkDocuments(run: StagingRunRecord): Promise<void> {
+    await this.validation.validateDocuments(run);
+  }
+
   /**
-   * After an AI read closes (§12.1): the run's rows are recounted; above
-   * `max_rows` a `row_limit` card reopens the run in
+   * After an AI read closes (§12.1): what it read is checked and the run's
+   * rows are recounted; above `max_rows` a `row_limit` card reopens the run in
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
+    await this.checkDocuments(run);
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
     const limit = importLoadRowLimit(rows);
     if (!limit) {

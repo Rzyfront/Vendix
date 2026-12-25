@@ -134,7 +134,7 @@ function consentFor(sources: SourceSeed[], over: Partial<ImportAiConsent> = {}):
 function setup(
   sources: SourceSeed[],
   script: Extract | Extract[],
-  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown } = {},
+  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown; validateDocuments?: jest.Mock } = {},
 ) {
   const db = new MemoryDb();
   const prisma = memoryPrisma(db);
@@ -238,7 +238,7 @@ function setup(
     prisma,
     repo as never,
     { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
-    {} as never,
+    { validateDocuments: opts.validateDocuments ?? jest.fn(async () => undefined) } as never,
     { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined) } as never,
   );
   const runWriter = new ImportAnalysisRunWriter(prisma);
@@ -317,7 +317,7 @@ function previewOf(h: ReturnType<typeof setup>) {
     actions: (sourceIds: number[]) => view.actionsOf(run, sourceIds.map((id) => h.source(id)), true, null),
     source: (id: number) => view.sourceView(h.source(id), sourceFailuresOf(h.run().error_detail)),
     issues: (row: Record<string, unknown>) =>
-      view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map() }).issues,
+      view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map(), existing: new Map() }).issues,
   };
 }
 
@@ -588,6 +588,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(first.extraction_confidence).toBe(IMPORT_AI_LOW_ROW_CONFIDENCE);
       expect(first.raw.doubt).toEqual({ code: 'ai_unrecovered_value', message: IMPORT_AI_UNRECOVERED_VALUE_REASON });
       expect(second.raw.doubt).toBeUndefined();
+      expect([first.raw.unrecovered, second.raw.unrecovered]).toEqual([[1], undefined]);
       expect(JSON.stringify(h.db.rows('import_staging_rows'), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(MARKER);
       expect(previewOf(h).issues(first)).toEqual([
         { code: 'ai_unrecovered_value', message: IMPORT_AI_UNRECOVERED_VALUE_REASON, severity: 'warning' },
@@ -1390,6 +1391,28 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         expect(h.source(11).pages_pending).toEqual([]);
       } finally {
         delete mapping.statement;
+      }
+    });
+  });
+
+  describe('control de lo leído (u4-03)', () => {
+    it('guarda qué celdas no vio bien el modelo, no solo la fila', async () => {
+      const unsure = (): GenericExtractResult => ({
+        document_kind: 'list',
+        tables: [{ page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1.000'], ['Sal', '900']], uncertain_cells: [[1, 1], [1, 0]] }],
+      });
+      const h = setup([{ id: 11, format: 'pdf', pending: [1] }], ok(100, unsure));
+      await h.reader.read(h.ctx());
+      expect(h.rows(11).sort((a, b) => a.row_number - b.row_number).map((r) => r.raw.uncertain)).toEqual([undefined, [0, 1]]);
+    });
+
+    it('revisa lo leído al terminar y también al detenerse por cuota, con el run todavía en análisis', async () => {
+      for (const poolAllowed of [true, false]) {
+        const seen: string[] = [];
+        const validateDocuments = jest.fn(async () => void seen.push(h.run().status));
+        const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok(), { poolAllowed, validateDocuments });
+        await h.reader.read(h.ctx());
+        expect(seen).toEqual(['analyzing']);
       }
     });
   });

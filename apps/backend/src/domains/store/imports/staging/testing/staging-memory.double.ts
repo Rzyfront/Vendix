@@ -321,6 +321,7 @@ export class MemoryStagingRepository {
       if (u.matched_by !== undefined) row.matched_by = u.matched_by;
       if (u.errors !== undefined) row.errors = clone(u.errors);
       if (u.excluded !== undefined) row.excluded = u.excluded;
+      if (u.extraction_confidence !== undefined) row.extraction_confidence = u.extraction_confidence;
       n++;
     }
     return n;

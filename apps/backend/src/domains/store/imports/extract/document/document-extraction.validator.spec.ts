@@ -1,0 +1,513 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomUUID } from 'crypto';
+import { IMPORT_TARGET_PERMISSIONS } from '../../contracts/imports-contract';
+import { useImportScope } from '../../contracts/testing/import-scope.testing';
+import { ImportRunAccessService } from '../../staging/import-run-access.service';
+import { ImportRunViewService } from '../../staging/import-run-view.service';
+import { ImportStagingDecisionsService } from '../../staging/import-staging-decisions.service';
+import { ImportStagingValidationService } from '../../staging/import-staging-validation.service';
+import { ImportStagingWriterService, type StagingExtractedRow } from '../../staging/import-staging-writer.service';
+import { ImportStagingService } from '../../staging/import-staging.service';
+import {
+  MemoryDb,
+  MemoryStagingRepository,
+  asUser,
+  fakeHandler,
+  fakeRegistry,
+  memoryPrisma,
+} from '../../staging/testing/staging-memory.double';
+import {
+  DOCUMENT_DOUBT_CODES,
+  IMPORT_AI_LOW_ROW_CONFIDENCE,
+  IMPORT_AI_ROW_DOUBTS,
+  IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE,
+  documentAmount,
+  documentFigure,
+  documentTotalDigest,
+  isDocumentTable,
+  summaryKind,
+  validateDocumentExtraction,
+  type DocumentCheckRow,
+  type DocumentCheckTable,
+} from './document-extraction.validator';
+
+/**
+ * u4-03 · what was read from a document is checked before it is loaded
+ * (§7.2 E4, §7.5): each rule by itself, and then over the staging, where the
+ * printed total that does not match keeps the run from being confirmed.
+ */
+
+// ─── The rules ──────────────────────────────────────────────────────────────
+
+const LINES = ['Producto', 'Cantidad', 'Valor unitario', 'Valor total'];
+const TWO_LINES = [
+  ['Arroz Diana', '10', '100.000', '1.000.000'],
+  ['Aceite Premier', '5', '41.000', '205.000'],
+];
+
+let tableNumber = 0;
+function table(
+  headers: string[],
+  rows: string[][],
+  over: Partial<DocumentCheckTable> & { row?: (index: number) => Partial<DocumentCheckRow> } = {},
+): DocumentCheckTable {
+  const { row: patch, ...rest } = over;
+  const id = `t${++tableNumber}`;
+  const page = over.page ?? 1;
+  return {
+    id,
+    page,
+    included: true,
+    photo: false,
+    header: null,
+    columns: headers.map((header, i) => ({ ref: String(i), header, field: null })),
+    rows: rows.map((cells, i) => {
+      const values = Object.fromEntries(cells.map((c, k) => [String(k), c]));
+      return {
+        id: `${id}-r${i + 1}`,
+        row_number: i + 1,
+        page,
+        values,
+        read: values,
+        excluded: false,
+        edited: new Set<string>(),
+        uncertain: [],
+        unrecovered: [],
+        ...patch?.(i),
+      };
+    }),
+    ...rest,
+  };
+}
+
+const header = (pairs: Record<string, string>) => Object.entries(pairs).map(([key, value]) => ({ key, value }));
+const check = (...tables: DocumentCheckTable[]) => {
+  const result = validateDocumentExtraction(tables);
+  return {
+    ...result,
+    view: (t = tables[0]) => result.tables.get(t.id)!,
+    total: (t = tables[0]) => result.tables.get(t.id)!.total,
+    doubts: (index: number, t = tables[0]) => result.rows.get(t.rows[index].id)!.doubts,
+    confidence: (index: number, t = tables[0]) => result.rows.get(t.rows[index].id)!.confidence,
+  };
+};
+
+describe('u4-03 · validateDocumentExtraction', () => {
+  describe('números y fechas locales', () => {
+    it('lee las cifras como las imprime un documento colombiano', () => {
+      expect(documentAmount('$ 1.250.000')).toBe(1_250_000);
+      expect(documentAmount('1.250.000,50 COP')).toBe(1_250_000.5);
+      expect(documentAmount('1.250.000 pesos m/cte')).toBe(1_250_000);
+      expect(documentAmount('Arroz')).toBeNull();
+      expect(documentAmount('')).toBeNull();
+      expect([1_250_000, 45_000.5, -1205, 999, 0].map(documentFigure)).toEqual(['1.250.000', '45.000,5', '-1.205', '999', '0']);
+    });
+
+    it('una cifra o una fecha que no se entiende deja la celda con duda y su motivo', () => {
+      const t = table(
+        ['Producto', 'Fecha', 'Valor total'],
+        [
+          ['Arroz', '03/12/2026', '12.500'],
+          ['Aceite', '31/02/2026', '1Z.5OO'],
+          ['Panela', '05/12/2026', '8.000'],
+          ['Café', '06/12/2026', '9.000'],
+        ],
+      );
+      const r = check(t);
+      expect(r.doubts(0)).toEqual([]);
+      expect(r.confidence(0)).toBeNull();
+      expect(r.doubts(1)).toEqual(
+        expect.arrayContaining([
+          { column: '1', code: 'invalid_date', message: 'No se entiende como fecha' },
+          { column: '2', code: 'invalid_number', message: 'No se entiende como número' },
+        ]),
+      );
+      expect(r.confidence(1)).toBe(IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE);
+      expect(r.view().doubtful_rows).toBe(1);
+    });
+  });
+
+  describe('DV del NIT', () => {
+    it('marca el NIT cuyo dígito de verificación no corresponde', () => {
+      const r = check(table(['Cliente', 'NIT'], [['Exito', '890900608-9'], ['Otro', '890900608-1']]));
+      expect(r.doubts(0)).toEqual([]);
+      expect(r.doubts(1)).toEqual([
+        { column: '1', code: 'nit_dv_mismatch', message: 'El dígito de verificación no corresponde a este NIT' },
+      ]);
+    });
+
+    it('también en los datos del documento, sin bloquear', () => {
+      const r = check(table(LINES, TWO_LINES, { header: header({ NIT: '890900608-1', Fecha: '40/13/2026', 'Fecha de vencimiento': '15/12/2026' }) }));
+      expect(r.view().header_doubts).toEqual([
+        expect.objectContaining({ key: 'NIT', code: 'nit_dv_mismatch' }),
+        expect.objectContaining({ key: 'Fecha', code: 'invalid_date' }),
+      ]);
+      expect(r.totals).toEqual([]);
+    });
+  });
+
+  describe('cuadre con el total impreso', () => {
+    it('muestra la diferencia entre el total impreso y la suma de las líneas', () => {
+      const t = table(LINES, TWO_LINES, { header: header({ Total: '$ 1.250.000' }) });
+      const total = check(t).total()!;
+      expect(total).toMatchObject({ balanced: false, printed: 1_250_000, lines: 1_205_000, line_count: 2, difference: 45_000 });
+      expect(total.message).toBe('El total impreso (1.250.000) no coincide con la suma de las líneas (1.205.000). Diferencia: 45.000.');
+    });
+
+    it('cuadra directo, y con IVA, descuento, flete y retención impresos aparte', () => {
+      const total = (pairs: Record<string, string>) => check(table(LINES, TWO_LINES, { header: header(pairs) })).total();
+      expect(total({ Total: '1.205.000' })).toMatchObject({ balanced: true, adjustments: [], message: null, difference: 0 });
+      expect(total({ Subtotal: '1.205.000', 'IVA 19%': '228.950', 'Total a pagar': '1.433.950' })).toMatchObject({
+        balanced: true,
+        adjustments: [{ kind: 'tax', amount: 228_950 }],
+      });
+      expect(total({ Descuento: '5.000', Flete: '20.000', Retefuente: '30.000', Total: '1.190.000' })!.adjustments).toEqual([
+        { kind: 'discount', amount: -5000 },
+        { kind: 'freight', amount: 20_000 },
+        { kind: 'withholding', amount: -30_000 },
+      ]);
+      // The total itself was misread, although the subtotal matches the lines.
+      expect(total({ Subtotal: '1.205.000', IVA: '228.950', Total: '1.488.950' })).toMatchObject({ balanced: false, difference: 55_000 });
+    });
+
+    it('sin total impreso compara con el subtotal; sin ninguno no hay nada que cuadrar', () => {
+      expect(check(table(LINES, TWO_LINES, { header: header({ Subtotal: '1.300.000' }) })).total()).toMatchObject({ against: 'subtotal', balanced: false, difference: 95_000 });
+      expect(check(table(LINES, TWO_LINES)).total()).toBeUndefined();
+      expect(check(table(['Producto', 'Marca'], [['Arroz', 'Diana']], { header: header({ Total: '5.000' }) })).total()).toBeUndefined();
+    });
+
+    it('sin columna de total usa cantidad × precio, con el IVA de cada línea y el redondeo del papel', () => {
+      const t = table(['Cant', 'Descripción', 'Vr. Unitario', 'IVA %'], [['3', 'Arroz', '3.333,33', '19'], ['2', 'Sal', '1.000', '0']], {
+        header: header({ Total: '13.900' }),
+      });
+      expect(check(t).total()).toMatchObject({ balanced: true, adjustments: [{ kind: 'tax', amount: 1900 }] });
+    });
+
+    it('«Cant · Descripción · Valor»: el valor puede ser el de una unidad', () => {
+      const rows = [['3', 'Arroz', '5.000'], ['2', 'Sal', '1.000']];
+      expect(check(table(['Cant', 'Descripción', 'Valor'], rows, { header: header({ Total: '17.000' }) })).total()!.balanced).toBe(true);
+      expect(check(table(['Cant', 'Descripción', 'Valor'], rows, { header: header({ Total: '6.000' }) })).total()!.balanced).toBe(true);
+      expect(check(table(['Cant', 'Descripción', 'Valor'], rows, { header: header({ Total: '19.000' }) })).total()!.balanced).toBe(false);
+    });
+
+    it('el total que la persona escribe en los datos del documento manda sobre el leído', () => {
+      const stored = { detected: header({ Total: '1.250.000' }), assigned: { total: { value: '1205000' } } };
+      expect(check(table(LINES, TWO_LINES, { header: stored })).total()!.balanced).toBe(true);
+    });
+
+    it('la fila «TOTAL» de la tabla no se suma: dice el total, aunque se excluya', () => {
+      const rows = [...TWO_LINES, ['TOTAL', '', '', '1.250.000']];
+      const r = check(table(LINES, rows));
+      expect(r.total()).toMatchObject({ balanced: false, printed: 1_250_000, lines: 1_205_000 });
+      expect(r.doubts(2)).toEqual([
+        { column: null, code: DOCUMENT_DOUBT_CODES.summary, message: 'Parece un total del documento, no una línea: exclúyela para no cargarla' },
+        { column: '3', code: DOCUMENT_DOUBT_CODES.total, message: 'No cuadra con el total impreso: 1.250.000 vs 1.205.000' },
+      ]);
+      const excluded = check(table(LINES, rows, { row: (i) => ({ excluded: i === 2 }) }));
+      expect(excluded.total()).toMatchObject({ balanced: false, printed: 1_250_000 });
+      expect(excluded.doubts(2)).toEqual([]);
+    });
+
+    it('un gasto llamado «Transporte» es una línea, no un cargo del documento', () => {
+      const r = check(table(['Concepto', 'Valor'], [['Transporte', '20.000'], ['Almuerzo', '30.000'], ['Total', '50.000']]));
+      expect(r.total()).toMatchObject({ balanced: true, lines: 50_000, line_count: 2 });
+      expect(r.doubts(0)).toEqual([]);
+      const single = check(table(['Concepto', 'Valor'], [['Transporte', '20.000'], ['Total', '20.000']]));
+      expect(single.total()).toMatchObject({ balanced: true, line_count: 1 });
+    });
+
+    it('el cuadro de totales leído como otra tabla cuenta para el mismo documento', () => {
+      const lines = table(LINES, TWO_LINES);
+      const box = table(['Concepto', 'Valor'], [['Subtotal', '1.205.000'], ['IVA 19%', '228.950'], ['Total', '1.433.950']]);
+      expect(check(lines, box).total(lines)).toMatchObject({ balanced: true, lines: 1_205_000 });
+    });
+
+    it('una factura de varias páginas suma todas sus líneas; otra factura del mismo PDF va aparte', () => {
+      const first = table(LINES, [TWO_LINES[0]], { page: 1, header: header({ 'Factura No.': 'FE-1', Total: '1.205.000' }) });
+      const second = table(LINES, [TWO_LINES[1]], { page: 2 });
+      const other = table(LINES, [['Sal', '1', '900', '900']], { page: 3, header: header({ 'Factura No.': 'FE-2', Total: '1.000' }) });
+      const r = check(first, second, other);
+      expect(r.total(second)).toMatchObject({ balanced: true, line_count: 2 });
+      expect(r.total(other)).toMatchObject({ balanced: false, difference: 100 });
+      expect(r.totals.map((t) => t.table_ids)).toEqual([[first.id, second.id], [other.id]]);
+    });
+
+    it('lo excluido y lo que no se importa deja de sumar', () => {
+      const h = header({ Total: '1.205.000' });
+      expect(check(table(LINES, TWO_LINES, { header: h, row: (i) => ({ excluded: i === 1 }) })).total()).toMatchObject({ balanced: false, difference: 205_000 });
+      expect(check(table(LINES, TWO_LINES, { header: h, included: false })).total()).toBeUndefined();
+    });
+
+    it('la huella de la diferencia cambia con las cifras y no las deja ver', () => {
+      const of = (value: string) => documentTotalDigest(check(table(LINES, TWO_LINES, { header: header({ Total: value }) })).total()!);
+      expect(of('1.250.000')).toBe(of('$ 1.250.000'));
+      expect(of('1.250.000')).not.toBe(of('1.260.000'));
+      expect(of('1.250.000')).toMatch(/^[0-9a-f]{12}$/);
+    });
+
+    it('reconoce los nombres de un total', () => {
+      expect(['TOTAL', 'Total a pagar:', 'Neto a pagar', 'Sub-total', 'IVA (19%)', 'Rete Fuente', 'Total unidades', 'Limpiador Total'].map(summaryKind)).toEqual([
+        'total', 'total', 'total', 'subtotal', 'tax', 'withholding', 'count', null,
+      ]);
+    });
+  });
+
+  describe('débito = crédito', () => {
+    const headers = ['Cuenta', 'Nombre', 'Débito', 'Crédito'];
+    it('muestra la diferencia de un asiento que no cuadra', () => {
+      const r = check(table(headers, [['110505', 'Caja', '1.000.000', ''], ['413595', 'Ventas', '', '950.000'], ['', 'Sumas iguales', '1.000.000', '950.000']]));
+      expect(r.view().debit_credit).toEqual({
+        balanced: false,
+        debit: 1_000_000,
+        credit: 950_000,
+        difference: 50_000,
+        message: 'Los débitos (1.000.000) no son iguales a los créditos (950.000). Diferencia: 50.000.',
+      });
+      expect(r.totals).toEqual([]);
+    });
+
+    it('cuadra al centavo, y un extracto bancario no tiene por qué cuadrar', () => {
+      expect(check(table(headers, [['110505', 'Caja', '1.000,50', ''], ['413595', 'Ventas', '', '1.000,50']])).view().debit_credit).toMatchObject({ balanced: true, message: null });
+      expect(check(table(['Fecha', 'Descripción', 'Débito', 'Crédito'], [['01/12/2026', 'Pago', '500', '']])).view().debit_credit).toBeUndefined();
+    });
+  });
+
+  describe('filas leídas dos veces', () => {
+    const list = ['Producto', 'Cantidad'];
+    it('las últimas filas de una página repetidas al empezar la siguiente', () => {
+      const one = table(list, [['Arroz', '1'], ['Sal', '2'], ['Café', '3']], { page: 1 });
+      const two = table(list, [['SAL ', '2'], ['Cafe', '3'], ['Panela', '4']], { page: 2 });
+      const r = check(one, two);
+      expect([0, 1, 2].map((i) => r.doubts(i, two).map((d) => d.code))).toEqual([[DOCUMENT_DOUBT_CODES.duplicate], [DOCUMENT_DOUBT_CODES.duplicate], []]);
+      expect(r.doubts(0, two)[0].message).toBe('Parece repetida: es igual a la fila 2 de la pág. 1');
+      expect([0, 1, 2].flatMap((i) => r.doubts(i, one))).toEqual([]);
+    });
+
+    it('en una foto por tiras basta una línea; en una página de PDF, dos iguales seguidas son lo que dice la factura', () => {
+      const rows = [['Arroz', '1'], ['Sal', '2'], ['Sal', '2'], ['Café', '3']];
+      expect(check(table(list, rows, { photo: true })).doubts(2)).toHaveLength(1);
+      expect(check(table(list, rows)).doubts(2)).toEqual([]);
+      // Equal, but not one after the other: two purchases of the same thing.
+      expect(check(table(list, [['Sal', '2'], ['Café', '3'], ['Sal', '2']], { photo: true })).doubts(2)).toEqual([]);
+    });
+  });
+
+  describe('confianza por celda', () => {
+    it('la celda que el modelo no vio bien lleva su motivo hasta que la persona la corrige', () => {
+      const uncertain = { uncertain: ['1'] };
+      const r = check(table(['Producto', 'Cantidad'], [['Arroz', '1'], ['Sal', '2']], { row: (i) => (i === 0 ? uncertain : {}) }));
+      expect(r.doubts(0)).toEqual([{ column: '1', code: DOCUMENT_DOUBT_CODES.uncertain, message: 'El modelo no estaba seguro' }]);
+      expect(r.confidence(0)).toBe(IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE);
+      const fixed = check(table(['Producto', 'Cantidad'], [['Arroz', '1']], { row: () => ({ ...uncertain, edited: new Set(['1']) }) }));
+      expect(fixed.doubts(0)).toEqual([]);
+      expect(fixed.confidence(0)).toBeNull();
+    });
+
+    it('el valor que no se pudo recuperar señala su celda; la página cortada, toda la fila', () => {
+      const r = check(
+        table(['Cliente', 'Teléfono'], [['Ana', ''], ['Luis', '3001234567']], {
+          row: (i) => (i === 0 ? { doubt: IMPORT_AI_ROW_DOUBTS.unrecovered_value, unrecovered: ['1'] } : { doubt: IMPORT_AI_ROW_DOUBTS.truncated_page }),
+        }),
+      );
+      expect(r.doubts(0)).toEqual([{ column: '1', ...IMPORT_AI_ROW_DOUBTS.unrecovered_value }]);
+      expect(r.doubts(1)).toEqual([{ column: null, ...IMPORT_AI_ROW_DOUBTS.truncated_page }]);
+      expect([r.confidence(0), r.confidence(1)]).toEqual([IMPORT_AI_LOW_ROW_CONFIDENCE, IMPORT_AI_LOW_ROW_CONFIDENCE]);
+    });
+
+    it('dice qué columnas llegaron vacías', () => {
+      expect(check(table(['Producto', 'Lote', 'Cantidad'], [['Arroz', '', '1'], ['Sal', ' ', '2']])).view().empty_columns).toEqual(['1']);
+    });
+  });
+
+  it('solo mira tablas leídas de un documento', () => {
+    const of = (table_key: string, is_manual = false) => isDocumentTable({ table_key, is_manual });
+    expect(['ai-p1', 'ai-p12-t2', 'p3', 'p3t2'].map((k) => of(k))).toEqual([true, true, true, true]);
+    expect([of('s1'), of('productos'), of('p3', true)]).toEqual([false, false, false]);
+  });
+});
+
+// ─── Over the staging ───────────────────────────────────────────────────────
+
+const products = fakeHandler({
+  key: 'products',
+  fields: [
+    { key: 'name', label: 'Nombre', type: 'string', required: true, synonyms: ['producto'] },
+    { key: 'quantity', label: 'Cantidad', type: 'number', required: false, synonyms: ['cantidad'] },
+    { key: 'price', label: 'Precio', type: 'money', required: false, synonyms: ['valor unitario'] },
+  ],
+  matchKeys: [['sku']],
+});
+
+const AUTHOR = {
+  store_id: 1,
+  organization_id: 10,
+  user_id: 100,
+  permissions: ['store:imports:use', ...Object.values(IMPORT_TARGET_PERMISSIONS.products.load).flatMap((list) => [...(list ?? [])])],
+};
+
+const COLUMN_MAP = LINES.map((h, i) => ({ column_index: i, header: h, field: ['name', 'quantity', 'price', null][i], decided_by: 'user' }));
+
+function build() {
+  const db = new MemoryDb();
+  const prisma = memoryPrisma(db);
+  const repo = new MemoryStagingRepository(db) as any;
+  const registry = fakeRegistry([products]);
+  const access = new ImportRunAccessService(prisma);
+  const decisions = new ImportStagingDecisionsService(prisma);
+  const validation = new ImportStagingValidationService(prisma, repo, registry, decisions);
+  const capabilities = { forStore: jest.fn(async () => ({ ai_plan_enabled: true })) };
+  const view = new ImportRunViewService(prisma, repo, registry, decisions, access, capabilities as any);
+  const staging = new ImportStagingService(prisma, repo, registry, access, view, validation, decisions);
+  const writer = new ImportStagingWriterService(prisma, repo, access, validation, decisions);
+  return { db, access, decisions, view, staging, writer };
+}
+
+type Page = { rows: (string[] | Partial<StagingExtractedRow>)[]; header?: unknown; target?: string | null };
+
+/** What the AI reader leaves (`ai-p<n>`), closed as it does, and the run in review. */
+async function read(w: ReturnType<typeof build>, pages: Page[]) {
+  const run: any = w.db.insert('import_runs', {
+    public_id: randomUUID(), store_id: 1, organization_id: 10, user_id: 100, number: 1, origin: 'importer', status: 'analyzing',
+    expires_at: new Date(Date.now() + 86_400_000), stage_progress: [], completed_at: null, undo_until: null, confirmed_revision: null,
+  });
+  const source: any = w.db.insert('import_sources', {
+    run_id: run.id, store_id: 1, organization_id: 10, sha256: 'a'.repeat(64), file_name: 'factura.pdf', size_bytes: BigInt(10),
+    format_class: 'pdf_image', mime: 'application/pdf', storage_status: 'stored', pages_total: pages.length, pages_done: pages.length,
+  });
+  const tables: bigint[] = [];
+  for (const [i, page] of pages.entries()) {
+    const table_key = `ai-p${i + 1}`;
+    const id = (await w.writer.ensureTable(await w.access.reload(run), { source_id: source.id, table_key, locator: `pág. ${i + 1}`, layout: 'grid' }))!;
+    Object.assign(w.db.rows('import_tables', { id })[0], {
+      column_map: COLUMN_MAP,
+      document_header: page.header ?? null,
+      target_key: page.target === undefined ? 'products' : page.target,
+      movement: page.target === null ? null : 'create',
+    });
+    await w.writer.writeRows(
+      await w.access.reload(run),
+      { id, source_id: source.id, table_key },
+      page.rows.map((r, k) => ({ row_number: k + 1, page: i + 1, row_in_page: k + 1, cells: [], ...(Array.isArray(r) ? { cells: r } : r) })),
+    );
+    if (page.target !== null) await w.writer.prepareTable(await w.access.reload(run), id);
+    tables.push(id);
+  }
+  await w.writer.closeAiRead(await w.access.reload(run));
+  // Close of the analysis: ready, unless a card waits for an answer.
+  Object.assign(w.db.rows('import_runs', { id: run.id })[0], { status: 'ready', needs_input_reason: null });
+  await w.decisions.settle(await w.access.reload(run));
+  return { run, tables, source };
+}
+
+describe('u4-03 · factura leída con IA en Revisar', () => {
+  useImportScope();
+  const wrong = [{ rows: TWO_LINES, header: header({ Total: '1.250.000' }) }];
+  const asAuthor = <T>(fn: () => Promise<T>) => asUser(AUTHOR as any, fn);
+  const seen = async (w: ReturnType<typeof build>, run: any) => w.view.view(await w.access.reload(run));
+  const revision = async (w: ReturnType<typeof build>, run: any) => (await w.access.reload(run)).revision;
+
+  it('un total que no cuadra muestra la diferencia y no deja cargar', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables } = await read(w, wrong);
+      const view = await seen(w, run);
+      expect(view).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', can_confirm: false, decisions_open: 1 });
+      const message = 'El total impreso (1.250.000) no coincide con la suma de las líneas (1.205.000). Diferencia: 45.000.';
+      expect(view.tables[0].document_check!.total).toMatchObject({ balanced: false, difference: 45_000, message });
+      expect(view.decisions).toEqual([
+        expect.objectContaining({
+          kind: 'document_total', impact: 'high', status: 'open', table_id: String(tables[0]),
+          options: [expect.objectContaining({ label: 'Cargar con la diferencia' })],
+          details: expect.objectContaining({ reason: message }),
+        }),
+      ]);
+      expect((await w.view.decisionsOf(await w.access.reload(run))).decisions).toEqual(view.decisions);
+      // §4.2 rule 3: the card of the database has no figure of the document.
+      expect(JSON.stringify(w.db.tables.import_decisions.map(({ options, suggested }) => ({ options, suggested })))).not.toMatch(/1[.]?250|1[.]?205|45[.]?000/);
+    }));
+
+  it('se resuelve corrigiendo la celda mal leída', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables, source } = await read(w, wrong);
+      await w.staging.editRow(run.public_id, tables[0], `${source.id}:p1:f2`, { revision: await revision(w, run), cells: { '3': '250.000' } } as any);
+      const view = await seen(w, run);
+      expect(view).toMatchObject({ status: 'ready', can_confirm: true, decisions_open: 0 });
+      expect(view.tables[0].document_check!.total).toMatchObject({ balanced: true, message: null });
+    }));
+
+  it('se resuelve corrigiendo el total en los datos del documento, y se vuelve a pedir si deja de cuadrar', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables } = await read(w, wrong);
+      await w.staging.setHeader(run.public_id, tables[0], { revision: await revision(w, run), fields: { total: { value: '1.205.000' } } });
+      expect(await seen(w, run)).toMatchObject({ status: 'ready', can_confirm: true });
+      await w.staging.setHeader(run.public_id, tables[0], { revision: await revision(w, run), fields: { total: { value: '1.300.000' } } });
+      expect(await seen(w, run)).toMatchObject({ status: 'needs_input', can_confirm: false });
+    }));
+
+  it('se acepta la diferencia; si las cifras cambian, se pregunta otra vez', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables, source } = await read(w, wrong);
+      const [card] = (await seen(w, run)).decisions;
+      await w.staging.decide(run.public_id, BigInt(card.id), { revision: await revision(w, run), value: card.options[0].value });
+      expect(await seen(w, run)).toMatchObject({ status: 'ready', can_confirm: true });
+
+      // A name does not change the difference: the answer holds.
+      await w.staging.editRow(run.public_id, tables[0], `${source.id}:p1:f1`, { revision: await revision(w, run), cells: { '0': 'Arroz Diana 500 g' } } as any);
+      expect(await seen(w, run)).toMatchObject({ status: 'ready', can_confirm: true });
+
+      await w.staging.setRowExcluded(run.public_id, tables[0], `${source.id}:p1:f2`, await revision(w, run), true);
+      const view = await seen(w, run);
+      expect(view).toMatchObject({ status: 'needs_input', can_confirm: false });
+      expect(view.tables[0].document_check!.total).toMatchObject({ difference: 250_000 });
+    }));
+
+  it('una sola tarjeta por documento, que pasa a la tabla que queda', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables } = await read(w, [{ rows: [TWO_LINES[0]], header: header({ Total: '1.250.000' }) }, { rows: [TWO_LINES[1]] }]);
+      expect((await seen(w, run)).decisions.map((d) => d.table_id)).toEqual([String(tables[0])]);
+      await w.staging.moveTable(run.public_id, tables[0], { revision: await revision(w, run), target_key: null });
+      const view = await seen(w, run);
+      expect(view.decisions.filter((d) => d.kind === 'document_total').map((d) => [d.table_id, d.status])).toEqual([[String(tables[1]), 'open']]);
+      expect(view.can_confirm).toBe(false);
+    }));
+
+  it('la tabla sin módulo muestra la diferencia; al elegirlo aparece la tarjeta', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables } = await read(w, [{ ...wrong[0], target: null }]);
+      const before = await seen(w, run);
+      expect(before.tables[0].document_check!.total).toMatchObject({ balanced: false });
+      expect(before.decisions).toEqual([]);
+      await w.staging.moveTable(run.public_id, tables[0], { revision: await revision(w, run), target_key: 'products' });
+      expect(await seen(w, run)).toMatchObject({ status: 'needs_input', can_confirm: false });
+    }));
+
+  it('las celdas dudosas llevan su motivo y se pueden filtrar', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables, source } = await read(w, [
+        { rows: [TWO_LINES[0], { cells: TWO_LINES[1], uncertain: [1] }, ['Sal', '1', '1.000', '1.000']] },
+      ]);
+      const page = await w.view.rowsPage(await w.access.reload(run), tables[0], { doubtful: true });
+      expect(page.total).toBe(1);
+      expect(page.rows[0].row_number).toBe(2);
+      expect(page.rows[0].cells.find((c) => c.column === '1')).toMatchObject({
+        confidence: 'low',
+        doubt: { code: DOCUMENT_DOUBT_CODES.uncertain, message: 'El modelo no estaba seguro' },
+      });
+      expect(page.rows[0].cells.filter((c) => c.confidence)).toHaveLength(1);
+      expect(page.rows[0].issues).toContainEqual({ code: DOCUMENT_DOUBT_CODES.uncertain, message: 'El modelo no estaba seguro', severity: 'warning' });
+      const view = await seen(w, run);
+      expect(view.tables[0].document_check!.doubtful_rows).toBe(1);
+      // A doubt warns; it does not block.
+      expect(view.can_confirm).toBe(true);
+
+      await w.staging.editRow(run.public_id, tables[0], `${source.id}:p1:f2`, { revision: await revision(w, run), cells: { '1': '5' } } as any);
+      expect((await w.view.rowsPage(await w.access.reload(run), tables[0], { doubtful: true })).total).toBe(0);
+      expect((await w.view.rowsPage(await w.access.reload(run), tables[0], {})).total).toBe(3);
+    }));
+});

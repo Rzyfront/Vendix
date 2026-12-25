@@ -53,6 +53,11 @@ import { toImportRunContext } from '../../runs/import-run.view';
 import { DOCX_MIME, DocxExtractor } from '../tabular/docx.extractor';
 import { IMPORT_FREE_TEXT_HEADER } from '../tabular/tabular-limits';
 import {
+  IMPORT_AI_LOW_ROW_CONFIDENCE,
+  IMPORT_AI_ROW_DOUBTS,
+  IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE,
+} from './document-extraction.validator';
+import {
   HeicUnsupportedError,
   PdfPageRangePreparer,
   preparePhotoPage,
@@ -60,6 +65,14 @@ import {
   type PageObjectsTarget,
   type PreparedReadPage,
 } from './page-range.preparer';
+
+export {
+  IMPORT_AI_LOW_ROW_CONFIDENCE,
+  IMPORT_AI_ROW_DOUBTS,
+  IMPORT_AI_TRUNCATED_PAGE_REASON,
+  IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE,
+  IMPORT_AI_UNRECOVERED_VALUE_REASON,
+} from './document-extraction.validator';
 
 /**
  * Generic document reader of the universal importer (u4-02, §7.2 E1r–E3u,
@@ -192,25 +205,6 @@ export const freeTextBatchTokens = (chars: number): number =>
 export const IMPORT_AI_PROVIDER_BREAKER = 2;
 /** One retry of a rate-limited batch after 30 s (§7.2 «Límite de llamadas»). */
 export const IMPORT_AI_RATE_LIMIT_RETRY_MS = 30_000;
-
-/** Row confidence of a doubtful row (uncertain cells). */
-export const IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE = 0.5;
-/** Row confidence of a row from a cut page or with a marker not restored. */
-export const IMPORT_AI_LOW_ROW_CONFIDENCE = 0.3;
-/** Why the rows of a page still cut after splitting are doubtful (§7.2). */
-export const IMPORT_AI_TRUNCATED_PAGE_REASON =
-  'La página tiene más filas de las que se pudieron leer';
-/** Why a row with an invented or deformed D8 marker is doubtful (§7.2 E3u). */
-export const IMPORT_AI_UNRECOVERED_VALUE_REASON = 'El valor no se pudo recuperar';
-
-/**
- * Doubt of a staged row (`raw.doubt`, kept across revalidations and shown as
- * a warning of the row; the view offers «Escribir a mano» for a cut page).
- */
-export const IMPORT_AI_ROW_DOUBTS = {
-  truncated_page: { code: 'ai_truncated_page', message: IMPORT_AI_TRUNCATED_PAGE_REASON },
-  unrecovered_value: { code: 'ai_unrecovered_value', message: IMPORT_AI_UNRECOVERED_VALUE_REASON },
-} as const;
 
 /**
  * A D8 marker (or a piece of one) the batch dictionary could not restore. It
@@ -502,6 +496,13 @@ export class StateImportAiReadPause extends ImportAiReadPause {
     });
     return (updated?.count ?? 0) > 0;
   }
+}
+
+/** Whether a table already has the header of its document (the check of what was read is not one). */
+function hasDocumentHeader(stored: unknown): boolean {
+  if (stored == null) return false;
+  if (Array.isArray(stored) || typeof stored !== 'object') return true;
+  return ['detected', 'fields', 'assigned'].some((key) => key in stored);
 }
 
 // ─── State of one source during the job ─────────────────────────────────────
@@ -1449,19 +1450,23 @@ class ReadJob {
     const pageRows = new Map<number, number>();
     let headerDone = false;
     for (const { table, page, target, headers, order, base } of planned) {
-      const uncertain = new Set((table.uncertain_cells ?? []).map(([r]) => r));
+      const uncertain = new Map<number, number[]>();
+      for (const [r, c] of table.uncertain_cells ?? []) uncertain.set(r, [...(uncertain.get(r) ?? []), c]);
+      /** Positions of the answer → columns of the table. */
+      const placed = (cells: readonly number[]): number[] =>
+        [...new Set(cells.map((c) => (order ? order.indexOf(c) : c)))].filter((c) => c >= 0).sort((a, b) => a - b);
       if (!pageRows.has(page)) pageRows.set(page, await this.stagedRowsOfPage(source.row.id, page));
       const pageBase = pageRows.get(page) as number;
       const rows = (table.rows ?? []).map((cells, i) => {
-        let unresolved = false;
-        const restored = (Array.isArray(cells) ? cells : []).map((cell) => {
+        const unrecovered: number[] = [];
+        const restored = (Array.isArray(cells) ? cells : []).map((cell, c) => {
           const r = this.restoreText(cell, masker);
-          if (r.unresolved) unresolved = true;
+          if (r.unresolved) unrecovered.push(c);
           return r.value;
         });
         const doubt = truncated
           ? IMPORT_AI_ROW_DOUBTS.truncated_page
-          : unresolved
+          : unrecovered.length
             ? IMPORT_AI_ROW_DOUBTS.unrecovered_value
             : null;
         return {
@@ -1474,12 +1479,14 @@ class ReadJob {
           // tables of one page never share a row_ref / group_key.
           row_in_page: pageBase + i + 1,
           confidence:
-            truncated || unresolved
+            truncated || unrecovered.length
               ? IMPORT_AI_LOW_ROW_CONFIDENCE
               : uncertain.has(i)
                 ? IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE
                 : null,
           ...(doubt ? { doubt: { ...doubt } } : {}),
+          uncertain: placed(uncertain.get(i) ?? []),
+          unrecovered: placed(unrecovered),
         };
       });
       pageRows.set(page, pageBase + rows.length);
@@ -1605,7 +1612,7 @@ class ReadJob {
         headers.map((header, i) => ({ column_index: i, header, field: null, decided_by: 'llm' })),
       );
     }
-    if (documentHeader && current?.document_header == null) {
+    if (documentHeader && !hasDocumentHeader(current?.document_header)) {
       data.document_header = json(documentHeader);
     }
     if (!Object.keys(data).length) return;
@@ -1978,6 +1985,7 @@ class ReadJob {
    * observed in this run («Leímos 18 de 40 páginas»).
    */
   private async stopForNewConsent(): Promise<never> {
+    await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     const estimate = this.pendingEstimate();
     const work: ImportAiWork[] = this.sources
       .filter((s) => !s.failedSource && s.pending.length)
@@ -2038,6 +2046,8 @@ class ReadJob {
 
   private async pause(reason: ImportAiPauseReason, resetsAt: string | null): Promise<never> {
     await this.persistAll();
+    // What was read before the pause can be reviewed already.
+    await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     await this.d.pauser.pause(
       { id: this.runRow.id, revision: this.runRow.revision },
       reason,

@@ -22,6 +22,16 @@ import {
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
+import {
+  documentTablePage,
+  documentTotalDigest,
+  isDocumentTable,
+  validateDocumentExtraction,
+  type DocumentCheckResult,
+  type DocumentCheckRow,
+  type DocumentCheckTable,
+  type DocumentDoubt,
+} from '../extract/document/document-extraction.validator';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
   ImportStagingDecisionsService,
@@ -36,15 +46,19 @@ import {
   type StagingTenant,
 } from './import-staging.repository';
 import {
+  applyStructural,
+  columnRef,
   compileLayout,
   entryRef,
   fieldReadings,
   layoutRow,
   matchKeyOf,
+  mergedColumn,
   readColumnMap,
   readLayoutOps,
   readRaw,
   rowData,
+  tableColumns,
   virtualColumns,
   writtenTexts,
   type CompiledLayout,
@@ -100,6 +114,9 @@ interface TableValidationContext {
 }
 
 const PAGE = IMPORT_LIMITS.validatePageSize;
+
+/** Answer of the `document_total` card. It names the difference: another one is asked again. */
+const ACCEPT_DOCUMENT_TOTAL = 'accept:';
 
 const STOCK_TARGET = 'inventory_adjustments';
 const INITIAL_STOCK = 'initial_stock';
@@ -202,6 +219,7 @@ export class ImportStagingValidationService {
   async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
     const table = await this.validateTable(run, tableId, checkpoint);
     await this.revalidateStockSheets(run, table, checkpoint);
+    if (isDocumentTable(table)) await this.validateDocuments(run, table.source_id);
   }
 
   /** {@link revalidateTable} without the stock sheets that depend on the table. */
@@ -260,6 +278,46 @@ export class ImportStagingValidationService {
     if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
     await this.syncLocationCard(ctx);
     if (ctx.table.target_key === 'products' || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+    if (isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+  }
+
+  /**
+   * Check of what was read from the documents of the run, or of one file (E4,
+   * §7.2, u4-03): leaves in each row its doubts and its confidence, in each
+   * table what the check found, and asks about a printed total that is not the
+   * sum of the lines. By whole file, because a document goes on from one page
+   * (and table) to the next.
+   */
+  async validateDocuments(run: StagingRunRecord, sourceId?: number): Promise<void> {
+    const tables = ((await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, ...(sourceId !== undefined ? { source_id: sourceId } : {}) },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[]).filter((table) => isDocumentTable(table) && !isStagingTableReplaced(table));
+    if (!tables.length) return;
+    const pageOf = (table: StagingTableRecord) => documentTablePage(table.table_key) ?? 0;
+    for (const id of new Set(tables.map((table) => table.source_id))) {
+      const mine = tables.filter((table) => table.source_id === id).sort((a, b) => pageOf(a) - pageOf(b) || (a.id < b.id ? -1 : 1));
+      const source = (await this.prisma.import_sources.findFirst({
+        where: { id, run_id: run.id },
+        select: { format_class: true },
+      })) as { format_class: string | null } | null;
+      const rows = new Map<string, StagingRowRecord>();
+      const read: DocumentCheckTable[] = [];
+      for (const table of mine) read.push(await this.documentTable(run, table, source?.format_class === 'image', rows));
+      const result = validateDocumentExtraction(read);
+      await this.saveDocumentDoubts(run, rows, result);
+      for (const table of mine) {
+        const stored = table.document_header;
+        const header = Array.isArray(stored) ? { detected: stored } : dataOf(stored);
+        await this.prisma.import_tables.updateMany({
+          where: { id: table.id, run_id: run.id },
+          // With the header of the document, which is purged with the staging (D15).
+          data: { document_header: { ...header, check: result.tables.get(table.id.toString()) } as unknown as Prisma.InputJsonValue },
+        });
+      }
+      await this.syncDocumentTotalCards(run, mine, result);
+    }
   }
 
   /**
@@ -413,6 +471,103 @@ export class ImportStagingValidationService {
   }
 
   // ─── Steps ──────────────────────────────────────────────────────────────
+
+  /** A table as the check of the document reads it; its rows go to `seen`. */
+  private async documentTable(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    photo: boolean,
+    seen: Map<string, StagingRowRecord>,
+  ): Promise<DocumentCheckTable> {
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const map = readColumnMap(table.column_map);
+    const tablePage = documentTablePage(table.table_key) ?? 1;
+    const rows: DocumentCheckRow[] = [];
+    let width = map.reduce((max, e) => (typeof e.column_index === 'number' ? Math.max(max, e.column_index + 1) : max), 0) + layout.merges.length;
+    let headerCells: string[] | null = null;
+    for (let last = 0; ; ) {
+      const page = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: run.id, table_id: table.id, row_number: { gt: last } },
+        orderBy: { row_number: 'asc' },
+        take: PAGE,
+      })) as StagingRowRecord[];
+      for (const row of page) {
+        const id = row.id.toString();
+        const raw = readRaw(row.raw);
+        seen.set(id, row);
+        width = Math.max(width, raw.cells.length);
+        if (row.row_ref === layout.headerRowRef) headerCells = applyStructural(raw.cells, layout);
+        const refOf = (index: number) => columnRef(mergedColumn(index, layout));
+        rows.push({
+          id,
+          row_number: row.row_number,
+          page: Number(/^\d+:p(\d+):/.exec(row.row_ref)?.[1] ?? tablePage),
+          values: layoutRow(row.row_ref, raw, layout),
+          read: Object.fromEntries(applyStructural(raw.cells, layout).map((cell, i) => [columnRef(i), cell])),
+          excluded: row.excluded,
+          edited: new Set(Object.keys(raw.edits ?? {})),
+          uncertain: (raw.uncertain ?? []).map(refOf),
+          unrecovered: (raw.unrecovered ?? []).map(refOf),
+          ...(raw.doubt ? { doubt: raw.doubt } : {}),
+        });
+      }
+      if (page.length < PAGE) break;
+      last = page[page.length - 1].row_number;
+    }
+    return {
+      id: table.id.toString(),
+      page: tablePage,
+      included: !STAGING_IGNORED_TABLE_STATUSES.includes(table.status),
+      photo,
+      columns: tableColumns(width, map, layout, headerCells).map(({ ref, header, field }) => ({ ref, header, field })),
+      rows,
+      header: table.document_header,
+    };
+  }
+
+  /** Doubts and confidence of the rows that changed. */
+  private async saveDocumentDoubts(run: StagingRunRecord, rows: ReadonlyMap<string, StagingRowRecord>, result: DocumentCheckResult): Promise<void> {
+    const text = (doubts: readonly DocumentDoubt[]) => JSON.stringify(doubts.map((d) => [d.column, d.code, d.message]));
+    const updates: StagingRowUpdate[] = [];
+    for (const [id, { doubts, confidence }] of result.rows) {
+      const row = rows.get(id);
+      if (!row) continue;
+      const raw = readRaw(row.raw);
+      const before = row.extraction_confidence == null ? null : Number(row.extraction_confidence);
+      const same = text(raw.doubts ?? []) === text(doubts) && (raw.doubts !== undefined || !raw.doubt);
+      if (same && before === confidence) continue;
+      updates.push({ id: row.id, ...(same ? {} : { raw: { ...raw, doubts } }), extraction_confidence: confidence });
+    }
+    const tenant = { store_id: run.store_id, organization_id: run.organization_id };
+    for (let i = 0; i < updates.length; i += PAGE) await this.repo.updateRows(tenant, run.id, updates.slice(i, i + PAGE));
+  }
+
+  /**
+   * Card `document_total` (§7.5): the table does not load while the total of
+   * its document does not match, unless the person accepts THAT difference.
+   * One per document, on its first table that is going to be loaded.
+   */
+  private async syncDocumentTotalCards(run: StagingRunRecord, tables: readonly StagingTableRecord[], result: DocumentCheckResult): Promise<void> {
+    const asked = new Set<string>();
+    for (const { table_ids, total } of result.totals) {
+      if (total.balanced) continue;
+      const table = tables.find((t) => table_ids.includes(t.id.toString()) && !!t.target_key && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+      if (!table) continue;
+      asked.add(table.id.toString());
+      await this.decisions.ensure(run, {
+        kind: 'document_total',
+        table_id: table.id,
+        impact: 'high',
+        options: [{ value: `${ACCEPT_DOCUMENT_TOTAL}${documentTotalDigest(total)}`, label: 'Cargar con la diferencia' }],
+        // The figures are data of the document: the view adds them (§4.2 rule 3).
+        details: { lines: total.line_count },
+      });
+    }
+    for (const card of await this.decisions.list(run.id)) {
+      if (card.kind !== 'document_total' || card.table_id === null || asked.has(card.table_id.toString())) continue;
+      if (tables.some((t) => t.id === card.table_id)) await this.decisions.obsolete(run.id, card.table_id, 'document_total');
+    }
+  }
 
   private async contextOf(run: StagingRunRecord, tableId: bigint): Promise<TableValidationContext> {
     const table = (await this.prisma.import_tables.findFirst({
