@@ -124,6 +124,8 @@ src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts
 src/domains/store/vendix-print/vendix-print.pairing.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
+src/domains/store/vendix-whatsapp-assistant/approval-changes.spec.ts
+src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.spec.ts
 src/domains/store/withholding-tax/late-withholding.service.spec.ts
 src/domains/store/withholding-tax/practiced-withholding-lines.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
