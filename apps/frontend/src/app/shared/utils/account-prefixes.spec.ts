@@ -4,8 +4,7 @@ import {
   EXPENSE_CATEGORY_ACCOUNT_PREFIXES,
   FIXED_ASSET_COST_ACCOUNT_PREFIXES,
   REVENUE_ACCOUNT_PREFIXES,
-  VAT_PAYABLE_ACCOUNT_PREFIXES,
-  WITHHOLDING_PAYABLE_ACCOUNT_PREFIXES,
+  withholdingAccountPrefixesFor,
 } from './account-prefixes';
 
 describe('account-prefixes (fuente única)', () => {
@@ -13,9 +12,11 @@ describe('account-prefixes (fuente única)', () => {
     expect(REVENUE_ACCOUNT_PREFIXES.join(',')).toBe('41,42,!4175');
   });
 
-  it('IVA por pagar es 2408 y retenciones 2365, 2367 y 2368', () => {
-    expect(VAT_PAYABLE_ACCOUNT_PREFIXES).toEqual(['2408']);
-    expect(WITHHOLDING_PAYABLE_ACCOUNT_PREFIXES).toEqual(['2365', '2367', '2368']);
+  it('retenciones por tipo: retefuente 2365, reteiva 2367 y reteica 2368', () => {
+    expect(withholdingAccountPrefixesFor('retefuente')).toEqual(['2365']);
+    expect(withholdingAccountPrefixesFor('reteiva')).toEqual(['2367']);
+    expect(withholdingAccountPrefixesFor('reteica')).toEqual(['2368']);
+    expect(withholdingAccountPrefixesFor(null)).toEqual(['2365']);
   });
 
   it('gasto de categoría: clases 5, 6 y 7 sin 54 ni 59', () => {

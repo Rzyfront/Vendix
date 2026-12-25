@@ -1,10 +1,12 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Observable, Subject, of, throwError } from 'rxjs';
 import {
   BLIND_CLOSE_OPEN_NOTICE,
   PosSessionDetailModalComponent,
+  takeCashSessionReturnParam,
 } from './pos-session-detail-modal.component';
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
@@ -53,6 +55,7 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
       imports: [PosSessionDetailModalComponent],
       providers: [
         provideZonelessChangeDetection(),
+        provideRouter([]),
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: number) => `$ ${v}` },
@@ -185,5 +188,87 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     expect(pageText()).toContain('No pudimos cargar el resumen');
     expect(pageText()).toContain('Ventas');
     fixture.destroy();
+  });
+
+  // Rafael 17-dic (QUI-1288): movimientos del detalle de la sesión.
+  describe('movimientos ligados a una orden', () => {
+    const movs = [
+      {
+        id: 1, type: 'sale', amount: 5000, created_at: '2026-12-17T10:00:00Z',
+        payment_method: 'bank_transfer', order_id: 55,
+        order: { id: 55, order_number: 'POS-2026-0576' },
+      },
+      { id: 2, type: 'refund', amount: 2000, created_at: '2026-12-17T11:00:00Z', order_id: 56 },
+      { id: 3, type: 'cash_out', amount: 1000, created_at: '2026-12-17T12:00:00Z', payment_method: 'cash' },
+    ];
+
+    it('venta y reembolso con orden son enlaces de toda la fila; la salida sin orden no', async () => {
+      const fixture = await render({}, { status: 'closed', movements: movs });
+      const links = Array.from(
+        host.querySelectorAll<HTMLAnchorElement>('[data-testid="session-movement-order-link"]'),
+      );
+      expect(links.length).toBe(2);
+      // Enlace real: se enfoca con teclado y se abre con Enter.
+      expect(links[0].tagName).toBe('A');
+      expect(links[0].getAttribute('href')).toContain('/admin/orders/55');
+      expect(decodeURIComponent(links[0].getAttribute('href')!)).toContain('cash_session=7');
+      expect(links[0].getAttribute('aria-label')).toBe('Venta POS-2026-0576: ver la orden');
+      expect(links[1].getAttribute('href')).toContain('/admin/orders/56');
+      // La fila de la salida de efectivo no es enlace.
+      const rows = Array.from(host.querySelectorAll('.sd-row'));
+      expect(rows.length).toBe(3);
+      expect(rows[2].tagName).toBe('DIV');
+      fixture.destroy();
+    });
+
+    it('número de orden completo, sin raya, y método de pago en español', async () => {
+      const fixture = await render({}, { status: 'closed', movements: movs });
+      const title = host.querySelector('.sd-row-title')!.textContent!.replace(/\s+/g, ' ').trim();
+      expect(title).toBe('Venta POS-2026-0576');
+      expect(pageText()).toContain('Transferencia');
+      expect(pageText()).not.toContain('bank_transfer');
+      fixture.destroy();
+    });
+
+    it('abrir la orden cierra el modal', async () => {
+      const fixture = await render({}, { status: 'closed', movements: movs });
+      const emitted: boolean[] = [];
+      fixture.componentInstance.isOpenChange.subscribe((v) => emitted.push(v));
+      fixture.componentInstance.onOpenOrder();
+      expect(emitted).toEqual([false]);
+      fixture.destroy();
+    });
+  });
+});
+
+describe('takeCashSessionReturnParam (QUI-1288)', () => {
+  const run = (value: string | null) => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: {
+              queryParamMap: convertToParamMap(value == null ? {} : { cash_session: value }),
+            },
+          },
+        },
+      ],
+    });
+    return TestBed.runInInjectionContext(() => takeCashSessionReturnParam());
+  };
+
+  it('devuelve la sesión a reabrir al volver de una orden', () => {
+    expect(run('7')).toBe(7);
+  });
+
+  it('sin parámetro o con basura no reabre nada', () => {
+    expect(run(null)).toBeNull();
+    expect(run('abc')).toBeNull();
+    expect(run('-3')).toBeNull();
+    expect(TestBed.inject(Router)).toBeTruthy();
   });
 });

@@ -60,7 +60,7 @@ const ANALYSIS_STAGE_UNITS: Record<
   reading: 'bytes',
   detecting: 'tables',
   classifying: 'tables',
-  relating: 'tables',
+  relating: 'rows',
   validating: 'rows',
 };
 

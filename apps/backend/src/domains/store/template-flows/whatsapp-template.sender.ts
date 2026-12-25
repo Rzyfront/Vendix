@@ -1,4 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { consentGranted } from '../customers/consent/customer-consent';
+import { applyPendingOptOuts } from '../customers/crm/contact-link/link-conversation';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
@@ -47,8 +49,9 @@ interface HeaderMedia {
  * - the template is not APPROVED or uses something Vendix cannot fill
  *   (`waTemplateSendBlocker`);
  * - the recipient has no phone;
- * - the customer opted out of WhatsApp in this store, or the template is
- *   MARKETING and the customer never opted in (Meta policy, Ley 1581);
+ * - the template is MARKETING and the customer opted out of WhatsApp in this
+ *   store (on file, or with a «BAJA» in an earlier chat), or has no valid
+ *   permission (Meta policy, Ley 1581);
  * - the same template already went to the same phone for the same record.
  */
 @Injectable()
@@ -130,11 +133,28 @@ export class WhatsappTemplateSender implements TemplateSender {
           select: { whatsapp_consent: true },
         })
       : null;
-    if (consent?.whatsapp_consent === 'opted_out') return fail('opted_out');
+    // QUI-1217 (CA1): an opt-out (keyword, button, form «No») only stops
+    // MARKETING. Service templates (order, invoice, booking) keep arriving.
+    if (template.category === 'MARKETING' && consent?.whatsapp_consent === 'opted_out') {
+      return fail('opted_out');
+    }
     // A test goes to an unverified profile phone: a MARKETING template needs
     // the explicit opt-in there too, so a test is never a marketing send.
-    if (template.category === 'MARKETING' && consent?.whatsapp_consent !== 'opted_in') {
+    // QUI-1217 decision 7C: `unknown` follows UNKNOWN_CONSENT_COUNTS_AS for
+    // real sends; a test still needs the explicit `opted_in`.
+    const marketingAllowed = request.test
+      ? consent?.whatsapp_consent === 'opted_in'
+      : !!consent && consentGranted(consent.whatsapp_consent);
+    if (template.category === 'MARKETING' && !marketingAllowed) {
       return fail('no_marketing_consent');
+    }
+    // The «BAJA» may only be in the messages of an earlier chat, linked or not.
+    // A test goes to the phone of the staff member: it says nothing of the customer.
+    if (template.category === 'MARKETING' && resolvedCustomerId && !request.test) {
+      const optedOut = await applyPendingOptOuts(this.prisma, storeId, [
+        { customer_id: resolvedCustomerId, address: phone },
+      ]);
+      if (optedOut.has(resolvedCustomerId)) return fail('opted_out');
     }
 
     const refs = request.context ?? {};

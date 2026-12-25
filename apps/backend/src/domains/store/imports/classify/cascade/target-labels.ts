@@ -37,7 +37,7 @@ export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   opening_balances: 'Saldos iniciales',
   journal_entries: 'Asientos contables',
   document_lines: 'Líneas de documento',
-  received_documents_xml: 'Facturas recibidas en XML',
+  received_documents_xml: 'Documento recibido (XML)',
 };
 
 /** What each target holds: the criterion K reads for a `target` option. */
@@ -71,17 +71,7 @@ export const IMPORT_TARGET_DESCRIPTIONS: Readonly<Record<ImportTargetKey, string
 };
 
 /** Labels of the data the importer does not import yet («<Tipo> · aún no se importa aquí»). */
-export const IMPORT_DEFERRED_LABELS: Readonly<Record<ImportDeferredKind, string>> = {
-  bank_statement: 'Extractos bancarios',
-  document_lines: 'Líneas de documento',
-  expenses: 'Gastos',
-  rooms: 'Habitaciones',
-  serial_numbers: 'Seriales',
-  product_images_zip: 'Imágenes de productos',
-  received_documents_xml: 'Facturas recibidas en XML',
-  org_inventory_adjustments: 'Inventario de la organización',
-  crm_segment_members: 'Segmentos de clientes',
-};
+export const IMPORT_DEFERRED_LABELS: Readonly<Record<ImportDeferredKind, string>> = IMPORT_TARGET_LABELS;
 
 /** Labels of the data Vendix does not import («<Tipo> · Vendix aún no las importa»). */
 export const IMPORT_UNSUPPORTED_LABELS: Readonly<Record<ImportUnsupportedKind, string>> = {
@@ -92,6 +82,15 @@ export const IMPORT_UNSUPPORTED_LABELS: Readonly<Record<ImportUnsupportedKind, s
   bank_accounts: 'Cuentas bancarias',
   cost_centers: 'Centros de costo',
   payroll_history: 'Nómina liquidada',
+  purchases_history: 'Compras anteriores',
+  payments_history: 'Recibos y pagos anteriores',
+  credit_notes: 'Notas crédito y débito',
+  inventory_movements: 'Movimientos de inventario',
+  cash_sessions: 'Cierres de caja',
+  lodging_reservations: 'Reservas de alojamiento',
+  commissions: 'Comisiones',
+  settled_receivables: 'Cartera ya pagada',
+  hidden_sheet: 'Hoja oculta',
   other: 'Otro tipo de dato',
 };
 
@@ -104,6 +103,15 @@ export const IMPORT_UNSUPPORTED_DESCRIPTIONS: Readonly<Record<ImportUnsupportedK
   bank_accounts: 'Cuentas bancarias de la empresa.',
   cost_centers: 'Centros de costo contables.',
   payroll_history: 'Nómina ya pagada, con devengados y deducciones.',
+  purchases_history: 'Compras o facturas de proveedor ya hechas, con fecha y total.',
+  payments_history: 'Recibos de caja, comprobantes de egreso o pagos ya hechos.',
+  credit_notes: 'Notas crédito o débito ya emitidas.',
+  inventory_movements: 'Entradas y salidas de inventario con fecha, como un kardex.',
+  cash_sessions: 'Aperturas y cierres de caja ya hechos.',
+  lodging_reservations: 'Reservas de alojamiento con fecha de llegada y de salida.',
+  commissions: 'Comisiones ganadas por los vendedores.',
+  settled_receivables: 'Facturas de clientes que ya se pagaron.',
+  hidden_sheet: 'Hoja oculta del libro.',
   other: 'Datos que no son de ninguno de los módulos anteriores.',
 };
 
@@ -131,8 +139,8 @@ export const IMPORT_IGNORE_COLUMN_LABEL = 'No importar esta columna';
 export const IMPORT_CASCADE_NOTICES = {
   /** «Este archivo trae Clientes» (entered from another module, D11). */
   contextMismatch: 'imports.notice.file_brings_target',
-  /** «El vínculo producto–proveedor llega en una entrega posterior» (e2-07). */
-  productSupplierLinkLater: 'imports.notice.product_supplier_link_later',
+  /** «Para crear proveedores, sube una hoja con su NIT o código» (§18.4.1). */
+  supplierColumnNotLoaded: 'imports.notice.supplier_column_not_loaded',
   /** «Detectado: exportación de Siigo · Productos» (D19). */
   sourceSystemDetected: 'imports.notice.source_system_detected',
   /** «Recordado de tu importación del 4 dic». */
@@ -140,3 +148,6 @@ export const IMPORT_CASCADE_NOTICES = {
   /** «Formato dudoso» on a column nobody resolved (D20). */
   doubtfulFormat: 'imports.notice.doubtful_format',
 } as const;
+
+/** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */
+export const IMPORT_STOCK_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'stock', 'initial_stock', 'quantity_on_hand']);

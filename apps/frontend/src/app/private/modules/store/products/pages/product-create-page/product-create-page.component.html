@@ -304,7 +304,7 @@
                 [options]="taxCategoryOptions()"
                 formControlName="tax_category_ids"
                 placeholder="Seleccionar impuestos..."
-                tooltipText="Impuestos que se suman al precio base en facturación y checkout (IVA, INC, ICA)."
+                tooltipText="Impuestos que se suman al precio base en facturación y checkout (IVA e INC)."
               ></app-multi-selector>
 
               <!--
@@ -326,7 +326,7 @@
               </app-button>
             </div>
 
-            @if (selectedTaxCategories().length > 0) {
+            @if (selectedTaxCategories().length > 0 || hiddenTaxAssignments().length > 0) {
               <div class="flex flex-wrap items-center gap-1.5 md:col-span-2 -mt-3 mb-2">
                 @for (tax of selectedTaxCategories(); track tax.id) {
                   <vendix-tax-inclusive-chip
@@ -337,6 +337,23 @@
                     (inclusiveChange)="setTaxInclusive(tax.id, $event)"
                     (remove)="removeTaxCategory(tax.id)"
                   />
+                }
+                <!-- C3: asignaciones que el listado ya no ofrece (ICA legada). -->
+                @for (hidden of hiddenTaxAssignments(); track hidden.id) {
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-text-secondary"
+                    data-testid="hidden-tax-chip"
+                  >
+                    {{ hidden.label }}
+                    <button
+                      type="button"
+                      class="inline-flex items-center rounded-full p-0.5 hover:text-text-primary"
+                      [attr.aria-label]="'Quitar ' + hidden.label"
+                      (click)="removeTaxCategory(hidden.id)"
+                    >
+                      <app-icon name="x" size="12"></app-icon>
+                    </button>
+                  </span>
                 }
               </div>
             }
@@ -2876,7 +2893,15 @@
                 customWrapperClass="!mt-0"
               ></app-input>
 
-              @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+              @if (showKdsDeliveryField()) {
+                <app-selector
+                  label="Entrega por KDS"
+                  formControlName="kds_delivery"
+                  [options]="kdsDeliveryOptions"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+                ></app-selector>
+              }
+              @if (showKdsStationField()) {
                 <app-selector
                   label="Estación de preparación"
                   formControlName="kds_id"
@@ -2897,7 +2922,15 @@
                 customWrapperClass="!mt-0"
               ></app-input>
 
-              @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+              @if (showKdsDeliveryField()) {
+                <app-selector
+                  label="Entrega por KDS"
+                  formControlName="kds_delivery"
+                  [options]="kdsDeliveryOptions"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+                ></app-selector>
+              }
+              @if (showKdsStationField()) {
                 <app-selector
                   label="Estación de preparación"
                   formControlName="kds_id"
@@ -3286,7 +3319,15 @@
             es lo que hace que una tienda con una sola estación funcione sin
             configurar un solo plato.
           -->
-          @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+          @if (showKdsDeliveryField()) {
+            <app-selector
+              label="Entrega por KDS"
+              formControlName="kds_delivery"
+              [options]="kdsDeliveryOptions"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+            ></app-selector>
+          }
+          @if (showKdsStationField()) {
             <app-selector
               label="Estación de preparación"
               formControlName="kds_id"
@@ -3307,7 +3348,15 @@
             customWrapperClass="!mt-0"
           ></app-input>
 
-          @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+          @if (showKdsDeliveryField()) {
+            <app-selector
+              label="Entrega por KDS"
+              formControlName="kds_delivery"
+              [options]="kdsDeliveryOptions"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+            ></app-selector>
+          }
+          @if (showKdsStationField()) {
             <app-selector
               label="Estación de preparación"
               formControlName="kds_id"

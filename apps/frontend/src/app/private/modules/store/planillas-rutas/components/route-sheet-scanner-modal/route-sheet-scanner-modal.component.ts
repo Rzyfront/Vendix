@@ -42,6 +42,7 @@ import {
   PartialDeliveryEditorComponent,
   PartialDeliveryValue,
 } from '../partial-delivery-editor/partial-delivery-editor.component';
+import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-terminal-due.util';
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import {
   ConfirmRouteSheetDto,
@@ -87,6 +88,8 @@ interface EditableStopDecision {
   is_prepaid: boolean;
   /** What is really owed on the stop (0 when prepaid). */
   pending_amount: number;
+  /** «Por cobrar con datáfono» (0 when it does not apply). */
+  card_due_amount: number;
   // Editable fields
   /**
    * Delivery outcome, independent from the collection. `pending` rows are not
@@ -446,6 +449,7 @@ interface EditableStopDecision {
                           [items]="itemsFor(stop)"
                           [pendingAmount]="stop.pending_amount"
                           [isPrepaid]="stop.is_prepaid"
+                          [cardDue]="stop.card_due_amount"
                           [isCredit]="isCreditStop(stop)"
                           (valueChange)="updatePartial(i, $event)"
                         ></app-partial-delivery-editor>
@@ -468,6 +472,13 @@ interface EditableStopDecision {
                         Quedará pendiente: no se liquida con esta planilla.
                       </p>
                     }
+                  }
+
+                  @if (stop.card_due_amount > 0 && !stop.already_settled && (stop.outcome === 'delivered' || stop.outcome === 'partial')) {
+                    <div class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <strong>{{ cardDueLabel }}: {{ stop.card_due_amount | currency }}.</strong>
+                      El cobro se registra con «Registrar pago» en la orden, no en la ruta.
+                    </div>
                   }
 
                   @if (isCollectable(stop)) {
@@ -644,6 +655,7 @@ interface EditableStopDecision {
   `,
 })
 export class RouteSheetScannerModalComponent {
+  readonly cardDueLabel = CARD_TERMINAL_DUE_LABEL;
   private readonly destroyRef = inject(DestroyRef);
   private readonly service = inject(PlanillasRutasService);
   private readonly toast = inject(ToastService);
@@ -1111,6 +1123,7 @@ export class RouteSheetScannerModalComponent {
       already_settled: alreadySettled,
       is_prepaid: isPrepaid,
       pending_amount: isPrepaid ? 0 : (s.current?.pending_amount ?? netTotal),
+      card_due_amount: cardTerminalDue(s.current),
       // Delivery suggestion only: what the sheet does not mark as delivered
       // stays pending (rejecting/releasing needs a reason from the operator).
       outcome: s.suggested_outcome ?? (ex.delivered ? 'delivered' : 'pending'),

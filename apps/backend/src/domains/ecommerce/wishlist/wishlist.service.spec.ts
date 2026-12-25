@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { WishlistService } from './wishlist.service';
 
 // QUI-1090 r4 (P2-A): la lista de deseos muestra el precio real de un servicio
@@ -66,4 +67,26 @@ describe('WishlistService — precio del servicio por hora', () => {
     }).getWishlist();
     expect(fixed.items[0].product.final_price).toBe(50000);
   });
+});
+
+describe('WishlistService — «Permitir sobreventa» (QUI-1363)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([[true, 0, null], [true, 3, null], [false, 0, 0], [false, 3, 3]])(
+    'sobreventa=%s con %s unidades publica %s',
+    async (allow_negative_stock, stock_quantity, expected) => {
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+      const prisma = {
+        store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: { inventory: { allow_negative_stock } } }) },
+        wishlists: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 1,
+            wishlist_items: [{ id: 1, product_id: 7, product: { id: 7, base_price: 10, stock_quantity, product_images: [] } }],
+          }),
+        },
+      };
+      const res = await new WishlistService(prisma as any).getWishlist();
+      expect(res.items[0].product.stock_quantity).toBe(expected);
+    },
+  );
 });

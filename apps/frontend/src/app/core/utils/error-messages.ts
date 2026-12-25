@@ -131,6 +131,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AUTH_VALIDATE_001: 'La validación de autenticación falló.',
   AUTH_DUP_001: 'Ya existe un usuario con este email.',
   USER_USERNAME_TAKEN: 'Ese nombre de usuario ya está en uso.',
+  // Código de vendedor (QUI-1284). TAKEN: el servidor manda el nombre del dueño
+  // («Ese código de vendedor ya pertenece a <nombre>») y gana a este texto.
+  SELLER_CODE_REQUIRED_001: 'Escribe el código del vendedor para registrar la venta.',
+  SELLER_CODE_NOT_FOUND_001: 'No encontramos a nadie con ese código de vendedor. Revisa el código.',
+  SELLER_CODE_INACTIVE_001: 'La persona con ese código de vendedor está inactiva y no puede registrar ventas.',
+  SELLER_CODE_TAKEN_001: 'Ese código de vendedor ya pertenece a otra persona. Elige otro.',
+  SELLER_FEATURE_OFF_001: 'El código de vendedor está apagado en los ajustes del POS.',
+  SELLER_INVALID_001: 'Esa persona no puede ser vendedor de esta tienda. Elige a otra.',
   STORE_SLUG_TAKEN:
     'Ese slug ya está en uso en otra tienda de la organización. Elige otro.',
   STORE_SLUG_INVALID:
@@ -147,6 +155,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYMENT_NOT_OWNED: 'No puedes operar este pago: pertenece a otra persona.',
   PRODUCT_VARIANT_MISMATCH: 'La variante seleccionada no corresponde al producto.',
   AUTH_TOKEN_001: 'Token inválido o expirado.',
+  AUTH_ACCOUNT_LOCKED_001:
+    'Ingreso bloqueado por exceso de intentos fallidos. Si existe una cuenta con estos datos, enviamos un correo con los pasos para desbloquearla. Revisa también tu carpeta de spam.',
   AUTH_RESET_TOKEN_001: 'El enlace no es válido o caducó. Pide uno nuevo.',
   AUTH_STORE_INACTIVE_001:
     'La tienda esta inactiva. Elige otra tienda o pide que la reactiven.',
@@ -225,6 +235,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Selecciona un cliente antes de marcar su dirección como predeterminada.',
   ADDR_CUSTOMER_NOT_IN_STORE_001:
     'Este cliente no pertenece a la tienda. Verifica su ficha en Clientes o créala primero aquí.',
+  ADDR_STORE_MANAGED_001:
+    'Solo el dueño, un administrador o un gerente pueden cambiar las direcciones de la tienda.',
 
   // Marketing
   MKT_AD_STORAGE_001:
@@ -341,12 +353,37 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1063 — la orden nace de una reserva de hotel: su ciclo lo manda la reserva.
   ORD_RESERVATION_LOCKED_001:
     'Esta orden pertenece a una reserva de hotel. Gestiónala desde la reserva en Hotelería; no se reactiva desde Órdenes.',
+  // QUI-1361 — solo «Reactivar» devuelve la deuda a Cartera, cuotas y libros.
+  ORD_CREDIT_REACTIVATE_REQUIRED_001:
+    'Esta venta a crédito está cancelada. Para volver a usarla, abre la orden y elige «Reactivar»: así su deuda vuelve también a Cartera y a la contabilidad.',
+  ORD_CREDIT_CLOSED_001:
+    'Esta venta a crédito está cancelada o reembolsada: no se le pueden registrar abonos.',
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
     'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda; anular la orden no devuelve el dinero de la pasarela.',
   ORD_CANCEL_OPEN_TABLE_001:
     'Esta cuenta pertenece a una mesa abierta. Cierra o cobra la cuenta desde Mesas antes de cancelar la orden.',
+  ORD_EMPTIED_REFUND_PENDING_001:
+    'Esta orden tiene una devolución en curso. Termínala antes de cancelar o modificar la orden.',
+  ORD_EMPTIED_MONEY_RETAINED_001:
+    'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle productos, o cancela la orden para devolverlo.',
+  ORD_EMPTIED_DRAFT_INVOICE_001:
+    'Esta orden tiene una factura en borrador con los productos anteriores. Elimina el borrador en Facturación antes de modificar la orden.',
+  ORD_EMPTIED_DISPATCH_PENDING_001:
+    'Esta orden tiene una remisión sin entregar. Anúlala antes de cancelar o modificar la orden; si está en una planilla de despacho, también sale de ella.',
+  ORD_EMPTIED_NO_ITEMS_001:
+    'Esta orden ya no tiene productos activos, así que no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda o devolver el dinero.',
+  ORD_EMPTIED_CONTINUED_001:
+    'Esta orden ya continúa en otra orden. Abre el enlace del detalle y agrega los productos allí. Si esa orden está cancelada, reactívala primero.',
+  ORD_EMPTIED_NEW_ORDER_001:
+    'Esta orden ya no tiene productos activos y ya tuvo un cobro, así que lo nuevo va en otra orden. Abre el detalle de la orden y usa Modificar.',
+  TABLE_SESSION_MONEY_RETAINED_001:
+    'Esta cuenta se quedó sin productos y conserva un pago sin devolver, así que no recibe productos nuevos. El personal debe cerrar la mesa y abrir una cuenta nueva; el pago se devuelve cancelando la orden anterior.',
+  ORD_EMPTIED_SERVICE_SESSION_001:
+    'Esta orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle productos, o cancela la orden.',
+  ORD_EMPTIED_CREDIT_001:
+    'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
     'Esta orden tiene una factura electrónica aceptada por la DIAN. Emite primero la nota crédito correspondiente y luego cancela la orden.',
   ORD_FISCAL_NOTE_IN_PROGRESS_001:
@@ -361,6 +398,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Al cliente le faltan datos para una factura electrónica nominativa. Complétalos o emite como Consumidor final.',
   DISPATCH_ROUTE_STOP_ALREADY_PAID:
     'Esta orden ya está pagada: no hay nada que recaudar. Entrégala con recaudo 0.',
+  DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE:
+    'Esta orden se cobra con datáfono: registra el cobro con «Registrar pago» en la orden y deja el recaudo de la ruta en 0.',
   DISPATCH_ROUTE_STOP_ALREADY_SETTLED:
     'Esta parada ya fue liquidada con otro resultado.',
   DISPATCH_ROUTE_COLLECTION_MISMATCH:
@@ -371,12 +410,60 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden se está procesando en otra operación; inténtalo cuando termine.',
   INVOICING_ORDER_UNPAID_001:
     'La orden tiene saldo pendiente; registra el pago antes de emitir la factura, o márcala como venta a crédito.',
+  INVOICING_ORDER_REFUNDED_LINES_001:
+    'La factura en borrador todavía incluye productos que ya se reembolsaron o cancelaron. Abre la factura, pulsa «Cancelar» y vuelve a facturar desde la orden: saldrá solo con lo que el cliente conserva. No se usó ningún número nuevo.',
   ORD_ITEM_CANCEL_PAID_001:
     'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
+  ORD_ITEM_CANCEL_CREDIT_PAID_001:
+    'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
+  ORD_ITEM_PARTIAL_CANCEL_001:
+    'Este ítem no admite cancelar solo una parte de sus unidades: cancélalo completo y vuelve a agregar las que sí van.',
+  ORD_ITEM_PARTIAL_CANCEL_QTY_001:
+    'La cantidad a cancelar no es válida para este ítem. Actualiza la orden y vuelve a elegir cuántas unidades cancelar.',
+  ORD_EDIT_CREDIT_PAID_001:
+    'No se pueden editar los productos de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el cliente lleva algo más, regístralo en una venta nueva.',
   REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001:
-    'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si lo abonado cabe en lo que queda, también puedes cancelarlo).',
+    'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si no es una venta a crédito y lo abonado cabe en lo que queda, también puedes cancelarlo).',
   REFUND_PRE_DELIVERY_GATEWAY_001:
     'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
+  REFUND_ORIGINAL_MIXED_ONLINE_001:
+    'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_FULL_ONLY_001:
+    'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_CARD_ONLY_001:
+    'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_NOT_FOUND_001:
+    'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_REJECTED_001:
+    'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_IN_PROGRESS_001:
+    'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
+  ORD_CANCEL_GATEWAY_REFUND_001:
+    'Esta orden tiene una devolución por la pasarela «En proceso» y no se puede cancelar todavía. Revísala en el historial de reembolsos de la orden: cuando quede «Completado» o «Fallido», podrás continuar.',
+  REFUND_GATEWAY_ANSWERING_001:
+    'La pasarela todavía está respondiendo esta devolución. Espera unos minutos, actualiza la orden y revisa cómo quedó.',
+  REFUND_GATEWAY_NOT_CLOSED_001:
+    'La devolución ya se pidió a la pasarela, pero no se pudo terminar de registrar en Vendix. No la pidas otra vez: revísala en el historial de reembolsos de la orden y usa «Resolver manualmente».',
+  REFUND_GATEWAY_PAYMENT_STATE_001:
+    '«Pago original» no puede devolver este pago: ya tuvo una devolución o no está confirmado. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_SERIAL_001:
+    'Todavía no se devolvió dinero: un serial de esta venta ya no figura como vendido y no puede volver al inventario. Elige «No devolver» en ese producto o corrige el estado del serial.',
+  REFUND_GATEWAY_REVERSED_001:
+    'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
+  REFUND_GATEWAY_UNCHECKED_001:
+    'No pudimos consultar en la pasarela si este dinero ya salió, así que todavía no se puede marcar como «Fallido». Inténtalo de nuevo en unos minutos. Si ya lo devolviste por otro medio, márcalo como «Completado» con ese canal.',
+  REFUND_GATEWAY_STILL_APPROVED_001:
+    'Wompi responde que este pago sigue aprobado: todavía no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Si ya lo devolviste por otro medio, elige ese canal. Si no, márcalo como «Fallido» y vuelve a intentarlo.',
+  REFUND_GATEWAY_STILL_APPROVED_002:
+    'Wompi responde que este pago sigue aprobado: no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Devuélveselo al cliente por otro medio y elige ese canal, o anúlalo en Wompi y vuelve a completarlo.',
+  REFUND_GATEWAY_WAIT_001:
+    'Wompi todavía puede confirmar esta devolución. Espera antes de marcarla como «Fallido» o de completarla por otro medio: si Wompi la confirma después, el cliente recibiría el dinero dos veces.',
+  REFUND_PAYMENT_VOIDED_001:
+    'Wompi avisó que ya le devolvió al cliente un pago de esta venta. Si lo reembolsas por otro medio, puede recibir el dinero dos veces. Revísalo en Wompi y confirma en el resumen del reembolso que quieres continuar.',
+  REFUND_GATEWAY_CHANNEL_001:
+    'La pasarela ya devolvió este dinero: complétalo con el canal «Pasarela de pago».',
+  REFUND_WRITE_OFF_STOCK_001:
+    'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001:
     'Un ítem que todavía no se ha entregado se reembolsa completo: reembolsa todas sus unidades.',
   ORD_ITEM_CANCEL_STATE_001:
@@ -470,6 +557,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CUST_CREATE_001: 'Error al crear el cliente.',
   CUST_VALIDATE_001: 'La validación del cliente falló.',
   CUST_PERM_001: 'No tiene permisos para acceder a este cliente.',
+  CUST_GENERIC_READONLY_001:
+    'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
+  CUST_GENERIC_DOCUMENT_001:
+    'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
+  CUST_WHATSAPP_USER_001: 'Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.',
   CUST_BULK_001: 'El archivo excede el límite de 10.000 clientes.',
   CUST_BULK_002: 'Error de validación en los datos del cliente.',
   CUST_BULK_003: 'Email duplicado en el archivo.',
@@ -592,6 +684,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Withholding Tax (Retención en la Fuente)
   WHT_CONCEPT_NOT_FOUND: 'No se encontró el concepto de retención.',
   WHT_UVT_NOT_FOUND: 'No se encontró el valor UVT para el año especificado.',
+  OFFICIAL_UVT_EXISTS:
+    'La UVT de ese año ya está registrada. Edítala para cambiar su valor.',
+  OFFICIAL_UVT_NOT_FOUND: 'La UVT de ese año no está registrada.',
+  OFFICIAL_UVT_YEAR_INVALID:
+    'Solo se puede registrar la UVT hasta el año siguiente.',
   WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese código.',
   WHT_CALCULATION_ERROR: 'Error al calcular la retención.',
   WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:
@@ -659,6 +756,15 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_DATA_SHEET_001: 'Ese campo no pertenece a la plantilla de datos del cliente.',
   CRM_DATA_SHEET_002: 'El archivo no pertenece a la ficha de este cliente. Súbelo de nuevo.',
   CRM_DATA_SHEET_003: 'Ese tipo de archivo no se permite. Sube una imagen, un PDF o un documento de Office, texto o CSV.',
+  // QUI-1256: cliente de una conversación de la Bandeja.
+  CRM_INBOX_006: 'Esta conversación ya está vinculada a otro cliente.',
+  CRM_INBOX_007: 'Ya existe un cliente con estos datos en tu tienda.',
+  CRM_INBOX_008: 'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
+  CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
+  CRM_PROFILE_007:
+    'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
   STATION_001: 'El servicio, el profesional y la estación elegidos no son compatibles.',
   STATION_002: 'Ese horario de la estación ya fue tomado. Elige otro horario.',
@@ -1356,10 +1462,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Kitchen tickets (Restaurant Suite Fase K audit jun-2026)
   KDS_STATION_LOCKED:
     'Otro operador tiene esta estación. Pídele que cierre su turno o solicita a un administrador que tome la estación.',
+  KDS_VOICE_DISABLED:
+    'La voz está apagada en la configuración del KDS. El tablero sigue funcionando.',
+  KDS_VOICE_NOT_IN_PLAN:
+    'Tu plan no incluye voz con IA. El tablero sigue funcionando sin voz.',
+  KDS_VOICE_QUOTA_EXHAUSTED:
+    'Se acabó el cupo de voz con IA de este mes. El tablero sigue funcionando sin voz.',
+  KDS_VOICE_UNAVAILABLE:
+    'No se pudo generar la voz en este momento. El tablero sigue funcionando.',
   KITCHEN_TICKET_NOT_TAKEAWAY:
     'Este ticket incluye platos de mesa. Entrégalos desde la mesa, no desde cocina.',
   ORDER_ITEM_NOT_DELIVERABLE:
-    'Cocina aún no marca este plato como listo. Espera a que aparezca listo en el KDS antes de entregarlo.',
+    'Aún no está listo. Podrás entregarlo cuando cocina o la barra lo marque «Listo» en el KDS.',
   KITCHEN_TICKET_NOT_READY:
     'Este plato aún no está listo. Espera a que cocina lo marque como listo en el KDS antes de entregarlo.',
   KITCHEN_TICKET_ALREADY_DELIVERED:
@@ -1370,6 +1484,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El ticket ya está en preparación.',
   KITCHEN_TICKET_ALREADY_READY:
     'El ticket ya está listo para entregar.',
+  KITCHEN_TICKET_ITEM_CHANGED:
+    'El plato cambió de estado. Actualiza cocina.',
   KITCHEN_TICKET_INVALID_STATE:
     'No se puede realizar esta transición en el estado actual del ticket de cocina.',
   KITCHEN_TICKET_NO_RECIPE:
@@ -1419,6 +1535,28 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta mesa estaba en limpieza. Verifica que esté lista para atender.',
   TABLE_SESSION_CLOSED:
     'La cuenta de esta mesa ya fue cerrada.',
+  // QUI-1313 — el backend manda el texto con el monto; este es el respaldo.
+  TABLE_SESSION_UNPAID_BALANCE:
+    'La cuenta de esta mesa tiene saldo por cobrar. Cóbrala antes de cerrar o liberar la mesa.',
+  POS_TABLE_SESSION_ALREADY_CHARGED:
+    'La cuenta ya está pagada: no queda saldo por cobrar.',
+  // El backend manda el texto con el monto que falta; este es el respaldo.
+  POS_TABLE_BALANCE_CHANGED_001:
+    'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar.',
+  POS_TABLE_CHARGE_IN_PROGRESS_001:
+    'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar.',
+  // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.
+  POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001:
+    'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
+  // El backend manda el texto con el monto que falta; este es el respaldo.
+  PAYVAL_EXCEEDS_CREDIT_BALANCE:
+    'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
+  PAYVAL_RECEIPT_DINER_TOO_LARGE:
+    'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
+  PAYVAL_RECEIPT_DINER_NOT_PENDING:
+    'Este pago ya no está pendiente: no necesitas subir el comprobante.',
+  PAYVAL_RECEIPT_DINER_LIMIT:
+    'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:
@@ -1520,6 +1658,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Una promoción cancelada no se puede reactivar. Crea una nueva.',
   ORD_EDIT_COUPON_COMMIT_001:
     'No fue posible registrar el cupón. Revisa la orden.',
+  ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001:
+    'El cupón de esta orden ya no tiene usos disponibles. Quítalo de la orden para poder finalizarla.',
   ORD_EDIT_RESPONSE_MISMATCH_001:
     'La orden se guardó pero no se pudo recargar. Actualiza el detalle.',
   ORD_FLOW_PAYMENT_FAILED_001:
@@ -1597,6 +1737,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PLATFORM_CRM_006: 'La tienda no existe o no se puede enlazar.',
   PLATFORM_CRM_007: 'Esa tienda ya está enlazada a otro cliente del CRM.',
   PLATFORM_CRM_008: 'Una tienda de esa organización ya está enlazada a otro cliente del CRM.',
+
+  // QUI-1254 · Nota del perfil escrita en la Bandeja: el chat es su registro.
+  CRM_NOTE_002:
+    'Esta nota se escribió en la Bandeja y su texto no se edita desde el perfil. Puedes fijarla o desfijarla.',
 
   // FQ2 (RQ2.4) · Códigos financieros (facturación, DIAN, impuestos,
   // contabilidad, documento soporte, asistente fiscal). Cada texto dice qué
@@ -1687,6 +1831,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este tipo de documento todavía no está disponible en la facturación de la plataforma.',
   INVOICING_FISCAL_COVERAGE_001:
     'Esta venta se cobró sin un documento fiscal emitido. Emite la factura o el documento equivalente.',
+  INVOICING_REFUND_UNCONFIRMED_001:
+    'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:
     'La nota crédito supera lo que aún se puede acreditar de la línea o de la factura original.',
   INVOICING_NOTE_SOURCE_001:

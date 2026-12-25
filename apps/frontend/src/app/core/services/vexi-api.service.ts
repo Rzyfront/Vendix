@@ -1,5 +1,6 @@
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 import { VexiVoicePipelineService } from './vexi-voice-pipeline.service';
+import { PanelVoicePreferencesService } from './panel-voice-preferences.service';
 import type {
   VoiceConsentContext,
   VoiceConsentReceipt,
@@ -264,6 +265,9 @@ export class VexiApiService {
   private readonly streamTicket = inject(StreamTicketService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly voicePipeline = inject(VexiVoicePipelineService);
+  private readonly panelVoice = inject(PanelVoicePreferencesService, {
+    optional: true,
+  });
   private readonly replayStreams = new Set<string>();
 
   canReplayStream(streamId: string): boolean {
@@ -618,6 +622,8 @@ export class VexiApiService {
 
   /** T14 — an acknowledgement without audio says why, once. */
   private relayVoiceNotice(notice?: VexiVoiceNotice): void {
+    // In auto mode `confirmProposalAudio$` announces the single fallback notice.
+    if (this.panelVoice?.mode() === 'auto') return;
     if (notice?.message) this.voicePipeline.notice(notice.message);
   }
 

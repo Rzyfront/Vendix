@@ -240,6 +240,7 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'order_item.prepared_waste': 'Merma de plato preparado',
   'order_item.prepared_reuse': 'Reuso de insumos de plato preparado',
   'order_item.prepared_disposition': 'Reclasificación de plato preparado',
+  'order_item.prepared_disposition_partial': 'Reclasificación de unidades canceladas de un plato',
   'payment.received': 'Pago recibido',
   'payroll.approved': 'Nómina aprobada',
   'payroll.paid': 'Nómina pagada',

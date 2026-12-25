@@ -166,13 +166,27 @@ export function resolveCatalogLine(input: {
   quantity: number;
   priceUnitQuantityRaw: unknown;
   rows: FullTaxRow[];
+  /**
+   * QUI-1277 — adiciones: suma FINAL (con impuesto) por unidad de precio. El
+   * nuevo precio final contiene todas las tasas, así que se despeja como bruto
+   * (mismo criterio que el cobro POS, `invertDeclaredGross`). Con 0 nada cambia.
+   */
+  finalUnitDelta?: number;
 }): CatalogLineResolution {
   const priceUnitQuantity = resolvePriceUnitScale(input.priceUnitQuantityRaw);
   const lineUnits = resolveLineUnits({
     quantity: input.quantity,
     price_unit_quantity: priceUnitQuantity,
   });
-  const resolved = resolveLineTotals(input.catalogUnitPrice, input.rows);
+  const catalog = resolveLineTotals(input.catalogUnitPrice, input.rows);
+  const delta = input.finalUnitDelta ?? 0;
+  const resolved =
+    delta === 0
+      ? catalog
+      : resolveLineTotals(
+          roundMoney2(roundMoney2(catalog.total) + delta),
+          input.rows.map((row) => ({ ...row, is_inclusive: true })),
+        );
   const unitBase = resolved.base;
   return {
     catalogUnitPrice: input.catalogUnitPrice,

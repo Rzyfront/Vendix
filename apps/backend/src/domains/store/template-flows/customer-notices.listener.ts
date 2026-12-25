@@ -108,7 +108,9 @@ export class CustomerNoticesListener {
   // ── Orders and payments ───────────────────────────────────────────────
 
   @OnEvent('payment.failed', { async: true })
-  async onPaymentFailed(event: CustomerEvent & { order_id: number; order_number: string; payment_id: number; amount: number; reason?: string }) {
+  async onPaymentFailed(event: CustomerEvent & { order_id: number; order_number: string; payment_id: number; amount: number; reason?: string;
+    /** QUI-1287: parte en línea de un abono a crédito; `expired` si venció sin pagarse. */
+    credit_online_leg?: boolean; expired?: boolean }) {
     await this.guard('payment.failed', async () => {
       if (!event.store_id || !event.customer_id) return;
       if (await this.flowOff(event.store_id, NOTICE_FLOW.payment_failed)) return;
@@ -117,9 +119,11 @@ export class CustomerNoticesListener {
         order_id: event.order_id,
         customer_id: event.customer_id,
       }, {
-        title: 'No pudimos procesar tu pago',
+        title: event.expired ? 'Tu pago en línea venció' : 'No pudimos procesar tu pago',
         lines: [
-          `El pago de tu pedido ${event.order_number} no se pudo completar.`,
+          event.credit_online_leg
+            ? `El pago en línea de ${money(event.amount)} de tu pedido ${event.order_number} ${event.expired ? 'venció sin confirmarse' : 'no se pudo completar'}. Si hiciste otros abonos, siguen registrados.`
+            : `El pago de tu pedido ${event.order_number} no se pudo completar.`,
           'Puedes intentarlo de nuevo con otro medio de pago o comunicarte con la tienda.',
         ],
       });
@@ -491,9 +495,12 @@ export class CustomerNoticesListener {
 
   @OnEvent('installment_payment.received', { async: true })
   async onInstallmentPaid(
-    event: CustomerEvent & { credit_id?: number; credit_number: string; installment_id?: number; installment_number?: number; payment_id: number; amount: number; order_id?: number },
+    event: CustomerEvent & { credit_id?: number; credit_number: string; installment_id?: number; installment_number?: number; payment_id: number; amount: number; order_id?: number;
+      /** QUI-1287: abono combinado: el total en su primer pago y `null` en los demás. */
+      customer_notice_amount?: number | null },
   ) {
     await this.guard('installment_payment.received', async () => {
+      if (event.customer_notice_amount === null) return;
       if (!event.store_id || !event.customer_id) return;
       if (await this.flowOff(event.store_id, NOTICE_FLOW.installment_paid)) return;
       if (!(await this.claim(`installment_paid:${event.store_id}:${event.payment_id}`))) return;
@@ -502,7 +509,7 @@ export class CustomerNoticesListener {
         customer_id: event.customer_id,
       }, {
         title: 'Recibimos tu pago',
-        lines: [`Registramos tu pago de ${money(event.amount)} a tu crédito ${event.credit_number}.`, 'Gracias por tu pago.'],
+        lines: [`Registramos tu pago de ${money(event.customer_notice_amount ?? event.amount)} a tu crédito ${event.credit_number}.`, 'Gracias por tu pago.'],
       });
     });
   }

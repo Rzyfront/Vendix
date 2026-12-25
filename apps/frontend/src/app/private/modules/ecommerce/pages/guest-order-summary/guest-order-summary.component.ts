@@ -29,6 +29,7 @@ import {
 } from '../../../../../shared/pipes/currency';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { WhatsappLogoComponent } from '../../components/whatsapp-logo/whatsapp-logo.component';
 import {
   BadgeComponent,
   BadgeVariant,
@@ -64,6 +65,8 @@ export interface GuestOrderItem {
   product_name: string;
   variant_sku?: string | null;
   variant_attributes?: string | null;
+  /** Adiciones elegidas, ya listas para mostrar. */
+  addons?: string[];
   notes?: string | null;
   quantity: number;
   unit_price: number;
@@ -221,6 +224,7 @@ export interface GuestOrderSummary {
     CurrencyPipe,
     ButtonComponent,
     IconComponent,
+    WhatsappLogoComponent,
     BadgeComponent,
     ModalComponent,
     FileUploadDropzoneComponent,
@@ -317,9 +321,7 @@ export interface GuestOrderSummary {
                   class="tool-btn tool-btn--whatsapp"
                   (click)="sendToWhatsApp(data)"
                 >
-                  <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true">
-                    <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z" />
-                  </svg>
+                  <app-whatsapp-logo [size]="16" />
                   <span>Preguntar por mi pedido</span>
                 </button>
               }
@@ -501,7 +503,7 @@ export interface GuestOrderSummary {
             <div class="items items-print">
               @for (
                 item of itemRows();
-                track item.product_name + item.variant_sku
+                track item.order_item_id ?? $index
               ) {
                 <!--
                   E2 — el item cancelado se queda en su posicion original
@@ -550,6 +552,9 @@ export interface GuestOrderSummary {
                           {{ variantText(item) }}
                         }
                       </span>
+                    }
+                    @for (addon of item.addons ?? []; track $index) {
+                      <span class="item-variant">+ {{ addon }}</span>
                     }
                     @if (noteText(item)) {
                       <span class="item-note">
@@ -999,7 +1004,7 @@ export interface GuestOrderSummary {
         width: 44px;
         height: 44px;
         border-radius: var(--radius-md);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: var(--color-primary-light);
         transition:
           color 0.4s ease,
@@ -1007,7 +1012,7 @@ export interface GuestOrderSummary {
       }
 
       .is-complete .hero-badge {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         background: var(--color-success-light);
       }
 
@@ -1030,7 +1035,7 @@ export interface GuestOrderSummary {
       }
 
       .is-complete .hero-eyebrow {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
       }
 
       .hero-title {
@@ -1065,7 +1070,7 @@ export interface GuestOrderSummary {
       }
 
       .success-banner app-icon {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         flex-shrink: 0;
       }
 
@@ -1100,7 +1105,7 @@ export interface GuestOrderSummary {
       }
 
       .meta-value.accent {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: var(--fs-lg);
       }
 
@@ -1110,7 +1115,7 @@ export interface GuestOrderSummary {
         align-items: center;
         gap: 0.5rem;
         margin-bottom: 0.75rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .section-header h2 {
@@ -1401,7 +1406,7 @@ export interface GuestOrderSummary {
       .receipt-uploading {
         font-size: var(--fs-xs);
         font-weight: var(--fw-semibold);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .guest-receipt-preview-shell {
@@ -1457,7 +1462,7 @@ export interface GuestOrderSummary {
       }
 
       .eta-banner app-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         flex-shrink: 0;
         margin-top: 0.1rem;
       }
@@ -1518,7 +1523,7 @@ export interface GuestOrderSummary {
       }
 
       .total-row.discount {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
       }
 
       .discount-label {
@@ -1537,7 +1542,7 @@ export interface GuestOrderSummary {
       }
 
       .total-row.grand span:last-child {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* ---- Actions ---- */
@@ -1984,7 +1989,7 @@ export interface GuestOrderSummary {
       .review-tag {
         font-size: 0.8125rem;
         font-weight: 600;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
       .review-items {
         list-style: none;
@@ -2335,7 +2340,8 @@ export class GuestOrderSummaryComponent implements OnInit {
     const itemLines = (data.order.items ?? [])
       .map(
         (i) =>
-          `  - ${i.product_name}${i.variant_sku ? ' (' + i.variant_sku + ')' : ''} x${i.quantity}`,
+          `  - ${i.product_name}${i.variant_sku ? ' (' + i.variant_sku + ')' : ''} x${i.quantity}` +
+          (i.addons ?? []).map((addon) => `\n    + ${addon}`).join(''),
       )
       .join('\n');
     const message = encodeURIComponent(
@@ -2556,6 +2562,7 @@ export class GuestOrderSummaryComponent implements OnInit {
       if (item.variant_sku) parts.push(`SKU: ${item.variant_sku}`);
       const variant = this.variantText(item);
       if (variant) parts.push(variant);
+      for (const addon of item.addons ?? []) parts.push(`+ ${addon}`);
       if (cancelled && this.hasVisibleCancellationReason(item)) {
         parts.push(String(item.cancellation_reason).trim());
       }
@@ -3025,7 +3032,7 @@ export class GuestOrderSummaryComponent implements OnInit {
     // Account payloads always provide canonical type; preserve legacy standalone
     // payloads without that additive field, but never infer type from display_name.
     if (this.embedded() || payment.method_type != null) {
-      return payment.method_type === 'bank_transfer' || payment.method_type === 'voucher';
+      return payment.method_type === 'bank_transfer';
     }
     return true;
   }

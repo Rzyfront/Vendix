@@ -1,3 +1,5 @@
+import type { BulkProductType } from '../services/product-type-cell.util';
+
 export interface BulkValidationMessage {
   code: string;
   message: string;
@@ -26,7 +28,10 @@ export class BulkProductAnalysisItemDto {
   sku: string;
   barcode?: string;
   scale_code?: number;
-  product_type: 'physical' | 'service';
+  /** Tipo con el que quedará el producto; null = el archivo trae uno desconocido. */
+  product_type: BulkProductType | null;
+  /** Tipo actual del producto existente, solo si esta carga lo cambia. */
+  previous_product_type?: BulkProductType;
   base_price: number;
   cost_price: number;
   stock_quantity: number;
@@ -86,6 +91,8 @@ export class BulkProductAnalysisResultDto {
   ready: number;
   with_warnings: number;
   with_errors: number;
+  /** Filas por tipo (las de tipo desconocido no cuentan). */
+  type_summary: Record<BulkProductType, number>;
   products: BulkProductAnalysisItemDto[];
   initial_load: BulkInitialLoadSummaryDto;
 }

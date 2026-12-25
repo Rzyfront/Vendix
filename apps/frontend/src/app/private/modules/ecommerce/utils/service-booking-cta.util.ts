@@ -1,3 +1,5 @@
+import { ADD_TO_ORDER_LABEL } from '../services/store-ui.service';
+
 /**
  * QUI-1162 — a service is bookable only with «Requiere reserva previa»
  * (`requires_booking`). Any other service is bought like a product: no date,
@@ -19,6 +21,16 @@ export interface ProductDetailCtaInput {
   service: boolean;
   /** A product without stock that is not sold on demand. */
   outOfStock: boolean;
+  /**
+   * QUI-1309: online store order flow (see `store-order-flow.util`). Off in
+   * the product page, landing, service and booking apps.
+   */
+  orderFlow?: boolean;
+  /**
+   * QUI-1309: QR table tab (`open_tab`). In the order flow the large button
+   * says «Agregar a mi cuenta», like the cards; «Pagar» is hidden there.
+   */
+  openTab?: boolean;
 }
 
 export interface ProductDetailCtaLabels {
@@ -26,9 +38,19 @@ export interface ProductDetailCtaLabels {
   addToCart: string;
 }
 
-/** Labels of the «buy now» and «add to cart» buttons of the product page. */
+/**
+ * Labels of the product page buttons. QUI-1309: in the online store order
+ * flow the large button adds to the order (`addToCart`) and the small one
+ * pays right away (`buyNow`); elsewhere they keep «Comprar ahora» / «Añadir».
+ */
 export function productDetailCtaLabels(input: ProductDetailCtaInput): ProductDetailCtaLabels {
   if (input.bookableService) return { buyNow: 'Agendar ahora', addToCart: 'Agendar' };
   if (!input.service && input.outOfStock) return { buyNow: 'Agotado', addToCart: 'Agotado' };
+  if (input.orderFlow) {
+    return {
+      buyNow: 'Pagar',
+      addToCart: input.openTab ? 'Agregar a mi cuenta' : ADD_TO_ORDER_LABEL,
+    };
+  }
   return { buyNow: 'Comprar ahora', addToCart: 'Añadir' };
 }

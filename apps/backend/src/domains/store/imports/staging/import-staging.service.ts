@@ -1,9 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS } from '../classify/cascade/target-labels';
-import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { isProductTarget } from '../classify/cascade/rule-level';
+import { isSupplierDataHeader } from '../classify/cascade/signatures';
+import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
+import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
+import { IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
   IMPORT_MOVEMENT_CATALOG,
@@ -12,6 +15,7 @@ import {
   isImportTargetKey,
   type FieldSpec,
   type ImportRelationTarget,
+  type ImportRunView,
   type ImportTargetKey,
   type MovementKind,
   type RelationSpec,
@@ -19,28 +23,32 @@ import {
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
-import { ImportRunAccessService } from './import-run-access.service';
+import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
 import { ImportStagingDecisionsService, decisionColumn } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
 import {
-  applyStructural,
+  answerFormat,
   autoMapColumns,
   columnEntry,
   compileLayout,
+  fileCells,
   isStructuralOp,
+  layoutRow,
   readColumnMap,
   readLayoutOps,
   readRaw,
   splitPartsOf,
   validateLayoutOps,
+  type CompiledLayout,
   type StagingColumn,
 } from './staging-layout';
 import {
   IMPORT_PENDING_ANALYSIS_KEY,
   STAGING_IGNORED_TABLE_STATUSES,
+  STOCK_HISTORY_KEY,
   importPendingAnalysis,
   type StagingColumnMapEntry,
   type StagingLayoutOp,
@@ -68,6 +76,10 @@ const invalid = (message: string, details?: Record<string, unknown>) =>
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+/** The columns of a table of history without the ones that would load its quantities as stock (§18.3). */
+const withoutStock = (columns: StagingColumn[], history: boolean): StagingColumn[] =>
+  history ? columns.map((c) => (c.field && IMPORT_STOCK_FIELDS.has(c.field) ? { ...c, field: null, movement: undefined } : c)) : columns;
+
 /** Page of a document row (`<source>:p<n>:…`); `null` for sheet rows. */
 export function rowPage(rowRef: string): number | null {
   const m = /^\d+:p(\d+):/.exec(rowRef);
@@ -91,6 +103,8 @@ export interface StagingEditResult {
  */
 @Injectable()
 export class ImportStagingService {
+  private readonly logger = new Logger(ImportStagingService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly repo: ImportStagingRepository,
@@ -100,6 +114,41 @@ export class ImportStagingService {
     private readonly validation: ImportStagingValidationService,
     private readonly decisions: ImportStagingDecisionsService,
   ) {}
+
+  /**
+   * The run as whoever opens it sees it. The warehouses of the store can
+   * change after the review, with nobody touching the import: when its author
+   * comes back, the cards `location` (§5.3.2) follow the ones there are now.
+   * Nothing is written unless they changed, and a failure here leaves the
+   * preview as it was, still without «Cargar».
+   */
+  async open(run: StagingRunRecord): ReturnType<ImportRunViewService['view']> {
+    const seen = await this.view.view(run);
+    if (!this.access.isAuthor(run) || !this.access.isEditable(run) || stagingEditLease(run)) return seen;
+    try {
+      if (!(await this.locationsChanged(run, seen))) return seen;
+      await this.access.edit(run, run.revision, async (bumped) => {
+        await this.validation.refreshLocations(bumped);
+        await this.decisions.settle(bumped);
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${run.public_id}: warehouses not asked again: ${(error as Error)?.message}`);
+    }
+    return this.view.view(await this.access.reload(run));
+  }
+
+  /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
+  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'decisions' | 'stock_entry'>): Promise<boolean> {
+    const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
+    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
+    const active = await this.prisma.inventory_locations.findMany({
+      where: { store_id: run.store_id, is_active: true },
+      select: { id: true },
+    });
+    if (cards.length === 0) return active.length > 0;
+    const ids = new Set(active.map((l) => String(l.id)));
+    return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
+  }
 
   // ─── Rows ───────────────────────────────────────────────────────────────
 
@@ -118,7 +167,7 @@ export class ImportStagingService {
         row_version: row.row_version,
       });
     }
-    const columns = await this.view.columnsOf(run, table);
+    const columns = [...(await this.view.columnsOf(run, table)), ...this.view.derivedColumnsOf(table)];
     const refs = new Set(columns.map((c) => c.ref));
     const entries = Object.entries(body.cells ?? {});
     if (entries.length === 0) throw invalid('No hay celdas para editar.');
@@ -205,7 +254,7 @@ export class ImportStagingService {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     if (!body.filter?.error_code) throw invalid('Falta el motivo de las filas.');
     if (!!body.set === !!body.exclude) throw invalid('Elige poner un valor o excluir las filas.');
-    const columns = await this.view.columnsOf(run, table);
+    const columns = [...(await this.view.columnsOf(run, table)), ...this.view.derivedColumnsOf(table)];
     const byRef = new Map(columns.map((c) => [c.ref, c]));
     const filterColumn = body.filter.column ? byRef.get(body.filter.column) : undefined;
     if (body.filter.column && !filterColumn) throw invalid('La columna no existe en esta tabla.');
@@ -275,6 +324,14 @@ export class ImportStagingService {
     if (!Number.isInteger(count) || count < 1 || count > STAGING_ADD_ROWS_MAX) {
       throw invalid(`Puedes agregar entre 1 y ${STAGING_ADD_ROWS_MAX} filas a la vez.`);
     }
+    // The analysis resumes after the last row number: a row added before those of
+    // the file would take their place.
+    if (!table.is_manual && !table.table_key.startsWith('ai-') && (await this.repo.maxRowNumber(this.access.tenantOf(run), run.id, tableId)) === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'Esta tabla todavía no tiene las filas del archivo: vuelve a analizar y después agrega las tuyas.',
+      );
+    }
     const columns = await this.view.columnsOf(run, table);
     const width = Math.max(1, columns.filter((c) => c.column_index !== null).length + compileLayout(readLayoutOps(table.layout_ops)).merges.length);
     return this.access.edit(run, body.revision, async (bumped) => {
@@ -318,6 +375,7 @@ export class ImportStagingService {
     const fields = this.fields(table);
     const field = body.field === IMPORT_IGNORE_COLUMN ? null : body.field;
     if (field !== null && !fields.some((f) => f.key === field)) throw invalid('Ese campo no existe en el módulo de esta tabla.');
+    await this.assertStockColumn(run, table, field);
     const columns = await this.view.columnsOf(run, table);
     const target = columns.find((c) => c.ref === column);
     if (!target) throw invalid('La columna no existe en esta tabla.');
@@ -331,6 +389,7 @@ export class ImportStagingService {
       await this.saveColumns(run.id, tableId, next);
       const card = await this.decisions.find(run.id, tableId, 'column', column);
       if (card) await this.decisions.choose(run.id, card.id, field ?? IMPORT_IGNORE_COLUMN);
+      await this.refreshNotices(run, tableId);
       await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
@@ -345,7 +404,7 @@ export class ImportStagingService {
    */
   async moveTable(publicId: string, tableId: bigint, body: { revision: number; target_key: string | null; movement?: string | null }): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, body.revision);
-    const plan = this.planMove(body.target_key, body.movement ?? null);
+    const plan = await this.planMove(run, table, body.target_key, body.movement ?? null);
     return this.access.edit(run, body.revision, async (bumped) => {
       await this.applyMove(bumped, table, plan);
       await this.decisions.settle(bumped);
@@ -455,16 +514,7 @@ export class ImportStagingService {
     return this.access.edit(run, body.revision, async (bumped) => {
       // Parts of each split: the widest row decides.
       const layout = compileLayout(ops);
-      for (const split of layout.splits) {
-        let parts = 2;
-        await this.forEachRow(run.id, tableId, async (rows) => {
-          for (const row of rows) {
-            const base = applyStructural(readRaw(row.raw).cells, layout);
-            parts = Math.max(parts, splitPartsOf(base[split.col] ?? '', split.separator));
-          }
-        });
-        split.parts = parts;
-      }
+      await this.countSplitParts(run.id, tableId, layout);
 
       let edits_lost = 0;
       if (structuralChanged) {
@@ -486,13 +536,15 @@ export class ImportStagingService {
       const before = structuralChanged ? await this.view.columnsOf(bumped, table) : [];
       const fresh = { ...table, layout_ops: ops, column_map: structuralChanged ? [] : table.column_map };
       let columns = await this.view.columnsOf(bumped, fresh);
+      let history = false;
       if (structuralChanged) {
         // The columns are rebuilt: their cards point to old refs. A relation
         // follows its field; a stock movement (§5.3.2 b, high impact) is never
         // carried in silence — its card opens again on the new column.
         const relationOf = new Map(before.filter((c) => c.field && c.relation).map((c) => [c.field as string, c.relation]));
         const stockFields = new Set(before.filter((c) => c.field && c.movement).map((c) => c.field as string));
-        columns = autoMapColumns(columns, this.fields(table)).map((c) =>
+        history = await this.view.readsAsHistory(bumped, fresh);
+        columns = withoutStock(autoMapColumns(columns, this.fields(table)), history).map((c) =>
           c.field && relationOf.has(c.field) ? { ...c, relation: relationOf.get(c.field) } : c,
         );
         await this.decisions.obsoleteColumns(run.id, tableId);
@@ -503,13 +555,20 @@ export class ImportStagingService {
             column: column.ref,
             impact: 'high',
             options: [
-              ...STOCK_COLUMN_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+              ...STOCK_COLUMN_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
               { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
             ],
           });
         }
       }
       await this.saveColumns(run.id, tableId, columns);
+      if (structuralChanged) {
+        const notices = await this.noticesOf(run.id, table, table.target_key, columns, layout);
+        await this.prisma.import_tables.updateMany({
+          where: { id: tableId, run_id: run.id },
+          data: { decided_by: json({ ...record(table.decided_by), [STOCK_HISTORY_KEY]: history, notices }) },
+        });
+      }
       await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { revision: bumped.revision, edits_lost };
@@ -598,6 +657,7 @@ export class ImportStagingService {
       throw invalid('Elige el módulo de la tabla.');
     }
     const target = body.target_key;
+    assertImportTargetOn(target);
     const handler = this.registry.require(target);
     const movement = body.movement ? this.assertMovement(target, body.movement) : this.defaultMovement(target);
     const sources = await this.view.sources(run.id);
@@ -723,11 +783,34 @@ export class ImportStagingService {
     });
   }
 
+  /**
+   * After «Quitar archivo» (u6-27): the stock sheets of the other files are
+   * validated again, because what they load is what the run creates. The file
+   * is already gone: a failure here is not one of the removal, and the load
+   * rejects by itself the stock of a product nobody creates.
+   */
+  async refreshStockSheets(publicId: string, revision: number): Promise<StagingEditResult> {
+    const run = await this.access.authored(publicId);
+    if (run.revision !== revision || !this.access.isEditable(run)) return { revision };
+    const tables = await this.view.tables(run.id);
+    if (!tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
+    try {
+      return await this.access.edit(run, revision, async (bumped) => {
+        await this.validation.revalidateStockSheets(bumped, null);
+        await this.decisions.settle(bumped);
+        return { revision: bumped.revision };
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${publicId}: stock sheets not validated after removing a file: ${(error as Error)?.message}`);
+      return { revision: (await this.access.reload(run)).revision };
+    }
+  }
+
   // ─── Decisions ──────────────────────────────────────────────────────────
 
   /**
    * `PATCH …/decisions/:id`: the person's answer. Cards that change the table
-   * (target, movement, column, `column_movement`, duplicates, reactivation)
+   * (target, movement, column, `column_movement`, format, duplicates, reactivation)
    * apply it and revalidate.
    */
   async decide(
@@ -739,12 +822,12 @@ export class ImportStagingService {
     const card = (await this.decisions.list(run.id)).find((d) => d.id.toString() === decisionId.toString());
     if (!card) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
     if (ACTION_CLOSED_DECISION_KINDS.includes(card.kind)) {
-      // §12.1, §14.5: these cards close by their action (split, a reduced
-      // file, discard, «Reintentar análisis»), never by an answer. Resolving
+      // §12.1, §14.5: these cards close by their action (a reduced file,
+      // discard, «Reintentar análisis»), never by an answer. Resolving
       // them here would let 52.000 rows (D6) or an unstaged run reach «Listo».
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
-        'Esta tarjeta se resuelve con su acción (dividir, subir una versión reducida o reintentar el análisis).',
+        'Esta tarjeta se resuelve con su acción (subir una versión reducida o reintentar el análisis).',
       );
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
@@ -757,13 +840,18 @@ export class ImportStagingService {
     // Validate before the revision moves.
     let movePlan: MovePlan | null = null;
     if (table && card.kind === 'target') {
-      if (isImportTargetKey(body.value)) movePlan = this.planMove(body.value, null);
-      else if (body.value === 'skip' || body.value === 'none' || body.value === IMPORT_IGNORE_COLUMN) movePlan = this.planMove(null, null);
+      if (isImportTargetKey(body.value)) movePlan = await this.planMove(run, table, body.value, null);
+      else if (body.value === 'skip' || body.value === 'none' || body.value === IMPORT_IGNORE_COLUMN) movePlan = await this.planMove(run, table, null, null);
     }
     if (table && card.kind === 'movement') this.assertMovement(table.target_key, body.value);
+    if (card.kind === 'column_movement') assertImportMovementOn(body.value);
     if (table && card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN && !this.fields(table).some((f) => f.key === body.value)) {
       // Same rule as `setColumn`: only a field of the table's module.
       throw invalid('Ese campo no existe en el módulo de esta tabla.');
+    }
+    if (table && card.kind === 'column') await this.assertStockColumn(run, table, body.value);
+    if (table && card.kind === 'column_movement' && isImportMovementKind(body.value) && (await this.view.isStockHistory(run, table))) {
+      throw invalid(await this.view.stockHistoryMessage(run, table));
     }
 
     return this.access.edit(run, body.revision, async (bumped) => {
@@ -785,6 +873,21 @@ export class ImportStagingService {
             return { ...c, movement: undefined, field: null, decided_by: 'user' };
           });
           await this.saveColumns(run.id, table.id, next);
+          await this.refreshNotices(run, table.id);
+          await this.validation.revalidateTable(bumped, table.id);
+        } else if (card.kind === 'format' && column !== null && /^\d+$/.test(column)) {
+          // Same outcome as `PATCH …/layout`: the answer changes how the column is read.
+          const details = record(record(card.suggested).details);
+          const ops = answerFormat(readLayoutOps(table.layout_ops), Number(column), body.value, details);
+          await this.countSplitParts(run.id, table.id, compileLayout(ops));
+          await this.prisma.import_tables.updateMany({
+            where: { id: table.id, run_id: run.id },
+            data: { layout_ops: ops.length ? json(ops) : Prisma.DbNull },
+          });
+          const columns = await this.view.columnsOf(bumped, { ...table, layout_ops: ops });
+          const split = ops.some((op) => op.op === 'split' && op.col === Number(column));
+          await this.saveColumns(run.id, table.id, columns.filter((c) => split || c.split_of !== Number(column)));
+          await this.refreshNotices(run, table.id);
           await this.validation.revalidateTable(bumped, table.id);
         } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
           // Same outcome as `PATCH …/relation` with `to_target: null`.
@@ -794,7 +897,7 @@ export class ImportStagingService {
             table.id,
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
-        } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
+        } else if (['duplicate', 'location', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
           await this.validation.revalidateTable(bumped, table.id);
         }
       }
@@ -857,6 +960,20 @@ export class ImportStagingService {
     return out;
   }
 
+  /** Parts of each split: the widest row decides (written on the op). */
+  private async countSplitParts(runId: number, tableId: bigint, layout: CompiledLayout): Promise<void> {
+    for (const split of layout.splits) {
+      let parts = 2;
+      await this.forEachRow(runId, tableId, async (rows) => {
+        for (const row of rows) {
+          const said = fileCells(readRaw(row.raw), layout);
+          parts = Math.max(parts, splitPartsOf(said[split.col] ?? '', split.separator));
+        }
+      });
+      split.parts = parts;
+    }
+  }
+
   private async forEachRow(runId: number, tableId: bigint, fn: (rows: StagingRowRecord[]) => Promise<void>): Promise<void> {
     let cursor: bigint | null = null;
     for (;;) {
@@ -888,9 +1005,11 @@ export class ImportStagingService {
     await this.prisma.import_tables.updateMany({ where: { id: tableId, run_id: runId }, data: { row_count: total } });
   }
 
+  /** Movements of the module this phase leaves on (§16.1). */
   private movementsOf(target: ImportTargetKey): readonly MovementKind[] {
     const handler = this.registry.get(target);
-    return handler?.movements?.length ? handler.movements : (IMPORT_TARGET_MOVEMENTS[target] ?? []);
+    const all = handler?.movements?.length ? handler.movements : (IMPORT_TARGET_MOVEMENTS[target] ?? []);
+    return all.filter((m) => importMovementEnabled(m));
   }
 
   private defaultMovement(target: ImportTargetKey): MovementKind {
@@ -899,6 +1018,7 @@ export class ImportStagingService {
   }
 
   private assertMovement(target: string | null, movement: string): MovementKind {
+    assertImportMovementOn(movement);
     if (!target || !isImportTargetKey(target) || !isImportMovementKind(movement) || !this.movementsOf(target).includes(movement)) {
       throw invalid('Ese tipo de movimiento no aplica a esta tabla.');
     }
@@ -926,9 +1046,33 @@ export class ImportStagingService {
     await this.validation.revalidateTable(run, table.id);
   }
 
-  private planMove(targetKey: string | null, movement: string | null): MovePlan {
+  /** §18.3: the quantity of a table of history is not stock in any module. */
+  private async assertStockColumn(run: StagingRunRecord, table: StagingTableRecord, field: string | null): Promise<void> {
+    if (field && IMPORT_STOCK_FIELDS.has(field) && (await this.view.isStockHistory(run, table))) {
+      throw invalid(await this.view.stockHistoryMessage(run, table));
+    }
+  }
+
+  private async planMove(run: StagingRunRecord, table: StagingTableRecord, targetKey: string | null, movement: string | null): Promise<MovePlan> {
     if (targetKey === null) return { target: null, movement: null };
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
+    assertImportTargetOn(targetKey);
+    // Set aside because it is of no module: it has no rows nor a mark that says
+    // history, so the direct request is refused here too.
+    if (table.status === 'unsupported' && table.unsupported_kind === 'other') {
+      throw invalid('Esta tabla no es de ningún módulo que se pueda importar. Queda guardada con tu archivo.');
+    }
+    // Neither has rows to load: the next analysis would set them aside again.
+    if (table.unsupported_kind === 'hidden_sheet') {
+      throw invalid('Esta hoja está oculta en tu archivo y no se carga. Para importarla, muéstrala en Excel y vuelve a subir el archivo.');
+    }
+    if (table.status === 'skipped' && record(table.decided_by).ignored_reason === 'totals') {
+      throw invalid('Esta tabla solo trae filas de totales: no hay nada para cargar. Queda guardada con tu archivo.');
+    }
+    // §18.3: history tells what already happened; it goes to no module, not even by hand.
+    if (await this.view.isStockHistory(run, table)) {
+      throw invalid(await this.view.stockHistoryMessage(run, table));
+    }
     const kind = movement ? this.assertMovement(targetKey, movement) : this.defaultMovement(targetKey);
     return { target: targetKey, movement: kind, explicitMovement: !!movement };
   }
@@ -944,6 +1088,10 @@ export class ImportStagingService {
         const card = await this.decisions.find(run.id, table.id, 'target');
         if (card) await this.decisions.choose(run.id, card.id, 'skip');
       }
+      // The other sheets of its file were compared with its rows.
+      await this.validation.revalidateHomonyms(run, table);
+      // …and the stock sheets of the run with what it was going to create.
+      await this.validation.revalidateStockSheets(run, table);
       return;
     }
     const handler = this.registry.require(plan.target);
@@ -959,6 +1107,7 @@ export class ImportStagingService {
     const decidedBy = record(table.decided_by);
     const rest = { ...decidedBy };
     delete rest.ignored_reason;
+    const notices = await this.noticesOf(run.id, table, plan.target, mapped, compileLayout(readLayoutOps(table.layout_ops)));
     await this.prisma.import_tables.updateMany({
       where: { id: table.id, run_id: run.id },
       data: {
@@ -972,6 +1121,9 @@ export class ImportStagingService {
         column_map: json(mapped.map(columnEntry)),
         decided_by: json({
           ...rest,
+          // `planMove` let it through: what the person picked is respected (§18.3).
+          [STOCK_HISTORY_KEY]: false,
+          notices,
           target: { key: plan.target, decided_by: 'user' },
           movement: { kind: plan.movement, decided_by: 'user' },
         }),
@@ -992,6 +1144,49 @@ export class ImportStagingService {
       if (staged === 0) await this.markSourcePending(run, table.source_id);
     }
     await this.validation.revalidateTable(run, table.id);
+  }
+
+  /**
+   * Notices of a table whose module or columns changed by hand: the supplier
+   * column of a products table is not loaded (§18.4.1), whoever decided it is
+   * a products table; a format is no longer doubtful once every question
+   * about it is answered. The rest stay as the analysis left them.
+   */
+  private async noticesOf(
+    runId: number,
+    table: StagingTableRecord,
+    target: string | null,
+    columns: readonly StagingColumn[],
+    layout: CompiledLayout,
+  ): Promise<unknown[]> {
+    const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
+    const stored = record(table.decided_by).notices;
+    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format');
+    const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
+    const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
+      (n) => record(n).key !== key && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
+    );
+    const refs = target && isImportTargetKey(target) && isProductTarget(target) ? columns.filter((c) => !c.field && isSupplierDataHeader(c.header)).map((c) => c.ref) : [];
+    if (!refs.length) return rest;
+    let found = false;
+    await this.forEachRow(runId, table.id, async (rows) => {
+      found ||= rows.some((row) => {
+        const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+        return !!values && refs.some((ref) => !!values[ref]);
+      });
+    });
+    return found ? [...rest, { key }] : rest;
+  }
+
+  /** The notices of a table after the person answered something about its columns. */
+  private async refreshNotices(run: StagingRunRecord, tableId: bigint): Promise<void> {
+    const table = await this.view.table(run.id, tableId);
+    const columns = await this.view.columnsOf(run, table);
+    const notices = await this.noticesOf(run.id, table, table.target_key, columns, compileLayout(readLayoutOps(table.layout_ops)));
+    await this.prisma.import_tables.updateMany({
+      where: { id: tableId, run_id: run.id },
+      data: { decided_by: json({ ...record(table.decided_by), notices }) },
+    });
   }
 
   /** Adds a source to `context.pending_analysis_sources` (compare-and-set on the edit's revision; keeps the lease). */

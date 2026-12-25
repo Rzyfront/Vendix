@@ -16,3 +16,11 @@ export function allowsOnlineProductOptions(config: unknown): boolean {
   if (!section || typeof section !== 'object') return true;
   return (section as { allow_online?: unknown }).allow_online !== false;
 }
+
+/** La tienda vende adiciones en línea: módulo encendido y permitido. */
+export function sellsOnlineProductOptions(config: unknown): boolean {
+  if (!allowsOnlineProductOptions(config)) return false;
+  const section = (config as { product_options?: { enabled?: unknown } } | null)
+    ?.product_options;
+  return section?.enabled === true;
+}

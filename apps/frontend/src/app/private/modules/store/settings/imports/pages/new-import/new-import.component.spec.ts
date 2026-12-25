@@ -11,7 +11,9 @@ import { ImportProgressSse } from '../../services/import-progress.sse';
 import { ImportRunStore } from '../../state/import-run.store';
 import { importRunViewFixture, importSourceFixture } from '../../state/import-run.testing';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE } from '../../../../../../../shared/constants/import-decisions';
 import type { ImportRunView } from '../../../../../../../shared/constants/imports-contract';
+import { importReviewProviders } from '../run/review/review.testing';
 import { environment } from '../../../../../../../../environments/environment';
 
 const BASE = `${environment.apiUrl}/store/imports`;
@@ -26,6 +28,21 @@ const xlsx = (name: string) =>
   new File([new Uint8Array([80, 75, 3, 4, 1, 2, 3])], name, {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
+/** Row caps as the server sends them (§14.9). */
+const READ_LIMIT = {
+  rows: 73_000,
+  max: 50_000,
+  split_max: 100_000,
+  can_split: false,
+  reason: 'Tu archivo tiene 73.000 filas y podemos leer hasta 50.000. Divide el archivo y súbelo por partes',
+};
+const LOAD_LIMIT = {
+  rows: 23_000,
+  max: 10_000,
+  split_max: 100_000,
+  can_split: false,
+  reason: 'Hay 23.000 filas por cargar y el máximo por importación es 10.000. Divide el archivo y súbelo por partes',
+};
 const photo = (name: string) => new File([new Uint8Array([255, 216, 255, 1])], name, { type: 'image/jpeg' });
 
 describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
@@ -41,6 +58,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ImportProgressSse, useValue: { watch: () => NEVER } },
+        ...importReviewProviders(),
       ],
     });
     harness = await RouterTestingHarness.create();
@@ -160,7 +178,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
         importSourceFixture({
           source_id: 2,
           file_name: 'b.xlsx',
-          row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null },
+          row_limit: READ_LIMIT,
         }),
       ],
     });
@@ -188,37 +206,35 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(ok({ ...view, status: 'analyzing' }));
   });
 
-  it('73.412 filas → «Dividir en 2 importaciones» llama a split (202) y arranca', async () => {
-    const view = importRunViewFixture({
-      sources: [importSourceFixture({ row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null } })],
-    });
-    await openRun(view);
-    expect(step().textContent).toContain('Tu archivo tiene 73.412 filas; el máximo por importación es 50.000');
+  it('73.000 filas leídas → el texto del servidor y solo «Quitar archivo»', async () => {
+    await openRun(importRunViewFixture({ sources: [importSourceFixture({ row_limit: READ_LIMIT })] }));
+    expect(step().textContent).toContain(READ_LIMIT.reason);
+    expect(step().textContent).not.toContain('Dividir en 2');
     expect(buttonByText('Quitar archivo', step())).toBeDefined();
-    buttonByText('Dividir en 2 importaciones', step())!.click();
-    const split = await next({ method: 'POST', url: `${BASE}/${view.public_id}/split` });
-    split.flush(ok({ public_id: view.public_id }), { status: 202, statusText: 'Accepted' });
-    (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(ok({ ...view, status: 'analyzing' }));
-    await render();
-    expect(store().view()?.status).toBe('analyzing');
-    expect(http.match(`${BASE}/${view.public_id}/analyze`).length).toBe(0);
   });
 
-  it('140.000 filas → solo «Quitar archivo»', async () => {
+  it('23.000 por cargar → dice cuántas hay, el máximo y qué hacer', async () => {
+    await openRun(importRunViewFixture({ sources: [importSourceFixture({ row_limit: LOAD_LIMIT })] }));
+    expect(step().textContent).toContain(
+      'Hay 23.000 filas por cargar y el máximo por importación es 10.000. Divide el archivo y súbelo por partes',
+    );
+    expect(step().textContent).not.toContain('Dividir en 2');
+    expect(buttonByText('Quitar archivo', step())).toBeDefined();
+  });
+
+  it('un límite sin texto del servidor también dice qué hacer', async () => {
     await openRun(
       importRunViewFixture({
-        sources: [importSourceFixture({ row_limit: { rows: 140_000, max: 50_000, split_max: 100_000, can_split: false, reason: 'x' } })],
+        sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, reason: undefined } })],
       }),
     );
-    expect(step().textContent).toContain('es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo');
-    expect(buttonByText('Dividir en 2 importaciones', step())).toBeUndefined();
-    expect(buttonByText('Quitar archivo', step())).toBeDefined();
+    expect(step().textContent).toContain(READ_LIMIT.reason);
   });
 
   it('«Quitar archivo» del único archivo descarta el borrador y vuelve a Subir con la pista y el return', async () => {
     const view = importRunViewFixture({
       context_hint: 'products',
-      sources: [importSourceFixture({ row_limit: { rows: 140_000, max: 50_000, split_max: 100_000, can_split: false } })],
+      sources: [importSourceFixture({ row_limit: LOAD_LIMIT })],
     });
     await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}?return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft`);
     (await next(`${BASE}/${view.public_id}`)).flush(ok(view));
@@ -240,17 +256,17 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     const big = importSourceFixture({
       source_id: 1,
       file_name: 'productos.xlsx',
-      row_limit: { rows: 140_000, max: 50_000, split_max: 100_000, can_split: false },
+      row_limit: LOAD_LIMIT,
     });
     const other = importSourceFixture({ source_id: 2, file_name: 'conteo.jpg', format: 'image' });
     const view = importRunViewFixture({ sources: [big, other] });
     await openRun(view);
     buttonByText('Quitar archivo', step())!.click();
-    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1` })).flush(ok(null));
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1?revision=1` })).flush(ok(null));
     (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(ok({ ...view, sources: [other] }));
     await render();
     expect(http.match({ method: 'POST', url: `${BASE}/${view.public_id}/cancel` }).length).toBe(0);
-    expect(step().textContent).not.toContain('es más de lo que podemos dividir');
+    expect(step().textContent).not.toContain('filas por cargar');
     expect(step().textContent).not.toContain('productos.xlsx');
     expect(step().textContent).toContain('conteo.jpg');
     expect(buttonByText('Analizar 1 archivo', step())).toBeDefined();
@@ -259,18 +275,18 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
   it('si quitar un archivo falla, avisa «No pudimos quitar el archivo» y lo deja', async () => {
     const big = importSourceFixture({
       source_id: 1,
-      row_limit: { rows: 140_000, max: 50_000, split_max: 100_000, can_split: false },
+      row_limit: LOAD_LIMIT,
     });
     const view = importRunViewFixture({ sources: [big, importSourceFixture({ source_id: 2, file_name: 'b.xlsx' })] });
     await openRun(view);
     buttonByText('Quitar archivo', step())!.click();
-    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1` })).flush(
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1?revision=1` })).flush(
       { message: 'x' },
       { status: 404, statusText: 'Not Found' },
     );
     await render();
     expect(toastError).toHaveBeenCalledWith('No pudimos quitar el archivo; intenta de nuevo');
-    expect(step().textContent).toContain('es más de lo que podemos dividir');
+    expect(step().textContent).toContain(LOAD_LIMIT.reason);
   });
 
   it('la «x» de un archivo guardado con otro al lado lo quita de la importación', async () => {
@@ -279,7 +295,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     });
     await openRun(view);
     (step().querySelector('button[aria-label="Quitar b.xlsx"]') as HTMLButtonElement).click();
-    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/2` })).flush(ok(null));
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/2?revision=1` })).flush(ok(null));
     (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(
       ok({ ...view, sources: [importSourceFixture({ source_id: 1 })] }),
     );
@@ -325,7 +341,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
 
   it('con row_limit pendiente «Analizar» lleva al banner y no analiza', async () => {
     const view = importRunViewFixture({
-      sources: [importSourceFixture({ row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null } })],
+      sources: [importSourceFixture({ row_limit: READ_LIMIT })],
     });
     await openRun(view);
     const primary = buttonByText('Analizar 1 archivo', step())!;
@@ -339,17 +355,17 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
   it('un 409 IMPORT_RUN_ROW_LIMIT vuelve a pintar el banner', async () => {
     const view = importRunViewFixture({ sources: [importSourceFixture()] });
     await openRun(view);
-    expect(step().textContent).not.toContain('filas; el máximo');
+    expect(step().textContent).not.toContain('podemos leer hasta');
     buttonByText('Analizar 1 archivo', step())!.click();
     (await next(`${BASE}/${view.public_id}/analyze`)).flush(
       { error_code: 'IMPORT_RUN_ROW_LIMIT', message: 'x' },
       { status: 409, statusText: 'Conflict' },
     );
     (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(
-      ok({ ...view, sources: [importSourceFixture({ row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null } })] }),
+      ok({ ...view, sources: [importSourceFixture({ row_limit: READ_LIMIT })] }),
     );
     await render();
-    expect(step().textContent).toContain('Tu archivo tiene 73.412 filas; el máximo por importación es 50.000');
+    expect(step().textContent).toContain(READ_LIMIT.reason);
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -378,14 +394,70 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(step().querySelector('button[aria-label="Quitar conteo.jpg"]')).not.toBeNull();
   });
 
-  it('un formato que no se lee queda en su línea con qué hacer y no se sube', async () => {
+  it('un PDF, una foto o un formato desconocido quedan en su línea con qué hacer y no se suben', async () => {
     await harness.navigateByUrl('/admin/settings/imports/new');
     await render();
-    drop([new File(['x'], 'notas.pages')]);
+    drop([new File(['%PDF-1.7'], 'factura.pdf', { type: 'application/pdf' }), photo('conteo.jpg'), new File(['x'], 'notas.pages')]);
     await render();
-    expect(step().textContent).toContain('notas.pages');
-    expect(step().textContent).toContain('Este formato no se puede leer: expórtalo a PDF o Excel y vuelve a subirlo');
+    const lines = Array.from(step().querySelectorAll('li')).map((li) => li.textContent);
+    expect(lines[0]).toContain('Todavía no leemos PDF. Expórtalo a Excel o CSV y súbelo');
+    expect(lines[1]).toContain('Todavía no leemos fotos. Expórtalo a Excel o CSV y súbelo');
+    expect(lines[2]).toContain('Todavía no leemos este tipo de archivo. Expórtalo a Excel o CSV y súbelo');
     expect(http.match({ method: 'POST', url: BASE }).length).toBe(0);
+  });
+
+  it('un párrafo pegado: el rechazo del servidor se lee en su línea y no arranca el análisis', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await render();
+    void store().addText('Hola, te mando la lista de lo que llegó ayer');
+    (await next({ method: 'POST', url: BASE })).flush(ok(importRunViewFixture()));
+    (await next({ method: 'POST', url: `${BASE}/imp_test_1/sources` })).flush(
+      {
+        error_code: 'DOCUMENT_TYPE_NOT_ALLOWED',
+        message: IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE,
+        details: { reason: 'text_without_columns' },
+      },
+      { status: 415, statusText: 'Unsupported Media Type' },
+    );
+    (await next({ method: 'GET', url: `${BASE}/imp_test_1` })).flush(ok(importRunViewFixture()));
+    await render();
+    expect(step().textContent).toContain('Pega una tabla con columnas, por ejemplo copiada de Excel');
+    expect(http.match(`${BASE}/imp_test_1/analyze`).length).toBe(0);
+  });
+
+  it('otro fallo al subir conserva el texto general, sin el detalle técnico', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await render();
+    drop([xlsx('a.xlsx')]);
+    (await next({ method: 'POST', url: BASE })).flush(ok(importRunViewFixture()));
+    (await next({ method: 'POST', url: `${BASE}/imp_test_1/sources` })).flush(
+      { error_code: 'SYS_INTERNAL', message: 'S3 timeout' },
+      { status: 500, statusText: 'Error' },
+    );
+    (await next({ method: 'GET', url: `${BASE}/imp_test_1` })).flush(ok(importRunViewFixture()));
+    await render();
+    expect(step().textContent).toContain('No pudimos subir este archivo. Quítalo y vuelve a intentarlo');
+    expect(step().textContent).not.toContain('S3 timeout');
+  });
+
+  it('en Subir no hay «Tomar foto» ni se menciona PDF', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await render();
+    expect(buttonByText('Tomar foto', step())).toBeUndefined();
+    expect(step().querySelector('input[capture]')).toBeNull();
+    expect(step().textContent).not.toMatch(/PDF|foto/i);
+    expect(step().textContent).toContain('Excel, CSV o texto con columnas · hasta 10 archivos');
+  });
+
+  it('un módulo o un movimiento apagado en la URL se ignora y la importación se crea igual', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new?context=services&movement=update');
+    await render();
+    expect(step().querySelector('button[aria-label^="Quitar la pista"]')).toBeNull();
+    drop([xlsx('a.xlsx')]);
+    const create = await next({ method: 'POST', url: BASE });
+    expect(create.request.body).toEqual({});
+    create.flush({ message: 'x' }, { status: 500, statusText: 'Error' });
+    await render();
   });
 
   it('pista «Desde: Productos»: aria-label y, sin la importación creada, quita context de la URL', async () => {
@@ -426,7 +498,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it('plantillas: sin contexto lista 5 (Servicios incluida) y la de Empleados pide su ruta', async () => {
+  it('plantillas: sin contexto lista solo las de módulos encendidos y la de Clientes pide su ruta', async () => {
     spyOn(URL, 'createObjectURL').and.returnValue('blob:x');
     spyOn(URL, 'revokeObjectURL');
     await harness.navigateByUrl('/admin/settings/imports/new');
@@ -438,13 +510,13 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     await render();
     const menu = step().querySelector('[role="menu"]')!;
     const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    expect(items.map((b) => b.textContent?.trim())).toEqual(['Productos', 'Servicios', 'Clientes', 'Empleados', 'Ajustes de inventario']);
+    expect(items.map((b) => b.textContent?.trim())).toEqual(['Productos', 'Clientes']);
     // Keyboard: the focus opens on the first item and the arrows walk the list.
     expect(document.activeElement).toBe(items[0]);
     items[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     expect(document.activeElement).toBe(items[1]);
-    buttonByText('Empleados', menu)!.click();
-    (await next(`${environment.apiUrl}/store/payroll/employees/bulk/template/download`)).flush(new Blob(['x']));
+    buttonByText('Clientes', menu)!.click();
+    (await next(`${environment.apiUrl}/store/customers/bulk/template/download`)).flush(new Blob(['x']));
     await render();
     expect(step().querySelector('[role="menu"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
@@ -471,8 +543,8 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(step().querySelector('[role="menu"]')).toBeNull();
   });
 
-  it('plantillas: con receivables_opening no aparece', async () => {
-    await harness.navigateByUrl('/admin/settings/imports/new?context=receivables_opening');
+  it('plantillas: con un módulo sin plantilla (Proveedores) no aparece', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new?context=suppliers');
     await render();
     expect(buttonByText('Descargar plantilla', step())).toBeUndefined();
   });
@@ -525,29 +597,22 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     (await next({ method: 'GET', url: `${BASE}/imp_test_1` })).flush(ok(importRunViewFixture({ status: 'analyzing' })));
   });
 
-  it('Ctrl+V de una captura la agrega a la importación', async () => {
+  it('Ctrl+V de una captura: dice que todavía no leemos fotos y no crea la importación', async () => {
     await harness.navigateByUrl('/admin/settings/imports/new');
     await render();
     const data = new DataTransfer();
     data.items.add(photo('captura.png'));
     document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
-    const create = await next({ method: 'POST', url: BASE });
-    create.flush(ok(importRunViewFixture()));
-    const upload = await next({ method: 'POST', url: `${BASE}/imp_test_1/sources` });
-    expect(((upload.request.body as FormData).get('file') as File).name).toBe('captura.png');
-    upload.flush(ok({ source_id: 1 }));
-    (await next({ method: 'GET', url: `${BASE}/imp_test_1` })).flush(
-      ok(importRunViewFixture({ sources: [importSourceFixture({ file_name: 'captura.png', format: 'image' })] })),
-    );
-    (await next(`${BASE}/imp_test_1/analyze`)).flush(ok({ revision: 2, status: 'analyzing' }));
-    (await next({ method: 'GET', url: `${BASE}/imp_test_1` })).flush(ok(importRunViewFixture({ status: 'analyzing' })));
+    await render();
+    expect(step().textContent).toContain('Todavía no leemos fotos. Expórtalo a Excel o CSV y súbelo');
+    expect(http.match({ method: 'POST', url: BASE }).length).toBe(0);
   });
 
-  it('estado inicial: tres ejemplos y «¿Vienes de otro sistema?» sin acciones dentro', async () => {
+  it('estado inicial: los ejemplos que se leen hoy y «¿Vienes de otro sistema?» sin acciones dentro', async () => {
     await harness.navigateByUrl('/admin/settings/imports/new');
     await render();
     expect(step().querySelector('h1')!.textContent?.trim()).toBe('Trae tus datos');
-    for (const example of ['Tu lista de productos en Excel', 'Una factura de proveedor en PDF', 'La exportación de tu sistema anterior']) {
+    for (const example of ['Tu lista de productos en Excel', 'La exportación de tu sistema anterior']) {
       expect(step().textContent).toContain(example);
     }
     const card = step().querySelector('app-expandable-card')!;

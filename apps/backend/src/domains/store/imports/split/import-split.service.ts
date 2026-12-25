@@ -11,33 +11,45 @@ import {
   tenantSql,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
-import { IMPORT_MAX_ROWS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
+import { IMPORT_LIMITS, IMPORT_MAX_ROWS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
   type ImportDecisionKind,
   type ImportRunStatus,
   type ImportTargetKey,
 } from '../contracts/imports-contract';
+import { selectAnalysisSources, type FastLaneSourceRow } from '../analysis/analysis-sources';
+import { ImportApplyRepository } from '../apply/import-apply.repository';
 import {
-  IMPORT_REMOVE_FILE_LABEL,
-  importRowLimit,
+  importRowLimitOptions,
   importRowLimitMessage,
+  importRunRowLimit,
+  importSplitAsked,
+  importSplitOn,
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
+import type { ImportRowLedger } from '../normalize/row-ledger';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { nextImportRunNumber } from '../runs/import-run-number';
-import { ImportRunAccessService } from '../staging/import-run-access.service';
+import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { readColumnMap } from '../staging/staging-layout';
-import type { StagingRunRecord } from '../staging/staging.types';
+import {
+  IMPORT_ANALYSIS_SOURCES_KEY,
+  IMPORT_PENDING_ANALYSIS_KEY,
+  STAGING_IGNORED_TABLE_STATUSES,
+  importPendingAnalysis,
+  type StagingRunRecord,
+} from '../staging/staging.types';
 import {
   IMPORT_SPLIT_ORDER_MESSAGE,
   IMPORT_SPLIT_PREVIOUS_DONE,
   importSplitCount as count,
   planImportSplit,
+  splitRowLedger,
   ImportSplitStage,
   type ImportSplitOutcome,
   type ImportSplitPlan,
@@ -50,19 +62,25 @@ export const IMPORT_SPLIT_GROUP_CHUNK = 5_000;
 /** The cut moves up to 50.000 rows in ONE transaction (§4.6). */
 const SPLIT_TX_OPTIONS = { timeout: 5 * 60_000, maxWait: 10_000 } as const;
 
-/** Table statuses that never take part in the cut (no rows to load). */
-const OUT_OF_CUT_TABLE_STATUSES: readonly string[] = ['skipped', 'unsupported', 'deferred'];
+/** `import_runs.context` key: end of part 1 the relations of part 2 were already resolved against. */
+const RELATIONS_KEY = 'split_relations';
+
+/** What part 2 does not inherit from the context: it names files and an edit of part 1. */
+const OWN_CONTEXT_KEYS: readonly string[] = [
+  IMPORT_ANALYSIS_SOURCES_KEY,
+  IMPORT_PENDING_ANALYSIS_KEY,
+  STAGING_EDIT_LEASE_KEY,
+  RELATIONS_KEY,
+];
+
+const SPLIT_OFF_MESSAGE = 'Dividir una importación llega en una próxima versión. Divide el archivo y súbelo por partes.';
+const DIVIDED_MESSAGE = 'Esta importación ya se dividió en 2.';
 
 /** Cards recounted by every analysis: never copied to part 2. */
 const NOT_COPIED_DECISION_KINDS: readonly string[] = ['row_limit', 'staging_capacity'];
 
 /** Accounting targets whose tables are atomic (`atomicity = 'table'`) even before the column is filled. */
 const ACCOUNTING_ATOMIC_TARGETS = new Set<string>(['chart_of_accounts', 'opening_balances', 'journal_entries']);
-
-const ROW_LIMIT_OPTIONS = [
-  { value: 'remove_file', label: IMPORT_REMOVE_FILE_LABEL },
-  { value: 'discard', label: 'Descartar importación' },
-];
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -92,6 +110,7 @@ function finalizeSiblingProgress(stageProgress: unknown, nowIso: string): Prisma
 
 interface SplitRun {
   id: number;
+  revision: number;
   public_id: string;
   store_id: number;
   organization_id: number;
@@ -118,6 +137,11 @@ interface CutTable {
   atomicity: string | null;
   status: string;
   column_map?: unknown;
+}
+
+/** Row of `import_sources` read to count the files. */
+interface SplitSource extends FastLaneSourceRow {
+  storage_status: string;
 }
 
 /**
@@ -148,6 +172,7 @@ export class ImportSplitService implements ImportSplitStage {
     private readonly decisions: ImportStagingDecisionsService,
     private readonly validation: ImportStagingValidationService,
     private readonly registry: ImportTargetRegistry,
+    private readonly loads: ImportApplyRepository,
   ) {}
 
   // ─── POST …/split ─────────────────────────────────────────────────────────
@@ -155,163 +180,141 @@ export class ImportSplitService implements ImportSplitStage {
   async requestSplit(publicId: string): Promise<{ public_id: string }> {
     const run = await this.access.authored(publicId);
     this.access.assertNoEditInFlight(run);
-    if (run.split_part !== null && run.split_part !== 1) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Esta importación ya es una parte de otra.');
+    if (!importSplitOn()) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, SPLIT_OFF_MESSAGE, { reason: 'split_off' });
     }
-    if (run.split_group_id && (await this.hasSibling(run))) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Esta importación ya se dividió.');
+    if (await this.isDivided(run)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, DIVIDED_MESSAGE);
     }
-    const aiCard = await this.aiRecountCard(run);
-    if (aiCard) return this.splitAfterAiRead(run, aiCard);
-    const fastLaneLimit = record(record(run.error_detail).row_limit);
-    const splittableReview =
-      run.status === 'needs_input' && run.needs_input_reason === 'decisions' && fastLaneLimit.can_split === null;
-    if (run.status !== 'uploaded' && !splittableReview) {
+    const reviewing = run.status === 'needs_input' && run.needs_input_reason === 'decisions';
+    // Asked before, and the pages for the AI were left out: nobody cut it yet.
+    const askedAndReady = run.status === 'ready' && importSplitAsked(run);
+    if (run.status !== 'uploaded' && !reviewing && !askedAndReady) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
-    const { count: sourceCount, limit } = await this.sourceSummary(run);
-    if (sourceCount === 0) {
+    const noticed = record(run.error_detail).row_limit as ImportRowLimit | undefined;
+    const { files, limit } = await this.readLimit(run);
+    if (files === 0) {
       throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, 'Sube al menos un archivo.');
     }
-    if (fastLaneLimit.can_split === false || (limit && limit.can_split === false)) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit?.reason ?? (fastLaneLimit.reason as string), {
-        row_limit: limit ?? fastLaneLimit,
-      });
+    const impossible = [limit, noticed].find((l) => l?.can_split === false);
+    if (impossible) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, impossible.reason, { row_limit: impossible });
     }
-
-    if (!run.split_group_id) {
-      const groupId = randomUUID();
-      const marked = await this.prisma.import_runs.updateMany({
-        where: { id: run.id, revision: run.revision, status: run.status, split_group_id: null },
-        data: { split_group_id: groupId, split_part: 1 },
-      });
-      if ((marked?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-      await this.prisma.import_sources.updateMany({
-        where: { run_id: run.id },
-        data: { split_group_id: groupId },
-      });
+    if (run.status !== 'uploaded') {
+      // The rows are all in the preview (recount after the AI, §12.1 point 5):
+      // the cut runs now and nothing is read again.
+      const staged = await this.stagedRows(run.id);
+      if (staged > IMPORT_MAX_ROWS) return this.cutNow(run);
+      if (noticed?.can_split !== null) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
+    await this.mark(run);
     // The one analysis of the file (u2-04 `analyze`): a retry after a queue
     // failure finds the mark and only enqueues again.
     await this.lifecycle.analyze(run.public_id, { revision: run.revision });
     return { public_id: run.public_id };
   }
 
-  /**
-   * The open `row_limit` card the recount after an AI reading left
-   * (`closeAiRead`, §12.1 point 5), or `null`.
-   */
-  private async aiRecountCard(run: StagingRunRecord): Promise<{ id: bigint; rows: number } | null> {
-    if (run.status !== 'needs_input' || run.needs_input_reason !== 'decisions') return null;
-    const card = (await this.decisions.list(run.id)).find(
-      (d) => d.kind === 'row_limit' && d.table_id === null && d.status === 'open',
-    );
-    const details = record(record(card?.suggested).details);
-    if (!card || details.reason !== 'ai_read') return null;
-    return { id: card.id, rows: typeof details.rows === 'number' ? details.rows : 0 };
+  /** The run is part 1 from here on; its files say so too (u2-06). */
+  private async mark(run: StagingRunRecord): Promise<string> {
+    if (run.split_group_id) return run.split_group_id;
+    const groupId = randomUUID();
+    const marked = await this.prisma.import_runs.updateMany({
+      where: { id: run.id, revision: run.revision, status: run.status, split_group_id: null },
+      data: { split_group_id: groupId, split_part: 1 },
+    });
+    if ((marked?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+    await this.prisma.import_sources.updateMany({ where: { run_id: run.id }, data: { split_group_id: groupId } });
+    return groupId;
   }
 
   /**
-   * «Dividir en 2» chosen on the card of the recount after L (§12.1 point 5):
-   * the reading is over and the staging is whole, so the cut runs now —
-   * the analysis is not repeated and the AI tables stay in part 1. Cut
-   * impossible: the card stays with its reason and 409 `IMPORT_RUN_ROW_LIMIT`.
+   * «Dividir en 2» with the whole staging already written: under the lease of
+   * an edit, so nobody changes a row meanwhile. Cut impossible: the card says
+   * why and the answer is 409 `IMPORT_RUN_ROW_LIMIT`.
    */
-  private async splitAfterAiRead(run: StagingRunRecord, card: { id: bigint; rows: number }): Promise<{ public_id: string }> {
-    if (card.rows > IMPORT_SPLIT_MAX_ROWS) {
-      const limit = importRowLimit(card.rows) as ImportRowLimit;
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit.reason, { row_limit: limit });
-    }
-    const groupId = run.split_group_id ?? randomUUID();
-    if (!run.split_group_id) {
-      const marked = await this.prisma.import_runs.updateMany({
-        where: { id: run.id, revision: run.revision, status: run.status, split_group_id: null },
-        data: { split_group_id: groupId, split_part: 1 },
-      });
-      if ((marked?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-      await this.prisma.import_sources.updateMany({ where: { run_id: run.id }, data: { split_group_id: groupId } });
-    }
-    const outcome = await this.closeStructure(run, { ai_pending: false, estimated_rows: 0, status: 'needs_input' });
-    if (outcome.kind === 'row_limit') {
-      await this.clearMark({ id: run.id, split_group_id: groupId });
+  private async cutNow(run: StagingRunRecord): Promise<{ public_id: string }> {
+    return this.access.edit(run, run.revision, async (bumped) => {
+      await this.mark(bumped);
+      const outcome = await this.closeStructure({ id: run.id });
+      if (outcome.kind !== 'split' && outcome.kind !== 'row_limit') {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      }
+      if (outcome.kind === 'split') await this.decisions.obsolete(run.id, null, 'row_limit');
       await this.prisma.import_runs.updateMany({
-        where: { id: run.id, status: 'needs_input', needs_input_reason: 'decisions' },
+        where: { id: run.id, revision: bumped.revision },
         data: {
           error_detail: { ...record(run.error_detail), row_limit: outcome.row_limit } as unknown as Prisma.InputJsonValue,
         },
       });
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, outcome.row_limit.reason, { row_limit: outcome.row_limit });
-    }
-    if (outcome.kind !== 'split') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-    // The cap no longer holds for part 1: its card goes, and with no other
-    // blocking card the run is ready to review (revision + 1: previews reload).
-    await this.decisions.obsolete(run.id, null, 'row_limit');
-    const blocking = (await this.decisions.list(run.id)).some(
-      (d) =>
-        d.status === 'open' &&
-        (d.impact === 'high' || IMPORT_BLOCKING_DECISION_KINDS.includes(d.kind as ImportDecisionKind)),
-    );
-    await this.prisma.import_runs.updateMany({
-      where: { id: run.id, status: 'needs_input', needs_input_reason: 'decisions' },
-      data: {
-        revision: { increment: 1 },
-        error_detail: { ...record(run.error_detail), row_limit: outcome.row_limit } as unknown as Prisma.InputJsonValue,
-        ...(blocking ? {} : { status: 'ready', needs_input_reason: null }),
-      },
+      await this.decisions.settle(bumped);
+      if (outcome.kind === 'row_limit') {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, outcome.row_limit.reason, {
+          row_limit: outcome.row_limit,
+        });
+      }
+      return { public_id: run.public_id };
     });
-    return { public_id: run.public_id };
   }
 
-  // ─── POST …/analyze guard ────────────────────────────────────────────────
+  // ─── Guards of the other routes ──────────────────────────────────────────
 
   /**
    * 409 `IMPORT_RUN_ROW_LIMIT` before an analysis that would only stop at the
    * cap: over 50.000 rows without «Dividir», or over 100.000 at all. Reads
    * only: the run stays where it is and its original is kept (never
-   * `failed`). A run already split cannot be analyzed again (its rows live
+   * `failed`). A run already divided cannot be analyzed again (its rows live
    * in two runs now).
    */
   async assertAnalyzeRowLimit(publicId: string): Promise<void> {
     const run = await this.access.authored(publicId);
-    if (run.split_part === 2 || (run.split_group_id && (await this.hasSibling(run)))) {
+    if (await this.isDivided(run)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `${DIVIDED_MESSAGE} No se puede analizar de nuevo.`);
+    }
+    // Past `uploaded`, only an analysis that stopped at the cap says the count
+    // still holds: one asked to divide may have found that it fits.
+    if (run.status !== 'uploaded' && !record(run.error_detail).row_limit) return;
+    const { limit } = await this.readLimit(run);
+    if (!limit || (limit.can_split === null && importSplitAsked(run))) return;
+    throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit.reason ?? importRowLimitMessage(limit.rows), {
+      row_limit: limit,
+    });
+  }
+
+  /** The parts share their files: none is added to or taken out of only one of them. */
+  async assertFilesEditable(publicId: string): Promise<void> {
+    if (await this.isDivided(await this.access.authored(publicId))) {
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
-        'Esta importación ya se dividió en 2; no se puede analizar de nuevo.',
+        `${DIVIDED_MESSAGE} Para cambiar sus archivos, descarta las dos partes y crea otra importación.`,
       );
     }
-    const limit = await this.sourceRowLimit(run);
-    if (!limit) return;
-    if (limit.can_split === false || !run.split_group_id) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit.reason ?? importRowLimitMessage(limit.rows), {
-        row_limit: limit,
-      });
-    }
+  }
+
+  async isDivided(run: { id: number; split_group_id?: string | null }): Promise<boolean> {
+    return (await this.sibling(run)) !== null;
   }
 
   // ─── Stage 5 ───────────────────────────────────────────────────────────
 
   /**
-   * Called by the fast lane when stage 5 (structure and relations) closes.
-   * `ai_pending`: AI readings of the run still pending or running — the cut
-   * waits for L and counts its rows. `estimated_rows`: the E0 count of the
-   * sources (0 when unknown).
+   * Called by the fast lane once every row is written, mapped and related
+   * (and read by the AI, if some page needed it): the groups of a product or
+   * of an entry come from the mapped data. Asked to divide and over 50.000
+   * rows, part 2 is created; otherwise the run goes on as one.
    */
-  async closeStructure(
-    runRef: { id: number },
-    opts: { ai_pending: boolean; estimated_rows: number; status?: 'analyzing' | 'needs_input' },
-  ): Promise<ImportSplitOutcome> {
+  async closeStructure(runRef: { id: number }): Promise<ImportSplitOutcome> {
     const run = (await this.prisma.import_runs.findFirst({ where: { id: runRef.id } })) as SplitRun | null;
-    if (!run || !run.split_group_id || run.split_part !== 1) return { kind: 'not_requested' };
-    const store = { store_id: run.store_id };
+    if (!run || !importSplitAsked(run)) return { kind: 'not_requested' };
+    if (await this.isDivided(run)) return { kind: 'split', row_limit: this.splitLimit(run) };
 
-    const existing = await this.sibling(run);
-    if (existing) {
-      return { kind: 'split', row_limit: this.splitLimit(run, true), sibling: existing };
+    const staged = await this.stagedRows(run.id);
+    if (staged <= IMPORT_MAX_ROWS) {
+      await this.clearMark(run);
+      return { kind: 'not_needed' };
     }
-    if (opts.ai_pending) return { kind: 'waiting_ai' };
-
     const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id },
+      where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } },
       select: {
         id: true,
         source_id: true,
@@ -324,25 +327,18 @@ export class ImportSplitService implements ImportSplitStage {
       },
       orderBy: { id: 'asc' },
     })) as CutTable[];
-    const inCut = this.ordered(tables.filter((t) => !OUT_OF_CUT_TABLE_STATUSES.includes(t.status)));
-    const inCutIds = new Set(inCut.map((t) => String(t.id)));
-    const allGroups = await importScopedQueryRaw<{ table_id: bigint; g: string; n: number }[]>(
+    const inCut = this.ordered(tables);
+    for (const table of inCut) await this.fixGroups(run, table);
+
+    const groups = await importScopedQueryRaw<{ table_id: bigint; g: string; n: number }[]>(
       this.prisma.withoutScope(),
       importScopedSql`SELECT "table_id", COALESCE("group_key", "row_ref") AS g, COUNT(*)::int AS n
         FROM "import_staging_rows"
-        WHERE "run_id" = ${run.id} AND ${tenantSql(store)}
+        WHERE "run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id })}
+          AND "table_id" = ANY(${inCut.map((t) => t.id)}::bigint[])
         GROUP BY 1, 2
         ORDER BY 1, MIN("row_number")`,
     );
-    const groups = allGroups.filter((g) => inCutIds.has(String(g.table_id)));
-    const staged = groups.reduce((sum, g) => sum + Number(g.n), 0);
-
-    if (staged <= IMPORT_MAX_ROWS) {
-      if (opts.estimated_rows > IMPORT_MAX_ROWS) return { kind: 'unstaged' };
-      await this.clearMark(run);
-      return { kind: 'not_needed' };
-    }
-
     const byTable = new Map<string, { key: string; rows: number }[]>();
     for (const g of groups) {
       const key = String(g.table_id);
@@ -371,18 +367,40 @@ export class ImportSplitService implements ImportSplitStage {
         kind: 'row_limit',
         table_id: null,
         impact: 'high',
-        options: ROW_LIMIT_OPTIONS,
+        options: importRowLimitOptions(limit),
         details: { ...limit },
       });
       return { kind: 'row_limit', row_limit: limit };
     }
 
-    const sibling = await this.cut(run, inCut, plan, staged, opts.status ?? 'analyzing');
+    const sibling = await this.cut(run, inCut, plan, staged);
     if (!sibling) return { kind: 'not_requested' };
     this.logger.log(
       `[ImportSplit] run=${run.public_id} split: part1=${plan.part1_rows} part2=${plan.part2_rows} rows → ${sibling.public_id}`,
     );
-    return { kind: 'split', row_limit: this.splitLimit(run, true, staged), sibling };
+    return { kind: 'split', row_limit: this.splitLimit(run, staged) };
+  }
+
+  /**
+   * The analysis writes each row as its own group; the ones that make one
+   * record (a product and its variants) are only known by its handler. The
+   * same groups the load would make are stored before cutting by them.
+   */
+  private async fixGroups(run: SplitRun, table: CutTable): Promise<void> {
+    const handler = table.target_key ? this.registry.get(table.target_key as ImportTargetKey) : undefined;
+    if (!handler || !('previewTree' in handler) || typeof handler.previewTree !== 'function') return;
+    const db = this.prisma.withoutScope();
+    const rows = await this.loads.tableRows(db, run.store_id, run.id, table.id, IMPORT_LIMITS.validatePageSize);
+    const current = new Map(rows.map((row) => [row.id, row.group_key]));
+    const changed: { row_id: number; group_key: string }[] = [];
+    for (const group of await handler.previewTree(rows)) {
+      for (const row_id of group.row_ids) {
+        if (current.has(row_id) && current.get(row_id) !== group.group_key) changed.push({ row_id, group_key: group.group_key });
+      }
+    }
+    for (let i = 0; i < changed.length; i += IMPORT_SPLIT_GROUP_CHUNK) {
+      await this.loads.saveGroupKeys(db, run.store_id, run.id, table.id, changed.slice(i, i + IMPORT_SPLIT_GROUP_CHUNK));
+    }
   }
 
   // ─── POST …/confirm guard ──────────────────────────────────────────────
@@ -401,21 +419,25 @@ export class ImportSplitService implements ImportSplitStage {
     if (!run.split_group_id || (run.split_part ?? 1) <= 1) return;
     const previous = (await this.prisma.import_runs.findFirst({
       where: { split_group_id: run.split_group_id, split_part: (run.split_part as number) - 1 },
-      select: { public_id: true, number: true, status: true },
-    })) as { public_id: string; number: number; status: string } | null;
+      select: { public_id: true, number: true, status: true, completed_at: true },
+    })) as { public_id: string; number: number; status: string; completed_at: Date | null } | null;
     if (previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_SPLIT_ORDER, IMPORT_SPLIT_ORDER_MESSAGE, {
         blocked_by_part: (run.split_part as number) - 1,
-        sibling: previous,
+        sibling: { public_id: previous.public_id, number: previous.number, status: previous.status },
       });
     }
     if (run.status !== 'ready') return; // confirm answers its own 409
     if (revision !== undefined && revision !== run.revision) return; // confirm answers 409 revision conflict directly
     this.access.assertNoEditInFlight(run);
+    // Once per end of part 1: a second click does not resolve 50.000 rows again.
+    const context = record(run.context);
+    const resolved = `${previous?.status ?? 'gone'}:${previous?.completed_at?.toISOString() ?? ''}`;
+    if (context[RELATIONS_KEY] === resolved) return;
 
     const errorsBefore = await this.errorRowIds(run.id);
     const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, status: { notIn: [...OUT_OF_CUT_TABLE_STATUSES] } },
+      where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } },
       select: { id: true, target_key: true },
       orderBy: { id: 'asc' },
     })) as { id: bigint; target_key: string | null }[];
@@ -428,11 +450,14 @@ export class ImportSplitService implements ImportSplitStage {
     for (const id of errorsAfter) {
       if (!errorsBefore.has(id)) newErrors++;
     }
+    await this.prisma.import_runs.updateMany({
+      where: { id: run.id, revision: run.revision, status: 'ready' },
+      data: {
+        context: { ...context, [RELATIONS_KEY]: resolved } as Prisma.InputJsonValue,
+        ...(newErrors > 0 ? { revision: run.revision + 1 } : {}),
+      },
+    });
     if (newErrors > 0) {
-      await this.prisma.import_runs.updateMany({
-        where: { id: run.id, revision: run.revision },
-        data: { revision: run.revision + 1 },
-      });
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_REVISION_CONFLICT,
         `Revisamos de nuevo las relaciones con lo que cargó la parte 1: ${count(newErrors)} filas quedaron con error. Revísalas antes de cargar.`,
@@ -450,29 +475,40 @@ export class ImportSplitService implements ImportSplitStage {
     return new Set(rows.map((r) => r.id.toString()));
   }
 
-  private async sourceSummary(run: Pick<StagingRunRecord, 'id'>): Promise<{ count: number; limit: ImportRowLimit | undefined }> {
+  /**
+   * Files of the run and the reading cap of the ones that count: never one a
+   * corrected file replaced, nor one that could not be read.
+   */
+  private async readLimit(
+    run: Pick<StagingRunRecord, 'id' | 'context' | 'error_detail'>,
+  ): Promise<{ files: number; limit: ImportRowLimit | undefined }> {
     const sources = (await this.prisma.import_sources.findMany({
-      where: { run_id: run.id, deleted_at: null },
-      select: { storage_status: true, row_count_estimate: true },
-    })) as { storage_status?: string; row_count_estimate: number | null }[];
-    const rows = sources.reduce(
-      (sum, s) => sum + (s.storage_status && s.storage_status !== 'stored' ? 0 : (s.row_count_estimate ?? 0)),
-      0,
+      where: { run_id: run.id, storage_status: { in: ['stored', 'pending_upload'] } },
+      select: { id: true, s3_key: true, file_name: true, mime: true, size_bytes: true, storage_status: true, origin_ref: true, row_count_estimate: true },
+      orderBy: { id: 'asc' },
+    })) as SplitSource[];
+    const pending = importPendingAnalysis(run);
+    const failures = record(run.error_detail).sources;
+    const failed = new Set(
+      (Array.isArray(failures) ? failures : [])
+        .map((f) => record(f).source_id as number)
+        .filter((id) => !pending.includes(id)),
     );
-    return { count: sources.length, limit: importRowLimit(rows) };
+    // 0 = no file: only the ones left waiting are «new» here.
+    const { selected, kept } = selectAnalysisSources(sources, [0, ...pending], new Set(), failed);
+    const live = [...selected, ...kept].filter((s) => !failed.has(s.id));
+    return { files: sources.length, limit: importRunRowLimit(live.map((s) => s.row_count_estimate)) };
   }
 
-  /** Run row limit from the E0 count of its stored sources; `undefined` if it fits. */
-  private async sourceRowLimit(run: Pick<StagingRunRecord, 'id'>): Promise<ImportRowLimit | undefined> {
-    return (await this.sourceSummary(run)).limit;
-  }
-
-  private async hasSibling(run: Pick<StagingRunRecord, 'id' | 'split_group_id'>): Promise<boolean> {
-    return (await this.sibling(run)) !== null;
+  /** Rows of the tables that load: what the cut shares out. */
+  private stagedRows(runId: number): Promise<number> {
+    return this.prisma.import_staging_rows.count({
+      where: { run_id: runId, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } } } },
+    });
   }
 
   private async sibling(
-    run: Pick<StagingRunRecord, 'id' | 'split_group_id'>,
+    run: { id: number; split_group_id?: string | null },
   ): Promise<{ public_id: string; number: number } | null> {
     if (!run.split_group_id) return null;
     return (await this.prisma.import_runs.findFirst({
@@ -481,13 +517,13 @@ export class ImportSplitService implements ImportSplitStage {
     })) as { public_id: string; number: number } | null;
   }
 
-  private splitLimit(run: SplitRun, canSplit: boolean, rows?: number): ImportRowLimit {
+  private splitLimit(run: SplitRun, rows?: number): ImportRowLimit {
     const previous = record(record(run.error_detail).row_limit);
     return {
       rows: rows ?? (typeof previous.rows === 'number' ? previous.rows : 0),
       max: IMPORT_MAX_ROWS,
       split_max: IMPORT_SPLIT_MAX_ROWS,
-      can_split: canSplit,
+      can_split: true,
     };
   }
 
@@ -567,16 +603,14 @@ export class ImportSplitService implements ImportSplitStage {
   /**
    * Part 2 in ONE transaction (§4.6): its run, its own sources (same sha256,
    * key and version as part 1), mirror tables, copied decisions and the rows
-   * moved with `run_id` and `table_id` together. `null` when the run left
-   * `analyzing` meanwhile (cancelled): nothing is written.
+   * moved with `run_id` and `table_id` together. `null` when the run moved
+   * meanwhile (cancelled, another analysis): nothing is written.
    */
   private async cut(
     run: SplitRun,
     tables: CutTable[],
     plan: Extract<ImportSplitPlan, { ok: true }>,
     staged: number,
-    /** Where the run must still be: `analyzing` (stage 5) or `needs_input` (after L). */
-    expectedStatus: string,
   ): Promise<{ public_id: string; number: number } | null> {
     const scope: ImportTenantScope = { store_id: run.store_id };
     const storeId = run.store_id;
@@ -585,11 +619,11 @@ export class ImportSplitService implements ImportSplitStage {
       this.prisma.withoutScope(),
       scope,
       async (tx) => {
-        const locked = await importScopedQueryRaw<{ status: string }[]>(
+        const locked = await importScopedQueryRaw<{ status: string; revision: number }[]>(
           tx,
-          importScopedSql`SELECT "status" FROM "import_runs" WHERE "id" = ${run.id} AND ${tenantSql(scope)} FOR UPDATE`,
+          importScopedSql`SELECT "status", "revision" FROM "import_runs" WHERE "id" = ${run.id} AND ${tenantSql(scope)} FOR UPDATE`,
         );
-        if (locked[0]?.status !== expectedStatus) return null;
+        if (locked[0]?.status !== run.status || locked[0].revision !== run.revision) return null;
         const already = (await tx.import_runs.findFirst({
           where: { store_id: storeId, split_group_id: run.split_group_id, id: { not: run.id } },
           select: { public_id: true, number: true },
@@ -617,7 +651,7 @@ export class ImportSplitService implements ImportSplitStage {
         );
 
         const number = await nextImportRunNumber(tx, storeId);
-        const rowLimit = this.splitLimit(run, true, staged);
+        const rowLimit = this.splitLimit(run, staged);
         const nowIso = new Date().toISOString();
         const sibling = (await tx.import_runs.create({
           data: {
@@ -626,7 +660,9 @@ export class ImportSplitService implements ImportSplitStage {
             number,
             user_id: run.user_id,
             origin: run.origin,
-            context: jsonInput(run.context),
+            context: jsonInput(
+              run.context && Object.fromEntries(Object.entries(record(run.context)).filter(([key]) => !OWN_CONTEXT_KEYS.includes(key))),
+            ),
             status: blocking ? 'needs_input' : 'ready',
             needs_input_reason: blocking ? 'decisions' : null,
             stage_progress: finalizeSiblingProgress(run.stage_progress, nowIso),
@@ -675,6 +711,16 @@ export class ImportSplitService implements ImportSplitStage {
           })) as { id: number };
           sourceMap.set(s.id, created.id);
         }
+        // A corrected file points at the one of ITS part, or at none.
+        for (const s of sources) {
+          const replaced = /^replaces_source:(\d+)$/.exec((s.origin_ref as string | null) ?? '')?.[1];
+          if (!replaced) continue;
+          const twin = sourceMap.get(Number(replaced));
+          await tx.import_sources.updateMany({
+            where: { id: sourceMap.get(s.id), run_id: sibling.id, store_id: storeId },
+            data: { origin_ref: twin === undefined ? null : `replaces_source:${twin}`, updated_at: s.updated_at as Date },
+          });
+        }
 
         // Mirror tables (new ids, source of part 2).
         const full = (await tx.import_tables.findMany({
@@ -701,6 +747,7 @@ export class ImportSplitService implements ImportSplitStage {
               deferred_kind: t.deferred_kind as string | null,
               unsupported_kind: t.unsupported_kind as string | null,
               is_manual: t.is_manual as boolean,
+              is_payroll: t.is_payroll as boolean,
               layout: t.layout as string | null,
               layout_ops: jsonInput(t.layout_ops),
               document_header: jsonInput(t.document_header),
@@ -763,6 +810,31 @@ export class ImportSplitService implements ImportSplitStage {
           throw new Error(`IMPORT_SPLIT_ROWS_MISMATCH expected=${plan.part2_rows} moved=${moved}`);
         }
 
+        // §18.1: what the file brought is shared out, never counted twice.
+        for (const t of full) {
+          const mirror = mirrorOf.get(String(t.id)) as bigint;
+          if (!t.row_ledger) continue;
+          const ledgers = splitRowLedger(
+            t.row_ledger as unknown as ImportRowLedger,
+            await importScopedQueryRaw<{ from: number; to: number }[]>(
+              tx,
+              importScopedSql`SELECT MIN(n)::int AS "from", MAX(n)::int AS "to" FROM (
+                  SELECT "row_number" AS n, "row_number" - ROW_NUMBER() OVER (ORDER BY "row_number") AS run
+                  FROM "import_staging_rows"
+                  WHERE "run_id" = ${sibling.id} AND "table_id" = ${mirror} AND ${tenantSql(scope)}) r
+                GROUP BY run ORDER BY 1`,
+            ),
+          );
+          await tx.import_tables.updateMany({
+            where: { id: t.id, run_id: run.id, store_id: storeId },
+            data: { row_ledger: ledgers.part1 as unknown as Prisma.InputJsonValue },
+          });
+          await tx.import_tables.updateMany({
+            where: { id: mirror, run_id: sibling.id, store_id: storeId },
+            data: { row_ledger: ledgers.part2 as unknown as Prisma.InputJsonValue },
+          });
+        }
+
         // Counts of both runs; a table emptied by the cut leaves part 1.
         for (const m of moving) {
           const mirror = mirrorOf.get(String(m.table_id)) as bigint;
@@ -780,7 +852,7 @@ export class ImportSplitService implements ImportSplitStage {
           }
         }
         const tablesLeft = await tx.import_tables.count({
-          where: { run_id: run.id, store_id: storeId, status: { notIn: [...OUT_OF_CUT_TABLE_STATUSES] } },
+          where: { run_id: run.id, store_id: storeId, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } },
         });
         await tx.import_runs.updateMany({
           where: { id: run.id, store_id: storeId },

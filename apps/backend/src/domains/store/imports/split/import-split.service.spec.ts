@@ -16,9 +16,14 @@ import { ImportFastLanePipeline } from '../analysis/import-fast-lane.pipeline';
 import type { ImportAnalysisContext } from '../analysis/import-analysis-pipeline';
 import { ImportSourceDisposalService } from '../cleanup/import-source-disposal.service';
 import { MemoryVersionedS3 } from '../cleanup/testing/import-cleanup-memory.double';
+import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { IMPORT_MAX_ROWS } from '../contracts/import-decisions';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { importSourceS3Key } from '../contracts/imports-contract';
+import { importLoadRowLimit, importRowLimit, importRowLimitOptions } from '../extract/tabular/tabular-limits';
 import { ImportsController } from '../imports.controller';
+import type { ImportRowLedger } from '../normalize/row-ledger';
+import { settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
 import { importRowLocation } from '../reports/import-report-cells';
 import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
@@ -30,6 +35,7 @@ import { ImportSplitController } from './import-split.controller';
 import {
   ImportSplitStage,
   planImportSplit,
+  splitRowLedger,
   type ImportSplitOutcome,
   type ImportSplitTable,
 } from './import-split.rules';
@@ -47,6 +53,9 @@ import { ImportSplitService } from './import-split.service';
  * The Postgres block runs only against a disposable database:
  *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
  */
+
+// «Dividir» opens with O5 (50.000 rows per import).
+useImportScope();
 
 // ─── Fixtures of the cut ────────────────────────────────────────────────────
 
@@ -167,6 +176,58 @@ describe('planImportSplit · reglas de corte (§12.1)', () => {
   });
 });
 
+describe('splitRowLedger · recuento de las filas del archivo (§18.1)', () => {
+  const ledger: ImportRowLedger = {
+    received: 11,
+    first_row: 2,
+    last_row: 12,
+    discarded: [{ from: 6, to: 6, reason: 'blank' }, { from: 12, to: 12, reason: 'total' }],
+  };
+
+  it('lo que pasó cuenta solo en la parte 2; lo descartado, solo en la 1; entre las dos suman lo del archivo', () => {
+    const { part1, part2 } = splitRowLedger(ledger, [{ from: 5, to: 5 }, { from: 7, to: 8 }, { from: 10, to: 11 }]);
+    expect(part1).toEqual({ ...ledger, received: 6, other_part: [{ from: 5, to: 5 }, { from: 7, to: 8 }, { from: 10, to: 11 }] });
+    expect(part2).toEqual({
+      received: 5,
+      first_row: 5,
+      last_row: 11,
+      discarded: [],
+      other_part: [{ from: 6, to: 6 }, { from: 9, to: 9 }],
+    });
+    expect(part1.received + part2.received).toBe(ledger.received);
+  });
+
+  it('una fila escrita a mano no es del archivo, aunque tome el número de una descartada o uno que sigue al último', () => {
+    const { part1, part2 } = splitRowLedger(ledger, [{ from: 12, to: 14 }]);
+    expect(part1).toBe(ledger);
+    expect(part2).toEqual({ received: 0, first_row: null, last_row: null, discarded: [] });
+  });
+});
+
+describe('row_limit · «Dividir» solo se ofrece con la entrega que carga 50.000 (§16.1)', () => {
+  it('en O5: hasta 100.000 filas contadas se ofrece (can_split = null); más, o sin saber cuántas, no', () => {
+    expect(importRowLimit(73_412)).toEqual({ rows: 73_412, max: 50_000, split_max: 100_000, can_split: null });
+    expect(importLoadRowLimit(60_000)).toMatchObject({ can_split: null });
+    expect(importRowLimit(120_000)).toMatchObject({ can_split: false, reason: expect.any(String) });
+    expect(importRowLimit(60_000, { atLeast: true })).toMatchObject({ can_split: false });
+    expect(importRowLimitOptions(importRowLimit(73_412)!).map((o) => o.value)).toEqual(['split', 'remove_file']);
+    expect(importRowLimitOptions(importRowLimit(120_000)!).map((o) => o.value)).toEqual(['remove_file']);
+  });
+
+  describe('antes de O5', () => {
+    useImportScope({ max_rows: 10_000 });
+
+    it('no se ofrece, y pedirlo responde 409 sin marcar ni analizar', async () => {
+      expect(importRowLimit(73_412)).toMatchObject({ can_split: false, reason: expect.any(String) });
+      const h = unitHarness({ rows: 73_412 });
+      const error = await rejectsWith(h.service.requestSplit(PUBLIC_ID), 'IMPORT_RUN_STATE_CONFLICT');
+      expect(error.getResponse().details).toMatchObject({ reason: 'split_off' });
+      expect(h.prisma.import_runs.updateMany).not.toHaveBeenCalled();
+      expect(h.lifecycle.analyze).not.toHaveBeenCalled();
+    });
+  });
+});
+
 // ─── Service with doubles (states, analyze guard, confirm order) ───────────
 
 const PUBLIC_ID = '7a1b2c3d-0000-4000-8000-000000000001';
@@ -196,8 +257,12 @@ function unitHarness(
   opts: {
     run?: any;
     rows?: number;
-    sources?: { storage_status?: string; row_count_estimate: number | null }[];
+    sources?: { id?: number; origin_ref?: string; storage_status?: string; row_count_estimate: number | null }[];
     previous?: any;
+    /** The other part, already created. */
+    sibling?: any;
+    /** Rows in the preview. */
+    staged?: number;
     errorIds?: bigint[][];
     tables?: any[];
     decisions?: any[];
@@ -205,13 +270,13 @@ function unitHarness(
 ) {
   const run = runRecord(opts.run);
   const errorIds = [...(opts.errorIds ?? [[], []])];
-  const sources = opts.sources ?? [{ storage_status: 'stored', row_count_estimate: opts.rows ?? 0 }];
+  const sources = (opts.sources ?? [{ row_count_estimate: opts.rows ?? 0 }]).map((s, i) => ({ id: i + 1, storage_status: 'stored', ...s }));
   const prisma = {
     import_runs: {
       updateMany: jest.fn(async () => ({ count: 1 })),
       findFirst: jest.fn(async (args: any) => {
         if (args?.where?.split_part !== undefined) return opts.previous ?? null;
-        return null;
+        return opts.sibling ?? null;
       }),
     },
     import_sources: {
@@ -221,6 +286,7 @@ function unitHarness(
     import_tables: { findMany: jest.fn(async () => opts.tables ?? []) },
     import_staging_rows: {
       findMany: jest.fn(async () => (errorIds.shift() ?? []).map((id) => ({ id }))),
+      count: jest.fn(async () => opts.staged ?? 0),
     },
     withoutScope: jest.fn(),
   };
@@ -243,6 +309,7 @@ function unitHarness(
     decisions as any,
     validation as any,
     registry as any,
+    {} as any,
   );
   return { service, prisma, access, lifecycle, decisions, validation, run };
 }
@@ -280,6 +347,37 @@ describe('ImportSplitService · estados de «Dividir» y del análisis', () => {
     await rejectsWith(h.service.requestSplit(PUBLIC_ID), 'IMPORT_RUN_STATE_CONFLICT');
     expect(h.prisma.import_runs.updateMany).not.toHaveBeenCalled();
     expect(h.lifecycle.analyze).not.toHaveBeenCalled();
+  });
+
+  it('split de una importación ya dividida → 409: hay máximo 2 partes', async () => {
+    const h = unitHarness({
+      rows: 73_412,
+      run: { status: 'ready', split_group_id: GROUP, split_part: 1 },
+      sibling: { public_id: 'p2', number: 6 },
+    });
+    await rejectsWith(h.service.requestSplit(PUBLIC_ID), 'IMPORT_RUN_STATE_CONFLICT');
+    await rejectsWith(h.service.assertAnalyzeRowLimit(PUBLIC_ID), 'IMPORT_RUN_STATE_CONFLICT');
+    expect(h.lifecycle.analyze).not.toHaveBeenCalled();
+  });
+
+  it('agregar o quitar un archivo de una sola de las partes → 409; sin dividir, pasa', async () => {
+    const divided = unitHarness({ run: { split_group_id: GROUP, split_part: 2, status: 'ready' }, sibling: { public_id: 'p1', number: 5 } });
+    const error = await rejectsWith(divided.service.assertFilesEditable(PUBLIC_ID), 'IMPORT_RUN_STATE_CONFLICT');
+    expect(error.getResponse().message).toContain('ya se dividió en 2');
+    await expect(unitHarness().service.assertFilesEditable(PUBLIC_ID)).resolves.toBeUndefined();
+    await expect(
+      unitHarness({ run: { split_group_id: GROUP, split_part: 1 } }).service.assertFilesEditable(PUBLIC_ID),
+    ).resolves.toBeUndefined();
+  });
+
+  it('un archivo corregido reemplaza al anterior: solo cuentan las filas del que vale', async () => {
+    const h = unitHarness({
+      sources: [
+        { id: 1, row_count_estimate: 73_412 },
+        { id: 2, row_count_estimate: 40_000, origin_ref: 'replaces_source:1' },
+      ],
+    });
+    await expect(h.service.assertAnalyzeRowLimit(PUBLIC_ID)).resolves.toBeUndefined();
   });
 
   it('split de 120.000 filas → 409 IMPORT_RUN_ROW_LIMIT (más de lo que se puede dividir)', async () => {
@@ -358,6 +456,17 @@ describe('ImportSplitService · orden de carga (IMPORT_SPLIT_ORDER)', () => {
     expect(h.validation.revalidateTable).toHaveBeenCalledWith(h.run, 101n);
   });
 
+  it('un segundo «Importar» no resuelve otra vez lo mismo; si la parte 1 cambia (se deshizo), sí', async () => {
+    const previous = { public_id: 'p1', number: 4, status: 'completed', completed_at: new Date('2026-12-14T12:00:00Z') };
+    const context = { split_relations: 'completed:2026-12-14T12:00:00.000Z' };
+    const same = unitHarness({ run: { ...part2, context }, previous, tables });
+    await expect(same.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBeUndefined();
+    expect(same.validation.revalidateTable).not.toHaveBeenCalled();
+    const undone = unitHarness({ run: { ...part2, context }, previous: { ...previous, status: 'reverted' }, tables });
+    await expect(undone.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBeUndefined();
+    expect(undone.validation.revalidateTable).toHaveBeenCalledTimes(1);
+  });
+
   it('si la parte 1 se canceló o venció, la parte 2 se confirma igual', async () => {
     for (const status of ['cancelled', 'expired', 'reverted', 'partial', 'partially_reverted', 'failed']) {
       const h = unitHarness({ run: part2, previous: { public_id: 'p1', number: 4, status }, tables });
@@ -374,7 +483,10 @@ describe('ImportSplitService · orden de carga (IMPORT_SPLIT_ORDER)', () => {
     });
     const error = await rejectsWith(h.service.assertConfirmOrder(PUBLIC_ID), 'IMPORT_RUN_REVISION_CONFLICT');
     expect(error.getResponse().message).toContain('3 filas quedaron con error');
-    expect(h.prisma.import_runs.updateMany).toHaveBeenCalledWith({ where: { id: 10, revision: 0 }, data: { revision: 1 } });
+    expect(h.prisma.import_runs.updateMany).toHaveBeenCalledWith({
+      where: { id: 10, revision: 0, status: 'ready' },
+      data: { revision: 1, context: { split_relations: 'completed:' } },
+    });
   });
 
   it('si llega una revisión vieja a confirm, no revalida antes de que lifecycle devuelva 409', async () => {
@@ -404,13 +516,27 @@ describe('ImportSplitController y guardas en ImportsController', () => {
     const split = {
       assertConfirmOrder: jest.fn(async () => undefined),
       assertAnalyzeRowLimit: jest.fn(async () => undefined),
+      assertFilesEditable: jest.fn(async () => {
+        throw new Error('divided');
+      }),
     };
+    const removal = { remove: jest.fn() };
     const lifecycle = {
       confirm: jest.fn(async () => ({ revision: 2, confirmed_revision: 2, status: 'queued' })),
       analyze: jest.fn(async () => ({ revision: 1, status: 'analyzing' })),
     };
     const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
-    const controller = new ImportsController({} as any, response as any, {} as any, {} as any, {} as any, lifecycle as any, {} as any, split as any);
+    const controller = new ImportsController(
+      {} as any,
+      response as any,
+      { authored: jest.fn(async () => ({})) } as any,
+      {} as any,
+      {} as any,
+      lifecycle as any,
+      {} as any,
+      removal as any,
+      split as any,
+    );
 
     await controller.confirm(PUBLIC_ID, { revision: 2 } as any);
     expect(split.assertConfirmOrder).toHaveBeenCalledWith(PUBLIC_ID, 2);
@@ -419,35 +545,69 @@ describe('ImportSplitController y guardas en ImportsController', () => {
     await controller.analyze(PUBLIC_ID, { revision: 0 } as any);
     expect(split.assertAnalyzeRowLimit).toHaveBeenCalledWith(PUBLIC_ID);
     expect(lifecycle.analyze).toHaveBeenCalledWith(PUBLIC_ID, { revision: 0 });
+
+    await expect(controller.removeSource(PUBLIC_ID, '1', '0')).rejects.toThrow('divided');
+    expect(removal.remove).not.toHaveBeenCalled();
   });
 });
 
-describe('Carril rápido · cierre de la etapa 5 con «Dividir»', () => {
-  const pipelineWith = (outcome: ImportSplitOutcome) => {
-    const stage: ImportSplitStage = { closeStructure: jest.fn(async () => outcome) };
-    const pipeline = new ImportFastLanePipeline({} as any, {} as any, {} as any, {} as any, stage);
+describe('Carril rápido · cierre del análisis con «Dividir»', () => {
+  const run = { id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 42, revision: 2, status: 'analyzing', context: {}, error_detail: null, split_group_id: 'g', split_part: 1 };
+  const pipelineWith = (outcome: ImportSplitOutcome, opts: { phase?: 'after_ai'; divided?: boolean; run?: object } = {}) => {
+    const stage = { closeStructure: jest.fn(async () => outcome), isDivided: jest.fn(async () => !!opts.divided) };
+    const record = { ...run, ...opts.run };
+    const prisma = {
+      import_runs: { findFirst: jest.fn(async () => record) },
+      import_sources: { findMany: jest.fn(async () => []) },
+      import_tables: { findMany: jest.fn(async () => []) },
+    };
+    const s3 = { downloadImage: jest.fn() };
+    const tables = { analyze: jest.fn() };
+    const pipeline = new ImportFastLanePipeline(
+      prisma as any,
+      s3 as any,
+      {} as any,
+      {} as any,
+      tables as any,
+      { blockingOpen: jest.fn(async () => 0) } as any,
+      {} as any,
+      stage as ImportSplitStage,
+    );
     const ctx: ImportAnalysisContext = {
-      run: { id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 42, revision: 2 } as any,
-      phase: 'after_ai',
+      run: record as any,
+      phase: opts.phase,
       signal: new AbortController().signal,
       isCancelled: async () => false,
       report: async () => true,
-    };
-    return { stage, analyze: () => pipeline.analyze(ctx) };
+    } as any;
+    return { stage, tables, analyze: () => pipeline.analyze(ctx) };
   };
 
   it('corte imposible → needs_input(decisions) con el row_limit (can_split = false y su motivo)', async () => {
     const limit = { rows: 70_000, max: 50_000, split_max: 100_000, can_split: false, reason: 'La tabla Proveedores sola tiene 60.000 filas y no se puede partir' };
-    const p = pipelineWith({ kind: 'row_limit', row_limit: limit });
+    const p = pipelineWith({ kind: 'row_limit', row_limit: limit }, { phase: 'after_ai' });
     const result = await p.analyze();
     expect(result).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: limit } });
-    expect(p.stage.closeStructure).toHaveBeenCalledWith({ id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 42, revision: 2 }, { ai_pending: false, estimated_rows: 0 });
+    expect(p.stage.closeStructure).toHaveBeenCalledWith({ id: 1 });
   });
 
-  it('corte hecho → la parte 1 sigue a ready con row_limit.can_split = true', async () => {
+  it('corte hecho tras leer con IA → la parte 1 sigue a ready con row_limit.can_split = true', async () => {
     const limit = { rows: 73_412, max: 50_000, split_max: 100_000, can_split: true };
-    const p = pipelineWith({ kind: 'split', row_limit: limit, sibling: { public_id: 'p2', number: 6 } });
+    const p = pipelineWith({ kind: 'split', row_limit: limit }, { phase: 'after_ai' });
     await expect(p.analyze()).resolves.toMatchObject({ status: 'ready', error_detail: { row_limit: limit } });
+  });
+
+  it('un worker que murió después del corte no vuelve a leer el archivo', async () => {
+    const limit = { rows: 73_412, max: 50_000, split_max: 100_000, can_split: true };
+    const p = pipelineWith({ kind: 'split', row_limit: limit }, { divided: true });
+    await expect(p.analyze()).resolves.toMatchObject({ status: 'ready', error_detail: { row_limit: limit } });
+    expect(p.tables.analyze).not.toHaveBeenCalled();
+  });
+
+  it('sin «Dividir» pedido no se corta nada', async () => {
+    const p = pipelineWith({ kind: 'not_requested' }, { phase: 'after_ai', run: { split_group_id: null, split_part: null } });
+    await expect(p.analyze()).resolves.toMatchObject({ status: 'ready' });
+    expect(p.stage.closeStructure).not.toHaveBeenCalled();
   });
 });
 
@@ -460,7 +620,19 @@ const REGISTRY = {
   has: (k: string) => ['products', 'suppliers'].includes(k),
   get: (k: string) =>
     ({
-      products: { dependsOn: ['suppliers'], relations: [] },
+      products: {
+        dependsOn: ['suppliers'],
+        relations: [],
+        // As the products handler: rows with the same reference are one product.
+        previewTree: async (rows: any[]) => {
+          const groups = new Map<string, number[]>();
+          for (const row of rows) {
+            const key = row.data.ref ?? row.row_ref;
+            groups.set(key, [...(groups.get(key) ?? []), row.id]);
+          }
+          return [...groups].map(([group_key, row_ids]) => ({ group_key, row_ids }));
+        },
+      },
       suppliers: { dependsOn: [], relations: [] },
     })[k],
   loadOrder: (keys: string[]) => [...keys].sort((a) => (a === 'suppliers' ? -1 : 1)),
@@ -473,10 +645,8 @@ function pgService(h: TwoStoreHarness, runId?: number): { service: ImportSplitSe
   const prisma = new Proxy(client, {
     get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]),
   });
-  const access = {
-    authored: async () => h.tx.import_runs.findFirst({ where: { id: runId } }),
-    assertNoEditInFlight: () => undefined,
-  };
+  const access = new ImportRunAccessService(prisma);
+  jest.spyOn(access, 'authored').mockImplementation(async () => h.tx.import_runs.findFirst({ where: { id: runId } }) as any);
   const service = new ImportSplitService(
     prisma,
     access as any,
@@ -484,6 +654,7 @@ function pgService(h: TwoStoreHarness, runId?: number): { service: ImportSplitSe
     new ImportStagingDecisionsService(prisma),
     {} as any,
     REGISTRY as any,
+    new ImportApplyRepository(),
   );
   (service as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
   return { service, prisma };
@@ -524,12 +695,15 @@ async function analyzingRun(h: TwoStoreHarness, store = h.a, values: Record<stri
   return { ...run, source_id };
 }
 
-/** `rows` staging rows of a table, in groups of 3 (a product and its variants). */
+/**
+ * `rows` staging rows of a table as the analysis leaves them: each one its own
+ * group, although every 3 (never together in the file) are one product.
+ */
 async function stage(h: TwoStoreHarness, run: HarnessRun, tableId: number, rows: number, prefix = 'p'): Promise<void> {
   await h.tx.$executeRaw(Prisma.sql`
     INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, data, action, status, created_at, updated_at)
     SELECT ${run.id}, ${run.store_id}, ${run.organization_id}, ${tableId}, ${`${tableId}:s1:`} || n, n,
-           ${prefix} || ((n - 1) / 3), '{}'::jsonb, 'create', 'valid', now(), now()
+           ${`${tableId}:s1:`} || n, jsonb_build_object('ref', ${prefix} || (n % ((${rows}::int + 2) / 3))), 'create', 'valid', now(), now()
     FROM generate_series(1, ${rows}::int) AS n`);
 }
 
@@ -551,7 +725,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       const other = await analyzingRun(h, h.b, { split_group_id: null, split_part: null });
       await stage(h, other, other.table_id, 900);
 
-      const outcome = await service.closeStructure({ id: a.id }, { ai_pending: false, estimated_rows: 73_412 });
+      const outcome = await service.closeStructure({ id: a.id });
       expect(outcome).toMatchObject({ kind: 'split', row_limit: { rows: 73_412, can_split: true } });
       const sibling = (await h.tx.import_runs.findFirst({
         where: { split_group_id: GROUP, split_part: 2, store_id: a.store_id },
@@ -560,7 +734,6 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       expect(sibling).toMatchObject({ status: 'ready', user_id: part1.user_id, origin: part1.origin, number: part1.number + 1 });
       expect(sibling.expires_at).toEqual(part1.expires_at);
       expect(sibling.created_at).toEqual(part1.created_at);
-      expect((outcome as any).sibling).toEqual({ public_id: sibling.public_id, number: sibling.number });
 
       // Own source row, same object, no unique clash.
       const [s1, s2] = (await h.tx.import_sources.findMany({
@@ -582,8 +755,8 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
              WHERE r.run_id = ${a.id} AND t.run_id <> ${a.id}) AS "wrongA",
           (SELECT count(*)::int FROM import_staging_rows WHERE run_id = ${a.id}) AS "rowsA",
           (SELECT count(*)::int FROM import_staging_rows WHERE run_id = ${sibling.id}) AS "rowsB",
-          (SELECT count(*)::int FROM (SELECT group_key FROM import_staging_rows
-             WHERE run_id IN (${a.id}, ${sibling.id}) GROUP BY group_key HAVING count(DISTINCT run_id) > 1) x) AS "splitGroups"`);
+          (SELECT count(*)::int FROM (SELECT data ->> 'ref' FROM import_staging_rows
+             WHERE run_id IN (${a.id}, ${sibling.id}) GROUP BY data ->> 'ref' HAVING count(DISTINCT run_id) > 1) x) AS "splitGroups"`);
       expect({ wrongA, wrongB, splitGroups }).toEqual({ wrongA: 0, wrongB: 0, splitGroups: 0 });
       expect(rowsA + rowsB).toBe(73_412);
       for (const rows of [rowsA, rowsB]) {
@@ -609,8 +782,8 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       expect(importRowLocation(ownSource.file_name, mirror.locator, row.row_number)).toBe(`productos.xlsx · Hoja1 · fila ${row.row_number}`);
 
       // The analysis is not repeated: closing stage 5 again finds the sibling.
-      const again = await service.closeStructure({ id: a.id }, { ai_pending: false, estimated_rows: 73_412 });
-      expect(again).toMatchObject({ kind: 'split', sibling: { public_id: sibling.public_id } });
+      const again = await service.closeStructure({ id: a.id });
+      expect(again).toMatchObject({ kind: 'split', row_limit: { can_split: true } });
       expect(await h.tx.import_runs.count({ where: { split_group_id: GROUP, store_id: a.store_id } })).toBe(2);
     });
   });
@@ -620,7 +793,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       const { service, prisma } = pgService(h);
       const a = await analyzingRun(h);
       await stage(h, a, a.table_id, 60_000);
-      await service.closeStructure({ id: a.id }, { ai_pending: false, estimated_rows: 60_000 });
+      await service.closeStructure({ id: a.id });
       const sibling = (await h.tx.import_runs.findFirst({ where: { split_group_id: GROUP, split_part: 2, store_id: a.store_id } })) as any;
 
       const s3 = new MemoryVersionedS3();
@@ -656,7 +829,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       await stage(h, a, suppliers, 60_000, 's');
       await stage(h, a, a.table_id, 1_000);
 
-      const outcome = await service.closeStructure({ id: a.id }, { ai_pending: false, estimated_rows: 61_000 });
+      const outcome = await service.closeStructure({ id: a.id });
       expect(outcome).toEqual({
         kind: 'row_limit',
         row_limit: {
@@ -670,7 +843,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       const cards = (await h.tx.import_decisions.findMany({ where: { run_id: a.id, store_id: a.store_id, kind: 'row_limit' } })) as any[];
       expect(cards).toHaveLength(1);
       expect(cards[0]).toMatchObject({ status: 'open', impact: 'high', table_id: null });
-      expect(cards[0].options.map((o: any) => o.label)).toEqual(['Quitar archivo', 'Descartar importación']);
+      expect(cards[0].options.map((o: any) => o.label)).toEqual(['Quitar archivo']);
       expect(await h.tx.import_runs.count({ where: { split_group_id: GROUP, store_id: a.store_id } })).toBe(1);
       expect(await h.tx.import_staging_rows.count({ where: { run_id: a.id, store_id: a.store_id } })).toBe(61_000);
       const source = (await h.tx.import_sources.findFirst({ where: { id: a.source_id, store_id: a.store_id } })) as any;
@@ -703,7 +876,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
           impact: 'high',
           status: 'open',
           options: [{ value: 'split', label: 'Dividir en 2 importaciones' }],
-          suggested: { value: null, column: null, details: { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null, reason: 'ai_read' } },
+          suggested: { value: null, column: null, details: { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null } },
         },
       });
 
@@ -725,13 +898,61 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
     });
   });
 
-  it('con lecturas de IA pendientes el corte espera a L y no crea nada', async () => {
+  it('recuento: lo que trajo el archivo se reparte entre las dos partes y ninguna fila queda «pendiente» de más', async () => {
+    await withTwoStores(async (h) => {
+      const { service } = pgService(h);
+      const a = await analyzingRun(h, h.a, {
+        context: { note: 'x', analysis_sources: [1], pending_analysis_sources: [2] },
+      });
+      await stage(h, a, a.table_id, 51_000);
+      // 51.000 records, a total and four blank rows after them.
+      const discarded = [{ from: 51_001, to: 51_001, reason: 'total' }, { from: 51_002, to: 51_005, reason: 'blank' }];
+      await h.tx.import_tables.updateMany({
+        where: { id: a.table_id, store_id: a.store_id },
+        data: { is_payroll: true, row_ledger: { received: 51_005, first_row: 1, last_row: 51_005, discarded } },
+      });
+      await expect(service.closeStructure({ id: a.id })).resolves.toMatchObject({ kind: 'split' });
+      const sibling = (await h.tx.import_runs.findFirst({ where: { split_group_id: GROUP, split_part: 2, store_id: a.store_id } })) as any;
+      // What names files of part 1 does not travel; what the file is, does.
+      expect(sibling.context).toEqual({ note: 'x' });
+      const mirror = (await h.tx.import_tables.findFirst({ where: { run_id: sibling.id, store_id: a.store_id } })) as any;
+      expect(mirror).toMatchObject({ is_payroll: true, row_ledger: { discarded: [] } });
+
+      const scope = { store_id: a.store_id, organization_id: a.organization_id };
+      const one = await settleRowOutcomes(h.tx as any, { id: a.id, ...scope });
+      const two = await settleRowOutcomes(h.tx as any, { id: sibling.id, ...scope });
+      expect(one.total.received + two.total.received).toBe(51_005);
+      expect(one.total.outcomes.discarded).toBe(5);
+      expect(two.total.outcomes.discarded ?? 0).toBe(0);
+      expect(two.total.received).toBe(sibling.row_count);
+    });
+  });
+
+  it('un archivo corregido apunta al de su propia parte, o a ninguno', async () => {
+    await withTwoStores(async (h) => {
+      const { service } = pgService(h);
+      const a = await analyzingRun(h);
+      await h.tx.import_sources.updateMany({ where: { id: a.source_id, store_id: a.store_id }, data: { origin_ref: 'replaces_source:999999' } });
+      await stage(h, a, a.table_id, 51_000);
+      await service.closeStructure({ id: a.id });
+      const sources = (await h.tx.import_sources.findMany({ where: { split_group_id: GROUP, store_id: a.store_id }, orderBy: { id: 'asc' } })) as any[];
+      expect(sources.map((s) => s.origin_ref)).toEqual(['replaces_source:999999', null]);
+    });
+  });
+
+  it('si la importación cambia mientras se prepara el corte, no se crea nada', async () => {
     await withTwoStores(async (h) => {
       const { service } = pgService(h);
       const a = await analyzingRun(h);
       await stage(h, a, a.table_id, 51_000);
-      await expect(service.closeStructure({ id: a.id }, { ai_pending: true, estimated_rows: 0 })).resolves.toEqual({ kind: 'waiting_ai' });
+      const fixGroups = (service as any).fixGroups.bind(service);
+      (service as any).fixGroups = async (...args: unknown[]) => {
+        await fixGroups(...args);
+        await h.tx.import_runs.updateMany({ where: { id: a.id, store_id: a.store_id }, data: { status: 'cancelled' } });
+      };
+      await expect(service.closeStructure({ id: a.id })).resolves.toEqual({ kind: 'not_requested' });
       expect(await h.tx.import_runs.count({ where: { split_group_id: GROUP, store_id: a.store_id } })).toBe(1);
+      expect(await h.tx.import_staging_rows.count({ where: { run_id: a.id, store_id: a.store_id } })).toBe(51_000);
     });
   });
 
@@ -769,7 +990,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
           const viewBefore = await views.view(beforeRun);
           expect(viewBefore.split).toMatchObject({ group_id: GROUP, part: 1, total: 2, requested: true, siblings: [] });
 
-          await service.closeStructure({ id: a.id }, { ai_pending: false, estimated_rows: 60_000 });
+          await service.closeStructure({ id: a.id });
           await h.tx.import_runs.updateMany({ where: { id: a.id, store_id: a.store_id }, data: { status: 'ready', error_detail: { row_limit: { rows: 60_000, max: 50_000, split_max: 100_000, can_split: true } } } });
 
           const part1Row = (await h.tx.import_runs.findFirst({ where: { id: a.id, store_id: a.store_id } })) as any;
@@ -900,7 +1121,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
         authored: async () => h.tx.import_runs.findFirst({ where: { id: b.id, store_id: b.store_id } }),
         assertNoEditInFlight: () => undefined,
       };
-      const service = new ImportSplitService(prisma, access as any, { analyze: jest.fn() } as any, decisions, validation, registry as any);
+      const service = new ImportSplitService(prisma, access as any, { analyze: jest.fn() } as any, decisions, validation, registry as any, new ImportApplyRepository());
 
       // Part 1 still ready → 409 IMPORT_SPLIT_ORDER.
       await rejectsWith(service.assertConfirmOrder(b.public_id), 'IMPORT_SPLIT_ORDER');
@@ -935,7 +1156,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       await stage(h, a, skipped, 5_000, 'skip');
 
       // Only 48.000 live rows → not_needed (skipped table does not trigger a false row_limit).
-      await expect(service.closeStructure({ id: a.id }, { ai_pending: false, estimated_rows: 48_000 })).resolves.toEqual({ kind: 'not_needed' });
+      await expect(service.closeStructure({ id: a.id })).resolves.toEqual({ kind: 'not_needed' });
 
       // Accounting target with atomicity = null in DB still stays atomic ('table') and rejects 60k solo.
       const acc = await analyzingRun(h, h.a, { split_group_id: 'c0ffee00-0000-4000-8000-0000000000bb' });
@@ -944,7 +1165,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
         data: { target_key: 'opening_balances', atomicity: null },
       });
       await stage(h, acc, acc.table_id, 51_000, 'bal');
-      const outcome = await service.closeStructure({ id: acc.id }, { ai_pending: false, estimated_rows: 51_000 });
+      const outcome = await service.closeStructure({ id: acc.id });
       expect(outcome).toMatchObject({ kind: 'row_limit', row_limit: { can_split: false } });
     });
   });

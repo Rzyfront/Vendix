@@ -33,6 +33,7 @@ import {
   activeAIInputs,
 } from '../utils/api-plan-ai.util';
 import { withAIEngineDefaults } from '../../../store/subscriptions/services/ai-engine-plan-defaults';
+import { defaultVoiceSecondsForTier } from '../../../store/subscriptions/types/ai-pool';
 import {
   aiEntitlementRowData,
   loadPlanAIEntitlements,
@@ -379,8 +380,36 @@ export class PlansService {
     parsed: AIEntitlement[] | undefined,
   ): PlanAIWrite {
     const flags = withAIEngineDefaults(dto.ai_feature_flags);
-    const legacy = legacyFlagsToAIEntitlements(flags);
-    if (parsed === undefined) return { flags, rows: legacy };
+    const tierVoiceCap =
+      dto.is_api_plan === true ? null : defaultVoiceSecondsForTier(dto.ai_tier);
+    const rawLegacy = legacyFlagsToAIEntitlements(flags);
+    let voiceDefaulted = false;
+    const legacy = rawLegacy.map((row) => {
+      if (
+        tierVoiceCap !== null &&
+        row.capability_key === 'voice_readout' &&
+        row.enabled &&
+        row.cap_value === null
+      ) {
+        voiceDefaulted = true;
+        return { ...row, cap_value: tierVoiceCap };
+      }
+      return row;
+    });
+    if (parsed === undefined) {
+      const nextFlags =
+        voiceDefaulted && tierVoiceCap !== null
+          ? {
+              ...flags,
+              realtime_voice: {
+                ...((flags['realtime_voice'] as Record<string, unknown>) ?? {}),
+                enabled: true,
+                monthly_voice_seconds_cap: tierVoiceCap,
+              },
+            }
+          : flags;
+      return { flags: nextFlags, rows: legacy };
+    }
     const rows = completeAIEntitlements(parsed, legacy);
     return { flags: writeAIEntitlementsToLegacyFlags(flags, rows), rows };
   }

@@ -184,14 +184,38 @@
 
   &:hover {
     border-color: var(--color-primary, #3b82f6);
-    color: var(--color-primary, #3b82f6);
+    color: var(--vx-primary-text, var(--color-primary, #3b82f6));
   }
 
   &.is-on {
     background-color: var(--color-primary-50, #eff6ff);
     border-color: var(--color-primary, #3b82f6);
-    color: var(--color-primary, #3b82f6);
+    color: var(--vx-primary-text, var(--color-primary, #3b82f6));
   }
+}
+
+/* ── Voz ────────────────────────────────────────────────────────────── */
+
+.voice-volume {
+  flex: 0 1 12rem;
+  min-width: 0;
+  accent-color: var(--color-primary);
+}
+
+.voice-test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+
+.voice-notice {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
 }
 
 /* ── Formulario ─────────────────────────────────────────────────────── */

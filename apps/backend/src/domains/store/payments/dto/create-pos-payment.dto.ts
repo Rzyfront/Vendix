@@ -1,4 +1,8 @@
 import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
+import {
   IsNumber,
   IsString,
   IsOptional,
@@ -542,6 +546,18 @@ export class CreatePosPaymentDto {
   @Type(() => Number)
   total_amount: number;
 
+  /**
+   * QUI-1343 — cobro de una mesa: lo que la pantalla mostraba por cobrar, sin
+   * la propina nueva. Si la cuenta ya debe otra cosa, también por una promoción
+   * que venció, se rechaza con 409 en vez de registrar un monto distinto al que
+   * se le recibió al cliente.
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Type(() => Number)
+  expected_amount_due?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(3)
@@ -784,6 +800,18 @@ export class CreatePosPaymentDto {
   @IsString()
   @MaxLength(100)
   seller_user_id?: string;
+
+  /** QUI-1284 · Código de vendedor digitado en el cobro. Lo valida el servidor. */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
+
+  /**
+   * QUI-1284 · Vendedor ya validado. SOLO servidor: sin decoradores, así que el
+   * ValidationPipe rechaza el campo si llega en la petición.
+   */
+  resolved_seller_user_id?: number | null;
 
   @IsOptional()
   @IsString()

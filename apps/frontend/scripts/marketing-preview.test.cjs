@@ -3,11 +3,44 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { marketingObjectKey } = require('./marketing-host-selector.cjs');
+const { marketingObjectKey, PRERENDERED } = require('./marketing-host-selector.cjs');
 const root = path.resolve(__dirname, '..');
 test('core root GET and HEAD select a separate object (same key as infra/cloudfront/spa-rewrite.js)', () => {
   for (const host of ['vendix.online', 'www.vendix.online', 'VENDIX.ONLINE'])
     for (const method of ['GET', 'HEAD']) assert.equal(marketingObjectKey(host, '/', method), '/marketing/index.html');
+});
+test('SEO-TECH-02: /pricing and the 4 commercial pages select their prerendered object only on vendix.online', () => {
+  for (const [uri, key] of Object.entries(PRERENDERED)) {
+    assert.equal(key, '/marketing' + uri + '/index.html');
+    for (const method of ['GET', 'HEAD']) assert.equal(marketingObjectKey('vendix.online', uri, method), key);
+    assert.equal(marketingObjectKey('vendix.online', uri, 'POST'), null);
+    for (const host of ['tienda.vendix.online', 'mesura.beauty']) assert.equal(marketingObjectKey(host, uri), null);
+    assert.equal(marketingObjectKey('vendix.online', uri + '/'), null);
+  }
+  // La CloudFront Function usa la misma lista (infra/cloudfront/spa-rewrite.js).
+  const fn = fs.readFileSync(path.join(root, '../../infra/cloudfront/spa-rewrite.js'), 'utf8');
+  const keys = [...(fn.match(/var MARKETING_PRERENDERED = \{([^}]*)\}/) || [, ''])[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(keys.sort(), Object.keys(PRERENDERED).sort());
+  // Y el build comercial prerenderiza exactamente esas rutas más la portada.
+  const routes = fs.readFileSync(path.join(root, 'prerender-routes.marketing.txt'), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+  assert.deepEqual(routes.sort(), ['/', ...Object.keys(PRERENDERED)].sort());
+  // Y el router del prerender (MARKETING_PRERENDERED_PATHS) usa las mismas rutas. El deploy y el check
+  // leen prerender-routes.marketing.txt directamente.
+  const routesSrc = fs.readFileSync(path.join(root, 'src/app/routes/public/vendix_landing.public.routes.ts'), 'utf8');
+  const block = (routesSrc.match(/MARKETING_PRERENDERED_PATHS: readonly string\[\] = \[([^\]]*)\]/) || [, ''])[1];
+  const paths = [...block.matchAll(/'([^']+)'/g)].map((m) => '/' + m[1]);
+  assert.deepEqual(paths.sort(), Object.keys(PRERENDERED).sort());
+});
+
+test('SEO-TECH-02: the prerendered pages exist in production (switches on)', () => {
+  // Las páginas de sector, /soluciones, /migracion e /implementacion solo existen con su interruptor.
+  // Si alguien lo apaga, el prerender y CloudFront no pueden seguir sirviéndolas: hay que quitarlas antes
+  // de prerender-routes.marketing.txt, spa-rewrite.js (MARKETING_PRERENDERED), marketing-host-selector.cjs
+  // y MARKETING_PRERENDERED_PATHS. Esta prueba falla para que no se olvide.
+  const env = fs.readFileSync(path.join(root, 'src/environments/environment.ts'), 'utf8');
+  for (const flag of ['sectorPagesEnabled', 'implementationPageEnabled']) {
+    assert.match(env, new RegExp(`${flag}:\\s*true`), `${flag} is on while its pages are prerendered`);
+  }
 });
 test('tenants, custom domains, ports and misleading suffixes fail closed', () => {
   for (const host of ['', null, 'tienda.vendix.online', 'vendix.online.evil.test', 'evilvendix.online', 'roma.example', 'vendix.online:443', 'vendix.online.', ' vendix.online'])
@@ -34,7 +67,11 @@ test('production keeps its neutral server entry and preview is opt-in', () => {
   assert.match(html, /<meta name="robots" content="index, follow"/);
   assert.doesNotMatch(html, /noindex/);
   assert.match(html, /<link rel="canonical" href="https:\/\/vendix\.online\/"/);
-  assert.match(html, /<app-root ngSkipHydration>/);
+  // SEO-TECH-11: el HTML comercial se hidrata; main.ts elige el arranque comercial por este marcador.
+  assert.match(html, /<app-root data-marketing-prerender>/);
+  assert.doesNotMatch(html, /ngSkipHydration/);
+  const neutralSrc = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
+  assert.doesNotMatch(neutralSrc, /data-marketing-prerender/, 'el index.html compartido nunca elige el arranque comercial');
   assert.doesNotMatch(html, /vendix-prerender-hidden/);
   // SEO-TECH-11: la fuente de la landing se pide desde el head con la misma URL del @import del componente.
   const scss = fs.readFileSync(path.join(root, 'src/app/public/landing/vendix-landing/vendix-landing.component.scss'), 'utf8');

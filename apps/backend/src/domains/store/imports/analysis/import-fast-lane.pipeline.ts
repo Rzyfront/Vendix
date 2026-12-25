@@ -1,13 +1,22 @@
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
-import { S3Service } from '@common/services/s3.service';
+import { VendixHttpException } from '@common/errors';
+import { S3Service, isS3NotFoundError } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { detectedFormatRefusal } from '../common/import-scope';
+import { importFormatOffMessage } from '../contracts/import-decisions';
 import type { StageProgress } from '../contracts/imports-contract';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { writeNativePageTexts } from '../extract/document/page-range.preparer';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
-import { importRunRowLimit } from '../extract/tabular/tabular-limits';
+import {
+  importRowLimitOptions,
+  importSplitAsked,
+  ImportExtractError,
+  importRunRowLimit,
+  type ImportRowLimit,
+} from '../extract/tabular/tabular-limits';
 import {
   verifyImportSource,
   type ImportSourceVerification,
@@ -18,28 +27,34 @@ import {
   initialImportStageProgress,
   type ImportAnalysisStageKey,
 } from '../runs/import-run-state';
-import { ImportSplitStage, type ImportSplitOutcome } from '../split/import-split.rules';
+import { ImportSplitStage } from '../split/import-split.rules';
+import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../staging/staging.types';
 import type { ImportAiWork } from './ai-estimate.port';
+import {
+  analysisSourcesOf,
+  pendingAiWork,
+  replacedChain,
+  selectAnalysisSources,
+  stillGoodSource,
+  type FastLaneSourceRow,
+} from './analysis-sources';
 import {
   ImportAnalysisCancelledError,
   ImportAnalysisPipeline,
   ImportAnalysisUnreadableError,
+  UPLOAD_GONE_MESSAGE,
+  downloadSource,
+  readingStorage,
   type ImportAnalysisContext,
   type ImportAnalysisResult,
 } from './import-analysis-pipeline';
-
-/** Row of `import_sources` the fast lane reads. */
-interface FastLaneSourceRow {
-  id: number;
-  s3_key: string | null;
-  file_name: string;
-  mime: string | null;
-  size_bytes: bigint | number;
-}
+import { ImportDecisionCardsPort, ImportStoredSourcePort } from './import-analysis.ports';
+import { ImportTableAnalysisService, type AnalysisStages, type SourceProblem } from './import-table-analysis.service';
 
 /** What E0–E2 learned of one source (persisted on `import_sources`). */
 interface SourceOutcome {
   source_id: number;
+  row: FastLaneSourceRow;
   verification: ImportSourceVerification;
   /** Mandatory L work of the source, if any. */
   ai_work: ImportAiWork | null;
@@ -47,11 +62,22 @@ interface SourceOutcome {
 }
 
 const ALL_UNREADABLE_MESSAGE =
-  'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y que sean Excel, CSV, PDF, imágenes, JSON, XML, Word, texto o ZIP.';
+  'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y súbelos en Excel, CSV o texto con columnas.';
 const PDF_UNREADABLE_MESSAGE =
   'No pudimos abrir este PDF. Revisa que no esté dañado ni protegido con contraseña.';
 const NO_SOURCES_MESSAGE =
   'No encontramos archivos guardados para analizar. Vuelve a subirlos.';
+
+/** Classes without columns: PDF and photos have their own readers. */
+const NOT_TABULAR: readonly string[] = ['pdf', 'image'];
+
+/** `error_detail.sources` of an earlier analysis. */
+function sourceProblems(detail: unknown): SourceProblem[] {
+  const list = detail && typeof detail === 'object' ? (detail as { sources?: unknown }).sources : null;
+  return Array.isArray(list)
+    ? list.filter((p): p is SourceProblem => !!p && typeof p === 'object' && typeof (p as SourceProblem).source_id === 'number')
+    : [];
+}
 
 /**
  * A limit refusal of `DocumentPagesService` (`PdfPageLimitError`, a
@@ -68,10 +94,13 @@ function pdfLimitMessage(error: unknown): string | null {
 }
 
 /**
- * Fast lane (`import-analyze`, §3.2): E0–E2 of every stored source WITHOUT AI
+ * Fast lane (`import-analyze`, §3.2): E0–E2 of every source WITHOUT AI
  * and without rendering, then the lane decision of §7.2 «Regla de
  * consentimiento».
  *
+ * - A file over 5 MB went straight to S3 and is still `pending_upload` (u6-21a):
+ *   its size, encryption and sha256 are checked first and it becomes `stored`.
+ *   One that did not arrive, or is another one, is a problem of that file.
  * - E0 · `verifyImportSource` (u1-04): class by bytes, cheap row count in
  *   the parse thread and the C4 fingerprint. Persists `format_class`,
  *   `row_count_estimate` and `content_fingerprint`.
@@ -84,13 +113,22 @@ function pdfLimitMessage(error: unknown): string | null {
  *   rule of E2. `ai_consent` is never written here and the AI lane is never
  *   enqueued here: that is `POST …/ai-read` (u4-04) through
  *   `ImportAiLaneDispatcher`.
- * - Run over `IMPORT_MAX_ROWS` (§12.1): `needs_input/decisions` with the
- *   `row_limit` in `error_detail` (u2-10 offers «Dividir en 2»).
+ * - Files outside `IMPORT_ENABLED_SCOPE` (§16.1) fail here by their bytes,
+ *   before any AI work: text without columns never asks for consent.
+ * - Run over `IMPORT_MAX_ROWS` read, or over `max_rows` to load (§12.1):
+ *   `needs_input/decisions` with the `row_limit` in `error_detail`.
  *
- * Stages 4–7 (classification, mapping, staging) are wired by u2-04 on top of
- * the cascade (u2-02); here they only advance. Reads its own store only
- * (`StorePrismaService` scoped by the job's isolated context) and writes only
- * `import_sources` of the run: no domain write service is reachable.
+ * - Files with columns go through stages 3–7 (`ImportTableAnalysisService`):
+ *   tables, mapping, cards and rows in the staging, without AI. The run ends
+ *   `ready`, or `needs_input/decisions` with a blocking card open.
+ * - An added or corrected file (`context.analysis_sources`) is the only one
+ *   read; a file replaced by a corrected one is never read again. When the
+ *   corrected one cannot be read, the file it replaces still counts, with its
+ *   rows and the person's edits.
+ *
+ * Reads its own store only (`StorePrismaService` scoped by the job's isolated
+ * context) and writes only `import_*` rows of the run: no domain write
+ * service is reachable.
  */
 @Injectable()
 export class ImportFastLanePipeline extends ImportAnalysisPipeline {
@@ -101,7 +139,10 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     private readonly s3: S3Service,
     private readonly pages: DocumentPagesService,
     private readonly plan: ImportPlanCapabilitiesService,
-    /** u2-10: «Dividir en 2» cuts when stage 5 closes (§12.1). */
+    private readonly tables: ImportTableAnalysisService,
+    private readonly cards: ImportDecisionCardsPort,
+    private readonly uploads: ImportStoredSourcePort,
+    /** u2-10: «Dividir en 2» (§12.1); absent in unit specs. */
     @Optional() private readonly split?: ImportSplitStage,
   ) {
     super();
@@ -111,137 +152,306 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     const progress = initialImportStageProgress();
     const stage = new StageWalker(ctx, progress);
 
-    let outcomes: SourceOutcome[] = [];
-    let problems: { source_id: number; code: string; message: string }[] = [];
-    if (ctx.phase === 'initial') {
-      const sources = (await this.prisma.import_sources.findMany({
-        where: { run_id: ctx.run.id, storage_status: 'stored' },
-        orderBy: { id: 'asc' },
-        select: {
-          id: true,
-          s3_key: true,
-          file_name: true,
-          mime: true,
-          size_bytes: true,
-        },
-      })) as FastLaneSourceRow[];
-
-      // `reading` counts bytes (its unit in `initialImportStageProgress`).
-      await stage.start(
-        'reading',
-        sources.reduce((sum, s) => sum + Number(s.size_bytes), 0),
-      );
-      for (const source of sources) {
-        await stage.checkpoint();
-        outcomes.push(await this.readSource(ctx.run, source, ctx.signal));
-        await stage.advance(Number(source.size_bytes));
-      }
-      await stage.done();
-
-      await stage.start('detecting', outcomes.length);
-      // A run without stored sources has nothing to analyze: never an empty
-      // `ready`.
-      if (outcomes.length === 0) {
-        throw new ImportAnalysisUnreadableError(NO_SOURCES_MESSAGE);
-      }
-      if (outcomes.every((o) => o.problem)) {
-        // One file: its own cause (e.g. the page limit); several: the summary.
-        throw new ImportAnalysisUnreadableError(
-          outcomes.length === 1
-            ? (outcomes[0].problem?.message ?? ALL_UNREADABLE_MESSAGE)
-            : ALL_UNREADABLE_MESSAGE,
-        );
-      }
-      problems = outcomes.flatMap((o) =>
-        o.problem ? [{ source_id: o.source_id, ...o.problem }] : [],
-      );
-      outcomes = outcomes.filter((o) => !o.problem);
-      await stage.done();
-    } else {
-      // The AI lane handed its tables back (u4-02): E0–E2 already ran.
-      await stage.skip('reading');
-      await stage.skip('detecting');
-    }
-
-    const rowLimit =
-      ctx.phase === 'initial'
-        ? importRunRowLimit(
-            outcomes.map(({ verification: v }) =>
-              v.row_count_estimate == null
-                ? null
-                : { rows: v.row_count_estimate, atLeast: v.row_count_lower_bound },
-            ),
-          )
-        : undefined;
-    // With «Dividir» asked, the cut waits for the AI reading (L) of the run
-    // and counts its rows (§12.1 point 5).
-    const aiPending = ctx.phase === 'initial' && outcomes.some((o) => o.ai_work !== null);
-    let split: ImportSplitOutcome = { kind: 'not_requested' };
-    for (const key of ['classifying', 'relating', 'validating'] as const) {
-      await stage.start(key, 0);
-      if (key === 'relating' && this.split) {
-        split = await this.split.closeStructure(ctx.run, {
-          ai_pending: aiPending,
-          estimated_rows: rowLimit?.rows ?? 0,
-        });
-      }
-      await stage.done();
-    }
-
-    if (split.kind === 'row_limit') {
-      // Cut impossible: blocking `row_limit` card, original kept (§12.1 point 4).
-      return {
-        status: 'needs_input',
-        needs_input_reason: 'decisions',
-        stage_progress: progress,
-        error_detail: {
-          ...(problems.length ? { sources: problems } : {}),
-          row_limit: split.row_limit,
-        },
-      };
-    }
     if (ctx.phase === 'after_ai') {
-      return {
-        status: 'ready',
-        stage_progress: progress,
-        ...(split.kind === 'split' && { error_detail: { row_limit: split.row_limit } }),
-      };
+      // The AI lane handed its tables back (u4-02): E0–E2 already ran.
+      for (const key of IMPORT_ANALYSIS_STAGES) await stage.skip(key);
+      if (!importSplitAsked(ctx.run)) return this.review(ctx.run.id, progress);
+      const read = await this.runRecord(ctx);
+      return this.cutOrReview(read, progress, (await this.sourcesOf(read)).all, []);
     }
-    const detail =
-      split.kind === 'split'
-        ? { ...(problems.length ? { sources: problems } : {}), row_limit: split.row_limit }
-        : problems.length
-          ? { sources: problems }
-          : undefined;
 
-    // «Dividir» asked and splittable: the cut ran (or waits for L) instead.
-    const splitHandles =
-      split.kind === 'split' || (split.kind === 'waiting_ai' && rowLimit?.can_split === null);
-    if (rowLimit && !splitHandles) {
+    const run = await this.runRecord(ctx);
+    if (importSplitAsked(run) && (await this.split?.isDivided(run))) {
+      // A worker killed after the cut: reading the file again would bring back
+      // to part 1 the rows that already are in part 2.
+      for (const key of IMPORT_ANALYSIS_STAGES) await stage.skip(key);
+      return this.cutOrReview(run, progress, (await this.sourcesOf(run)).all, []);
+    }
+    const { selected, kept, all, unreadable, isStaged } = await this.sourcesOf(run);
+
+    // `reading` counts bytes (its unit in `initialImportStageProgress`).
+    await stage.start(
+      'reading',
+      selected.reduce((sum, s) => sum + Number(s.size_bytes), 0),
+    );
+    let outcomes: SourceOutcome[] = [];
+    const problems: SourceProblem[] = [];
+    /** The corrected file cannot be read: the one it replaces still counts, with what the person did there. */
+    const fallBack = (source: FastLaneSourceRow): FastLaneSourceRow[] => {
+      unreadable.add(source.id);
+      const old = stillGoodSource(source, all, unreadable);
+      if (!old || kept.includes(old) || outcomes.some((o) => o.source_id === old.id)) return [];
+      if (!isStaged(old)) return [old];
+      // Its rows are already in the preview: nothing to read again.
+      kept.push(old);
+      return [];
+    };
+    /** E0–E1 of each file, and of the ones they replace while they cannot be read. */
+    const read = async (files: readonly FastLaneSourceRow[]): Promise<SourceOutcome[]> => {
+      const good: SourceOutcome[] = [];
+      const queue = [...files];
+      for (let source = queue.shift(); source; source = queue.shift()) {
+        await stage.checkpoint();
+        const outcome = await this.readSource(ctx.run, source, ctx.signal);
+        unreadable.delete(source.id);
+        if (outcome.problem) {
+          problems.push({ source_id: source.id, ...outcome.problem });
+          const next = fallBack(source);
+          queue.push(...next.filter((s) => !queue.includes(s)));
+        } else {
+          good.push(outcome);
+          outcomes.push(outcome);
+        }
+        if (stage.running('reading')) await stage.advance(selected.includes(source) ? Number(source.size_bytes) : 0);
+      }
+      return good;
+    };
+    let pending = await read(selected);
+    await stage.done();
+
+    await stage.start('detecting', selected.length);
+    // A run without stored sources has nothing to analyze: never an empty
+    // `ready`.
+    if (selected.length === 0 && kept.length === 0) {
+      throw new ImportAnalysisUnreadableError(NO_SOURCES_MESSAGE);
+    }
+    /** Nothing to review: no file could be read, now nor before. */
+    const assertReadable = async (): Promise<void> => {
+      if (outcomes.length || kept.some((s) => !unreadable.has(s.id)) || (await this.hasStagedRows(run.id))) return;
+      // One file: its own cause (e.g. the page limit); several: the summary.
+      throw new ImportAnalysisUnreadableError(
+        problems.length === 1 ? problems[0].message : ALL_UNREADABLE_MESSAGE,
+      );
+    };
+    await assertReadable();
+    await stage.done();
+
+    const finish = async (rowLimit?: ImportRowLimit): Promise<ImportAnalysisResult> => {
+      const detail = this.errorDetail(run, kept, problems, rowLimit);
+      if (!rowLimit) return { ...(await this.review(run.id, progress)), ...detail };
+      if (await this.hasTables(run.id)) await this.rowLimitCard(run, rowLimit);
       return {
         status: 'needs_input',
         needs_input_reason: 'decisions',
         stage_progress: progress,
-        error_detail: { ...detail, row_limit: rowLimit },
+        ...detail,
       };
-    }
+    };
 
-    const aiWork = outcomes
-      .map((o) => o.ai_work)
-      .filter((w): w is ImportAiWork => w !== null);
+    for (;;) {
+      const rowLimit = importRunRowLimit([
+        ...outcomes.map(({ verification: v }) =>
+          v.row_count_estimate == null
+            ? null
+            : { rows: v.row_count_estimate, atLeast: v.row_count_lower_bound },
+        ),
+        ...kept.filter((s) => !unreadable.has(s.id)).map((s) => s.row_count_estimate),
+      ]);
+      // Asked to divide and it fits in two parts: everything is read, then cut.
+      if (rowLimit && !(importSplitAsked(run) && rowLimit.can_split === null)) {
+        for (const key of ['classifying', 'relating', 'validating'] as const) await stage.skip(key);
+        return finish(rowLimit);
+      }
+      const tabular = pending.filter((o) => !o.ai_work && !NOT_TABULAR.includes(o.verification.format ?? ''));
+      const analysed = await this.tables.analyze(
+        run,
+        tabular.map((o) => ({
+          row: o.row,
+          verification: o.verification,
+          replaces: replacedChain(o.row, all),
+          semantics: new Map(),
+        })),
+        stage,
+        ctx.signal,
+      );
+      problems.push(...analysed.problems);
+      if (analysed.row_limit) return finish(analysed.row_limit);
+      // The store's staging is full: its card comes first («Reintentar análisis»).
+      if (!analysed.fits) return finish();
+      // Without a table with data (only headers) the file is as good as
+      // unreadable: the one it corrects still counts.
+      const failed = new Set(analysed.problems.map((p) => p.source_id));
+      const empty = outcomes.filter((o) => failed.has(o.source_id)).map((o) => o.row);
+      outcomes = outcomes.filter((o) => !failed.has(o.source_id));
+      pending = await read(empty.flatMap(fallBack));
+      if (!pending.length) break;
+    }
+    await assertReadable();
+
+    const aiWork = [
+      ...outcomes.map((o) => o.ai_work).filter((w): w is ImportAiWork => w !== null),
+      ...pendingAiWork(kept),
+    ];
     const lane = pdfTextLaneOutcome(
       { ai_pages: aiWork.flatMap((w) => w.pages) },
       { aiPlanEnabled: aiWork.length ? await this.aiPlanEnabled(ctx) : true },
     );
-    if (lane.status === 'ready') {
-      return { status: 'ready', stage_progress: progress, error_detail: detail };
-    }
+    // With pages for the AI, the cut waits for the reading and counts its rows.
+    if (lane.status === 'ready') return this.cutOrReview(run, progress, kept, problems);
     return {
       status: 'needs_input',
       needs_input_reason: lane.reason,
       ai_work: aiWork,
       stage_progress: progress,
-      error_detail: detail,
+      ...this.errorDetail(run, kept, problems),
+    };
+  }
+
+  /**
+   * End of the analysis: with «Dividir» asked, part 2 is born here with its
+   * rows (§12.1 point 4). When the cut is impossible its card is open and the
+   * run waits in `needs_input(decisions)` with its rows and its original.
+   */
+  private async cutOrReview(
+    run: StagingRunRecord,
+    progress: StageProgress[],
+    kept: readonly FastLaneSourceRow[],
+    problems: readonly SourceProblem[],
+  ): Promise<ImportAnalysisResult> {
+    const cut = importSplitAsked(run) ? await this.split?.closeStructure({ id: run.id }) : undefined;
+    const rowLimit = cut?.kind === 'split' || cut?.kind === 'row_limit' ? cut.row_limit : undefined;
+    const detail = this.errorDetail(run, kept, problems, rowLimit);
+    if (cut?.kind === 'row_limit') {
+      return { status: 'needs_input', needs_input_reason: 'decisions', stage_progress: progress, ...detail };
+    }
+    return { ...(await this.review(run.id, progress)), ...detail };
+  }
+
+  /** `ready`, or `needs_input/decisions` while a blocking card is open (§13.2). */
+  private async review(
+    runId: number,
+    progress: StageProgress[],
+  ): Promise<ImportAnalysisResult> {
+    return (await this.cards.blockingOpen(runId)) > 0
+      ? { status: 'needs_input', needs_input_reason: 'decisions', stage_progress: progress }
+      : { status: 'ready', stage_progress: progress };
+  }
+
+  /** The run as the staging sees it, read after it moved to `analyzing`. */
+  private async runRecord(ctx: ImportAnalysisContext): Promise<StagingRunRecord> {
+    const run = (await this.prisma.import_runs.findFirst({
+      where: { id: ctx.run.id, revision: ctx.run.revision, status: 'analyzing' },
+    })) as StagingRunRecord | null;
+    if (!run) throw new ImportAnalysisCancelledError();
+    return run;
+  }
+
+  /** The files to read now and the ones an earlier analysis already covered. */
+  private async sourcesOf(run: StagingRunRecord): Promise<{
+    selected: FastLaneSourceRow[];
+    kept: FastLaneSourceRow[];
+    all: FastLaneSourceRow[];
+    /** Files an earlier analysis could not read. */
+    unreadable: Set<number>;
+    /** Whether an earlier analysis already covered a file. */
+    isStaged: (source: FastLaneSourceRow) => boolean;
+  }> {
+    const all = (await this.prisma.import_sources.findMany({
+      where: { run_id: run.id, storage_status: { in: ['stored', 'pending_upload'] } },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        s3_key: true,
+        file_name: true,
+        mime: true,
+        size_bytes: true,
+        sha256: true,
+        storage_status: true,
+        origin_ref: true,
+        format_class: true,
+        lane: true,
+        row_count_estimate: true,
+        pages_pending: true,
+      },
+    })) as FastLaneSourceRow[];
+    const only = analysisSourcesOf(run.context);
+    const unfinished = only.length ? await this.unfinished(run, all, only) : new Set<number>();
+    const unreadable = new Set(sourceProblems(run.error_detail).map((p) => p.source_id));
+    return {
+      ...selectAnalysisSources(all, only, unfinished, unreadable),
+      all,
+      unreadable,
+      isStaged: (s) => only.length > 0 && !only.includes(s.id) && !unfinished.has(s.id),
+    };
+  }
+
+  /**
+   * Files with columns an earlier analysis left without their rows (it
+   * stopped at the row cap or at a full staging): analysing only the added
+   * file would leave them out of the preview for good.
+   */
+  private async unfinished(
+    run: StagingRunRecord,
+    all: readonly FastLaneSourceRow[],
+    only: readonly number[],
+  ): Promise<Set<number>> {
+    const failed = new Set(sourceProblems(run.error_detail).map((p) => p.source_id));
+    const candidates = all.filter(
+      (s) =>
+        !only.includes(s.id) &&
+        !failed.has(s.id) &&
+        s.lane !== 'ai' &&
+        !NOT_TABULAR.includes(s.format_class ?? ''),
+    );
+    if (!candidates.length) return new Set();
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, source_id: { in: candidates.map((s) => s.id) } },
+      select: { source_id: true, status: true, row_count: true },
+    })) as { source_id: number; status: string; row_count: number }[];
+    return new Set(
+      candidates
+        .filter((s) => {
+          const own = tables.filter((t) => t.source_id === s.id);
+          return (
+            !own.length ||
+            own.some((t) => t.row_count === 0 && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status))
+          );
+        })
+        .map((s) => s.id),
+    );
+  }
+
+  private async hasStagedRows(runId: number): Promise<boolean> {
+    return (await this.prisma.import_staging_rows.count({ where: { run_id: runId } })) > 0;
+  }
+
+  private async hasTables(runId: number): Promise<boolean> {
+    return (await this.prisma.import_tables.count({ where: { run_id: runId } })) > 0;
+  }
+
+  /**
+   * The run already has a preview (other files, or tables classified before
+   * the cap to load), so the cap also needs its card: without it an edit
+   * could leave the run ready without the rows of the file.
+   */
+  private async rowLimitCard(run: StagingRunRecord, limit: ImportRowLimit): Promise<void> {
+    await this.cards.ensure(run, {
+      kind: 'row_limit',
+      table_id: null,
+      impact: 'high',
+      options: importRowLimitOptions(limit),
+      details: { ...limit },
+    });
+  }
+
+  /**
+   * `error_detail` of the run: what failed now plus what already had failed in
+   * the files not read again. `{}` clears the detail of an earlier analysis.
+   */
+  private errorDetail(
+    run: StagingRunRecord,
+    kept: readonly FastLaneSourceRow[],
+    problems: readonly SourceProblem[],
+    rowLimit?: ImportRowLimit,
+  ): { error_detail?: Record<string, unknown> } {
+    const before = sourceProblems(run.error_detail).filter((p) => kept.some((s) => s.id === p.source_id));
+    const sources = [...before, ...problems];
+    if (!sources.length && !rowLimit) return run.error_detail ? { error_detail: {} } : {};
+    return {
+      error_detail: {
+        ...(sources.length ? { sources } : {}),
+        ...(rowLimit ? { row_limit: rowLimit } : {}),
+      },
     };
   }
 
@@ -250,7 +460,6 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     return (await this.plan.forStore(ctx.run.store_id)).ai_plan_enabled;
   }
 
-  /** E0 + E1 of one source; the buffer is dropped before the next source. */
   /**
    * E1 (§7.2, u4-02): native text of each page for the page viewer (u4-06),
    * without rendering. Best effort: a failed write never makes the PDF
@@ -279,15 +488,69 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     }
   }
 
+  /**
+   * Checks a file the browser sent straight to S3 and leaves it `stored` with
+   * its version (its encryption is part of the check). Answers why it cannot
+   * be read, or `null`. The write is a compare-and-set, so a retried job finds
+   * it `stored` and does not check it again.
+   */
+  private async confirmUpload(
+    run: ImportAnalysisContext['run'],
+    source: FastLaneSourceRow,
+    s3_key: string,
+  ): Promise<string | null> {
+    let version: string | null;
+    try {
+      const verified = await readingStorage(() =>
+        this.uploads.verifyStoredSource(
+          { organization_id: run.organization_id, store_id: run.store_id, public_id: run.public_id },
+          { s3_key, sha256: source.sha256 ?? '', size_bytes: Number(source.size_bytes) },
+        ),
+      );
+      version = verified.s3_version_id;
+    } catch (error) {
+      if (error instanceof VendixHttpException) return error.message;
+      // It was there a moment ago.
+      if (isS3NotFoundError(error)) return UPLOAD_GONE_MESSAGE;
+      throw error;
+    }
+    const stored = await this.prisma.import_sources.updateMany({
+      where: {
+        id: source.id,
+        storage_status: 'pending_upload',
+        run: { is: { status: 'analyzing', revision: run.revision } },
+      },
+      data: { storage_status: 'stored', s3_version_id: version },
+    });
+    if (stored.count > 0) return null;
+    // Another attempt of this job did it, or the run or its file are gone.
+    const now = await this.prisma.import_sources.findFirst({
+      where: { id: source.id, run_id: run.id },
+      select: { storage_status: true },
+    });
+    return now?.storage_status === 'stored' ? null : UPLOAD_GONE_MESSAGE;
+  }
+
+  /** E0 + E1 of one source; the buffer is dropped before the next source. */
   private async readSource(
     run: ImportAnalysisContext['run'],
     source: FastLaneSourceRow,
     signal: AbortSignal,
   ): Promise<SourceOutcome> {
     if (!source.s3_key) {
-      return this.unreadable(source.id, 'file_unreadable', ALL_UNREADABLE_MESSAGE);
+      return this.unreadable(source, 'file_unreadable', ALL_UNREADABLE_MESSAGE);
     }
-    const buffer = await this.s3.downloadFile(source.s3_key);
+    if (source.storage_status === 'pending_upload') {
+      const refusal = await this.confirmUpload(run, source, source.s3_key);
+      if (refusal) return this.unreadable(source, 'file_unreadable', refusal);
+    }
+    let buffer: Buffer;
+    try {
+      buffer = await downloadSource(this.s3, source);
+    } catch (error) {
+      if (error instanceof ImportExtractError) return this.unreadable(source, error.code, error.message);
+      throw error;
+    }
     const verification = await verifyImportSource(
       { buffer, file_name: source.file_name, mime: source.mime },
       { signal },
@@ -299,9 +562,16 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       lane: 'fast',
     };
     let aiWork: ImportAiWork | null = null;
-    let problem = verification.error
-      ? { code: verification.error.code, message: verification.error.message }
-      : null;
+    // Whatever its name said when it was uploaded: the bytes decide (§16.1).
+    const refusal = detectedFormatRefusal(verification.detected, buffer);
+    let problem: { code: string; message: string } | null = refusal
+      ? { code: 'format_unsupported', message: refusal.message }
+      : verification.error
+        ? {
+            code: verification.error.code,
+            message: verification.detected ? verification.error.message : importFormatOffMessage(''),
+          }
+        : null;
 
     const detectedClass = verification.detected?.detected_class;
     if (!problem && verification.format === 'pdf') {
@@ -350,16 +620,17 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       },
       data,
     });
-    return { source_id: source.id, verification, ai_work: aiWork, problem };
+    return { source_id: source.id, row: source, verification, ai_work: aiWork, problem };
   }
 
   private unreadable(
-    sourceId: number,
+    source: FastLaneSourceRow,
     code: string,
     message: string,
   ): SourceOutcome {
     return {
-      source_id: sourceId,
+      source_id: source.id,
+      row: source,
       verification: {
         detected: null,
         format: null,
@@ -379,7 +650,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
  * cancellation between steps and persisting the progress through
  * `ctx.report` (which also feeds the SSE).
  */
-class StageWalker {
+class StageWalker implements AnalysisStages {
   private index = -1;
 
   constructor(
@@ -392,6 +663,10 @@ class StageWalker {
       throw this.ctx.signal.reason ?? new Error('aborted');
     }
     if (await this.ctx.isCancelled()) throw new ImportAnalysisCancelledError();
+  }
+
+  running(key: ImportAnalysisStageKey): boolean {
+    return this.progress[IMPORT_ANALYSIS_STAGES.indexOf(key)].status === 'running';
   }
 
   async start(key: ImportAnalysisStageKey, total: number): Promise<void> {

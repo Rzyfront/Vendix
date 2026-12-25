@@ -128,7 +128,7 @@ describe('EmailVexDesignController (alcance del turno)', () => {
     expect(designContext.app_kind).toBe('email_template:new');
     expect(designContext.prompt_context).toContain('Asunto actual: «S»');
     const nonEmail = designContext.allowed_tools.filter((t: string) => !t.startsWith('vex_email_'));
-    expect(nonEmail).toEqual(['finish_turn']);
+    expect(nonEmail).toEqual(['get_store_settings', 'finish_turn']);
     expect(designContext.allowed_tools).toEqual(
       expect.arrayContaining(['vex_email_read', 'vex_email_apply', 'vex_email_discard']),
     );

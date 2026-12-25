@@ -87,7 +87,7 @@ interface DayState {
               <button
                 type="button"
                 role="switch"
-                class="relative h-6 w-11 shrink-0 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                class="vx-switch relative h-6 w-11 shrink-0 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                 [class]="switchClasses()"
                 [attr.aria-checked]="service.active()"
                 aria-labelledby="pos-scheduled-toggle-label"

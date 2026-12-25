@@ -9,12 +9,11 @@ import { CardComponent } from '../../../../../../shared/components/card/card.com
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
-import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
 import type { ItemListCardConfig } from '../../../../../../shared/components/item-list/item-list.interfaces';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
-import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import type { DropdownAction, FilterConfig, FilterValues } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { PaginationComponent } from '../../../../../../shared/components/pagination/pagination.component';
 import { ResponsiveDataViewComponent } from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
@@ -30,7 +29,7 @@ import { QuotationProfilesService } from '../../services/quotation-profiles.serv
 @Component({
   selector: 'app-quotation-profiles',
   standalone: true,
-  imports: [FormsModule, ReactiveFormsModule, DatePipe, JsonPipe, AlertBannerComponent, ButtonComponent, CardComponent, EmptyStateComponent, InputComponent, InputsearchComponent, ModalComponent, OptionsDropdownComponent, PaginationComponent, ResponsiveDataViewComponent, StatsComponent, QuotationProfileFormModalComponent],
+  imports: [FormsModule, ReactiveFormsModule, DatePipe, JsonPipe, AlertBannerComponent, ButtonComponent, CardComponent, EmptyStateComponent, InputComponent, ListSearchBarComponent, ModalComponent, PaginationComponent, ResponsiveDataViewComponent, StatsComponent, QuotationProfileFormModalComponent],
   template: `
     <div class="w-full [&_button]:min-h-11 [&_button]:min-w-11 [&_input]:!text-base [&_select]:!text-base [&_select]:!min-h-11 [&_.inputsearch-wrapper]:!min-h-11">
       @if (canRead()) {
@@ -45,17 +44,21 @@ import { QuotationProfilesService } from '../../services/quotation-profiles.serv
       @if (!canRead()) { <app-alert-banner class="m-3" variant="danger" tone="token">No tienes permiso para consultar perfiles de cotización.</app-alert-banner> } @else {
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-          <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-            <h2 class="text-[13px] font-semibold text-text-secondary tracking-wide md:text-lg md:text-text-primary md:tracking-normal">
-              Perfiles de cotización <span class="font-normal text-text-secondary/70">({{ total() }})</span>
-            </h2>
-            <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
-              <app-inputsearch class="flex-1 md:w-64 rounded-[10px]" ariaLabel="Buscar perfiles de cotización" placeholder="Buscar perfiles…" [debounceTime]="350" [ngModel]="search()" (ngModelChange)="onSearch($event)" />
-              <app-options-dropdown class="rounded-[10px]" [filters]="filterConfigs" [filterValues]="filterValues()" [actions]="dropdownActions()" [isLoading]="isLoading()" (filterChange)="onFilterChange($event)" (clearAllFilters)="clearFilters()" (actionClick)="onActionClick($event)" />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Perfiles de cotización"
+          searchLabel="Buscar perfiles de cotización"
+          placeholder="Buscar perfiles…"
+          [debounceTime]="350"
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions()"
+          [isLoading]="isLoading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <div class="space-y-4 px-2 pb-2 pt-3 md:p-4">
           <app-alert-banner variant="info" tone="token" icon="info" heading="Configuración comercial, no fiscal">

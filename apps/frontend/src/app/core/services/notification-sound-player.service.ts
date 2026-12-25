@@ -9,6 +9,8 @@ export class NotificationSoundPlayerService {
   private readonly PREVIEW_MS = 10_000;
   private previewAudio: HTMLAudioElement | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
+  /** QUI-1272: a spoken KDS announcement is on; live sounds stay silent. */
+  private heldByVoice = false;
 
   /**
    * Preload an audio element for a given sound, keyed by id.
@@ -29,6 +31,7 @@ export class NotificationSoundPlayerService {
    * autoplay errors (NotAllowedError) — first user interaction unlocks audio.
    */
   async play(soundId: string, url: string, volume: number): Promise<void> {
+    if (this.heldByVoice) return;
     if (!this.throttle.take(soundId, Date.now())) return;
 
     const audio = this.preload(soundId, url);
@@ -40,6 +43,15 @@ export class NotificationSoundPlayerService {
     } catch {
       // Autoplay blocked or audio failed — ignore silently
     }
+  }
+
+  /**
+   * While the kitchen display speaks, notification sounds neither start nor
+   * keep playing on this screen: they would cover the announcement.
+   */
+  holdForVoice(held: boolean): void {
+    this.heldByVoice = held;
+    if (held) this.cache.forEach((audio) => audio.pause());
   }
 
   /**

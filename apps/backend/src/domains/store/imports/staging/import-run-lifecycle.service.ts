@@ -11,7 +11,10 @@ import {
   importAnalyzeJobId,
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
+import { stockEntrySnapshot, type ImportStockEntryBlock } from '../accounting/import-stock-entry.check';
+import { ImportSourceArchiveService, type ImportArchiveNotice } from '../archive/import-source-archive.service';
 import { maskClassifierText } from '../classify/masker';
+import { assertDeclaredFormat, assertImportTablesInScope, declaredFormatRefusal } from '../common/import-scope';
 import {
   IMPORT_LIMITS,
   importCanContinueUntil,
@@ -41,6 +44,8 @@ import {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+const STOCK_WITHOUT_LOCATION = 'Hay inventario sin bodega. Elige en Revisar a cuál entra antes de cargar.';
+
 /** Statuses in which files can be added (before confirming, §7.6). */
 const ADD_FILES_STATUSES: readonly string[] = ['uploaded', 'ready', 'needs_input'];
 
@@ -69,6 +74,7 @@ export class ImportRunLifecycleService {
     private readonly decisions: ImportStagingDecisionsService,
     private readonly ingest: ImportIngestService,
     private readonly launcher: ImportApplyLauncher,
+    private readonly archive: ImportSourceArchiveService,
   ) {}
 
   /**
@@ -78,17 +84,55 @@ export class ImportRunLifecycleService {
    * `IMPORT_RUN_AI_REVIEW_REQUIRED`). The «Cargar» permission of every
    * movement is re-checked here (§3.1 etapa 8, §5.5): without it, 403 and
    * the run stays `ready`.
+   *
+   * «Guardar archivo» (`confirm_mode = save_only`, §18.2): with nothing to
+   * load the run is confirmed the same way, asking for no module permission.
+   * `context.confirm.mode` tells the load which of the two it is.
+   *
+   * D21 (§18.2): before the run moves, every file is kept in
+   * `imports-archive/` and verified. If that fails, confirming fails: nothing
+   * loads and the run stays `ready`. `notices` says when a retry loads
+   * without an original (its owner already deleted it).
    */
   async confirm(
     publicId: string,
     body: { revision: number; ai_review_ack?: boolean; skip_invalid?: boolean },
-  ): Promise<{ revision: number; confirmed_revision: number; status: 'queued' }> {
+  ): Promise<{ revision: number; confirmed_revision: number; status: 'queued'; notices?: ImportArchiveNotice[] }> {
     const run = await this.access.authored(publicId);
     if (run.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     this.assertRevision(run, body.revision);
     // An edit still writing its staging: the revision to freeze is not whole yet.
     this.access.assertNoEditInFlight(run);
     const view = await this.view.view(run);
+    const tables = await this.view.tables(run.id);
+    if (view.confirm_mode === 'load') {
+      // What nobody can load is said before what this person cannot.
+      const counts = new Map(view.tables.map((t) => [t.table_id, t.counts]));
+      const limit = this.view.loadRowLimit(tables, counts);
+      if (limit) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit.reason, { row_limit: limit });
+      // A draft from before the scope changed says which part is off.
+      assertImportTablesInScope(this.view.scopedTables(tables, counts));
+      // §18.3: whatever path the table took to get here.
+      const history = await this.view.historyToLoad(run, tables);
+      if (history) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, await this.view.stockHistoryMessage(run, history), {
+          reason: 'stock_history',
+          table_id: history.id.toString(),
+        });
+      }
+      // §18.4.2: read again with the view above, whatever the preview said.
+      const block = view.stock_entry?.block ?? null;
+      const without_location = view.stock_entry?.without_location ?? 0;
+      if (without_location > 0 && !block?.mapping_keys.length) {
+        // §5.3.2: the warehouses may have changed after the review. Opening the
+        // import again asks for the one that is missing.
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, block?.message ?? STOCK_WITHOUT_LOCATION, {
+          reason: 'stock_location',
+          without_location,
+        });
+      }
+      if (block) throw this.stockEntryRefusal(block);
+    }
     if (view.missing_permissions.length > 0) {
       throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {
         missing_permissions: view.missing_permissions,
@@ -97,10 +141,10 @@ export class ImportRunLifecycleService {
     if (!view.can_confirm) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'La importación todavía no está lista para cargar.');
     }
-    const tables = await this.view.tables(run.id);
     if (this.view.hasAiTables(tables) && body.ai_review_ack !== true) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_AI_REVIEW_REQUIRED);
     }
+    const notices = await this.archive.secure(run);
     const ctx = this.access.context();
     const context = record(run.context);
     const moved = await this.prisma.import_runs.updateMany({
@@ -112,13 +156,26 @@ export class ImportRunLifecycleService {
         confirmed_by: ctx.user_id,
         context: {
           ...context,
-          confirm: { skip_invalid: body.skip_invalid === true, ai_review_ack: body.ai_review_ack === true },
-        } as Prisma.InputJsonValue,
+          confirm: {
+            mode: view.confirm_mode,
+            skip_invalid: body.skip_invalid === true,
+            ai_review_ack: body.ai_review_ack === true,
+            ...(view.stock_entry ? { stock_entry: stockEntrySnapshot(view.stock_entry) } : {}),
+          },
+        } as unknown as Prisma.InputJsonValue,
       },
     });
-    if ((moved?.count ?? 0) === 0) throw await this.conflict(run);
+    if ((moved?.count ?? 0) === 0) {
+      await this.archive.discardIfEnded(run);
+      throw await this.conflict(run);
+    }
     await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.revision }, 'confirm');
-    return { revision: run.revision, confirmed_revision: run.revision, status: 'queued' };
+    return {
+      revision: run.revision,
+      confirmed_revision: run.revision,
+      status: 'queued',
+      ...(notices.length > 0 ? { notices } : {}),
+    };
   }
 
   /** «Guardar 2 días más»: one manual extension per draft; the second answers 409. */
@@ -153,13 +210,36 @@ export class ImportRunLifecycleService {
     if (run.status !== 'partial' || !until || until.getTime() <= Date.now()) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
+    assertImportTablesInScope(await this.view.scopedTablesOf(run));
+    const { block, snapshot } = await this.view.stockEntryOnContinue(run);
+    if (block) throw this.stockEntryRefusal(block);
+    const context = record(run.context);
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, status: 'partial' },
-      data: { status: 'queued' },
+      data: {
+        status: 'queued',
+        ...(snapshot
+          ? { context: { ...context, confirm: { ...record(context.confirm), stock_entry: snapshot } } as unknown as Prisma.InputJsonValue }
+          : {}),
+      },
     });
     if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision }, 'continue');
     return { status: 'queued' };
+  }
+
+  private stockEntryRefusal({ message, mapping_keys, path }: ImportStockEntryBlock): VendixHttpException {
+    return new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, message, {
+      reason: mapping_keys.length > 0 ? 'stock_mapping' : 'stock_not_checked',
+      mapping_keys,
+      path,
+    });
+  }
+
+  /** «Reintentar filas con error» copies the parent's tables: same scope as any load (§16.1). */
+  async assertRetryInScope(publicId: string): Promise<void> {
+    const run = await this.access.authored(publicId);
+    assertImportTablesInScope(await this.view.scopedTablesOf(run));
   }
 
   /**
@@ -181,6 +261,10 @@ export class ImportRunLifecycleService {
     }
     const sources = await this.view.sources(run.id);
     if (sources.length === 0) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, 'Sube al menos un archivo.');
+    // One file the scope reads is enough: the analysis says which ones it does not.
+    if (sources.every((s) => declaredFormatRefusal(s.file_name, s.mime ?? ''))) {
+      assertDeclaredFormat(sources[0].file_name, sources[0].mime ?? '');
+    }
     const revision = run.revision + 1;
     const context = record(run.context);
     const moved = await this.prisma.import_runs.updateMany({
@@ -257,6 +341,7 @@ export class ImportRunLifecycleService {
     const stored = await this.ingest.storeSmallSource(this.target(run), {
       buffer: file.buffer,
       mime: file.mimetype,
+      file_name: file.originalname,
       sha256: body.sha256,
     });
     const source = await this.createSource(run, {

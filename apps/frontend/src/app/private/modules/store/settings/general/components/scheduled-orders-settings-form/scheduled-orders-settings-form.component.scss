@@ -44,7 +44,7 @@
   color: var(--color-text-muted);
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   &--sub {
@@ -127,7 +127,7 @@
   color: var(--color-text-primary);
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -179,7 +179,7 @@
   border-radius: 0.75rem;
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -188,7 +188,7 @@
   align-items: center;
   gap: 0.25rem;
   font-weight: 500;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   text-decoration: underline;
   text-underline-offset: 2px;
 

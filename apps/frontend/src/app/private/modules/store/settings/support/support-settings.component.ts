@@ -66,7 +66,7 @@ import { FilterValues } from '../../../../../shared/components/options-dropdown/
         [tickets]="tickets()"
         [loading]="loading()"
         [totalItems]="totalItems()"
-        [page]="page"
+        [page]="page()"
         [limit]="limit"
         (search)="onSearch($event)"
         (filter)="onFilter($event)"
@@ -75,11 +75,13 @@ import { FilterValues } from '../../../../../shared/components/options-dropdown/
         (viewDetail)="openTicketDetail($event)"
       ></app-ticket-list>
 
-      @defer (when isCreateModalOpen) {
+      @defer (when isCreateModalOpen()) {
         <app-create-ticket-modal
-          [isOpen]="isCreateModalOpen"
-          (isOpenChange)="isCreateModalOpen = $event"
+          [isOpen]="isCreateModalOpen()"
+          [loading]="actionLoading()"
+          (isOpenChange)="isCreateModalOpen.set($event)"
           (closed)="closeCreateModal()"
+          (save)="onCreateTicket($event)"
         ></app-create-ticket-modal>
       }
     </div>
@@ -95,17 +97,17 @@ export class SupportSettingsComponent implements OnInit {
   readonly tickets = signal<Ticket[]>([]);
 
   readonly loading = signal(false);
-  actionLoading = false;
+  readonly actionLoading = signal(false);
 
   // Pagination
-  page = 1;
+  readonly page = signal(1);
   limit = 10;
   readonly totalItems = signal(0);
   searchQuery = '';
   filters: FilterValues = {};
 
   // Modal
-  isCreateModalOpen = false;
+  readonly isCreateModalOpen = signal(false);
 ngOnInit(): void {
     this.loadStats();
     this.loadTickets();
@@ -145,7 +147,7 @@ loadStats() {
     this.loading.set(true);
     this.supportService
       .getTickets({
-        page: this.page,
+        page: this.page(),
         limit: this.limit,
         search: this.searchQuery || undefined,
         status: (this.filters['status'] as string) || undefined,
@@ -168,43 +170,48 @@ loadStats() {
 
   onSearch(query: string) {
     this.searchQuery = query;
-    this.page = 1;
+    this.page.set(1);
     this.loadTickets();
   }
 
   onFilter(filterValues: FilterValues) {
     this.filters = filterValues;
-    this.page = 1;
+    this.page.set(1);
     this.loadTickets();
   }
 
   onPageChange(page: number) {
-    this.page = page;
+    this.page.set(page);
     this.loadTickets();
   }
 
   openCreateModal() {
-    this.isCreateModalOpen = true;
+    this.isCreateModalOpen.set(true);
   }
 
   closeCreateModal() {
-    this.isCreateModalOpen = false;
+    this.isCreateModalOpen.set(false);
   }
 
-  onCreateTicket(data: CreateTicketRequest & { attachments?: Array<any> }) {
-    this.actionLoading = true;
+  onCreateTicket(data: CreateTicketRequest) {
+    if (this.actionLoading()) {
+      return;
+    }
+
+    this.actionLoading.set(true);
 
     this.supportService
       .createTicket(data)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
-        finalize(() => (this.actionLoading = false)),
+        finalize(() => this.actionLoading.set(false)),
       )
       .subscribe({
         next: () => {
           this.toastService.success(
             '¡Ticket creado exitosamente! Te responderemos pronto.',
           );
+          this.page.set(1);
           this.closeCreateModal();
           this.loadTickets();
           this.loadStats();

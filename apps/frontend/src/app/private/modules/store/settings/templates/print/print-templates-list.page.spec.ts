@@ -230,7 +230,9 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     await setup();
     expect(api.list).toHaveBeenCalledWith('print');
     expect(cardRefs()).toEqual(['pos_sale_ticket', 'quotation', 'withholding_practiced', 'lib:3', 'lib:4']);
-    expect(text()).toContain('Formatos y plantillas (5)');
+    expect(
+      fixture.nativeElement.querySelector('app-list-search-bar').getAttribute('aria-label'),
+    ).toBe('Formatos y plantillas');
     expect(text()).toContain('No editable aquí');
     expect(text()).toContain('En uso: Formato de impresión');
   });

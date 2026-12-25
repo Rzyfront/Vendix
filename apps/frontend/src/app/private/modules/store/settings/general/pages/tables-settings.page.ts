@@ -3,6 +3,10 @@ import { Component, inject } from '@angular/core';
 import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { RestaurantSettingsForm } from '../components/restaurant-settings-form/restaurant-settings-form.component';
+import {
+  KitchenSettingsForm,
+  KitchenSettingsValue,
+} from '../components/kitchen-settings-form/kitchen-settings-form.component';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { GeneralSettingsStore } from '../services/general-settings.store';
 
@@ -24,6 +28,7 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
     AlertBannerComponent,
     SettingsSectionComponent,
     RestaurantSettingsForm,
+    KitchenSettingsForm,
   ],
   template: `
     <div class="settings-page">
@@ -33,8 +38,9 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
         </div>
         <p class="page-intro__text">
           <span class="page-intro__lead">Gobierna el salón.</span>
-          Define qué puede hacer el comensal cuando escanea el QR de su mesa y si
-          la cuenta se puede cerrar sin pasar por el mesero.
+          Define qué puede hacer el comensal cuando escanea el QR de su mesa, si
+          la cuenta se puede cerrar sin pasar por el mesero y cómo trabaja la
+          cocina.
         </p>
       </div>
 
@@ -56,7 +62,19 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
           [settings]="
             store.settings().restaurant || { enable_table_checkout: false }
           "
-          (settingsChange)="store.onSectionChange('restaurant', $event)" />
+          (settingsChange)="onRestaurantChange($event)" />
+      </app-settings-section>
+
+      <!-- QUI-1301 — modo de cocina (Físico · Virtual · Híbrido) e impresión. -->
+      <app-settings-section
+        anchorId="section-kitchen"
+        icon="chef-hat"
+        iconTone="orange"
+        title="Cocina"
+        hint="Cómo llegan los pedidos a cocina: pantalla (KDS), comanda impresa o ambas.">
+        <app-kitchen-settings-form
+          [settings]="store.settings().restaurant ?? {}"
+          (settingsChange)="onRestaurantChange($event)" />
       </app-settings-section>
     </div>
   `,
@@ -64,4 +82,15 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
 })
 export class TablesSettingsPage {
   protected readonly store = inject(GeneralSettingsStore);
+
+  /**
+   * Mesas y Cocina editan el mismo bloque `restaurant`: se MEZCLA para que una
+   * sección no borre las claves de la otra (mismo criterio que `receipts`).
+   */
+  onRestaurantChange(patch: KitchenSettingsValue | object): void {
+    this.store.onSectionChange('restaurant', {
+      ...(this.store.settings().restaurant ?? { enable_table_checkout: false }),
+      ...patch,
+    });
+  }
 }

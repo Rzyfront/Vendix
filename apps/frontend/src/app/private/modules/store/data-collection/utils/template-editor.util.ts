@@ -94,3 +94,12 @@ export function toggleAcceptedKind(accept: readonly DocumentKind[], kind: Docume
   const next = accept.includes(kind) ? accept.filter((k) => k !== kind) : [...accept, kind];
   return next.length ? next : [...accept];
 }
+
+/**
+ * `returnTo` aceptado por el editor: solo rutas del panel, nunca otro host. La
+ * query admite valores codificados (`%26`, `+`): los filtros de Productos viajan
+ * ahí y la búsqueda puede llevar tildes, espacios o `&` (QUI-1331).
+ */
+export function isPanelReturnUrl(url: string | null): url is string {
+  return !!url && /^\/admin\/[\w\-/]*(\?([\w\-/?=&+.*]|%[\da-f]{2})*)?$/i.test(url);
+}

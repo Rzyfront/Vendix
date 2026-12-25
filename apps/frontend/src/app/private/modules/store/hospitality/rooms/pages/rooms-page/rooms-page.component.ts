@@ -8,7 +8,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import {
   ButtonComponent,
   CardComponent,
@@ -17,9 +16,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   StickyHeaderComponent,
   StickyHeaderTab,
@@ -138,14 +136,12 @@ function matchesActive(filter: FilterValues[string], isActive: boolean): boolean
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     SpinnerComponent,
-    FormsModule,
     StatsComponent,
     EmptyStateComponent,
     CardComponent,
     ButtonComponent,
     IconComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     StickyHeaderComponent,
     ResponsiveDataViewComponent,
     UnitTypeFormModalComponent,
@@ -207,64 +203,36 @@ function matchesActive(filter: FilterValues[string], isActive: boolean): boolean
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search header -->
-        <div
-          class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header-tabs"
+          [label]="activeTab() === 'types' ? 'Tipos de habitación' : 'Habitaciones'"
+          [placeholder]="activeTab() === 'types' ? 'Buscar tipos...' : 'Buscar por número, tipo o zona...'"
+          [searchValue]="searchTerm()"
+          (termChange)="onSearch($event)"
+          [filters]="activeFilterConfigs()"
+          [filterValues]="filterValues()"
+          [isLoading]="activeTab() === 'types' ? isLoading() : isLoadingUnits()"
+          (filterChange)="filterValues.set($event)"
+          (clearAllFilters)="filterValues.set({})"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
+          <!-- R-CTA-01..03/06: the create button follows the active tab. -->
+          @if (canWrite()) {
+            <app-button
+              variant="primary"
+              size="md"
+              [iconOnlyMobile]="true"
+              customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
+              class="shrink-0"
+              [disabled]="activeTab() === 'units' && !hasActiveTypes()"
+              [ariaLabel]="createLabel()"
+              (clicked)="activeTab() === 'types' ? openCreate() : openCreateUnit()"
+              data-testid="rooms-new"
             >
-              {{ activeTab() === 'types' ? 'Tipos de habitación' : 'Habitaciones' }}
-              <span class="text-text-secondary font-normal">
-                ({{ activeTab() === 'types' ? rows().length : unitRows().length }})
-              </span>
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                [placeholder]="
-                  activeTab() === 'types'
-                    ? 'Buscar tipos...'
-                    : 'Buscar por número, tipo o zona...'
-                "
-                [debounceTime]="300"
-                [ngModel]="searchTerm()"
-                (ngModelChange)="onSearch($event)"
-              />
-              <!-- R-CTA-01..03/06: the create button follows the active tab. -->
-              @if (canWrite()) {
-                <app-button
-                  variant="primary"
-                  size="md"
-                  [iconOnlyMobile]="true"
-                  customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
-                  class="shrink-0"
-                  [disabled]="activeTab() === 'units' && !hasActiveTypes()"
-                  [ariaLabel]="createLabel()"
-                  (clicked)="activeTab() === 'types' ? openCreate() : openCreateUnit()"
-                  data-testid="rooms-new"
-                >
-                  <app-icon slot="icon" name="plus" [size]="18" />
-                  {{ activeTab() === 'types' ? 'Nuevo tipo' : 'Nueva habitación' }}
-                </app-button>
-              }
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="activeFilterConfigs()"
-                [filterValues]="filterValues()"
-                [isLoading]="activeTab() === 'types' ? isLoading() : isLoadingUnits()"
-                (filterChange)="filterValues.set($event)"
-                (clearAllFilters)="filterValues.set({})"
-              />
-            </div>
-          </div>
-        </div>
+              <app-icon slot="icon" name="plus" [size]="18" />
+              {{ activeTab() === 'types' ? 'Nuevo tipo' : 'Nueva habitación' }}
+            </app-button>
+          }
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (activeTab() === 'types') {

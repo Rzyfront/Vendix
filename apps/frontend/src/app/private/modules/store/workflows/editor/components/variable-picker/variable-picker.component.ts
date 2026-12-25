@@ -54,6 +54,12 @@ import { VariableGroup, filterVariableGroups, insertAtCursor } from './variable-
                 @if (option.hint) {
                   <span class="text-xs text-text-secondary">{{ option.hint }}</span>
                 }
+                @if (option.warning) {
+                  <span class="flex items-start gap-1 text-xs text-warning" data-testid="variable-warning">
+                    <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0" />
+                    {{ option.warning }}
+                  </span>
+                }
               </button>
             }
           } @empty {

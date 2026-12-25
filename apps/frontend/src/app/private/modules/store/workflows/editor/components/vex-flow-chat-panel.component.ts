@@ -190,7 +190,9 @@ const PLAN_ERROR = 'PLAN_MODULE_NOT_INCLUDED';
             aria-label="Enviar a Vex"
             data-testid="vex-flow-send"
           >
-            <app-icon name="send" [size]="14" />
+            @if (!streaming()) {
+              <app-icon name="send" [size]="14" slot="icon"></app-icon>
+            }
           </app-button>
         </div>
       </form>

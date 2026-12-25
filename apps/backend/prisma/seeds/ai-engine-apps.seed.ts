@@ -6,6 +6,7 @@ import { DATA_COLLECTION_TEMPLATE_BUILDER_APPLICATION } from './data-collection-
 import { WORKFLOW_DOCUMENT_EXTRACT_APPLICATION } from './workflow-document-extract.application';
 import { WORKFLOW_AI_STEP_APPLICATION } from './workflow-ai-step.application';
 import { WORKFLOW_INSIGHTS_SUMMARY_APPLICATION } from './workflow-insights-summary.application';
+import { WORKFLOW_WA_AGENT_APPLICATION } from './workflow-wa-agent.application';
 import {
   AGENT_SETTINGS_ONLY_APPLICATIONS,
   AGENT_SETTINGS_ONLY_APP_KEYS,
@@ -159,6 +160,8 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     WORKFLOW_DOCUMENT_EXTRACT_APPLICATION,
     WORKFLOW_AI_STEP_APPLICATION,
     WORKFLOW_INSIGHTS_SUMMARY_APPLICATION,
+    // QUI-1215: nodos de WhatsApp de los flujos (resumen y respuestas).
+    WORKFLOW_WA_AGENT_APPLICATION,
     // Vex tie-breaker classifier and agent guardrail: inactive, no config.
     ...AGENT_SETTINGS_ONLY_APPLICATIONS,
     // Universal importer classifier and table extractor: inactive, no config.

@@ -71,7 +71,7 @@ export class WorkflowInboundHooksService {
     const published = version?.definition as WorkflowDefinitionV1 | undefined;
     if (!published || !declaresTrigger(published, 'webhook')) {
       throw unavailable(
-        'La versión publicada no tiene el disparador "Webhook de entrada". Agrégalo en Disparadores y publica de nuevo.',
+        'La versión publicada no tiene el disparador "Webhook de entrada". Agrega un «Disparador» con ese evento en el editor y publica de nuevo.',
       );
     }
   }

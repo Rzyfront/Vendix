@@ -326,6 +326,7 @@ describe('Validación de variables de impresión', () => {
     }
     // Same model field, filled by one print and not by the other.
     expect(keys('pos_sale_ticket').has('document.cashier_name')).toBe(false);
+    expect(keys('pos_sale_ticket').has('document.seller_name')).toBe(true);
     expect(keys('pos_electronic_invoice').has('document.cashier_name')).toBe(true);
     expect(keys('dispatch_note').has('store.logo_url')).toBe(false);
     expect(keys('quotation').has('store.logo_url')).toBe(true);

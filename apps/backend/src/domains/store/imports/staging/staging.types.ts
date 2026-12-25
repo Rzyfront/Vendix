@@ -30,6 +30,15 @@ export interface StagingRowDoubt {
 
 export interface StagingRaw {
   cells: string[];
+  /**
+   * What the file says in the cells whose `cells` text is a reading of it
+   * («3/4/90» kept as `1990-04-03`), by column index. That reading depends on
+   * the WHOLE column, so one more row can change it: rows of two versions of a
+   * file are compared by this text, and a decimal separator applies to it.
+   */
+  file?: Record<string, string>;
+  /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
+  added_from?: string;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   layout_dropped?: boolean;
@@ -112,6 +121,8 @@ export interface StagingRowRecord {
   action: string;
   status: string;
   existing_id: number | null;
+  /** What it matched of the store (`match/import-existing.types.ts`); the row is then `skip`. */
+  matched_by?: string | null;
   errors: unknown;
   edited: boolean;
   excluded: boolean;
@@ -141,6 +152,22 @@ export interface StagingTableRecord {
   document_header: unknown;
   row_count: number;
   created_at?: Date;
+}
+
+/**
+ * `import_tables.decided_by` key: whether the table is history (§18.3), as the
+ * analysis or the last change of its header row read it. It survives a change
+ * of module and a retry. Without it, the table is read when it is needed.
+ */
+export const STOCK_HISTORY_KEY = 'stock_history';
+/** Why a table of history does not load, naming the header or the sheet that says it is. */
+export function stockHistoryMessage(cause: { column?: string; sheet?: string } = {}): string {
+  const said = cause.column
+    ? `La columna «${cause.column}» muestra que esta tabla es un historial`
+    : cause.sheet
+      ? `El nombre «${cause.sheet}» indica que esta tabla es un historial`
+      : 'Esta tabla es un historial';
+  return `${said}: lo que ya pasó no se carga como productos, clientes ni existencias. Tu archivo queda guardado.`;
 }
 
 /** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
@@ -178,6 +205,8 @@ export interface StagingRunRecord {
   counters: unknown;
   ai_consent: unknown;
   ai_estimate: unknown;
+  /** `import_runs.ai_usage`: «IA usada» of `counters.ai_tokens` (u2-09). */
+  ai_usage?: unknown;
   expires_at: Date | null;
   confirmed_revision: number | null;
   completed_at: Date | null;
@@ -186,6 +215,10 @@ export interface StagingRunRecord {
   failure_code: string | null;
   split_group_id: string | null;
   split_part: number | null;
+  /** «Reintentar filas con error»: the run whose rows this one retries. */
+  parent_run_id?: number | null;
+  /** Count per table and total, written when the load ends (§18.1, u6-21). */
+  tally?: unknown;
   stage_progress: unknown;
   /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
   error_detail?: unknown;
@@ -202,6 +235,7 @@ export interface StagingRowUpdate {
   action?: ImportRowAction;
   status?: ImportRowStatus;
   existing_id?: number | null;
+  matched_by?: string | null;
   errors?: ImportRowIssue[];
   excluded?: boolean;
 }

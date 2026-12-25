@@ -79,4 +79,28 @@ describe('MovementListComponent movement direction display', () => {
     expect(subtitle(movement('stock_in'))).toBe('Entrada');
     expect(subtitle(movement('consumption'))).toBe('Consumo de insumos');
   });
+
+  it('QUI-1367: la fila trae el número de orden y el motivo en palabras claras', () => {
+    fixture.componentRef.setInput('movements', [
+      {
+        ...movement('return', undefined, 5),
+        reason: 'REUSO-INSUMO: orden #1 ítem #2',
+        origin: {
+          type_label: 'Cancelación',
+          reason_label: 'Producto cancelado, vuelve al inventario',
+          order_number: 'POS-1',
+        },
+      },
+      { ...movement('stock_in', undefined, 5), reason: 'Compra local' },
+    ]);
+    const [cancelled, plain] = component.rows();
+    expect(cancelled.order_label).toBe('POS-1');
+    expect(cancelled.reason_label).toBe('Producto cancelado, vuelve al inventario');
+    expect(component.cardConfig.badgeTransform!(cancelled.badge_type)).toBe('Cancelación');
+    expect(plain.reason_label).toBe('Compra local');
+
+    const orderField = component.cardConfig.detailKeys!.find((f) => f.key === 'order_label')!;
+    expect(orderField.show!(cancelled)).toBeTrue();
+    expect(orderField.show!(plain)).toBeFalse();
+  });
 });

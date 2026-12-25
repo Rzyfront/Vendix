@@ -21,7 +21,8 @@ import {
   SelectorOption,
 } from '../../../../shared/components/selector/selector.component';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
-import { InputsearchComponent } from '../../../../shared/components/inputsearch/inputsearch.component';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
+import { ListSearchBarComponent } from '../../../../shared/components/list-search-bar/list-search-bar.component';
 import {
   TableColumn,
   TableAction,
@@ -49,7 +50,8 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
     ButtonComponent,
     SelectorComponent,
     StatsComponent,
-    InputsearchComponent,
+    IconComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     ConfirmationModalComponent,
@@ -149,42 +151,46 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
 
         <!-- Tab 1: Videos -->
         @if (activeTab() === 'videos') {
-          <div class="p-4 md:p-6 flex flex-col gap-4">
-            <!-- Filter Bar -->
-            <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-              <div class="flex flex-1 flex-col sm:flex-row items-stretch sm:items-center flex-wrap gap-3">
-                <div class="w-full sm:w-64 md:w-72">
-                  <app-inputsearch
-                    placeholder="Buscar videos..."
-                    (searchChange)="onSearch($event)"
-                  ></app-inputsearch>
-                </div>
-                <div class="w-full sm:w-60 md:w-64">
-                  <app-selector
-                    placeholder="Categoría"
-                    [options]="categoryOptions()"
-                    [formControl]="categoryControl"
-                  ></app-selector>
-                </div>
-                <div class="w-full sm:w-48 md:w-52">
-                  <app-selector
-                    placeholder="Estado"
-                    [options]="statusOptions"
-                    [formControl]="statusControl"
-                  ></app-selector>
-                </div>
-              </div>
-
-              <app-button
-                variant="primary"
+          <app-list-search-bar
+            offset="none"
+            label="Videos de capacitación"
+            placeholder="Buscar videos..."
+            [searchValue]="searchQuery()"
+            (searchChange)="onSearch($event)"
+            [showOptions]="false"
+          >
+            <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-32 lg:w-44">
+              <app-selector
+                placeholder="Categoría"
+                [options]="categoryOptions()"
+                [formControl]="categoryControl"
                 size="sm"
-                iconName="plus"
-                routerLink="/super-admin/video-library/new"
-              >
-                Nuevo Video
-              </app-button>
+                variant="outline"
+              ></app-selector>
             </div>
+            <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-32 lg:w-44">
+              <app-selector
+                placeholder="Estado"
+                [options]="statusOptions"
+                [formControl]="statusControl"
+                size="sm"
+                variant="outline"
+              ></app-selector>
+            </div>
+            <app-button
+              variant="primary"
+              size="sm"
+              class="shrink-0"
+              [iconOnlyMobile]="true"
+              ariaLabel="Nuevo Video"
+              routerLink="/super-admin/video-library/new"
+            >
+              <app-icon slot="icon" name="plus" [size]="16"></app-icon>
+              Nuevo Video
+            </app-button>
+          </app-list-search-bar>
 
+          <div class="p-4 md:p-6 flex flex-col gap-4">
             <!-- Data View -->
             <app-responsive-data-view
               [data]="videos()"

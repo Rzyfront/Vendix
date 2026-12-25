@@ -52,6 +52,7 @@ describe('InventoryAdjustmentsService.releaseReservationsByProduct (QUI-575)', (
           return { count: hit.length };
         }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_levels: {
         findFirst: jest.fn(async () => ({ ...stockLevel })),
         update: jest.fn(async ({ data }) => Object.assign(stockLevel, data)),

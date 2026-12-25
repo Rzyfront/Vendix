@@ -7,6 +7,7 @@ import { FiscalScopeService } from '../../../common/services/fiscal-scope.servic
 import { tryResolveTenantFiscalIdentity } from '../../../common/helpers/fiscal-identity.helper';
 import { ErrorCodes } from '../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
+import { emailReceptionLink } from '../../../common/utils/email-reception-link.util';
 import { SubscriptionAccessService } from '../../store/subscriptions/services/subscription-access.service';
 import type { ReceivedDocumentsReadContext } from './received-documents-context.service';
 import type { ActivateDocumentEmailInboxDto, RotateDocumentEmailAddressDto, UpdateDocumentEmailInboxDto } from '../dto/document-email-reception.dto';
@@ -14,7 +15,6 @@ import { DOCUMENT_EMAIL_REASON_CODES, DocumentEmailConfiguration, DocumentEmailP
 
 type Inbox = document_reception_email_inboxes;
 type ReadScope = Pick<ReceivedDocumentsReadContext, 'organization_id' | 'store_id' | 'accounting_entity_id'>;
-const APPROVED_DOMAINS = { production: 'recepcion.vendix.online', staging: 'recepcion-stg.vendix.online' } as const;
 
 @Injectable()
 export class DocumentEmailInboxService {
@@ -25,10 +25,9 @@ export class DocumentEmailInboxService {
     private readonly subscriptions: SubscriptionAccessService,
   ) {}
 
+  /** The environment receives email; consent, fiscal setup and subscription are checked on activation. */
   isPilotAvailable(storeId: number | null): boolean {
-    if (this.config.get<string>('EMAIL_RECEPTION_ENABLED', 'false') !== 'true' || storeId == null) return false;
-    const stores = this.config.get<string>('EMAIL_RECEPTION_STORE_ALLOWLIST', '').split(',').map((value) => value.trim());
-    return stores.some((value) => /^\d+$/.test(value) && Number(value) === storeId);
+    return storeId != null && emailReceptionLink(this.config) !== null;
   }
 
   /** Pure read; feature/subscription pause never hides historical health. */
@@ -46,11 +45,8 @@ export class DocumentEmailInboxService {
         this.prisma.document_reception_email_inboxes.count({ where }),
         this.prisma.document_reception_email_inboxes.count({ where: { ...where, enabled: true } }),
       ]);
-      const allowlistedIds = [...new Set(this.config.get<string>('EMAIL_RECEPTION_STORE_ALLOWLIST', '').split(',')
-        .map((value) => value.trim()).filter((value) => /^\d+$/.test(value)).map(Number)
-        .filter((id) => Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647))];
-      const pilotAvailable = this.config.get<string>('EMAIL_RECEPTION_ENABLED', 'false') === 'true' && allowlistedIds.length > 0
-        && await this.prisma.stores.count({ where: { organization_id: ctx.organization_id, is_active: true, id: { in: allowlistedIds } } }) > 0;
+      const pilotAvailable = emailReceptionLink(this.config) !== null
+        && await this.prisma.stores.count({ where: { organization_id: ctx.organization_id, is_active: true } }) > 0;
       return { ...empty, pilot_available: pilotAvailable, configured: configured > 0, active_inboxes: active };
     }
     const inbox = await this.prisma.document_reception_email_inboxes.findFirst({ where,
@@ -255,11 +251,9 @@ export class DocumentEmailInboxService {
   }
 
   private deliveryConfiguration() {
-    const environment = this.config.get<string>('EMAIL_RECEPTION_ENVIRONMENT', 'staging');
-    if (environment !== 'production' && environment !== 'staging') throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
-    const domain = this.config.get<string>('EMAIL_RECEPTION_DOMAIN', APPROVED_DOMAINS[environment]);
-    if (domain !== APPROVED_DOMAINS[environment]) throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
-    return { environment, domain };
+    const link = emailReceptionLink(this.config);
+    if (!link) throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
+    return { environment: link.environment, domain: link.domain };
   }
 
   private policyVersion(): string { return this.config.get<string>('EMAIL_RECEPTION_POLICY_VERSION', '2026-10-13-v1'); }
@@ -271,7 +265,9 @@ export class DocumentEmailInboxService {
     return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
   }
   private toConfiguration(inbox: Inbox | null): DocumentEmailConfiguration {
-    return { configured: !!inbox, address: inbox ? `${inbox.local_part}@${inbox.domain}` : null,
+    // Without reception the saved address receives nothing: keep the row, never show it.
+    const address = inbox && emailReceptionLink(this.config) ? `${inbox.local_part}@${inbox.domain}` : null;
+    return { configured: !!inbox, address,
       version: inbox?.version ?? null, enabled: inbox?.enabled ?? false, policy_version: this.policyVersion() };
   }
 }

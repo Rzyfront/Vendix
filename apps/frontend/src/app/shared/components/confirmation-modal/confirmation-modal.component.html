@@ -5,6 +5,7 @@
   [dialog]="true"
   [showCloseButton]="showCloseButton()"
   [customClasses]="customClasses()"
+  (cancel)="dismissed.emit()"
 >
   <div class="modal-body">
     <p [innerHTML]="message()"></p>

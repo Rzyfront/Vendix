@@ -1,9 +1,12 @@
+import { NgComponentOutlet } from '@angular/common';
 import { Component, computed, inject } from '@angular/core';
 import { ScrollableTabsComponent } from '../../../../../../shared/components/index';
 import { ScrollableTab } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import { WorkflowIssueView } from '../../interfaces/workflow.interfaces';
 import { WorkflowEditorStore } from '../workflow-editor.store';
 import { EditorTab, STAGE_TYPE_LABEL, tabForIssue, tabsForStage } from '../workflow-editor.utils';
+import { extensionPanelsFor } from './library/node-library.registry';
+import { WorkflowNodeLibraryService } from './library/workflow-node-library.service';
 import { StageActionsTabComponent } from './tabs/stage-actions-tab.component';
 import { StageConfigTabComponent } from './tabs/stage-config-tab.component';
 import { StageGuardsTabComponent } from './tabs/stage-guards-tab.component';
@@ -19,6 +22,7 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
   selector: 'app-stage-properties',
   standalone: true,
   imports: [
+    NgComponentOutlet,
     ScrollableTabsComponent,
     StageGeneralTabComponent,
     StageAssigneeTabComponent,
@@ -55,6 +59,13 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
             }
           </ul>
         }
+        @if (dataWarnings().length > 0) {
+          <ul class="flex flex-col gap-1 rounded-xl border border-warning/25 bg-warning/10 p-2" aria-label="Datos que no llegan por todos los disparadores" data-testid="stage-data-warnings">
+            @for (issue of dataWarnings(); track $index) {
+              <li class="text-xs text-text-primary">{{ issue.message }}</li>
+            }
+          </ul>
+        }
         @for (item of [stage]; track item.key) {
           @switch (activeTab()) {
             @case ('general') { <app-stage-general-tab [stage]="item" /> }
@@ -68,6 +79,10 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
             @case ('actions') { <app-stage-actions-tab [stage]="item" /> }
           }
         }
+        <!-- QUI-1225 (D4): panels that a registered library node renders for this stage. -->
+        @for (panel of extensionPanels(); track panel.id) {
+          <ng-container [ngComponentOutlet]="panel.component" [ngComponentOutletInputs]="panel.inputs" />
+        }
       } @else {
         <p class="text-sm text-text-secondary">Elige una etapa de la lista o del mapa para editarla.</p>
       }
@@ -76,6 +91,12 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
 })
 export class StagePropertiesComponent {
   protected readonly store = inject(WorkflowEditorStore);
+  /** Same extensions as the library (the editor provides the service; see `WorkflowNodeLibraryService`). */
+  private readonly library = inject(WorkflowNodeLibraryService);
+  readonly extensionPanels = computed(() => {
+    const stage = this.store.selectedStage();
+    return stage ? extensionPanelsFor(this.library.extensions, stage) : [];
+  });
   readonly tabs = computed<ScrollableTab[]>(() => {
     const stage = this.store.selectedStage();
     return stage ? tabsForStage(stage.type, stage.ai?.review === true) : tabsForStage('form');
@@ -87,6 +108,10 @@ export class StagePropertiesComponent {
   });
   readonly stageIssues = computed(
     () => this.store.issuesByStage().get(this.store.selectedKey() ?? '') ?? [],
+  );
+
+  readonly dataWarnings = computed(
+    () => this.store.dataWarningsByStage().get(this.store.selectedKey() ?? '') ?? [],
   );
 
   typeLabel(type: keyof typeof STAGE_TYPE_LABEL): string {

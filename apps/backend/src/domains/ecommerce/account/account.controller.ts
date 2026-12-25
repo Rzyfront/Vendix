@@ -88,7 +88,7 @@ export class AccountController {
   /**
    * Subida tardía del comprobante desde el detalle logueado. Mismo
    * contrato que el guest: `multipart/form-data` con `file`, 5 MB,
-   * MIME imagen/PDF, solo bank_transfer/voucher.
+   * MIME imagen/PDF, solo bank_transfer.
    */
   @Post('payments/:paymentId/receipt')
   @UseInterceptors(

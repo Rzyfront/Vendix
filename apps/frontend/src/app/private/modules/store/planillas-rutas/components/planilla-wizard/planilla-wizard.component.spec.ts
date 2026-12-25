@@ -107,9 +107,12 @@ describe('PlanillaWizardComponent — paso 2 con remisiones paginadas', () => {
     component.onNotesPageChange(1);
     await render();
     expect(stopIds()).toEqual([2, 31]);
-    expect(host().querySelector('button[aria-pressed="true"]')?.textContent).toContain(
-      'REM-2',
-    );
+    // El segmentado de modo también usa aria-pressed: solo cuentan las remisiones.
+    const pressedNotes = Array.from(
+      host().querySelectorAll('button[aria-pressed="true"]'),
+    ).filter((b) => b.textContent?.includes('REM-'));
+    expect(pressedNotes.length).toBe(1);
+    expect(pressedNotes[0].textContent).toMatch(/REM-2(?!\d)/);
     // Quitarla desde la lista recalcula la secuencia de las paradas.
     component.toggleNote(2);
     expect(component.orderedStops()).toEqual([

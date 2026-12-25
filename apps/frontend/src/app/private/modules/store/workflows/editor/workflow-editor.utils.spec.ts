@@ -2,8 +2,12 @@ import { WorkflowAiDef, WorkflowDefinitionV1, WorkflowFieldDef, WorkflowStageDef
 import { validateWorkflowDefinition } from '../../../../../shared/workflows/contract/workflow-validator';
 import {
   aiNodeName,
+  buildCapabilityStagePair,
   conditionFieldOptions,
+  DEFAULT_AGENT_RULES,
+  defaultAgent,
   describeWait,
+  outcomeText,
   STAGE_TYPE_ICON,
   STAGE_TYPE_LABEL,
   retypeStage,
@@ -12,6 +16,7 @@ import {
   tabsForStage,
   withStagePositions,
 } from './workflow-editor.utils';
+import { OUTCOME_LABEL } from '../utils/workflow-labels.util';
 
 const fields: WorkflowFieldDef[] = [{ key: 'monto', type: 'money', label: 'Monto' }];
 
@@ -190,5 +195,103 @@ describe('workflow-editor.utils — nodos de IA (QUI-1094)', () => {
     expect(aiNodeName('extract')).toBe('Paso de IA');
     expect(aiNodeName('transcribe')).toBe('Transcripción');
     expect(aiNodeName('speak')).toBe('Voz');
+  });
+});
+
+describe('buildCapabilityStagePair (QUI-1225 · formulario → acción)', () => {
+  const draft = { fields: [] as WorkflowFieldDef[], stages: [] as WorkflowStageDef[] };
+
+  it('devuelve null para una capacidad desconocida', () => {
+    expect(buildCapabilityStagePair(draft, 'vendix.no.existe')).toBeNull();
+  });
+
+  it('crea una etapa de formulario (iniciador) y una automática con la acción mapeada a los campos', () => {
+    const pair = buildCapabilityStagePair(draft, 'vendix.expense.create')!;
+    const [form, auto] = pair.stages;
+    expect(pair.fields.map((f) => f.key)).toEqual(['amount', 'category_id', 'description', 'expense_date']);
+    expect(form.type).toBe('form');
+    expect(form.name).toBe('Crear gasto');
+    expect(form.assignee).toEqual({ kind: 'initiator' });
+    expect(form.form?.fields).toEqual(pair.fields.map((f) => f.key));
+    expect(form.transitions).toEqual([{ on: 'submit', to: auto.key }]);
+    expect(auto.type).toBe('automatic');
+    expect(auto.on_enter).toEqual([
+      {
+        action: 'vendix.expense.create',
+        map: {
+          amount: '{{fields.amount}}',
+          category_id: '{{fields.category_id}}',
+          description: '{{fields.description}}',
+          expense_date: '{{fields.expense_date}}',
+        },
+      },
+    ]);
+  });
+
+  it('no repite las llaves de campos ni de etapas que ya existen y el mapa apunta a las nuevas', () => {
+    const existing = {
+      fields: [{ key: 'amount', type: 'money', label: 'Monto' }] as WorkflowFieldDef[],
+      stages: [{ key: 'crear_gasto', name: 'x', type: 'end', outcome: 'completed' }] as WorkflowStageDef[],
+    };
+    const pair = buildCapabilityStagePair(existing, 'vendix.expense.create')!;
+    expect(pair.fields.map((f) => f.key)).toContain('amount_2');
+    expect(pair.fields.map((f) => f.key)).not.toContain('amount');
+    expect(pair.stages[0].key).toBe('crear_gasto_2');
+    const map = (pair.stages[1].on_enter![0] as { map: Record<string, unknown> }).map;
+    expect(map['amount']).toBe('{{fields.amount_2}}');
+    expect(new Set(pair.stages.map((s) => s.key)).size).toBe(2);
+  });
+
+  it('una capacidad con campos de tipo enumerado genera un campo select con sus opciones', () => {
+    const pair = buildCapabilityStagePair(draft, 'vendix.order.create')!;
+    expect(pair.stages.length).toBe(2);
+    expect(pair.fields.length).toBeGreaterThan(0);
+  });
+});
+
+describe('defaultAgent (QUI-1215 r2 H12 · reglas por defecto vs herramientas)', () => {
+  it('trae «Pasar el chat a una persona» que la IA usa sola, igual que la plantilla', () => {
+    expect(DEFAULT_AGENT_RULES).toContain('pasa el chat a una persona');
+    expect(defaultAgent().tools).toEqual([{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }]);
+  });
+
+  it('cada llamada entrega una lista nueva (editar una no cambia la otra)', () => {
+    expect(defaultAgent().tools).not.toBe(defaultAgent().tools);
+  });
+
+  it('el validador acepta el nodo por defecto con su herramienta', () => {
+    const result = validateWorkflowDefinition({
+      schema: 'vendix.workflow/v1',
+      key: 'wa',
+      name: 'WA',
+      fields: [],
+      triggers: [{ kind: 'event', event: 'whatsapp.message_received' }],
+      stages: [
+        {
+          key: 'responder',
+          name: 'Responder con IA',
+          type: 'ai_agent',
+          start: true,
+          agent: defaultAgent(),
+          transitions: [{ on: 'replied', to: 'fin' }],
+        },
+        { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' },
+      ],
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.valid).toBeTrue();
+  });
+});
+
+describe('outcomeText (r4 H11)', () => {
+  it('reads every shared outcome from OUTCOME_LABEL, keeping only the editor wording of auto/joined', () => {
+    for (const [outcome, label] of Object.entries(OUTCOME_LABEL)) {
+      if (outcome === 'joined') continue;
+      expect(outcomeText(outcome)).withContext(outcome).toBe(label);
+    }
+    expect(outcomeText('joined')).toBe('Ramas unidas');
+    expect(outcomeText('auto')).toBe('Automática');
+    expect(outcomeText('replied')).toBe('Respondió');
+    expect(outcomeText('unknown_outcome')).toBe('unknown_outcome');
   });
 });

@@ -1,0 +1,40 @@
+<!-- Rótulos de columna: solo con ancho de tabla; cada línea ya se lee sola. -->
+<div class="head" aria-hidden="true">
+  <span>Producto</span>
+  <span class="head__center">Estado</span>
+  <span class="head__end">Total</span>
+  @if (showActions()) {
+    <span class="head__end">Acciones</span>
+  }
+</div>
+@for (group of groups(); track group.key) {
+  <section class="group" [attr.data-group]="group.key">
+    <div class="group__header">
+      <h4 class="group__heading">
+        <button
+          type="button"
+          class="group__toggle"
+          [attr.aria-expanded]="group.open"
+          (click)="toggle(group.key)"
+        >
+          <span class="group__dot" aria-hidden="true"></span>
+          <span class="group__title">{{ group.title }}</span>
+          <span class="group__count">{{ group.items.length }}</span>
+          <app-icon name="chevron-down" [size]="16" class="group__chevron" [class.is-closed]="!group.open"></app-icon>
+        </button>
+      </h4>
+      @if (actionTemplate(); as tpl) {
+        <ng-container [ngTemplateOutlet]="tpl" [ngTemplateOutletContext]="{ $implicit: group.key }" />
+      }
+    </div>
+    @if (group.open) {
+      <ul class="group__list" role="list">
+        @for (entry of group.items; track entry.id) {
+          <li [attr.data-line-id]="entry.id">
+            <ng-container [ngTemplateOutlet]="lineTemplate()" [ngTemplateOutletContext]="{ $implicit: entry.item }" />
+          </li>
+        }
+      </ul>
+    }
+  </section>
+}

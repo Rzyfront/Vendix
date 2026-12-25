@@ -30,33 +30,6 @@ export const IMPORT_CLEANUP_EXPIRABLE_STATUSES: readonly ImportRunStatus[] = [
 export const IMPORT_CLEANUP_RECONCILED_NEEDS_INPUT_REASONS: readonly NeedsInputReason[] = ['approval'];
 
 /**
- * Runs the user cancelled before loading: their staging goes once the
- * unconfirmed life (counted from `created_at`) is over. An `expired` run
- * loses its staging on the next sweep (it can no longer be confirmed).
- */
-export const IMPORT_CLEANUP_CANCELLED_STATUSES: readonly ImportRunStatus[] = [
-  'cancelled',
-];
-
-/**
- * Runs that went through a load: their staging is kept for the undo window
- * after `UNDO_WINDOW_ANCHOR` of the run and then goes. `applying` and
- * `reverting` are never touched.
- */
-export const IMPORT_CLEANUP_FINISHED_STATUSES: readonly ImportRunStatus[] = [
-  'completed',
-  'partial',
-  'failed',
-  'reverted',
-];
-
-/** Runs whose undo data (`before`, `receipt`) is never cleared while in them. */
-export const IMPORT_CLEANUP_BUSY_STATUSES: readonly ImportRunStatus[] = [
-  'applying',
-  'reverting',
-];
-
-/**
  * Legacy temp prefixes written by the pre-gateway importers and scanners
  * with no deletion of their own (§1 «Lo que ya existe»). Every object under
  * them is transient: the job that reads it runs within the hour.
@@ -252,6 +225,20 @@ export const IMPORT_S3_PURGE_MAX_PAGES = 20;
  * thousands of `pages/` must not cost thousands of sequential round trips.
  */
 export const IMPORT_S3_PURGE_CONCURRENCY = 10;
+
+// ─── Kept originals (D21, §18.2, u6-01) ─────────────────────────────────────
+
+/** Sources read per sweep to find copies of runs that ended without loading. */
+export const IMPORT_ARCHIVE_RELEASE_BATCH = 200;
+
+/**
+ * An unverified copy (`archive_key` without `archived_at`) of a run that
+ * ended less than this ago may still be being written by its confirmation.
+ */
+export const IMPORT_ARCHIVE_UNVERIFIED_GRACE_MINUTES = 15;
+
+/** Hours after the end of the run from which a failed release alerts (hourly retries before). */
+export const IMPORT_ARCHIVE_RELEASE_ALERT_HOURS = 5;
 
 /**
  * Hours after the end of a load whose chat attachment is still undecided

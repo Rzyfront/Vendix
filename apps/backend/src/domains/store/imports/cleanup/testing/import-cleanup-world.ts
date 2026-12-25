@@ -2,6 +2,7 @@
 import { VexiAttachmentsService } from '../../../vexi/vexi-attachments.service';
 import { importRunS3Prefix, importSourceS3Key } from '../../contracts/imports-contract';
 import { ImportCleanupService } from '../import-cleanup.service';
+import { ImportSourceArchiveReleaseService } from '../import-source-archive-release.service';
 import { ImportSourceDisposalService } from '../import-source-disposal.service';
 import { MemoryImportDb, MemoryVersionedS3 } from './import-cleanup-memory.double';
 
@@ -38,7 +39,11 @@ export function buildWorld(now: Date) {
     alerts as any,
   );
   (disposal as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
-  const cleanup = new ImportCleanupService(mem.prisma(), s3 as any, disposal);
+  const archives = new ImportSourceArchiveReleaseService(mem.prisma(), s3 as any, alerts as any);
+  (archives as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  // Its SQL has its own spec on Postgres (`import-retention.service.spec.ts`).
+  const retention = { sweep: jest.fn(async () => ({ errors: [] })) };
+  const cleanup = new ImportCleanupService(mem.prisma(), s3 as any, disposal, archives, retention as any);
   (cleanup as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
   function run(tenant: Tenant, status: string, extra: Record<string, unknown> = {}) {

@@ -195,6 +195,7 @@ export class VexiFacade {
         summary: result.receipt.summary,
         audioBase64: applied ? result.receipt.audio_base64 : undefined,
         contentType: result.receipt.content_type,
+        voiceNotice: result.receipt.voice_notice?.message,
         conversationId: result.context.conversation_id,
         confirmationToken: result.confirmationToken,
         domain: proposal.preview?.domain,

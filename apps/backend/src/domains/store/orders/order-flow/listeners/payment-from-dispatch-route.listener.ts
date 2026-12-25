@@ -23,6 +23,8 @@ interface PaymentReceivedEvent {
   payment_method?: string;
   /** `[{ code: 'retefuente'|'reteiva'|'reteica', amount }]` from the route. */
   withholding_breakdown?: Array<{ code: string; amount: number }>;
+  /** Who settled the stop. */
+  user_id?: number | null;
 }
 
 /**
@@ -97,6 +99,7 @@ export class PaymentFromDispatchRouteListener {
           currency: event.currency,
           paymentMethod: event.payment_method,
           withholdingBreakdown: event.withholding_breakdown,
+          collectedByUserId: event.user_id ?? null,
         }),
       );
     } catch (error) {
@@ -125,6 +128,8 @@ export class PaymentFromDispatchRouteListener {
     currency?: string;
     paymentMethod?: string;
     withholdingBreakdown?: Array<{ code: string; amount: number }>;
+    /** QUI-1284 — quien liquidó la parada. */
+    collectedByUserId?: number | null;
   }): Promise<void> {
     // Fold the route's `[{code, amount}]` into the typed object. Only credit
     // sales consume it (see `applyDispatchCodPayment`); COD ignores it.
@@ -151,6 +156,7 @@ export class PaymentFromDispatchRouteListener {
       correlationKey: `dispatch_route_stop:${input.stopId}`,
       currency: input.currency,
       paymentMethod: input.paymentMethod,
+      collectedByUserId: input.collectedByUserId,
       ...(withholdingAmount > 0
         ? { withholdingAmount, withholdingBreakdown: breakdown }
         : {}),

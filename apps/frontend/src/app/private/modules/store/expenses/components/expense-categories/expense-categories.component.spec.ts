@@ -1,9 +1,15 @@
-import { ElementRef, provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Store } from '@ngrx/store';
 import { provideMockStore } from '@ngrx/store/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
 import { Action } from '@ngrx/store';
+import { By } from '@angular/platform-browser';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
+import { ItemListComponent, TableComponent } from '../../../../../../shared/components/index';
+import { accountDisplayColors, RED } from '../../../../../../shared/testing/account-display-colors';
 import { Subject, of } from 'rxjs';
 import { AccountMappingDefaultsService } from '../../../../../../shared/services/account-mapping-defaults.service';
 
@@ -20,12 +26,18 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
  * opcional; vacía, viaja como null (la categoría vuelve al mapeo por defecto).
  */
 describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', () => {
-  function setup(status?: string) {
+  function setup(status?: string, rendered: ExpenseCategory[] | null = null) {
     const actions$ = new Subject<Action>();
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         provideMockActions(() => actions$),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: TenantFacade,
+          useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null },
+        },
         {
           provide: AccountMappingDefaultsService,
           useValue: {
@@ -43,19 +55,21 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
         },
         provideMockStore({
           selectors: [
-            { selector: selectExpenseCategories, value: [] },
+            { selector: selectExpenseCategories, value: rendered ?? [] },
             { selector: selectExpenseCategoriesLoading, value: false },
           ],
         }),
       ],
     });
-    TestBed.overrideComponent(ExpenseCategoriesComponent, {
-      set: { template: '', imports: [] },
-    });
+    if (!rendered) {
+      TestBed.overrideComponent(ExpenseCategoriesComponent, {
+        set: { template: '', imports: [] },
+      });
+    }
     const fixture = TestBed.createComponent(ExpenseCategoriesComponent);
     const store = TestBed.inject(Store);
     const dispatch = spyOn(store, 'dispatch');
-    return { component: fixture.componentInstance, dispatch, actions$ };
+    return { component: fixture.componentInstance, dispatch, actions$, fixture };
   }
 
   it('crear envía la cuenta elegida', () => {
@@ -172,15 +186,15 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
   });
 
   it('L49: al editar, el formulario se lleva a la vista y recibe foco', () => {
-    const { component } = setup();
-    const focus = jasmine.createSpy('focus');
-    const scrollIntoView = jasmine.createSpy('scrollIntoView');
-    component.formCard = {
-      nativeElement: { scrollIntoView, querySelector: () => ({ focus }) },
-    } as unknown as ElementRef<HTMLElement>;
+    const { component, fixture } = setup(undefined, [row]);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    const scrollIntoView = spyOn(HTMLElement.prototype, 'scrollIntoView');
+    const focus = spyOn(HTMLElement.prototype, 'focus');
     component.editCategory(row);
-    expect(scrollIntoView).toHaveBeenCalled();
-    expect(focus).toHaveBeenCalled();
+    const card = scrollIntoView.calls.mostRecent().object as HTMLElement;
+    expect(card.textContent).toContain('Nueva categoría');
+    expect(card.contains(focus.calls.mostRecent().object as HTMLElement)).toBeTrue();
   });
 
   it('R4: con el mapeo bloqueado el selector no hereda cuenta y el formulario avisa', () => {
@@ -188,4 +202,30 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
     expect(component.defaultAccount()).toBeNull();
     expect(component.defaultAccountProblem()).toContain('La cuenta por defecto no sirve');
   });
+
+  /** QUI-1246 — rojo real (color calculado), en tabla y en tarjeta, solo si la cuenta no sirve. */
+  for (const [view, type] of [['tabla', TableComponent], ['tarjeta', ItemListComponent]] as const) {
+    const list = [row, { ...row, id: 5, name: 'Papelería', account_code: null } as ExpenseCategory];
+    const render = (status?: string) => {
+      const { fixture } = setup(status, list);
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      return accountDisplayColors(fixture, By.directive(type));
+    };
+    const colorOf = (colors: Record<string, string>, start: string) =>
+      colors[Object.keys(colors).find((k) => k.startsWith(start)) ?? ''];
+
+    it(`QUI-1246: en la ${view}, rojo solo en la categoría que usa una cuenta por defecto que no sirve`, async () => {
+      const colors = await render('inactive');
+      expect(colorOf(colors, 'Por defecto: no sirve')).toBe(RED);
+      expect(colorOf(colors, '512005')).toBeDefined();
+      expect(colorOf(colors, '512005')).not.toBe(RED);
+    });
+
+    it(`QUI-1246: en la ${view}, con cuenta por defecto válida nada cambia de color`, async () => {
+      const colors = await render('ok');
+      expect(colorOf(colors, 'Por defecto: 519595')).toBeDefined();
+      expect(colorOf(colors, 'Por defecto: 519595')).toBe(colorOf(colors, '512005'));
+    });
+  }
 });

@@ -1,4 +1,5 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '@common/errors';
 import { BadRequestException } from '@nestjs/common';
 import { TaxDeclarationDraftService } from './tax-declaration-draft.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
@@ -60,6 +61,8 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       orders: { findMany: jest.fn().mockResolvedValue([]) },
+      accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
+      accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
       withholding_calculations: { findMany: jest.fn().mockResolvedValue([]) },
       stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }]) },
@@ -858,7 +861,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
   it('puts a sale without an electronic document into the bimester of its own date, not the entry date (art. 429 ET)', async () => {
     const { service, prisma } = createService();
     prisma.invoices.findMany.mockResolvedValue([]);
-    prisma.orders.findMany.mockResolvedValue([
+    prisma.orders.findMany.mockImplementation(async ({ where }: any) => where.AND || where.state === 'refunded' ? [] : [
       {
         id: 4001, order_number: 'POS-0001', state: 'finished',
         completed_at: new Date('2026-02-28T15:00:00.000Z'), placed_at: null, created_at: new Date('2026-03-01T01:00:00.000Z'),
@@ -866,7 +869,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         order_items: [{ id: 1, total_price: 1190, order_item_taxes: [{ id: 5, tax_type: 'iva', tax_rate: 0.19, tax_amount: 190, is_inclusive: true }] }],
         refunds: [],
       },
-    ] as any);
+    ]);
     const preview = await service.preview(context, {
       declaration_type: 'vat', period_year: 2026, period_month: 2, periodicity: 'bimonthly',
     });
@@ -878,6 +881,429 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     expect(preview.lines).toContainEqual(expect.objectContaining({
       line_type: 'vat_generated', source_type: 'order', tax_amount: 190, description: 'Venta sin documento electrónico POS-0001',
     }));
+  });
+
+  describe('QUI-1361: venta sin documento electrónico y su devolución', () => {
+    type Sale = { state: string; completed_at: Date | null; placed_at: Date | null; created_at: Date };
+    const sale = (state: string, date: string): Sale => ({ state, completed_at: new Date(date), placed_at: null, created_at: new Date(date) });
+
+    /** Evalúa los filtros reales de la consulta (los operadores que usa el borrador). */
+    const matches = (row: any, where: any): boolean => Object.entries(where ?? {}).every(([key, cond]: [string, any]) => {
+      if (key === 'AND') return cond.every((part: any) => matches(row, part));
+      if (key === 'OR') return cond.some((part: any) => matches(row, part));
+      const value = row[key];
+      if (cond === null || typeof cond !== 'object') return (value ?? null) === cond;
+      if ('some' in cond) return value.some((item: any) => matches(item, cond.some));
+      if ('none' in cond) return !value.some((item: any) => matches(item, cond.none));
+      if (['in', 'notIn', 'gte', 'gt', 'lt'].some((op) => op in cond)) {
+        return value != null && (!cond.in || cond.in.includes(value)) && !(cond.notIn ?? []).includes(value) &&
+          !(cond.gte && value < cond.gte) && !(cond.lt && value >= cond.lt) && !('gt' in cond && value <= cond.gt);
+      }
+      return matches(value ?? {}, cond);
+    });
+    /** Las relaciones con filtro propio en `select` también lo respetan. */
+    const project = (row: any, select: any) => {
+      const out = { ...row };
+      for (const [key, value] of Object.entries<any>(select)) {
+        if (Array.isArray(out[key]) && value?.where) out[key] = out[key].filter((item: any) => matches(item, value.where));
+        if (key === 'orders') out.orders = project(row.orders, value.select);
+      }
+      return out;
+    };
+    type RefundInput = {
+      date: string; tax: number; base?: number; items?: any[]; created?: string;
+      state?: string; shipping?: number; amount?: number;
+    };
+
+    /** Borrador del bimestre que termina en `period_month` para una sola venta y sus devoluciones. */
+    const previewOf = async (order: any, refunds: RefundInput[], period_month = 2, setup?: (prisma: any) => void) => {
+      const { service, prisma } = createService();
+      prisma.invoices.findMany.mockResolvedValue([]);
+      const row: any = {
+        id: 71, order_number: 'POS-71', customer_alias: null, store_id: context.store_id,
+        stores: { organization_id: context.organization_id }, payment_form: '1', invoices: [], order_events: [],
+        internal_notes: null, grand_total: 119000,
+        shipping_cost: 0, shipping_tax_type: null, shipping_tax_rate: null, shipping_tax_amount: 0,
+        order_items: [{ cancelled_at: null, order_item_taxes: [{ tax_type: 'iva', tax_rate: 0.19, tax_amount: 19000 }] }],
+        ...order,
+      };
+      row.refunds = refunds.map((refund, i) => ({
+        id: 900 + i, order_id: 71, state: refund.state ?? 'completed', created_at: new Date(refund.created ?? refund.date),
+        processed_at: (refund.state ?? 'completed') === 'completed' ? new Date(refund.date) : null,
+        tax_refund: refund.tax, subtotal_refund: refund.base ?? refund.tax / 0.19, refund_items: refund.items ?? [],
+        shipping_refund: refund.shipping ?? 0,
+        amount: refund.amount ?? (refund.base ?? refund.tax / 0.19) + refund.tax + (refund.shipping ?? 0),
+      }));
+      prisma.orders.findMany.mockImplementation(async ({ where, select }: any) =>
+        matches(row, where) ? [project(row, select)] : []);
+      prisma.refunds.findMany.mockImplementation(async ({ where, select }: any) =>
+        row.refunds.map((refund: any) => ({ ...refund, orders: row }))
+          .filter((refund: any) => matches(refund, where)).map((refund: any) => project(refund, select)));
+      setup?.(prisma);
+      return service.preview(context, {
+        declaration_type: 'vat', period_year: 2026, period_month, periodicity: 'bimonthly',
+      });
+    };
+    const draft = (order: any, refunds: RefundInput[], lines?: any[]) =>
+      previewOf({ ...order, ...(lines ? { order_items: lines } : {}) }, refunds);
+    type Step = [from: string, to: string, date: string];
+    /** IVA generado en ene-feb, mar-abr, may-jun y jul-ago, según el historial de la orden. */
+    const byPeriod = async (steps: Step[], input: {
+      refunds?: RefundInput[]; writtenOff?: string; completed?: string; order?: Record<string, unknown>;
+    } = {}) => {
+      const order = {
+        payment_form: '2', state: steps.at(-1)![1],
+        completed_at: input.completed ? new Date(input.completed) : null, placed_at: new Date('2026-02-10'), created_at: new Date('2026-02-10'),
+        internal_notes: JSON.stringify({ _flow_metadata: { previous_state: steps.filter(([, to]) => to === 'cancelled').at(-1)?.[0] } }),
+        order_events: steps.map(([from_state, to_state, date]) => ({ from_state, to_state, created_at: new Date(date) })),
+        ...input.order,
+      };
+      const taxes: number[] = [];
+      for (const period_month of [2, 4, 6, 8]) {
+        const preview = await previewOf(order, input.refunds ?? [], period_month, (prisma) => {
+          if (!input.writtenOff) return;
+          prisma.accounts_receivable.findMany.mockResolvedValue([{ id: 90, source_id: 71, organization_id: 1 }]);
+          prisma.accounting_entries.findFirst.mockResolvedValue({ created_at: new Date(input.writtenOff) });
+        });
+        taxes.push(Number(preview.totals.generated_tax_amount));
+      }
+      return taxes;
+    };
+    const taxes = (preview: any) => preview.lines.map((line: any) => [line.source_type, line.tax_amount]);
+
+    it.each(['refunded', 'cancelled'])('venta %s y devuelta en el mismo período: el IVA queda en cero', async (state) => {
+      const preview = await draft(sale(state, '2026-02-10'), [{ date: '2026-02-12', tax: 19000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(0);
+      expect(preview.totals.taxable_base_amount ?? 0).toBe(0);
+      expect(taxes(preview)).toEqual([]);
+    });
+
+    it('si la venta es de otro período, la devolución sí resta en el suyo', async () => {
+      const preview = await draft(sale('refunded', '2025-12-20'), [{ date: '2026-02-12', tax: 19000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(-19000);
+      expect(taxes(preview)).toEqual([['refund', -19000]]);
+    });
+
+    it('una devolución parcial del mismo período resta solo su parte', async () => {
+      const preview = await draft(sale('finished', '2026-02-10'), [{ date: '2026-02-12', tax: 5000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(14000);
+    });
+
+    it('venta de este período devuelta en el siguiente: aquí sigue causando su IVA', async () => {
+      const preview = await draft(sale('refunded', '2026-02-10'), [{ date: '2026-03-05', tax: 19000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(19000);
+      expect(taxes(preview)).toEqual([['order', 19000]]);
+    });
+
+    it('devuelta por partes en dos períodos: aquí queda solo lo que se resta después', async () => {
+      const preview = await draft(sale('refunded', '2026-02-10'), [
+        { date: '2026-02-12', tax: 7000 }, { date: '2026-03-05', tax: 12000 },
+      ]);
+      expect(preview.totals.generated_tax_amount).toBe(12000);
+    });
+
+    describe('venta cancelada: solo cuenta si alguna vez se reconoció', () => {
+      const cancelled = (date: string, previous_state: string, order_events: any[] = []) => ({
+        ...sale('cancelled', date), order_events,
+        internal_notes: JSON.stringify({ _flow_metadata: { previous_state } }),
+      });
+
+      it.each([
+        ['de un período anterior', '2025-12-20', '2026-02-12'],
+        ['cancelada en el siguiente', '2026-02-10', '2026-03-05'],
+      ])('nunca salió de pendiente de pago, %s: no suma ni resta', async (_case, sold, returned) => {
+        const preview = await draft(cancelled(sold, 'pending_payment'), [{ date: returned, tax: 6386.55 }]);
+        expect(preview.totals.generated_tax_amount).toBe(0);
+        expect(taxes(preview)).toEqual([]);
+      });
+
+      it.each([
+        ['se canceló ya en proceso', 'processing', []],
+        ['estuvo en proceso antes de volver a pendiente', 'pending_payment', [{ from_state: 'processing', to_state: 'pending_payment', created_at: new Date('2025-12-21') }]],
+      ])('%s: la devolución resta en su período', async (_case, previous, events) => {
+        const preview = await draft(cancelled('2025-12-20', previous, events), [{ date: '2026-02-12', tax: 19000 }]);
+        expect(preview.totals.generated_tax_amount).toBe(-19000);
+      });
+    });
+
+    describe('venta a crédito cancelada en otro período: también cuenta lo que nunca se cobró', () => {
+      const credit = async (input: {
+        sold: string; cancelled: string | null; refunds?: RefundInput[]; from?: string; writtenOff?: boolean;
+      }) => {
+        const from = input.from ?? 'processing';
+        const preview = await previewOf({
+          ...sale('cancelled', input.sold), payment_form: '2',
+          internal_notes: JSON.stringify({ _flow_metadata: { previous_state: from } }),
+          order_events: input.cancelled ? [{ from_state: from, to_state: 'cancelled', created_at: new Date(input.cancelled) }] : [],
+        }, input.refunds ?? [], 2, (prisma) => {
+          prisma.accounts_receivable.findMany.mockResolvedValue(input.writtenOff ? [{ source_id: 71 }] : []);
+        });
+        return preview.totals;
+      };
+
+      it('vendida antes y cancelada aquí sin abonos: resta los 19.000', async () => {
+        expect(await credit({ sold: '2025-12-20', cancelled: '2026-02-12' })).toMatchObject({
+          generated_tax_amount: -19000, taxable_base_amount: -100000,
+        });
+      });
+
+      it('con 40.000 devueltos: la devolución y lo no cobrado suman 19.000, no más', async () => {
+        const totals = await credit({ sold: '2025-12-20', cancelled: '2026-02-12', refunds: [{ date: '2026-02-12', tax: 6386.55 }] });
+        expect(totals.generated_tax_amount).toBe(-19000);
+      });
+
+      it('una devolución que se completa después resta en su propio período', async () => {
+        const totals = await credit({ sold: '2025-12-20', cancelled: '2026-02-12', refunds: [{ date: '2026-03-12', tax: 6386.55 }] });
+        expect(totals.generated_tax_amount).toBe(-12613.45);
+      });
+
+      it.each([
+        ['sin abonos', [], 19000],
+        ['con una parte devuelta después', [{ date: '2026-03-05', tax: 6386.55 }], 19000],
+        ['con una parte devuelta aquí', [{ date: '2026-02-20', tax: 7000 }], 12000],
+      ])('vendida aquí y cancelada después, %s: aquí conserva su IVA', async (_case, refunds, expected) => {
+        const totals = await credit({ sold: '2026-02-10', cancelled: '2026-03-05', refunds });
+        expect(totals.generated_tax_amount).toBe(expected);
+      });
+
+      it.each([
+        ['vendida y cancelada aquí', { sold: '2026-02-10', cancelled: '2026-02-12' }],
+        ['nunca reconocida', { sold: '2025-12-20', cancelled: '2026-02-12', from: 'pending_payment' }],
+        ['castigada en cartera', { sold: '2025-12-20', cancelled: '2026-02-12', writtenOff: true }],
+        ['sin fecha de cancelación', { sold: '2025-12-20', cancelled: null }],
+      ])('%s: no suma ni resta', async (_case, input) => {
+        expect((await credit(input)).generated_tax_amount).toBe(0);
+      });
+    });
+
+    describe('venta a crédito cancelada y reactivada: su IVA vuelve en el período en que vuelve a contar', () => {
+      const SOLD: Step = ['pending_payment', 'processing', '2026-02-10'];
+      const CANCELLED: Step = ['processing', 'cancelled', '2026-03-10'];
+      const REACTIVATED: Step = ['cancelled', 'processing', '2026-05-10'];
+      const AGAIN: Step = ['processing', 'cancelled', '2026-07-10'];
+
+      it.each<[string, Step[], number[]]>([
+        ['vendida', [SOLD], [19000, 0, 0, 0]],
+        ['cancelada', [SOLD, CANCELLED], [19000, -19000, 0, 0]],
+        ['reactivada', [SOLD, CANCELLED, REACTIVATED], [19000, -19000, 19000, 0]],
+        ['cancelada otra vez', [SOLD, CANCELLED, REACTIVATED, AGAIN], [19000, -19000, 19000, -19000]],
+      ])('en cuatro períodos, %s', async (_case, steps, expected) => {
+        expect(await byPeriod(steps)).toEqual(expected);
+      });
+
+      it('cancelada en el período de la venta: suma solo donde se reactiva', async () => {
+        const steps: Step[] = [SOLD, ['processing', 'cancelled', '2026-02-20'], REACTIVATED];
+        expect(await byPeriod(steps)).toEqual([0, 0, 19000, 0]);
+        expect(await byPeriod([...steps, AGAIN])).toEqual([0, 0, 19000, -19000]);
+      });
+
+      it('cancelada y reactivada en el mismo período: no cambia nada', async () => {
+        expect(await byPeriod([SOLD, CANCELLED, ['cancelled', 'processing', '2026-03-12']])).toEqual([19000, 0, 0, 0]);
+      });
+
+      it('lo devuelto al cancelar no vuelve, y cada devolución resta una sola vez', async () => {
+        const first = { date: '2026-03-10', tax: 6386.55 };
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED], { refunds: [first] })).toEqual([19000, -19000, 12613.45, 0]);
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED, AGAIN], { refunds: [first, { date: '2026-07-10', tax: 1596.64 }] }))
+          .toEqual([19000, -19000, 12613.45, -12613.45]);
+      });
+
+      it('reactivada en «pendiente de pago»: vuelve cuando pasa a «procesando»', async () => {
+        const pending: Step[] = [SOLD, CANCELLED, ['cancelled', 'pending_payment', '2026-05-10']];
+        expect(await byPeriod(pending)).toEqual([19000, -19000, 0, 0]);
+        expect(await byPeriod([...pending, ['pending_payment', 'processing', '2026-07-10']])).toEqual([19000, -19000, 0, 19000]);
+        // Cancelada otra vez sin haber vuelto a contar: no resta dos veces.
+        expect(await byPeriod([...pending, ['pending_payment', 'cancelled', '2026-07-10']])).toEqual([19000, -19000, 0, 0]);
+      });
+
+      it('cancelada antes de contar: la reactivación no suma nada aparte de la venta', async () => {
+        expect(await byPeriod([['pending_payment', 'cancelled', '2026-03-10'], REACTIVATED])).toEqual([19000, 0, 0, 0]);
+      });
+
+      it('completada después de reactivarla: cuenta una vez, en la fecha nueva de la venta', async () => {
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED, ['processing', 'finished', '2026-05-12']], { completed: '2026-05-12' }))
+          .toEqual([0, 0, 19000, 0]);
+      });
+
+      it('castigada: solo cuentan la cancelación y la reactivación anteriores al castigo', async () => {
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED], { writtenOff: '2026-06-01' })).toEqual([19000, -19000, 19000, 0]);
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED], { writtenOff: '2026-03-01' })).toEqual([19000, 0, 0, 0]);
+      });
+    });
+
+    describe('reembolso en proceso: el período de la venta no queda corto', () => {
+      const SOLD: Step = ['pending_payment', 'processing', '2026-02-10'];
+      const CANCELLED: Step = ['processing', 'cancelled', '2026-03-10'];
+      const part = { date: '2026-03-10', tax: 6386.55 };
+
+      it.each<[string, RefundInput, number[]]>([
+        ['en proceso', { ...part, state: 'processing' }, [19000, -12613.45, 0, 0]],
+        ['por aprobar', { ...part, state: 'pending_approval' }, [19000, -12613.45, 0, 0]],
+        ['completado en el período de la cancelación', part, [19000, -19000, 0, 0]],
+        ['completado en otro período', { ...part, date: '2026-05-05', created: '2026-03-10' }, [19000, -12613.45, -6386.55, 0]],
+        ['fallido', { ...part, state: 'failed' }, [19000, -19000, 0, 0]],
+        ['anulado', { ...part, state: 'cancelled' }, [19000, -19000, 0, 0]],
+      ])('crédito de 119.000 con 40.000 por devolver, %s', async (_case, refund, expected) => {
+        expect(await byPeriod([SOLD, CANCELLED], { refunds: [refund] })).toEqual(expected);
+      });
+
+      it('vendido y cancelado en el mismo período: conserva solo lo que falta por devolver', async () => {
+        const steps: Step[] = [SOLD, ['processing', 'cancelled', '2026-02-20']];
+        const refund = { date: '2026-02-20', tax: 6386.55 };
+        expect(await byPeriod(steps, { refunds: [{ ...refund, state: 'processing' }] })).toEqual([6386.55, 0, 0, 0]);
+        expect(await byPeriod(steps, { refunds: [refund] })).toEqual([0, 0, 0, 0]);
+        expect(await byPeriod(steps, { refunds: [{ ...refund, date: '2026-03-02' }] })).toEqual([6386.55, -6386.55, 0, 0]);
+      });
+
+      it('una venta activa no cuenta dos veces lo que está por devolver', async () => {
+        const preview = await draft(sale('finished', '2026-02-10'), [{ date: '2026-02-12', tax: 5000, state: 'processing' }]);
+        expect(preview.totals.generated_tax_amount).toBe(19000);
+      });
+
+      it('una venta que nunca se contó no aparece por su devolución', async () => {
+        const preview = await draft(sale('pending_payment', '2026-02-10'), [{ date: '2026-02-12', tax: 5000, state: 'processing' }]);
+        expect(taxes(preview)).toEqual([]);
+      });
+
+      it('devuelta en parte antes de la fecha final de la venta: el neto de todos los períodos es cero', async () => {
+        expect(await byPeriod([SOLD, ['processing', 'finished', '2026-03-05'], ['finished', 'refunded', '2026-03-10']], {
+          completed: '2026-03-05',
+          refunds: [{ date: '2026-02-15', tax: 7000 }, { date: '2026-03-10', tax: 12000 }],
+        })).toEqual([-7000, 7000, 0, 0]);
+      });
+
+      it('dos reembolsos en períodos distintos: cada uno resta en el suyo', async () => {
+        expect(await byPeriod([SOLD, CANCELLED], {
+          refunds: [part, { date: '2026-05-05', created: '2026-03-10', tax: 3193.28 }],
+        })).toEqual([19000, -15806.72, -3193.28, 0]);
+      });
+    });
+
+    describe('venta de contado cancelada sin cobrar', () => {
+      const SOLD: Step = ['pending_payment', 'processing', '2026-02-10'];
+      const CANCELLED: Step = ['processing', 'cancelled', '2026-03-10'];
+      const cash = { order: { payment_form: '1' } };
+
+      it('en un período posterior: resta donde se cancela y se conserva donde se vendió', async () => {
+        expect(await byPeriod([SOLD, CANCELLED], cash)).toEqual([19000, -19000, 0, 0]);
+      });
+
+      it('en el mismo período: cero', async () => {
+        expect(await byPeriod([SOLD, ['processing', 'cancelled', '2026-02-20']], cash)).toEqual([0, 0, 0, 0]);
+      });
+
+      it('reactivada y vuelta a cancelar: cada paso cuenta una vez', async () => {
+        const steps: Step[] = [SOLD, CANCELLED, ['cancelled', 'processing', '2026-05-10']];
+        expect(await byPeriod(steps, cash)).toEqual([19000, -19000, 19000, 0]);
+        expect(await byPeriod([...steps, ['processing', 'cancelled', '2026-07-10']], cash)).toEqual([19000, -19000, 19000, -19000]);
+      });
+
+      it('nunca salió de «pendiente de pago»: no suma ni resta', async () => {
+        expect(await byPeriod([['pending_payment', 'cancelled', '2026-03-10']], cash)).toEqual([0, 0, 0, 0]);
+      });
+
+      it('cobrada y devuelta al cancelar: no resta dos veces', async () => {
+        expect(await byPeriod([SOLD, CANCELLED], { ...cash, refunds: [{ date: '2026-03-10', tax: 19000 }] })).toEqual([19000, -19000, 0, 0]);
+      });
+
+      it('con factura electrónica vigente: no entra aquí', async () => {
+        const invoices = [{ status: 'accepted', dian_status: 'accepted' }];
+        expect(await byPeriod([SOLD, CANCELLED], { order: { payment_form: '1', invoices } })).toEqual([0, 0, 0, 0]);
+      });
+    });
+
+    describe('con envío gravado (11.900, IVA 1.900)', () => {
+      const shipping = {
+        shipping_cost: 11900, shipping_tax_type: 'iva', shipping_tax_rate: 0.19, shipping_tax_amount: 1900, grand_total: 130900,
+      };
+      const SOLD: Step = ['pending_payment', 'processing', '2026-02-10'];
+      const REFUNDED: Step = ['finished', 'refunded', '2026-03-10'];
+      const cash = { order: { payment_form: '1', ...shipping } };
+
+      it.each<[string, RefundInput[], number[]]>([
+        ['con su envío', [{ date: '2026-03-10', tax: 19000, shipping: 11900 }], [20900, -20900, 0, 0]],
+        ['con su envío, en el mismo período', [{ date: '2026-02-20', tax: 19000, shipping: 11900 }], [0, 0, 0, 0]],
+        ['sin devolver el envío', [{ date: '2026-03-10', tax: 19000 }], [20900, -19000, 0, 0]],
+        ['sin devolver el envío, en el mismo período', [{ date: '2026-02-20', tax: 19000 }], [1900, 0, 0, 0]],
+        ['en dos partes y dos períodos', [
+          { date: '2026-03-10', tax: 9500, shipping: 5950 }, { date: '2026-05-10', tax: 9500, shipping: 5950 },
+        ], [20900, -10450, -10450, 0]],
+      ])('devuelta %s', async (_case, refunds, expected) => {
+        expect(await byPeriod([SOLD, REFUNDED], { ...cash, refunds })).toEqual(expected);
+      });
+
+      it('devuelta toda la plata sin detalle del envío: no inventa un envío conservado', async () => {
+        const refunds = [{ date: '2026-02-20', tax: 0, base: 0, amount: 130900 }];
+        expect(await byPeriod([SOLD, REFUNDED], { ...cash, refunds })).toEqual([0, 0, 0, 0]);
+      });
+
+      it('el IVA del envío entra con su base', async () => {
+        const preview = await previewOf({ ...sale('finished', '2025-12-20'), ...shipping }, [{ date: '2026-02-12', tax: 19000, shipping: 11900 }]);
+        expect(preview.totals).toMatchObject({ generated_tax_amount: -20900, taxable_base_amount: -110000 });
+      });
+
+      it('tres partes cierran al centavo con el IVA del envío', async () => {
+        const refunds = ['2026-03-10', '2026-05-10', '2026-07-10'].map((date) => ({ date, tax: 0, base: 0, shipping: 5000 }));
+        const total = (await byPeriod([SOLD, REFUNDED], {
+          order: { payment_form: '1', ...shipping, order_items: [], shipping_cost: 15000, shipping_tax_amount: 2394.96, grand_total: 15000 }, refunds,
+        })).map((tax) => Math.round(tax * 100));
+        expect(total).toEqual([239496, -79832, -79832, -79832]);
+      });
+
+      it('con impoconsumo en el envío: no es IVA', async () => {
+        const order = { payment_form: '1', ...shipping, shipping_tax_type: 'inc' };
+        expect(await byPeriod([SOLD, REFUNDED], { order, refunds: [{ date: '2026-03-10', tax: 19000, shipping: 11900 }] })).toEqual([19000, -19000, 0, 0]);
+      });
+
+      it('crédito cancelado, reactivado y vuelto a cancelar con un abono devuelto', async () => {
+        const steps: Step[] = [
+          SOLD, ['processing', 'cancelled', '2026-03-10'], ['cancelled', 'processing', '2026-05-10'], ['processing', 'cancelled', '2026-07-10'],
+        ];
+        const refunds = [{ date: '2026-03-10', tax: 5000, shipping: 5950 }];
+        expect(await byPeriod(steps, { order: shipping, refunds })).toEqual([20900, -20900, 14950, -14950]);
+      });
+
+      it('la propina devuelta no toca el IVA', async () => {
+        const order = { ...cash.order, grand_total: 140900 };
+        const refunds = [{ date: '2026-03-10', tax: 19000, shipping: 11900, amount: 140900 }];
+        expect(await byPeriod([SOLD, REFUNDED], { order, refunds })).toEqual([20900, -20900, 0, 0]);
+      });
+    });
+
+    describe('con impoconsumo: solo cuenta la parte de IVA', () => {
+      const line = (tax_type: string | null, tax_rate: number, tax_amount: number) =>
+        ({ cancelled_at: null, order_item_taxes: [{ tax_type, tax_rate, tax_amount }] });
+      const inc = line('inc', 0.08, 8000);
+      const iva = line('iva', 0.19, 19000);
+
+      it.each([
+        ['devuelta después', '2026-02-10', '2026-03-05'],
+        ['de un período anterior', '2025-12-20', '2026-02-12'],
+      ])('venta solo con impoconsumo, %s: no suma ni resta IVA', async (_case, sold, returned) => {
+        const preview = await draft(sale('refunded', sold), [{ date: returned, tax: 8000, base: 100000 }], [inc]);
+        expect(preview.totals.generated_tax_amount).toBe(0);
+        expect(preview.totals.taxable_base_amount).toBe(0);
+        expect(taxes(preview)).toEqual([]);
+      });
+
+      it.each([
+        ['devuelta después', '2026-02-10', '2026-03-05', 1],
+        ['de un período anterior', '2025-12-20', '2026-02-12', -1],
+      ])('venta con IVA e impoconsumo, %s: cuenta 19.000 sobre 100.000', async (_case, sold, returned, sign) => {
+        const preview = await draft(sale('refunded', sold), [{ date: returned, tax: 27000, base: 200000 }], [iva, inc]);
+        expect(preview.totals.generated_tax_amount).toBe(19000 * sign);
+        expect(preview.totals.taxable_base_amount).toBe(100000 * sign);
+      });
+
+      it('una devolución por productos usa los impuestos de lo devuelto', async () => {
+        const preview = await draft(sale('finished', '2025-12-20'), [
+          { date: '2026-02-12', tax: 8000, base: 100000, items: [{ tax_amount: 8000, order_items: inc }] },
+          { date: '2026-02-13', tax: 9500, base: 50000, items: [{ tax_amount: 9500, order_items: iva }] },
+        ], [iva, inc]);
+        expect(taxes(preview)).toEqual([['refund', -9500]]);
+        expect(preview.totals.taxable_base_amount).toBe(-50000);
+      });
+    });
   });
 
   it('credits suffered ReteIVA and reports exempt and excluded sales in VAT', async () => {
@@ -1728,6 +2154,8 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
         eventEmitter as any,
       ),
       exogenousGenerator,
+      prisma,
+      tx,
       getDraftData: () => draftData,
       getCreatedLines: () => createdLines,
     };
@@ -1738,10 +2166,11 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
       createService();
 
     await RequestContextService.run(requestContext, () =>
-      service.createDraft(context, {
-        declaration_type: 'exogenous',
-        period_year: 2026,
-      }),
+      service.createDraft(
+        context,
+        { declaration_type: 'exogenous', period_year: 2026 },
+        { allowLegacyExogenous: true },
+      ),
     );
 
     // Annual: generator receives the obligation year and the org/store scope
@@ -1792,10 +2221,11 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
   it('FQ5 (RQ5.6): no genera 1005/1006/1008/1009 y los deja como aviso del borrador', async () => {
     const { service, exogenousGenerator, getDraftData } = createService();
     await RequestContextService.run(requestContext, () =>
-      service.createDraft(context, {
-        declaration_type: 'exogenous',
-        period_year: 2026,
-      }),
+      service.createDraft(
+        context,
+        { declaration_type: 'exogenous', period_year: 2026 },
+        { allowLegacyExogenous: true },
+      ),
     );
     expect(getDraftData().validation_summary.warnings).toEqual(
       expect.arrayContaining([
@@ -1806,6 +2236,123 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
       expect((exogenousGenerator as any)[`generateFormat${blocked}`]).not.toHaveBeenCalled();
     }
     expect(exogenousGenerator.generateFormat1001).toHaveBeenCalled();
+  });
+
+  it('C2: createDraft exogenous sin la opción → 422 con acción sugerida y sin escribir', async () => {
+    const { service, exogenousGenerator } = createService();
+    const err: any = await RequestContextService.run(requestContext, () =>
+      service
+        .createDraft(context, {
+          declaration_type: 'exogenous',
+          period_year: 2026,
+        })
+        .catch((e) => e),
+    );
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.getStatus()).toBe(422);
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+      details: {
+        suggested_action: {
+          label: 'Ir a Retenciones y declaraciones',
+          route: '/admin/accounting/taxes/exogenous?year=2026',
+        },
+      },
+    });
+    expect(exogenousGenerator.generateFormat1001).not.toHaveBeenCalled();
+  });
+
+  it('C2: preview exogenous aplica la misma guarda', async () => {
+    const { service } = createService();
+    await expect(
+      RequestContextService.run(requestContext, () =>
+        service.preview(context, {
+          declaration_type: 'exogenous',
+          period_year: 2026,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      response: expect.objectContaining({
+        error_code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+      }),
+    });
+  });
+
+  const legacyExogenous = (status: string) => ({
+    id: 5,
+    status,
+    organization_id: 1,
+    store_id: null,
+    accounting_entity_id: context.accounting_entity_id,
+    declaration_type: 'exogenous',
+    period_year: 2026,
+    period_month: null,
+    period_quarter: null,
+    periodicity: null,
+    obligation_id: null,
+  });
+
+  it('C2: recalculateDraft de un borrador exógena histórico actualiza ESE borrador', async () => {
+    const { service, exogenousGenerator, prisma, tx } = createService();
+    jest.spyOn(service as any, 'loadOne').mockResolvedValue(legacyExogenous('ready'));
+    prisma.tax_declaration_drafts.findFirst.mockResolvedValue(legacyExogenous('ready'));
+    tx.tax_declaration_drafts.update.mockImplementation(({ where, data }: any) => ({
+      id: where.id,
+      ...data,
+    }));
+    const createSpy = jest.spyOn(service, 'createDraft');
+    await RequestContextService.run(requestContext, () =>
+      service.recalculateDraft([context], 5),
+    );
+    expect(createSpy).toHaveBeenCalledWith(
+      context,
+      expect.objectContaining({ declaration_type: 'exogenous' }),
+      { allowLegacyExogenous: true, legacyDraftId: 5 },
+    );
+    expect(prisma.tax_declaration_drafts.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 5 }) }),
+    );
+    expect(tx.tax_declaration_drafts.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 5 } }),
+    );
+    expect(tx.tax_declaration_drafts.create).not.toHaveBeenCalled();
+    expect(exogenousGenerator.generateFormat1001).toHaveBeenCalled();
+  });
+
+  it('r1 H9: recalcular una exógena anulada → FISCAL_DECLARATION_EXOGENOUS_VOIDED y no crea nada', async () => {
+    const { service, exogenousGenerator, tx } = createService();
+    jest.spyOn(service as any, 'loadOne').mockResolvedValue(legacyExogenous('voided'));
+    const createSpy = jest.spyOn(service, 'createDraft');
+
+    const err = await RequestContextService.run(requestContext, () =>
+      service.recalculateDraft([context], 5).catch((e) => e),
+    );
+
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.getStatus()).toBe(409);
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'FISCAL_DECLARATION_EXOGENOUS_VOIDED',
+    });
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(tx.tax_declaration_drafts.create).not.toHaveBeenCalled();
+    expect(exogenousGenerator.generateFormat1001).not.toHaveBeenCalled();
+  });
+
+  it('r1 H9: si el borrador ya no está editable al recalcular (anulado en paralelo) no crea una copia', async () => {
+    const { service, prisma, tx } = createService();
+    jest.spyOn(service as any, 'loadOne').mockResolvedValue(legacyExogenous('ready'));
+    prisma.tax_declaration_drafts.findFirst.mockResolvedValue(null);
+
+    const err = await RequestContextService.run(requestContext, () =>
+      service.recalculateDraft([context], 5).catch((e) => e),
+    );
+
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'FISCAL_DECLARATION_EXOGENOUS_VOIDED',
+    });
+    expect(tx.tax_declaration_drafts.create).not.toHaveBeenCalled();
   });
 });
 
@@ -2458,6 +3005,71 @@ describe('TaxDeclarationDraftService ICA calculation (multi-store, multi-municip
     expect(draft.gross_base_amount).toBe(2_000_000);
     expect(draft.generated_tax_amount).toBe(10_000);
     expect(draft.total_payable).toBe(10_000);
+  });
+
+  describe('CIIU con una sola regla (caso «dos CIIU», r1 H6)', () => {
+    const A = '4711';
+    const B = '4719';
+    const C = '5611';
+    const storeCtx: FiscalOperationsContext = {
+      organization_id: 1, store_id: 10, fiscal_scope: 'STORE', operating_scope: 'STORE',
+      accounting_entity_id: 55, accounting_entity: { id: 55 }, can_read: true, can_write: true,
+    } as any;
+
+    const ciiuUsed = async (storeRow: Record<string, unknown>, orgRow?: Record<string, unknown>) => {
+      const { service, prisma } = createService({
+        stores: [],
+        invoices: [
+          {
+            id: 1, store_id: 10, invoice_type: 'sales_invoice', invoice_number: 'FV-1',
+            subtotal_amount: 1_000_000, issue_date: new Date('2026-05-05T10:00:00.000Z'),
+          },
+        ],
+        rates: {},
+      });
+      prisma.stores.findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 10, municipality_code: '11001', ...storeRow });
+      if (orgRow) prisma.organizations.findUnique.mockResolvedValue(orgRow as any);
+      await RequestContextService.run({ ...requestContext, store_id: 10 }, () =>
+        service.createDraft(storeCtx, { declaration_type: 'ica', period_year: 2026, period_month: 5 }),
+      );
+      return prisma.ica_municipal_rates.findFirst.mock.calls[0][0].where.ciiu_code;
+    };
+
+    it('JSON ciiu=A, columna=B, settings.ica=C → busca la tarifa con A', async () => {
+      expect(
+        await ciiuUsed({
+          ciiu_code: B,
+          store_settings: { settings: { fiscal_data: { ciiu: A }, ica: { ciiu_code: C } } },
+        }),
+      ).toBe(A);
+    });
+
+    it('solo columna → B; solo settings.ica → C', async () => {
+      expect(await ciiuUsed({ ciiu_code: B, store_settings: { settings: { fiscal_data: {} } } })).toBe(B);
+      expect(
+        await ciiuUsed({ ciiu_code: null, store_settings: { settings: { ica: { ciiu_code: C } } } }),
+      ).toBe(C);
+    });
+
+    it('la organización es respaldo (JSON antes que columna) si la tienda no tiene CIIU', async () => {
+      expect(
+        await ciiuUsed(
+          { ciiu_code: null, store_settings: null },
+          { ciiu_code: B, organization_settings: { settings: { fiscal_data: { ciiu: A } } } },
+        ),
+      ).toBe(A);
+    });
+
+    it('la organización también lee el legado settings.ica.ciiu_code (último respaldo)', async () => {
+      expect(
+        await ciiuUsed(
+          { ciiu_code: null, store_settings: null },
+          { ciiu_code: null, organization_settings: { settings: { fiscal_data: {}, ica: { ciiu_code: C } } } },
+        ),
+      ).toBe(C);
+    });
   });
 
   it('ICA excludes drafts, includes POS equivalents with their adjustment notes and credits suffered ReteICA', async () => {

@@ -8,7 +8,6 @@ import {
   untracked,
   OnInit,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs/operators';
@@ -18,7 +17,7 @@ import {
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  InputsearchComponent,
+  ListSearchBarComponent,
   PaginationComponent,
   EmptyStateComponent,
   CardComponent,
@@ -34,6 +33,10 @@ import { ActiveRouteStore } from '../state/active-route.store';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import type { PoolItem } from '../interfaces/repartos.interface';
+import {
+  CARD_TERMINAL_DUE_LABEL,
+  cardTerminalDue,
+} from '../../store/planillas-rutas/utils/card-terminal-due.util';
 
 /**
  * Pool de reparto (`/repartos/pool`) — Fase F3.
@@ -54,9 +57,8 @@ import type { PoolItem } from '../interfaces/repartos.interface';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     EmptyStateComponent,
     PoolEmptyStateComponent,
@@ -66,28 +68,16 @@ import type { PoolItem } from '../interfaces/repartos.interface';
     <div class="md:space-y-4">
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Header + búsqueda -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Pedidos disponibles ({{ totalItems() }})
-            </h2>
-
-            <app-inputsearch
-              class="flex-1 md:w-72 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              size="sm"
-              placeholder="Buscar por pedido, cliente o dirección..."
-              [debounceTime]="1000"
-              [ngModel]="search()"
-              (ngModelChange)="onSearchChange($event)"
-            ></app-inputsearch>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Pedidos disponibles"
+          [total]="totalItems()"
+          itemsName="pedidos disponibles"
+          placeholder="Buscar por pedido, cliente o dirección..."
+          [debounceTime]="1000"
+          [searchValue]="search()"
+          (termChange)="onSearchChange($event)"
+          [showOptions]="false"
+        />
 
         <!-- Cargando -->
         @if (loading()) {
@@ -212,6 +202,14 @@ export class PoolPageComponent implements OnInit {
       transform: (value: any) => this.formatCurrency(value),
     },
     {
+      key: 'card_due_amount',
+      label: CARD_TERMINAL_DUE_LABEL,
+      align: 'right',
+      priority: 1,
+      transform: (_: any, row?: PoolItem) =>
+        cardTerminalDue(row) > 0 ? this.formatCurrency(cardTerminalDue(row)) : '—',
+    },
+    {
       key: 'pooled_at',
       label: 'Ingresó',
       sortable: true,
@@ -237,6 +235,10 @@ export class PoolPageComponent implements OnInit {
     titleTransform: (item: PoolItem) => `#${item.order_number}`,
     subtitleTransform: (item: PoolItem) =>
       item.customer_name || 'Cliente sin nombre',
+    noteTransform: (item: PoolItem) =>
+      cardTerminalDue(item) > 0
+        ? `${CARD_TERMINAL_DUE_LABEL}: ${this.formatCurrency(cardTerminalDue(item))}`
+        : null,
     avatarFallbackIcon: 'package',
     avatarShape: 'square',
     footerKey: 'total_to_collect',

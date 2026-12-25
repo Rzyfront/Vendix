@@ -46,7 +46,7 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
       <app-confirmation-modal
         [(isOpen)]="confirmForceOpen"
         title="Sobrescribir impuestos actuales"
-        message="Ya tienes impuestos configurados. Al continuar con los valores predeterminados se <strong>sobrescribirán tus tarifas actuales</strong> por los valores estándar colombianos (IVA 19%, IVA 5%, IVA Exento, Impoconsumo 8% e ICA Bogotá). Esta acción no se puede deshacer."
+        message="Ya tienes impuestos configurados. Al continuar con los valores predeterminados se <strong>sobrescribirán tus tarifas actuales</strong> por los valores estándar colombianos (IVA 19%, IVA 5%, IVA Exento e Impoconsumo 8%). Esta acción no se puede deshacer."
         confirmText="Sí, sobrescribir"
         cancelText="Cancelar"
         confirmVariant="danger"
@@ -183,10 +183,10 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
   }
 
   /**
-   * Maps the backend fiscal `tax_type` ('iva' | 'inc' | 'ica' | 'withholding')
+   * Maps the backend fiscal `tax_type` ('iva' | 'inc' | 'withholding' | 'ica')
    * back to the UI tax type. Falls back to a name-based guess only when the
    * category is not yet classified (`tax_type === null`). Only typed
-   * withholdings return `null`: an untyped row always counts as a sales tax
+   * withholdings and ICA return `null`: an untyped row always counts as a sales tax
    * (the backend `salesTaxTypeWhere` keeps `tax_type: null` as IVA), whatever
    * its name, so `salesCount`, `force` and the overwrite warning stay aligned
    * with the backend 409.
@@ -200,20 +200,22 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
         return 'VAT';
       case 'inc':
         return 'INC';
+      // C3 (Parte C): ICA is not a sales tax; legacy rows are not forwarded.
       case 'ica':
-        return 'ICA';
       case 'withholding':
       case 'reteiva':
       case 'reteica':
         return null;
       default:
+        // H2: an untyped legacy ICA row must not become a fake iva category.
+        // Word boundary so «Electrónica» is not caught.
+        if (/\bica\b|industria y comercio/i.test(name)) return null;
         return this.guessType(name);
     }
   }
 
   private guessType(name: string): TaxRow['type'] {
     const normalized = name.toLowerCase();
-    if (normalized.includes('ica')) return 'ICA';
     if (
       normalized.includes('consumo') ||
       normalized.includes('impoconsumo') ||
@@ -228,7 +230,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
   }
 
   private mapType(t: TaxRow['type']): 'percentage' | 'fixed' {
-    // Backend TaxType only supports percentage/fixed. VAT/INC/ICA are all percentage-based.
+    // Backend TaxType only supports percentage/fixed. VAT/INC are all percentage-based.
     return 'percentage';
   }
 

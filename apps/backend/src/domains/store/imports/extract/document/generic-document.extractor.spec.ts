@@ -13,7 +13,7 @@ import {
   IMPORT_DOCUMENT_EXTRACT_F0_PROMPT,
   linkImportDocumentExtractVisionConfig,
 } from '../../../../../../prisma/seeds/import-ai.application';
-import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch } from '../../contracts/imports-contract';
+import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch, type StageProgress } from '../../contracts/imports-contract';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
@@ -189,7 +189,7 @@ function setup(
   const documents = {
     openPdf: jest.fn(async () => ({ close: jest.fn(async () => undefined), page_count: 500 })),
     prepareForAi: jest.fn(async (_file: unknown, o: { pageRange: { from: number; to: number } }) => {
-      const pages = [];
+      const pages: Record<string, unknown>[] = [];
       for (let n = o.pageRange.from; n <= o.pageRange.to; n++) {
         pages.push({
           page_number: n,
@@ -360,11 +360,11 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(result).toEqual({ outcome: 'read' });
       const keys = h.tables().map((t) => t.table_key).sort();
       expect(keys).toEqual(['ai-p1', 'ai-p2', 'ai-p3', 'ai-p4']);
-      const p3 = h.tables().find((t) => t.table_key === 'ai-p3');
+      const p3 = h.tables().find((t) => t.table_key === 'ai-p3')!;
       expect(p3.column_map.map((c: { header: string }) => c.header)).toEqual(['Producto', 'Precio']);
       expect(h.rows(11).map((r) => r.row_ref).sort()).toEqual(['11:p1:f1', '11:p2:f1', '11:p3:f1', '11:p4:f1']);
-      expect(h.rows(11).find((r) => r.row_ref === '11:p3:f1').raw.cells).toEqual(['Producto pág 3', '12.500']);
-      const header = h.tables().find((t) => t.table_key === 'ai-p1').document_header;
+      expect(h.rows(11).find((r) => r.row_ref === '11:p3:f1')!.raw.cells).toEqual(['Producto pág 3', '12.500']);
+      const header = h.tables().find((t) => t.table_key === 'ai-p1')!.document_header;
       expect(header).toEqual([{ key: 'NIT', value: '900123456-1', row_ref: '11:p1:f1' }]);
       expect(h.batches(11).map((b) => [b.pages, b.status])).toEqual([
         [[1, 2], 'saved'],
@@ -372,6 +372,37 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       ]);
       expect(h.source(11).pages_pending).toEqual([]);
       expect(h.source(11).pages_done).toBe(4);
+    });
+
+    it('u2-09: cada reporte de la etapa reading lleva el source_id de la fuente en curso, las páginas leídas del run y la página N de M de la fuente', async () => {
+      const h = setup(
+        [
+          { id: 11, format: 'pdf', pending: [1, 2] },
+          { id: 12, format: 'pdf', pending: [1, 2] },
+        ],
+        ok(),
+      );
+      const reports: Pick<StageProgress, 'source_id' | 'done' | 'total' | 'pages_done' | 'pages_total'>[] = [];
+      await h.reader.read({
+        ...h.ctx(),
+        report: async (progress) => {
+          const reading = progress.find((p) => p.stage === 'reading');
+          if (reading) {
+            const { source_id, done, total, pages_done, pages_total } = reading;
+            reports.push({ source_id, done, total, pages_done, pages_total });
+          }
+          return true;
+        },
+      });
+
+      // done/total = páginas del carril (porcentaje); pages_done/pages_total = «página N de M» de la fuente.
+      expect(reports).toEqual([
+        { source_id: 11, done: 0, total: 4, pages_done: 0, pages_total: 2 },
+        { source_id: 11, done: 2, total: 4, pages_done: 2, pages_total: 2 },
+        { source_id: 12, done: 4, total: 4, pages_done: 2, pages_total: 2 },
+      ]);
+      // «Página N de M» por fuente (§14, u5-02) sale de la fuente, escrita antes de cada reporte.
+      expect([h.source(11).pages_done, h.source(12).pages_done]).toEqual([2, 2]);
     });
 
     it('dos tablas en una misma página: cada fila tiene su propio row_ref (y group_key), también al leerse por partes', async () => {
@@ -853,7 +884,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       const controller = new AbortController();
       h.sleep.mockImplementationOnce(() => {
         controller.abort();
-        return new Promise<void>(() => undefined);
+        return new Promise<undefined>(() => undefined);
       });
       expect(await h.reader.read({ ...h.ctx(), signal: controller.signal })).toEqual({ outcome: 'paused' });
       expect(h.calls).toHaveLength(1);
@@ -1027,7 +1058,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         ['Frijol', '2.000'],
       ]);
       expect(tableRows(h, 'ai-p1-t2').map((r) => r.raw.cells)).toEqual([['Central', '4']]);
-      const t2 = h.tables().find((t) => t.table_key === 'ai-p1-t2');
+      const t2 = h.tables().find((t) => t.table_key === 'ai-p1-t2')!;
       expect(t2.column_map.map((c: { header: string }) => c.header)).toEqual(['Bodega', 'Cantidad']);
       // Every row_ref of the page stays unique across its tables.
       expect(new Set(h.rows(21).map((r) => r.row_ref)).size).toBe(3);

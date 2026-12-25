@@ -136,7 +136,7 @@ export class StageListComponent {
    */
   addEntry(entry: PaletteEntry): void {
     if (
-      (entry.type === 'ai' || entry.aiTask) &&
+      (entry.type === 'ai' || entry.type === 'ai_agent' || entry.aiTask) &&
       !this.planPaywall.requireFeature('ai_workflow_nodes')
     ) {
       this.picking.set(false);

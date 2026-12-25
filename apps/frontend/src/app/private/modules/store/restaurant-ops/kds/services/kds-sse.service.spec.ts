@@ -1,7 +1,9 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
 import type { KitchenTicket } from '../interfaces';
 import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
+import { KDS_CLOSED_RECENT, toClosedRef } from '../utils/kds-closed-tickets.util';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 import { KdsSseService } from './kds-sse.service';
 
@@ -18,12 +20,28 @@ const ticket = (status: KitchenTicket['status'], updatedAt: string): KitchenTick
 describe('KdsSseService confirmed ticket reconciliation', () => {
   let service: KdsSseService;
 
+  /** 100 entregados de hoy: el id más alto es el más reciente. */
+  const at = (second: number) => new Date(Date.UTC(2026, 8, 27, 12, 0, second)).toISOString();
+  const row = (id: number, status: KitchenTicket['status'], second = id): KitchenTicket => ({
+    ...ticket(status, at(second)),
+    id,
+    kds_id: 1,
+  });
+  const day = Array.from({ length: 100 }, (_, i) => row(i + 1, 'delivered'));
+  const refs = day.map((t) => toClosedRef({ ...t, status: 'delivered' }));
+  const ids = () => service.tickets().map((t) => t.id);
+
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         KdsSseService,
-        { provide: KitchenTicketsService, useValue: {} },
+        {
+          provide: KitchenTicketsService,
+          useValue: {
+            getTicketsByIds: (ids: number[]) => of(day.filter((t) => ids.includes(t.id))),
+          },
+        },
         {
           provide: StreamTicketService,
           useValue: {
@@ -51,5 +69,59 @@ describe('KdsSseService confirmed ticket reconciliation', () => {
     service.reconcileConfirmedTicket(ticket('in_preparation', '2026-09-27T12:20:00.000Z'));
 
     expect(service.tickets().map((row) => row.status)).toEqual(['cancelled']);
+  });
+
+  // ─── QUI-1329 — memoria acotada ────────────────────────────────────────
+
+  it('guarda solo los cerrados recientes, con el índice completo del día', () => {
+    service.applySnapshot([row(500, 'pending', 0), ...day.slice(-20)], { closed: refs });
+    expect(service.tickets().length).toBe(KDS_CLOSED_RECENT + 1);
+    expect(service.closed().size).toBe(100);
+
+    for (let i = 0; i < 300; i++) service.reconcileConfirmedTicket(row(1000 + i, 'delivered'));
+    expect(service.tickets().length).toBe(KDS_CLOSED_RECENT + 1);
+    expect(ids()).toContain(500);
+    expect(service.closed().size).toBe(400);
+  });
+
+  it('con un servidor sin índice, el día completo sigue contando', () => {
+    service.applySnapshot(day);
+    expect(service.tickets().length).toBe(KDS_CLOSED_RECENT);
+    expect(service.closed().size).toBe(100);
+  });
+
+  it('«Ver más» trae los pedidos, una foto nueva no los borra y «Ver menos» los suelta', async () => {
+    service.applySnapshot(day.slice(-20), { closed: refs });
+    await service.loadClosed(Array.from({ length: 20 }, (_, i) => 61 + i));
+    expect(ids()).toEqual(Array.from({ length: 40 }, (_, i) => 61 + i));
+
+    service.applySnapshot(day.slice(-20), { closed: refs });
+    expect(service.tickets().length).toBe(40);
+
+    service.collapseClosed('delivered');
+    expect(ids()).toEqual(day.slice(-20).map((t) => t.id));
+  });
+
+  it('deshacer un cerrado que ya no está en memoria lo devuelve a su columna', () => {
+    service.applySnapshot(day.slice(-20), { closed: refs });
+    service.reconcileConfirmedTicket(row(3, 'ready', 0)); // respuesta vieja: se ignora
+    expect(ids()).not.toContain(3);
+
+    service.reconcileConfirmedTicket(row(3, 'ready', 200));
+    expect(service.tickets().find((t) => t.id === 3)?.status).toBe('ready');
+    expect(service.closed().has(3)).toBeFalse();
+  });
+
+  it('una foto atrasada no pierde un ticket nuevo ni retrocede uno ya aplicado', () => {
+    service.applySnapshot([row(1, 'pending', 10)], { closed: [] });
+    service.reconcileConfirmedTicket(row(1, 'ready', 30));
+    service.reconcileConfirmedTicket(row(2, 'pending', 31));
+
+    service.applySnapshot([row(1, 'pending', 10)], { closed: [], server_ts: Date.parse(at(20)) });
+    expect(service.tickets().map((t) => [t.id, t.status])).toEqual([[1, 'ready'], [2, 'pending']]);
+
+    // Una foto posterior que ya no los trae (cambio de día) sí los retira.
+    service.applySnapshot([], { closed: [], server_ts: Date.parse(at(60)) });
+    expect(service.tickets()).toEqual([]);
   });
 });

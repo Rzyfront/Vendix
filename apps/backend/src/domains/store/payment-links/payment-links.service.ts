@@ -1,7 +1,8 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ResponseService } from '@common/responses/response.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import { WompiClientFactory } from '../payments/processors/wompi/wompi.factory';
 import { WompiEnvironment } from '../payments/processors/wompi/wompi.types';
 import { PaymentEncryptionService } from '../payments/services/payment-encryption.service';
@@ -62,6 +63,18 @@ export class PaymentLinksService {
   }
 
   async create(dto: CreatePaymentLinkDto) {
+    // The sale view reads its links by relation: an id of another store would
+    // tie this store's link to a foreign sale. `orders` is store scoped here,
+    // so a foreign or unknown id is not found. Checked before calling Wompi.
+    if (dto.order_id != null) {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: dto.order_id },
+        select: { id: true },
+      });
+      if (!order) {
+        throw new BadRequestException('La venta del link de pago no existe en esta tienda.');
+      }
+    }
     const config = await this.getWompiConfig();
     const client = this.resolveClient(config);
 
@@ -88,7 +101,37 @@ export class PaymentLinksService {
     const response = await client.createPaymentLink(wompiData);
     const linkData = response.data;
 
-    const paymentLink = await this.prisma.payment_links.create({
+    // The link already exists in Wompi from here on. If saving it fails, a
+    // blind retry (a flow node, the AI step) would open a SECOND external
+    // link: report it as a conflict (4xx, permanent for the flows engine)
+    // naming the Wompi id so a person reconciles it.
+    const paymentLink = await this.saveCreatedLink(dto, response, linkData);
+
+    return this.response.success(
+      paymentLink,
+      'Link de pago creado exitosamente',
+    );
+  }
+
+  private async saveCreatedLink(
+    dto: CreatePaymentLinkDto,
+    response: any,
+    linkData: any,
+  ) {
+    try {
+      return await this.insertLink(dto, response, linkData);
+    } catch (error) {
+      this.logger.error(
+        `Wompi link ${linkData?.id} created but not saved: ${(error as Error)?.message ?? error}`,
+      );
+      throw new ConflictException(
+        `El link de pago se creó en Wompi (${linkData?.id}) pero no se pudo guardar en Vendix. Revísalo en Wompi antes de crear otro.`,
+      );
+    }
+  }
+
+  private insertLink(dto: CreatePaymentLinkDto, response: any, linkData: any) {
+    return this.prisma.payment_links.create({
       data: {
         wompi_link_id: linkData.id,
         name: linkData.name,
@@ -107,11 +150,6 @@ export class PaymentLinksService {
         wompi_response: response as any,
       },
     });
-
-    return this.response.success(
-      paymentLink,
-      'Link de pago creado exitosamente',
-    );
   }
 
   async findAll(query: PaymentLinkQueryDto) {
@@ -160,6 +198,108 @@ export class PaymentLinksService {
 
     if (!link) throw new BadRequestException('Link de pago no encontrado');
     return this.response.success(link);
+  }
+
+  /**
+   * QUI-1225 (F6): status of a payment link of this store (scoped: a link of
+   * another store is not found). The status is the one Vendix keeps in sync
+   * with Wompi's events (`active`, `paid`, `expired`, `cancelled`).
+   */
+  async linkStatus(id: number): Promise<{
+    status: string;
+    paid: boolean;
+    amount: number | null;
+    transaction_id: string | null;
+  }> {
+    const link = (await this.prisma.payment_links.findFirst({
+      where: { id },
+      select: { status: true, amount_in_cents: true, transaction_id: true },
+    })) as { status: string; amount_in_cents: number | null; transaction_id: string | null } | null;
+    if (!link) throw new BadRequestException('Link de pago no encontrado');
+    return {
+      status: link.status,
+      paid: link.status === 'paid',
+      amount: link.amount_in_cents === null ? null : link.amount_in_cents / 100,
+      transaction_id: link.transaction_id,
+    };
+  }
+
+  /**
+   * QUI-1225 (F6): status of a Wompi transaction read live with the store's
+   * keys. Only a transaction of THIS store is answered: one recorded on a
+   * payment of its sales, or one that paid one of its payment links; any
+   * other id is "not found" (Wompi ids are not secrets).
+   */
+  async transactionStatus(transactionId: string): Promise<{
+    status: string;
+    paid: boolean;
+    amount: number | null;
+    transaction_id: string;
+  }> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) throw new BadRequestException('Falta el contexto de tienda');
+    const config = await this.getWompiConfig();
+    const client = this.resolveClient(config);
+    const db = this.prisma.withoutScope() as any;
+    const known =
+      (await db.payments.findFirst({
+        where: { transaction_id: transactionId, orders: { store_id: storeId } },
+        select: { id: true },
+      })) ??
+      (await db.payment_links.findFirst({
+        where: { transaction_id: transactionId, store_id: storeId },
+        select: { id: true },
+      }));
+    let tx;
+    try {
+      tx = (await client.getTransaction(transactionId)).data;
+    } catch {
+      throw new BadRequestException('Transacción de Wompi no encontrada');
+    }
+    if (!known) {
+      const viaLink = tx?.payment_link_id
+        ? await db.payment_links.findFirst({
+            where: { wompi_link_id: tx.payment_link_id, store_id: storeId },
+            select: { id: true },
+          })
+        : null;
+      if (!viaLink) throw new BadRequestException('Transacción de Wompi no encontrada');
+    }
+    const status = String(tx.status ?? '').toLowerCase();
+    return {
+      status,
+      paid: status === 'approved',
+      amount: typeof tx.amount_in_cents === 'number' ? tx.amount_in_cents / 100 : null,
+      transaction_id: tx.id,
+    };
+  }
+
+  /**
+   * QUI-1225 (F6): «Probar» of the Wompi connector. The public key is checked
+   * by reading the merchant, the private key by a transaction search (empty
+   * result is fine). Nothing is charged or created.
+   */
+  async checkConnection(): Promise<{
+    environment: string;
+    checks: Array<{ key: string; ok: boolean; message: string }>;
+  }> {
+    const config = await this.getWompiConfig();
+    const client = this.resolveClient(config);
+    const environment = String(config.environment || WompiEnvironment.SANDBOX);
+    const checks: Array<{ key: string; ok: boolean; message: string }> = [];
+    try {
+      await client.getAcceptanceTokens();
+      checks.push({ key: 'public_key', ok: true, message: 'Wompi reconoce la llave pública.' });
+    } catch {
+      checks.push({ key: 'public_key', ok: false, message: 'Wompi no reconoce la llave pública.' });
+    }
+    try {
+      await client.getTransactionsByReference('vendix-connector-check');
+      checks.push({ key: 'private_key', ok: true, message: 'Wompi acepta la llave privada.' });
+    } catch {
+      checks.push({ key: 'private_key', ok: false, message: 'Wompi rechazó la llave privada.' });
+    }
+    return { environment, checks };
   }
 
   async getStats() {

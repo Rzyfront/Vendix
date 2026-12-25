@@ -616,12 +616,78 @@ export const DISCOVERY_BUDGET_CLOSING =
  * confirmation) or there is no promise. With no tool for the request it says
  * so in one sentence and offers to ask the Vendix team for it.
  */
+/**
+ * QUI-1294: discovery tools that prove Vex checked its capabilities before
+ * claiming it cannot fulfill a task.
+ */
+export const TOOL_DISCOVERY_NAMES: ReadonlySet<string> = new Set([
+  'search_tools',
+  'list_capabilities',
+  'list_endpoints',
+  'explain_capability',
+]);
+
+export const REFUSAL_SEARCH_NUDGE =
+  '(interno) Antes de decir que no puedes hacer una tarea, debes comprobar tus herramientas y capacidades disponibles en este turno usando search_tools o list_capabilities. Si te faltan datos, pídelos en lugar de decir que no puedes. Si puedes hacer una parte, haz o propón esa parte y explica cuál falta. Solo si tras revisar confirmas que realmente no existe la capacidad o falta un permiso, explica qué revisaste, el motivo real y la alternativa.';
+
+export const REFUSAL_SETTINGS_NUDGE =
+  '(interno) Tienes disponible get_store_settings en este turno. Antes de decir que no conoces o no puedes acceder a los colores, el branding o la configuración de la tienda, llama primero a get_store_settings (por ejemplo con sections: ["branding"]) para comprobarlo.';
+
+const CAPABILITY_REFUSAL_RE =
+  /\b(?:no\s+puedo|no\s+me\s+es\s+posible|no\s+tengo\s+(?:la\s+)?(?:herramienta|herramientas|capacidad|acceso|forma|manera|m[oó]dulo)|no\s+cuento\s+con|eso\s+se\s+sale\s+de|est[aá]\s+fuera\s+de\s+(?:mi\s+alcance|lo\s+que\s+(?:puedo|hago))|no\s+est[aá]\s+(?:a\s+mi\s+alcance|disponible\s+para\s+m[ií]|soportad[oa])|no\s+logro\s+hacer|no\s+es\s+algo\s+que\s+pueda|no\s+(?:conozco|s[eé]|veo)\s+(?:cu[aá]les\s+son\s+)?(?:los\s+)?colores\s+(?:de\s+(?:tu|la)\s+)?(?:tienda|marca)|no\s+conozco\s+(?:el\s+branding|la\s+configuraci[oó]n)\s+de\s+(?:tu|la)\s+tienda)\b/i;
+
+const PERMISSION_EXPLANATION_RE =
+  /\b(?:tu\s+rol\s+no\s+permite|no\s+tienes\s+(?:el\s+)?permiso|falta\s+(?:el\s+)?permiso|p[ií]deselo\s+al\s+due[ñn]o|permisos?\s+insuficientes?)\b/i;
+
+/**
+ * QUI-1294 (30-day review): screen/UI navigation disclaimers are NOT capability
+ * refusals and must not trigger retries. Strip them before matching.
+ */
+const SCREEN_NAVIGATION_DISCLAIMER_RE =
+  /\b(?:no\s+puedo\s+(?:mover|cambiar|abrir|navegar(?:\s+por)?|llevarte(?:\s+a)?|ir\s+a|redirigirte(?:\s+a)?|controlar)\s+(?:tu\s+|la\s+|el\s+|ese\s+|esa\s+)?(?:pantalla|vista|m[oó]dulo|secci[oó]n|p[aá]gina|ventana|navegador|men[uú])|no\s+puedo\s+mover\s+tu\s+pantalla|no\s+tengo\s+acceso\s+a\s+(?:tu|la)\s+pantalla)[^.!?\n]*/gi;
+
+/**
+ * QUI-1294 (30-day review): conditional statements asking for missing user
+ * inputs (e.g. "no puedo crear la receta sin saber los ingredientes") are
+ * requests for data, not capability refusals.
+ */
+const MISSING_DATA_CONDITIONAL_RE =
+  /\b(?:no\s+puedo|todav[ií]a\s+no\s+puedo|no\s+me\s+es\s+posible)\s+[^.!?\n]{1,70}?\b(?:sin\s+(?:saber|conocer|tener|recibir|que\s+me|el\s+|la\s+|los\s+|las\s+|un\s+|una\s+|esos?\s+|esas?\s+)|porque\s+(?:me\s+)?falta[n]?|hasta\s+que\s+me|mientras\s+no\s+(?:tenga|me\s+des|indiques|compartas|confirmes))[^.!?\n]*/gi;
+
+/**
+ * QUI-1294 (30-day review): refusing credentials/passwords or refusing to log
+ * into the user's personal email / external account is always correct and must
+ * NOT trigger a search retry.
+ */
+const SECURITY_PRIVACY_REFUSAL_RE =
+  /\b(?:contrase[ñn]as?|credenciales?|claves?\s+(?:de\s+acceso|personales?|privadas?)|tokens?\s+privados?|datos?\s+de\s+acceso|(?:entrar|acceder|ingresar|revisar|leer|abrir|conectarme)\s+(?:a\s+)?(?:tu|su)\s+(?:correo(?:\s+personal)?|email|e-mail|gmail|outlook|hotmail|bandeja(?:\s+de\s+entrada)?|cuenta\s+(?:de\s+correo|personal|bancaria))|no\s+tengo\s+acceso\s+a\s+(?:tu|su)\s+(?:correo(?:\s+personal)?|email|gmail|outlook|hotmail|bandeja(?:\s+de\s+entrada)?|cuenta\s+(?:de\s+correo|personal)))\b/i;
+
+/**
+ * QUI-1294: true when Vex's reply claims inability to perform a task (not a
+ * role-permission refusal, not a screen-navigation disclaimer, not asking for
+ * missing data, and not a legitimate credentials/personal-email refusal).
+ */
+export function isVexCapabilityRefusal(text: string | null | undefined): boolean {
+  const clean = (text ?? '').trim();
+  if (!clean) return false;
+  if (PERMISSION_EXPLANATION_RE.test(clean)) return false;
+  if (SECURITY_PRIVACY_REFUSAL_RE.test(clean)) return false;
+  const stripped = clean
+    .replace(SCREEN_NAVIGATION_DISCLAIMER_RE, ' ')
+    .replace(MISSING_DATA_CONDITIONAL_RE, ' ')
+    .trim();
+  if (!stripped) return false;
+  return CAPABILITY_REFUSAL_RE.test(stripped);
+}
+
 export function honestyRule(capabilityRequestOffered: boolean): string {
   return [
     'Honestidad: nunca digas que vas a hacer, aplicar o encargarte de algo si en este turno no dejaste una tarjeta para aprobar (propose_write_batch o la confirmación de una escritura); sin tarjeta no hay promesa.',
+    'Nunca digas que no puedes hacer una tarea sin haber buscado antes en este turno entre tus herramientas y capacidades disponibles (search_tools, list_capabilities o list_endpoints).',
+    'Si te faltan datos para completar el pedido, pídelos con claridad: que falten datos no es un «no puedo». Si puedes hacer una parte, haz o propón esa parte y explica cuál falta.',
     capabilityRequestOffered
-      ? 'Si no tienes herramienta para lo que pide, dilo en UNA frase y ofrece pedirla al equipo de Vendix (request_capability, solo si la persona acepta); no sigas explorando.'
-      : 'Si no tienes herramienta para lo que pide, dilo en UNA frase y no sigas explorando.',
+      ? 'Solo si después de revisar confirmas que realmente no puedes, di qué revisaste, el motivo real (no existe, falta permiso o falta activarlo), la alternativa y ofrece pedir la capacidad al equipo de Vendix (request_capability, solo si la persona acepta).'
+      : 'Solo si después de revisar confirmas que realmente no puedes, di qué revisaste, el motivo real (no existe, falta permiso o falta activarlo) y cuál es la alternativa.',
   ].join(' ');
 }
 
@@ -2213,17 +2279,19 @@ export class AIAgentService {
       const limits: string[] = [];
       if (!hasOperationalTools) {
         limits.push(
-          'No tienes herramientas operativas para consultar datos actuales ni ejecutar acciones en este turno.',
+          'No tienes herramientas operativas para consultar datos actuales ni ejecutar acciones en este turno. Explica esa limitación con claridad y no prometas una acción que no puedes ejecutar.',
         );
       }
       if (!offeredNames.has('ui_navigate')) {
+        // QUI-1294 (30-day review): do not nag about screen navigation on
+        // ordinary turns; mention it ONLY when the person asks to navigate.
         limits.push(
-          'No puedes mover la pantalla del usuario ni ofrecer llevarlo a un módulo.',
+          'No puedes mover la pantalla del usuario ni abrir módulos por él; menciona esta limitación SOLO si la persona pide explícitamente navegar, abrir o cambiar de pantalla (nunca la menciones por iniciativa propia ni prometas llevarlo a un módulo).',
         );
       }
       messages.push({
         role: 'system',
-        content: `${limits.join(' ')} Explica esa limitación con claridad y no prometas una acción que no puedes ejecutar.`,
+        content: limits.join(' '),
       });
     }
 
@@ -2570,6 +2638,28 @@ export class AIAgentService {
     let finishCalled = false;
     let closeResumed = false;
     let pendingContinuation = false;
+    // QUI-1294: track whether Vex checked discovery tools (or read settings in
+    // closed surfaces like design/email editors) before any refusal.
+    const discoveryToolsUsedThisTurn: string[] = [];
+    let settingsReadUsedThisTurn = false;
+    let refusalSearchRetried = false;
+    const effectiveOfferedForRefusalGuard = routingSession
+      ? routingAuthority
+      : filteredTools;
+    const hasDiscoveryToolOffered =
+      isVex &&
+      effectiveOfferedForRefusalGuard.some((d) =>
+        TOOL_DISCOVERY_NAMES.has(
+          this.toolRegistry.canonicalName(d.function.name),
+        ),
+      );
+    const hasSettingsReadToolOffered =
+      isVex &&
+      effectiveOfferedForRefusalGuard.some(
+        (d) =>
+          this.toolRegistry.canonicalName(d.function.name) ===
+          'get_store_settings',
+      );
     // T8: read-only calls of this Vex turn and whether the budget closed it.
     let discoveryCalls = 0;
     let discoveryExhausted = false;
@@ -2986,6 +3076,16 @@ export class AIAgentService {
           );
         }
 
+        if (response.tool_calls?.length) {
+          for (const call of response.tool_calls) {
+            const canonical = this.toolRegistry.canonicalName(call.function.name);
+            if (TOOL_DISCOVERY_NAMES.has(canonical)) {
+              discoveryToolsUsedThisTurn.push(canonical);
+            } else if (canonical === 'get_store_settings') {
+              settingsReadUsedThisTurn = true;
+            }
+          }
+        }
         // Turn-close contract: `finish_turn` is the explicit close. Alone it
         // ends the turn through the normal close below (no extra round trip to
         // run a no-op); next to other tools it runs like any tool.
@@ -3064,6 +3164,48 @@ export class AIAgentService {
               });
               continue;
             }
+          }
+
+          // QUI-1294: Vex must not claim "no puedo" (or "no conozco los colores")
+          // without having searched its tools / checked store settings in this
+          // turn. One bounded retry asks it to search first.
+          const canRetryForDiscovery =
+            hasDiscoveryToolOffered && discoveryToolsUsedThisTurn.length === 0;
+          const canRetryForSettings =
+            !hasDiscoveryToolOffered &&
+            hasSettingsReadToolOffered &&
+            !settingsReadUsedThisTurn;
+          if (
+            isVex &&
+            (canRetryForDiscovery || canRetryForSettings) &&
+            !pendingConfirmation &&
+            vexProposals.length === 0 &&
+            response.content?.trim() &&
+            isVexCapabilityRefusal(response.content) &&
+            !refusalSearchRetried &&
+            iteration < maxIterations &&
+            Date.now() - startTime - waitedMs < timeoutMs
+          ) {
+            refusalSearchRetried = true;
+            this.logger.warn(
+              JSON.stringify({
+                event: 'agent_refusal_without_search',
+                outcome: 'retried',
+                reason: canRetryForDiscovery ? 'discovery' : 'settings_read',
+                store_id: context?.store_id ?? null,
+                stream_id: params.stream_id ?? null,
+                agent_key: params.agent_key ?? 'vex',
+                iteration,
+              }),
+            );
+            messages.push({ role: 'assistant', content: response.content });
+            messages.push({
+              role: 'system',
+              content: canRetryForDiscovery
+                ? REFUSAL_SEARCH_NUDGE
+                : REFUSAL_SETTINGS_NUDGE,
+            });
+            continue;
           }
 
           // Turn-close gate (structural, never a reading of the text): a chat
@@ -3151,6 +3293,44 @@ export class AIAgentService {
           }
 
           if (narration) {
+            if (isVex && isVexCapabilityRefusal(narration)) {
+              const searchedBeforeRefusal = hasDiscoveryToolOffered
+                ? discoveryToolsUsedThisTurn.length > 0
+                : settingsReadUsedThisTurn;
+              const discoveryCount =
+                discoveryToolsUsedThisTurn.length +
+                (settingsReadUsedThisTurn ? 1 : 0);
+              const auditSpan = activeTrace?.startSpan('agent_refusal_audit', {
+                refusal_detected: true,
+                searched_before_refusal: searchedBeforeRefusal,
+                discovery_tool_count: discoveryCount,
+                refusal_retry_triggered: refusalSearchRetried,
+              });
+              activeTrace?.endSpan(auditSpan, {
+                status: 'ok',
+                attributes: {
+                  refusal_detected: true,
+                  searched_before_refusal: searchedBeforeRefusal,
+                  discovery_tool_count: discoveryCount,
+                  refusal_retry_triggered: refusalSearchRetried,
+                },
+              });
+              this.logger.log(
+                JSON.stringify({
+                  event: 'agent_refusal_audit',
+                  agent_key: 'vex',
+                  store_id: context?.store_id ?? null,
+                  searched_before_refusal: searchedBeforeRefusal,
+                  discovery_tools: [
+                    ...new Set([
+                      ...discoveryToolsUsedThisTurn,
+                      ...(settingsReadUsedThisTurn ? ['get_store_settings'] : []),
+                    ]),
+                  ],
+                  refusal_retry_triggered: refusalSearchRetried,
+                }),
+              );
+            }
             yield { type: 'text', content: narration };
           }
           yield {

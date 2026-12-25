@@ -559,20 +559,11 @@ export class WriteBatchExecutorService {
         }
       }
     }
-    // Without ownership the card shows the reconciled state; a narration from
-    // here would contradict what the person reads there.
-    if (!opts.ownershipLost) {
-      try {
-        await this.activity.recordAppliedNarration({
-          conversationId: row.conversation_id ?? undefined,
-          summary: summary.message,
-        });
-      } catch (error) {
-        this.logger.warn(
-          `Batch narration failed (${row.id}): ${(error as Error)?.message}`,
-        );
-      }
-    }
+    // QUI-1295: do not persist a standalone «Se aplicaron los N cambios.»
+    // assistant row here — Vex's continuation turn narrates the real outcome
+    // and continues any pending work, avoiding a double message in the chat.
+    // The batch card itself reads the server-persisted summary, and the
+    // `role: 'tool'` receipts above feed the business log and audit trail.
     try {
       const ctx = RequestContextService.getContext();
       await this.audit.log({

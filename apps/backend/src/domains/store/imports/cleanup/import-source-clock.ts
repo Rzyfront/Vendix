@@ -7,10 +7,11 @@ type ImportSourcesWriter = Pick<Prisma.TransactionClient, 'import_sources'>;
 const CLOCK_WRITE_ATTEMPTS = 3;
 
 /**
- * Writes the chat attachment columns of `import_sources` WITHOUT moving
- * `updated_at` (§11.3 point 4). `updated_at` is the clock of the original's
- * backoff (`delete_failed`) and of the `delete_pending` grace; a write about
- * the chat attachment must neither restart it nor set it back.
+ * Writes the chat attachment and archive (`archive_*`, u6-01) columns of
+ * `import_sources` WITHOUT moving `updated_at` (§11.3 point 4). `updated_at`
+ * is the clock of the original's backoff (`delete_failed`) and of the
+ * `delete_pending` grace; a write about the chat attachment or the kept copy
+ * must neither restart it nor set it back.
  *
  * Each matching row is written with the `updated_at` it has right now, and
  * only while it still has it (`updated_at` in the `where`): a concurrent

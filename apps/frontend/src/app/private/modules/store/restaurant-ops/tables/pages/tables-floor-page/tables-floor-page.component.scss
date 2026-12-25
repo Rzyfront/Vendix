@@ -9,16 +9,22 @@
    de carga y el respiro del contenido en pantallas estrechas; el resto del
    layout es Tailwind (`p-2 md:p-4`, sticky de stats ya existente). */
 @media (max-width: 640px) {
-  .loading {
+  .loading,
+  .my-tables-empty {
     padding: 3rem 0.75rem;
   }
 }
 
-.loading {
+.loading,
+.my-tables-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.75rem;
   padding: 4rem 1rem;
   color: var(--color-text-secondary, #6b7280);
+}
+
+.my-tables-empty {
+  text-align: center;
 }

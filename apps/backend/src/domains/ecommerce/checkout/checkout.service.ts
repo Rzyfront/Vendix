@@ -53,6 +53,7 @@ import {
 } from '../../../common/utils/store-timezone.util';
 import { StockLevelManager } from '../../store/inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../../store/inventory/shared/services/stock-validator.service';
+import { SellableStockAllocator } from '../../store/inventory/shared/services/sellable-stock-allocator.service';
 import {
   PriceResolverService,
   servicePricingFieldsOf,
@@ -106,6 +107,12 @@ import {
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
 import { assertCanChargeVat } from '@common/helpers/vat-responsibility.helper';
 import { CheckoutIdempotencyService } from './checkout-idempotency.service';
+import { normalizeNit } from '@common/utils/nit.util';
+import {
+  DOCUMENT_TYPE_INVALID_MESSAGE,
+  DOCUMENT_TYPE_RULES,
+  isValidDocumentType,
+} from '@common/constants/document-types';
 import { ShippingTaxService } from '../../store/shipping/services/shipping-tax.service';
 import { ShippingDistanceService } from '../../store/shipping/services/shipping-distance.service';
 import { isPlanSale, planLineName, type PlanVariantFields } from '../../store/reservations/service-plans/service-plan-pricing.util';
@@ -265,6 +272,10 @@ export class CheckoutService {
     // Modo Plan: grupo, salida y precio del paquete de una línea del carrito. `@Optional()` por el mismo motivo.
     @Optional()
     private readonly servicePlans?: ServicePlansService,
+    // QUI-1363: reparte la reserva con sobreventa igual que la caja. `@Optional()`
+    // por el mismo motivo; sin él reserva todo en la bodega por defecto.
+    @Optional()
+    private readonly sellableStockAllocator?: SellableStockAllocator,
   ) {}
 
   /**
@@ -554,51 +565,71 @@ export class CheckoutService {
 
   /**
    * Adiciones de una línea del checkout. La línea armada desde `dto.items`
-   * (invitado) trae sus `option_ids`; la del carrito de backend las toma del
-   * `dto.items` que coincida por producto + variante + presentación (mismo
-   * emparejamiento que `notes`). Sin servicio (specs) → sin efecto. Fuera de
-   * restaurante solo se aceptan con pedido programado (`scheduled`).
+   * (invitado) trae sus `option_ids` y la del carrito de backend las tiene
+   * guardadas. Un cliente sin actualizar solo las manda en `dto.items`: se
+   * toman de ahí si la línea es inequívoca (ver `dtoItemForLine`). Sin servicio (specs) → sin efecto. Programar
+   * día y hora es decisión del cliente: las adiciones no lo exigen (QUI-1277).
+   * La línea del carrito guardado siempre trae su lista (vacía si no eligió),
+   * así que los grupos obligatorios se le exigen; un pedido programado
+   * (`scheduled`) los exige como siempre.
    */
   private async resolveCheckoutLineOptions(
     item: { product_id: number; product_variant_id?: number | null; applied_price_tier_id?: number | null; quantity: number; option_ids?: number[] },
     dto_items: Array<{ product_id: number; product_variant_id?: number | null; price_tier_id?: number | null; option_ids?: number[] }> | undefined,
-    scheduled: boolean,
+    cart_items: ReadonlyArray<object>,
+    scheduled = false,
   ): Promise<ResolvedOptions> {
-    const option_ids =
-      item.option_ids ??
-      dto_items?.find(
-        (d) =>
-          d.option_ids !== undefined &&
-          d.product_id === item.product_id &&
-          (d.product_variant_id ?? null) === (item.product_variant_id ?? null) &&
-          (d.price_tier_id ?? null) === (item.applied_price_tier_id ?? null),
-      )?.option_ids;
+    const option_ids = item.option_ids?.length
+      ? item.option_ids
+      : (CheckoutService.dtoItemForLine(item, cart_items, dto_items)?.option_ids ?? item.option_ids);
     const store_id = RequestContextService.getStoreId();
     if (!this.optionPricingService || !store_id) {
       if (option_ids?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
       return { unit_price_delta: new Prisma.Decimal(0), snapshots: [] };
     }
-    // QUI-999: a restaurant sells add-ons without a schedule (looked up only
-    // for add-ons on an unscheduled sale).
-    let restaurant = false;
-    if (!scheduled && option_ids?.length) {
-      const store = await this.prisma.stores.findFirst({
-        where: { id: store_id },
-        select: { industries: true },
-      });
-      restaurant = storeIsRestaurant(store?.industries);
-    }
     // QUI-1005: tienda en línea → respeta «Permitir adiciones en la tienda en línea».
     return this.optionPricingService.resolve(store_id, item.product_id, option_ids, Number(item.quantity) || 1, {
-      scheduled,
-      restaurant,
       channel: 'ecommerce',
+      scheduled,
     });
   }
 
   /**
+   * Ítem de `dto.items` que corresponde a una línea del carrito: mismo
+   * producto + variante + presentación + adiciones. Si las adiciones no
+   * coinciden, solo se acepta cuando no hay duda posible: una única línea y un
+   * único ítem de ese producto (cliente que aún no guarda las adiciones en el
+   * carrito). Con dos candidatos, adivinar cobraría las adiciones de la otra.
+   */
+  private static dtoItemForLine<
+    D extends {
+      product_id: number;
+      product_variant_id?: number | null;
+      price_tier_id?: number | null;
+      option_ids?: number[];
+    },
+  >(line: object, cart_items: ReadonlyArray<object>, dto_items?: D[]): D | undefined {
+    const key = (i: any, tier: number | null | undefined) =>
+      `${i.product_id}:${i.product_variant_id ?? ''}:${tier ?? ''}`;
+    const options = (i: any) =>
+      [...(i.option_ids ?? [])].sort((a: number, b: number) => a - b).join(',');
+    const lineKey = key(line, (line as any).applied_price_tier_id);
+    const candidates = (dto_items ?? []).filter(
+      (d) => key(d, d.price_tier_id) === lineKey,
+    );
+    const exact = candidates.find((d) => options(d) === options(line));
+    if (exact) return exact;
+    const sameLines = cart_items.filter(
+      (ci: any) => key(ci, ci.applied_price_tier_id) === lineKey,
+    );
+    return candidates.length === 1 && sameLines.length === 1
+      ? candidates[0]
+      : undefined;
+  }
+
+  /**
    * Usuario autenticado con carrito de backend: la nota que llega en
-   * `dto.items` (emparejada por producto + variante + presentación) manda
+   * `dto.items` (emparejada con `dtoItemForLine`) manda
    * sobre la persistida en `cart_items.notes`, así funciona aunque el frontend
    * aún no haya sincronizado la nota. Sin coincidencia o sin nota en el DTO,
    * queda la del carrito. Solo toca `notes`; no cambia nada del cálculo.
@@ -609,21 +640,19 @@ export class CheckoutService {
       product_id: number;
       product_variant_id?: number | null;
       price_tier_id?: number | null;
+      option_ids?: number[];
       notes?: string | null;
     }>,
   ): T[] {
     if (!dto_items?.some((d) => d.notes !== undefined)) return cart_items;
     return cart_items.map((ci) => {
-      const line = ci as any;
-      const match = dto_items.find(
-        (d) =>
-          d.notes !== undefined &&
-          d.product_id === line.product_id &&
-          (d.product_variant_id ?? null) === (line.product_variant_id ?? null) &&
-          (d.price_tier_id ?? null) === (line.applied_price_tier_id ?? null),
+      const match = CheckoutService.dtoItemForLine(
+        ci,
+        cart_items,
+        dto_items.filter((d) => d.notes !== undefined),
       );
       return match
-        ? ({ ...line, notes: match.notes?.trim() || null } as T)
+        ? ({ ...ci, notes: match.notes?.trim() || null } as T)
         : ci;
     });
   }
@@ -1282,6 +1311,44 @@ export class CheckoutService {
     }
   }
 
+  /**
+   * QUI-1217: the permissions the buyer marked at checkout. A signed-in buyer
+   * or a guest whose customer was just created sets both ways; a guest that
+   * matched an existing account can only withdraw permissions (a typed phone
+   * or email must never opt someone else in). The checkout sends only the
+   * permissions the buyer changed: an absent field leaves the saved value
+   * untouched (a buyer who unsubscribed stays unsubscribed). Called after the
+   * order is created.
+   */
+  private async recordCheckoutConsent(
+    storeId: number | null | undefined,
+    customerId: number | null,
+    dto: { contact_consent?: boolean; smart_ads_consent?: boolean },
+    who: { authenticated: boolean; created: boolean },
+  ): Promise<void> {
+    if (!storeId || !customerId) return;
+    const trusted = who.authenticated || who.created;
+    const keep = (value: boolean | undefined) =>
+      value === undefined || (!trusted && value) ? undefined : value;
+    try {
+      await this.customersService.recordCustomerConsent(
+        storeId,
+        customerId,
+        {
+          contact_consent: keep(dto.contact_consent),
+          smart_ads_consent: keep(dto.smart_ads_consent),
+        },
+        'checkout',
+      );
+    } catch (error) {
+      // The order is already placed: a failed permission write must not turn
+      // a successful purchase into an error for the buyer.
+      this.logger.error(
+        `Checkout consent for customer ${customerId} in store ${storeId} not recorded: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+  }
+
   private normalizeGuestCustomer(customer?: {
     first_name?: string | null;
     last_name?: string | null;
@@ -1289,6 +1356,8 @@ export class CheckoutService {
     phone?: string | null;
     document_type?: string | null;
     document_number?: string | null;
+    legal_name?: string | null;
+    person_type?: 'NATURAL' | 'JURIDICA' | null;
   }) {
     if (!customer) return null;
 
@@ -1297,11 +1366,98 @@ export class CheckoutService {
       last_name: customer.last_name?.trim() || null,
       email: customer.email?.trim() || null,
       phone: customer.phone?.trim() || null,
-      document_type: customer.document_type?.trim() || null,
-      document_number: customer.document_number?.trim() || null,
+      // QUI-1227: `identification_type_enum` is uppercase.
+      document_type: customer.document_type?.trim().toUpperCase() || null,
+      document_number: CheckoutService.normalizeGuestDocumentNumber(
+        customer.document_type,
+        customer.document_number,
+      ),
+      legal_name: customer.legal_name?.trim() || null,
+      ...(customer.person_type ? { person_type: customer.person_type } : {}),
     };
 
     return Object.values(normalized).some(Boolean) ? normalized : null;
+  }
+
+  /**
+   * QUI-1227: the number a guest typed, as the customer and the invoice
+   * request store it — no spaces or dots, uppercase. A NIT written with its
+   * DV (`900.123.456-8`, the usual way in Colombia) keeps only the number when
+   * the DV is right, like `toGuestDocumentColumns`; with a wrong DV the guion
+   * stays so `assertGuestCustomerData` rejects it instead of guessing.
+   */
+  private static normalizeGuestDocumentNumber(
+    type: string | null | undefined,
+    raw: string | null | undefined,
+  ): string | null {
+    const cleaned = raw?.trim().toUpperCase().replace(/[\s.]/g, '') || null;
+    if (!cleaned || type?.trim().toUpperCase() !== 'NIT') return cleaned;
+    if (!cleaned.includes('-')) return cleaned;
+    const nit = normalizeNit(cleaned);
+    return nit.provided_dv !== null && !nit.dv_mismatch ? nit.number : cleaned;
+  }
+
+  /**
+   * QUI-1227 (decisión 12): a guest order or booking needs a name and a
+   * number; the storefront asks for both inside the checkout, this 400 is the
+   * defence for any other API client. When the buyer adds invoice data
+   * («Agregar datos de facturación») it must be enough for an invoice in their
+   * name — a document type of `identification_type_enum`, a number with the
+   * shape of that type (a NIT without its DV), a razón social for a NIT or a
+   * last name otherwise (with an explicit `person_type` it decides which one:
+   * a natural person may have a NIT, a company always has one), and the email the invoice is sent to — so the sale
+   * never falls silently to Consumidor Final, never fails creating the
+   * customer, and never leaves an invoice the fiscal validator blocks.
+   */
+  static assertGuestCustomerData(
+    guest: {
+      first_name?: string | null;
+      last_name?: string | null;
+      phone?: string | null;
+      email?: string | null;
+      document_type?: string | null;
+      document_number?: string | null;
+      legal_name?: string | null;
+      person_type?: 'NATURAL' | 'JURIDICA' | null;
+    } | null,
+    options: { phone_checked_by_booking?: boolean } = {},
+  ): void {
+    const fail = (message: string): never => {
+      throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_001, message);
+    };
+    if (!guest?.first_name) fail('El nombre es obligatorio para comprar sin registro');
+    if (!guest?.phone && !options.phone_checked_by_booking) fail('El número es obligatorio para comprar sin registro');
+    const person_type = guest?.person_type ?? null;
+    if (person_type === 'NATURAL' && guest?.legal_name) {
+      fail('Una persona natural no lleva razón social: elige persona jurídica para facturar a una empresa');
+    }
+    if (person_type === 'JURIDICA' && !guest?.document_number) {
+      fail('Escribe el NIT de la empresa para la factura');
+    }
+    if (!guest?.document_number) return;
+    const type = guest.document_type?.toUpperCase();
+    if (!type) fail('Elige el tipo de documento para la factura a tu nombre');
+    if (!isValidDocumentType(type)) return fail(DOCUMENT_TYPE_INVALID_MESSAGE);
+    if (person_type === 'JURIDICA' && type !== 'NIT') {
+      fail('Una persona jurídica se factura con NIT');
+    }
+    const number = guest.document_number.toUpperCase().replace(/[\s.]/g, '');
+    if (type === 'NIT' && number.includes('-')) {
+      fail('El dígito de verificación no corresponde a ese NIT: escríbelo sin el guion ni el último número');
+    }
+    const rule = DOCUMENT_TYPE_RULES[type];
+    if (!rule.regex.test(number)) {
+      fail(`El número de documento no es válido para ${rule.label}`);
+    }
+    // Without an explicit type (older client) a NIT is a company, as before.
+    const is_company = person_type ? person_type === 'JURIDICA' : type === 'NIT';
+    if (is_company && !guest.legal_name) {
+      fail('La razón social es obligatoria para facturar a un NIT');
+    }
+    if (!is_company && !guest.last_name) {
+      fail('El apellido es obligatorio para la factura a tu nombre');
+    }
+    if (!guest.email) fail('Escribe el correo donde te llega la factura');
   }
 
   /**
@@ -1442,16 +1598,21 @@ export class CheckoutService {
       phone?: string | null;
       document_type?: string | null;
       document_number?: string | null;
+      legal_name?: string | null;
     } | null,
   ): Promise<{ invoice_data_token: string; invoice_id: number | null } | null> {
     const store_id = RequestContextService.getStoreId();
     if (!store_id) return null;
 
+    // QUI-1227: with «Agregar datos de facturación» the request is born as
+    // sent, BEFORE the invoice is built, so the invoice goes to that data
+    // from the start (never a Consumidor Final one to credit later).
     const request = await this.invoiceDataRequestsService.createRequest(
       store_id,
       orderId,
       undefined,
       guestCustomer,
+      { buyer_sent_data: true },
     );
     const invoice_id = await this.createInvoiceIfConfigured(orderId);
 
@@ -2053,15 +2214,12 @@ export class CheckoutService {
     const user_id = RequestContextService.getUserId();
     const is_guest = !user_id;
     const guest_customer = this.normalizeGuestCustomer(dto.guest_customer);
-
-    // La venta guest exige como mínimo el nombre (el resto es opcional). El
-    // storefront lo pide en el modal de datos; este 400 es la defensa en
-    // profundidad para clientes que llamen a la API directamente.
-    if (is_guest && !guest_customer?.first_name) {
-      throw new VendixHttpException(
-        ErrorCodes.ECOM_CHECKOUT_001,
-        'El nombre es obligatorio para comprar sin registro',
-      );
+    // A booking's missing phone keeps its own error (STATION_BOOKING_014,
+    // below), which also asks for the email.
+    if (is_guest) {
+      CheckoutService.assertGuestCustomerData(guest_customer, {
+        phone_checked_by_booking: !!dto.bookings?.length,
+      });
     }
 
     const store_id_ctx = RequestContextService.getStoreId();
@@ -2296,7 +2454,7 @@ export class CheckoutService {
       // Soporte obligatorio por tienda: con
       // `ecommerce.checkout.require_payment_receipt` activo, bank_transfer
       // sin `file` se rechaza aquí (fail-fast, antes de crear orden y pago).
-      // Voucher (datáfono) admite soporte pero nunca lo exige. Con el flag
+      // Voucher (datáfono) se paga al recibir: nunca exige soporte. Con el flag
       // apagado el flujo queda idéntico al actual.
       if (
         payment_method.system_payment_method.type === 'bank_transfer' &&
@@ -2318,6 +2476,9 @@ export class CheckoutService {
     // QUI-999: ecommerce always takes the matrix default (no cashier choice).
     const earlyLineDestinations =
       await this.resolveCartLineDestinations(cart_items);
+
+    // QUI-1363: «Permitir sobreventa», una sola lectura para todo el pedido.
+    const allowOversell = await this.allowsOversell();
 
     for (const [earlyIndex, item] of cart_items.entries()) {
       const productVariantCount = await this.prisma.product_variants.count({
@@ -2347,6 +2508,7 @@ export class CheckoutService {
 
       // Production lines never touch their own stock (QUI-999).
       const shouldTrack =
+        this.requiresExistence(item.product, allowOversell) &&
         lineConsumesOwnStock({
           fulfillment_destination:
             earlyLineDestinations[earlyIndex]?.destination ?? null,
@@ -2369,9 +2531,11 @@ export class CheckoutService {
           const variantInfo = item.product_variant?.name
             ? ` (${item.product_variant.name})`
             : '';
-          throw new VendixHttpException(
-            ErrorCodes.ECOM_CART_003,
-            `Insufficient stock for ${productName}${variantInfo}: requested ${item.quantity}, available ${availability.available}`,
+          throw this.stockRejection(
+            `${productName}${variantInfo}`,
+            item.quantity,
+            availability.available,
+            allowOversell,
           );
         }
       }
@@ -2634,7 +2798,7 @@ export class CheckoutService {
         // Adiciones (S3): delta FINAL (con impuestos) por unidad calculado en
         // el servidor sobre los `option_ids` de la línea, igual que en POS.
         // Sin adiciones → 0 y nada de este bloque cambia el cálculo de hoy.
-        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items, !!dto.schedule);
+        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items, cart_items, !!dto.schedule);
         const optionDelta = Number(lineOptions.unit_price_delta);
 
         const stockUnitsConsumed = line.stock_units_consumed;
@@ -2860,6 +3024,7 @@ export class CheckoutService {
       deferredPreparedProductIds,
       cartLineDestinations,
       comboDemand,
+      allowOversell,
     );
 
     // The guest customer is created only now: every cart/booking validation
@@ -2876,6 +3041,7 @@ export class CheckoutService {
     ) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_014);
     }
+    let guest_was_created = false;
     if (is_guest && guest_customer && store_id_ctx) {
       // With bookings the guest is matched by email only (D1): the phone
       // would attach the booking to (and rewrite) someone else's account.
@@ -2887,6 +3053,7 @@ export class CheckoutService {
           is_guest_booking ? { match_by_phone: false } : undefined,
         );
       resolved_customer_id = resolved?.customer_id ?? null;
+      guest_was_created = resolved?.was_created ?? false;
     }
     // Never create a booking without its customer.
     if (is_guest_booking && !resolved_customer_id) {
@@ -2946,9 +3113,11 @@ export class CheckoutService {
     // What the visitor typed stays on the order and its bookings: a guest
     // checkout never rewrites the matched customer's profile.
     const guest_contact = is_guest ? toGuestContactColumns(guest_customer) : null;
-    // The typed document stays on the order only as contact data (bookings
-    // have no document). A guest order is always invoiced to Consumidor Final
-    // (`is_guest_checkout`), even when linked to an existing customer.
+    // The typed document also stays on the order as contact data (bookings
+    // have no document). A guest order is invoiced to Consumidor Final
+    // (`is_guest_checkout`), even when linked to an existing customer, unless
+    // the buyer added invoice data: then `createGuestOrderArtifacts` records
+    // it as sent and the invoice goes to that data (QUI-1227).
     const guest_document = is_guest ? toGuestDocumentColumns(guest_customer) : null;
     // Every scheduled booking (station or not) reserves before order/payment
     // creation: a scheduled sale cannot exist without its slot, so any
@@ -3236,6 +3405,13 @@ export class CheckoutService {
       coupon: discountResult.coupon,
     });
 
+    // QUI-1217: the buyer's permissions are recorded only once the order
+    // exists, so a refused checkout (coupon, stock, booking) records nothing.
+    await this.recordCheckoutConsent(store_id_ctx, resolved_customer_id, dto, {
+      authenticated: !is_guest,
+      created: guest_was_created,
+    });
+
     // Emit order.created event for notifications
     this.eventEmitter.emit('order.created', {
       store_id: order.store_id,
@@ -3254,8 +3430,8 @@ export class CheckoutService {
     );
 
     // Upload payment receipt to S3 if the selected method is bank_transfer
-    // or voucher and the customer attached a file. For any other method we
-    // ignore the file silently (don't upload, don't fail) so generic
+    // and the customer attached a file. For any other method (voucher included:
+    // the datáfono is charged on delivery or pickup) we ignore the file silently (don't upload, don't fail) so generic
     // checkout requests don't break if the frontend keeps sending one.
     //
     // NOTE: If `payments.create` (below) fails AFTER a successful upload,
@@ -3266,9 +3442,7 @@ export class CheckoutService {
     let receipt_s3_key: string | null = null;
     let receipt_uploaded_at: Date | null = null;
     const receiptEligibleMethodType =
-      payment_method != null &&
-      (payment_method.system_payment_method.type === 'bank_transfer' ||
-        payment_method.system_payment_method.type === 'voucher');
+      payment_method?.system_payment_method.type === 'bank_transfer';
 
     if (file && receiptEligibleMethodType) {
       receipt_s3_key = await this.uploadCheckoutReceipt(file);
@@ -3373,6 +3547,10 @@ export class CheckoutService {
           },
         ];
         for (const target of targets) {
+          if (allowOversell && !this.requiresExistence(item.product, true)) {
+            await this.reserveWithOversell(order, target);
+            continue;
+          }
           // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
           // otherwise falls back to the legacy per-product default location.
           const location_id = await this.resolveReservationLocationId({
@@ -3407,7 +3585,7 @@ export class CheckoutService {
           // #1512 r1 P2-2: the bookings were created and linked before this loop;
           // a rejected checkout must not leave an orphan order holding their slots.
           await this.compensateStockFailure(order, createdBookingIds, created_payment?.id ?? null, dto.schedule != null);
-          throw error;
+          throw this.publicReserveError(error, item.product?.name, allowOversell);
         }
 
         this.logger.warn(
@@ -3481,6 +3659,15 @@ export class CheckoutService {
       items: itemsWithTaxes.map((item) => ({
         name: item.product.name,
         variant_sku: item.product_variant?.sku ?? null,
+        // Aditivo: el mensaje de WhatsApp nombra la variante por sus atributos
+        // («Color: Azul») y cae al SKU solo si no hay atributos. Mismo texto
+        // que se persiste en `order_items.variant_attributes`.
+        variant_attributes: item.product_variant?.attributes
+          ? JSON.stringify(item.product_variant.attributes)
+          : null,
+        // Aditivo: nombres de las adiciones cobradas en la línea (el precio
+        // ya las incluye), para que el mensaje diga cuáles son.
+        addons: (item.option_snapshots ?? []).map((o) => o.option_name),
         quantity: item.quantity,
         unit_price: item.base_unit_price,
         total_price: item.total_net,
@@ -3546,15 +3733,52 @@ export class CheckoutService {
     return { url, expires_at, content_type: head?.contentType ?? null };
   }
 
+  /**
+   * El pedido directo por WhatsApp pide retiro en tienda (su tarifa o su
+   * método es `pickup`). Solo decide si se omite la dirección principal; la
+   * validación de tarifa/método por tienda sigue más abajo.
+   */
+  private async isPickupShippingRequest(
+    dto: Pick<WhatsappCheckoutDto, 'shipping_rate_id' | 'shipping_method_id'>,
+  ): Promise<boolean> {
+    if (dto.shipping_rate_id) {
+      // r8 n3: solo tarifas de la tienda en curso (más abajo se vuelve a
+      // validar `shipping_zone.store_id` y se rechaza; aquí ni se considera).
+      const store_id = RequestContextService.getStoreId();
+      if (!store_id) return false;
+      const rate = await this.store_prisma.shipping_rates.findFirst({
+        where: {
+          id: dto.shipping_rate_id,
+          is_active: true,
+          shipping_zone: { store_id },
+        },
+        include: { shipping_method: true },
+      });
+      return (
+        !!rate?.shipping_method &&
+        deriveDeliveryType(rate.shipping_method.type) === 'pickup'
+      );
+    }
+    if (dto.shipping_method_id) {
+      const method = await this.store_prisma.shipping_methods.findFirst({
+        where: { id: dto.shipping_method_id, is_active: true },
+      });
+      return !!method && deriveDeliveryType(method.type) === 'pickup';
+    }
+    return false;
+  }
+
   async whatsappCheckout(dto: WhatsappCheckoutDto) {
     await this.assertGuestCheckoutAllowed();
 
     const user_id = RequestContextService.getUserId();
     const is_guest = !user_id;
     const guest_customer = this.normalizeGuestCustomer(dto.guest_customer);
+    if (is_guest) CheckoutService.assertGuestCustomerData(guest_customer);
 
     const wa_store_id_ctx = RequestContextService.getStoreId();
     let resolved_customer_id: number | null = user_id ?? null;
+    let wa_guest_was_created = false;
     if (is_guest && guest_customer && wa_store_id_ctx) {
       const resolved =
         await this.customersService.resolveGuestCustomerForCheckout(
@@ -3562,6 +3786,7 @@ export class CheckoutService {
           guest_customer,
         );
       resolved_customer_id = resolved?.customer_id ?? null;
+      wa_guest_was_created = resolved?.was_created ?? false;
     }
 
     // Fetch customer profile and primary address for authenticated users
@@ -3589,34 +3814,60 @@ export class CheckoutService {
       shipping_address_snapshot = dto.shipping_address;
     }
 
+    // Igual que `runCheckout`: un invitado no tiene direcciones guardadas.
+    if (is_guest && dto.shipping_address_id) {
+      throw new VendixHttpException(
+        ErrorCodes.ECOM_CHECKOUT_001,
+        'Los invitados deben enviar la dirección de envío en el checkout',
+      );
+    }
+
     if (!is_guest) {
       const user = await this.prisma.users.findUnique({
         where: { id: user_id },
         select: { first_name: true, last_name: true, phone: true },
       });
 
+      // La dirección del pedido es la que eligió el comprador (el envío por
+      // distancia se cotiza hasta ella): la guardada elegida, si no la nueva
+      // en línea y, solo sin ninguna de las dos, la principal. Un pedido de
+      // retiro en tienda no lleva la principal (PR #2011 r4 n3).
       // addresses is scoped by store_id + user_id automatically
-      const primary_address = await this.prisma.addresses.findFirst({
-        where: { is_primary: true, type: 'shipping' },
-      });
+      // r5 n1: solo una dirección de ENVÍO del comprador, nunca la de facturación.
+      const saved_address = dto.shipping_address_id
+        ? await this.prisma.addresses.findFirst({
+            where: { id: dto.shipping_address_id, type: 'shipping' },
+          })
+        : dto.shipping_address || (await this.isPickupShippingRequest(dto))
+          ? null
+          : await this.prisma.addresses.findFirst({
+              where: { is_primary: true, type: 'shipping' },
+            });
 
-      if (primary_address) {
-        shipping_address_id = primary_address.id;
+      if (dto.shipping_address_id && !saved_address) {
+        throw new VendixHttpException(
+          ErrorCodes.ECOM_CHECKOUT_001,
+          'La dirección de envío elegida no existe',
+        );
+      }
+
+      if (saved_address) {
+        shipping_address_id = saved_address.id;
         shipping_address_snapshot = {
-          address_line1: primary_address.address_line1,
-          address_line2: primary_address.address_line2,
-          city: primary_address.city,
-          state_province: primary_address.state_province,
-          country_code: primary_address.country_code,
-          postal_code: primary_address.postal_code,
-          phone_number: primary_address.phone_number,
+          address_line1: saved_address.address_line1,
+          address_line2: saved_address.address_line2,
+          city: saved_address.city,
+          state_province: saved_address.state_province,
+          country_code: saved_address.country_code,
+          postal_code: saved_address.postal_code,
+          phone_number: saved_address.phone_number,
           latitude:
-            primary_address.latitude != null
-              ? Number(primary_address.latitude)
+            saved_address.latitude != null
+              ? Number(saved_address.latitude)
               : null,
           longitude:
-            primary_address.longitude != null
-              ? Number(primary_address.longitude)
+            saved_address.longitude != null
+              ? Number(saved_address.longitude)
               : null,
         };
       }
@@ -3730,6 +3981,19 @@ export class CheckoutService {
       }
     }
 
+    // Este endpoint heredado cobra el producto solo: una línea con adiciones
+    // elegidas se rechaza en vez de perderlas. La tienda paga por el checkout,
+    // también por WhatsApp. Su DTO no admite `option_ids` (un invitado que las
+    // mande recibe 400), así que solo las trae el carrito guardado.
+    for (const item of cart_items) {
+      if ((item as { option_ids?: number[] | null }).option_ids?.length) {
+        throw new VendixHttpException(
+          ErrorCodes.OPT_SELECTION_INVALID,
+          'Los productos con adiciones se pagan desde el carrito de la tienda.',
+        );
+      }
+    }
+
     // r5 P3-6: this legacy endpoint has no people, event or booking: it would charge a
     // plan at its catalog price. A plan is paid in the store checkout (server quote).
     if (cart_items.some((item) => isPlanSale(item.product, item.product_variant))) {
@@ -3742,6 +4006,9 @@ export class CheckoutService {
     // QUI-999: ecommerce always takes the matrix default (no cashier choice).
     const earlyLineDestinations =
       await this.resolveCartLineDestinations(cart_items);
+
+    // QUI-1363: «Permitir sobreventa», una sola lectura para todo el pedido.
+    const allowOversell = await this.allowsOversell();
 
     for (const [earlyIndex, item] of cart_items.entries()) {
       const productVariantCount = await this.prisma.product_variants.count({
@@ -3770,6 +4037,7 @@ export class CheckoutService {
 
       // Production lines never touch their own stock (QUI-999).
       const shouldTrack =
+        this.requiresExistence(item.product, allowOversell) &&
         lineConsumesOwnStock({
           fulfillment_destination:
             earlyLineDestinations[earlyIndex]?.destination ?? null,
@@ -3792,9 +4060,11 @@ export class CheckoutService {
           const variantInfo = item.product_variant?.name
             ? ` (${item.product_variant.name})`
             : '';
-          throw new VendixHttpException(
-            ErrorCodes.ECOM_CART_003,
-            `Insufficient stock for ${productName}${variantInfo}: requested ${item.quantity}, available ${availability.available}`,
+          throw this.stockRejection(
+            `${productName}${variantInfo}`,
+            item.quantity,
+            availability.available,
+            allowOversell,
           );
         }
       }
@@ -3972,6 +4242,7 @@ export class CheckoutService {
       deferredPreparedProductIds,
       cartLineDestinations,
       comboDemand,
+      allowOversell,
     );
 
     // Resolve promotional + coupon discounts on the backend (same source of
@@ -4231,6 +4502,12 @@ export class CheckoutService {
       coupon: discountResult.coupon,
     });
 
+    // QUI-1217: recorded only once the order exists (as in the normal checkout).
+    await this.recordCheckoutConsent(wa_store_id_ctx, resolved_customer_id, dto, {
+      authenticated: !is_guest,
+      created: wa_guest_was_created,
+    });
+
     // Emit order.created event for notifications
     this.eventEmitter.emit('order.created', {
       store_id: order.store_id,
@@ -4274,6 +4551,10 @@ export class CheckoutService {
           },
         ];
         for (const target of targets) {
+          if (allowOversell && !this.requiresExistence(item.product, true)) {
+            await this.reserveWithOversell(order, target);
+            continue;
+          }
           // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
           // otherwise falls back to the legacy per-product default location.
           const location_id = await this.resolveReservationLocationId({
@@ -4298,7 +4579,7 @@ export class CheckoutService {
       } catch (error) {
         // Mismo criterio que el checkout principal: el error de stock sube.
         if (error instanceof VendixHttpException) {
-          throw error;
+          throw this.publicReserveError(error, item.product?.name, allowOversell);
         }
 
         this.logger.warn(
@@ -4353,6 +4634,8 @@ export class CheckoutService {
       items: order.order_items.map((oi) => ({
         name: oi.product_name,
         variant_sku: oi.variant_sku,
+        // Aditivo: atributos de la variante para nombrarla en el mensaje.
+        variant_attributes: oi.variant_attributes ?? null,
         quantity: oi.quantity,
         unit_price: Number(oi.unit_price),
         total_price: Number(oi.total_price),
@@ -4998,6 +5281,7 @@ export class CheckoutService {
     deferredPreparedProductIds: Set<number>,
     lineDestinations: Array<ResolvedLineDestination | null> = [],
     comboDemand: Array<ComboReservationTarget[] | null> = [],
+    allowOversell = false,
   ): Promise<void> {
     if (cart_items.length === 0) return;
 
@@ -5016,6 +5300,7 @@ export class CheckoutService {
 
     for (let index = 0; index < cart_items.length; index++) {
       const item = cart_items[index];
+      if (!this.requiresExistence(item.product, allowOversell)) continue;
       if (
         !this.shouldReserveStock(
           item,
@@ -5051,7 +5336,8 @@ export class CheckoutService {
 
     // QUI-432: each combo adds the demand of the products it includes, summed
     // with any line that sells the same product on its own.
-    for (const parts of comboDemand) {
+    // A combo never includes serialized products, so oversell covers it whole.
+    for (const parts of allowOversell ? [] : comboDemand) {
       for (const part of parts ?? []) {
         const key = `${part.product_id}:null`;
         const existing = demandByStock.get(key);
@@ -5087,9 +5373,11 @@ export class CheckoutService {
         const variantInfo = demand.product_variant?.name
           ? ` (${demand.product_variant.name})`
           : '';
-        throw new VendixHttpException(
-          ErrorCodes.ECOM_CART_003,
-          `Insufficient stock for ${productName}${variantInfo}: requested ${demand.units}, available ${availability.available}`,
+        throw this.stockRejection(
+          `${productName}${variantInfo}`,
+          demand.units,
+          availability.available,
+          allowOversell,
         );
       }
     }
@@ -5313,30 +5601,152 @@ export class CheckoutService {
   private async resolveReservationLocationId(
     item: { product_id: number; product_variant_id: number | null },
   ): Promise<number> {
-    const organization_id = RequestContextService.getOrganizationId();
-
-    if (organization_id) {
-      const scope =
-        await this.operatingScopeService.getOperatingScope(organization_id);
-
-      if (scope === 'ORGANIZATION') {
-        const central =
-          await this.operatingScopeService.findCentralWarehouse(organization_id);
-        if (!central) {
-          throw new BadRequestException({
-            code: 'CENTRAL_WAREHOUSE_NOT_CONFIGURED',
-            message:
-              'Organization operating in ORGANIZATION scope requires a central warehouse to reserve ecommerce stock',
-          });
-        }
-        return central.id;
-      }
-    }
+    const centralWarehouseId = await this.resolveCentralWarehouseId();
+    if (centralWarehouseId != null) return centralWarehouseId;
 
     // STORE scope (or no org context): keep legacy per-product default.
     return this.stockLevelManager.getDefaultLocationForProduct(
       item.product_id,
       item.product_variant_id ?? undefined,
     );
+  }
+
+  /** Central warehouse id under ORGANIZATION scope; `null` under STORE scope. */
+  private async resolveCentralWarehouseId(): Promise<number | null> {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!organization_id) return null;
+
+    const scope =
+      await this.operatingScopeService.getOperatingScope(organization_id);
+    if (scope !== 'ORGANIZATION') return null;
+
+    const central =
+      await this.operatingScopeService.findCentralWarehouse(organization_id);
+    if (!central) {
+      throw new BadRequestException({
+        code: 'CENTRAL_WAREHOUSE_NOT_CONFIGURED',
+        message:
+          'Organization operating in ORGANIZATION scope requires a central warehouse to reserve ecommerce stock',
+      });
+    }
+    return central.id;
+  }
+
+  // ------------------------------------ QUI-1363 «Permitir sobreventa»
+
+  /** Store policy, always resolved server-side from the order's store. */
+  private async allowsOversell(): Promise<boolean> {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) return false;
+    const policy =
+      await this.stockValidatorService.resolveInventoryPolicy(store_id);
+    return policy.allowOversell;
+  }
+
+  /** With oversell on, only serialized products still need units in stock. */
+  private requiresExistence(product: any, allowOversell: boolean): boolean {
+    return !allowOversell || product?.requires_serial_numbers === true;
+  }
+
+  /** With oversell on the buyer never learns about stock, not even in errors. */
+  private stockRejection(
+    name: string,
+    requested: number,
+    available: number,
+    allowOversell: boolean,
+  ): VendixHttpException {
+    return allowOversell
+      ? new VendixHttpException(
+          ErrorCodes.ECOM_PRODUCT_002,
+          `${name} no está disponible en este momento.`,
+        )
+      : new VendixHttpException(
+          ErrorCodes.ECOM_CART_003,
+          `Insufficient stock for ${name}: requested ${requested}, available ${available}`,
+        );
+  }
+
+  /** `reserveStock` names the resulting quantity; hide it under oversell. */
+  private publicReserveError(
+    error: VendixHttpException,
+    name: string | undefined,
+    allowOversell: boolean,
+  ): VendixHttpException {
+    return allowOversell && error.errorCode === ErrorCodes.INV_STOCK_001.code
+      ? this.stockRejection(name ?? 'El producto', 0, 0, true)
+      : error;
+  }
+
+  /**
+   * Same reservation route as the POS with oversell on: take what the sellable
+   * locations hold and leave the remainder, negative, on a single one. The
+   * whole demand is reserved exactly once under `('order', order.id)`.
+   */
+  private async reserveWithOversell(
+    order: { id: number; store_id: number },
+    target: {
+      product_id: number;
+      product_variant_id: number | null;
+      units: number;
+    },
+  ): Promise<void> {
+    const variantId = target.product_variant_id ?? undefined;
+    const centralWarehouseId = await this.resolveCentralWarehouseId();
+    let slices: Array<{ location_id: number; quantity: number }>;
+
+    if (centralWarehouseId != null || !this.sellableStockAllocator) {
+      const location_id =
+        centralWarehouseId ??
+        (await this.stockLevelManager.getDefaultLocationForProduct(
+          target.product_id,
+          variantId,
+        ));
+      slices = [{ location_id, quantity: target.units }];
+    } else {
+      const allocation = await this.sellableStockAllocator.allocateForLine(
+        order.store_id,
+        target.product_id,
+        variantId,
+        target.units,
+        [],
+        undefined,
+        { orderId: order.id },
+      );
+      slices = allocation.slices;
+      if (allocation.shortfall > 0) {
+        const fallbackLocationId =
+          allocation.slices[0]?.location_id ??
+          allocation.restricted_location_ids?.[0] ??
+          (await this.stockLevelManager.getDefaultLocationForProduct(
+            target.product_id,
+            variantId,
+          ));
+        slices = this.sellableStockAllocator.absorbShortfall(
+          allocation,
+          fallbackLocationId,
+        );
+        this.logger.warn(
+          `Sobreventa permitida en tienda en línea — orden ${order.id}, producto ${target.product_id}: requiere ${target.units}, disponible ${allocation.available}.`,
+        );
+      }
+    }
+
+    for (const slice of slices) {
+      await this.stockLevelManager.reserveStock(
+        target.product_id,
+        variantId,
+        slice.location_id,
+        slice.quantity,
+        'order',
+        order.id,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        false,
+        slice.quantity,
+        true, // allow_negative_available
+      );
+    }
   }
 }

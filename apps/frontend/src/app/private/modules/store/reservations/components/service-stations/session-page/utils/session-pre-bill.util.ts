@@ -6,6 +6,8 @@ import type { SessionAccountPart, SessionCharge } from '../../service-stations.s
 export interface PreBillOrder {
   grand_total: number | string;
   tax_amount?: number | string | null;
+  /** Tip already inside `grand_total` (e.g. from a voided charge). */
+  tip_amount?: number | string | null;
   order_items?: {
     product_name: string;
     quantity: number | string;
@@ -68,14 +70,16 @@ export function buildSessionPreBill(input: {
   if (fee > 0) lines.push({ qty: 1, name: 'Gastos de reserva', total: fee });
   const total = charge ? num(charge.total) : money(num(order.grand_total) + num(rental?.total));
   const taxAmount = num(order.tax_amount);
+  const tip = num(order.tip_amount);
   return {
     title: 'PRECUENTA',
     customerName: input.customerName,
     lines,
-    subtotal: Math.max(0, money(total - taxAmount)),
+    subtotal: Math.max(0, money(total - taxAmount - tip)),
     discount: 0,
     taxAmount,
     withholding: 0,
+    ...(tip > 0 ? { tip } : {}),
     total,
     payments: (charge?.lines ?? []).map((line) => ({ label: line.label, method: line.method, amount: num(line.amount) })),
     due: charge ? num(charge.due) : input.fallbackDue,

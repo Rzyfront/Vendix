@@ -1,5 +1,4 @@
-import { Component, input, output } from '@angular/core';
-import { DatePipe } from '@angular/common';
+import { Component, computed, inject, input, output } from '@angular/core';
 
 // Shared Components
 import {
@@ -12,14 +11,16 @@ import {
 import {
   InventoryMovement,
   MovementType,
-  SourceOrderType,
 } from '../../interfaces';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { MovementOriginComponent } from './movement-origin.component';
 import { isInboundMovement } from '../utils/movement-direction.util';
 
 @Component({
   selector: 'app-movement-detail-modal',
   standalone: true,
-  imports: [DatePipe, ModalComponent, ButtonComponent, IconComponent],
+  imports: [ModalComponent, ButtonComponent, IconComponent, MovementOriginComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -47,6 +48,22 @@ import { isInboundMovement } from '../utils/movement-direction.util';
               </div>
             </div>
           </div>
+
+          <!-- Orden o documento de origen (QUI-1367) -->
+          @if (isLoadingOrigin()) {
+            <p class="text-sm text-text-secondary" role="status">
+              Buscando de dónde viene este movimiento…
+            </p>
+          } @else if (originFailed()) {
+            <p class="text-sm text-text-secondary" role="status">
+              No pudimos cargar la orden de este movimiento. Cierra y vuelve a
+              abrir el detalle para intentarlo de nuevo.
+            </p>
+          } @else if (movement()!.origin; as origin) {
+            @if (origin.order || origin.document) {
+              <app-movement-origin [origin]="origin"></app-movement-origin>
+            }
+          }
 
           <!-- Product Section -->
           <div class="space-y-3">
@@ -147,37 +164,20 @@ import { isInboundMovement } from '../utils/movement-direction.util';
                 {{ isInbound() ? '+' : '-' }}{{ movement()!.quantity }}
               </p>
               <p class="text-sm text-text-secondary mt-1">unidades</p>
+              @if (movement()!.origin?.balance; as balance) {
+                <p
+                  class="text-sm text-text-primary mt-3"
+                  data-testid="movement-balance"
+                >
+                  Saldo en bodega: antes <strong>{{ balance.before }}</strong> ·
+                  después <strong>{{ balance.after }}</strong>
+                </p>
+              }
             </div>
           </div>
 
-          <!-- Source Order Section -->
-          @if (movement()!.source_order_type) {
-            <div class="space-y-3">
-              <h3
-                class="text-sm font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-2"
-              >
-                <app-icon name="link" [size]="16"></app-icon>
-                Orden de Origen
-              </h3>
-              <div class="p-4 bg-surface rounded-xl border border-border">
-                <div class="flex items-center gap-2">
-                  <span
-                    class="px-2 py-1 bg-muted/20 rounded-lg text-sm font-medium text-text-secondary"
-                  >
-                    {{ getSourceOrderLabel(movement()!.source_order_type!) }}
-                  </span>
-                  @if (movement()!.source_order_id) {
-                    <span class="text-sm text-text-primary font-medium">
-                      #{{ movement()!.source_order_id }}
-                    </span>
-                  }
-                </div>
-              </div>
-            </div>
-          }
-
           <!-- Reason & Notes Section -->
-          @if (movement()!.reason || movement()!.notes) {
+          @if (reasonText() || notesText()) {
             <div class="space-y-3">
               <h3
                 class="text-sm font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-2"
@@ -186,17 +186,17 @@ import { isInboundMovement } from '../utils/movement-direction.util';
                 Motivo
               </h3>
               <div class="p-4 bg-surface rounded-xl border border-border">
-                @if (movement()!.reason) {
+                @if (reasonText()) {
                   <p class="font-medium text-text-primary">
-                    {{ movement()!.reason }}
+                    {{ reasonText() }}
                   </p>
                 }
-                @if (movement()!.notes) {
+                @if (notesText()) {
                   <p
                     class="text-sm text-text-secondary"
-                    [class.mt-2]="movement()!.reason"
+                    [class.mt-2]="reasonText()"
                   >
-                    {{ movement()!.notes }}
+                    {{ notesText() }}
                   </p>
                 }
               </div>
@@ -227,9 +227,7 @@ import { isInboundMovement } from '../utils/movement-direction.util';
                 <div class="flex-1">
                   <p class="text-sm text-text-secondary">Registrado por</p>
                   <p class="font-medium text-text-primary">
-                    {{
-                      movement()!.users?.user_name || 'Sistema'
-                    }}
+                    {{ userName() }}
                   </p>
                   @if (movement()!.users?.email) {
                     <p class="text-xs text-text-muted">
@@ -237,7 +235,7 @@ import { isInboundMovement } from '../utils/movement-direction.util';
                     </p>
                   }
                   <p class="text-xs text-text-muted mt-1">
-                    {{ movement()!.created_at | date: 'dd/MM/yyyy HH:mm' }}
+                    {{ createdAt() }}
                   </p>
                 </div>
               </div>
@@ -255,7 +253,7 @@ import { isInboundMovement } from '../utils/movement-direction.util';
       <!-- Footer -->
       <div
         slot="footer"
-        class="flex justify-end px-6 py-4 bg-gray-50 rounded-b-xl"
+        class="flex justify-end"
       >
         <app-button
           variant="outline"
@@ -272,9 +270,39 @@ import { isInboundMovement } from '../utils/movement-direction.util';
 export class MovementDetailModalComponent {
   readonly isOpen = input(false);
   readonly movement = input<InventoryMovement | null>(null);
+  readonly isLoadingOrigin = input(false);
+  readonly originFailed = input(false);
 
   readonly isOpenChange = output<boolean>();
   readonly close = output<void>();
+
+  private readonly storeSettings = inject(StoreSettingsFacade);
+
+  readonly reasonText = computed(() => {
+    const movement = this.movement();
+    return movement?.origin?.reason_label ?? movement?.reason ?? '';
+  });
+
+  /** El sistema repite el motivo en las notas: solo se muestran si dicen otra cosa. */
+  readonly notesText = computed(() => {
+    const movement = this.movement();
+    return movement?.notes && movement.notes !== movement.reason
+      ? movement.notes
+      : '';
+  });
+
+  readonly userName = computed(() => {
+    const user = this.movement()?.users;
+    const name = [user?.first_name, user?.last_name].filter(Boolean).join(' ');
+    return name || user?.username || 'Sistema';
+  });
+
+  readonly createdAt = computed(() => {
+    const value = this.movement()?.created_at;
+    return value
+      ? formatStoreDateTime(value, this.storeSettings.timezone())
+      : '';
+  });
 
   private typeConfig: Record<
     MovementType,
@@ -332,13 +360,6 @@ export class MovementDetailModalComponent {
     },
   };
 
-  private sourceOrderLabels: Record<SourceOrderType, string> = {
-    purchase: 'Orden de Compra',
-    sale: 'Orden de Venta',
-    transfer: 'Transferencia',
-    return: 'Devolución',
-  };
-
   isInbound(): boolean {
     const movement = this.movement();
     if (!movement) return false;
@@ -348,6 +369,7 @@ export class MovementDetailModalComponent {
   getTypeLabel(): string {
     if (!this.movement()) return '';
     return (
+      this.movement()!.origin?.type_label ||
       this.typeConfig[this.movement()!.movement_type]?.label ||
       this.movement()!.movement_type
     );
@@ -366,10 +388,6 @@ export class MovementDetailModalComponent {
       this.typeConfig[this.movement()!.movement_type]?.colorClass ||
       'bg-muted/10 text-muted'
     );
-  }
-
-  getSourceOrderLabel(type: SourceOrderType): string {
-    return this.sourceOrderLabels[type] || type;
   }
 
   onClose(): void {

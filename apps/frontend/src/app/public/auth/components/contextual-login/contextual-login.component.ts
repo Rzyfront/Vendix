@@ -32,6 +32,10 @@ import {
   CardComponent,
   IconComponent} from '../../../../shared/components';
 import { RateLimitLockModalComponent } from '../../../../shared/components/rate-limit-lock-modal/rate-limit-lock-modal.component';
+import {
+  LoginLockedModalComponent,
+  isLoginLockedError,
+} from '../../../../shared/components/login-locked-modal/login-locked-modal.component';
 import { DOCUMENT } from '@angular/common';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata, MARKETING_PAGES } from '../../../marketing-page-metadata';
@@ -73,7 +77,8 @@ export interface OrganizationCandidate {
     ButtonComponent,
     CardComponent,
     IconComponent,
-    RateLimitLockModalComponent
+    RateLimitLockModalComponent,
+    LoginLockedModalComponent
 ],
   template: `
     <div
@@ -580,6 +585,12 @@ export interface OrganizationCandidate {
       [attemptedEmail]="loginForm.get('email')?.value"
       context="admin"
       (closed)="onRateLimitClosed()" />
+
+    <!-- QUI-1264: ingreso bloqueado por intentos fallidos -->
+    <app-login-locked-modal
+      [(isOpen)]="loginLockedOpen"
+      (closed)="onLoginLockedClosed()"
+      (forgotPassword)="navigateToForgotPassword()" />
   `,
   styles: [
     `
@@ -625,6 +636,9 @@ export class ContextualLoginComponent {
   // compartido con countdown + contacto a soporte.
   readonly rateLimitOpen = signal(false);
   readonly rateLimitSeconds = signal(0);
+
+  /** QUI-1264: aviso anónimo de ingreso bloqueado por intentos fallidos. */
+  readonly loginLockedOpen = signal(false);
 
   private toast = inject(ToastService);
   private appConfigFacade = inject(ConfigFacade);
@@ -672,6 +686,12 @@ export class ContextualLoginComponent {
     effect(() => {
       const error = this.authFacade.authError();
       if (error) {
+        // QUI-1264 — ingreso bloqueado: el aviso es la única superficie de error.
+        if (isLoginLockedError(error)) {
+          this.loginState.set('too_many_attempts');
+          this.loginLockedOpen.set(true);
+          return;
+        }
         // QUI-489 — 429: interceptar sobre el objeto crudo ANTES de aplanar el
         // mensaje. Mostramos el modal de bloqueo en vez del toast genérico.
         if (
@@ -908,6 +928,11 @@ export class ContextualLoginComponent {
   onRateLimitClosed(): void {
     // Limpia el error para no dejar el estado 429 colgado tras cerrar el modal.
     this.rateLimitOpen.set(false);
+    this.authFacade.setAuthError(null);
+    this.loginState.set('idle');
+  }
+
+  onLoginLockedClosed(): void {
     this.authFacade.setAuthError(null);
     this.loginState.set('idle');
   }

@@ -4,24 +4,51 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
-import type { ImportValidateScope } from '../../contracts/import-target-handler.types';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
+import type { ApplyCtx, ImportValidateScope } from '../../contracts/import-target-handler.types';
 import type {
   FieldSpec,
   ImportRowIssue,
   ImportRowValidation,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../../contracts/imports-f0-legacy.types';
+import {
+  changeOf,
+  decideRow,
+  derivedIssue,
+  documentForms,
+  nameKey,
+  nitBeforeHyphen,
+  nitWithGluedDv,
+  sameDocument,
+  textKey,
+  type TypedDocument,
+  type ExistingKey,
+} from '../../match/import-existing.core';
+import {
+  candidatesOf,
+  documentSql,
+  loadReadScope,
+  partiesWithDocument,
+  readExistingSuppliers,
+  requestReadScope,
+  type ExistingRawClient,
+  type ExistingReadScope,
+} from '../../match/import-existing.reader';
+import {
+  importKeepsExisting,
+  type ImportExistingDetail,
+  type ImportExistingHooks,
+  type ImportExistingVerdicts,
+  type ImportMatchRow,
+} from '../../match/import-existing.types';
+import type { CreatedDependentsSpec } from '../../revert/posterior-activity.probe';
 import {
   canonicalPartyDocument,
   isEmptyValue,
   type PartyDocumentFields,
 } from './import-party-document';
 import {
-  type OrgWideDependent,
   PartyImportTargetAdapter,
   profileSynonyms,
   recomputeValidation,
@@ -61,24 +88,46 @@ export const SUPPLIER_IMPORT_FIELDS: readonly FieldSpec[] = [
 ];
 
 /**
- * Documents of the organization that make a supplier "already used" (§9.2).
- * Product links (`supplier_products`) are left out on purpose: they are not a
- * document, and a products import of the same run links them; undoing that run
- * archives the products first and must still be able to archive the supplier.
+ * Dependents of a created supplier for the v2 probe (§9.3, u3-01): the uses
+ * of the supplier in documents, with the tenant column of each table, plus
+ * the linked products (§5.3.1 «productos ligados»): a product linked later
+ * from the supplier's page blocks. The purchase orders, opening payables and
+ * product links of live items of the same run never block: they are undone
+ * first (§5.4, §9.5). `supplier_products` has no tenant column; the
+ * ownership of the supplier carries it.
  */
-export const SUPPLIER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
-  { table: 'purchase_orders', column: 'supplier_id', label: 'órdenes de compra' },
-  { table: 'accounts_payable', column: 'supplier_id', label: 'cuentas por pagar' },
-  { table: 'invoices', column: 'supplier_id', label: 'facturas' },
-  { table: 'received_documents', column: 'supplier_id', label: 'documentos recibidos' },
-  { table: 'dispatch_notes', column: 'supplier_id', label: 'remisiones' },
-  { table: 'withholding_calculations', column: 'supplier_id', label: 'retenciones' },
-  { table: 'late_withholdings', column: 'supplier_id', label: 'retenciones' },
-  { table: 'purchase_vat_contributions', column: 'supplier_id', label: 'IVA de compras' },
-  { table: 'service_plan_activities', column: 'supplier_id', label: 'planes de servicio' },
-  { table: 'shipping_methods', column: 'default_carrier_supplier_id', label: 'métodos de envío' },
-  { table: 'dispatch_routes', column: 'external_carrier_supplier_id', label: 'rutas de despacho' },
-];
+export const SUPPLIER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
+  entity_table: { table: 'suppliers', tenant: 'organization_id' },
+  dependents: [
+    {
+      table: 'purchase_orders',
+      column: 'supplier_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'purchase_orders', column: 'id' },
+    },
+    {
+      table: 'accounts_payable',
+      column: 'supplier_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'payables_opening', column: 'id' },
+    },
+    {
+      table: 'supplier_products',
+      column: 'supplier_id',
+      tenant: 'none',
+      own_items: { entity: 'products', column: 'product_id' },
+    },
+    { table: 'invoices', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'received_documents', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'dispatch_notes', column: 'supplier_id', tenant: 'store_id' },
+    { table: 'withholding_calculations', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'late_withholdings', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'purchase_vat_contributions', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'service_plan_activities', column: 'supplier_id', tenant: 'store_id' },
+    { table: 'shipping_methods', column: 'default_carrier_supplier_id', tenant: 'store_id' },
+    { table: 'dispatch_routes', column: 'external_carrier_supplier_id', tenant: 'store_id' },
+  ],
+};
 
 const DOCUMENT: PartyDocumentFields = {
   type: 'document_type',
@@ -118,12 +167,37 @@ function visibleSuppliersWhere(): Record<string, unknown> {
   };
 }
 
+/** Neither a code nor a NIT to take it from (R21-4): the importer never invents one. */
+const CODE_REQUIRED_MESSAGE = 'Falta el código del proveedor. Escribe su código o su NIT.';
+
+/** Text fields shown when the file says something else than the stored supplier. */
+const COMPARED_TEXT_FIELDS = [
+  'name',
+  'code',
+  'document_type',
+  'tax_regime',
+  'contact_person',
+  'email',
+  'website',
+  'payment_terms',
+  'currency',
+  'notes',
+  'bank_name',
+  'bank_account_number',
+] as const;
+
 interface SupplierByDocument {
   id: number;
   code: string;
   name: string;
   tax_id: string | null;
   document_type: string | null;
+}
+
+/** Document of a row or of a stored supplier, to compare it: a NIT without its DV, any other as written. */
+function supplierDocument(data: Record<string, unknown>): TypedDocument {
+  const { number, type } = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+  return { number: type === 'NIT' ? number : number && String(data.tax_id), type };
 }
 
 const alphanumeric = (value: string): string =>
@@ -137,15 +211,19 @@ const alphanumeric = (value: string): string =>
  * - Movements: `create`, `update`, `upsert`.
  * - Match key: the supplier code, like the writer, among the suppliers the
  *   store sees. The NIT/document is not a match key: the writer never matches
- *   by it. A row whose NIT already belongs to another visible supplier gets a
- *   warning instead (`tax_id_other_supplier`), comparing the canonical NIT on
- *   both sides (`tax_id` is stored as typed, e.g. `900.123.456-7`).
+ *   by it. In «Crear o actualizar», a row whose NIT already belongs to another
+ *   visible supplier gets a warning instead (`tax_id_other_supplier`),
+ *   comparing the canonical NIT on both sides (`tax_id` is stored as typed,
+ *   e.g. `900.123.456-7`). A table that only creates leaves that row out as
+ *   «Ya existe» (`compareExisting`).
  * - Undo: a created supplier is archived (`state = archived`, same as
  *   «Eliminar») unless a document of the organization uses it; an updated one
  *   gets its previous values back while nobody changed it after the import.
  *   The address is edited in place by the writer and is not restored.
  */
-export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
+export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks {
+  readonly derivedFields = ['code'] as const;
+
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, prisma, {
       key: 'suppliers',
@@ -184,12 +262,17 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         return visibleSuppliersWhere();
       },
       archive: () => ({ state: 'archived' }),
-      // Checked organization-wide by `orgWideDependents`.
+      // Checked organization-wide by `probe`.
       dependents: [],
       document: DOCUMENT,
       untypedDocument: 'nit_when_hyphenated',
-      orgWideDependents: SUPPLIER_IMPORT_DEPENDENTS,
       tenantWhere: visibleSuppliersWhere,
+      probe: SUPPLIER_PROBE_DEPENDENTS,
+      reactivation: {
+        inactiveStates: ['inactive', 'archived'],
+        archivedState: 'archived',
+        activeState: 'active',
+      },
     });
   }
 
@@ -197,14 +280,30 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     rows: ImportStagingRow[],
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]> {
-    const validations = await super.validateRows(rows, scope);
+    const validations = (await super.validateRows(rows, scope)).map((validation) => ({
+      ...validation,
+      issues: validation.issues.map((issue) =>
+        issue.code === 'required' && issue.field === 'code' ? { ...issue, message: CODE_REQUIRED_MESSAGE } : issue,
+      ),
+    }));
     const active = validations.filter((v) => v.action !== 'skip');
     if (active.length === 0) return validations;
+    // A supplier the writer matches by code may be inactive or archived
+    // (§5.3.1): `withReactivation` runs on every return path below.
 
     const dataById = await this.rowData(
       rows,
       active.map((v) => v.row_id),
     );
+    if (importKeepsExisting(scope.movement)) {
+      // A NIT of the store is «Ya existe» there; what is left are the rows of the file.
+      return this.withReactivation(
+        await this.warnSameNitInFile(validations, dataById, scope),
+        scope,
+        new Map(),
+        ['exists_in_store'],
+      );
+    }
     const documents = new Map<number, { number: string; nitWithDv: string | null }>();
     for (const validation of active) {
       const data = dataById.get(validation.row_id);
@@ -222,9 +321,13 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     const holders = await this.suppliersByDocument(
       [...documents.values()].map((d) => d.number),
     );
-    if (holders.length === 0) return validations;
+    if (holders.length === 0) {
+      return this.withReactivation(validations, scope, new Map(), [
+        'exists_in_store',
+      ]);
+    }
 
-    return validations.map((validation) => {
+    const checked = validations.map((validation) => {
       const doc = documents.get(validation.row_id);
       if (validation.action === 'skip' || !doc) return validation;
       const holder = holders.find(
@@ -247,6 +350,183 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         scope.movement,
       );
     });
+    return this.withReactivation(checked, scope, new Map(), ['exists_in_store']);
+  }
+
+  // ─── Repeated rows (§18.4.1) ────────────────────────────────────────────
+
+  /** A supplier without a code takes its NIT, without separators nor verification digit. */
+  deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
+    if (!isEmptyValue(data.code)) return { data };
+    const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+    // `9001234567` typed with its verification digit glued, and nowhere else.
+    const number =
+      (doc.dv === null && nitWithGluedDv(doc.number, doc.type)) || nitBeforeHyphen(data.tax_id, doc.type) || doc.number;
+    if (!number) return { data };
+    return {
+      data: { ...data, code: number },
+      issue: derivedIssue('code', `La fila no trae código: se usará su ${doc.type === null || doc.type === 'NIT' ? 'NIT' : 'documento'} ${number}. Puedes cambiarlo.`),
+    };
+  }
+
+  findExisting(rows: ImportMatchRow[]): Promise<ImportExistingVerdicts> {
+    return this.compareExisting(
+      this.prisma.withoutScope() as unknown as ExistingRawClient,
+      requestReadScope(this.key),
+      rows,
+    );
+  }
+
+  recheckExisting(rows: ImportMatchRow[], ctx: ApplyCtx): Promise<ImportExistingVerdicts> {
+    return this.compareExisting(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), rows);
+  }
+
+  /** Rows of the table with the NIT of `rows`: each one warns about the others. */
+  async rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope): Promise<number[]> {
+    const documents = rows.map((row) => supplierDocument(row.data));
+    return (await this.rowsWithDocument(documents, scope)).map((row) => row.id);
+  }
+
+  /** Rows of the table that are not excluded and carry one of `documents`. */
+  private async rowsWithDocument(
+    documents: readonly TypedDocument[],
+    scope: ImportValidateScope,
+  ): Promise<{ id: number; row_number: number; action: string; code: string | null; document: TypedDocument }[]> {
+    const forms = [...new Set(documents.flatMap(documentForms))];
+    if (scope.run_id === undefined || forms.length === 0) return [];
+    const { store_id } = requestReadScope(this.key);
+    const found = await importScopedQueryRaw<
+      { id: bigint | number; row_number: number; action: string; data: Record<string, unknown> | null }[]
+    >(
+      this.prisma.withoutScope() as unknown as ExistingRawClient,
+      importScopedSql`
+        SELECT r."id", r."row_number", r."action", r."data" FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id }, 'r')} AND r."run_id" = ${scope.run_id}
+          AND r."table_id"::text = ${scope.table_id} AND r."excluded" = false
+          AND ${documentSql(Prisma.sql`r."data" ->> 'tax_id'`, forms)}
+        ORDER BY r."row_number", r."id"`,
+    );
+    return found
+      .map(({ id, row_number, action, data }) => ({
+        id: Number(id),
+        row_number,
+        action,
+        code: textKey(data?.code),
+        document: supplierDocument(data ?? {}),
+      }))
+      .filter((row) => documents.some((document) => sameDocument(document, row.document)));
+  }
+
+  /** Two rows to create with one NIT and two codes: both are created, and the person knows. */
+  private async warnSameNitInFile(
+    validations: ImportRowValidation[],
+    dataById: Map<number, Record<string, unknown>>,
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    const own = new Map(
+      validations.flatMap((v) => {
+        const data = dataById.get(v.row_id);
+        return v.action === 'skip' || !data ? [] : [[v.row_id, { code: textKey(data.code), document: supplierDocument(data) }] as const];
+      }),
+    );
+    const found = (await this.rowsWithDocument([...own.values()].map((row) => row.document), scope)).filter((row) => row.action !== 'skip');
+    if (found.length === 0) return validations;
+    return validations.map((validation) => {
+      const row = own.get(validation.row_id);
+      const other =
+        row?.code &&
+        found.find((o) => o.id !== validation.row_id && !!o.code && o.code !== row.code && sameDocument(o.document, row.document));
+      if (!other) return validation;
+      return recomputeValidation(
+        validation,
+        [
+          ...validation.issues,
+          {
+            field: 'tax_id',
+            code: 'tax_id_repeated_in_file',
+            message: `La fila ${other.row_number} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
+            severity: 'warning',
+          },
+        ],
+        scope.movement,
+      );
+    });
+  }
+
+  private async compareExisting(
+    db: ExistingRawClient,
+    scope: ExistingReadScope,
+    rows: ImportMatchRow[],
+  ): Promise<ImportExistingVerdicts> {
+    const facts = rows.map((row) => ({ row, document: supplierDocument(row.data) }));
+    const found = await readExistingSuppliers(db, scope, {
+      codes: rows.map((row) => textKey(row.data.code)),
+      tax_ids: facts.flatMap(({ document }) => documentForms(document)),
+      names: rows.map((row) => nameKey(row.data.name)),
+    });
+    const out: ImportExistingVerdicts = new Map();
+    for (const { row, document } of facts) {
+      const keys: ExistingKey[] = [];
+      const code = textKey(row.data.code);
+      if (code) {
+        keys.push({
+          by: 'code',
+          field: 'code',
+          value: String(row.data.code).trim(),
+          derived: documentForms(document).includes(code),
+          candidates: candidatesOf(found.code, [code]),
+        });
+      }
+      if (document.number) {
+        keys.push({
+          by: 'nit',
+          field: 'tax_id',
+          value: String(row.data.tax_id).trim(),
+          candidates: partiesWithDocument(found.tax_id, document),
+        });
+      }
+      const verdict = decideRow({
+        noun: 'proveedor',
+        keys,
+        name: isEmptyValue(row.data.name) ? null : { field: 'name', value: String(row.data.name).trim() },
+        homonyms: candidatesOf(found.name, [nameKey(row.data.name)]),
+      });
+      if (verdict) out.set(row.id, verdict);
+    }
+    return out;
+  }
+
+  async describeExisting(
+    rows: { id: number; existing_id: number; data: Record<string, unknown> }[],
+    ctx: ApplyCtx,
+  ): Promise<Map<number, ImportExistingDetail>> {
+    const out = new Map<number, ImportExistingDetail>();
+    if (rows.length === 0) return out;
+    const { store_id, organization_id } = ctx.snapshot;
+    const records = await ctx.tx.suppliers.findMany({
+      where: {
+        id: { in: [...new Set(rows.map((row) => row.existing_id))] },
+        organization_id,
+        OR: [{ store_id: null }, { store_id }],
+      },
+    });
+    const byId = new Map(records.map((record) => [record.id, record as unknown as Record<string, unknown>]));
+    for (const { id, existing_id, data } of rows) {
+      const record = byId.get(existing_id);
+      if (!record) continue;
+      const sameNit = sameDocument(supplierDocument(data), supplierDocument(record));
+      out.set(id, {
+        label: String(record.name ?? ''),
+        changes: [
+          ...COMPARED_TEXT_FIELDS.flatMap((field) => changeOf(field, record[field], data[field])),
+          ...(sameNit ? [] : changeOf('tax_id', record.tax_id, data.tax_id)),
+          ...changeOf('phone', record.phone, data.phone, 'phone'),
+          ...changeOf('mobile', record.mobile, data.mobile, 'phone'),
+          ...changeOf('lead_time_days', record.lead_time_days, data.lead_time_days, 'number'),
+        ],
+      });
+    }
+    return out;
   }
 
   /** Canonical document of a stored supplier equals the row's. */
@@ -288,21 +568,6 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         AND state::text <> 'archived'
         AND regexp_replace(upper(coalesce(tax_id, '')), '[^0-9A-Z]', '', 'g') LIKE ANY(${prefixes}::text[])
       LIMIT 1000`);
-  }
-
-  /** The writer edits the address in place; undo says it is not restored. */
-  protected override async revertUpdated(
-    item: ImportRunItem,
-    tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
-    const outcome = await super.revertUpdated(item, tx);
-    return outcome.status === 'reverted'
-      ? {
-          ...outcome,
-          message:
-            'Se restauraron los datos anteriores del proveedor. Si la importación cambió su dirección, revísala: la dirección no se restaura.',
-        }
-      : outcome;
   }
 
   protected override validateRowData(

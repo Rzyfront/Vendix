@@ -115,6 +115,16 @@ describe('AuthGuard — admin environments', () => {
       expect(await activate('/admin/stores')).toBeTrue();
     });
 
+    it('rejects an accountant (option A: the accountant works from the store panel)', async () => {
+      roles = ['accountant'];
+      const result = await activate('/admin/dashboard');
+      expect(result).not.toBeTrue();
+      expect(redirectOf(result)).toBe('/admin/dashboard');
+      expect(toast.error).toHaveBeenCalledWith(
+        'No tienes permisos para acceder a esta página',
+      );
+    });
+
     it('keeps rejecting a manager', async () => {
       roles = ['manager'];
       expect(await activate('/admin/dashboard')).not.toBeTrue();
@@ -147,6 +157,16 @@ describe('AuthGuard — admin environments', () => {
       roles = ['customer'];
       expect(await activate('/admin/dashboard')).not.toBeTrue();
       expect(logout).not.toHaveBeenCalled();
+    });
+
+    // C5 (Parte C): `accountant` cuenta como rol de admin, igual que fiscal_supervisor.
+    it('admits the accountant role and does not treat accountant+carrier as carrier-only', async () => {
+      roles = ['accountant'];
+      expect(await activate('/admin/dashboard')).toBeTrue();
+      roles = ['accountant', 'carrier'];
+      expect(await activate('/admin/dashboard')).toBeTrue();
+      roles = ['carrier'];
+      expect(await activate('/admin/dashboard')).not.toBeTrue();
     });
   });
 });

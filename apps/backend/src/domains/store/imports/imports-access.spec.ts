@@ -14,10 +14,11 @@ import {
  * T0.2 (odd/tasks/importador-universal.md, S12 · §7, §10.1).
  *
  * Como dueño, administrador o gerente de una tienda, cuando Vendix siembra
- * permisos en un deploy, quiero recibir `store:imports:use`, `:read` y
- * `:revert`, y ver el menú «Importador» en mis tiendas nuevas, para poder
- * importar, consultar el historial y deshacer sin pedir accesos a soporte.
- * Los roles operativos (cajero, empleado, supervisor…) no los reciben.
+ * permisos en un deploy, quiero recibir los del importador que me tocan y ver
+ * el menú «Importador» en mis tiendas nuevas, para poder importar, consultar el
+ * historial y deshacer sin pedir accesos a soporte. El archivo original (D21)
+ * lo descargan el dueño y el administrador, y solo el dueño lo elimina. Los
+ * roles operativos (cajero, empleado, supervisor…) no reciben ninguno.
  *
  * Corre los seeds REALES contra un cliente en memoria.
  */
@@ -137,6 +138,45 @@ function fallbackKeys(appType: 'STORE_ADMIN' | 'ORG_ADMIN'): Record<string, stri
 
 const IMPORT_NAMES: readonly string[] = Object.values(IMPORT_PERMISSIONS);
 
+/** Permisos del importador de CADA rol de sistema, escritos uno a uno (§11.1). */
+const EXPECTED_BY_ROLE: Record<string, string[]> = {
+  super_admin: [
+    'store:imports:use',
+    'store:imports:read',
+    'store:imports:revert',
+    'store:imports:archive:read',
+    'store:imports:archive:delete',
+  ],
+  owner: [
+    'store:imports:use',
+    'store:imports:read',
+    'store:imports:revert',
+    'store:imports:archive:read',
+    'store:imports:archive:delete',
+  ],
+  admin: [
+    'store:imports:use',
+    'store:imports:read',
+    'store:imports:revert',
+    'store:imports:archive:read',
+  ],
+  manager: ['store:imports:use', 'store:imports:read', 'store:imports:revert'],
+  supervisor: [],
+  cashier: [],
+  employee: [],
+  waiter: [],
+  kitchen: [],
+  receptionist: [],
+  housekeeper: [],
+  carrier: [],
+  customer: [],
+  fiscal_supervisor: [],
+  accountant: [],
+  plant_manager: [],
+  production_planner: [],
+  production_operator: [],
+};
+
 describe('Importador · permisos store:imports:* y panel_ui settings_imports (T0.2)', () => {
   let logSpy: jest.SpyInstance;
   beforeEach(() => {
@@ -144,7 +184,7 @@ describe('Importador · permisos store:imports:* y panel_ui settings_imports (T0
   });
   afterEach(() => logSpy.mockRestore());
 
-  it('siembra use, read y revert con su ruta y método, sin chocar con otra fila', async () => {
+  it('siembra los cinco permisos con su ruta y método, sin chocar con otra fila', async () => {
     const fake = fakeSeedClient();
     await seedPermissionsAndRoles(fake.client as any);
 
@@ -155,23 +195,34 @@ describe('Importador · permisos store:imports:* y panel_ui settings_imports (T0
       ['store:imports:use', 'POST', '/api/store/imports', false],
       ['store:imports:read', 'GET', '/api/store/imports', false],
       ['store:imports:revert', 'POST', '/api/store/imports/:id/revert', false],
+      [
+        'store:imports:archive:read',
+        'GET',
+        '/api/store/imports/:public_id/sources/:source_id/original',
+        false,
+      ],
+      [
+        'store:imports:archive:delete',
+        'DELETE',
+        '/api/store/imports/:public_id/sources/:source_id/original',
+        false,
+      ],
     ]);
   });
 
-  it('los asigna a owner, admin y manager, y a ningún rol operativo', async () => {
+  it('cada rol de sistema recibe exactamente los suyos', async () => {
     const fake = fakeSeedClient();
     await seedPermissionsAndRoles(fake.client as any);
 
-    for (const role of ['owner', 'admin', 'manager']) {
-      expect({ role, names: fake.permissionNamesOf(role).filter((n) => IMPORT_NAMES.includes(n)) })
-        .toEqual({ role, names: [...IMPORT_NAMES] });
-    }
-    const holders = fake.roles
-      .filter((r) => r.organization_id == null)
-      .filter((r) => fake.permissionNamesOf(r.name).some((n) => IMPORT_NAMES.includes(n)))
-      .map((r) => r.name)
-      .sort();
-    expect(holders).toEqual(['admin', 'manager', 'owner', 'super_admin']);
+    const held = Object.fromEntries(
+      fake.roles
+        .filter((r) => r.organization_id == null)
+        .map((r) => [
+          r.name,
+          fake.permissionNamesOf(r.name).filter((n) => n.startsWith('store:imports:')),
+        ]),
+    );
+    expect(held).toEqual(EXPECTED_BY_ROLE);
   });
 
   it('settings_imports es un módulo de todas las industrias', () => {

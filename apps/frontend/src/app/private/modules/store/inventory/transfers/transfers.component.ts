@@ -27,6 +27,7 @@ import type {
   TransferPickerRow,
   TransferProductSearchFn,
 } from './quick-move/transfer-draft';
+import { openDocumentFromQuery } from '../../../../../shared/utils/open-document-from-query.util';
 import { extractApiError } from '../../../../../shared/utils/http-error.util';
 import {
   StockTransfer,
@@ -176,7 +177,16 @@ export class TransfersComponent implements OnInit {
   searchTerm = '';
   statusFilter = '';
   alertFilter = false;
-ngOnInit(): void {
+
+  constructor() {
+    openDocumentFromQuery(
+      'transferId',
+      (id) => this.transfersService.getById(id).pipe(map((data) => ({ data }))),
+      (transfer) => this.onViewDetail(transfer),
+    );
+  }
+
+  ngOnInit(): void {
     this.loadStats();
     this.loadTransfers();
     this.loadLocations();

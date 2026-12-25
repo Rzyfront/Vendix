@@ -127,6 +127,16 @@ describe('BreadcrumbService', () => {
     });
   });
 
+  describe('CRM pipeline manager (QUI-1220)', () => {
+    it('resolves /admin/customers/pipeline/manage → "Pipeline / Gestionar pipelines"', () => {
+      const url = '/admin/customers/pipeline/manage';
+      routerEvents$.next(new NavigationEnd(1, url, url));
+      const crumb = service.breadcrumb();
+      expect(crumb.current.label).toBe('Gestionar pipelines');
+      expect(crumb.parent?.label).toBe('Pipeline');
+    });
+  });
+
   describe('restaurant tables', () => {
     for (const [url, label] of [
       ['/admin/restaurant-ops/tables/session/42', 'Cuenta de mesa'],
@@ -158,11 +168,11 @@ describe('BreadcrumbService', () => {
       expect(crumb.parent?.label).toBe('Configuración');
     });
 
-    it('resolves /admin/settings/imports/new → "Configuración / Importador" (T0.2)', () => {
+    it('resolves /admin/settings/imports/new → "Configuración / Importación inteligente" (u5-05)', () => {
       const url = '/admin/settings/imports/new';
       routerEvents$.next(new NavigationEnd(1, url, url));
       const crumb = service.breadcrumb();
-      expect(crumb.current.label).toBe('Importador');
+      expect(crumb.current.label).toBe('Importación inteligente');
       expect(crumb.parent?.label).toBe('Configuración');
     });
 
@@ -172,6 +182,20 @@ describe('BreadcrumbService', () => {
       const crumb = service.breadcrumb();
       expect(crumb.current.label).toBe('Historial de importaciones');
       expect(crumb.parent?.label).toBe('Configuración');
+    });
+
+    it('resolves an open import → "Configuración / Importación inteligente", without taking its two tabs (u5-03a)', () => {
+      const labels = ['3f1c0e7a-9d52-4c7b-8a11-5b0d6f2e9c10', 'new', 'history'].map((child) => {
+        const url = `/admin/settings/imports/${child}`;
+        routerEvents$.next(new NavigationEnd(1, url, url));
+        const crumb = service.breadcrumb();
+        return `${crumb.parent?.label} / ${crumb.current.label}`;
+      });
+      expect(labels).toEqual([
+        'Configuración / Importación inteligente',
+        'Configuración / Importación inteligente',
+        'Configuración / Historial de importaciones',
+      ]);
     });
 
     it('keeps /admin/settings/users → "Configuración / Usuarios"', () => {

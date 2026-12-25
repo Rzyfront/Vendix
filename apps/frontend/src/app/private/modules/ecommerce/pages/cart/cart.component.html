@@ -71,6 +71,13 @@
             <span class="free">Por calcular</span>
           </div>
 
+          @if (showTaxes() && taxIncluded() > 0) {
+            <div class="summary-row" data-testid="cart-summary-taxes">
+              <span>Impuestos incluidos</span>
+              <span>{{ taxIncluded() | currency }}</span>
+            </div>
+          }
+
           <hr />
 
           <div class="summary-row total">
@@ -95,13 +102,15 @@
               variant="primary"
               [fullWidth]="true"
               customClasses="!bg-[#25D366] hover:!bg-[#1da851] !border-[#25D366]"
+              data-testid="cart-whatsapp"
+              [loading]="whatsappBusy()"
+              [disabled]="whatsappBusy()"
               (clicked)="finalizeViaWhatsApp()"
             >
-              <div class="flex items-center justify-center gap-2">
-                <app-icon slot="icon" name="message-circle" [size]="18"></app-icon>
-                Finalizar por WhatsApp
-              </div>
+              <app-whatsapp-logo slot="icon" [size]="18" />
+              Finalizar por WhatsApp
             </app-button>
+            <app-whatsapp-direct-checkout />
           }
 
           <app-button
@@ -115,15 +124,8 @@
       </div>
     </div>
 
-    <!-- Resumen como footer fijo estilo POS (solo móvil/tablet; oculto en desktop) -->
-    <app-cart-mobile-footer
-      [cart]="cart"
-      [isAuthenticated]="is_authenticated()"
-      [requiresRegistration]="requiresRegistration()"
-      [whatsappEnabled]="whatsappEnabled()"
-      (checkout)="proceedToCheckout()"
-      (whatsapp)="finalizeViaWhatsApp()"
-    />
+    <!-- En celular la barra única del carrito (app-cart-bar) la pone el
+         layout de la tienda: aquí no hay pie fijo propio (QUI-1227, 11A). -->
   }
 
   @if (relatedProductsEnabled() && recommendedProducts().length > 0) {

@@ -11,6 +11,7 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 
 import { environment } from '../../../../../environments/environment';
+import { invalidatesAccountMappings } from '../../../utils/account-mapping-cache';
 import { FiscalActivationWizardService } from '../../../../core/services/fiscal-activation-wizard.service';
 import { FiscalWizardStepId } from '../../../../core/models/fiscal-status.model';
 import { FiscalWizardStepHost } from '../wizard-step.contract';
@@ -551,7 +552,9 @@ export class FiscalAccountingMappingsStepComponent
           ? { ...this.service.storeContext() }
           : {};
       await firstValueFrom(
-        this.http.post(`${this.mappingsUrl()}/reset`, body),
+        this.http
+          .post(`${this.mappingsUrl()}/reset`, body)
+          .pipe(invalidatesAccountMappings()),
       );
       await this.loadData();
     } catch (e) {
@@ -660,7 +663,11 @@ export class FiscalAccountingMappingsStepComponent
           ? this.service.storeContext()
           : {}),
       };
-      await firstValueFrom(this.http.put(this.mappingsUrl(), body));
+      await firstValueFrom(
+        this.http
+          .put(this.mappingsUrl(), body)
+          .pipe(invalidatesAccountMappings()),
+      );
 
       // Refresh the read-only prefill so `accounting_mappings` lands in
       // `satisfied_steps` immediately (mirrors the PUC step). Without this the

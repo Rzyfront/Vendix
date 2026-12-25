@@ -1,7 +1,6 @@
 import {Component, OnInit, ChangeDetectionStrategy, signal, computed, inject, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { FormsModule } from '@angular/forms';
 import { MetadataFieldsService } from '../services/metadata-fields.service';
 import { DISPLAY_MODE_LABELS, ENTITY_TYPE_LABELS, EntityType, FIELD_TYPE_LABELS, FieldType, MetadataField } from '../interfaces/metadata-field.interface';
 import { FieldModalComponent } from './field-modal/field-modal.component';
@@ -14,7 +13,7 @@ import {
   ResponsiveDataViewComponent,
   ScrollableTabsComponent,
   CardComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ButtonComponent,
   IconComponent,
 } from '../../../../../shared/components/index';
@@ -26,14 +25,13 @@ import type { ScrollableTab } from '../../../../../shared/components/scrollable-
   selector: 'app-fields',
   standalone: true,
   imports: [
-    FormsModule,
     FieldModalComponent,
     SpinnerComponent,
     EmptyStateComponent,
     ResponsiveDataViewComponent,
     ScrollableTabsComponent,
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ButtonComponent,
     IconComponent
 ],
@@ -52,37 +50,25 @@ import type { ScrollableTab } from '../../../../../shared/components/scrollable-
 
       <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[400px]">
         <!-- Search Section: sticky on mobile, normal on desktop -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-          <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-            <!-- Title with count -->
-            <h2 class="text-[13px] font-semibold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary md:tracking-normal">
-              Campos Personalizados
-              <span class="font-normal text-text-secondary/50 md:font-semibold md:text-text-primary">({{ filteredFields().length }})</span>
-            </h2>
-
-            <!-- Search + New button -->
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar campos..."
-                [debounceTime]="500"
-                [ngModel]="searchTerm()"
-                (ngModelChange)="onSearchChange($event)"
-              />
-
-              <app-button
-                variant="outline"
-                size="md"
-                customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
-                (clicked)="openCreateModal()"
-                title="Nuevo Campo">
-                <app-icon slot="icon" name="plus" [size]="18" />
-              </app-button>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Campos personalizados"
+          [total]="filteredFields().length"
+          itemsName="campos"
+          placeholder="Buscar campos..."
+          [debounceTime]="500"
+          [searchValue]="searchTerm()"
+          (termChange)="onSearchChange($event)"
+          [showOptions]="false"
+        >
+          <app-button
+            variant="outline"
+            size="md"
+            customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
+            (clicked)="openCreateModal()"
+            title="Nuevo Campo">
+            <app-icon slot="icon" name="plus" [size]="18" />
+          </app-button>
+        </app-list-search-bar>
 
         <!-- Loading -->
         @if (loading()) {

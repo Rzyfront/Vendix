@@ -149,3 +149,38 @@ describe('AccountingEntryFailureService — aislamiento por tenant (FQ1 TQ1.1)',
     expect(stores.findMany).not.toHaveBeenCalled();
   });
 });
+
+/** QUI-1243 — aviso de un asiento omitido dentro de la transacción de quien lo pide. */
+describe('AccountingEntryFailureService.recordSkip con transaction', () => {
+  const skip = {
+    organization_id: 10,
+    source_type: 'refund.self_withholding_reversal',
+    source_id: 31,
+    cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED' as const,
+    detail: 'boom',
+  };
+  const client = (create: jest.Mock) => ({
+    accounting_entry_failures: { findFirst: jest.fn().mockResolvedValue(null), create },
+  });
+  const build = (outside: jest.Mock) =>
+    new AccountingEntryFailureService(
+      { withoutScope: () => client(outside) } as any,
+      { add: jest.fn() } as any,
+    );
+
+  it('escribe la fila en la transacción: si se revierte, no queda en la bandeja', async () => {
+    const outside = jest.fn();
+    const inside = jest.fn().mockResolvedValue({ id: 1 });
+    await build(outside).recordSkip(skip, client(inside) as any);
+    expect(inside).toHaveBeenCalledTimes(1);
+    expect(outside).not.toHaveBeenCalled();
+  });
+
+  it('con la transacción abortada lanza; sin transacción nunca lanza', async () => {
+    const aborted = jest.fn().mockRejectedValue(new Error('aborted'));
+    await expect(
+      build(jest.fn()).recordSkip(skip, client(aborted) as any),
+    ).rejects.toThrow('aborted');
+    await expect(build(aborted).recordSkip(skip)).resolves.toBeUndefined();
+  });
+});

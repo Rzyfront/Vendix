@@ -27,7 +27,7 @@ import {
 import {
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   IconComponent,
   ButtonComponent,
   SelectorComponent,
@@ -41,7 +41,6 @@ import {
 } from '../../../../shared/components/index';
 
 import {
-  FormsModule,
   ReactiveFormsModule,
   FormBuilder,
   FormGroup,
@@ -51,14 +50,13 @@ import {
   selector: 'app-payment-methods',
   standalone: true,
   imports: [
-    FormsModule,
     ReactiveFormsModule,
     PaymentMethodStatsComponent,
     PaymentMethodCreateModalComponent,
     PaymentMethodEditModalComponent,
     EmptyStateComponent,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     SelectorComponent,
     IconComponent,
     ButtonComponent,

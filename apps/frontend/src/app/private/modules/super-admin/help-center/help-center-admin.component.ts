@@ -21,7 +21,7 @@ import {
   SelectorOption,
 } from '../../../../shared/components/selector/selector.component';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
-import { InputsearchComponent } from '../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../shared/components/list-search-bar/list-search-bar.component';
 import {
   TableColumn,
   TableAction,
@@ -44,7 +44,7 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
     ButtonComponent,
     SelectorComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     ConfirmationModalComponent,
     CardComponent
@@ -123,59 +123,42 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
         @if (activeTab() === 'articles') {
           <div>
             <!-- Header -->
-            <div
-              class="p-4 md:px-6 md:py-4 border-b border-[var(--color-border)] flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between"
-              >
-              <div class="flex-1 min-w-0">
-                <h3 class="text-lg font-semibold text-text-primary">
-                  Artículos de Ayuda
-                </h3>
-                <p class="hidden sm:block text-xs text-text-secondary mt-0.5">
-                  Gestiona el contenido del centro de ayuda.
-                </p>
+            <app-list-search-bar
+              offset="none"
+              label="Artículos de ayuda"
+              placeholder="Buscar artículos..."
+              (searchChange)="onSearch($event)"
+              [showOptions]="false"
+            >
+              <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-40">
+                <app-selector
+                  placeholder="Estado"
+                  [options]="statusFilterOptions"
+                  [formControl]="statusFilterControl"
+                  size="sm"
+                  variant="outline"
+                ></app-selector>
               </div>
-              <div
-                class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-                >
-                <div class="w-full sm:w-60">
-                  <app-inputsearch
-                    placeholder="Buscar artículos..."
-                    [debounceTime]="300"
-                    (searchChange)="onSearch($event)"
-                    size="sm"
-                    fullWidth="true"
-                  ></app-inputsearch>
-                </div>
-                <div class="w-full sm:w-40">
-                  <app-selector
-                    placeholder="Estado"
-                    [options]="statusFilterOptions"
-                    [formControl]="statusFilterControl"
-                    size="sm"
-                    variant="outline"
-                  ></app-selector>
-                </div>
-                <div class="w-full sm:w-40">
-                  <app-selector
-                    placeholder="Tipo"
-                    [options]="typeFilterOptions"
-                    [formControl]="typeFilterControl"
-                    size="sm"
-                    variant="outline"
-                  ></app-selector>
-                </div>
-                <div class="flex gap-2 items-center sm:ml-auto">
-                  <app-button
-                    variant="primary"
-                    size="sm"
-                    iconName="plus"
-                    (clicked)="navigateToCreate()"
-                    >
-                    <span class="hidden sm:inline">Nuevo artículo</span>
-                  </app-button>
-                </div>
+              <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-40">
+                <app-selector
+                  placeholder="Tipo"
+                  [options]="typeFilterOptions"
+                  [formControl]="typeFilterControl"
+                  size="sm"
+                  variant="outline"
+                ></app-selector>
               </div>
-            </div>
+              <div class="flex gap-2 items-center">
+                <app-button
+                  variant="primary"
+                  size="sm"
+                  iconName="plus"
+                  (clicked)="navigateToCreate()"
+                  >
+                  <span class="hidden sm:inline">Nuevo artículo</span>
+                </app-button>
+              </div>
+            </app-list-search-bar>
             <!-- Table Container -->
             <div class="relative min-h-[400px] p-2 md:p-4">
               @if (loading()) {

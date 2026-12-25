@@ -51,7 +51,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
             class="flex md:hidden items-center gap-1.5 flex-shrink-0 p-1 rounded-lg transition-all duration-200 hover:bg-black/5 dark:hover:bg-white/10 border-0 bg-transparent cursor-pointer"
             aria-label="Abrir menú"
           >
-            <div class="mobile-logo-container">
+            <div class="mobile-logo-container" data-ui-fixed>
               @if (storeLogo()) {
                 <img
                   [src]="storeLogo()"
@@ -340,22 +340,23 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
         min-width: 0;
       }
 
+      /* Igual que el logo del menú lateral (.logo-container, QUI-1229): mismo
+         tamaño (38.4px) y radio, sin borde ni fondo, y la imagen completa
+         (object-fit: contain), sin recorte. */
       .mobile-logo-container {
-        width: 32px;
-        height: 32px;
-        border-radius: 8px;
+        width: 38.4px;
+        height: 38.4px;
+        border-radius: var(--radius-sm);
         overflow: hidden;
         display: flex;
         align-items: center;
         justify-content: center;
-        background: var(--color-surface);
-        border: 1px solid var(--color-border);
       }
 
       .mobile-logo {
         width: 100%;
         height: 100%;
-        object-fit: cover;
+        object-fit: contain;
       }
 
       .mobile-logo-placeholder {

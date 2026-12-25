@@ -124,7 +124,7 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
                 @if (template.is_default) {
                   <span
                     class="flex items-center gap-1"
-                    style="color: var(--color-primary)"
+                    style="color: var(--vx-primary-text, var(--color-primary))"
                   >
                     <app-icon name="star" [size]="12"></app-icon>
                     Reservas
@@ -133,7 +133,7 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
                 @if (template.is_crm_default) {
                   <span
                     class="flex items-center gap-1"
-                    style="color: var(--color-primary)"
+                    style="color: var(--vx-primary-text, var(--color-primary))"
                   >
                     <app-icon name="star" [size]="12"></app-icon>
                     CRM

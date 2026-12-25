@@ -12,6 +12,7 @@ import {
   type ImportTargetKey,
   type MovementKind,
 } from '../../contracts/imports-contract';
+import { hasExistingHooks } from '../../match/import-existing.types';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 
 /**
@@ -40,6 +41,33 @@ export const IMPORT_TARGET_SPECIALIZES: Partial<Record<ImportTargetKey, ImportTa
   menu_items: 'products',
   services: 'products',
 };
+
+/**
+ * Targets R only recognises by a column that names the document. Lines of a
+ * purchase order or a dispatch note («SKU · Producto · Cantidad · Costo»)
+ * look like a stock count or a products list: without a «Pedido» /
+ * «Remisión» column (or the POP/Remisiones context) document lines never win
+ * nor tie in R, so those files keep the classification they had (D4).
+ */
+export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readonly string[]>> = {
+  document_lines: ['order_ref'],
+};
+
+/**
+ * Targets R only recognises when a header or the sheet names them. A list of
+ * rooms is «Código · Tipo · Piso», words any catalogue has: without
+ * «Habitación» / «Cuarto» (or the Rooms context) it never wins nor ties in R,
+ * so those files keep the classification they had (D4). Tested on `headerKey`.
+ */
+export const IMPORT_TARGET_SIGNAL_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
+  rooms: /\b(habitacion(es)?|cuartos?|rooms?)\b/,
+};
+
+/**
+ * Targets that are a file format, not a table: only the format decides them.
+ * The columns of an Excel never make it an electronic document (u3-18).
+ */
+export const IMPORT_FORMAT_TARGETS: ReadonlySet<ImportTargetKey> = new Set<ImportTargetKey>(['received_documents_xml']);
 
 /**
  * Port of the targets the cascade may choose. Every table is classified
@@ -90,8 +118,23 @@ export function fieldsFromBulkProfile(profile: EntityColumnProfile): FieldSpec[]
   }));
 }
 
-function requiredGroupsOf(fields: readonly FieldSpec[]): string[][] {
-  return fields.filter((field) => field.required).map((field) => [field.key]);
+/** A value any document, code or barcode field takes. */
+const PROBE_VALUE = '900123456';
+
+/**
+ * One group per required field, with the fields its adapter takes the key
+ * from when the file does not bring it (R21-4: the NIT of a supplier for its
+ * code). The adapter is asked (`deriveKeys`): there is no second list.
+ */
+function requiredGroupsOf(handler: object, fields: readonly FieldSpec[]): string[][] {
+  const hooks = hasExistingHooks(handler) ? handler : null;
+  return fields
+    .filter((field) => field.required)
+    .map(({ key }) => {
+      if (!hooks?.derivedFields.includes(key)) return [key];
+      const sources = fields.filter((f) => f.key !== key && !!hooks.deriveKeys({ [f.key]: PROBE_VALUE }).data[key]);
+      return [key, ...sources.map((f) => f.key)];
+    });
 }
 
 function isTargetKey(value: unknown): value is ImportTargetKey {
@@ -119,7 +162,7 @@ export class RegistryCascadeTargetCatalog extends CascadeTargetCatalog {
       specs.set(handler.key, {
         key: handler.key,
         fields,
-        required_groups: requiredGroupsOf(fields),
+        required_groups: requiredGroupsOf(handler, fields),
         movements: [...handler.movements],
         impact: (movement) =>
           typeof impactOf === 'function'

@@ -185,7 +185,7 @@ import { StoreIndustry, INDUSTRY_OPTIONS } from '../../../../shared/constants/in
       }
 
       .help-icon:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .field-required {

@@ -10,6 +10,7 @@ import { EnvironmentSwitchService } from '../../../core/services/environment-swi
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { UserUiService } from '../../services/user-ui.service';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 describe('QUI-1214 · desplegable del usuario', () => {
   let fixture: ComponentFixture<UserDropdownComponent>;
@@ -17,6 +18,8 @@ describe('QUI-1214 · desplegable del usuario', () => {
   let canSwitchToOrganization: boolean;
   let canSwitchToStore: boolean;
   const newModuleCount = signal(0);
+  const userSettings = signal<any>(null);
+  let updateUserSettings: jasmine.Spy;
 
   async function render(): Promise<HTMLElement> {
     userUi = jasmine.createSpyObj<UserUiService>('UserUiService', [
@@ -35,6 +38,8 @@ describe('QUI-1214 · desplegable del usuario', () => {
             setDefaultPanelUi: () => undefined,
             refreshUser: () => undefined,
             logout: jasmine.createSpy('logout'),
+            userSettings,
+            updateUserSettings,
           },
         },
         { provide: AuthService, useValue: { getSettings: () => of({}) } },
@@ -80,6 +85,9 @@ describe('QUI-1214 · desplegable del usuario', () => {
     canSwitchToOrganization = false;
     canSwitchToStore = false;
     newModuleCount.set(0);
+    userSettings.set(null);
+    updateUserSettings = jasmine.createSpy('updateUserSettings');
+    localStorage.removeItem('vendix_auth_state');
   });
 
   it('en la tienda muestra solo Mi perfil, Pantalla completa, Administrar organización y Cerrar sesión', async () => {
@@ -128,5 +136,170 @@ describe('QUI-1214 · desplegable del usuario', () => {
     );
     expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
     expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Preferencias');
+  });
+
+  describe('QUI-1229 · fila «Tamaño» (− / +)', () => {
+    const settings = (ui_scale?: string) => ({
+      app_type: 'STORE_ADMIN',
+      config: {
+        panel_ui: { STORE_ADMIN: { pos: true } },
+        preferences: { theme_mode: 'dark', theme: 'aura', ...(ui_scale ? { ui_scale } : {}) },
+      },
+    });
+
+    async function renderWith(saved?: string) {
+      userSettings.set(settings(saved));
+      const host = await render();
+      const scale = TestBed.inject(UiScaleService);
+      scale.setSaved(saved);
+      await fixture.whenStable();
+      const q = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement;
+      return {
+        host,
+        scale,
+        minus: () => q('ui-scale-decrease') as HTMLButtonElement,
+        plus: () => q('ui-scale-increase') as HTMLButtonElement,
+        value: () => q('ui-scale-value').textContent?.trim(),
+        row: () => q('user-dropdown-ui-scale'),
+      };
+    }
+
+    beforeEach(() => jasmine.clock().install());
+    afterEach(() => {
+      jasmine.clock().uninstall();
+      document.documentElement.removeAttribute('data-ui-scale');
+    });
+
+    it('muestra «Tamaño» con el nivel actual entre − y +, accesible con teclado', async () => {
+      const { row, minus, plus, value } = await renderWith();
+      expect(row().textContent).toContain('Tamaño');
+      expect(row().getAttribute('role')).toBe('group');
+      expect(value()).toBe('Compacto');
+      for (const button of [minus(), plus()]) {
+        expect(button.tagName).toBe('BUTTON');
+        expect(button.type).toBe('button');
+        expect(button.getAttribute('aria-label')).toContain('tamaño de la interfaz');
+        expect(button.disabled).toBeFalse();
+      }
+      // No es una opción más del menú: no lo cierra.
+      expect(labels(row().closest('.dropdown-menu') as HTMLElement)).not.toContain('Tamaño');
+    });
+
+    it('+ cambia al instante, deja el menú abierto y guarda en la cuenta sin tocar lo demás', async () => {
+      const { scale, plus, value } = await renderWith();
+      fixture.componentInstance.isOpen.set(true);
+      plus().click();
+      await fixture.whenStable();
+      expect(scale.level()).toBe('medium');
+      expect(value()).toBe('Mediano');
+      expect(fixture.componentInstance.isOpen()).toBeTrue();
+      expect(updateUserSettings).not.toHaveBeenCalled();
+      jasmine.clock().tick(400);
+      expect(updateUserSettings).toHaveBeenCalledOnceWith(
+        {
+          config: {
+            ...settings().config,
+            preferences: { ...settings().config.preferences, ui_scale: 'medium' },
+          },
+        },
+        { silent: true },
+      );
+    });
+
+    it('varios toques seguidos hacen un solo guardado; + se deshabilita en «Grande» y el foco pasa a −', async () => {
+      const { scale, plus, minus, value } = await renderWith();
+      // Se verifica la intención (llamar focus) sin depender de que el menú
+      // ya sea visible: en Chrome headless la transición no avanza.
+      const focusMinus = spyOn(minus(), 'focus');
+      plus().click();
+      plus().click();
+      expect(focusMinus).not.toHaveBeenCalled();
+      plus().click();
+      await fixture.whenStable();
+      expect(scale.level()).toBe('large');
+      expect(value()).toBe('Grande');
+      expect(plus().disabled).toBeTrue();
+      expect(minus().disabled).toBeFalse();
+      expect(focusMinus).toHaveBeenCalledTimes(1);
+      jasmine.clock().tick(400);
+      expect(updateUserSettings).toHaveBeenCalledTimes(1);
+      expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('large');
+    });
+
+    it('con ratón o toque el foco no salta al otro botón', async () => {
+      const { plus, minus } = await renderWith('normal');
+      const focusMinus = spyOn(minus(), 'focus');
+      plus().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      expect(plus().disabled).toBeFalse();
+      expect(focusMinus).not.toHaveBeenCalled();
+    });
+
+    it('un toque hecho mientras el guardado anterior está en vuelo no se pierde', async () => {
+      const { scale, plus, value } = await renderWith('compact');
+      plus().click();
+      jasmine.clock().tick(400);
+      expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('medium');
+      // Segundo toque antes de que responda el primero.
+      plus().click();
+      // Llega la respuesta del primero (Mediano): no borra el Normal elegido.
+      userSettings.set(settings('medium'));
+      scale.setSaved('medium');
+      await fixture.whenStable();
+      expect(scale.level()).toBe('normal');
+      expect(value()).toBe('Normal');
+      jasmine.clock().tick(400);
+      expect(updateUserSettings).toHaveBeenCalledTimes(2);
+      expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('normal');
+      userSettings.set(settings('normal'));
+      scale.setSaved('normal');
+      expect(scale.level()).toBe('normal');
+    });
+
+    it('si vuelve al nivel de antes mientras otro guardado está en vuelo, también se envía', async () => {
+      const { scale, plus, minus } = await renderWith('compact');
+      plus().click();
+      jasmine.clock().tick(400);
+      minus().click();
+      jasmine.clock().tick(400);
+      expect(updateUserSettings).toHaveBeenCalledTimes(2);
+      expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('compact');
+      // Llega tarde el Mediano: la pantalla sigue en lo último elegido.
+      scale.setSaved('medium');
+      expect(scale.level()).toBe('compact');
+    });
+
+    it('− llega a «Más pequeño» y ahí se deshabilita', async () => {
+      const { scale, minus, plus, value } = await renderWith('compact');
+      minus().click();
+      await fixture.whenStable();
+      expect(scale.level()).toBe('small');
+      expect(value()).toBe('Más pequeño');
+      expect(minus().disabled).toBeTrue();
+      expect(plus().disabled).toBeFalse();
+      minus().click();
+      expect(scale.level()).toBe('small');
+    });
+
+    it('un «Muy grande» guardado antes se muestra como «Grande», con + deshabilitado', async () => {
+      const { plus, value } = await renderWith('xlarge');
+      expect(value()).toBe('Grande');
+      expect(plus().disabled).toBeTrue();
+    });
+
+    it('si vuelve al nivel guardado antes de enviar, no guarda nada', async () => {
+      const { scale, plus, minus } = await renderWith('compact');
+      plus().click();
+      minus().click();
+      jasmine.clock().tick(400);
+      expect(updateUserSettings).not.toHaveBeenCalled();
+      expect(scale.level()).toBe('compact');
+    });
+
+    it('un cambio sin enviar se guarda si el menú desaparece', async () => {
+      await renderWith('compact');
+      fixture.componentInstance.changeUiScale(1);
+      fixture.destroy();
+      expect(updateUserSettings).toHaveBeenCalledTimes(1);
+    });
   });
 });

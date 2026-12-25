@@ -35,7 +35,8 @@ import { catchError, defaultIfEmpty, tap } from 'rxjs/operators';
 
 import { environment } from '../../../../../../environments/environment';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
-import type { Product, ProductQueryDto } from '../interfaces';
+import type { Product, ProductQueryDto, ProductState } from '../interfaces';
+import type { BulkSelectionFilters } from './bulk-selection-panel.component';
 import {
   MAX_BULK_EDIT_IDS,
   type BulkArchivePreviewItem,
@@ -67,11 +68,46 @@ interface ApiEnvelope<T> {
  */
 export type BulkEditProductQuery = ProductQueryDto & {
   ids?: number[];
+  /** En cualquiera de estas categorías; con `without_category`, o en ninguna. */
+  category_ids?: number[];
   /** Solo productos sin ninguna categoría. Se envía únicamente si es `true`. */
   without_category?: boolean;
   /** Solo productos sin marca. Se envía únicamente si es `true`. */
   without_brand?: boolean;
 };
+
+/**
+ * Traduce los filtros del panel a la query del backend. ÚNICA traducción: la
+ * usan la lista y «Seleccionar los N del filtro», para que nunca se editen
+ * productos que la lista no muestra.
+ *
+ * Los vacíos se OMITEN en lugar de mandarse como `''`: `state=` llegaría al
+ * `where` de Prisma como un estado literal vacío y el listado saldría en cero.
+ * El servicio también los descarta, pero no se delega una regla de correctitud
+ * a la capa de transporte.
+ */
+export function buildBulkSelectionQuery(
+  filters: BulkSelectionFilters,
+): BulkEditProductQuery {
+  const query: BulkEditProductQuery = {};
+  if (filters.search) {
+    query.search = filters.search;
+  }
+  if (filters.state) {
+    query.state = filters.state as ProductState;
+  }
+  if (filters.product_type) {
+    query.product_type =
+      filters.product_type as ProductQueryDto['product_type'];
+  }
+  if (filters.category_ids.length) {
+    query.category_ids = filters.category_ids;
+  }
+  if (filters.without_category) {
+    query.without_category = true;
+  }
+  return query;
+}
 
 /** Respuesta de `GET /store/products/ids`. */
 export interface ProductIdsResult {

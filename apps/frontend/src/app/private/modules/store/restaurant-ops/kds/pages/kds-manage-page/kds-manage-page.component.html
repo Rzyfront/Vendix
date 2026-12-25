@@ -134,6 +134,126 @@
       </div>
     </app-card>
 
+    <!-- ── Voz del tablero (QUI-1272 / QUI-1298) ───────────────────────
+         El primer interruptor es de la TIENDA («la tienda quiere voz en su KDS»);
+         el modo, la voz y el volumen son preferencia de ESTA pantalla. -->
+    @if (isVirtualKitchen()) {
+      <app-card title="Voz del tablero" [responsive]="true">
+        <p class="display-hint">
+          El tablero dice en voz alta los cambios de los tickets. En cada pantalla
+          puedes elegir la voz gratuita del equipo o la voz Vendix con los minutos
+          de tu plan.
+        </p>
+        @if (voiceQuotaMeter(); as quota) {
+          <p class="display-hint" data-testid="kds-voice-quota-summary">
+            <strong>Minutos de voz Vendix este mes:</strong>
+            @if (!quota.enabled) {
+              No incluidos en tu plan (puedes usar la voz gratuita de este equipo).
+            } @else if (quota.cap === null) {
+              {{ formatVoiceMinutes(quota.used) }} usados · Sin límite.
+            } @else {
+              {{ formatVoiceMinutes(quota.used) }} usados ·
+              {{ formatVoiceMinutes(voiceQuotaRemaining(quota)) }} disponibles de
+              {{ formatVoiceMinutes(quota.cap) }} (compartidos con Vex y Vexi).
+            }
+          </p>
+        }
+        <ul class="display-list">
+          <li class="display-row">
+            <span class="display-name">Usar voz en el KDS de esta tienda</span>
+            <app-toggle
+              [checked]="voiceSwitch()"
+              [disabled]="!canConfigureVoice() || savingVoice()"
+              ariaLabel="Usar voz en el KDS de esta tienda"
+              (changed)="setStoreVoice($event)"
+            ></app-toggle>
+          </li>
+        </ul>
+        @if (!canConfigureVoice()) {
+          <p class="display-hint">Solo un encargado puede cambiar este interruptor.</p>
+        }
+
+        @if (voice.available()) {
+          <h4 class="display-subtitle">En esta pantalla</h4>
+          <ul class="display-list">
+            <li class="display-row">
+              <span class="display-name">Voz encendida</span>
+              <app-toggle
+                [checked]="voicePreferences.enabled()"
+                ariaLabel="Encender la voz en esta pantalla"
+                (changed)="voice.setEnabled($event)"
+              ></app-toggle>
+            </li>
+          </ul>
+
+          <div class="mt-3">
+            <app-voice-mode-selector
+              ariaLabel="Modo de voz en esta pantalla de cocina"
+              [mode]="voicePreferences.mode()"
+              [voiceURI]="voicePreferences.voiceURI()"
+              [rate]="voicePreferences.rate()"
+              [volume]="voicePreferences.volume()"
+              [testing]="voice.testing()"
+              [activeSource]="voice.activeSource()"
+              [notice]="voice.notice()?.message ?? null"
+              (modeChange)="voice.setMode($event)"
+              (voiceURIChange)="voicePreferences.setVoiceURI($event)"
+              (rateChange)="voicePreferences.setRate($event)"
+              (volumeChange)="setVoiceVolume($event)"
+              (testRequested)="voice.test()"
+            />
+          </div>
+
+          <h4 class="display-subtitle">Qué anunciar</h4>
+          <ul class="display-list">
+            @for (kind of voiceKinds; track kind) {
+              <li class="display-row">
+                <span class="display-name">{{ voiceKindLabel(kind) }}</span>
+                <app-toggle
+                  [checked]="voicePreferences.announces(kind)"
+                  [ariaLabel]="'Anunciar ' + voiceKindLabel(kind)"
+                  (changed)="voicePreferences.toggleKind(kind)"
+                ></app-toggle>
+              </li>
+            }
+          </ul>
+        }
+      </app-card>
+    }
+
+    <!-- ── Entrega por KDS (QUI-1278) ──────────────────────────────────
+         Productos que no se preparan (agua, gaseosa) llegan al tablero como
+         «Por entregar». Solo aplica con cocina virtual. -->
+    @if (isVirtualKitchen()) {
+      <app-card title="Productos que no se preparan" [responsive]="true">
+        <p class="display-hint">
+          Enviar al KDS productos que no se preparan, como agua o gaseosa, para
+          que alguien los marque «Entregar» y quede registro de quién y cuándo.
+        </p>
+        <div
+          class="display-sizes"
+          role="group"
+          aria-label="Enviar al KDS productos que no se preparan"
+        >
+          @for (m of deliveryModes; track m.id) {
+            <button
+              type="button"
+              class="display-size"
+              [class.is-on]="deliveryModeValue() === m.id"
+              [attr.aria-pressed]="deliveryModeValue() === m.id"
+              [disabled]="!canConfigureVoice() || savingDelivery()"
+              (click)="setDeliveryMode(m.id)"
+            >
+              {{ m.label }}
+            </button>
+          }
+        </div>
+        @if (!canConfigureVoice()) {
+          <p class="display-hint">Solo un encargado puede cambiar este ajuste.</p>
+        }
+      </app-card>
+    }
+
     <!-- ── Turnos ────────────────────────────────────────────────────── -->
     <app-card title="Historial de turnos" [responsive]="true">
       @if (loadingSessions() && sessions().length === 0) {

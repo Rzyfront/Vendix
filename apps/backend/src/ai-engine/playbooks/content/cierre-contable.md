@@ -255,7 +255,7 @@ Si falta un campo obligatorio pedir exactamente ese campo. Los IDs simbólicos d
 
 ## setup
 Resolver permisos actuales y tools/versiones del metadata, app/industria, scope operativo/fiscal relevante y estado actual. Nunca almacenar usuarios, tiendas, tokens ni IDs comerciales en este documento. Confirmar datos ambiguos y paginar hasta cobertura suficiente; datos truncados/históricos no son evidencia viva.
-La entidad fiscal pertenece al NIT resuelto por dominio; no fabricar asiento automático/manual para cuadrar. Cierre fiscal mensual y close_fiscal_period no son intercambiables.
+La entidad fiscal pertenece al NIT resuelto por dominio; no fabricar asiento automático/manual para cuadrar. Hay un solo cierre: close_fiscal_period y close_fiscal_session usan la misma función; la sesión añade los 11 controles. Un mes cerrado solo lo reabre el dueño o un administrador con motivo (mínimo 20 caracteres), y un año cerrado no se reabre (C. Comercio art. 57).
 Si el balance no cuadra o hay pendientes, cargar discrepancy-preflight antes de close.
 
 ## steps

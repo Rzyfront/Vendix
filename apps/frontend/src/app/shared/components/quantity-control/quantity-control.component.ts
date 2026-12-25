@@ -377,6 +377,18 @@ export class QuantityControlComponent {
   /**
    * Emit a new value to the parent and update display
    */
+  /**
+   * Vuelve a mostrar el `value` del padre. Úsalo justo después de
+   * `(valueChange)` cuando el padre puede NO aceptar el valor emitido (p. ej.
+   * abre un selector en vez de sumar): como su `[value]` no cambia, el control
+   * no se resincroniza solo y quedaría mostrando el valor que emitió. Si el
+   * padre sí lo acepta, el nuevo `[value]` llega en la siguiente detección.
+   */
+  syncToValue(): void {
+    this.isEditing = false;
+    this.displayValue = this.value();
+  }
+
   private emitValue(newValue: number): void {
     this.displayValue = newValue;
     this.valueChange.emit(newValue);

@@ -6,14 +6,13 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, ParamMap, Router, convertToParamMap } from '@angular/router';
 import { Subject, catchError, of, switchMap, tap } from 'rxjs';
 
 import {
   CardComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   OptionsDropdownComponent,
   ResponsiveDataViewComponent,
@@ -44,6 +43,7 @@ import {
   PaymentsSortBy,
   PaymentsSummary,
   StorePaymentMethodOption,
+  StorePersonOption,
 } from '../../../shared/interfaces/payments-report.interface';
 import { PaymentsReportService } from '../../../shared/services/payments-report.service';
 import {
@@ -68,9 +68,20 @@ import {
   persistPinnedFilters,
   readPinnedFilters,
 } from '../../../shared/utils/pinned-filters.util';
+import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
 import { ReportExportService } from '../../services/report-export.service';
 
 const PAGE_LIMIT = 25;
+
+/** «Cobrado por» de un pago: la persona, «En línea» o «Sin registro». */
+export function collectorLabel(
+  c: PaymentReportRow['collected_by'] | undefined,
+): string {
+  if (!c) return '';
+  if (c.kind === 'online') return 'En línea';
+  if (c.kind === 'unrecorded') return 'Sin registro';
+  return c.name ?? '';
+}
 /** Prefijo propio del reporte (la analítica usa `analytics_`). */
 const REPORT_PIN_PREFIX = PAYMENTS_PINNED_PREFIX + 'report_';
 
@@ -83,6 +94,8 @@ interface PaymentViewRow {
   customer_name: string;
   customer_document: string;
   payment_method: string;
+  seller_name: string;
+  collector_name: string;
   state: string;
   amount: number;
   refunded_amount: number;
@@ -104,10 +117,9 @@ interface PaymentViewRow {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule,
     CardComponent,
     DateRangeFilterComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
@@ -125,6 +137,7 @@ export class PaymentsReportPageComponent {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly exportService = inject(ReportExportService);
   private readonly toast = inject(ToastService);
+  private readonly userLookup = inject(StoreUserLookupService);
 
   // ── Estado ──────────────────────────────────────────────────────────────
   readonly state = signal<PaymentsFilterState>(defaultPaymentsFilterState());
@@ -146,6 +159,10 @@ export class PaymentsReportPageComponent {
   readonly loadingSummary = signal(false);
   readonly exporting = signal(false);
   readonly methods = signal<StorePaymentMethodOption[]>([]);
+  /** QUI-1284 — personal para los filtros Vendedor y Cobrado por. */
+  readonly people = signal<StorePersonOption[]>([]);
+  /** La lista no cargó: los filtros lo dicen en vez de verse vacíos. */
+  readonly peopleFailed = signal(false);
   readonly searchTerm = computed(() => this.state().search ?? '');
 
   /** Referencia ESTABLE: un literal nuevo por evaluación causaría ticks infinitos. */
@@ -159,10 +176,19 @@ export class PaymentsReportPageComponent {
     buildPaymentsFilterConfigs(this.methods(), {
       withGranularity: false,
       withDateRange: false,
+      people: this.people(),
+      peopleFailed: this.peopleFailed(),
     }),
   );
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
+    {
+      label: 'Actualizar',
+      icon: 'refresh-cw',
+      action: 'refresh',
+      variant: 'outline',
+      disabled: this.loading(),
+    },
     {
       label: this.exporting() ? 'Exportando…' : 'Exportar XLSX',
       icon: 'download',
@@ -181,6 +207,8 @@ export class PaymentsReportPageComponent {
       customer_name: r.customer?.name ?? 'Sin cliente',
       customer_document: r.customer?.document ?? '',
       payment_method: r.payment_method?.display_name ?? 'Sin método',
+      seller_name: r.seller?.name ?? '',
+      collector_name: collectorLabel(r.collected_by),
       state: r.state,
       amount: r.amount,
       refunded_amount: r.refunded_amount,
@@ -219,6 +247,8 @@ export class PaymentsReportPageComponent {
     { key: 'customer_name', label: 'Cliente', priority: 2, transform: this.dash },
     { key: 'customer_document', label: 'Documento', priority: 3, transform: this.dash },
     { key: 'payment_method', label: 'Método', priority: 2, transform: this.dash },
+    { key: 'seller_name', label: 'Vendedor', priority: 2, transform: this.dash },
+    { key: 'collector_name', label: 'Cobrado por', priority: 2, transform: this.dash },
     {
       key: 'state',
       label: 'Estado',
@@ -248,6 +278,8 @@ export class PaymentsReportPageComponent {
     detailKeys: [
       { key: 'amount', label: 'Monto', icon: 'wallet', transform: this.money },
       { key: 'payment_method', label: 'Método', icon: 'credit-card' },
+      { key: 'seller_name', label: 'Vendedor', icon: 'user-check', transform: this.dash },
+      { key: 'collector_name', label: 'Cobrado por', icon: 'user', transform: this.dash },
       {
         key: 'effective_date',
         label: 'Fecha',
@@ -324,6 +356,8 @@ export class PaymentsReportPageComponent {
       )
       .subscribe((m) => this.methods.set(m));
 
+    this.loadPeople();
+
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((qp) => this.onUrlChange(qp));
@@ -339,6 +373,25 @@ export class PaymentsReportPageComponent {
       q.sort_order = this.sortOrder();
     }
     return q;
+  }
+
+  private loadPeople(): void {
+    this.userLookup
+      .reportPeople()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (users) => {
+          this.peopleFailed.set(false);
+          this.people.set(users.map((u) => ({ id: u.id, label: u.name })));
+        },
+        error: () => this.peopleFailed.set(true),
+      });
+  }
+
+  /** Vuelve a pedir los pagos y, si había fallado, la lista de personas. */
+  private refresh(): void {
+    if (this.peopleFailed()) this.loadPeople();
+    this.reloadAll();
   }
 
   private reloadAll(): void {
@@ -482,6 +535,7 @@ export class PaymentsReportPageComponent {
 
   onActionClick(action: string): void {
     if (action === 'export-xlsx') this.exportXlsx();
+    if (action === 'refresh') this.refresh();
   }
 
   openOrder(orderId: number): void {

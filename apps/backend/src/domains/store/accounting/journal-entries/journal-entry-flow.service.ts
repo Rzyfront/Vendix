@@ -7,6 +7,10 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import {
+  findLockedYear,
+  yearsOfRange,
+} from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { entryLineStoreId } from '../shared/entry-line-store';
 
 type EntryStatus = 'draft' | 'posted' | 'voided';
@@ -503,6 +507,21 @@ export class JournalEntryFlowService {
     if (entry.fiscal_period.status !== 'open') {
       throw new ConflictException(
         `Cannot post entry: fiscal period '${entry.fiscal_period.name}' is '${entry.fiscal_period.status}'`,
+      );
+    }
+
+    // r5 H5: año cerrado según la entidad del asiento (el período legado
+    // puede no tener entidad).
+    const entry_day = new Date(entry.entry_date);
+    const locked_year = await findLockedYear(
+      this.prisma.withoutScope(),
+      entry.accounting_entity_id,
+      yearsOfRange(entry_day, entry_day),
+    );
+    if (locked_year !== null) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_YEAR_LOCKED,
+        `El año ${locked_year} está cerrado (FISCAL_PERIOD_YEAR_LOCKED): no se pueden contabilizar asientos en una fecha de ese año. Un año cerrado no se reabre.`,
       );
     }
 

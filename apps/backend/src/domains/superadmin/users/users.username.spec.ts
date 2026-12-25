@@ -39,6 +39,9 @@ describe('Superadmin UsersService username on update', () => {
       {} as never,
       {} as never,
       usernames as never,
+      { clearAccount: jest.fn() } as never,
+      { logAuth: jest.fn() } as never,
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 

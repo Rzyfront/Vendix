@@ -1,6 +1,7 @@
 import { IMPORT_MAX_ROWS } from '../contracts/import-decisions';
 import type { ImportRunStatus } from '../contracts/imports-contract';
 import { importRowLimitMessage, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import type { ImportRowLedger } from '../normalize/row-ledger';
 
 /**
  * Statuses of the previous part that let the next one load (§12.1 «Orden de
@@ -153,35 +154,78 @@ export function planImportSplit(
   return { ok: true, part1_rows: part1, part2_rows: part2, moves };
 }
 
+// ─── Count of the rows of the file (§18.1), pure ─────────────────────────
 
-// ─── Stage 5 port (the analysis graph never reaches the service) ─────────
+type RowRange = { from: number; to: number };
 
-/** What closing stage 5 did with a run (read by the fast lane). */
+/** `ranges` (sorted) without the rows of `holes`, inside `[first, last]`. */
+function without(ranges: readonly RowRange[], holes: readonly RowRange[]): RowRange[] {
+  const out: RowRange[] = [];
+  let h = 0;
+  const sorted = [...holes].sort((a, b) => a.from - b.from);
+  for (const range of ranges) {
+    let from = range.from;
+    while (h < sorted.length && sorted[h].to < from) h++;
+    for (let i = h; i < sorted.length && sorted[i].from <= range.to; i++) {
+      if (sorted[i].from > from) out.push({ from, to: sorted[i].from - 1 });
+      from = Math.max(from, sorted[i].to + 1);
+    }
+    if (from <= range.to) out.push({ from, to: range.to });
+  }
+  return out;
+}
+
+/**
+ * Shares the ledger of a table between the two parts: the rows that moved
+ * count only in part 2; everything else the file brought, also what was
+ * discarded, only in part 1. Both `received` add up to the ones of the file.
+ * A row written by hand is not of the file, whatever number it took.
+ */
+export function splitRowLedger(
+  ledger: ImportRowLedger,
+  moved: readonly RowRange[],
+): { part1: ImportRowLedger; part2: ImportRowLedger } {
+  const { first_row, last_row } = ledger;
+  const inFile =
+    first_row === null || last_row === null
+      ? []
+      : moved
+          .map((r) => ({ from: Math.max(r.from, first_row), to: Math.min(r.to, last_row) }))
+          .filter((r) => r.from <= r.to);
+  const mine = without(inFile, ledger.discarded);
+  if (!mine.length) {
+    return { part1: ledger, part2: { received: 0, first_row: null, last_row: null, discarded: [] } };
+  }
+  const rows = mine.reduce((sum, r) => sum + r.to - r.from + 1, 0);
+  const first = mine[0].from;
+  const last = mine[mine.length - 1].to;
+  const rest = without([{ from: first, to: last }], mine);
+  return {
+    part1: { ...ledger, received: ledger.received - rows, other_part: mine },
+    part2: { received: rows, first_row: first, last_row: last, discarded: [], ...(rest.length ? { other_part: rest } : {}) },
+  };
+}
+
+// ─── Port of the analysis (its graph never reaches the service) ──────────
+
+/** What closing the analysis did with a run (read by the fast lane). */
 export type ImportSplitOutcome =
-  /** «Dividir» was not asked (or the run is already a part 2). */
+  /** «Dividir» was not asked, or the run moved meanwhile: nothing was cut. */
   | { kind: 'not_requested' }
-  /** AI readings still pending: the cut waits for L and its final count. */
-  | { kind: 'waiting_ai' }
   /** Everything fits one run: the split mark is cleared. */
   | { kind: 'not_needed' }
-  /** The count says more rows than the staging holds: nothing to cut yet. */
-  | { kind: 'unstaged' }
-  | { kind: 'split'; row_limit: ImportRowLimit; sibling: { public_id: string; number: number } }
+  | { kind: 'split'; row_limit: ImportRowLimit }
   /** Cut impossible: blocking `row_limit` card open, original kept. */
   | { kind: 'row_limit'; row_limit: ImportRowLimit };
 
 /**
- * What the fast lane calls when stage 5 closes (§12.1 point 4). Bound to
+ * What the fast lane uses of «Dividir» (§12.1 point 4). Bound to
  * `ImportSplitService` in the module: the analysis workers only know this
  * port, never the staging/registry graph behind it (u2-03 guard).
  */
 export abstract class ImportSplitStage {
-  /**
-   * `ai_pending`: AI readings still pending or running (the cut waits for L).
-   * `estimated_rows`: the E0 count of the run's sources (0 when unknown).
-   */
-  abstract closeStructure(
-    run: { id: number },
-    opts: { ai_pending: boolean; estimated_rows: number },
-  ): Promise<ImportSplitOutcome>;
+  /** Part 2 already exists: the file must not be read again into part 1. */
+  abstract isDivided(run: { id: number; split_group_id?: string | null }): Promise<boolean>;
+  /** Every row is written and related: cuts the run if it was asked to. */
+  abstract closeStructure(run: { id: number }): Promise<ImportSplitOutcome>;
 }

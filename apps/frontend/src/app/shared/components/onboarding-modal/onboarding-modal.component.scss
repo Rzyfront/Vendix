@@ -94,7 +94,7 @@
           gap: 0.5rem;
 
           app-icon {
-            color: var(--color-primary);
+            color: var(--vx-primary-text, var(--color-primary));
           }
         }
 

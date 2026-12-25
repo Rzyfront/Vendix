@@ -7,6 +7,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
@@ -16,6 +17,7 @@ import { AccountSelectComponent } from '../../account-select/account-select.comp
 import { ChartAccountScope } from '../../../services/chart-account-lookup.service';
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
+import { ToggleComponent } from '../../toggle/toggle.component';
 import { IconName } from '../../icon/icons.registry';
 import {
   MAPPING_GROUP_DEFINITIONS,
@@ -63,6 +65,7 @@ export interface AccountMappingsValue {
     AccountSelectComponent,
     ButtonComponent,
     IconComponent,
+    ToggleComponent,
   ],
   template: `
     <form [formGroup]="form" class="space-y-3">
@@ -83,15 +86,14 @@ export interface AccountMappingsValue {
 
       <label
         class="inline-flex items-center gap-2 text-sm text-text-secondary cursor-pointer"
-        for="only-pending-choice"
+        data-only-pending
       >
-        <input
-          id="only-pending-choice"
-          type="checkbox"
+        <app-toggle
           [checked]="onlyPending()"
-          (change)="onlyPending.set(!onlyPending())"
-        />
-        Solo las que requieren elección
+          [ariaLabel]="onlyPendingLabel()"
+          (toggled)="onlyPending.set($event)"
+        ></app-toggle>
+        <span>Solo las que requieren elección</span>
         @if (pendingCount() > 0) {
           <span class="text-xs font-medium text-warning">({{ pendingCount() }})</span>
         }
@@ -206,14 +208,36 @@ export class AccountMappingsFormComponent {
     return !!note && !note.pending && (note.tone === 'warning' || note.tone === 'error');
   }
 
-  readonly pendingCount = computed(
-    () =>
-      this.mappingKeys().filter((d) => !d.followsNote && this.requiresChoice(d.key)).length,
+  private readonly pendingKeys = computed(() =>
+    this.mappingKeys()
+      .filter((d) => !d.followsNote && this.requiresChoice(d.key))
+      .map((d) => d.key),
   );
+
+  readonly pendingCount = computed(() => this.pendingKeys().length);
+
+  /** Nombre accesible del toggle: el mismo texto visible, con el contador. */
+  readonly onlyPendingLabel = computed(() => {
+    const count = this.pendingCount();
+    return `Solo las que requieren elección${count > 0 ? ` (${count})` : ''}`;
+  });
+
+  /**
+   * Filas que muestra el filtro, congeladas al encenderlo (`null` = apagado):
+   * al elegir cuenta la fila deja de estar pendiente, pero sigue a la vista.
+   * Solo se recalcula al volver a encenderlo o al recargar los datos
+   * (`mappingKeys` / `initialValue`); por eso las notas se leen sin rastrear.
+   */
+  private readonly frozenKeys = computed<ReadonlySet<string> | null>(() => {
+    if (!this.onlyPending()) return null;
+    this.mappingKeys();
+    this.initialValue();
+    return new Set(untracked(this.pendingKeys));
+  });
 
   /** Flows from `MAPPING_GROUP_DEFINITIONS` (same as Mapeos de tienda) + «Otros». */
   readonly visibleGroups = computed<MappingFormGroup[]>(() => {
-    const only = this.onlyPending();
+    const frozen = this.frozenKeys();
     const buckets = new Map<string, MappingFormGroup>();
     for (const def of MAPPING_GROUP_DEFINITIONS) {
       buckets.set(def.key, { key: def.key, label: def.label, icon: def.icon, defs: [], total: 0 });
@@ -228,7 +252,7 @@ export class AccountMappingsFormComponent {
     for (const def of this.mappingKeys()) {
       const bucket = buckets.get(mappingGroupFor(def.key)?.key ?? OTHER_GROUP_KEY)!;
       bucket.total++;
-      if (!only || (!def.followsNote && this.requiresChoice(def.key))) bucket.defs.push(def);
+      if (!frozen || frozen.has(def.key)) bucket.defs.push(def);
     }
     return [...buckets.values()].filter((g) => g.defs.length > 0);
   });

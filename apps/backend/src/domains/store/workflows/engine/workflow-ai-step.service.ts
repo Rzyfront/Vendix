@@ -6,7 +6,22 @@ import {
   findStage,
 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { WORKFLOW_AI_STEP_APP_KEY, WorkflowAiService, WorkflowAiTokens } from '../ai/workflow-ai.service';
+import {
+  WORKFLOW_AI_STEP_APP_KEY,
+  WorkflowAiRunInput,
+  WorkflowAiService,
+  WorkflowAiTokens,
+} from '../ai/workflow-ai.service';
+import {
+  maxToolCalls,
+  offeredCapabilityTools,
+  toolResultForAi,
+  AI_TOOL_DATA_MAX_CHARS,
+} from './capabilities/capability-tools';
+import {
+  AiToolCallOutcome,
+  WorkflowCapabilityToolsService,
+} from './capabilities/workflow-capability-tools.service';
 import {
   AiStepAnswer,
   AiStepFailure,
@@ -32,6 +47,7 @@ import {
   warnIfPlanFeatureGateMissing,
 } from '../../subscriptions/services/plan-feature-gate.service';
 import { WorkflowTickService } from './workflow-tick.service';
+import { WorkflowAgentStepService } from './workflow-agent-step.service';
 
 /** What the dispatcher hands over: the claimed `ai_step` outbox row. */
 export interface AiStepRow {
@@ -54,6 +70,8 @@ type Settlement =
       tokens: WorkflowAiTokens;
       /** QUI-1094 `speak`: the generated audio joins the dossier. */
       attach?: { fieldKey: string; fileId: number };
+      /** QUI-1225: catalog tool calls the AI made in this run. */
+      toolCalls?: number;
     }
   | { failure: AiStepFailure };
 
@@ -77,6 +95,21 @@ export function aiStepPauseDelayMs(attempt: number): number {
     AI_STEP_PAUSE_MAX_RECHECK_MS,
   );
 }
+
+/** QUI-1225: how the AI must use the catalog tools and still answer. */
+export const AI_TOOLS_NOTE =
+  'Puedes usar las herramientas ofrecidas para consultar o hacer cosas en el negocio. ' +
+  'Una herramienta con estado "pending_approval" quedó esperando a una persona: no la des por hecha. ' +
+  'Cuando termines, responde solo con el JSON de la respuesta (values, confidence, reason).';
+
+/** H1 (review r1): told to the AI when earlier calls of this entry are replayed. */
+export const AI_TOOLS_RESUME_NOTE =
+  'Las llamadas a herramientas de arriba ya se hicieron en un intento anterior de este mismo paso, ' +
+  'con el resultado que muestran: no las repitas; continúa desde ahí. ' +
+  'Las búsquedas y consultas no se repiten aquí: si necesitas sus datos, vuelve a pedirlas.';
+
+/** What the AI reads as the result of one tool call (moved to capability-tools, QUI-1215). */
+export { toolResultForAi, AI_TOOL_DATA_MAX_CHARS };
 
 export const AI_STEP_PAUSED_REASON =
   'El paso de IA está en pausa: tu plan no incluye los flujos automatizados impulsados con IA. Mejora tu plan para reanudarlo.';
@@ -105,12 +138,21 @@ export class WorkflowAiStepService {
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
     // QUI-1094: audio nodes (transcribe / speak).
     @Optional() private readonly media?: WorkflowAiMediaService,
+    // QUI-1225: catalog tools of the AI step; absent = the step uses none.
+    @Optional() private readonly tools?: WorkflowCapabilityToolsService,
+    // QUI-1215: «Responder con IA» (`ai_agent`) rides the same outbox row kind.
+    @Optional() private readonly agent?: WorkflowAgentStepService,
   ) {
     warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepService.name);
   }
 
   /** A retryable provider failure throws so the outbox retries with backoff. */
   async execute(row: AiStepRow): Promise<void> {
+    if (row.payload.agent === true) {
+      if (this.agent) await this.agent.execute(row);
+      else this.logger.warn(`ai_step ${row.id} skipped: «Responder con IA» is not wired`);
+      return;
+    }
     const loaded = await this.load(row);
     if (!loaded) return;
     const { instance, definition, stage } = loaded;
@@ -130,30 +172,138 @@ export class WorkflowAiStepService {
       await this.settle(loaded, await this.media.run(instance, definition, stage));
       return;
     }
-    const result = await this.ai.run({
-      appKey: WORKFLOW_AI_STEP_APP_KEY,
-      purpose: 'ai_step',
-      messages: buildAiStepMessages(definition, stage, instance.data ?? {}),
-      definitionId: instance.definition_id,
-      instanceId: instance.id,
-      stageKey: stage.key,
-    });
-    if (result.status === 'success') {
-      const checked = validateAiStepAnswer(definition, stage, result.json);
-      await this.settle(
-        loaded,
-        checked.ok
-          ? { answer: checked.answer, model: result.model, tokens: result.tokens }
-          : { failure: checked.failure },
+    await this.settle(loaded, await this.runText(loaded));
+  }
+
+  /**
+   * The text tasks. Without catalog tools: one call, as always. With tools
+   * (QUI-1225): a tool loop where the AI may call the offered capabilities up
+   * to `max_tool_calls` times (each call runs as the publisher, permission
+   * checked again, and is recorded in the history), then answers with the
+   * declared outputs. A retryable provider failure throws so the outbox
+   * retries; the tool ledger keeps a retried run from repeating an effect.
+   */
+  private async runText(loaded: LoadedAiStep): Promise<Settlement> {
+    const { instance, definition, stage } = loaded;
+    const ai = stage.ai!;
+    const messages = buildAiStepMessages(definition, stage, instance.data ?? {});
+    const offered =
+      this.tools && (ai.tools ?? []).some((t) => t.mode !== 'off')
+        ? offeredCapabilityTools(ai, await this.tools.publisherPermissions(instance))
+        : [];
+    if (offered.length > 0) messages.push({ role: 'user', content: AI_TOOLS_NOTE });
+    const cap = maxToolCalls(ai);
+    const tokens: WorkflowAiTokens = { prompt: 0, completion: 0, total: 0 };
+    let calls = 0;
+    // H1 (review r1): a retried or resumed run of the same stage entry first
+    // replays the calls an earlier run already made (and what they ended in),
+    // so the model continues instead of starting over: a non-deterministic
+    // model would otherwise call the same capability again with slightly
+    // different arguments, a new ledger key, and repeat the effect. They count
+    // against the cap of this stage entry.
+    const prior = offered.length > 0 && this.tools ? await this.tools.priorCalls(instance) : [];
+    if (prior.length > 0) {
+      messages.push({
+        role: 'assistant',
+        content: '',
+        tool_calls: prior.map((p, i) => ({
+          id: `prior_${i + 1}`,
+          type: 'function' as const,
+          function: { name: p.tool_name, arguments: JSON.stringify(p.args) },
+        })),
+      });
+      prior.forEach((p, i) =>
+        messages.push({ role: 'tool', tool_call_id: `prior_${i + 1}`, content: toolResultForAi(p.outcome) }),
       );
-      return;
+      messages.push({ role: 'user', content: AI_TOOLS_RESUME_NOTE });
+      calls = Math.min(prior.length, cap);
     }
-    if (result.status === 'failed' && result.retryable) throw new Error(result.error);
-    await this.settle(loaded, { failure: failureOfRun(result) });
+    let model: string | null = null;
+    // H1 (review r2): every call the AI asks for counts against the cap (a
+    // tool that was not offered or invalid arguments too), and the rounds with
+    // the provider have their own hard limit: past it the AI must answer, so a
+    // model that keeps asking for something never loops on paid calls.
+    const maxRounds = cap + 2;
+    let round = 0;
+    for (;;) {
+      round += 1;
+      const allowTools = offered.length > 0 && calls < cap && round < maxRounds;
+      const input: WorkflowAiRunInput = {
+        appKey: WORKFLOW_AI_STEP_APP_KEY,
+        purpose: 'ai_step',
+        // A snapshot: the loop keeps appending to its own list.
+        messages: [...messages],
+        definitionId: instance.definition_id,
+        instanceId: instance.id,
+        stageKey: stage.key,
+      };
+      if (offered.length > 0) {
+        input.tools = offered.map((o) => o.definition);
+        input.toolChoice = allowTools ? 'auto' : 'none';
+      }
+      const result = await this.ai.run(input);
+      if (result.status !== 'success') {
+        if (result.status === 'failed' && result.retryable) throw new Error(result.error);
+        return { failure: failureOfRun(result) };
+      }
+      tokens.prompt += result.tokens.prompt;
+      tokens.completion += result.tokens.completion;
+      tokens.total += result.tokens.total;
+      model = result.model ?? model;
+      const requested = result.toolCalls ?? [];
+      if (!allowTools || requested.length === 0) {
+        const checked = validateAiStepAnswer(definition, stage, result.json);
+        return checked.ok
+          ? { answer: checked.answer, model, tokens, toolCalls: calls }
+          : { failure: checked.failure };
+      }
+      messages.push({ role: 'assistant', content: result.content ?? '', tool_calls: requested });
+      for (const [index, call] of requested.entries()) {
+        let outcome: AiToolCallOutcome;
+        const toolName = call.function?.name ?? '';
+        const rawArgs = call.function?.arguments ?? '';
+        const tool = offered.find((o) => o.definition.function.name === toolName);
+        if (calls >= cap) {
+          outcome = {
+            status: 'failed',
+            error: 'Se alcanzó el tope de llamadas a herramientas de este paso.',
+            refused: 'cap_reached',
+          };
+        } else if (!tool || !this.tools) {
+          calls += 1;
+          outcome = {
+            status: 'failed',
+            error: 'Esa herramienta no está disponible en este paso.',
+            refused: 'not_offered',
+          };
+        } else {
+          calls += 1;
+          outcome = await this.tools.call({ instance, stageKey: stage.key, tool, rawArgs });
+        }
+        if (outcome.status === 'failed' && outcome.refused && this.tools) {
+          await this.tools.recordRefused({
+            instance,
+            stageKey: stage.key,
+            round,
+            index,
+            reason: outcome.refused,
+            toolName,
+            rawArgs,
+            error: outcome.error,
+            capability: tool?.capability.key ?? null,
+          });
+        }
+        messages.push({ role: 'tool', tool_call_id: call.id, content: toolResultForAi(outcome) });
+      }
+    }
   }
 
   /** The outbox row ran out of attempts: degrade like any other failure. */
   async onDead(row: AiStepRow): Promise<void> {
+    if (row.payload.agent === true) {
+      await this.agent?.onDead(row);
+      return;
+    }
     const loaded = await this.load(row);
     if (loaded) await this.settle(loaded, { failure: aiStepFailure('provider_error') });
   }
@@ -331,6 +481,7 @@ export class WorkflowAiStepService {
         reason: answer.reason,
         model: outcome.model,
         tokens: outcome.tokens.total,
+        ...(outcome.toolCalls ? { tool_calls: outcome.toolCalls } : {}),
       },
       idempotencyKey: this.resolutionKey(fresh),
     });

@@ -80,6 +80,7 @@ describe('Flujos P1.1 producers: inventory.transferred', () => {
           findMany: jest.fn().mockImplementation(async () => lines),
         },
         // Costo de origen que `receive` lee antes de mover el stock.
+        $queryRaw: jest.fn().mockResolvedValue([]),
         stock_levels: {
           findFirst: jest.fn().mockResolvedValue({ cost_per_unit: 5 }),
         },
@@ -125,6 +126,7 @@ describe('Flujos P1.1 producers: inventory.transferred', () => {
   describe('createAndComplete', () => {
     const buildCreate = () => {
       const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([]),
         stock_levels: {
           findFirst: jest.fn().mockResolvedValue({ quantity_available: 10 }),
         },
@@ -180,6 +182,7 @@ describe('Flujos P1.1 producers: inventory.transferred', () => {
 describe('Flujos P1.1 producer: inventory.adjusted (createAdjustmentInTransaction)', () => {
   const build = () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_levels: {
         findFirst: jest.fn().mockResolvedValue({ quantity_on_hand: 10 }),
       },

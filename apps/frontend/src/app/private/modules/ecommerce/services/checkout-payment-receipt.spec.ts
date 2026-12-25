@@ -4,7 +4,7 @@ import { CheckoutService } from './checkout.service';
 
 /**
  * Soporte de pago obligatorio (`ecommerce.checkout.require_payment_receipt`):
- * aplica solo a transferencia. Datáfono conserva el adjunto como opcional.
+ * aplica solo a transferencia. Datáfono nunca pide soporte.
  * Este accessor alimenta el `[required]` del modal de instrucciones y los
  * gates de avance/finalización del checkout.
  */

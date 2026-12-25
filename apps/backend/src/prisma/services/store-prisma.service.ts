@@ -81,6 +81,8 @@ export class StorePrismaService extends BasePrismaService {
     'import_run_effects',
     'import_reverts',
     'import_mapping_cache',
+    // Resultado por fila (§18.1, u6-21): misma regla que las demás hijas del run.
+    'import_row_outcomes',
     // B.1 — perfiles de cotización. `store_id` propio y NO nullable: el
     // invariante «un solo predeterminado por store» se apoya en el índice
     // único PARCIAL `quotation_profiles_store_default_uq`. Su tabla de
@@ -344,6 +346,8 @@ export class StorePrismaService extends BasePrismaService {
     'workflow_ai_summaries',
     // Operación de producción (flujos-adm P7): store_id propio NOT NULL.
     'workflow_usage_counters',
+    // QUI-1258: regla «no repetir» de los flujos; `store_id` NOT NULL.
+    'workflow_entry_claims',
     'workflow_audit_log',
     'workflow_exports',
     // ===== CRM (PLAN-CRM §2.3) =====
@@ -366,6 +370,11 @@ export class StorePrismaService extends BasePrismaService {
     'crm_opportunities',
     'crm_tasks',
     'crm_task_assignees',
+    // QUI-1220 — auxiliares, productos, adjuntos y pipeline fijado (store_id NOT NULL).
+    'crm_opportunity_assignees',
+    'crm_opportunity_products',
+    'crm_opportunity_attachments',
+    'crm_pipeline_user_prefs',
     'user_reminders',
     // QUI-1197 — módulo Pagos / asistente de validación (todas con store_id
     // propio NOT NULL).
@@ -387,6 +396,10 @@ export class StorePrismaService extends BasePrismaService {
     'crm_ad_campaigns',
     'crm_ads',
     'crm_ad_chats',
+    // QUI-1217 — historial de permisos de contacto (store_id propio NOT NULL).
+    'crm_consent_events',
+    // QUI-1215 — estado de la IA de los flujos por chat (store_id propio NOT NULL).
+    'crm_conversation_agent_state',
     // ===== Plantillas unificadas (QUI-1199 D9) =====
     // Historial de versiones de impresión, correo y WhatsApp; `store_id` NOT NULL.
     'template_versions',
@@ -1425,6 +1438,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.import_reverts;
   }
 
+  get import_row_outcomes() {
+    return this.scoped_client.import_row_outcomes;
+  }
+
   get import_mapping_cache() {
     return this.scoped_client.import_mapping_cache;
   }
@@ -1926,6 +1943,11 @@ export class StorePrismaService extends BasePrismaService {
 
   get uvt_values() {
     return this.scoped_client.uvt_values;
+  }
+
+  // QUI-1207: UVT oficial de la plataforma (global, sin alcance de tienda)
+  get official_uvt_values() {
+    return this.baseClient.official_uvt_values;
   }
 
   get fiscal_obligations() {
@@ -2491,6 +2513,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.workflow_ai_summaries;
   }
 
+  get workflow_entry_claims() {
+    return this.scoped_client.workflow_entry_claims;
+  }
+
   get workflow_usage_counters() {
     return this.scoped_client.workflow_usage_counters;
   }
@@ -2588,6 +2614,22 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.crm_task_assignees;
   }
 
+  get crm_opportunity_assignees() {
+    return this.scoped_client.crm_opportunity_assignees;
+  }
+
+  get crm_opportunity_products() {
+    return this.scoped_client.crm_opportunity_products;
+  }
+
+  get crm_opportunity_attachments() {
+    return this.scoped_client.crm_opportunity_attachments;
+  }
+
+  get crm_pipeline_user_prefs() {
+    return this.scoped_client.crm_pipeline_user_prefs;
+  }
+
   get user_reminders() {
     return this.scoped_client.user_reminders;
   }
@@ -2655,6 +2697,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_ad_chats() {
     return this.scoped_client.crm_ad_chats;
+  }
+
+  get crm_consent_events() {
+    return this.scoped_client.crm_consent_events;
+  }
+
+  get crm_conversation_agent_state() {
+    return this.scoped_client.crm_conversation_agent_state;
   }
 
   get template_versions() {

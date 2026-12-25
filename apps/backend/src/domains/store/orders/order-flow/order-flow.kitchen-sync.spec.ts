@@ -623,6 +623,31 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
       expect(txMock.order_items.updateMany).not.toHaveBeenCalled();
     });
 
+    it('QUI-1210 — crédito con abono de Cuentas por Cobrar (sin fila de pago) → rechaza y no muta', async () => {
+      const { service, txMock } = buildService({ order: { payment_form: '2', total_paid: 20 } });
+
+      await expect(service.cancelItemsFromKitchenInTx(txMock, params())).rejects.toMatchObject({
+        errorCode: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code,
+      });
+      expect(txMock.order_items.updateMany).not.toHaveBeenCalled();
+      expect(txMock.orders.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['crédito sin abono', { payment_form: '2', total_paid: 0 }],
+      ['contado sin cobrar', { payment_form: '1', total_paid: 0 }],
+    ])('QUI-1210 — %s: cancela como antes', async (_label, order) => {
+      const { service, txMock } = buildService({ order });
+      txMock.order_items.findMany
+        .mockResolvedValueOnce([{ id: ITEM_ID }])
+        .mockResolvedValue([{ total_price: 500, order_item_taxes: [] }]);
+
+      await service.cancelItemsFromKitchenInTx(txMock, params());
+
+      expect(txMock.order_items.updateMany).toHaveBeenCalledTimes(1);
+      expect(txMock.orders.update).toHaveBeenCalled();
+    });
+
     it('isOrderPaidForKitchenCancel refleja el predicado de pagos liquidados', async () => {
       const paid = buildService({ settledPayment: true });
       expect(await paid.service.isOrderPaidForKitchenCancel(ORDER_ID)).toBe(true);

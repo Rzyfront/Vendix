@@ -222,7 +222,9 @@ export function importVexAttachmentId(originRef: string | null | undefined): num
 }
 
 /**
- * D5 (§11.3, §4.4, SP22, u2-06): the original file of an import, everything
+ * §11.3, §4.4, SP22 (u2-06): the WORKING copy of an import's file (the
+ * original a confirmed run keeps lives in `imports-archive/`, D21, u6-01, and
+ * this service never touches it), everything
  * derived from it under `imports/<org>/<store>/<public_id>/` (`pages/` of
  * u4-02 included) and, once the load is over, the Vex chat attachment it
  * came from.
@@ -993,7 +995,7 @@ export class ImportSourceDisposalService implements OnModuleInit {
       severity: 'critical',
       title:
         what === 'original'
-          ? 'El importador no logra borrar el archivo original de una importación'
+          ? 'El importador no logra borrar la copia de trabajo del archivo de una importación'
           : what === 'chat_attachment'
             ? 'El importador no logra borrar el adjunto del chat de una importación'
             : 'El importador no logra decidir qué hacer con el adjunto del chat de una importación',
@@ -1004,7 +1006,7 @@ export class ImportSourceDisposalService implements OnModuleInit {
       groupKey: 'import-source-delete-failed',
       context: {
         module: 'Importador',
-        action: 'borrar el archivo original de la importación (D5)',
+        action: 'borrar la copia de trabajo del archivo de la importación (el original conservado no se toca, D21)',
         origin: 'cron:import-retention-sweep',
       },
     });

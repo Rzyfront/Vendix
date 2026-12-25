@@ -30,6 +30,8 @@ import { ImportCascadeService } from '../classify/cascade/import-cascade.service
 import { ImportApplyLockService, importApplyOrgLockKey } from './import-apply-lock.service';
 import { ImportApplyRepository } from './import-apply.repository';
 import { ImportApplyRunner } from './import-apply.runner';
+import { ImportProgressPublisher } from '../progress/import-progress.publisher';
+import { NotificationsSseService } from '../../notifications/notifications-sse.service';
 import {
   FakeClock,
   FakeRedis,
@@ -102,6 +104,7 @@ interface HandlerOptions {
   requestApprovals?: ImportApplyHandler['requestApprovals'];
   affectedStoreIds?: (rows: ImportStagingRow[]) => Promise<number[]>;
   undo?: 'exact' | 'best_effort';
+  maxRowsPerPage?: number;
 }
 
 const FIELDS: FieldSpec[] = [
@@ -134,6 +137,7 @@ function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: H
     revertPermission: IMPORT_TARGET_PERMISSIONS[key].revert,
     atomicity: options.atomicity ?? 'page',
     undo: options.undo ?? 'exact',
+    maxRowsPerPage: options.maxRowsPerPage,
     impact: () => 'low',
     validateRows: async () => [],
     snapshotBefore: (ids, _fields, ctx) => read(ids, ctx),
@@ -648,6 +652,47 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
     });
   });
 
+  it('tope por destino: páginas de grupos completos, sin partir uno ni saltarse filas al cortar entre páginas', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      const pages: string[][] = [];
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', {
+          maxRowsPerPage: 3,
+          onPage: (page) => {
+            pages.push(page.map((r) => String(r.data.sku).replace('G-', '')));
+            if (envRef) envRef.signals.shutdown = pages.length === 2;
+          },
+        }),
+      ]);
+      envRef = env;
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('G', 10) }]);
+      // Groups: {1,4} (apart), {2}, {3}, {5,6,7,8} (bigger than the page), {9}, {10}; row 1 already failed.
+      const group = (key: string, ...numbers: number[]) =>
+        h.tx.$executeRawUnsafe(
+          `UPDATE import_staging_rows SET group_key = $1 WHERE table_id = $2 AND row_number = ANY($3::int[])`,
+          key,
+          tables[0],
+          numbers,
+        );
+      await group('head-1', 1, 4);
+      await group('head-5', 5, 6, 7, 8);
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET status = 'error' WHERE table_id = $1 AND row_number = 1`, tables[0]);
+
+      expect(await env.runner.execute(job, JOB)).toBe('chained');
+      expect(pages).toEqual([['2', '3', '4'], ['5', '6', '7', '8']]);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(7);
+
+      env.signals.shutdown = false;
+      expect(await env.runner.execute({ ...job, kind: 'chain' }, JOB)).toBe('completed');
+      expect(pages.slice(2)).toEqual([['9', '10']]);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(9);
+      // The bar of the resumed load counts the rows of the groups already applied.
+      const apply = (await runRow(h, run.id)).stage_progress.find((s: any) => s.stage === 'apply');
+      expect(apply).toMatchObject({ done: 9, total: 9 });
+    });
+  });
+
   it('SIGTERM a mitad de la carga: termina la página, se encadena y el run termina completed con un ítem por registro', async () => {
     await withTwoStores(async (h) => {
       let envRef: Env | null = null;
@@ -1060,6 +1105,21 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
     });
   });
 
+  it('etapa 10: una tabla a la que la retención ya quitó los encabezados (u2-11) no enseña nada a la caché', async () => {
+    await withTwoStores(async (h) => {
+      const cascade = { rememberConfirmed: jest.fn(async () => undefined) };
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')], { cascade });
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      await h.tx.$executeRawUnsafe(`UPDATE import_sources SET format_class = 'sheet' WHERE run_id = $1`, run.id);
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET column_map = '[{"column_index": 0, "field": "sku"}]'::jsonb WHERE id = $1`,
+        tables[0],
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(cascade.rememberConfirmed).not.toHaveBeenCalled();
+    });
+  });
+
   it('barrera de entrada: un job que no es dueño del run no escribe', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
@@ -1220,6 +1280,74 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
       expect(await env.runner.execute(job, JOB)).toBe('completed');
       expect(seen).toEqual([importSourceModule(run.public_id)]);
+    });
+  });
+
+  /**
+   * u2-09 · S6 · R6 (§13.1). Como dueño que confirmó una importación, quiero
+   * ver la carga avanzar tabla por tabla hasta «completada» sin recargar la
+   * pantalla, y que otro usuario de mi tienda u otra tienda no reciban nada.
+   */
+  it('u2-09: el autor ve la carga avanzar por tabla y su final; otro usuario de la tienda y la otra tienda no reciben eventos', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products'), widgetHandler(e, 'customers')]);
+      const hub = new NotificationsSseService();
+      const received: Record<string, any[]> = {};
+      const listen = (key: string, subject: { subscribe: (fn: (e: any) => void) => unknown }) => {
+        received[key] = [];
+        subject.subscribe((event) => received[key].push(event));
+      };
+      listen('A:author', hub.getOrCreateForUser(h.a.store_id, h.a.user_id));
+      listen('A:other', hub.getOrCreateForUser(h.a.store_id, h.a.user_id + 100_000));
+      listen('A:store', hub.getOrCreate(h.a.store_id));
+      listen('B:user', hub.getOrCreateForUser(h.b.store_id, h.b.user_id));
+      listen('B:same-id', hub.getOrCreateForUser(h.b.store_id, h.a.user_id));
+      listen('B:store', hub.getOrCreate(h.b.store_id));
+      const runner = new ImportApplyRunner(
+        new ImportApplyRepository(),
+        env.locks,
+        env.registry,
+        new SavepointTransactions(h.tx),
+        env.perms,
+        env.signals,
+        env.clock,
+        undefined,
+        new ImportProgressPublisher(hub, h.tx as any),
+      );
+      const { run, job } = await setupRun(h, h.a, [
+        { target: 'products', rows: skus('P', 3) },
+        { target: 'customers', rows: skus('C', 2) },
+      ]);
+
+      expect(await runner.execute(job, JOB)).toBe('completed');
+
+      const author = received['A:author'].filter((e) => e.type === 'import.progress');
+      expect(author.length).toBeGreaterThanOrEqual(3);
+      expect(author.every((e) => e.public_id === run.public_id)).toBe(true);
+      // the bar moves table by table in dependency order, with its target
+      const loading = author.filter((e) => e.status === 'applying');
+      expect(loading.map((e) => e.target)).toEqual(env.order);
+      expect(env.order).toEqual(['customers', 'products']);
+      expect(loading.every((e) => e.stage === 'apply' && e.message_key === 'imports.progress.apply')).toBe(true);
+      expect(loading.at(-1).percent).toBe(100);
+      // the end of the job reaches the author with the run's counters
+      expect(author.at(-1)).toMatchObject({
+        status: 'completed',
+        percent: 100,
+        eta_range: null,
+        message_key: 'imports.status.completed',
+        counters: { created: 5, errors: 0 },
+      });
+      for (const event of author) {
+        expect(event).not.toHaveProperty('message');
+        expect(event).not.toHaveProperty('id');
+      }
+      for (const key of ['A:other', 'A:store', 'B:user', 'B:same-id', 'B:store']) {
+        expect(received[key]).toEqual([]);
+      }
+      // the last report the 5-second cadence held back is persisted (polling)
+      const row = await runRow(h, run.id);
+      expect(row.stage_progress.find((s: any) => s.stage === 'apply')).toMatchObject({ done: 5, total: 5, target: 'products' });
     });
   });
 });

@@ -22,7 +22,7 @@ import {
   EmptyStateComponent,
   IconComponent,
   InputComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ModalComponent,
   PaginationComponent,
@@ -68,7 +68,7 @@ interface AccountStats {
     EmptyStateComponent,
     IconComponent,
     InputComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ModalComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
@@ -125,38 +125,24 @@ interface AccountStats {
         customClasses="md:min-h-[400px]"
       >
         <!-- Search header (sticky on mobile) -->
-        <div
-          class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header-tabs"
+          label="Plan de cuentas"
+          placeholder="Buscar cuenta…"
+          [debounceTime]="400"
+          (searchChange)="onSearch($event)"
+          [showOptions]="false"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
+          <app-button
+            variant="primary"
+            size="sm"
+            (clicked)="openModal()"
           >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Plan de Cuentas ({{ pagination().total }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                placeholder="Buscar cuenta…"
-                [debounceTime]="400"
-                (searchChange)="onSearch($event)"
-              />
-              <app-button
-                variant="primary"
-                size="sm"
-                (clicked)="openModal()"
-              >
-                <app-icon name="plus" [size]="16" slot="icon" />
-                <span class="hidden sm:inline">Nueva Subcuenta</span>
-                <span class="sm:hidden">Nueva</span>
-              </app-button>
-            </div>
-          </div>
-        </div>
+            <app-icon name="plus" [size]="16" slot="icon" />
+            <span class="hidden sm:inline">Nueva Subcuenta</span>
+            <span class="sm:hidden">Nueva</span>
+          </app-button>
+        </app-list-search-bar>
 
         <!-- Data content -->
         <div class="relative p-2 md:p-4">

@@ -17,6 +17,12 @@ export const IMPORT_ANALYZE_JOB_RETENTION_SECONDS = 24 * 60 * 60;
 /** Wait before retrying a job whose store has no free analysis slot. */
 export const IMPORT_ANALYZE_SLOT_RETRY_MS = 5_000;
 
+/** Times a job runs again because S3 did not answer; after them the run fails. */
+export const IMPORT_ANALYZE_STORAGE_RETRIES = 3;
+
+/** Wait before each of those retries, times its number (20, 40 and 60 s). */
+export const IMPORT_ANALYZE_STORAGE_RETRY_MS = 20_000;
+
 /**
  * Longest wait for a free slot before the run fails: two lifetimes of a slot
  * (`analyzeCounterTtlSeconds`), enough for the store's running analyses to end
@@ -42,6 +48,8 @@ export interface ImportAnalyzeJobData extends ImportJobSnapshot {
    * Absent = `initial` (jobs enqueued by `ImportRunsService.create`).
    */
   phase?: 'initial' | 'after_ai';
+  /** Retries already used because S3 did not answer (`IMPORT_ANALYZE_STORAGE_RETRIES`). */
+  storage_retries?: number;
 }
 
 export type ImportAnalyzeOutcome =

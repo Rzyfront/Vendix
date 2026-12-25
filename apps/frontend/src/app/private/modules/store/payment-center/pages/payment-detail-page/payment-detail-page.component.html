@@ -121,7 +121,7 @@
             <h3 class="flex items-center gap-2 text-sm font-bold text-text-primary mb-3">
               <app-icon name="receipt" [size]="16" class="text-primary" /> Comprobante
               @if (d.receipt.uploaded_at) {
-                <span class="ml-auto text-xs font-normal text-text-secondary">Subido {{ date(d.receipt.uploaded_at) }}</span>
+                <span class="ml-auto text-xs font-normal text-text-secondary">Subido{{ d.receipt.uploaded_by ? ' por ' + d.receipt.uploaded_by : '' }} · {{ date(d.receipt.uploaded_at) }}</span>
               }
             </h3>
             @if (d.receipt.url) {

@@ -20,6 +20,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { assertImportMovementOn, assertImportTargetOn } from './common/import-scope';
 import { IMPORT_LIMITS } from './contracts/import-decisions';
 import { IMPORT_PERMISSIONS } from './contracts/imports-contract';
 import { CreateImportRunDto } from './dto/create-import-run.dto';
@@ -44,6 +45,7 @@ import {
   SetMovementDto,
   SetRelationDto,
 } from './dto/import-staging.dto';
+import { ImportSourceRemoveService } from './ingest/import-source-remove.service';
 import { ImportRunsService } from './runs/import-runs.service';
 import {
   ImportRunControlService,
@@ -65,6 +67,15 @@ function bigId(value: string): bigint {
 
 function intId(value: string): number {
   if (!/^\d{1,9}$/.test(value ?? '')) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
+  return Number(value);
+}
+
+/** Optional `?revision=`: the version of the preview the person was looking at. */
+function optionalRevision(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d{1,9}$/.test(value)) {
+    throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, 'La revisión no es válida.');
+  }
   return Number(value);
 }
 
@@ -100,6 +111,7 @@ export class ImportsController {
     private readonly staging: ImportStagingService,
     private readonly lifecycle: ImportRunLifecycleService,
     private readonly control: ImportRunControlService,
+    private readonly sourceRemoval: ImportSourceRemoveService,
     @Optional() private readonly split?: ImportSplitService,
   ) {}
 
@@ -109,6 +121,8 @@ export class ImportsController {
   @Post()
   @Permissions(IMPORT_PERMISSIONS.use)
   async create(@Body() dto: CreateImportRunDto) {
+    if (dto.context?.module) assertImportTargetOn(dto.context.module);
+    if (dto.context?.movement) assertImportMovementOn(dto.context.movement);
     const view = await this.runs.create({
       context: dto.context ? { module: dto.context.module, movement: dto.context.movement } : undefined,
       origin: 'ui',
@@ -120,7 +134,7 @@ export class ImportsController {
   @Get(':public_id')
   @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
   async get(@Param('public_id') publicId: string) {
-    return this.responseService.success(await this.views.view(await this.access.visible(publicId)));
+    return this.responseService.success(await this.staging.open(await this.access.visible(publicId)));
   }
 
   @ApiOperation({
@@ -144,7 +158,7 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async retryErrors(@Param('public_id') publicId: string) {
-    await this.access.authored(publicId);
+    await this.lifecycle.assertRetryInScope(publicId);
     return this.responseService.success(await this.control.retryErrors(publicId), 'Importación de reintento creada');
   }
 
@@ -189,6 +203,7 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async uploadUrl(@Param('public_id') publicId: string, @Body() dto: ImportUploadUrlDto) {
+    await this.split?.assertFilesEditable(publicId);
     return this.responseService.success(await this.lifecycle.uploadUrl(publicId, dto));
   }
 
@@ -201,6 +216,7 @@ export class ImportsController {
     @UploadedFile() file: { buffer: Buffer; mimetype: string; originalname: string } | undefined,
     @Body() dto: ImportSmallUploadDto,
   ) {
+    await this.split?.assertFilesEditable(publicId);
     return this.responseService.success(await this.lifecycle.uploadSmall(publicId, file, dto), 'Archivo agregado');
   }
 
@@ -208,7 +224,25 @@ export class ImportsController {
   @Post(':public_id/sources/vex-attachment')
   @Permissions(IMPORT_PERMISSIONS.use)
   async attachVex(@Param('public_id') publicId: string, @Body() dto: ImportVexAttachmentDto) {
+    await this.split?.assertFilesEditable(publicId);
     return this.responseService.success(await this.lifecycle.attachVex(publicId, dto), 'Archivo agregado');
+  }
+
+  @ApiOperation({ summary: 'Quitar un archivo de una importación sin confirmar (con dos o más archivos)' })
+  @Delete(':public_id/sources/:source_id')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async removeSource(
+    @Param('public_id') publicId: string,
+    @Param('source_id') sourceId: string,
+    @Query('revision') revision?: string,
+  ) {
+    const run = await this.access.authored(publicId);
+    await this.split?.assertFilesEditable(publicId);
+    const removed = await this.sourceRemoval.remove(run, intId(sourceId), optionalRevision(revision));
+    return this.responseService.success(
+      await this.staging.refreshStockSheets(publicId, removed.revision),
+      'Archivo quitado',
+    );
   }
 
   @ApiOperation({ summary: 'Excluir páginas de un documento' })

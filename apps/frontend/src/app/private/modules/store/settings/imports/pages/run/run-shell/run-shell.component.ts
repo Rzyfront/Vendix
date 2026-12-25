@@ -7,7 +7,6 @@ import {
   computed,
   effect,
   inject,
-  signal,
   untracked,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -23,6 +22,7 @@ import {
   StepsLineComponent,
   type StepsLineItem,
 } from '../../../../../../../../shared/components/steps-line/steps-line.component';
+import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import type { ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
 import { IMPORT_COMMON_COPY, IMPORT_FAILURE_COPY } from '../../../constants/copy/common';
 import { IMPORTS_HISTORY_ROUTE } from '../../../constants/import-return';
@@ -151,7 +151,7 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
 
             @if (canDiscard()) {
               <div class="flex justify-end">
-                <app-button variant="ghost" size="sm" (clicked)="confirmOpen.set(true)">
+                <app-button variant="ghost" size="sm" (clicked)="store.discardOpen.set(true)">
                   <app-icon slot="icon" name="trash-2" [size]="14" />
                   {{ copy.discard }}
                 </app-button>
@@ -162,16 +162,16 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
       }
     }
 
-    @if (confirmOpen()) {
+    @if (store.discardOpen()) {
       <app-confirmation-modal
-        [(isOpen)]="confirmOpen"
+        [(isOpen)]="store.discardOpen"
         [title]="copy.discardConfirmTitle"
         [message]="copy.discardConfirmMessage"
         [confirmText]="copy.discardConfirmAction"
         [cancelText]="copy.discardConfirmBack"
         confirmVariant="danger"
         (confirm)="discard()"
-        (cancel)="confirmOpen.set(false)"
+        (cancel)="store.discardOpen.set(false)"
       />
     }
   `,
@@ -180,11 +180,11 @@ export class RunShellComponent {
   readonly store = inject(ImportRunStore);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
 
   readonly copy = IMPORT_COMMON_COPY;
-  readonly confirmOpen = signal(false);
 
   private readonly publicId = toSignal(this.route.paramMap.pipe(map((params) => params.get('public_id'))), {
     initialValue: this.route.snapshot.paramMap.get('public_id'),
@@ -282,6 +282,7 @@ export class RunShellComponent {
       });
     });
 
+    if (this.store.takeHeadingFocus()) afterNextRender(() => this.focusHeading(), { injector: this.injector });
     let previous: string | null = null;
     effect(() => {
       const key = this.screenKey();
@@ -307,8 +308,12 @@ export class RunShellComponent {
   }
 
   async discard(): Promise<void> {
-    this.confirmOpen.set(false);
-    await this.store.discard();
+    this.store.discardOpen.set(false);
+    const analyzing = this.screen().screen === 'analyze';
+    if (!(await this.store.discard()) || !analyzing) return;
+    // Cancelled while analyzing: back to an empty «Subir» with the same hint, not to the closure.
+    this.toast.info(this.copy.closureCancelledTitle);
+    await this.store.goToNew();
   }
 
   private focusHeading(): void {

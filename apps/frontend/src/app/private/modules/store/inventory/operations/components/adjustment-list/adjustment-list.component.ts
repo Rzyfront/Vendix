@@ -1,15 +1,13 @@
 import { Component, input, output, computed } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 
 // Shared Components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -19,6 +17,8 @@ import {
   EmptyStateComponent,
   CardComponent,
 } from '../../../../../../../shared/components/index';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 // Interfaces
 import { InventoryAdjustment, AdjustmentType } from '../../../interfaces';
@@ -27,13 +27,12 @@ import { InventoryAdjustment, AdjustmentType } from '../../../interfaces';
   selector: 'app-adjustment-list',
   standalone: true,
 imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
-    CardComponent
+    CardComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './adjustment-list.component.html',
 })
@@ -56,6 +55,9 @@ export class AdjustmentListComponent {
   readonly actionClick = output<string>();
   readonly viewDetail = output<InventoryAdjustment>();
   readonly scan = output<void>();
+
+  /** «Importar» (importador); la carga de siempre sigue como «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('inventory_adjustments');
 
   // Local state
   searchTerm = '';
@@ -81,17 +83,18 @@ export class AdjustmentListComponent {
   ];
 
   // Dropdown actions
-  dropdownActions: DropdownAction[] = [
+  readonly dropdownActions = computed<DropdownAction[]>(() => [
     { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
     { label: 'Escanear Reconteo', icon: 'scan-line', action: 'scan' },
-    { label: 'Carga Masiva', icon: 'upload', action: 'bulk' },
+    ...(this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
+    { label: 'Carga con plantilla', icon: 'file-spreadsheet', action: 'bulk' },
     {
       label: 'Nuevo Ajuste',
       icon: 'plus',
       action: 'create',
       variant: 'primary',
     },
-  ];
+  ]);
 
   // Table Configuration
   tableColumns: TableColumn[] = [
@@ -240,6 +243,10 @@ export class AdjustmentListComponent {
   onActionClick(action: string): void {
     if (action === 'scan') {
       this.scan.emit();
+      return;
+    }
+    if (action === IMPORT_MENU_ACTION.action) {
+      this.importEntry.open();
       return;
     }
     this.actionClick.emit(action);

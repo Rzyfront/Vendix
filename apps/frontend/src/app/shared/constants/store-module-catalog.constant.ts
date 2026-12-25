@@ -224,8 +224,7 @@ export const MODULE_ROUTES: Record<string, string> = {
   settings_print_formats: '/admin/settings/print-formats',
   // QUI-1199: Configuración → Plantillas (print, email and WhatsApp tabs).
   settings_templates: '/admin/settings/templates',
-  // Importador universal: `settings_imports` entra al catálogo navegable en la
-  // entrega O5 (u5-01), junto con su ruta.
+  settings_imports: '/admin/settings/imports',
   settings_appearance: '/admin/settings/appearance',
   settings_security: '/admin/settings/security',
   settings_domains: '/admin/settings/domains',
@@ -308,6 +307,9 @@ export const MODULE_ROUTE_ANY_OF: Record<string, string[]> = {
     'orders_reservations',
     'hospitality_reservations',
   ],
+  // u5-05: one history for the importer and the template loads. Whoever turned
+  // the importer off still opens it from «Historial de cargas».
+  '/admin/settings/imports/history': ['settings_imports', 'settings_general'],
 };
 
 /**

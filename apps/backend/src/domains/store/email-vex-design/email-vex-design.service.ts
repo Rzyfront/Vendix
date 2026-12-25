@@ -216,6 +216,7 @@ export class EmailVexDesignService {
       'Estás en el chat «Diseñar con Vex» del diseñador de plantillas de correo de la tienda.',
       `Plantilla abierta (${session.template_key === 'new' ? 'nueva, sin guardar' : `id ${session.template_key}`}). Asunto actual: «${session.current.subject || 'sin asunto'}». Documento actual: ${session.current.mjml.length} caracteres de MJML.`,
       'La plantilla se escribe en MJML. Solo puedes leer y cambiar ESTE borrador con vex_email_read, vex_email_apply y vex_email_discard. Lee siempre con vex_email_read antes de cambiar.',
+      'Si la persona pide usar los colores, el branding o los datos configurados de su tienda, consulta primero get_store_settings (sección `branding` y/o `general`) antes de decir que no los conoces; nunca inventes colores como si fueran los de la tienda.',
       'vex_email_apply recibe el documento MJML COMPLETO (desde <mjml> hasta </mjml>) y, si hace falta, el asunto: modifica el que leíste y envíalo entero.',
       'Componentes permitidos: mjml, mj-head, mj-attributes, mj-style (sin @import ni url(javascript:)), mj-preview, mj-body, mj-section, mj-column, mj-group, mj-text, mj-image, mj-button, mj-divider, mj-spacer, mj-social, mj-social-element, mj-hero, mj-wrapper, mj-table, mj-navbar.',
       'NUNCA uses mj-raw, script, iframe, atributos on* ni URL javascript:. El validador rechaza esos documentos.',

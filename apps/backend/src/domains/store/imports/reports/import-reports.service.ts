@@ -8,6 +8,7 @@ import { IMPORT_ERROR_CODES, type FieldSpec, type ImportTargetKey } from '../con
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
+import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import {
   importRowErrorCode,
   importRowLocation,
@@ -108,7 +109,8 @@ export function importItemRows(
  *   `now < undo_until`: at `undo_until` D15 clears those rows, so it answers
  *   409 `IMPORT_UNDO_WINDOW_CLOSED`.
  * - «Filas con error» (`export/errors`): one line per row error of the
- *   staging, with the readable place (file · locator · row), the row_ref,
+ *   staging and per product saved without its stock, with the readable place
+ *   (file · locator · row), the row_ref,
  *   the column, the value, its `IMPORT_*` code and the message. Available
  *   for 7 days (`undo_until`; before the load the staging lives with the
  *   draft).
@@ -245,7 +247,11 @@ export class ImportReportsService {
             run_id: run.id,
             store_id: run.store_id,
             table_id: { in: scope.allowed.map((t) => t.id) },
-            status: { in: ['error', 'excluded'] },
+            // Also the products saved without their stock (§18.1): created, with a notice.
+            OR: [
+              { status: { in: ['error', 'excluded'] } },
+              { errors: { array_contains: [{ code: IMPORT_STOCK_NOT_LOADED }] } },
+            ],
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
           select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true },
@@ -258,10 +264,13 @@ export class ImportReportsService {
           const data = isRecord(staged.data) ? staged.data : {};
           const location = importRowLocation(scope.fileNames.get(table.source_id), table.locator, staged.row_number);
           for (const issue of staged.errors) {
-            if (!isRecord(issue) || issue.severity === 'warning') continue;
+            if (!isRecord(issue)) continue;
+            const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
+            if (issue.severity === 'warning' && !withoutStock) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
             // «Detalle» keeps the module's own code; a catalog code is already in «Código».
-            const detail = typeof issue.code === 'string' && !isCatalogCode(issue.code) ? issue.code : null;
+            const code = withoutStock && typeof issue.reason === 'string' ? issue.reason : issue.code;
+            const detail = typeof code === 'string' && !isCatalogCode(code) ? code : null;
             rows.push([
               textCell(targetLabel(table.target_key)),
               textCell(location),
@@ -272,7 +281,7 @@ export class ImportReportsService {
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
               textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
-              textCell(staged.excluded ? 'Excluida' : 'Con error'),
+              textCell(withoutStock ? 'Creado sin inventario' : staged.excluded ? 'Excluida' : 'Con error'),
             ]);
           }
         }
@@ -285,7 +294,7 @@ export class ImportReportsService {
       {
         name: 'Filas con error',
         headers: ['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado'],
-        widths: [20, 36, 24, 18, 20, 28, 22, 48, 36, 12],
+        widths: [20, 36, 24, 18, 20, 28, 26, 48, 36, 22],
         rows,
       },
     ];
