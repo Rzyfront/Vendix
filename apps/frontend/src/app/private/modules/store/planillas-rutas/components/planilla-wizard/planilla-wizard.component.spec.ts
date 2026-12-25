@@ -7,6 +7,7 @@ import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
 
 import { PlanillaWizardComponent } from './planilla-wizard.component';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -135,5 +136,69 @@ describe('PlanillaWizardComponent — paso 2 con remisiones paginadas', () => {
     expect(component.notesPage()).toBe(1);
     expect(host().textContent).toContain('Sin remisiones');
     expect(stopIds()).toEqual([20]);
+  });
+});
+
+describe('PlanillaWizardComponent — «Fecha planeada» en la hora de la tienda', () => {
+  const open = (now: string, timezone: string) => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date(now));
+    const service = jasmine.createSpyObj<PlanillasRutasService>('PlanillasRutasService', [
+      'listAvailableDispatchNotes',
+      'listVehicles',
+      'create',
+    ]);
+    service.listAvailableDispatchNotes.and.returnValue(of({ data: [], pagination: null } as never));
+    service.listVehicles.and.returnValue(of({ data: [], pagination: null } as never));
+    service.create.and.returnValue(of({ id: 1 } as never));
+    TestBed.configureTestingModule({
+      imports: [PlanillaWizardComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideMockStore({ initialState: { tenant: {} } }),
+        { provide: STORE_TIMEZONE, useValue: () => timezone },
+        { provide: PlanillasRutasService, useValue: service },
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { queryParamMap: convertToParamMap({}) } },
+        },
+        { provide: AuthFacade, useValue: { hasPermission: () => false } },
+        { provide: OrdersService, useValue: {} },
+        { provide: DispatchNotesService, useValue: {} },
+        {
+          provide: ToastService,
+          useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']),
+        },
+      ],
+    });
+    const component = TestBed.createComponent(PlanillaWizardComponent).componentInstance;
+    const saved = () =>
+      (component as unknown as { buildRouteDto(stops: []): { planned_date: string } }).buildRouteDto([])
+        .planned_date;
+    return { component, saved };
+  };
+
+  afterEach(() => jasmine.clock().uninstall());
+
+  // La zona no es la del equipo que corre la prueba: manda la de la tienda.
+  const cases: Array<[string, string, string, string]> = [
+    ['2:12 p. m. en Colombia', '2026-12-25T19:12:00.000Z', 'America/Bogota', '2026-12-25T14:12'],
+    ['8:30 p. m. en Colombia', '2026-12-26T01:30:00.000Z', 'America/Bogota', '2026-12-25T20:30'],
+    ['otra zona horaria', '2026-12-25T19:12:00.000Z', 'Asia/Tokyo', '2026-12-26T04:12'],
+  ];
+  for (const [name, now, timezone, shown] of cases) {
+    it(`${name}: propone la hora de la tienda y guarda ese mismo momento`, () => {
+      const { component, saved } = open(now, timezone);
+      expect(component.plannedDate()).toBe(shown);
+      expect(saved()).toBe(now);
+    });
+  }
+
+  it('la hora que escribe la persona se guarda como hora de la tienda', () => {
+    const { component, saved } = open('2026-12-25T19:12:00.000Z', 'Asia/Tokyo');
+    component.plannedDate.set('2026-12-28T21:45');
+    expect(saved()).toBe('2026-12-28T12:45:00.000Z');
   });
 });

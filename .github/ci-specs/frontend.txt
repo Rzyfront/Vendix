@@ -315,6 +315,7 @@
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
 **/planillas-rutas/components/planilla-quick-close/planilla-quick-close.component.spec.ts
 **/planillas-rutas/components/planilla-wizard/planilla-wizard.component.spec.ts
+**/planillas-rutas/components/planillas-list/planillas-list.pending-close.spec.ts
 **/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
