@@ -41,6 +41,15 @@ describe('AddressMapPickerComponent', () => {
     fixture.destroy();
   });
 
+  it('mover el mapa hacia abajo no refresca la página', () => {
+    TestBed.configureTestingModule({ imports: [AddressMapPickerComponent] });
+    const fixture = TestBed.createComponent(AddressMapPickerComponent);
+    spyOn(fixture.componentInstance, 'ngAfterViewInit').and.stub();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.amp-map').hasAttribute('data-no-pull-refresh')).toBeTrue();
+    fixture.destroy();
+  });
+
   it('only emits the delegated GPS request after the operator clicks the GPS button', () => {
     TestBed.configureTestingModule({ imports: [AddressMapPickerComponent] });
     const fixture = TestBed.createComponent(AddressMapPickerComponent);

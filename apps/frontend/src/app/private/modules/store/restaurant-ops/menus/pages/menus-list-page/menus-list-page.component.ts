@@ -111,20 +111,18 @@ export class MenusListPageComponent implements OnInit {
       priority: 1,
     },
     {
-      key: 'sections',
+      key: '_count.sections',
       label: 'Secciones',
       sortable: false,
       priority: 1,
-      transform: (_: unknown, row: Menu) =>
-        String(row._count?.sections ?? 0),
+      defaultValue: '0',
     },
     {
-      key: 'availability_windows',
+      key: '_count.availability_windows',
       label: 'Ventanas',
       sortable: false,
       priority: 2,
-      transform: (_: unknown, row: Menu) =>
-        String(row._count?.availability_windows ?? 0),
+      defaultValue: '0',
     },
     {
       key: 'is_active',
@@ -169,11 +167,10 @@ export class MenusListPageComponent implements OnInit {
     badgeTransform: (val: boolean) => (val ? 'Activa' : 'Inactiva'),
     detailKeys: [
       {
-        key: 'availability_windows',
+        key: '_count.availability_windows',
         label: 'Ventanas',
         icon: 'clock',
-        transform: (_: unknown, row?: Menu) =>
-          String(row?._count?.availability_windows ?? 0),
+        defaultValue: '0',
       },
     ],
   };

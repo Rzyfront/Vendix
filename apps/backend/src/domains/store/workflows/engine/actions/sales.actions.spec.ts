@@ -450,6 +450,7 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       expect(prisma.orders.findFirst).toHaveBeenCalledWith({
         where: { id: 801 },
         select: {
+          state: true,
           grand_total: true,
           remaining_balance: true,
           payment_form: true,
@@ -515,6 +516,53 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
         new WorkflowActionInputError('La venta del link de pago no existe en esta tienda.'),
       );
       expect(paymentLinks.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      // «Reactivar» needs the balance, so a cancelled credit sale keeps it.
+      ['a cancelled credit sale', { state: 'cancelled', payment_form: '2', remaining_balance: '11900.00' }],
+      ['a fully refunded credit sale', { state: 'refunded', payment_form: '2', remaining_balance: '11900.00' }],
+      ['a cancelled cash sale without payments', { state: 'cancelled', payment_form: '1', remaining_balance: '0.00' }],
+      ['a fully refunded cash sale', { state: 'refunded', payment_form: '1', remaining_balance: '11900.00' }],
+    ])('refuses %s, with or without an amount, and never reaches Wompi', async (_name, sale) => {
+      prisma.orders.findFirst.mockResolvedValue({ grand_total: '11900.00', payments: [], refunds: [], ...sale });
+      const refusal = new WorkflowActionInputError('La venta 682 no tiene saldo pendiente por cobrar.');
+      await expect(run('vendix.payment_link.create', { name: 'Saldo', order_id: '682' })).rejects.toThrow(refusal);
+      await expect(
+        run('vendix.payment_link.create', { name: 'Saldo', amount: '5000', order_id: '682' }),
+      ).rejects.toThrow(refusal);
+      expect(paymentLinks.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      // A reactivated credit sale leaves `cancelled` with its balance intact.
+      ['a reactivated credit sale', { state: 'pending_payment', payment_form: '2', remaining_balance: '11900.00', payments: [] }, 1190000],
+      ['a finished credit sale still owed', { state: 'finished', payment_form: '2', remaining_balance: '7900.00', payments: [] }, 790000],
+      ['an unpaid cash sale', { state: 'created', payment_form: '1', remaining_balance: '0.00', payments: [] }, 1190000],
+      [
+        'a cash sale with a partial refund',
+        {
+          state: 'processing',
+          payment_form: '1',
+          remaining_balance: '4000.00',
+          payments: [{ id: 1, state: 'partially_refunded', amount: '7900.00', withheld_amount: '0' }],
+        },
+        400000,
+      ],
+      [
+        'a credit sale with a partial refund',
+        {
+          state: 'delivered',
+          payment_form: '2',
+          remaining_balance: '4000.00',
+          payments: [{ id: 1, state: 'partially_refunded', amount: '7900.00', withheld_amount: '0' }],
+        },
+        400000,
+      ],
+    ])('keeps charging %s', async (_name, sale, cents) => {
+      prisma.orders.findFirst.mockResolvedValue({ grand_total: '11900.00', refunds: [], ...sale });
+      await run('vendix.payment_link.create', { name: 'Saldo', order_id: '682' });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 682, amount_in_cents: cents });
     });
 
     it('leaves the amount null when empty and returns no fields without an output map', async () => {

@@ -168,6 +168,7 @@ export class ReceivableDetailModalComponent {
       overdue: 'Vencida',
       paid: 'Pagada',
       written_off: 'Castigada',
+      cancelled: 'Cancelada',
     };
     return labels[status] || status;
   }
@@ -197,6 +198,9 @@ export class ReceivableDetailModalComponent {
       pending: 'Pendiente',
       partial: 'Parcial',
       paid: 'Pagada',
+      overdue: 'Vencida',
+      forgiven: 'Condonada',
+      cancelled: 'Cancelada',
     };
     return labels[state] || state;
   }

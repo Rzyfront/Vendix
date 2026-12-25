@@ -1013,6 +1013,11 @@ export class PaymentCollectorComponent implements OnInit {
     return byMethod;
   });
 
+  /** Qué falta para poder cobrar, para decirlo junto al botón apagado; `null` si nada. */
+  readonly missingHint = computed<string | null>(() =>
+    this.canSubmit() ? null : (this.getFirstValidationError()?.message ?? null),
+  );
+
   // ── The single submit gate ───────────────────────────────────────────────
   /**
    * Gate del COBRO real: única puerta de {@link triggerSubmit}. Exige todo lo de
@@ -1600,6 +1605,9 @@ export class PaymentCollectorComponent implements OnInit {
    * por debajo del nuevo monto (recibido insuficiente), se sube al monto
    * (nunca se baja uno editado a mano: sería inventar vuelto en la otra
    * dirección).
+   *
+   * Lo que el cajero ESCRIBE en el campo no pasa por aquí: lo sigue
+   * {@link createLegGroup}, que nunca toca un recibido digitado.
    */
   setLegAmount(index: number, amount: number): void {
     const group = this.legGroupOrNull(index);
@@ -1608,9 +1616,8 @@ export class PaymentCollectorComponent implements OnInit {
     group.controls.amount.setValue(clamped);
     const method = this.legMethod(index);
     if (method?.type === PaymentMethodType.CASH) {
-      if (!group.controls.receivedEdited.value) {
-        group.controls.amountReceived.setValue(clamped);
-      } else if ((group.controls.amountReceived.value ?? 0) < clamped) {
+      // Sin recibido digitado, {@link createLegGroup} ya lo igualó al monto.
+      if ((group.controls.amountReceived.value ?? 0) < clamped) {
         group.controls.amountReceived.setValue(clamped);
       }
     }
@@ -1909,7 +1916,7 @@ export class PaymentCollectorComponent implements OnInit {
     amountReceived?: number | null;
     receivedEdited?: boolean;
   }): FormGroup<MultiLegFormControls> {
-    return new FormGroup<MultiLegFormControls>({
+    const group = new FormGroup<MultiLegFormControls>({
       storePaymentMethodId: new FormControl(seed.storePaymentMethodId, { nonNullable: true }),
       amount: new FormControl(seed.amount, { nonNullable: true }),
       amountReceived: new FormControl<number | null>(seed.amountReceived ?? null),
@@ -1917,6 +1924,22 @@ export class PaymentCollectorComponent implements OnInit {
       bankAccountId: new FormControl<number | null>(null),
       receivedEdited: new FormControl(seed.receivedEdited ?? false, { nonNullable: true }),
     });
+    const { storePaymentMethodId, amount, amountReceived, receivedEdited } = group.controls;
+    // Los campos escriben directo en el formulario: el recibido del efectivo
+    // sigue al monto escrito mientras el cajero no haya digitado otro. Uno
+    // digitado nunca se toca aquí (si queda corto, la pantalla dice cuánto falta).
+    let following = false;
+    amount.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((value) => {
+      if (receivedEdited.value) return;
+      if (this.legMethodById(storePaymentMethodId.value)?.type !== PaymentMethodType.CASH) return;
+      following = true;
+      amountReceived.setValue(Math.max(0, Number(value) || 0));
+      following = false;
+    });
+    amountReceived.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+      if (!following) receivedEdited.setValue(true);
+    });
+    return group;
   }
 
   /** Abono a repartir: lo sugerido (cuota o monto digitado) sin pasar del saldo. */

@@ -91,6 +91,14 @@ describe('QUI-1392 · «Mi panel» de Mi perfil', () => {
     expect(button('save-panel').disabled).toBeTrue();
   });
 
+  it('sin orden guardado sigue el recomendado: Restaurante después de Finanzas y antes de Reportes (T99)', async () => {
+    const extra = ['reports', 'restaurant_ops', 'finance', 'products'].map((key) => ({ ...child(key, key), route: `/${key}` }));
+    await setup({ menu: [...extra, ...MENU] });
+    expect(names()).toEqual([
+      'Panel Principal', 'Punto de Venta', 'Órdenes', 'products', 'finance', 'restaurant_ops', 'reports', 'Configuración',
+    ]);
+  });
+
   it('cualquiera oculta, guarda y vuelve a mostrar todo', async () => {
     await setup();
     await click(toggleOf('pos'));

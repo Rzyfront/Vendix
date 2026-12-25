@@ -45,6 +45,7 @@ import {
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
 import {
+  LANDING_MODULES,
   hideMenuItems,
   orderMenuItems,
   panelOfMenu,
@@ -330,15 +331,20 @@ export class MenuFilterService {
   private orgRouteIndexCache: Record<string, string[]> | null = null;
 
   /** QUI-1392: order of the panel for this person: theirs, the store's, the recommended one. */
-  readonly panelOrder = computed(
-    () =>
-      resolvePanelOrder(
-        savedPanelOrder(this.authFacade.userSettings?.()?.config),
-        savedPanelOrder(this.authFacade.storeSettings?.()),
-      ),
-    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
-  );
+  readonly panelOrder = computed(() => this.resolveOrder(), {
+    equal: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  });
+  /** T99: same saved orders, but without one the first screen does not follow the menu. */
+  private readonly landingOrder = computed(() => this.resolveOrder(LANDING_MODULES));
   private readonly panelOrder$ = toObservable(this.panelOrder);
+
+  private resolveOrder(modules?: readonly string[]) {
+    return resolvePanelOrder(
+      savedPanelOrder(this.authFacade.userSettings?.()?.config),
+      savedPanelOrder(this.authFacade.storeSettings?.()),
+      modules,
+    );
+  }
 
   /** QUI-1392: what this person hid from their own menu («Mi panel»), by panel. */
   private readonly panelHidden = computed(
@@ -1940,7 +1946,8 @@ export class MenuFilterService {
    * árbol del sidebar y no un array vacío.
    *
    * QUI-1099 (decisión 20B, derivada de QUI-773): al abrir el panel desde cero
-   * el admin entra al primer módulo visible de SU menú lateral. Antes la carga
+   * el admin entra al primer módulo visible de SU menú lateral (desde T99, solo
+   * si alguien guardó un orden; si no, manda `LANDING_MODULES`). Antes la carga
    * en frío usaba el orden del catálogo (`STORE_MODULE_CATALOG`), que difiere
    * del sidebar; el catálogo y el editor «Módulos del Panel» no se reordenan.
    */
@@ -2305,9 +2312,10 @@ export class MenuFilterService {
   }
 
   /**
-   * Primera ruta navegable de un módulo activo, en el orden en que la persona
-   * ve su menú (QUI-1099 + QUI-1392), del árbol recibido o del sidebar en frío
-   * si llega vacío. Es el terminal de la cadena de fallback: nunca devuelve `null`.
+   * Primera ruta navegable de un módulo activo, del árbol recibido o del sidebar
+   * en frío si llega vacío. Sigue el orden que guardó la persona o la tienda
+   * (QUI-1392); sin él, `LANDING_MODULES`, que no cambia con el menú (T99).
+   * Es el terminal de la cadena de fallback: nunca devuelve `null`.
    *
    * - Si hay un módulo activo → su primera ruta.
    * - Si NO hay módulos activos:
@@ -2332,7 +2340,7 @@ export class MenuFilterService {
     // árbol del sidebar en frío (QUI-1099; antes el catálogo), que pasa por
     // el mismo filtro. El terminal correcto (NO_ACCESS
     // para no-owner, TERMINAL para owner) sale sin condicional nuevo.
-    const tree = orderMenuItems(modules?.length ? modules : this.coldMenuTree(), this.panelOrder());
+    const tree = orderMenuItems(modules?.length ? modules : this.coldMenuTree(), this.landingOrder());
     // Lo que la persona ocultó no es su página de llegada, salvo que no quede otra.
     const route = this.firstVisibleRoute(this.withoutHidden(tree)) ?? this.firstVisibleRoute(tree);
     if (route) return route;
