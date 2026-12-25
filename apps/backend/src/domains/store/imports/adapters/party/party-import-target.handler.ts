@@ -929,6 +929,9 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
           entity: item.entity,
           entity_id: item.entity_id,
           item_action: item.action,
+          // Shared by every member of the plan: undoing one row must not take
+          // it, and with it the memberships of the others (§9.5).
+          ...(item.entity === 'membership_plans' ? { group_key: `ref:membership_plans:${item.entity_id}` } : {}),
           ...(after
             ? {
                 items: [
