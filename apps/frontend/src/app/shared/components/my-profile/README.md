@@ -1,0 +1,34 @@
+# «Mi perfil»
+
+Vista de la persona que inició sesión, con ruta propia en cada panel (QUI-1394):
+`/admin/mi-perfil/<sección>` (tienda, organización y aliados) y
+`/super-admin/mi-perfil/<sección>`. No tiene entrada en el menú lateral: se abre
+desde la foto (`UserUiService.openProfile(sección?)`).
+
+**Regla:** aquí solo va lo que afecta a la propia persona. Lo que cambia la
+tienda, la organización o a otra persona vive en Configuración, y esta vista no
+enlaza a ella.
+
+| Sección | Componente | Dónde |
+|---|---|---|
+| `datos` | `app-my-profile-data` | Todos los paneles |
+| `seguridad` | `app-my-profile-security` (contraseña y `auth/sessions`) | Todos |
+| `notificaciones` | `app-my-notifications` + `app-my-whatsapp` | Tienda |
+| `panel` | Oculta hasta QUI-1392 (`MY_PANEL_SECTION_ENABLED`) | - |
+| `apariencia` | `app-my-profile-start-menu` («Inicio y menú») y `app-my-profile-appearance`, `-voice` y `-modules` | Todos; inicio y favoritos, solo tienda |
+| `asistencia` | `app-my-attendance` | Tienda que la lleva |
+
+- **Agregar una sección:** una entrada en `MY_PROFILE_SECTIONS` y su `@case` en
+  `MyProfilePageComponent`. Si guarda con un botón, expone `hasUnsavedChanges()`
+  y lleva `#body`: la vista pregunta antes de salir.
+- **Salidas sin guarda de ruta** (cambiar de panel, cerrar sesión): quien las
+  ofrece espera antes `UserUiService.canLeave()`.
+- **Rutas:** `MY_PROFILE_ROUTE` va dentro de cada panel, antes de `**`.
+- **Enlaces viejos:** `legacyMyProfileLinkGuard` lleva `?mi-perfil=<pestaña>` a su
+  sección; `/admin/my-notifications` (correos de avisos) abre Notificaciones.
+- **Apariencia:** cada elección se ve al instante y se guarda con «Guardar
+  cambios», también los módulos (`mergeInto`). `PUT auth/settings` reemplaza
+  todo `config`: siempre se guarda sobre uno recién leído. Una lectura que
+  responde HTTP 200 con `success: false` es un error: no se guarda sobre ella.
+- **Inicio y menú** (QUI-1395): cada elección se guarda sola; no pasa por
+  «Guardar cambios» ni cuenta como cambio sin guardar.

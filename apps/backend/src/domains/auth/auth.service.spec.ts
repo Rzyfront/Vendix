@@ -94,6 +94,7 @@ describe('AuthService Login Flow', () => {
     refresh_tokens: {
       create: jest.fn(),
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn(),
       deleteMany: jest.fn(),
     },
@@ -135,6 +136,7 @@ describe('AuthService Login Flow', () => {
   };
   const mockAuditService = {
     logAuth: jest.fn(),
+    log: jest.fn(),
   };
   const mockOnboardingService = {};
   // El login firma el snapshot de sesión: resuelve branding, genera el panel_ui
@@ -2543,6 +2545,72 @@ describe('AuthService Login Flow', () => {
         where: { id: 7 },
         data: { document_type: null, document_number: null },
       });
+    });
+  });
+
+  // QUI-1394: «Mi perfil › Seguridad» lista y cierra los dispositivos propios.
+  describe('own sessions', () => {
+    beforeEach(() => jest.clearAllMocks());
+
+    const row = {
+      id: 31,
+      device_fingerprint: 'x',
+      ip_address: '10.0.0.1',
+      user_agent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/120',
+      last_used: new Date('2026-12-25T10:00:00Z'),
+      created_at: new Date('2026-12-24T10:00:00Z'),
+      session_key: 'sid-mine',
+    };
+
+    it('marks only the session that is asking and never returns its key', async () => {
+      mockPrismaService.refresh_tokens.findMany.mockResolvedValue([
+        row,
+        { ...row, id: 32, session_key: 'sid-other' },
+        { ...row, id: 33, session_key: null },
+      ]);
+
+      const sessions = await service.getUserSessions(7, 'sid-mine');
+
+      expect(sessions.map((s) => s.isCurrentSession)).toEqual([true, false, false]);
+      expect(sessions[0].deviceName).toBe('Chrome · Windows');
+      expect(JSON.stringify(sessions)).not.toContain('sid-');
+      expect(
+        mockPrismaService.refresh_tokens.findMany.mock.calls[0][0].where,
+      ).toMatchObject({ user_id: 7, revoked: false });
+    });
+
+    it('marks none when the token has no session key', async () => {
+      mockPrismaService.refresh_tokens.findMany.mockResolvedValue([
+        { ...row, session_key: null },
+      ]);
+      const [session] = await service.getUserSessions(7, null);
+      expect(session.isCurrentSession).toBe(false);
+    });
+
+    it('closes an own session with the reason that ends it at once', async () => {
+      mockPrismaService.refresh_tokens.findFirst.mockResolvedValue(row);
+
+      await service.revokeUserSession(7, 31);
+
+      expect(mockPrismaService.refresh_tokens.findFirst).toHaveBeenCalledWith({
+        where: { id: 31, user_id: 7, revoked: false },
+      });
+      expect(mockPrismaService.refresh_tokens.update).toHaveBeenCalledWith({
+        where: { id: 31 },
+        data: {
+          revoked: true,
+          revoked_at: expect.any(Date),
+          revoked_reason: 'closed_from_security',
+        },
+      });
+    });
+
+    it("cannot close another person's session", async () => {
+      mockPrismaService.refresh_tokens.findFirst.mockResolvedValue(null);
+      await expect(service.revokeUserSession(7, 99)).rejects.toThrow(
+        'Sesión no encontrada',
+      );
+      expect(mockPrismaService.refresh_tokens.update).not.toHaveBeenCalled();
     });
   });
 });

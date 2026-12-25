@@ -694,7 +694,10 @@ export class AuthController {
   @Get('sessions')
   async getUserSessions(@Req() req: AuthenticatedRequest) {
     try {
-      const sessions = await this.authService.getUserSessions(req.user.id);
+      const sessions = await this.authService.getUserSessions(
+        req.user.id,
+        req.user.session_key,
+      );
       return this.responseService.success(
         sessions,
         'Sesiones obtenidas exitosamente',
@@ -712,12 +715,12 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async revokeSession(
     @Req() req: AuthenticatedRequest,
-    @Param('session_id') session_id: string,
+    @Param('sessionId', ParseIntPipe) session_id: number,
   ) {
     try {
       const result = await this.authService.revokeUserSession(
         req.user.id,
-        parseInt(session_id),
+        session_id,
       );
       return this.responseService.success(result.data, result.message);
     } catch (error) {
