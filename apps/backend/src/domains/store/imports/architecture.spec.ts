@@ -469,6 +469,10 @@ const TRANSACTIONAL: Record<string, string> = {
     FISCAL_DOC,
   'domains/superadmin/subscriptions/fiscal/subscription-fiscal.controller.ts#SubscriptionFiscalController.createPlatformInvoice':
     FISCAL_DOC,
+  'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.previewAdjustment':
+    'Valores por ítem de una sola nota de ajuste; no guarda nada.',
+  'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.sendAdjustment':
+    'Valores por ítem de una sola nota de ajuste a un documento soporte.',
 };
 
 const SINGLE_RECORD =
