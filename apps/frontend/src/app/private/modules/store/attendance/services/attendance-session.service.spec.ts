@@ -286,12 +286,115 @@ describe('AttendanceSessionService (QUI-1375)', () => {
     expect(geo.getPreciseFix).toHaveBeenCalledTimes(1);
   });
 
-  it('sin permiso todavía, abre la ventana sin que el navegador pregunte solo', async () => {
+  it('Safari (`prompt` en cada carga): lejos del local no abre la ventana, y al llegar sí', async () => {
     geo.getPermissionState.and.resolveTo('prompt');
+    geo.getPreciseFix.and.callFake(async () => outside());
     await start();
+    expect(session.isOpen()).toBeFalse();
+    geo.getPreciseFix.and.callFake(async () => inside());
+    await pass(3 * 60_000);
     expect(session.isOpen()).toBeTrue();
-    expect(session.view()).toBe('mark');
+  });
+
+  it('Safari: abierta desde la cabecera en casa y cerrada, al llegar se ofrece', async () => {
+    geo.getPermissionState.and.resolveTo('prompt');
+    geo.getPreciseFix.and.callFake(async () => outside());
+    await start();
+    session.open();
+    await settle();
+    session.close();
+    await pass(3 * 60_000);
+    expect(session.isOpen()).toBeFalse();
+    geo.getPreciseFix.and.callFake(async () => inside());
+    await pass(3 * 60_000);
+    expect(session.isOpen()).toBeTrue();
+  });
+
+  it('si descarta la pregunta del navegador, enseña a activarla y no le pregunta otra vez', async () => {
+    geo.getPermissionState.and.resolveTo('prompt');
+    geo.getPreciseFix.and.rejectWith(new GeolocationError('permission_denied', ''));
+    await start();
+    expect(session.view()).toBe('help');
+    session.close();
+    await pass(30 * 60_000);
+    await session.refresh();
+    expect(session.isOpen()).toBeFalse();
+    expect(geo.getPreciseFix).toHaveBeenCalledTimes(1);
+  });
+
+  it('en medio de un cobro el navegador no pregunta por la ubicación', async () => {
+    geo.getPermissionState.and.resolveTo('prompt');
+    work.hasWork.and.returnValue(true);
+    await start();
+    await pass(3_000);
     expect(geo.getPreciseFix).not.toHaveBeenCalled();
+    work.hasWork.and.returnValue(false);
+    await pass(3_000);
+    expect(geo.getPreciseFix).toHaveBeenCalledTimes(1);
+    expect(session.isOpen()).toBeTrue();
+  });
+
+  it('si la excluyen con Vendix abierto, en la siguiente revisión ya no se lee su ubicación', async () => {
+    geo.getPreciseFix.and.callFake(async () => outside());
+    await start();
+    geo.getPreciseFix.calls.reset();
+    geo.getPreciseFix.and.callFake(async () => inside());
+    api.status.and.returnValue(of(status({ state: 'not_required' })));
+    await pass(3 * 60_000);
+    expect(geo.getPreciseFix).not.toHaveBeenCalled();
+    expect(session.isOpen()).toBeFalse();
+    expect(session.hasAccess()).toBeFalse();
+  });
+
+  it('si la excluyen mientras cobraba, al terminar no se le ofrece', async () => {
+    await start();
+    session.close();
+    session.stop();
+    work.hasWork.and.returnValue(true);
+    await start();
+    api.status.and.returnValue(of(status({ state: 'not_required' })));
+    for (let i = 0; i < 25; i++) await pass(3_000);
+    work.hasWork.and.returnValue(false);
+    await pass(3_000);
+    expect(session.isOpen()).toBeFalse();
+  });
+
+  it('tienda suspendida: sin próximo cambio, igual se entera cuando se reactiva', async () => {
+    api.status.and.returnValue(of(status({ state: 'off', workday: null, place: null })));
+    await start();
+    api.status.and.returnValue(of(status()));
+    await pass(3_600_000);
+    expect(session.isOpen()).toBeTrue();
+  });
+
+  it('con mala precisión, la ventana abierta reintenta sola y con más espera', async () => {
+    geo.getPreciseFix.and.callFake(async () => inside({ accuracy_m: 900 }));
+    await start();
+    session.open();
+    await settle();
+    expect(session.position()?.verdict).toBe('low_accuracy');
+    geo.getPreciseFix.and.callFake(async () => inside());
+    await pass(10_000);
+    expect(session.position()?.verdict).toBe('in_range');
+    expect(geo.getPreciseFix.calls.mostRecent().args[0]?.maxWaitMs).toBe(8_000);
+    geo.getPreciseFix.calls.reset();
+    await pass(60_000);
+    expect(geo.getPreciseFix).not.toHaveBeenCalled();
+  });
+
+  it('al tocar con mala precisión toma otra lectura antes de marcar', async () => {
+    geo.getPreciseFix.and.callFake(async () => outside());
+    await start();
+    session.open();
+    await settle();
+    geo.getPreciseFix.and.returnValues(
+      Promise.resolve(inside({ accuracy_m: 900 })),
+      Promise.resolve(inside()),
+    );
+    await session.mark();
+    expect(api.mark).toHaveBeenCalledTimes(1);
+    expect(api.mark.calls.mostRecent().args[1].accuracy_m).toBe(10);
+    expect(session.view()).toBe('marked');
   });
 
   it('ubicación bloqueada: ayuda una sola vez, y sigue cuando la activa', async () => {

@@ -480,7 +480,21 @@ export class AttendanceEditor {
   protected dayProblem(row: AttendanceDay): string {
     if (!row.works) return '';
     if (!row.start || !row.mark_from || !row.mark_until) return 'Completa las horas';
-    return Number.isNaN(row.tolerance_minutes) ? `Tolerancia entre 0 y ${MAX_TOLERANCE}` : '';
+    if (Number.isNaN(row.tolerance_minutes)) return `Tolerancia entre 0 y ${MAX_TOLERANCE}`;
+    return this.startsInWindow(row) ? '' : 'La entrada debe quedar entre «desde» y «hasta»';
+  }
+
+  /** La regla del servidor (`scheduleProblems`): las horas se cuentan desde la renovación. */
+  private startsInWindow(row: AttendanceDay): boolean {
+    const renewal = this.form()?.renewal_time;
+    if (!renewal) return true;
+    const minutes = (time: string): number => {
+      const [hours, mins] = time.split(':').map(Number);
+      return hours * 60 + mins;
+    };
+    const since = (time: string): number => (minutes(time) - minutes(renewal) + 1_440) % 1_440;
+    const start = since(row.start);
+    return since(row.mark_from) <= start && start <= (since(row.mark_until) || 1_440);
   }
 
   protected toleranceText(row: AttendanceDay): string {

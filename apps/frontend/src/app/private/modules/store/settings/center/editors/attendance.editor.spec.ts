@@ -222,6 +222,16 @@ describe('AttendanceEditor (QUI-1375)', () => {
     );
   });
 
+  it('avisa en el día si la entrada queda fuera de «desde» y «hasta», también de noche', async () => {
+    await open();
+    editor.patchDay(1, { start: '13:00' });
+    expect(editor.dayProblem(editor.form().schedule[0])).toContain('entre «desde» y «hasta»');
+    editor.patchDay(1, { start: '22:00', mark_from: '21:00', mark_until: '02:00' });
+    expect(editor.dayProblem(editor.form().schedule[0])).toBe('');
+    editor.patchDay(1, { mark_until: '04:00' });
+    expect(editor.dayProblem(editor.form().schedule[0])).toBe('');
+  });
+
   it('«Probar mi ubicación» usa lo que hay en pantalla y muestra la respuesta', async () => {
     await open();
     api.testLocation.and.returnValue(
