@@ -127,6 +127,7 @@ const INITIAL_STOCK = 'initial_stock';
 type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 
 const SEGMENT_TARGET = 'crm_segment_members';
+const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
@@ -300,10 +301,11 @@ export class ImportStagingValidationService {
    * Two rows are the same member when they find the same customer, whatever
    * they say (his email in one, his phone in the other): no `match_key` tells
    * it, so an edit validates the whole table again. Otherwise the row left out
-   * for repeating the edited one would stay out.
+   * for repeating the edited one would stay out. The same with the warehouses
+   * of an organization, which a row names with or without its store (u3-19).
    */
   comparesWholeTable(table: Pick<StagingTableRecord, 'target_key'>): boolean {
-    return table.target_key === SEGMENT_TARGET;
+    return table.target_key === SEGMENT_TARGET || table.target_key === ORG_STOCK_TARGET;
   }
 
   /**

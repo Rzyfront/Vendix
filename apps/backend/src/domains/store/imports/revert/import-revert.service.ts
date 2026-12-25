@@ -1305,6 +1305,11 @@ export abstract class ImportRevertStore {
   abstract reopenItems(db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[], revertId: number | null): Promise<void>;
   abstract effects(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[]): Promise<ImportRunEffect[]>;
   /**
+   * Organization run (u3-19): the stores whose stock these items moved (`null`:
+   * every item of the run). The central warehouse has none.
+   */
+  abstract affectedStoreIds(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[] | null): Promise<number[]>;
+  /**
    * Built-in references of §9.5: a product → its categories and brand, a
    * variant → its product, an entry → the accounts of its lines, an opening receivable / payable → its
    * customer / supplier. A product or entry with none declares the sentinel
@@ -2909,6 +2914,20 @@ const SOMETHING_TO_UNDO = {
 
 @Injectable()
 export class PrismaImportRevertStore extends ImportRevertStore {
+  async affectedStoreIds(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[] | null): Promise<number[]> {
+    const which = itemIds === null ? Prisma.empty : Prisma.sql`AND f."item_id" = ANY(${[...itemIds]}::bigint[])`;
+    const found = await importScopedQueryRaw<{ store_id: number }[]>(
+      db,
+      importScopedSql`
+        SELECT DISTINCT l."store_id" FROM "import_run_effects" f
+        JOIN "inventory_locations" l ON l."id" = f."location_id" AND l."organization_id" = f."organization_id"
+        WHERE ${tenantSql(storeScope(run.store_id), 'f')} AND f."run_id" = ${run.id}
+          AND f."kind" = 'inventory_adjustment' AND l."store_id" IS NOT NULL ${which}
+        ORDER BY l."store_id"`,
+    );
+    return found.map((row) => Number(row.store_id));
+  }
+
   async loadRunByPublicId(db: ImportApplyDb, storeId: number, publicId: string): Promise<ImportRevertRunRow | null> {
     const row = await db.import_runs.findFirst({
       where: tenantWhere(storeScope(storeId), { public_id: publicId }),
