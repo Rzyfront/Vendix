@@ -2,6 +2,7 @@ import { Global, INestApplication, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MODULE_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Test } from '@nestjs/testing';
+import { ThrottlerModule } from '@nestjs/throttler';
 import * as jwt from 'jsonwebtoken';
 import request = require('supertest');
 import { AppModule } from '../../../app.module';
@@ -130,7 +131,7 @@ describe('Conexión MCP inicial retirada (QUI-1385)', () => {
   beforeAll(async () => {
     scan = await scanApp();
     const moduleRef = await Test.createTestingModule({
-      imports: [StubsModule, ...scan.mcpModules],
+      imports: [StubsModule, ThrottlerModule.forRoot([]), ...scan.mcpModules],
     })
       .overrideModule(PrismaModule)
       .useModule(EmptyModule)
