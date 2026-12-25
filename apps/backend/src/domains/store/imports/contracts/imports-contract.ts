@@ -2031,6 +2031,8 @@ export interface ImportSourceView {
   /** §13.4; with any, the tables of the source cannot confirm. */
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
   status: string;
+  /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
+  original?: 'kept' | 'deleted' | 'none';
   source_system?: string;
   error?: { code: ImportSourceErrorCode };
   duplicate_of?: {
