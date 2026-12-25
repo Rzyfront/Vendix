@@ -51,6 +51,8 @@ export const IMPORT_TARGET_SPECIALIZES: Partial<Record<ImportTargetKey, ImportTa
  */
 export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readonly string[]>> = {
   document_lines: ['order_ref'],
+  // «SKU · Producto · Cantidad · Costo» alone is a catalogue or a count (u4-07).
+  purchase_orders: ['invoice_number', 'nit'],
 };
 
 /**
