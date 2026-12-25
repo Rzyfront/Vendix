@@ -817,6 +817,17 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
       expect(h.balance()).toEqual(once);
     });
 
+    it('pagada solo en parte: devolver a mano todo lo pagado queda igual que si la pasarela confirma', async () => {
+      const h = await start([100000]);
+      const confirmed = await start([100000]);
+      await byHand(h, 99);
+      await confirmed.directOf(99);
+      expect(state(h)).toBe(state(confirmed));
+      expect(h.balance()).toEqual(confirmed.balance());
+      expect(h.balance().banco).toBeUndefined();
+      expect(reported(h)).toBe(reported(confirmed));
+    });
+
     it('un solo pago devuelto completo deja la orden «Reembolsada»', async () => {
       const h = await start([119000]);
       await byHand(h, 99);
