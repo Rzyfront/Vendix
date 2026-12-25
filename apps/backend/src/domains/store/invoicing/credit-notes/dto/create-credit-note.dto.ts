@@ -224,6 +224,15 @@ export class CreateCreditNoteDto {
   @IsInt()
   @Min(1)
   return_dispatch_note_id?: number;
+
+  /**
+   * La persona confirmó que estas unidades son otras, aunque ya hay una nota sin
+   * aceptar por las mismas unidades de una entrega parcial. Sin esto, 409
+   * `INVOICING_RETURN_NOTE_005`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirm_repeated_units?: boolean;
 }
 
 export class RefundAnswerDto {

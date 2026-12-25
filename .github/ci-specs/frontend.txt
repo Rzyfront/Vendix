@@ -31,6 +31,7 @@
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts
 **/core/services/breadcrumb.service.accounting-taxes.spec.ts
+**/core/services/breadcrumb.service.orders.spec.ts
 **/core/services/breadcrumb.service.org-admin.spec.ts
 **/core/services/breadcrumb.service.super-admin.spec.ts
 **/core/services/browser-speech.service.spec.ts
@@ -256,12 +257,14 @@
 **/orders/components/orders-list/orders-list.component.spec.ts
 **/orders/components/orders-list/orders-list.embedded.spec.ts
 **/orders/components/orders-list/orders-list.kds.spec.ts
+**/orders/orders/orders.component.stats.spec.ts
 **/orders/pages/order-details/can-resend.spec.ts
 **/orders/pages/order-details/cancel-order-default-disposition.spec.ts
 **/orders/pages/order-details/invoice-emit-gate.spec.ts
 **/orders/pages/order-details/lodging-order-deposit.util.spec.ts
 **/orders/pages/order-details/order-chat-origin.util.spec.ts
 **/orders/pages/order-details/order-details-page.cancel-pill.spec.ts
+**/orders/pages/order-details/order-details-page.cancelled-credit.spec.ts
 **/orders/pages/order-details/order-details-page.component.spec.ts
 **/orders/pages/order-details/order-details-page.credit-abono.spec.ts
 **/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts
@@ -331,6 +334,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
+**/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts
 **/pos/components/pos-customer-modal.component.spec.ts
 **/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts
 **/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts
@@ -353,6 +357,7 @@
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
+**/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
 **/pos/services/pos-api.service.spec.ts

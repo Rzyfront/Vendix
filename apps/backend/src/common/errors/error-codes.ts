@@ -5156,6 +5156,12 @@ export const ErrorCodes = {
     devMessage:
       'La nota crédito de la entrega parcial ya incluye una parte de este reembolso. Para lo que falta, crea la nota desde la factura con esas unidades.',
   },
+  INVOICING_RETURN_NOTE_005: {
+    code: 'INVOICING_RETURN_NOTE_005',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una nota crédito sin aceptar por estas unidades de una entrega parcial. Confirma que son otras (confirm_repeated_units) para crear una nota más.',
+  },
   INVOICING_REFUND_UNCONFIRMED_001: {
     code: 'INVOICING_REFUND_UNCONFIRMED_001',
     httpStatus: 409,
@@ -7345,6 +7351,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Cannot void an invoiced dispatch note directly; issue a credit note or refund it from the order detail instead',
+  },
+  DISPATCH_NOTE_VOID_RETURN_CREDITED: {
+    code: 'DISPATCH_NOTE_VOID_RETURN_CREDITED',
+    httpStatus: 409,
+    devMessage:
+      'Estos productos están en una nota crédito. Anula primero la nota para anular la devolución.',
   },
   DISPATCH_NOTE_PO_LINE_UNRESOLVED: {
     code: 'DISPATCH_NOTE_PO_LINE_UNRESOLVED',

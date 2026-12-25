@@ -35,7 +35,7 @@ import {
   ConfirmDispatchNoteItemSerialsDto,
   ReplacementDestination,
 } from '../../interfaces/dispatch-note.interface';
-import { receiptInProgressMessage } from '../../utils/receipt-in-progress.util';
+import { voidBlockedMessage } from '../../utils/receipt-in-progress.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 @Component({
@@ -423,7 +423,7 @@ export class DispatchNoteDetailPageComponent {
         },
         error: (err) =>
           this.toastService.error(
-            receiptInProgressMessage(err) ?? 'Error al anular la remisión',
+            voidBlockedMessage(err) ?? 'Error al anular la remisión',
           ),
       });
   }

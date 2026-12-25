@@ -700,6 +700,24 @@ export function isManualPaymentPending(
 }
 
 /**
+ * Cuotas tal como se muestran. En una orden cancelada ninguna queda por cobrar:
+ * las canceladas antes de que la anulación tocara las cuotas siguen guardadas
+ * como pendientes o vencidas y aquí se leen como canceladas. Las pagadas y las
+ * condonadas conservan su estado.
+ */
+export function displayInstallments(
+  order: Pick<Order, 'state' | 'order_installments'> | null | undefined,
+): OrderInstallment[] {
+  const installments = order?.order_installments ?? [];
+  if (order?.state !== 'cancelled') return installments;
+  return installments.map((row) =>
+    row.state === 'pending' || row.state === 'partial' || row.state === 'overdue'
+      ? { ...row, state: 'cancelled' as const, remaining_balance: 0 }
+      : row,
+  );
+}
+
+/**
  * Puerta común para ofrecer «Emitir factura electrónica» en el detalle de la
  * orden: la tienda emite en producción, el rol puede escribir facturas
  * (`invoicing:write`, el permiso de `POST store/invoicing/orders/:id/emit` y
@@ -2631,7 +2649,7 @@ export class OrderDetailsPageComponent {
   /** Saldo por cobrar de la orden (total − pagado). */
   readonly serviceSessionBalance = computed(() => {
     const order = this.order() as any;
-    if (!order) return 0;
+    if (!order || this.isCancelledOrder()) return 0;
     const remaining = order.remaining_balance != null ? Number(order.remaining_balance) : Number(order.grand_total ?? 0) - Number(order.total_paid ?? 0);
     return Math.max(0, Math.round(remaining * 100) / 100);
   });
@@ -3625,6 +3643,13 @@ export class OrderDetailsPageComponent {
     })),
   );
 
+  /**
+   * Una orden cancelada no debe nada. Su `remaining_balance` guardado NO se pone
+   * en 0 al cancelar: `reactivateOrder` lo usa para revivir cartera y cuotas. Por
+   * eso todo saldo de esta pantalla pasa por aquí.
+   */
+  readonly isCancelledOrder = computed(() => this.order()?.state === 'cancelled');
+
   // ── Credit Order Computed Signals ────────────────────────────
   readonly isCreditOrder = computed(() => this.order()?.payment_form === '2');
 
@@ -3644,9 +3669,11 @@ export class OrderDetailsPageComponent {
 
   readonly totalPaid = computed(() => Number(this.order()?.total_paid) || 0);
 
-  readonly remainingBalance = computed(
-    () => Number(this.order()?.remaining_balance) || 0,
+  readonly remainingBalance = computed(() =>
+    this.isCancelledOrder() ? 0 : Number(this.order()?.remaining_balance) || 0,
   );
+
+  readonly creditInstallments = computed(() => displayInstallments(this.order()));
 
   readonly paymentProgress = computed(() => {
     const total = this.creditTotal();
@@ -3655,8 +3682,7 @@ export class OrderDetailsPageComponent {
   });
 
   readonly nextInstallment = computed(() => {
-    const installments = this.order()?.order_installments;
-    if (!installments) return null;
+    const installments = this.creditInstallments();
     return (
       installments.find(
         (i) =>
@@ -3668,8 +3694,7 @@ export class OrderDetailsPageComponent {
   });
 
   readonly overdueCount = computed(() => {
-    const installments = this.order()?.order_installments;
-    if (!installments) return 0;
+    const installments = this.creditInstallments();
     return installments.filter((i) => i.state === 'overdue').length;
   });
 
@@ -7060,6 +7085,16 @@ export class OrderDetailsPageComponent {
     return classes[state] || 'bg-gray-500/20 text-gray-400';
   }
 
+  /**
+   * «Hacer venta nueva para este cliente» no cabe en una línea de la columna de
+   * acciones: solo ese botón parte el texto en dos, con la misma altura mínima.
+   */
+  actionButtonClasses(action: Pick<OrderActionConfig, 'id'>): string {
+    return action.id === 'replace-credit-sale'
+      ? '!h-auto min-h-8 sm:min-h-11 py-1.5 leading-tight [&_.btn-content]:!whitespace-normal [&_.btn-text]:!whitespace-normal'
+      : '';
+  }
+
   getInstallmentStateLabel(state: string): string {
     const labels: Record<string, string> = {
       pending: 'Pendiente',
@@ -7067,6 +7102,7 @@ export class OrderDetailsPageComponent {
       partial: 'Parcial',
       overdue: 'Vencida',
       forgiven: 'Condonada',
+      cancelled: 'Cancelada',
     };
     return labels[state] || state;
   }
