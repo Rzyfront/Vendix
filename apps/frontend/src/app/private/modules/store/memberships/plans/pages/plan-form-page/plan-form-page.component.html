@@ -125,7 +125,9 @@
                 [rate]="tax.rate * 100"
                 [inclusive]="taxInclusive()"
                 [hint]="
-                  taxInclusive()
+                  taxNotCharged()
+                    ? 'La tienda no puede cobrar este impuesto: se cobra solo el precio.'
+                    : taxInclusive()
                     ? 'El precio ya trae el impuesto. Clic para sumarlo.'
                     : 'El impuesto se suma al precio. Clic para incluirlo.'
                 "
