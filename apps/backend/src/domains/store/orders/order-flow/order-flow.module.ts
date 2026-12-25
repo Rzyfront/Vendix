@@ -24,6 +24,7 @@ import { OrderEtaService } from '../services/order-eta.service';
 import { OrderAutoFulfillmentListener } from './listeners/order-auto-fulfillment.listener';
 import { KitchenOrderDeliveredListener } from './listeners/kitchen-order-delivered.listener';
 import { KitchenOrderDeliveryRevertedListener } from './listeners/kitchen-order-delivery-reverted.listener';
+import { ReturnCreditNoteAcceptedListener } from './listeners/return-credit-note-accepted.listener';
 import { PaymentFromDispatchRouteListener } from './listeners/payment-from-dispatch-route.listener';
 import { InventorySerialNumbersModule } from '../../inventory/serial-numbers/inventory-serial-numbers.module';
 import { OrderStockCommitModule } from '../../inventory/shared/order-stock-commit.module';
@@ -95,6 +96,8 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     KitchenOrderDeliveryRevertedListener,
     // COD: dispatch route settlement -> COD order balance bridge (paso 7).
     PaymentFromDispatchRouteListener,
+    // QUI-1383: nota crédito de una entrega parcial aceptada -> baja la deuda.
+    ReturnCreditNoteAcceptedListener,
     // B07/B11: retries the close of orders paid but left pending close.
     FinishPendingSweepJob,
   ],

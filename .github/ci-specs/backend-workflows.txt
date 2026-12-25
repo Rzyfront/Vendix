@@ -140,11 +140,13 @@ src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
 src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
+src/domains/store/dispatch-notes/return-replacement.service.spec.ts
 src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-flow.controller.quick-close.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-flow.partial-delivery.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-flow.service.spec.ts
 src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
+src/domains/store/dispatch-routes/undelivered-returns/undelivered-return-money.util.spec.ts
 src/domains/store/dispatch-routes/utils/card-terminal-due.spec.ts
 src/domains/store/dispatch-routes/utils/quick-close.util.spec.ts
 src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
@@ -195,7 +197,9 @@ src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.tax-type.spec.ts
+src/domains/store/invoicing/credit-notes/credit-notes.undelivered-return.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
+src/domains/store/invoicing/credit-notes/undelivered-return.util.spec.ts
 src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts

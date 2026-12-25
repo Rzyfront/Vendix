@@ -23,6 +23,9 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { S3Module } from '@common/services/s3.module';
 import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
 import { GeocodingModule } from '../../ecommerce/geocoding/geocoding.module';
+import { InvoicingModule } from '../invoicing/invoicing.module';
+import { UndeliveredReturnsController } from './undelivered-returns/undelivered-returns.controller';
+import { UndeliveredReturnsService } from './undelivered-returns/undelivered-returns.service';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ReminderSourceRegistry } from '../notifications/reminders/reminder-source.registry';
@@ -53,12 +56,16 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     // QUI-1124: recordatorio de rutas pendientes de cierre por el motor de
     // recordatorios. NotificationsModule no importa DispatchRoutesModule.
     NotificationsModule,
+    // QUI-1383: CreditNotesService. InvoicingModule no importa (ni
+    // transitivamente) DispatchRoutesModule → acíclico.
+    InvoicingModule,
   ],
   controllers: [
     DispatchRoutesController,
     VehiclesController,
     RouteFlowController,
     RouteTrackingController,
+    UndeliveredReturnsController,
   ],
   providers: [
     DispatchRoutesService,
@@ -70,6 +77,7 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     RouteNumberGenerator,
     RouteTrackingService,
     RouteTrackingSseService,
+    UndeliveredReturnsService,
     DispatchRouteReminderSource,
     // Cron: solo corre en el worker (la API desmonta los @Cron en main.ts).
     DispatchRouteRemindersJob,

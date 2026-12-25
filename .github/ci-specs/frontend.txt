@@ -121,6 +121,7 @@
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
+**/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
@@ -260,6 +261,7 @@
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
+**/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
 **/orders/pages/order-details/order-seller.util.spec.ts

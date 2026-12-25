@@ -86,6 +86,7 @@ function createService(overrides: Record<string, unknown> = {}) {
     refunds: { findFirst: jest.fn().mockResolvedValue(refundRow()) },
     invoices: { findFirst: jest.fn().mockResolvedValue(null) },
     order_items: { findMany: jest.fn().mockResolvedValue([orderLine()]) },
+    dispatch_route_stops: { findMany: jest.fn().mockResolvedValue([]) },
     ...(overrides.prisma as object | undefined),
   };
   const service = new CreditNotesService(
