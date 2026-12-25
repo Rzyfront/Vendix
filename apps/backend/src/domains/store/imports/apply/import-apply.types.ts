@@ -187,6 +187,28 @@ export interface ImportApplyHandlerHooks {
     runPublicId: string,
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
   ): Promise<unknown>;
+  /**
+   * All-or-nothing tables: last step of their transaction, right before its
+   * commit (§6.1: the final number of the entries, whose lock must be held as
+   * little as possible).
+   */
+  finishTable?(ctx: ApplyCtx): Promise<void>;
+}
+
+/**
+ * Why an all-or-nothing table cannot load, told to the person on its rows.
+ * With `retries`, the runner first loads the table that many more times, each
+ * one in a new transaction (another writer won a unique value).
+ */
+export class ImportTableError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly options: { retries?: number; http_status?: number } = {},
+  ) {
+    super(message);
+    this.name = 'ImportTableError';
+  }
 }
 
 export type ImportApplyHandler = ImportTargetHandler & ImportApplyHandlerHooks;

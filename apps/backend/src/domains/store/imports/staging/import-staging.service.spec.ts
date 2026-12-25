@@ -969,6 +969,46 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     });
   });
 
+  describe('saldos iniciales (u3-10)', () => {
+    const balances = fakeHandler({
+      key: 'opening_balances',
+      fields: [field('account_code', 'Cuenta', true, ['cuenta'])],
+      matchKeys: [],
+      movements: ['opening_balance'],
+    });
+    const OPENING = {
+      target_key: 'opening_balances',
+      movement: 'opening_balance',
+      column_map: [{ column_index: 0, header: 'Cuenta', field: 'account_code', decided_by: 'rule' }],
+    };
+
+    it('`result_accounts` pide escribir CARGAR solo cuando la opción es la del corte al 31 de diciembre', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      for (const [value, typed] of [['load', false], ['load_december', true]] as const) {
+        w.db.rows('import_decisions', { run_id: run.id }).forEach((c: any) => Object.assign(c, { status: 'obsolete' }));
+        const card = await asUser(AUTHOR, async () =>
+          w.decisions.ensure(await w.access.reload(run), { kind: 'result_accounts', table_id: tableId, impact: 'high', options: [{ value, label: 'Cargarlas tal cual' }] }),
+        );
+        expect(w.decisions.toView(card as any).requires_typed_confirmation).toBe(typed);
+        expect(w.decisions.requiresTypedConfirmation('result_accounts', value)).toBe(typed);
+      }
+    });
+
+    it('cuando cambia el PUC de la importación, el balance se valida otra vez; con productos no', async () => {
+      const w = build({ handlers: [products, accounts, balances] });
+      const { run } = await analyzed(w, AUTHOR, [['110505'], ['310505']], OPENING);
+      const record = await asUser(AUTHOR, () => w.access.reload(run));
+      const after = async (target_key: string, movement: string) => {
+        balances.validateRows.mockClear();
+        await asUser(AUTHOR, () => w.validation.revalidateStockSheets(record as any, { id: BigInt(9_999), target_key, movement } as any));
+        return balances.validateRows.mock.calls.length > 0;
+      };
+      expect(await after('chart_of_accounts', 'chart_upsert')).toBe(true);
+      expect(await after('products', 'create')).toBe(false);
+    });
+  });
+
   // ─── Edit API ───────────────────────────────────────────────────────────
 
   it('cambiar el mapeo de una columna revalida la tabla y sube la revisión; revisión vieja → 409', async () => {

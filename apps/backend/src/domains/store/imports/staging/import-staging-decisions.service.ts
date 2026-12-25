@@ -73,6 +73,8 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   opening_double_count: ['load_anyway'],
   opening_exists: ['load_anyway'],
   opening_overlap: ['load_anyway'],
+  // Only at a December 31 cut-off: the year-end close books no entries (§6.3).
+  result_accounts: ['load_december'],
   auto_entries_overlap: ['import_anyway'],
   puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
@@ -249,7 +251,7 @@ export class ImportStagingDecisionsService {
       suggested: valueOf(d.suggested),
       suggested_by: (d.suggested_by as ImportDecisionView['suggested_by']) ?? null,
       options,
-      requires_typed_confirmation: TYPED_CONFIRMATION_VALUES[d.kind as ImportDecisionKind] !== undefined,
+      requires_typed_confirmation: options.some((o) => TYPED_CONFIRMATION_VALUES[d.kind as ImportDecisionKind]?.includes(o.value)),
       ...(details ? { details } : {}),
     };
   }

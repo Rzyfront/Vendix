@@ -144,6 +144,7 @@ const INITIAL_STOCK = 'initial_stock';
 /** The stock target says which warehouses a table has to choose from. */
 type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 
+const OPENING_TARGET = 'opening_balances';
 const SEGMENT_TARGET = 'crm_segment_members';
 const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 
@@ -412,6 +413,31 @@ export class ImportStagingValidationService {
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
       if (table && (sheet.id === table.id || (isInitialStockSheet(table) && sheet.id < table.id))) continue;
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+    await this.revalidateOpeningBalances(run, table, checkpoint);
+  }
+
+  /**
+   * Opening balances of the run after its chart of accounts, or another
+   * opening balance, changed or left the load (§6.3): their accounts may be
+   * the ones that chart creates, and only the first balance loads.
+   */
+  private async revalidateOpeningBalances(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    const own = table?.target_key === OPENING_TARGET;
+    if (table && !own && table.target_key !== 'chart_of_accounts') return;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: OPENING_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (own && sheet.id <= table.id) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
     }

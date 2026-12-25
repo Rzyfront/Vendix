@@ -389,7 +389,7 @@ export function normalizeChartCode(value: unknown): string | null {
 }
 
 /** `Débito`, `D`, `DB`, `debit` → debit; `Crédito`, `C`, `CR` → credit. */
-function parseNature(value: unknown): Nature | null | 'invalid' {
+export function parseNature(value: unknown): Nature | null | 'invalid' {
   const raw = text(value);
   if (!raw) return null;
   const v = plain(raw);
@@ -410,7 +410,7 @@ function parseBool(value: unknown): boolean | null | 'invalid' {
 }
 
 /** `import_decisions.chosen` (JSON): a scalar or `{ value }`. */
-function chosenValue(chosen: unknown): string | null {
+export function chosenValue(chosen: unknown): string | null {
   if (chosen === null || chosen === undefined) return null;
   if (typeof chosen === 'object' && 'value' in (chosen as object)) {
     return chosenValue((chosen as { value: unknown }).value);
@@ -419,7 +419,7 @@ function chosenValue(chosen: unknown): string | null {
 }
 
 /** Class of a PUC code, used only as the last resort (§6.2 step 4). */
-function classTypeNature(code: string): TypeNature | null {
+export function classTypeNature(code: string): TypeNature | null {
   switch (code.charAt(0)) {
     case '1':
       return { account_type: 'asset', nature: 'debit' };
@@ -474,7 +474,7 @@ const toId = (value: unknown): number => Number(value);
 
 let template: Map<string, PucAccountInput> | null = null;
 /** The Colombian PUC template (read-only, CONTRATO-CONTABLE §4). */
-function pucTemplate(): Map<string, PucAccountInput> {
+export function pucTemplate(): Map<string, PucAccountInput> {
   if (!template) template = new Map(getColombiaPucAccounts().map((a) => [a.code, a]));
   return template;
 }

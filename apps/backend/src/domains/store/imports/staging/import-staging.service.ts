@@ -803,7 +803,7 @@ export class ImportStagingService {
     const run = await this.access.authored(publicId);
     if (run.revision !== revision || !this.access.isEditable(run)) return { revision };
     const tables = await this.view.tables(run.id);
-    if (!tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
+    if (!tables.some((t) => t.target_key === 'opening_balances' || (t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock'))) return { revision };
     try {
       return await this.access.edit(run, revision, async (bumped) => {
         await this.validation.revalidateStockSheets(bumped, null);
