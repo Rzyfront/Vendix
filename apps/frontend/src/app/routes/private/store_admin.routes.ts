@@ -843,6 +843,21 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           {
+            // QUI-1385: changes proposed by an outside AI; the notice opens one.
+            path: 'mcp/cambios',
+            loadComponent: () =>
+              import('../../private/modules/store/integrations/mcp-changes/mcp-changes-list.component').then(
+                (c) => c.McpChangesListComponent,
+              ),
+          },
+          {
+            path: 'mcp/cambios/:id',
+            loadComponent: () =>
+              import('../../private/modules/store/integrations/mcp-changes/mcp-change-detail.component').then(
+                (c) => c.McpChangeDetailComponent,
+              ),
+          },
+          {
             // QUI-1384: «Canales» until then; relative, so it keeps the query params.
             path: 'channels',
             pathMatch: 'full',

@@ -42,6 +42,8 @@ const REQUIRED_COLUMNS = [
   // --- Orden de las mesas (20270603090000, QUI-1386) ---
   // Prisma la nombra en cada lectura de mesas: sin la migración, el plano da 500.
   'tables.sort_order',
+  // --- QUI-1385 cambios propuestos por una IA externa (20270604140100) ---
+  'store_mcp_settings.changes_enabled',
   // --- QUI-1380 consultas por WhatsApp (20270505110000) ---
   'platform_whatsapp_links.active_store_id',
   'platform_whatsapp_store_settings.assistant_enabled',
@@ -678,6 +680,8 @@ const REQUIRED_TABLES = [
   // QUI-1385 — conexión de una IA externa (20270604110000).
   'store_mcp_settings',
   'mcp_activity',
+  // QUI-1385 — cambios propuestos por una IA externa (20270604140100).
+  'mcp_change_requests',
   // QUI-1385 — conectar una IA iniciando sesión (20270604130000).
   'mcp_oauth_clients',
   'mcp_oauth_records',
@@ -725,7 +729,7 @@ const REQUIRED_ENUM_VALUES = {
   product_type_enum: ['manufactured', 'semi_finished'],
   // CRM PR 6: aviso del tope de SMS (20261106100300) y reclamo de la fila
   // antes de enviar (20261106100400).
-  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached'],
+  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval'],
   // QUI-1380 (20270505090000).
   notification_channel_enum: ['vendix_whatsapp'],
   crm_message_status_enum: ['sending'],

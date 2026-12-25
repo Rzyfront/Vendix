@@ -328,6 +328,50 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
     ]);
   });
 
+  it('las listas que solo confiamos al resumen de la herramienta, porque nombra cada elemento, son estas', () => {
+    const trusted = Object.entries(SHOWN_ARGS).flatMap(([action, rules]) =>
+      Object.entries(rules)
+        .filter(([path, rule]) => rule === TOLD && /_ids$/.test(path))
+        .map(([path]) => `${action}.${path}`),
+    );
+    expect(trusted).toEqual([
+      'create_promotion.product_ids',
+      'create_promotion.category_ids',
+      'approve_stock_adjustment.adjustment_ids',
+    ]);
+  });
+
+  describe('marca y categoría: se ve cada producto pedido, no solo cuántos', () => {
+    const catalog = [
+      { id: 1, name: 'Colombiana 1,5 L', brands: { name: 'Coca-Cola' } },
+      { id: 2, name: 'Manzana 400 ml', brands: null },
+    ];
+    const store = {
+      products: { findMany: async ({ where }: any) => catalog.filter(({ id }) => where.id.in.includes(id)) },
+    } as unknown as DetailReader;
+    const told = async (action: string, product_ids: number[]) =>
+      (await changeDetails(action, { mode: 'add', product_ids }, preview(), store, pesos, orders, withholding))?.lines ?? null;
+
+    it('categoría', async () => {
+      expect(await told('assign_products_to_category', [2, 1])).toEqual([
+        'Producto: Manzana 400 ml',
+        'Producto: Colombiana 1,5 L',
+      ]);
+    });
+
+    it('marca, con la que pierde cada uno', async () => {
+      expect(await told('assign_products_to_brand', [2, 1])).toEqual([
+        'Producto: Manzana 400 ml, hoy sin marca',
+        'Producto: Colombiana 1,5 L, hoy de la marca Coca-Cola',
+      ]);
+    });
+
+    it.each(['assign_products_to_category', 'assign_products_to_brand'])(
+      '%s: si falta uno, no se pide aprobar',
+      async (action) => expect(await told(action, [1, 9])).toBeNull(),
+    );
+  });
+
   it('un dato que no conocemos impide pedir la aprobación', async () => {
     expect(await lines('create_expense', { amount: 1, tip: 5000 })).toBeNull();
     expect(await lines('create_order', { items: [{ product_name: 'x', quantity: 1, unit_price: 1, discount: 9 }] })).toBeNull();

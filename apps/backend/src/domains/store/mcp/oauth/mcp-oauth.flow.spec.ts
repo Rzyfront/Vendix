@@ -17,8 +17,9 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { EmailService } from '../../../../email/email.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
-  FakeCounterRedis,
+  FakeRedis,
   LAURA,
   mcpWorld,
   ORG,
@@ -27,11 +28,17 @@ import {
 } from '../../../../testing/mcp/mcp-world';
 import { ApiKeyAuthService } from '../../integrations/api-keys/api-key-auth.service';
 import { StoreApiKeysService } from '../../integrations/api-keys/store-api-keys.service';
+import { OrdersService } from '../../orders/orders.service';
+import { SettingsService } from '../../settings/settings.service';
 import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
+import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import * as transport from '../../workflows/webhooks/webhook-transport';
 import { McpActivityService } from '../activity/mcp-activity.service';
 import { McpPrincipalService } from '../auth/mcp-principal.service';
+import { McpChangeNoticesService } from '../changes/mcp-change-notices.service';
+import { McpChangesService } from '../changes/mcp-changes.service';
 import { McpConnectionsService } from '../connections/mcp-connections.service';
 import { McpLimitsService } from '../limits/mcp-limits.service';
 import { MCP_CONSENT_VERSION, MCP_OAUTH_PER_MINUTE } from '../mcp.constants';
@@ -71,7 +78,8 @@ describe('conectar una IA iniciando sesión', () => {
   let urls: string[];
   let audit: { log: jest.Mock };
   let email: { sendEmail: jest.Mock };
-  let redis: FakeCounterRedis;
+  let redis: FakeRedis;
+  let applied: jest.Mock;
   const before = { base: process.env.BASE_DOMAIN, secret: process.env.JWT_SECRET };
 
   beforeEach(async () => {
@@ -96,7 +104,29 @@ describe('conectar una IA iniciando sesión', () => {
     world.rows.users[0].password = await bcrypt.hash(PASSWORD, 4);
     audit = { log: jest.fn() };
     email = { sendEmail: jest.fn() };
-    redis = new FakeCounterRedis();
+    redis = new FakeRedis();
+    applied = jest.fn(async () => JSON.stringify({ summary: 'Precio cambiado.' }));
+    const confirmations = new VexiConfirmationService(redis as never);
+    const registry = new AIToolRegistry(confirmations as never);
+    registry.registerMany([
+      {
+        name: 'update_product_price',
+        domain: 'products',
+        description: 'Cambia el precio de un producto.',
+        parameters: {
+          type: 'object',
+          properties: { product_id: { type: 'number' }, new_price: { type: 'number' } },
+        },
+        requiredPermissions: ['store:orders:read'],
+        requiresConfirmation: true,
+        preview: async (args) => ({
+          status: 'ok',
+          target: 'Café',
+          changes: [{ field: 'base_price', label: 'Precio', from: 12000, to: args.new_price }],
+        }),
+        handler: applied,
+      },
+    ]);
     const settings = new McpSettingsService(world.prisma as never, audit as never);
     const module = await Test.createTestingModule({
       controllers: [McpController, McpAuthorizationController],
@@ -106,13 +136,20 @@ describe('conectar una IA iniciando sesión', () => {
         McpLimitsService,
         McpActivityService,
         McpConnectionsService,
+        McpChangesService,
         McpAuthorizationService,
         McpOauthService,
         McpOauthStore,
         ApiKeyAuthService,
         ResponseService,
         { provide: StoreApiKeysService, useValue: new StoreApiKeysService(world.prisma as never) },
-        { provide: AIToolRegistry, useValue: new AIToolRegistry({} as never) },
+        { provide: AIToolRegistry, useValue: registry },
+        { provide: VexiConfirmationService, useValue: confirmations },
+        { provide: McpChangeNoticesService, useValue: { pending: jest.fn() } },
+        { provide: StorePrismaService, useValue: {} },
+        { provide: OrdersService, useValue: {} },
+        { provide: LateWithholdingService, useValue: {} },
+        { provide: SettingsService, useValue: { getStoreCurrency: async () => 'COP' } },
         { provide: GlobalPrismaService, useValue: world.prisma },
         { provide: REDIS_CLIENT, useValue: redis },
         { provide: AuditService, useValue: audit },
@@ -348,8 +385,8 @@ describe('conectar una IA iniciando sesión', () => {
       program: { name: 'ChatGPT', returns_to: 'chatgpt.com', known: true, local: false },
       user: { name: 'Laura Gómez', email: 'laura@tienda.co' },
       stores: [
-        { id: STORE_A, name: 'Tienda A' },
-        { id: STORE_B, name: 'Tienda B' },
+        { id: STORE_A, name: 'Tienda A', changes_enabled: false },
+        { id: STORE_B, name: 'Tienda B', changes_enabled: false },
       ],
       consent: { version: MCP_CONSENT_VERSION },
     });
@@ -407,7 +444,7 @@ describe('conectar una IA iniciando sesión', () => {
       token_endpoint: `${API}/oauth/token`,
       registration_endpoint: `${API}/oauth/register`,
       code_challenge_methods_supported: ['S256'],
-      scopes_supported: ['mcp:read', 'mcp:personal_data'],
+      scopes_supported: ['mcp:read', 'mcp:personal_data', 'mcp:propose'],
       client_id_metadata_document_supported: true,
     });
     // Un encabezado ajeno no cambia a dónde se manda a la persona.
@@ -573,7 +610,9 @@ describe('conectar una IA iniciando sesión', () => {
     it('solo ofrece las tiendas encendidas donde la persona puede conectar', async () => {
       world.rows.store_mcp_settings[1].enabled = false;
       const { who, uid } = await start();
-      expect((await who.api(uid)).data.stores).toEqual([{ id: STORE_A, name: 'Tienda A' }]);
+      expect((await who.api(uid)).data.stores).toEqual([
+        { id: STORE_A, name: 'Tienda A', changes_enabled: false },
+      ]);
       expect((await who.api(`${uid}/approve`, choice({ store_id: STORE_B }))).code).toBe('MCP_DISABLED');
       world.owner.role_permissions.shift();
       expect((await who.api(uid)).data.stores).toEqual([]);
@@ -703,6 +742,90 @@ describe('conectar una IA iniciando sesión', () => {
         body,
       });
       expect(inUrl.status).toBe(401);
+    });
+  });
+
+  describe('proponer cambios, con las mismas reglas que con llave', () => {
+    const call = async (bearer: string, name: string, args: object) => {
+      const client = new Client({ name: 'p', version: '1' });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(RESOURCE), {
+          requestInit: { headers: { Authorization: `Bearer ${bearer}` } },
+          fetch: net as never,
+        }),
+      );
+      const result: any = await client.callTool({ name, arguments: args as Record<string, unknown> });
+      await client.close();
+      return { text: result.content[0].text as string, isError: !!result.isError };
+    };
+    const propose = (bearer: string, extra: object = {}) =>
+      call(bearer, 'vendix_proponer_cambio', {
+        accion: 'update_product_price',
+        datos: { product_id: 1, new_price: 13000, ...extra },
+      });
+    /** La persona, en el panel. */
+    const as = <T>(work: () => Promise<T>) =>
+      RequestContextService.runIsolated(
+        { user_id: LAURA, store_id: STORE_A, organization_id: ORG, permissions: [], is_super_admin: false, is_owner: true } as never,
+        work,
+      );
+    const allow = () => (world.rows.store_mcp_settings[0].changes_enabled = true);
+
+    it('sin marcarlo solo consulta, aunque la tienda lo permita', async () => {
+      allow();
+      const { access, body } = await connected();
+      expect(body.scope).toBe('mcp:read');
+      expect((await propose(access)).isError).toBe(true);
+      expect(world.rows.mcp_change_requests).toHaveLength(0);
+    });
+
+    it('con la tienda apagada no se puede autorizar', async () => {
+      const { who, uid } = await start();
+      expect((await who.api(`${uid}/approve`, choice({ can_propose: true }))).code).toBe('MCP_CHANGES_DISABLED');
+      expect(world.rows.store_api_keys).toHaveLength(0);
+    });
+
+    it('marcado, propone; solo la persona aprueba, y queda en su actividad', async () => {
+      allow();
+      const { access, body } = await connected({ can_propose: true });
+      expect(body.scope.split(' ').sort()).toEqual(['mcp:propose', 'mcp:read']);
+      expect(world.rows.store_api_keys[0].scopes).toEqual(['mcp:read', 'mcp:propose']);
+      expect((await propose(access)).isError).toBe(false);
+      expect(applied).not.toHaveBeenCalled();
+
+      const changes = app.get(McpChangesService);
+      expect(await as(() => changes.approve(1))).toMatchObject({ status: 'applied', connection_name: 'ChatGPT' });
+      expect(applied).toHaveBeenCalledTimes(1);
+      const { data } = await as(() => app.get(McpConnectionsService).activityOf(1, 1, 20));
+      expect(data).toEqual([expect.objectContaining({ change_status: 'applied' })]);
+    });
+
+    it('un acceso pegado en los datos no pasa ni se guarda', async () => {
+      allow();
+      const { access, renew } = await connected({ can_propose: true });
+      for (const secret of [access, renew]) {
+        expect((await propose(access, { nota: secret })).isError).toBe(true);
+        expect(JSON.stringify(world.rows)).not.toContain(secret);
+      }
+      expect(world.rows.mcp_change_requests).toHaveLength(0);
+    });
+
+    it.each(['la persona', 'el programa'])('si la desconecta %s, lo pendiente ya no se aprueba', async (by) => {
+      allow();
+      const { access, renew, client_id } = await connected({ can_propose: true });
+      await propose(access);
+      if (by === 'la persona') await as(() => app.get(McpConnectionsService).revoke(1));
+      else {
+        await net(`${API}/oauth/revoke`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ token: renew, client_id }),
+        });
+      }
+      expect((await ask(access)).status).toBe(401);
+      const { status } = await as(() => app.get(McpChangesService).approve(1));
+      expect(status).toBe(by === 'la persona' ? 'disconnected' : 'failed');
+      expect(applied).not.toHaveBeenCalled();
     });
   });
 

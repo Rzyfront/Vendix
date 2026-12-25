@@ -153,8 +153,8 @@ export const SHOWN_ARGS: Readonly<Record<string, Readonly<Record<string, ArgRule
   },
   create_variant: { product_id: TOLD, ...VARIANT },
   update_variant: { product_variant_id: TOLD, ...VARIANT },
-  assign_products_to_category: { category_id: TOLD, category_name: TOLD, mode: TOLD, product_ids: TOLD },
-  assign_products_to_brand: { brand_id: TOLD, brand_name: TOLD, mode: TOLD, product_ids: TOLD },
+  assign_products_to_category: { category_id: TOLD, category_name: TOLD, mode: TOLD, product_ids: DETAIL },
+  assign_products_to_brand: { brand_id: TOLD, brand_name: TOLD, mode: TOLD, product_ids: DETAIL },
   create_promotion: {
     name: text('Nombre'),
     type: text('Tipo'),
@@ -427,12 +427,13 @@ export async function changeDetails(
   show_money: Money,
   orders: OrderQuoter,
   withholding: WithholdingQuoter,
+  rules: Readonly<Record<string, ArgRule>> | undefined = SHOWN_ARGS[action],
+  also_hides: readonly string[] = [],
 ): Promise<ChangeDetails | null> {
-  const rules = SHOWN_ARGS[action];
   if (!rules) return null;
   try {
     const own = (await DETAILS[action]?.(args, { preview, db, money: show_money, orders, withholding })) ?? {};
-    const hides = own.hides ?? [];
+    const hides = [...(own.hides ?? []), ...also_hides];
     const present = new Set(preview.changes.map(({ field }) => field).filter((field) => !hides.includes(field)));
     const lines = [...(own.lines ?? [])];
     for (const [path, value] of givenArgs(args, rules)) {
@@ -750,6 +751,27 @@ async function withheldLines(
 }
 
 const DETAILS: Record<string, Detail> = {
+  // El resumen de la herramienta solo dice cuántos: aquí van uno por uno.
+  assign_products_to_category: async ({ product_ids }, { db }) => ({
+    lines: [...(await namesOf(db, 'products', ids(product_ids))).values()].map((name) => `Producto: ${name}`),
+  }),
+
+  // Un producto tiene una sola marca: la que tiene hoy es la que pierde.
+  assign_products_to_brand: async ({ product_ids }, { db }) => {
+    const wanted = ids(product_ids);
+    const found: { id: number; name: string; brands: { name: string } | null }[] = await db.products.findMany({
+      where: { id: { in: wanted } },
+      select: { id: true, name: true, brands: { select: { name: true } } },
+    });
+    const known = new Map(found.map((product) => [product.id, product]));
+    return {
+      lines: wanted.map((id) => {
+        const { name, brands } = must(known.get(id));
+        return `Producto: ${name}, ${brands ? `hoy de la marca ${brands.name}` : 'hoy sin marca'}`;
+      }),
+    };
+  },
+
   update_product: async ({ brand_id }, { db }) =>
     given(brand_id)
       ? {

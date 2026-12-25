@@ -2,6 +2,10 @@
 # Aquí van las pruebas que recorren todo el código (permisos, catálogo de avisos,
 # controladores) o comparan copias de backend y web, y las invariantes fiscales.
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/ai-engine/tools/bridge/api-catalog.permissions.spec.ts
+src/ai-engine/tools/bridge/capability.tools.spec.ts
+src/ai-engine/tools/bridge/discovery-pagination.spec.ts
+src/ai-engine/tools/bridge/h-artifact-transport.spec.ts
 src/ai-engine/tools/domains/shipping.tools.spec.ts
 src/common/access/panel-order.parity.spec.ts
 src/common/audit/audit.interceptor.spec.ts
@@ -78,6 +82,10 @@ src/domains/store/cash-registers/close-notice/close-notice.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
+src/domains/store/integrations/api-keys/api-key.util.spec.ts
+src/domains/store/integrations/api-keys/api-keys.surface.spec.ts
+src/domains/store/integrations/api-keys/organization-store-api-keys.controller.spec.ts
+src/domains/store/integrations/api-keys/store-api-keys.controller.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.late-withholding.spec.ts
@@ -91,6 +99,8 @@ src/domains/store/invoicing/support-documents/support-documents.service.spec.ts
 src/domains/store/mcp/catalog/mcp-catalog.spec.ts
 src/domains/store/mcp/catalog/mcp-output.spec.ts
 src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
+src/domains/store/mcp/changes/mcp-change-rules.spec.ts
+src/domains/store/mcp/changes/mcp-changes.spec.ts
 src/domains/store/mcp/connections/mcp-connections.service.spec.ts
 src/domains/store/mcp/mcp-retired.spec.ts
 src/domains/store/mcp/mcp.protocol.spec.ts
@@ -132,6 +142,8 @@ src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts
 src/domains/store/vendix-print/vendix-print.pairing.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
+src/domains/store/vendix-whatsapp-assistant/approval-changes.spec.ts
+src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.spec.ts
 src/domains/store/withholding-tax/late-withholding.service.spec.ts
 src/domains/store/withholding-tax/practiced-withholding-lines.spec.ts
 src/domains/store/workflows/engine/workflow-email.service.spec.ts
@@ -153,3 +165,5 @@ src/domains/superadmin/users/users.remove.spec.ts
 src/prisma/base/metered-pool.spec.ts
 src/testing/permission-decorator-scan.spec.ts
 src/upload/upload.controller.spec.ts
+src/vendix-whatsapp/assistant/vendix-whatsapp-questions.spec.ts
+src/vendix-whatsapp/vendix-whatsapp.spec.ts

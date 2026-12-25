@@ -12,6 +12,8 @@ export interface McpToolDefinition {
   title: string;
   description: string;
   inputSchema: { type: 'object'; [key: string]: unknown };
+  /** Deja algo guardado en Vendix. Sin esto, solo consulta. */
+  writes?: true;
 }
 
 export interface McpToolOutput {
@@ -20,7 +22,7 @@ export interface McpToolOutput {
 }
 
 export interface McpSurface<TSession> {
-  readonly instructions: string;
+  instructions(session: TSession): string;
   /** Ninguna de las dos lanza: lo que lanzaran llegaría tal cual a la IA. */
   listTools(session: TSession): Promise<McpToolDefinition[]>;
   callTool(
@@ -46,14 +48,14 @@ export function createMcpEndpoint<TSession>(
       const session = authInfo?.extra?.session as TSession;
       const server = new Server(
         { name: 'vendix', title: 'Vendix', version: '1.0.0' },
-        { capabilities: { tools: {} }, instructions: surface.instructions },
+        { capabilities: { tools: {} }, instructions: surface.instructions(session) },
       );
       server.setRequestHandler('tools/list', async () => ({
-        tools: (await surface.listTools(session)).map((tool) => ({
+        tools: (await surface.listTools(session)).map(({ writes, ...tool }) => ({
           ...tool,
           annotations: {
             title: tool.title,
-            readOnlyHint: true,
+            readOnlyHint: !writes,
             destructiveHint: false,
             idempotentHint: true,
             openWorldHint: false,

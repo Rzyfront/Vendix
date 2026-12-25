@@ -15,7 +15,12 @@ export interface McpActivityEntry {
   error_code?: string | null;
   duration_ms: number;
   args: Record<string, unknown>;
+  /** Solo si propuso un cambio: cuál quedó, o `null` si no se aceptó. */
+  change_id?: number | null;
 }
+
+/** En `params`. Con `_` al inicio, ningún dato de la IA puede llamarse así. */
+const CHANGE_ID = '_change_id';
 
 const DATE = /^\d{4}-\d{2}-\d{2}(T[\d:.]+Z?)?$/;
 const NUMBER_KEY = /(^|_)(id|limit|page|offset|desde|days|dias|months|meses|year|month)$/;
@@ -53,13 +58,16 @@ export class McpActivityService {
   constructor(private readonly prisma: GlobalPrismaService) {}
 
   /** Lanza si no se pudo guardar: lo que no queda registrado no se entrega. */
-  async record({ args, ...entry }: McpActivityEntry): Promise<void> {
+  async record({ args, change_id, ...entry }: McpActivityEntry): Promise<void> {
     await this.prisma.mcp_activity.create({
       data: {
         ...entry,
         action: entry.action.slice(0, 80),
         error_code: entry.error_code?.slice(0, 60) ?? null,
-        params: summarizeMcpArgs(args) as Prisma.InputJsonObject,
+        params: {
+          ...summarizeMcpArgs(args),
+          ...(change_id === undefined ? {} : { [CHANGE_ID]: change_id }),
+        } as Prisma.InputJsonObject,
       },
       select: { id: true },
     });
@@ -86,7 +94,20 @@ export class McpActivityService {
       this.prisma.mcp_activity.count({ where }),
     ]);
     // `id` es BigInt: no viaja en JSON.
-    return { data: rows.map((row) => ({ ...row, id: Number(row.id) })), total };
+    const data = rows.map(({ params, ...row }) => {
+      const { [CHANGE_ID]: change_id, ...rest } = (params ?? {}) as Record<
+        string,
+        unknown
+      >;
+      return {
+        ...row,
+        id: Number(row.id),
+        params: rest,
+        proposal: change_id !== undefined,
+        change_id: typeof change_id === 'number' ? change_id : null,
+      };
+    });
+    return { data, total };
   }
 
   @Cron('40 8 * * *', { timeZone: 'UTC' })
@@ -98,8 +119,15 @@ export class McpActivityService {
         where: { created_at: { lt: before } },
       });
       if (count) this.logger.log(`mcp_activity: ${count} filas vencidas borradas`);
+      // Guardan completo lo que se propuso, también datos de clientes.
+      const changes = await this.prisma.mcp_change_requests.deleteMany({
+        where: { created_at: { lt: before } },
+      });
+      if (changes.count) {
+        this.logger.log(`mcp_change_requests: ${changes.count} filas vencidas borradas`);
+      }
     } catch (error) {
-      this.logger.error(`mcp_activity purge failed: ${(error as Error).message}`);
+      this.logger.error(`mcp purge failed: ${(error as Error).message}`);
     }
   }
 }

@@ -210,6 +210,15 @@ describe('Seguridad de la tienda', () => {
     }
   });
 
+  it('las acciones de la inteligencia artificial se leen en palabras', () => {
+    expect(auditActionLabel('MCP_CHANGE_APPROVED')).toBe(
+      'Aprobó un cambio de su inteligencia artificial',
+    );
+    expect(auditActionLabel('MCP_CONNECTION_CREATED')).toBe(
+      'Conectó una inteligencia artificial',
+    );
+  });
+
   it('sin lugar conocido muestra la IP', () => {
     expect(placeText({ location: null, ip_address: '1.1.1.1' })).toBe(
       'IP 1.1.1.1',

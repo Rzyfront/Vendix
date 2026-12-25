@@ -554,6 +554,10 @@ describe('StoreSecurityService', () => {
           metadata: { closed: 1, target_name: 'Laura' },
           users: null,
         }),
+        row({
+          action: 'MCP_CHANGE_APPROVED',
+          metadata: { connection_name: 'Claude de Ana', status: 'changed' },
+        }),
       ]);
       const { data } = await service.auditTrail(actor(1, 'owner'), {});
       const { select } = prisma.audit_logs.findMany.mock.calls[0][0];
@@ -564,6 +568,7 @@ describe('StoreSecurityService', () => {
         ['Ana', null],
         ['Soporte Vendix', null],
         ['Sistema', 'Laura'],
+        ['Ana', 'Claude de Ana · No se aplicó'],
       ]);
     });
   });

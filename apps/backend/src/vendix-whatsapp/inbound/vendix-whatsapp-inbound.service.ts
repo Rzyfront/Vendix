@@ -164,6 +164,12 @@ export class VendixWhatsappInboundService {
   private async answersApproval({ input }: MessageJob, link: platform_whatsapp_links): Promise<boolean> {
     if (input?.type === 'choice') {
       const choice = readChoice(input.id);
+      if (choice?.kind === 'mcp_approve' || choice?.kind === 'mcp_discard') {
+        return (
+          !!link.user_id &&
+          (await this.prisma.mcp_change_requests.count({ where: { id: choice.id, user_id: link.user_id } })) > 0
+        );
+      }
       if (choice?.kind !== 'approve' && choice?.kind !== 'discard') return false;
       return (
         (await this.prisma.platform_whatsapp_approvals.count({ where: { id: choice.id, link_id: link.id } })) > 0

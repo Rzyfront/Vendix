@@ -1,5 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
 
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -16,6 +17,7 @@ const CONNECTION: McpConnection = {
   prefix: 'vdx_mcp_abc',
   status: 'active',
   personal_data: false,
+  can_propose: false,
   is_mine: true,
   user_name: 'Laura Gómez',
   last_used_at: null,
@@ -40,6 +42,7 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
       enabled: true,
       blocked: false,
       can_manage: true,
+      changes_enabled: false,
       consent: { version: '2026-12-25', text: 'Autorizo' },
       ...settings,
     };
@@ -58,7 +61,7 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
     api.create.and.returnValue(of({ ...CONNECTION, secret: SECRET }));
     api.disconnect.and.returnValue(of({}));
     api.activity.and.returnValue(
-      of({ rows: [{ id: 1, title: 'Reporte de ventas', outcome: 'ok', created_at: '2026-12-25T12:00:00Z' }], total: 1 }),
+      of({ rows: [{ id: 1, title: 'Reporte de ventas', outcome: 'ok', change_status: null, created_at: '2026-12-25T12:00:00Z' }], total: 1 }),
     );
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     TestBed.configureTestingModule({
@@ -145,6 +148,27 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
     expect(document.body.textContent).toContain('Reporte de ventas');
   });
 
+  it('un cambio propuesto dice cómo quedó, no «Respondida»', async () => {
+    const f = await mount();
+    const row = { title: 'Propuso: Cambia el precio', outcome: 'ok', created_at: '2026-12-25T12:00:00Z' } as const;
+    api.activity.and.returnValue(
+      of({
+        rows: [
+          { ...row, id: 1, change_status: 'cancelled' },
+          { ...row, id: 2, change_status: 'applied' },
+          { ...row, id: 3, outcome: 'denied', change_status: null },
+        ],
+        total: 3,
+      }),
+    );
+    f.componentInstance.viewing.set({ ...CONNECTION, is_mine: false, user_name: 'Pedro' });
+    await f.whenStable();
+    const labels = [...document.querySelectorAll('[data-testid="mcp-activity"] app-badge')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(labels).toEqual(['Descartado', 'Aplicado', 'No permitida']);
+  });
+
   it('crear exige nombre, contraseña y aceptación; nace sin datos personales y por 90 días', async () => {
     const panel = await mount();
     panel.componentInstance.createOpen.set(true);
@@ -163,11 +187,47 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
     expect(api.create).toHaveBeenCalledOnceWith({
       name: 'Claude',
       personal_data: false,
+      can_propose: false,
       expires_in_days: 90,
       password: 'clave',
       consent_version: '2026-12-25',
     });
     await f.whenStable();
     expect(modal.password()).toBe('');
+  });
+
+  it('proponer cambios: solo si la tienda lo permite, y nace sin marcar', async () => {
+    await mount();
+    const f = TestBed.createComponent(McpCreateModalComponent);
+    f.componentRef.setInput('consent', { version: '2026-12-25', text: 'Autorizo' });
+    const modal = f.componentInstance;
+    const offered = () => document.body.textContent?.includes('También proponer cambios');
+    modal.isOpen.set(true);
+    await f.whenStable();
+    expect(offered()).toBeFalse();
+    f.componentRef.setInput('changesEnabled', true);
+    await f.whenStable();
+    expect(offered()).toBeTrue();
+    expect(modal.canPropose()).toBeFalse();
+    modal.canPropose.set(true);
+    modal.name.set('Claude');
+    modal.password.set('clave');
+    modal.accepted.set(true);
+    modal.submit();
+    expect(api.create).toHaveBeenCalledOnceWith(jasmine.objectContaining({ can_propose: true }));
+  });
+
+  it('la lista de cambios se abre desde aquí y dice qué permite cada conexión', async () => {
+    const f = await mount({ changes_enabled: true, can_manage: false }, [{ ...CONNECTION, can_propose: true }]);
+    expect(text(f)).toContain('Cambios por aprobar');
+    expect(text(f)).toContain('Consultar y proponer cambios');
+    const go = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    f.componentInstance.openChanges();
+    expect(go).toHaveBeenCalledOnceWith('/admin/integrations/mcp/cambios');
+  });
+
+  it('con los cambios apagados, quien no administra no ve esa lista', async () => {
+    const f = await mount({ can_manage: false });
+    expect(text(f)).not.toContain('Cambios por aprobar');
   });
 });
