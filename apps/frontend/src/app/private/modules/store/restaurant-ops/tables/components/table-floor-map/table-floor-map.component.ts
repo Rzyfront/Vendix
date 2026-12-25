@@ -471,9 +471,47 @@ export class TableFloorMapComponent {
   ): TableCellInfo {
     const displayStatus = table.effective_status ?? table.status;
     const card = displayStatus === 'occupied' ? occupiedCardOf(table, paidSessionIds) : null;
-    return card
-      ? this.describeAccount(card, liveMap?.get(card.sessionId) ?? null)
-      : this.describeEmpty(table, displayStatus);
+    if (!card) return this.describeEmpty(table, displayStatus);
+    return this.editable()
+      ? this.describeAccountForLayout(card)
+      : this.describeAccount(card, liveMap?.get(card.sessionId) ?? null);
+  }
+
+  /**
+   * Al editar el plano nadie relee las cuentas: se dice que la mesa está ocupada
+   * y por quién, sin saldo, avance ni tiempo que puedan ser viejos.
+   */
+  private describeAccountForLayout(card: OccupiedTableCard): TableCellInfo {
+    const status = TablesService.statusLabel('occupied');
+    const people = peopleOf(card.guestCount, card.table.capacity);
+    return {
+      displayStatus: 'occupied',
+      tone: 'occupied',
+      icon: EMPTY_ICON.occupied,
+      status,
+      statusLead: status,
+      statusSep: '',
+      statusRest: '',
+      headline: 'Con cuenta',
+      headlineKind: 'word',
+      notes: card.zone ? [card.zone] : [],
+      openedAt: null,
+      customer: card.customer ?? 'Consumidor final',
+      waiter: card.waiter?.split(' ')[0] ?? null,
+      people,
+      action: null,
+      isPaid: false,
+      ariaLabel: [
+        `Mesa ${card.name}`,
+        status,
+        card.customer && `Cuenta: ${card.customer}`,
+        card.waiter && `Mesero: ${card.waiter}`,
+        people,
+      ]
+        .filter(Boolean)
+        .join(' - '),
+      live: null,
+    };
   }
 
   /** Mesa con cuenta abierta. */
@@ -646,6 +684,13 @@ export class TableFloorMapComponent {
     }
     (ev.target as HTMLElement).setPointerCapture?.(ev.pointerId);
     ev.preventDefault();
+  }
+
+  /** Enter o Espacio en la mesa enfocada hacen lo mismo que tocarla. */
+  onTableKey(ev: Event, cell: TableCell): void {
+    if (this.editable() || ev.target !== ev.currentTarget) return;
+    ev.preventDefault();
+    if (!(ev as KeyboardEvent).repeat) this.tableClicked.emit(cell.table);
   }
 
   /** True si la píldora de estado de esta celda marca la mesa disponible. */

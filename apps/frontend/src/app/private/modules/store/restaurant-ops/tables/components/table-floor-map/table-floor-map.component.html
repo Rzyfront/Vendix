@@ -64,6 +64,8 @@
             [style.left.px]="cell.x * drawScale"
             [style.top.px]="cell.y * drawScale"
             (pointerdown)="onTablePointerDown($event, cell)"
+            (keydown.enter)="onTableKey($event, cell)"
+            (keydown.space)="onTableKey($event, cell)"
             [attr.role]="editable() ? null : 'button'"
             [attr.tabindex]="editable() ? null : 0"
             [attr.aria-label]="

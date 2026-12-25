@@ -578,6 +578,37 @@ describe('TableFloorMapComponent información y movimiento', () => {
     expect(tiles()[0].querySelector('.action')).toBeNull();
   });
 
+  it('al editar el plano dice quién ocupa la mesa, sin saldo, avance ni tiempo que puedan ser viejos', () => {
+    fixture.componentRef.setInput('editable', true);
+    render([occupied(1, account({ to_fire_count: 2 }), { zone: 'Salón' })]);
+    const [tile] = tiles();
+    expect(text(tile.querySelector('.status'))).toBe('Ocupada');
+    expect(text(tile.querySelector('.headline'))).toBe('Con cuenta');
+    expect(notes(tile)).toEqual(['Salón']);
+    expect(text(tile.querySelector('.customer'))).toBe('Marta R.');
+    expect(tile.querySelector('.time')).toBeNull();
+    for (const word of ['$', 'debe', 'sin enviar']) expect(tile.outerHTML).not.toContain(word);
+  });
+
+  it('Enter y Espacio abren la mesa enfocada; al editar o en «Dejar libre» no', () => {
+    render([table(1, 0, 0), { ...table(2, 160, 0), status: 'cleaning' }]);
+    (TestBed.inject(TablesService).releaseTable as jasmine.Spy).and.returnValue(new Subject());
+    const clicked = jasmine.createSpy('tableClicked');
+    map().tableClicked.subscribe(clicked);
+    const press = (el: Element, key: string, repeat = false) =>
+      el.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }));
+    press(tiles()[0], 'Enter');
+    press(tiles()[0], ' ');
+    press(tiles()[0], 'Enter', true);
+    expect(clicked).toHaveBeenCalledTimes(2);
+    expect(clicked).toHaveBeenCalledWith(jasmine.objectContaining({ id: 1 }));
+    press(tiles()[1].querySelector('.is-action')!, 'Enter');
+    fixture.componentRef.setInput('editable', true);
+    fixture.detectChanges();
+    press(tiles()[0], 'Enter');
+    expect(clicked).toHaveBeenCalledTimes(2);
+  });
+
   it('nombres largos y millones caben en la mesa en los tres niveles', () => {
     const long = { name: 'Terraza cubierta del segundo piso junto a la ventana 128' };
     const tables: Table[] = [
@@ -590,7 +621,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
       { ...table(4, 480, 0), ...long, zone: 'Zona de eventos del segundo piso' },
       { ...table(5, 640, 0), ...long, status: 'cleaning' },
     ];
-    for (const zoom of [1, 0.75, 0.5]) {
+    for (const zoom of [1, 0.8, 0.5]) {
       render(tables, zoom);
       tiles().forEach((tile, i) => {
         const box = tile.getBoundingClientRect();
@@ -644,12 +675,19 @@ describe('TableFloorMapComponent información y movimiento', () => {
     for (const hidden of ['.time', '.account', '.notes']) {
       expect(getComputedStyle(tile.querySelector(hidden)!).display).withContext(hidden).toBe('none');
     }
-    for (const zoom of [0.65, 0.63, 0.66, 0.62]) {
+    for (const zoom of [0.77, 0.75, 0.78, 0.74]) {
       map().zoom.set(zoom);
       expect(level()).withContext(`${zoom}`).toBe('far');
     }
-    map().zoom.set(0.75);
+    map().zoom.set(0.8);
     expect(level()).toBe('mid');
+    // En el punto más lejano del nivel medio el estado se sigue leyendo.
+    map().zoom.set(0.735);
+    expect(level()).toBe('mid');
+    render([occupied(1, account({ to_fire_count: 2 }))], 0.735);
+    expect(level()).toBe('mid');
+    const size = parseFloat(getComputedStyle(tiles()[0].querySelector('.status')!).fontSize) * 0.735;
+    expect(size).toBeGreaterThanOrEqual(10);
   });
 
   it('la rueda acerca más que antes y desplazarse de lado no mueve el mapa', () => {

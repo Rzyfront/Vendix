@@ -3,10 +3,10 @@ import { clampPan, FLOOR_MOTION, floorDetailOf, releaseVelocity, wheelZoomFactor
 describe('floor-map-motion.util (QUI-1388)', () => {
   it('cambia de nivel solo al pasar el margen del límite', () => {
     expect(floorDetailOf(0.5)).toBe('far');
-    expect(floorDetailOf(0.75)).toBe('mid');
+    expect(floorDetailOf(0.8)).toBe('mid');
     expect(floorDetailOf(1)).toBe('full');
-    expect(floorDetailOf(0.66, 'far')).toBe('far');
-    expect(floorDetailOf(0.62, 'mid')).toBe('mid');
+    expect(floorDetailOf(0.78, 'far')).toBe('far');
+    expect(floorDetailOf(0.74, 'mid')).toBe('mid');
     expect(floorDetailOf(0.84, 'full')).toBe('full');
     expect(floorDetailOf(0.8, 'full')).toBe('mid');
     // Encuadrar salta de un extremo al otro sin quedarse en el medio.

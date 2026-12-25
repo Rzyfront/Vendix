@@ -30,7 +30,8 @@ export const FLOOR_MOTION = {
 
 /** Acercamiento desde el que se ve cada nivel; el margen evita el parpadeo. */
 export const FLOOR_DETAIL = {
-  midFrom: 0.64,
+  // Antes de aquí el estado del nivel medio quedaría por debajo de 10 px.
+  midFrom: 0.76,
   fullFrom: 0.86,
   margin: 0.03,
   /** Con menos acercamiento la letra no se lee: el plano nunca abre por debajo. */
