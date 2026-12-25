@@ -1,3 +1,5 @@
+import { dianVerdictFromStatus } from '../../../store/invoicing/utils/invoice-number-recycle.util';
+
 /** La DIAN no contestó de forma definitiva: el documento pudo quedar recibido. */
 export const VENDOR_SUPPORT_UNCERTAIN_CODE = 'VENDOR_SUPPORT_FISCAL_UNCERTAIN';
 
@@ -32,18 +34,19 @@ export function transmissionEnvironment(
   return value === 'test' || value === 'production' ? value : null;
 }
 
-/** Respuesta que no permite afirmar que la DIAN rechazó el documento. */
+/**
+ * Respuesta que no permite afirmar que la DIAN rechazó el documento. Solo el
+ * código 99 con errores es un rechazo: con 98 («en proceso»), 66 («no
+ * encontrado») o cualquier otro, todavía puede aceptarlo.
+ */
 export function isInconclusiveDianResponse(provider_data: unknown): boolean {
-  const data = (provider_data ?? {}) as {
-    timed_out?: boolean;
-    already_processed?: boolean;
-    dian_status_code?: string;
-  };
+  const already_processed =
+    (provider_data as { already_processed?: boolean } | null | undefined)
+      ?.already_processed === true;
+  // La regla 90 («ya procesado») también llega como 99 con errores.
   return (
-    data.timed_out === true ||
-    data.already_processed === true ||
-    data.dian_status_code === 'unknown' ||
-    data.dian_status_code === 'PARSE_ERROR'
+    already_processed ||
+    dianVerdictFromStatus({ provider_data }) !== 'rejected'
   );
 }
 

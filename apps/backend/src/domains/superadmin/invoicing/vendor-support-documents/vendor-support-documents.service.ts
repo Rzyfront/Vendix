@@ -19,6 +19,7 @@ import {
   practicedWithholdingProblem,
 } from '../../../store/withholding-tax/practiced-withholding-lines';
 import { findClosedPeriodCovering } from '../../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
+import { findClosedDeclarationsOfSupportDocument } from '../../../fiscal-operations/services/platform-support-documents.util';
 import {
   SUPPORT_DOCUMENT_ENTRIES,
   SupportDocumentStep,
@@ -235,7 +236,21 @@ export class VendorSupportDocumentsService {
 
   async findOne(id: number) {
     const ctx = await this.requirePlatformContext();
-    return this.present(id, ctx.organization_id);
+    const doc = await this.present(id, ctx.organization_id);
+    return {
+      ...doc,
+      /** Para avisar antes de anular: esas declaraciones no se recalculan. */
+      closed_declarations:
+        doc.status === 'approved' || doc.status === 'paid'
+          ? await findClosedDeclarationsOfSupportDocument(
+              this.prisma.withoutScope(),
+              doc,
+              doc.approved_journal_entry_id ??
+                (await this.findEntry(doc, 'approved'))?.id ??
+                null,
+            )
+          : [],
+    };
   }
 
   /** Lee el documento de nuevo, con su estado ante la DIAN. */
