@@ -22,6 +22,7 @@ import { PaginationComponent } from '../../../../../shared/components/pagination
 import { NoveltiesListComponent } from '../components/novelties/novelties-list.component';
 import { NoveltyFormModalComponent } from '../components/novelties/novelty-form-modal.component';
 import { getNoveltyTypeLabel } from '../components/novelties/novelty-labels';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-payroll-novelties-page',
@@ -127,7 +128,7 @@ export class PayrollNoveltiesPageComponent {
   readonly employeeOptions = signal<Array<{ label: string; value: number }>>([]);
 
   // Filters + pagination
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),

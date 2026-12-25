@@ -1,3 +1,5 @@
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
+
 /** Live clock helpers for stations and sessions. Pure functions, no Angular or zone APIs. */
 
 export type StationClockMode = 'elapsed' | 'countdown' | 'overtime';
@@ -76,7 +78,7 @@ export function shouldWarnNextReservation(
 export function nextReservationLabel(next: NextReservation, timeZone: string | null | undefined): string {
   const date = new Date(next.start_at);
   if (!Number.isFinite(date.getTime())) return 'Próxima reserva';
-  const options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+  const options: Intl.DateTimeFormatOptions = panelHour({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   let time: string;
   try {
     time = new Intl.DateTimeFormat('es-CO', { ...options, ...(timeZone ? { timeZone } : {}) }).format(date);

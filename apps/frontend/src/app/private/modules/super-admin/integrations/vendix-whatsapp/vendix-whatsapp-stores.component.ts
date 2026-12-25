@@ -13,6 +13,7 @@ import {
   ToggleComponent,
 } from '../../../../../shared/components';
 import { ChannelStore, VendixWhatsappAdminService } from './vendix-whatsapp-admin.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 
@@ -115,14 +116,14 @@ export class VendixWhatsappStoresComponent {
 
   readonly readOnly = input(false);
 
-  protected readonly pageSize = PAGE_SIZE;
+  protected readonly pageSize = initialPageSize(PAGE_SIZE);
   readonly stores = signal<ChannelStore[] | null>(null);
   protected readonly total = signal(0);
   readonly page = signal(1);
   readonly search = signal('');
   protected readonly error = signal('');
   protected readonly busy = signal(false);
-  protected readonly pages = computed(() => Math.ceil(this.total() / PAGE_SIZE));
+  protected readonly pages = computed(() => Math.ceil(this.total() / this.pageSize));
   /** Limits typed and not saved yet, by store. */
   private readonly limits = signal<Record<number, string>>({});
   private loadRun = 0;
@@ -135,7 +136,7 @@ export class VendixWhatsappStoresComponent {
     const run = ++this.loadRun;
     this.error.set('');
     this.api
-      .stores(this.page(), PAGE_SIZE, this.search())
+      .stores(this.page(), this.pageSize, this.search())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ stores, total }) => {

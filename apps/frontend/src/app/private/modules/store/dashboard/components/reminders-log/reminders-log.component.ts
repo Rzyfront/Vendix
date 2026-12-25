@@ -22,7 +22,7 @@ import { ModalComponent } from '../../../../../../shared/components/modal/modal.
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
-import { formatStoreDateTime, toStoreWallClock } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime, toStoreWallClock } from '../../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import {
   CreateReminderPayload,
@@ -521,7 +521,7 @@ export class RemindersLogComponent implements OnInit {
   }
 
   formatDate(iso: string): string {
-    return formatStoreDateTime(iso, this.timezone());
+    return formatPanelDateTime(iso, this.timezone());
   }
 
   /** De dónde salió el recordatorio: manual, Vex o el calendario tributario. */

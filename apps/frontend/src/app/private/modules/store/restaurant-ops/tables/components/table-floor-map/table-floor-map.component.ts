@@ -49,6 +49,7 @@ import {
   releaseVelocity,
   wheelZoomFactor,
 } from './floor-map-motion.util';
+import { prefersReducedMotion } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** Lo que se lee en la mesa; no depende de su posición. */
 interface TableCellInfo {
@@ -957,7 +958,7 @@ export class TableFloorMapComponent {
   }
 
   private prefersReducedMotion(): boolean {
-    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    return prefersReducedMotion();
   }
 
   // ----------------------------------------------------------------

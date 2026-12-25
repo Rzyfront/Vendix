@@ -35,6 +35,7 @@ import { Recipe, RecipeProductVariant, RecipeStats } from '../../interfaces';
 import { RecipesService, RecipeMutationError } from '../../services';
 import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/restaurant-ops/recipes',
@@ -94,7 +95,7 @@ export class RecipesListPageComponent implements OnInit {
     total_items: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 

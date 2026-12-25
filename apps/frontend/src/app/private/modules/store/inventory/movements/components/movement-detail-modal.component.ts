@@ -13,7 +13,7 @@ import {
   MovementType,
 } from '../../interfaces';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { MovementOriginComponent } from './movement-origin.component';
 import { isInboundMovement } from '../utils/movement-direction.util';
 
@@ -300,7 +300,7 @@ export class MovementDetailModalComponent {
   readonly createdAt = computed(() => {
     const value = this.movement()?.created_at;
     return value
-      ? formatStoreDateTime(value, this.storeSettings.timezone())
+      ? formatPanelDateTime(value, this.storeSettings.timezone())
       : '';
   });
 

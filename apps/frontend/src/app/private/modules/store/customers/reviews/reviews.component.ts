@@ -31,6 +31,7 @@ import { OrderReviewsListComponent } from './components/order-reviews-list/order
 import { translateCustomerError } from '../utils/customer-error.translator';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
 import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { initialPageSize, panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-reviews',
@@ -473,7 +474,7 @@ export class ReviewsComponent {
   private routedReviewId = signal<number | null>(null);
 
   // Filters
-  filters = signal<ReviewFilters>({ page: 1, limit: 10 });
+  filters = signal<ReviewFilters>({ page: 1, limit: initialPageSize(10) });
 
   // Filter configs for OptionsDropdown
   filterConfigs: FilterConfig[] = [
@@ -1005,13 +1006,13 @@ export class ReviewsComponent {
   formatDateTime(value: string | Date | null | undefined): string {
     if (!value) return '';
     try {
-      return new Date(value).toLocaleString('es-CO', {
+      return new Date(value).toLocaleString('es-CO', panelHour({
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     } catch {
       return String(value);
     }

@@ -6,6 +6,7 @@ import {
   PRODUCT_LIST_DEFAULT_QUERY,
 } from '../components/product-list/product-list.constants';
 import { USAGE_NATURE_ORDER } from './usage-nature.util';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /**
  * QUI-1331 — la búsqueda, los filtros y la página de Productos viven en la URL,
@@ -49,6 +50,15 @@ function first(value: unknown): string {
   return single === undefined || single === null ? '' : String(single);
 }
 
+/**
+ * Cantidad por página de un enlace que no la trae: en la primera, la que
+ * prefiere la persona (QUI-1395); en las demás, la de siempre, para que «página
+ * 3» muestre lo mismo a quien lo abra.
+ */
+function impliedLimit(page: number): number {
+  return page > 1 ? PRODUCT_LIST_DEFAULT_LIMIT : initialPageSize(PRODUCT_LIST_DEFAULT_LIMIT);
+}
+
 /** Estado → parámetros. Los valores por defecto se omiten (URL limpia). */
 export function toProductListParams(
   state: ProductListUrlState,
@@ -67,7 +77,7 @@ export function toProductListParams(
   }
 
   if (state.page > 1) params['page'] = String(state.page);
-  if (state.limit !== PRODUCT_LIST_DEFAULT_LIMIT) {
+  if (state.limit !== impliedLimit(state.page)) {
     params['limit'] = String(state.limit);
   }
   return params;
@@ -92,16 +102,17 @@ export function readProductListParams(params: Params): ProductListUrlState {
     }
   }
 
-  const page = first(params['page']);
+  const rawPage = first(params['page']);
+  const page = isPositiveInt(rawPage) ? Number(rawPage) : 1;
   const limit = first(params['limit']);
   return {
     search: first(params['search']),
     filters: filters as Partial<ProductQueryDto>,
-    page: isPositiveInt(page) ? Number(page) : 1,
+    page,
     limit:
       isPositiveInt(limit) && Number(limit) <= MAX_LIMIT
         ? Number(limit)
-        : PRODUCT_LIST_DEFAULT_LIMIT,
+        : impliedLimit(page),
   };
 }
 

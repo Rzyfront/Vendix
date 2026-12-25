@@ -12,7 +12,7 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 import { WebhookDeliveryRow, WebhookRow } from '../interfaces/integrations.interfaces';
 import { IntegrationsApiService } from '../services/integrations-api.service';
@@ -118,7 +118,7 @@ export class WebhookDeliveriesModalComponent {
       event_text: webhookEventLabel(row.event_type),
       code_text: row.status_code ? String(row.status_code) : '—',
       error_text: truncate(row.last_error),
-      date_text: formatStoreDateTime(row.created_at, this.settings.timezone()),
+      date_text: formatPanelDateTime(row.created_at, this.settings.timezone()),
     })),
   );
 

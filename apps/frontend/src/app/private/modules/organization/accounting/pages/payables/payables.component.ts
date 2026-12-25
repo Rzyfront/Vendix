@@ -54,6 +54,7 @@ import type {
   FilterValues,
   DropdownAction,
 } from '../../../../../../shared/components/index';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-org-payables',
@@ -433,11 +434,11 @@ export class OrgPayablesComponent {
   readonly is_loading = signal(false);
   readonly dashboard = signal<CarteraDashboard | null>(null);
 
-  readonly meta = signal({ total: 0, page: 1, limit: 20, totalPages: 0 });
+  readonly meta = signal({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 0 });
 
   readonly search_term = signal('');
   readonly filter_values = signal<FilterValues>({});
-  readonly query_params = signal<ApQueryParams>({ page: 1, limit: 20 });
+  readonly query_params = signal<ApQueryParams>({ page: 1, limit: initialPageSize(20) });
 
   // Modals
   readonly is_payment_modal_open = signal(false);
@@ -576,7 +577,7 @@ export class OrgPayablesComponent {
       if (storeId === lastStoreId) return;
       lastStoreId = storeId;
       untracked(() => {
-        this.query_params.set({ page: 1, limit: 20 });
+        this.query_params.set({ page: 1, limit: initialPageSize(20) });
         this.search_term.set('');
         this.filter_values.set({});
         this.loadPayables();
@@ -638,7 +639,7 @@ export class OrgPayablesComponent {
   onClearFilters(): void {
     this.search_term.set('');
     this.filter_values.set({});
-    this.query_params.set({ page: 1, limit: 20 });
+    this.query_params.set({ page: 1, limit: initialPageSize(20) });
     this.loadPayables();
   }
 

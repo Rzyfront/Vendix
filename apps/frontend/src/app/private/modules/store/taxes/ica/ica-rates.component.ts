@@ -17,6 +17,7 @@ import { StatsComponent } from '../../../../../shared/components/stats/stats.com
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { ApiErrorService } from '../../../../../core/services/api-error.service';
 import { IcaReportSectionComponent } from './components/ica-report-section.component';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 
@@ -162,7 +163,7 @@ export class IcaRatesComponent {
   private errors = inject(ApiErrorService);
   private destroyRef = inject(DestroyRef);
 
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
 
   readonly rates = signal<IcaRateRow[]>([]);
   readonly storeRate = signal<IcaResolvedRate | null>(null);
@@ -219,7 +220,7 @@ export class IcaRatesComponent {
     this.service
       .getRates({
         page: this.page(),
-        limit: PAGE_SIZE,
+        limit: this.pageSize,
         search: this.searchTerm().trim() || undefined,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))

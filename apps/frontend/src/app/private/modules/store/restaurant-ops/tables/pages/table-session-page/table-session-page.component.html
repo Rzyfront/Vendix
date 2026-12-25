@@ -540,7 +540,7 @@
           <div class="pending-payment-meta">
             <span class="time">
               <app-icon name="clock" [size]="11"></app-icon>
-              {{ payment.created_at | date: 'short' }}
+              {{ payment.created_at | panelDate: 'short' }}
             </span>
             @if (payment.transaction_id) {
               <span class="ref">
@@ -598,7 +598,7 @@
             <div class="pending-payment-meta">
               <span class="time">
                 <app-icon name="clock" [size]="11"></app-icon>
-                {{ payment.created_at | date: 'short' }}
+                {{ payment.created_at | panelDate: 'short' }}
               </span>
             </div>
             <app-payment-receipt-control

@@ -21,6 +21,7 @@ import {
 } from '../../models/vex.models';
 import { VEX_COPY } from '../../vex-copy';
 import { VexBlockExportMenuComponent } from './vex-block-export-menu.component';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 type SortDir = 'asc' | 'desc';
 
@@ -404,7 +405,7 @@ export class VexBlockTableComponent {
       case 'datetime': {
         const parsed = value instanceof Date ? value : new Date(String(value));
         if (isNaN(parsed.getTime())) return String(value);
-        return parsed.toLocaleString(this.date_locale(), {
+        return parsed.toLocaleString(this.date_locale(), panelHour({
           timeZone: this.timezone(),
           hourCycle: 'h23',
           day: '2-digit',
@@ -412,7 +413,7 @@ export class VexBlockTableComponent {
           year: 'numeric',
           hour: '2-digit',
           minute: '2-digit',
-        });
+        }));
       }
       default:
         return typeof value === 'object' ? JSON.stringify(value) : String(value);

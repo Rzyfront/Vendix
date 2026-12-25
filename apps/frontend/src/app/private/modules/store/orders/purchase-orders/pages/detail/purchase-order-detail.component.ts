@@ -64,6 +64,7 @@ import type { PurchaseOrderSupportContext } from '../../../../invoicing/interfac
 import { PurchaseOrderSupportDocumentCardComponent } from './purchase-order-support-document-card.component';
 import { PurchaseOrderLateWithholdingCardComponent } from './purchase-order-late-withholding-card.component';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 const STATUS_LABELS: Record<PurchaseOrderStatus, string> = {
   draft: 'Borrador',
@@ -1844,7 +1845,7 @@ export class StorePurchaseOrderDetailComponent {
     if (!v) return '—';
     const d = new Date(v);
     if (Number.isNaN(d.getTime())) return v;
-    return new Intl.DateTimeFormat('es-CO', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d);
+    return new Intl.DateTimeFormat('es-CO', panelHour({ day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })).format(d);
   }
   fileSize(bytes: number): string {
     if (!bytes) return '0 B';

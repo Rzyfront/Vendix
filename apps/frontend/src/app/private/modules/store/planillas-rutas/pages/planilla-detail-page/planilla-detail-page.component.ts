@@ -70,6 +70,7 @@ import {
   stopCardTerminalDue,
 } from '../../utils/card-terminal-due.util';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /** Recaudo (collection) status surfaced per stop on the detail page. */
 type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_card' | 'none';
@@ -78,6 +79,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
   selector: 'app-planilla-detail-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ButtonComponent,
     CardComponent,
@@ -234,7 +236,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
             }
 
             <div class="mt-3 text-xs text-text-secondary">
-              {{ r.planned_date | date: 'dd MMM yyyy, HH:mm' }}
+              {{ r.planned_date | panelDate: 'dd MMM yyyy, HH:mm' }}
             </div>
           </app-card>
 

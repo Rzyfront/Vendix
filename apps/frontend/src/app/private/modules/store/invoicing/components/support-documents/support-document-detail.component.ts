@@ -51,6 +51,7 @@ import type { BadgeVariant } from '../../../../../../shared/components/badge/bad
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Tipos que se corrigen con nota de ajuste una vez aceptados (no la nota misma). */
 const ADJUSTABLE_TYPES: ReadonlySet<string> = new Set([
@@ -566,7 +567,7 @@ export class SupportDocumentDetailComponent {
       code: status.dian_status_code,
       message: status.message,
       rules: status.rules ?? [],
-      checkedAt: new Date(status.checked_at).toLocaleString('es-CO'),
+      checkedAt: new Date(status.checked_at).toLocaleString('es-CO', panelHour()),
     };
   });
 

@@ -128,6 +128,7 @@ import { RoomChargeModalComponent } from '../../../../hospitality/reservations/c
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { InHouseRoom } from '../../../../hospitality/reservations/interfaces/folio.interface';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
 interface SessionLine {
@@ -179,6 +180,7 @@ interface SecondaryAction {
   selector: 'app-table-session-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     RouterLink,
     StickyHeaderComponent,

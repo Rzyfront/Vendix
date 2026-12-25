@@ -1,13 +1,13 @@
-import { DatePipe } from '@angular/common';
 import { Component, input, output } from '@angular/core';
 import { DunningSubscription } from '../interfaces/subscription-admin.interface';
 import { IconComponent, BadgeComponent, ButtonComponent } from '../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-dunning-card',
   standalone: true,
-  imports: [IconComponent, BadgeComponent, ButtonComponent, CurrencyPipe, DatePipe],
+  imports: [PanelDatePipe, IconComponent, BadgeComponent, ButtonComponent, CurrencyPipe],
   template: `
     <div class="bg-surface border border-border rounded-lg p-4">
       <div class="flex items-start justify-between mb-3">
@@ -31,7 +31,7 @@ import { CurrencyPipe } from '../../../../../shared/pipes/currency';
         </div>
         <div class="flex justify-between text-sm">
           <span class="text-text-secondary">Period End</span>
-          <span class="text-text-primary">{{ subscription().current_period_end | date:'shortDate' }}</span>
+          <span class="text-text-primary">{{ subscription().current_period_end | panelDate: 'shortDate' }}</span>
         </div>
         <div class="flex justify-between text-sm">
           <span class="text-text-secondary">Days Overdue</span>

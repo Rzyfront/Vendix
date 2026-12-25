@@ -10,11 +10,12 @@ import {
 
 // Interfaces
 import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-adjustment-detail-modal',
   standalone: true,
-  imports: [DatePipe, ModalComponent, ButtonComponent, IconComponent],
+  imports: [PanelDatePipe, DatePipe, ModalComponent, ButtonComponent, IconComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -267,7 +268,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
                     </p>
                   }
                   <p class="text-xs text-text-muted mt-1">
-                    {{ adjustment()!.created_at | date: 'dd/MM/yyyy HH:mm' }}
+                    {{ adjustment()!.created_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                   </p>
                 </div>
               </div>
@@ -298,7 +299,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
                       </p>
                     }
                     <p class="text-xs text-text-muted mt-1">
-                      {{ adjustment()!.approved_at | date: 'dd/MM/yyyy HH:mm' }}
+                      {{ adjustment()!.approved_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                     </p>
                   </div>
                 </div>

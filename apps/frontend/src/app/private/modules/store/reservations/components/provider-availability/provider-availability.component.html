@@ -189,7 +189,7 @@
                     [name]="slot.status === 'busy' ? 'lock' : (slot.status === 'past' ? 'clock' : 'check')"
                     [size]="13"
                   />
-                  <span>{{ slot.time }}</span>
+                  <span>{{ readHours(slot.time) }}</span>
                 </div>
               }
             </div>
@@ -215,7 +215,7 @@
                     [name]="slot.status === 'busy' ? 'lock' : (slot.status === 'past' ? 'clock' : 'check')"
                     [size]="13"
                   />
-                  <span>{{ slot.time }}</span>
+                  <span>{{ readHours(slot.time) }}</span>
                 </div>
               }
             </div>

@@ -21,6 +21,7 @@ import { rangeDay } from '../../../../../shared/utils/date.util';
 import { STATUS_LABELS, clock, duration, longDay } from '../attendance-format';
 import type { AttendanceRow, RowStatus } from '../attendance.models';
 import { AttendanceApiService } from '../services/attendance-api.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const LIMIT = 10;
 const BADGE: Record<RowStatus, BadgeVariant> = {
@@ -95,7 +96,7 @@ const BADGE: Record<RowStatus, BadgeVariant> = {
 export class MyAttendanceComponent {
   private readonly api = inject(AttendanceApiService);
 
-  protected readonly limit = LIMIT;
+  protected readonly limit = initialPageSize(LIMIT);
   protected readonly labels = STATUS_LABELS;
   protected readonly badge = BADGE;
   protected readonly longDay = longDay;
@@ -109,7 +110,7 @@ export class MyAttendanceComponent {
         date_from: start_date && rangeDay(start_date),
         date_to: end_date && rangeDay(end_date),
         page: this.page(),
-        limit: LIMIT,
+        limit: this.limit,
       };
     },
     stream: ({ params }) => this.api.myRecords(params),

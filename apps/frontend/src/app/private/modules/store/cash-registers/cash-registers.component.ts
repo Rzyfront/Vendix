@@ -49,6 +49,7 @@ import { LocationsService } from '../inventory/services/locations.service';
 import { InventoryLocation } from '../inventory/interfaces';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
 import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 type CashRegistersTab = 'registers' | 'sessions' | 'closings';
 
@@ -531,9 +532,9 @@ export class CashRegistersComponent {
     );
   });
 
-  readonly sessions_page_size = SESSIONS_PAGE_SIZE;
+  readonly sessions_page_size = initialPageSize(SESSIONS_PAGE_SIZE);
   readonly session_total_pages = computed(() =>
-    Math.ceil(this.session_view().total / SESSIONS_PAGE_SIZE),
+    Math.ceil(this.session_view().total / this.sessions_page_size),
   );
   /** Con búsqueda, lo encontrado en la página; sin ella, el total del servidor. */
   readonly session_count = computed(() =>
@@ -1074,7 +1075,7 @@ export class CashRegistersComponent {
     this.loadSessionsInRange();
     this.is_loading_sessions.set(true);
     this.cash_register_service
-      .getSessionHistory({ limit: SESSIONS_PAGE_SIZE })
+      .getSessionHistory({ limit: this.sessions_page_size })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -1104,7 +1105,7 @@ export class CashRegistersComponent {
     this.is_loading_range.set(true);
     this.range_request = this.cash_register_service
       .getSessionHistory({
-        limit: SESSIONS_PAGE_SIZE,
+        limit: this.sessions_page_size,
         ...(page > 1 ? { page } : {}),
         ...range,
       })
@@ -1131,7 +1132,7 @@ export class CashRegistersComponent {
     this.closings_request = this.cash_register_service
       .getSessionHistory({
         status: 'closed',
-        limit: SESSIONS_PAGE_SIZE,
+        limit: this.sessions_page_size,
         ...(page > 1 ? { page } : {}),
         ...this.sessions_date_params(),
       })

@@ -33,6 +33,7 @@ import {
 import { StickyHeaderComponent } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/pqrs',
@@ -75,7 +76,7 @@ export class PqrListPageComponent {
   private readonly toastService = inject(ToastService);
   private readonly listUrl = inject(ListUrlStateService);
 
-  readonly query = signal<PqrQuery>({ page: 1, limit: 20 });
+  readonly query = signal<PqrQuery>({ page: 1, limit: initialPageSize(20) });
   readonly tickets = signal<Pqr[]>([]);
   readonly stats = signal<PqrStats | null>(null);
   readonly loading = signal(false);

@@ -72,7 +72,7 @@
               <dt class="text-text-secondary">Último test</dt>
               <dd class="font-medium text-text-primary">
                 @if (currentConfig()?.last_tested_at) {
-                  {{ currentConfig()?.last_tested_at | date: 'short' }}
+                  {{ currentConfig()?.last_tested_at | panelDate: 'short' }}
                   <span
                     class="ml-2 text-xs"
                     [class.text-green-600]="
@@ -97,7 +97,7 @@
               <dt class="text-text-secondary">Actualizado</dt>
               <dd class="font-medium text-text-primary">
                 {{
-                  (currentConfig()?.updated_at | date: 'short') || '—'
+                  (currentConfig()?.updated_at | panelDate: 'short') || '—'
                 }}
               </dd>
             </div>

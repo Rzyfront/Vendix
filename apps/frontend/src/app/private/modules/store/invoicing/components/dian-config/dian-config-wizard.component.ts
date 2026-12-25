@@ -31,7 +31,7 @@ import {
   nitFormatValidator,
 } from '../../../../../../shared/utils/dian-validators';
 import { nitDvValidator } from '../../../../../../shared/utils/nit.util';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { pollAsyncJob } from '../../../../../../core/utils/async-job-poll.util';
 import {
@@ -77,6 +77,7 @@ import {
   requirementsFor,
   type DianConfigurationType,
 } from '../../../../../../shared/components/dian';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Typed credentials form interface.
@@ -263,6 +264,7 @@ interface PersistedTestResult {
   selector: 'vendix-dian-config-wizard',
   standalone: true,
   imports: [
+    PanelDatePipe,
     RouterLink,
     NgClass,
     DatePipe,
@@ -1274,10 +1276,10 @@ interface PersistedTestResult {
                       </div>
                     }
                     @if (testSetResult()!.executed_at) {
-                      <div>Enviado: {{ testSetResult()!.executed_at | date:'dd/MM/yy HH:mm' }}</div>
+                      <div>Enviado: {{ testSetResult()!.executed_at | panelDate: 'dd/MM/yy HH:mm' }}</div>
                     }
                     @if (testSetResult()!.rechecked_at) {
-                      <div>Última consulta: {{ testSetResult()!.rechecked_at | date:'dd/MM/yy HH:mm' }}</div>
+                      <div>Última consulta: {{ testSetResult()!.rechecked_at | panelDate: 'dd/MM/yy HH:mm' }}</div>
                     }
                     @if (testSetResult()!.zip_key) {
                       <div>ZipKey: <span class="font-mono break-all">{{ testSetResult()!.zip_key }}</span></div>
@@ -2890,7 +2892,7 @@ export class DianConfigWizardComponent {
     },
     {
       key: 'created_at', label: 'Fecha y hora', align: 'right', priority: 1,
-      transform: (value) => value ? formatStoreDateTime(String(value), this.auditLogTimezone) || '—' : '—',
+      transform: (value) => value ? formatPanelDateTime(String(value), this.auditLogTimezone) || '—' : '—',
     },
   ];
 
@@ -2918,7 +2920,7 @@ export class DianConfigWizardComponent {
       },
       {
         key: 'created_at', label: 'Fecha y hora', icon: 'calendar',
-        transform: (value) => value ? formatStoreDateTime(String(value), this.auditLogTimezone) || '—' : '—',
+        transform: (value) => value ? formatPanelDateTime(String(value), this.auditLogTimezone) || '—' : '—',
       },
     ],
   };

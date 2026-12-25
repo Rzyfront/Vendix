@@ -30,6 +30,7 @@ import {
   OperatingScopeValue,
   OperatingScopeWizardService,
 } from './services/operating-scope.service';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 type OperatingScopeAuditLogRow = OperatingScopeAuditLogEntry & {
   changeLabel: string;
@@ -187,13 +188,13 @@ export class OperatingScopeComponent {
     try {
       const d = new Date(value);
       // Display in es-CO locale; backend stores UTC, browser converts to org/user TZ.
-      return d.toLocaleString('es-CO', {
+      return d.toLocaleString('es-CO', panelHour({
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     } catch {
       return formatDateOnlyUTC(value);
     }

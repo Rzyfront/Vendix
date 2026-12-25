@@ -27,6 +27,7 @@ import {
   DocumentsLibraryApiService,
   libraryErrorMessage,
 } from '../../services/documents-library-api.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const LIMIT = 20;
 const WINDOW_OPTIONS = [
@@ -164,7 +165,7 @@ export class DocumentsExpiringPageComponent implements OnInit {
   private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = LIMIT;
+  readonly limit = initialPageSize(LIMIT);
   readonly windowOptions = WINDOW_OPTIONS;
   readonly canManage = this.auth.isOwner() || this.auth.hasPermission('store:workflows:manage');
 
@@ -173,7 +174,7 @@ export class DocumentsExpiringPageComponent implements OnInit {
   readonly total = signal(0);
   readonly rows = signal<ExpiringRow[]>([]);
   readonly loading = signal(false);
-  readonly totalPages = computed(() => Math.ceil(this.total() / LIMIT) || 1);
+  readonly totalPages = computed(() => Math.ceil(this.total() / this.limit) || 1);
 
   readonly profileOpen = signal(false);
   readonly editing = signal<LibraryFile | null>(null);
@@ -185,7 +186,7 @@ export class DocumentsExpiringPageComponent implements OnInit {
       .pipe(
         tap(() => this.loading.set(true)),
         switchMap(() =>
-          this.api.expiring({ days: this.days(), page: this.page(), limit: LIMIT }).pipe(
+          this.api.expiring({ days: this.days(), page: this.page(), limit: this.limit }).pipe(
             catchError((error) => {
               this.loading.set(false);
               this.toast.error(libraryErrorMessage(error));

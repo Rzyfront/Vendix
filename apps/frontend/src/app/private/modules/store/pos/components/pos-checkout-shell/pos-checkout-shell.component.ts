@@ -130,6 +130,7 @@ import { PosSaleReplacementService } from '../../services/pos-sale-replacement.s
 import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosSellerCodeFieldComponent } from '../pos-seller-code-field/pos-seller-code-field.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Window after an auto-advance in which clicks on the section it just
@@ -1357,7 +1358,7 @@ export class PosCheckoutShellComponent {
       return {
         item,
         name: item.product.name,
-        when: [formatDateOnly(b.date), b.start_time ? `${b.start_time}${b.end_time ? '–' + b.end_time : ''}` : '']
+        when: [formatDateOnly(b.date), b.start_time ? `${panelClock(b.start_time)}${b.end_time ? '–' + panelClock(b.end_time) : ''}` : '']
           .filter(Boolean)
           .join(' · '),
         who,

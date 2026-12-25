@@ -1,5 +1,5 @@
 import { Component, computed, DestroyRef, inject, OnDestroy, OnInit, signal, viewChild } from '@angular/core';
-import { DatePipe, JsonPipe } from '@angular/common';
+import { JsonPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -25,11 +25,13 @@ import { QuotationProfileFormModalComponent } from '../../components/quotation-p
 import { QuotationProfile, QuotationProfileVersion } from '../../interfaces/quotation-profile.interface';
 import { QuotationProfilesService } from '../../services/quotation-profiles.service';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { initialPageSize, panelHour } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-quotation-profiles',
   standalone: true,
-  imports: [FormsModule, ReactiveFormsModule, DatePipe, JsonPipe, AlertBannerComponent, ButtonComponent, CardComponent, EmptyStateComponent, InputComponent, ListSearchBarComponent, ModalComponent, PaginationComponent, ResponsiveDataViewComponent, StatsComponent, QuotationProfileFormModalComponent],
+  imports: [PanelDatePipe, FormsModule, ReactiveFormsModule, JsonPipe, AlertBannerComponent, ButtonComponent, CardComponent, EmptyStateComponent, InputComponent, ListSearchBarComponent, ModalComponent, PaginationComponent, ResponsiveDataViewComponent, StatsComponent, QuotationProfileFormModalComponent],
   template: `
     <div class="w-full [&_button]:min-h-11 [&_button]:min-w-11 [&_input]:!text-base [&_select]:!text-base [&_select]:!min-h-11 [&_.inputsearch-wrapper]:!min-h-11">
       @if (canRead()) {
@@ -107,7 +109,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
     <app-modal [(isOpen)]="versionConfigOpen" title="Configuración guardada" subtitle="Valores registrados en esta versión del perfil." size="md" [dialog]="true">
       @if (selectedVersion(); as selected) {
         <div class="space-y-2">
-          <p class="text-sm text-text-secondary">Versión {{ selected.version }} · {{ selected.created_at | date:'medium' }}</p>
+          <p class="text-sm text-text-secondary">Versión {{ selected.version }} · {{ selected.created_at | panelDate: 'medium' }}</p>
           <pre class="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-background p-3 text-xs text-text-primary">{{ selected.config | json }}</pre>
         </div>
       }
@@ -131,7 +133,7 @@ export class QuotationProfilesComponent implements OnInit, OnDestroy {
   readonly state = signal('');
   readonly filterValues = signal<FilterValues>({ state: null });
   readonly filterConfigs: FilterConfig[] = [{ key: 'state', label: 'Estado', type: 'select', placeholder: 'Todos', options: [{ label: 'Todos', value: '' }, { label: 'Activos', value: 'active' }, { label: 'Inactivos', value: 'inactive' }] }];
-  readonly filters = signal({ page: 1, limit: 20 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(20) });
   readonly page = computed(() => this.filters().page);
   readonly limit = computed(() => this.filters().limit);
   readonly total = signal(0);
@@ -147,7 +149,7 @@ export class QuotationProfilesComponent implements OnInit, OnDestroy {
   readonly versions = signal<QuotationProfileVersion[]>([]);
   readonly versionsLoading = signal(false);
   readonly versionsError = signal('');
-  readonly versionsFilters = signal({ page: 1, limit: 20 });
+  readonly versionsFilters = signal({ page: 1, limit: initialPageSize(20) });
   readonly versionsPage = computed(() => this.versionsFilters().page);
   readonly versionsTotal = signal(0);
   readonly versionsLimit = computed(() => this.versionsFilters().limit);
@@ -175,14 +177,14 @@ export class QuotationProfilesComponent implements OnInit, OnDestroy {
   ];
   readonly versionColumns: TableColumn[] = [
     { key: 'version', label: 'Versión', sortable: true, priority: 1, transform: (value: number) => `Versión ${value}` },
-    { key: 'created_at', label: 'Fecha', priority: 1, transform: (value: string) => value ? new Date(value).toLocaleString('es-CO') : '—' },
+    { key: 'created_at', label: 'Fecha', priority: 1, transform: (value: string) => value ? new Date(value).toLocaleString('es-CO', panelHour()) : '—' },
   ];
 
   readonly versionCardConfig: ItemListCardConfig = {
     titleKey: 'version',
     titleTransform: (version: QuotationProfileVersion) => `Versión ${version.version}`,
     subtitleKey: 'created_at',
-    subtitleTransform: (version: QuotationProfileVersion) => version.created_at ? new Date(version.created_at).toLocaleString('es-CO') : 'Fecha no disponible',
+    subtitleTransform: (version: QuotationProfileVersion) => version.created_at ? new Date(version.created_at).toLocaleString('es-CO', panelHour()) : 'Fecha no disponible',
     detailKeys: [{ key: 'id', label: 'Detalle', icon: 'file-text', transform: () => 'Consulta la configuración completa desde la acción de la versión.' }],
   };
 

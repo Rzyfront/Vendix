@@ -2,7 +2,7 @@ import { Component, computed, inject, input, output, signal } from '@angular/cor
 import { IconComponent, ToastService } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { CrmAutomaticBadgeComponent } from '../../shared/crm-automatic-badge.component';
 import { CrmEmailsService } from '../crm-emails.service';
 import { CrmEmailAttachment, CrmMessage } from '../crm-inbox.interface';
@@ -248,7 +248,7 @@ export class EmailMessageCardComponent {
    */
   protected readonly time = computed(() => {
     const m = this.message();
-    return formatStoreDateTime(m.sent_at ?? m.created_at, this.settings.timezone());
+    return formatPanelDateTime(m.sent_at ?? m.created_at, this.settings.timezone());
   });
   protected readonly statusClass = computed(
     () => EMAIL_STATUS_TONE_CLASS[this.status().tone],

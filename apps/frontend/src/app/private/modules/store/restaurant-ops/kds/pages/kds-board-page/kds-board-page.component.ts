@@ -84,6 +84,7 @@ import {
 import { isDeliveryOnlyTicket, ticketDeliveryRank } from '../../utils/kds-item-progress.util';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 import { UpdateNoticeComponent } from '../../../../../../../shared/components/update-notice/update-notice.component';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * KDS Board — real-time kitchen display.
@@ -119,6 +120,7 @@ export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string 
   selector: 'app-kds-board-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     StickyHeaderComponent,
     IconComponent,

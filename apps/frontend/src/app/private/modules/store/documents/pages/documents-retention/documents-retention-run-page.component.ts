@@ -10,7 +10,7 @@ import {
   StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { formatFileSize, shortHash } from '../../../workflows/utils/workflow-labels.util';
 import { PurgeRunDetail } from '../../interfaces/document-library.interfaces';
@@ -155,7 +155,7 @@ export class DocumentsRetentionRunPageComponent implements OnInit {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   sizeText(bytes: number): string {

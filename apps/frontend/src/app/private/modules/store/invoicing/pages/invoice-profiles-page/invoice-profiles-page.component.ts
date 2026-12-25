@@ -45,6 +45,7 @@ import {
     selectProfileTemplatesError,
     selectProfileTemplatesLoading,
 } from '../../state/selectors/invoice-profile.selectors';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Qué plantilla DIAN se recomienda según la industria de la tienda.
@@ -1344,12 +1345,12 @@ export class InvoiceProfilesPageComponent {
         if (!iso) return '-';
         const date = new Date(iso);
         if (Number.isNaN(date.getTime())) return '-';
-        return date.toLocaleString('es-CO', {
+        return date.toLocaleString('es-CO', panelHour({
             day: '2-digit',
             month: '2-digit',
             year: 'numeric',
             hour: '2-digit',
             minute: '2-digit',
-        });
+        }));
     }
 }
