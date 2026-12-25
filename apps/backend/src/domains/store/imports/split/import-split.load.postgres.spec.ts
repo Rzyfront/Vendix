@@ -1,0 +1,369 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
+
+import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import type { TestingModule } from '@nestjs/testing';
+import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { InventoryCostingModule } from '../../inventory/shared/inventory-costing.module';
+import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
+import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
+import { ImportApplyLockService } from '../apply/import-apply-lock.service';
+import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/import-apply.providers';
+import { ImportApplyRepository } from '../apply/import-apply.repository';
+import { ImportApplyRunner } from '../apply/import-apply.runner';
+import { ImportSourceArchiveService } from '../archive/import-source-archive.service';
+import type { MovementKind } from '../contracts/imports-contract';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { ImportsController } from '../imports.controller';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { ImportApplyLauncher } from '../staging/import-apply-launcher';
+import { ImportRunViewService } from '../staging/import-run-view.service';
+import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
+import { ImportSplitService } from './import-split.service';
+
+/**
+ * u2-10 · las dos partes de «Dividir en 2 importaciones», cargadas de verdad
+ * (odd/tasks/importador-universal.md §12.1; D6, R8).
+ *
+ * Como dueño de una tienda con un archivo de más de 50.000 filas, quiero que
+ * al cargar sus dos partes quede lo mismo que si cupiera en una, para no
+ * revisar a mano si faltó inventario o se repitió un producto.
+ *
+ * Pasos en pantalla: Importar → Dividir en 2 → cargar la parte 1 → cargar la
+ * parte 2 → Productos e Inventario muestran todo una sola vez.
+ *
+ * The REAL graph over a disposable Postgres. Only the count that asks for the
+ * cut is a double: with it, a sheet of a few rows is divided like a big one.
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=postgresql://…/vendix_db_test \
+ *     npx jest --config jest.isolated.config.js --runInBand --runTestsByPath \
+ *     src/domains/store/imports/split/import-split.load.postgres.spec.ts
+ */
+
+interface SpecStore {
+  organization_id: number;
+  store_id: number;
+  user_id: number;
+}
+type Cells = (string | number)[];
+interface Sheet {
+  target: 'products' | 'inventory_adjustments';
+  movement: MovementKind;
+  fields: string[];
+  rows: Cells[];
+  /** File it comes in, when the import has several. */
+  file?: number;
+}
+
+const JOB = 'import-apply-u210';
+const migration = (name: string) =>
+  fs.readFileSync(path.resolve(__dirname, `../../../../../prisma/migrations/${name}/migration.sql`), 'utf8');
+/** Indexes that live only in the migrations. */
+const INDEXES: string[] = [
+  ...(migration('20270315090000_import_gateway_tables_v2').match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? []),
+  ...(migration('20270306090100_drop_legacy_org_unique_indexes').match(/CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_[^"]*number[^"]*"[^;]*;/g) ?? []),
+];
+const PERMISSIONS = [
+  'store:imports:use',
+  ...['products', 'inventory:adjustments'].flatMap((m) => [`store:${m}:create`, `store:${m}:update`]),
+];
+
+const TAG = `${process.pid}${Date.now().toString(36)}`;
+let sequence = 0;
+const uid = (): string => `${TAG}${++sequence}`;
+
+const productsSheet = (rows: Cells[]): Sheet => ({
+  target: 'products',
+  movement: 'create',
+  fields: ['name', 'sku', 'parent_sku', 'variant_size', 'base_price', 'cost_price'],
+  rows,
+});
+const stockSheet = (rows: Cells[]): Sheet => ({
+  target: 'inventory_adjustments',
+  movement: 'initial_stock',
+  fields: ['sku', 'quantity', 'unit_cost'],
+  rows,
+});
+
+// The parts load with O5 (50.000 rows per import).
+useImportScope();
+
+describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, cargadas (Postgres)', () => {
+  jest.setTimeout(180_000);
+
+  let app: TestingModule;
+  let prisma: StorePrismaService;
+  let validation: ImportStagingValidationService;
+  let runner: ImportApplyRunner;
+
+  const db = () => prisma.withoutScope() as any;
+  const inStore = <T>(store: SpecStore, fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated({ ...store, is_super_admin: false, is_owner: true, roles: ['owner'], permissions: PERMISSIONS } as any, fn);
+
+  async function createStore(label: string, options: { organization_id?: number; industries?: string[] } = {}): Promise<SpecStore> {
+    const tag = `${label}-${uid()}`.toLowerCase();
+    const org = options.organization_id
+      ? { id: options.organization_id }
+      : await db().organizations.create({ data: { name: `Org ${tag}`, slug: `org-${tag}`, email: `org-${tag}@harness.test` } });
+    const store = await db().stores.create({
+      data: { organization_id: org.id, name: `Store ${tag}`, slug: `store-${tag}`, tax_id: String(900_000_000 + (Date.now() % 9_000_000) + ++sequence), ...(options.industries ? { industries: options.industries } : {}) },
+    });
+    const user = await db().users.create({
+      data: { organization_id: org.id, username: `owner-${tag}`, email: `owner-${tag}@harness.test`, first_name: 'Dueño', last_name: label, password: 'not-a-real-hash' },
+    });
+    await db().store_users.create({ data: { store_id: store.id, user_id: user.id } });
+    await db().inventory_locations.create({
+      data: { organization_id: org.id, store_id: store.id, name: `Bodega ${tag}`, code: `B-${tag}`, type: 'store', is_active: true, is_default: true },
+    });
+    const out = { organization_id: org.id, store_id: store.id, user_id: user.id };
+    await inStore(out, () =>
+      new DefaultChartOfAccountsSeederService(app.get(GlobalPrismaService, { strict: false }), app.get(FiscalScopeService, { strict: false })).seed({
+        organization_id: org.id,
+        store_id: store.id,
+      }),
+    );
+    return out;
+  }
+
+  /** The file read and validated sheet by sheet, as «Revisar» shows it. */
+  async function review(store: SpecStore, sheets: Sheet[]): Promise<{ id: number; public_id: string; tables: bigint[] }> {
+    const tenant = { store_id: store.store_id, organization_id: store.organization_id };
+    const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
+    const sources = new Map<number, { id: number }>();
+    for (const file of new Set(sheets.map((s) => s.file ?? 0))) {
+      sources.set(
+        file,
+        await db().import_sources.create({
+          data: { ...tenant, run_id: run.id, file_name: `inventario-${file}.xlsx`, sha256: String(file).repeat(64), size_bytes: 1, storage_status: 'stored' },
+        }),
+      );
+    }
+    const tables: bigint[] = [];
+    for (const [index, sheet] of sheets.entries()) {
+      const key = `s${index + 1}`;
+      const source = sources.get(sheet.file ?? 0) as { id: number };
+      const table = await db().import_tables.create({
+        data: {
+          ...tenant,
+          run_id: run.id,
+          source_id: source.id,
+          table_key: key,
+          locator: `Hoja ${index + 1}`,
+          target_key: sheet.target,
+          movement: sheet.movement,
+          status: 'ready',
+          layout: 'grid',
+          row_ledger: { first_row: 2, last_row: sheet.rows.length + 1, discarded: [] },
+          column_map: sheet.fields.map((field, column_index) => ({
+            column_index,
+            header: field,
+            field,
+            ...(field === 'stock_quantity' ? { movement: 'initial_stock' } : {}),
+          })),
+        },
+      });
+      await db().import_staging_rows.createMany({
+        data: sheet.rows.map((cells, i) => ({
+          ...tenant,
+          run_id: run.id,
+          table_id: table.id,
+          row_ref: `${source.id}:${key}:${i + 2}`,
+          row_number: i + 2,
+          group_key: `${source.id}:${key}:${i + 2}`,
+          action: 'create',
+          status: 'valid',
+          data: {},
+          raw: { cells: cells.map(String) },
+        })),
+      });
+      await inStore(store, () => validation.revalidateTable(run, table.id));
+      tables.push(table.id);
+    }
+    return { id: run.id, public_id: run.public_id, tables };
+  }
+
+  type Run = Awaited<ReturnType<typeof review>>;
+  const current = (run: Run) => db().import_runs.findUniqueOrThrow({ where: { id: run.id } });
+  const see = (store: SpecStore, run: Run) =>
+    inStore(store, async () => app.get(ImportRunViewService, { strict: false }).view(await current(run)));
+  const rowsOf = (run: Run): Promise<any[]> =>
+    db().import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: [{ table_id: 'asc' }, { row_number: 'asc' }] });
+  /** «Importar», as the screen sends it: with the revision it shows. */
+  const confirm = (store: SpecStore, run: Run, revision: number) =>
+    inStore(store, () => app.get(ImportsController, { strict: false }).confirm(run.public_id, { revision } as any));
+
+  async function execute(store: SpecStore, run: Run): Promise<unknown> {
+    await db().import_runs.update({ where: { id: run.id }, data: { apply_job_id: JOB } });
+    const job: any = {
+      run_id: run.id,
+      public_id: run.public_id,
+      ...store,
+      roles: ['owner'],
+      permissions: PERMISSIONS,
+      request_id: `import-run-${run.public_id}`,
+      kind: 'confirm',
+      queued_attempts: 0,
+      enqueued_at: new Date().toISOString(),
+    };
+    return inStore(store, () => runner.execute(job, JOB));
+  }
+  const load = async (store: SpecStore, run: Run): Promise<void> => {
+    await confirm(store, run, (await current(run)).revision);
+    expect(await execute(store, run)).toBe('completed');
+  };
+
+  /** «Dividir en 2» at the end of the analysis, as if the file had 50.001 rows. */
+  async function divide(store: SpecStore, run: Run): Promise<[Run, Run]> {
+    const split = app.get(ImportSplitService, { strict: false });
+    const split_group_id = randomUUID();
+    await db().import_runs.update({ where: { id: run.id }, data: { status: 'analyzing', split_group_id, split_part: 1 } });
+    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
+    expect(await inStore(store, () => split.closeStructure({ id: run.id }))).toMatchObject({ kind: 'split' });
+    await db().import_runs.update({ where: { id: run.id }, data: { status: 'ready' } });
+    const other = await db().import_runs.findFirstOrThrow({ where: { split_group_id, split_part: 2 } });
+    const tables = await db().import_tables.findMany({ where: { run_id: other.id }, orderBy: { id: 'asc' } });
+    return [run, { id: other.id, public_id: other.public_id, tables: tables.map((t: any) => t.id) }];
+  }
+
+  const productsIn = (store: SpecStore): Promise<any[]> =>
+    db().products.findMany({
+      where: { store_id: store.store_id },
+      include: { product_variants: { orderBy: { sku: 'asc' } } },
+      orderBy: { sku: 'asc' },
+    });
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    ({ app } = await bulkImportApp([InventoryCostingModule]));
+    prisma = app.get(StorePrismaService, { strict: false });
+    validation = app.get(ImportStagingValidationService, { strict: false });
+    for (const sql of INDEXES) await db().$executeRawUnsafe(sql);
+  });
+
+  beforeEach(() => {
+    jest.spyOn(app.get(ImportSourceArchiveService, { strict: false }), 'secure').mockResolvedValue([]);
+    jest.spyOn(app.get(ImportApplyLauncher, { strict: false }), 'launch').mockResolvedValue(undefined as never);
+    runner = new ImportApplyRunner(
+      new ImportApplyRepository(),
+      new ImportApplyLockService(new FakeRedis() as any),
+      app.get(ImportTargetRegistry, { strict: false }),
+      new PrismaImportApplyTransactions(prisma),
+      new FixedPermissions('all'),
+      new ManualSignals(),
+      new SystemImportApplyClock(),
+    );
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+    await app?.close();
+  });
+
+  it('productos en la parte 1 y sus existencias en la 2: entra el inventario completo, con el costo del archivo, y dos «Importar» a la vez cargan una sola vez', async () => {
+    const a = await createStore('A');
+    const t = uid();
+    const run = await review(a, [
+      productsSheet([
+        [`Camisa ${t}`, `K-${t}`, '', '', 9_000, 4_000],
+        [`Camisa ${t}`, `K-${t}-M`, `K-${t}`, 'M', 9_000, 6_000],
+        [`Camisa ${t}`, `K-${t}-S`, `K-${t}`, 'S', 9_000, 5_000],
+        [`Gorra ${t}`, `G-${t}`, '', '', 9_000, 2_000],
+      ]),
+      stockSheet([[`G-${t}`, 7, ''], [`K-${t}-S`, 3, ''], [`K-${t}-M`, 2, '']]),
+    ]);
+    const [part1, part2] = await divide(a, run);
+    expect((await rowsOf(part1)).map((r) => r.data.sku)).toEqual([`K-${t}`, `K-${t}-M`, `K-${t}-S`, `G-${t}`]);
+    expect(await rowsOf(part2)).toHaveLength(3);
+    // 7 × 2.000 + 3 × 5.000 + 2 × 6.000, although the products are in the other part.
+    const entry = { applies: true, entries_count: 3, total: '41000.00', without_cost: 0 };
+    expect((await see(a, part2)).stock_entry).toMatchObject(entry);
+
+    await expect(confirm(a, part2, (await current(part2)).revision)).rejects.toMatchObject({ errorCode: 'IMPORT_SPLIT_ORDER' });
+    await load(a, part1);
+
+    const revalidate = jest.spyOn(validation, 'revalidateTable');
+    const { revision } = await current(part2);
+    const answers = await Promise.allSettled([confirm(a, part2, revision), confirm(a, part2, revision)]);
+    expect(answers.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = answers.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason.getStatus()).toBe(409);
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    expect((await rowsOf(part2)).map((r) => [r.action, r.status, r.errors ?? []])).toEqual(Array(3).fill(['create', 'valid', []]));
+    expect((await see(a, part2)).stock_entry).toMatchObject(entry);
+    expect(await execute(a, part2)).toBe('completed');
+
+    const [cap, shirt] = await productsIn(a);
+    expect([cap.sku, shirt.sku]).toEqual([`G-${t}`, `K-${t}`]);
+    expect(shirt.product_variants.map((v: any) => [v.sku, Number(v.cost_price)])).toEqual([[`K-${t}-M`, 6_000], [`K-${t}-S`, 5_000]]);
+    const levels = await db().stock_levels.findMany({ where: { product_id: { in: [cap.id, shirt.id] }, quantity_on_hand: { gt: 0 } } });
+    const sold = new Map(levels.map((l: any) => [l.product_variant_id ?? `p${l.product_id}`, Number(l.quantity_on_hand)]));
+    expect(sold).toEqual(new Map<unknown, number>([[`p${cap.id}`, 7], [shirt.product_variants[0].id, 2], [shirt.product_variants[1].id, 3]]));
+    expect((await see(a, part2)).stock_entry).toMatchObject({ ...entry, created: 3, missing: 0 });
+    const entries = await db().accounting_entries.findMany({ where: { organization_id: a.organization_id, source_type: 'inventory.adjusted' } });
+    expect(entries.reduce((sum: number, e: any) => sum + Number(e.total_debit), 0)).toBeCloseTo(41_000, 2);
+  });
+
+  it('dos hojas de productos: las variantes de la segunda quedan en el producto que creó la parte 1, sin repetirlo', async () => {
+    const a = await createStore('A');
+    const t = uid();
+    const heads = ['A', 'B', 'C'].map((n): Cells => [`Bota ${n} ${t}`, `${n}-${t}`, '', '', 9_000, 4_000]);
+    const sizes = ['A', 'B', 'C'].map((n): Cells => [`Bota ${n} ${t}`, `${n}-${t}-38`, `${n}-${t}`, '38', 9_000, 4_500, 2]);
+    const sizesSheet = { ...productsSheet(sizes), fields: [...productsSheet([]).fields, 'stock_quantity'] };
+    const [part1, part2] = await divide(a, await review(a, [productsSheet(heads), sizesSheet]));
+    expect(await rowsOf(part1)).toHaveLength(3);
+    expect((await rowsOf(part2)).map((r) => r.data.parent_sku)).toEqual(heads.map((h) => h[1]));
+
+    await load(a, part1);
+    await load(a, part2);
+    const saved = await productsIn(a);
+    expect(saved.map((p) => [p.sku, p.product_variants.map((v: any) => [v.sku, Number(v.cost_price)])])).toEqual(heads.map((h) => [h[1], [[`${h[1]}-38`, 4_500]]]));
+    const levels = await db().stock_levels.findMany({ where: { product_id: { in: saved.map((p) => p.id) }, quantity_on_hand: { gt: 0 } } });
+    expect(levels.map((l: any) => [l.product_variant_id, Number(l.quantity_on_hand)]).sort()).toEqual(saved.map((p) => [p.product_variants[0].id, 2]).sort());
+    const outcomes = await db().import_row_outcomes.findMany({ where: { run_id: part2.id } });
+    expect(outcomes.map((o: any) => o.outcome)).toEqual(['created', 'created', 'created']);
+  });
+
+  it('una hoja que mezcla SKU padre y nombres repetidos se agrupa en cada parte como en la hoja entera', async () => {
+    const a = await createStore('A');
+    const t = uid();
+    const rows = (t: string): Cells[] => [
+      [`Bota ${t}`, `P-${t}`, '', '', 9_000, 4_000],
+      [`Bota ${t}`, `P-${t}-38`, `P-${t}`, '38', 9_000, 4_000],
+      [`Camisa ${t}`, `A1-${t}`, '', 'M', 9_000, 4_000],
+      [`Camisa ${t}`, `B7-${t}`, '', 'L', 9_000, 4_000],
+      [`Camisa ${t}`, `C9-${t}`, '', 'S', 9_000, 4_000],
+      [`Gorra ${t}`, `G1-${t}`, '', '', 9_000, 4_000],
+    ];
+    const run = await review(a, [productsSheet(rows(t))]);
+    const whole = (await rowsOf(run)).map((r) => [r.data.sku, r.action, r.status]);
+    const [part1, part2] = await divide(a, run);
+    // The only parent SKU stays in part 1.
+    expect((await rowsOf(part2)).map((r) => r.data.sku)).toEqual([`B7-${t}`, `C9-${t}`, `G1-${t}`]);
+    for (const part of [part1, part2]) {
+      for (const table of part.tables) await inStore(a, async () => validation.revalidateTable(await current(part), table));
+    }
+    expect([...(await rowsOf(part1)), ...(await rowsOf(part2))].map((r) => [r.data.sku, r.action, r.status])).toEqual(whole);
+
+    await load(a, part1);
+    await load(a, part2);
+    const saved = await productsIn(a);
+    // The same sheet in one import, in another store: same products, each with its variants.
+    const b = await createStore('B');
+    const undivided = await review(b, [productsSheet(rows(t))]);
+    await load(b, undivided);
+    const tree = (list: any[]) => list.map((p) => [p.sku, p.product_variants.map((v: any) => v.sku)]);
+    expect(tree(saved)).toEqual(tree(await productsIn(b)));
+    expect(tree(saved)).toContainEqual([`P-${t}`, [`P-${t}-38`]]);
+    // The repeated names were never joined: each row still loads, or fails, on its own.
+    expect((await rowsOf(part2)).map((r) => r.group_key)).toEqual([...new Set((await rowsOf(part2)).map((r) => r.row_ref))]);
+  });
+});

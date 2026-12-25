@@ -224,6 +224,10 @@ describe('row_limit · «Dividir» solo se ofrece con la entrega que carga 50.00
       expect(error.getResponse().details).toMatchObject({ reason: 'split_off' });
       expect(h.prisma.import_runs.updateMany).not.toHaveBeenCalled();
       expect(h.lifecycle.analyze).not.toHaveBeenCalled();
+      // Nor is a file read to count it.
+      const s3 = { downloadFile: jest.fn() };
+      await unitHarness({ sources: [{ row_count_estimate: null }], s3 }).service.assertAnalyzeRowLimit(PUBLIC_ID);
+      expect(s3.downloadFile).not.toHaveBeenCalled();
     });
   });
 });
@@ -257,7 +261,7 @@ function unitHarness(
   opts: {
     run?: any;
     rows?: number;
-    sources?: { id?: number; origin_ref?: string; storage_status?: string; row_count_estimate: number | null }[];
+    sources?: { id?: number; origin_ref?: string; storage_status?: string; row_count_estimate: number | null; s3_key?: string; sha256?: string; file_name?: string; mime?: string }[];
     previous?: any;
     /** The other part, already created. */
     sibling?: any;
@@ -266,6 +270,7 @@ function unitHarness(
     errorIds?: bigint[][];
     tables?: any[];
     decisions?: any[];
+    s3?: any;
   } = {},
 ) {
   const run = runRecord(opts.run);
@@ -293,12 +298,14 @@ function unitHarness(
   const access = {
     authored: jest.fn(async () => run),
     assertNoEditInFlight: jest.fn(),
+    edit: jest.fn(async (r: any, revision: number, change: (bumped: any) => Promise<unknown>) => change({ ...r, revision: revision + 1 })),
   };
   const lifecycle = { analyze: jest.fn(async () => ({ revision: run.revision + 1, status: 'analyzing' })) };
   const decisions = {
     list: jest.fn(async () => opts.decisions ?? []),
     ensure: jest.fn(),
     obsolete: jest.fn(),
+    settle: jest.fn(),
   };
   const validation = { revalidateTable: jest.fn(async () => undefined) };
   const registry = { has: jest.fn(() => true), get: jest.fn(), loadOrder: jest.fn((k: string[]) => k) };
@@ -310,7 +317,9 @@ function unitHarness(
     validation as any,
     registry as any,
     {} as any,
+    opts.s3,
   );
+  (service as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
   return { service, prisma, access, lifecycle, decisions, validation, run };
 }
 
@@ -423,6 +432,17 @@ describe('ImportSplitService · estados de «Dividir» y del análisis', () => {
     expect(h.lifecycle.analyze).not.toHaveBeenCalled();
   });
 
+  it('un archivo que nadie contó y no se puede leer no frena «Analizar»; en ready no se lee nada', async () => {
+    const s3 = { downloadFile: jest.fn(async () => { throw new Error('S3 caído'); }) };
+    const sources = [{ row_count_estimate: null, s3_key: 'k', sha256: 'x', file_name: 'productos.csv', mime: 'text/csv' }];
+    const h = unitHarness({ sources, s3 });
+    await expect(h.service.assertAnalyzeRowLimit(PUBLIC_ID)).resolves.toBeUndefined();
+    expect(s3.downloadFile).toHaveBeenCalledTimes(1);
+    expect(h.prisma.import_sources.updateMany).not.toHaveBeenCalled();
+    await unitHarness({ sources, s3, run: { status: 'ready' } }).service.assertAnalyzeRowLimit(PUBLIC_ID);
+    expect(s3.downloadFile).toHaveBeenCalledTimes(1);
+  });
+
   it('analyze dentro del tope o con «Dividir» pedido pasa', async () => {
     await expect(unitHarness({ rows: 40_000 }).service.assertAnalyzeRowLimit(PUBLIC_ID)).resolves.toBeUndefined();
     await expect(
@@ -451,9 +471,11 @@ describe('ImportSplitService · orden de carga (IMPORT_SPLIT_ORDER)', () => {
 
   it('con la parte 1 completed pasa y resuelve otra vez las relaciones de la parte contra la base', async () => {
     const h = unitHarness({ run: part2, previous: { public_id: 'p1', number: 4, status: 'completed' }, tables });
-    await expect(h.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBeUndefined();
+    // As an edit: under its lease, and with the revision left to confirm.
+    await expect(h.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBe(1);
+    expect(h.access.edit).toHaveBeenCalledTimes(1);
     expect(h.validation.revalidateTable).toHaveBeenCalledTimes(1);
-    expect(h.validation.revalidateTable).toHaveBeenCalledWith(h.run, 101n);
+    expect(h.validation.revalidateTable).toHaveBeenCalledWith({ ...h.run, revision: 1 }, 101n);
   });
 
   it('un segundo «Importar» no resuelve otra vez lo mismo; si la parte 1 cambia (se deshizo), sí', async () => {
@@ -463,14 +485,14 @@ describe('ImportSplitService · orden de carga (IMPORT_SPLIT_ORDER)', () => {
     await expect(same.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBeUndefined();
     expect(same.validation.revalidateTable).not.toHaveBeenCalled();
     const undone = unitHarness({ run: { ...part2, context }, previous: { ...previous, status: 'reverted' }, tables });
-    await expect(undone.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBeUndefined();
+    await expect(undone.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBe(1);
     expect(undone.validation.revalidateTable).toHaveBeenCalledTimes(1);
   });
 
   it('si la parte 1 se canceló o venció, la parte 2 se confirma igual', async () => {
     for (const status of ['cancelled', 'expired', 'reverted', 'partial', 'partially_reverted', 'failed']) {
       const h = unitHarness({ run: part2, previous: { public_id: 'p1', number: 4, status }, tables });
-      await expect(h.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBeUndefined();
+      await expect(h.service.assertConfirmOrder(PUBLIC_ID)).resolves.toBe(1);
     }
   });
 
@@ -484,8 +506,8 @@ describe('ImportSplitService · orden de carga (IMPORT_SPLIT_ORDER)', () => {
     const error = await rejectsWith(h.service.assertConfirmOrder(PUBLIC_ID), 'IMPORT_RUN_REVISION_CONFLICT');
     expect(error.getResponse().message).toContain('3 filas quedaron con error');
     expect(h.prisma.import_runs.updateMany).toHaveBeenCalledWith({
-      where: { id: 10, revision: 0, status: 'ready' },
-      data: { revision: 1, context: { split_relations: 'completed:' } },
+      where: { id: 10, revision: 1, status: 'ready' },
+      data: { context: { split_relations: 'completed:' } },
     });
   });
 
@@ -514,7 +536,7 @@ describe('ImportSplitController y guardas en ImportsController', () => {
 
   it('ImportsController.confirm y analyze delegan las guardas de split antes del ciclo de vida', async () => {
     const split = {
-      assertConfirmOrder: jest.fn(async () => undefined),
+      assertConfirmOrder: jest.fn(async (): Promise<number | undefined> => undefined),
       assertAnalyzeRowLimit: jest.fn(async () => undefined),
       assertFilesEditable: jest.fn(async () => {
         throw new Error('divided');
@@ -541,6 +563,10 @@ describe('ImportSplitController y guardas en ImportsController', () => {
     await controller.confirm(PUBLIC_ID, { revision: 2 } as any);
     expect(split.assertConfirmOrder).toHaveBeenCalledWith(PUBLIC_ID, 2);
     expect(lifecycle.confirm).toHaveBeenCalledWith(PUBLIC_ID, { revision: 2 });
+    // Its relations were resolved again: the revision the person saw moved with them.
+    split.assertConfirmOrder.mockResolvedValueOnce(3);
+    await controller.confirm(PUBLIC_ID, { revision: 2, skip_invalid: true } as any);
+    expect(lifecycle.confirm).toHaveBeenLastCalledWith(PUBLIC_ID, { revision: 3, skip_invalid: true });
 
     await controller.analyze(PUBLIC_ID, { revision: 0 } as any);
     expect(split.assertAnalyzeRowLimit).toHaveBeenCalledWith(PUBLIC_ID);
@@ -786,7 +812,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
 
       // The analysis is not repeated: closing stage 5 again finds the sibling.
       const again = await service.closeStructure({ id: a.id });
-      expect(again).toMatchObject({ kind: 'split', row_limit: { can_split: true } });
+      expect(again).toMatchObject({ kind: 'split', row_limit: { rows: 73_412, can_split: true } });
       expect(await h.tx.import_runs.count({ where: { split_group_id: GROUP, store_id: a.store_id } })).toBe(2);
     });
   });
@@ -928,6 +954,23 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       expect(one.total.outcomes.discarded).toBe(5);
       expect(two.total.outcomes.discarded ?? 0).toBe(0);
       expect(two.total.received).toBe(sibling.row_count);
+    });
+  });
+
+  it('una fila que repite a otra del archivo se queda en la parte de la que vale, y su grupo no cambia', async () => {
+    await withTwoStores(async (h) => {
+      const { service } = pgService(h);
+      const a = await analyzingRun(h);
+      await stage(h, a, a.table_id, 51_000);
+      const where = { run_id: a.id, store_id: a.store_id };
+      // «Quedarme con la última»: the first row repeats the last one, at the other end of the sheet.
+      await h.tx.import_staging_rows.updateMany({ where: { ...where, row_number: { in: [1, 51_000] } }, data: { match_key: 'sku-1' } });
+      await h.tx.import_staging_rows.updateMany({ where: { ...where, row_number: 1 }, data: { action: 'skip', data: { ref: 'copia' } } });
+      await expect(service.closeStructure({ id: a.id })).resolves.toMatchObject({ kind: 'split' });
+      const pair = (await h.tx.import_staging_rows.findMany({ where: { store_id: a.store_id, match_key: 'sku-1' }, orderBy: { row_number: 'asc' } })) as any[];
+      expect(pair.map((r) => r.row_number)).toEqual([1, 51_000]);
+      expect(pair[0].run_id).toBe(pair[1].run_id);
+      expect(pair[0].group_key).toBe('copia');
     });
   });
 
@@ -1123,6 +1166,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       const access = {
         authored: async () => h.tx.import_runs.findFirst({ where: { id: b.id, store_id: b.store_id } }),
         assertNoEditInFlight: () => undefined,
+        edit: async (run: any, _revision: number, change: (bumped: any) => Promise<unknown>) => change(run),
       };
       const service = new ImportSplitService(prisma, access as any, { analyze: jest.fn() } as any, decisions, validation, registry as any, new ImportApplyRepository());
 
@@ -1131,7 +1175,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
 
       // Part 1 completed → passes and resolves SKU-P1-001 to part1ProductId (update, no duplicate); ignores Store B's SKU.
       await h.tx.import_runs.updateMany({ where: { id: a.id, store_id: a.store_id }, data: { status: 'completed' } });
-      await expect(service.assertConfirmOrder(b.public_id)).resolves.toBeUndefined();
+      await expect(service.assertConfirmOrder(b.public_id)).resolves.toBe(0);
 
       const resolved = (await h.tx.import_staging_rows.findMany({
         where: { run_id: b.id, store_id: b.store_id },
