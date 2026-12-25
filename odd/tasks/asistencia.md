@@ -61,6 +61,8 @@ Pasos y criterios visibles:
 
 **Cierre automático.** Salida = la menor entre entrada + horas configuradas y fin de la jornada. Se guarda esa hora, no la del proceso.
 
+**Resultado de una entrada (T101).** Lo decide el servidor (`judge` en `attendance-rules.ts`) y lo muestran igual la ventana, «Mi asistencia», «Quién está ahora», el reporte y el Excel: `on_time` y `late` solo si la entrada se comparó con una hora; si no, `unscored` con `unscored_reason` (`excluded`, `not_workday`, `activated_late`, `partial_day`, `new_person`, `not_listed`) y `unscored_note` listo para leer. El motivo se calcula al leer: no se guarda ni cambia lo registrado.
+
 **Renovación y ausencias.** Al terminar una jornada laboral se crea la ausencia de quien debía marcar y no marcó. Al llegar la hora de entrada se anota quiénes debían marcar (`roster_user_ids`) y solo a ellos se les juzga el día. Por eso no queda tarde ni ausente quien después recibe el rol, se agrega a la lista o deja de estar excluido. Tampoco se juzga el día en que se activa la función, o se cambia la hora de entrada, cuando esa hora ya pasó. En una tienda inactiva no hay ausencias.
 
 **Quién aplica las reglas.** Un proceso cada 5 minutos, y además cada consulta o marca. El resultado es el mismo sin importar cuántas veces ni quién lo ejecute.
@@ -73,7 +75,7 @@ Pasos y criterios visibles:
 
 **Quién marca.** En orden: excluida en la fecha, no; agregada como persona, sí; con rol de dueño, solo si ese rol está en la lista; con un rol de la lista, sí. Nunca clientes ni soporte de Vendix. Quien sale de la lista con la entrada abierta todavía puede marcar su salida.
 
-**Cambio de reglas.** Aplica a la jornada en curso si sigue abierta con las reglas nuevas; si no, a la siguiente. Apagar no cierra a nadie de golpe: las sesiones se cierran a su hora, sin ausencias ese día. Una corrección usa la hora de entrada y la tolerancia que regían ese día.
+**Cambio de reglas.** Aplica a la jornada en curso si sigue abierta con las reglas nuevas; si no, a la siguiente. Apagar no cierra a nadie de golpe: las sesiones se cierran a su hora, sin ausencias ese día salvo que la entrada ya estuviera cerrada. Una corrección usa la hora de entrada y la tolerancia que regían ese día. Pasada la hora de entrada, la tolerancia nueva vale desde la jornada siguiente. Si después de esa hora cambia la hora de entrada o el día laboral, o se apaga y se vuelve a encender, a quien falta por marcar no se le juzga ese día; quien ya marcó conserva su resultado y, si ya se cerró la entrada, también las ausencias. Si la hora guardada ya había pasado al ponerla y se corrige a una que aún no llega, el día se califica con la corregida.
 
 ## Permisos
 
@@ -120,7 +122,7 @@ Base `/api/store/attendance`. La tienda sale del token; ningún cuerpo acepta `s
   "timezone": "America/Bogota",  // con ella se muestran y corrigen las horas; también en live y meta de records
   "next_change_at": "…",          // cuándo volver a consultar
   "workday": { "work_date": "2027-05-03", "expected_start_at": "…", "mark_from_at": "…", "mark_until_at": "…", "ends_at": "…" },
-  "record": { "id": 1, "check_in_at": "…", "check_out_at": null, "auto_close_at": "…", "late_minutes": 0 },
+  "record": { "id": 1, "check_in_at": "…", "check_out_at": null, "auto_close_at": "…", "late_minutes": 0, "status": "on_time", "unscored_reason": null, "unscored_note": null },
   "place": { "label": "…", "latitude": 4.6, "longitude": -74.0, "radius_m": 100, "max_accuracy_m": 100 }
 }
 ```
@@ -130,7 +132,7 @@ Pedir GPS por iniciativa de la app solo con `can_check_in`; con `can_check_out`,
 Posición: `{ latitude, longitude, accuracy_m, age_ms?, client_time?, is_mock? }`. `age_ms` = `Date.now() - position.timestamp`.
 Respuesta de marcar: `{ already_marked, status }`, con `status` igual a `me/status`.
 
-Fila de reporte: `{ record_id, work_date, user_id, user_name, status, check_in_at, check_out_at, worked_minutes, late_minutes, is_open, automatic_check_out, corrected }`; `status`: `on_time | late | absent | pending | unscored`. `record_id` vacío: aún no marca hoy.
+Fila de reporte: `{ record_id, work_date, user_id, user_name, status, check_in_at, check_out_at, worked_minutes, late_minutes, unscored_reason, unscored_note, is_open, automatic_check_out, corrected }`; `status`: `on_time | late | absent | pending | unscored`. `record_id` vacío: aún no marca hoy.
 Filtro `status`: los anteriores más `open`, `automatic` y `corrected`. `GET records` agrega `meta.summary` `{ total, late, absent, worked_minutes }`, los mismos totales del Excel.
 
 Corrección: `{ user_id, work_date, check_in?, check_out?, reason }`, con horas `YYYY-MM-DDTHH:mm` de la tienda.
@@ -161,3 +163,5 @@ Errores: `ATTENDANCE_DISABLED_001`, `ATTENDANCE_NOT_REQUIRED_001`, `ATTENDANCE_C
 - Decisión (T49): una tienda suspendida por suscripción no ofrece marcar ni acumula ausencias; los domiciliarios que solo usan la app de reparto quedan por fuera.
 - L4 (2026-12-24). Parte 2, pantallas, y pendientes M1 a M5 de la revisión del PR #2134. Un día cubierto por una exclusión sale «Sin evaluar» y conserva la marca. El aviso pasa a la versión 2.
 - La ventana espera a `UnsavedWorkService`: no aparece sobre un cobro, un formulario ni otra ventana a medias.
+
+- L5 (2026-12-25). T101: la ventana decía «A tiempo» en un día sin calificar. El resultado y su motivo salen del servidor, el retraso largo se lee en horas y un cambio de reglas a mitad del día ya no deja a nadie «A tiempo».
