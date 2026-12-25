@@ -12,6 +12,7 @@ import {
   resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
 import type { Prisma } from '@prisma/client';
+import { claimEffectStep } from '../utils/route-effects.util';
 import { stopPaymentLines } from '../utils/stop-payment-breakdown';
 import type { DispatchCodPaymentResult } from '../../orders/order-flow/order-flow.service';
 
@@ -66,6 +67,8 @@ interface WithholdingInput {
   net_amount: number;
   breakdown: { retefuente?: number; reteiva?: number; reteica?: number };
   user_id: number | undefined;
+  /** Note of the settle where these rows are marked as saved. */
+  history_id?: number;
 }
 
 /**
@@ -369,6 +372,10 @@ export class CashSettlementService {
       cashMovementHandled?: boolean;
       /** Resolve only when every listener has finished (quick close). */
       awaitListeners?: boolean;
+      /** Receives the running listeners, to know when they finished. */
+      track?: (work: unknown) => void;
+      /** Sent again after a restart: listeners first look for what they did. */
+      replayed?: boolean;
     } = {},
   ) {
     // Resolve organization_id from store if missing
@@ -483,9 +490,12 @@ export class CashSettlementService {
       ...(accountingOrderId != null
         ? { accounting_order_id: accountingOrderId }
         : {}),
+      ...(options.replayed ? { replayed: true } : {}),
     };
     if (options.awaitListeners) {
       await this.eventEmitter.emitAsync('payment.received', payload);
+    } else if (options.track && typeof this.eventEmitter.emitAsync === 'function') {
+      options.track(this.eventEmitter.emitAsync('payment.received', payload));
     } else {
       this.eventEmitter.emit('payment.received', payload);
     }
@@ -551,6 +561,7 @@ export class CashSettlementService {
       'reteica',
     ];
     const created: Array<{ id: number; withholding_type: string; amount: number }> = [];
+    const rows: Prisma.withholding_calculationsUncheckedCreateInput[] = [];
 
     for (const type of types) {
       const amount = Number(input.breakdown?.[type] || 0);
@@ -572,24 +583,44 @@ export class CashSettlementService {
         continue;
       }
 
-      const row = await this.prisma.withholding_calculations.create({
-        data: {
-          organization_id,
-          store_id: input.store_id,
-          customer_id: input.customer_id,
-          ...(input.order_id != null ? { order_id: input.order_id } : {}),
-          concept_id: concept.id,
-          role: 'suffered',
-          counterparty_type: 'customer',
-          withholding_type: type,
-          base_amount: base,
-          withholding_rate: amount / base,
-          withholding_amount: amount,
-          uvt_value_used: 0,
-          year,
-        },
+      rows.push({
+        organization_id,
+        store_id: input.store_id,
+        customer_id: input.customer_id,
+        ...(input.order_id != null ? { order_id: input.order_id } : {}),
+        concept_id: concept.id,
+        role: 'suffered',
+        counterparty_type: 'customer',
+        withholding_type: type,
+        base_amount: base,
+        withholding_rate: amount / base,
+        withholding_amount: amount,
+        uvt_value_used: 0,
+        year,
       });
-      created.push({ id: row.id, withholding_type: type, amount });
+    }
+
+    const write = async (
+      client: Pick<Prisma.TransactionClient, 'withholding_calculations'>,
+    ) => {
+      for (const data of rows) {
+        const row = await client.withholding_calculations.create({ data });
+        created.push({
+          id: row.id,
+          withholding_type: String(data.withholding_type),
+          amount: Number(data.withholding_amount),
+        });
+      }
+    };
+    const { history_id } = input;
+    if (rows.length > 0 && history_id != null) {
+      // The rows and the note that they exist are saved together: finishing the
+      // settle after a restart does not repeat them.
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        if (await claimEffectStep(tx, history_id, 'withholding')) await write(tx);
+      });
+    } else {
+      await write(this.prisma);
     }
 
     if (created.length) {

@@ -279,6 +279,7 @@ import type { OrderEventSource } from '../order-history/order-history.types';
 import {
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
+  readRecognizedSale,
   withRecognizedSale,
   type PaymentReceivedSaleFields,
 } from '../../payments/utils/payment-sale-share.util';
@@ -9746,6 +9747,13 @@ export class OrderFlowService {
      * Lo que ellas devolvieron no cambia la venta que asienta este pago.
      */
     laterPartialStopIds?: number[];
+    /** Recibe los listeners en curso, para saber cuándo terminaron. */
+    track?: (work: unknown) => void;
+    /**
+     * QUI-1376 — el servidor se reinició antes de terminar: si el pago ya está,
+     * se repite lo que sigue a guardarlo y se devuelve completo.
+     */
+    resume?: boolean;
   }): Promise<DispatchCodPaymentResult | null> {
     // 1. Resolve the REAL COD order id from the dispatch note (store-scoped).
     const dispatchNote = await this.prisma.dispatch_notes.findFirst({
@@ -9767,6 +9775,9 @@ export class OrderFlowService {
       where: { gateway_reference: input.correlationKey },
       select: { id: true },
     });
+    if (existing && input.resume) {
+      return this.resumeDispatchCodPayment(existing.id, orderId, input);
+    }
     if (existing) {
       this.logger.debug(
         `[applyDispatchCodPayment] Payment already registered for ${input.correlationKey} (payment #${existing.id}) — NO-OP`,
@@ -9895,6 +9906,10 @@ export class OrderFlowService {
         stop_id: input.stopId ?? null,
         payment_method: paymentMethod,
         collected_amount: input.amount,
+        // De contado va en `withheld_amount`; a crédito solo queda aquí.
+        ...(isCreditSale && withholdingApplied > 0
+          ? { withholding_applied: withholdingApplied }
+          : {}),
       };
       const storePaymentMethodId =
         input.stopId != null
@@ -10001,50 +10016,11 @@ export class OrderFlowService {
     }
     const { applied, withholdingApplied, newRemaining, sale } = settled;
 
-    // Post-commit: the AR listener applies the payment to the order's
-    // receivable (same event `registerCreditPayment` emits). Idempotent per
-    // correlation key because we returned early above on a retry.
-    if (isCreditOrder) {
-      this.eventEmitter.emit('installment_payment.received', {
-        credit_id: order.id,
-        installment_id: 0,
-        payment_id: settled.paymentId,
-        amount: applied,
-        store_id: input.storeId,
-        organization_id: order.stores?.organization_id ?? null,
-        credit_number: order.order_number,
-        installment_number: 0,
-        customer_id: order.customer_id,
-        order_id: order.id,
-        user_id: RequestContextService.getUserId(),
-        // Withholding settled with this collection (route stop). Consumed by
-        // the AR listener (AR drops by amount + W) and the accounting listener
-        // (extra DR retención / CR CxC entry). Omitted when W = 0.
-        ...(withholdingApplied > 0
-          ? {
-              withholding_amount: withholdingApplied,
-              withholding_breakdown: this.scaleWithholdingBreakdown(
-                input.withholdingBreakdown,
-                withholdingApplied,
-              ),
-            }
-          : {}),
-      });
-    }
-
-    // QUI-1328 — de contado nadie más avisa que bajó el saldo: el listado de
-    // órdenes lo relee. A crédito ya salió `installment_payment.received`.
-    if (!isCreditOrder) {
-      this.eventEmitter?.emit?.(ORDER_BALANCE_CHANGED_EVENT, {
-        store_id: input.storeId,
-        order_id: order.id,
-      });
-    }
-
-    // cod-auto-invoicing S2 — recaudo de contado de una orden ya entregada.
-    if (!isCreditOrder && newRemaining <= 0) {
-      await this.emitDeliveredOrderInvoiceIfReady(order.id, 'dispatch_cod_payment');
-    }
+    await this.announceDispatchCodPayment(
+      order,
+      { id: settled.paymentId, applied, withholdingApplied, newRemaining },
+      input,
+    );
 
     this.logger.log(
       `[applyDispatchCodPayment] COD order #${order.id} settled via ${input.correlationKey}: applied=${applied} remaining=${
@@ -10059,6 +10035,148 @@ export class OrderFlowService {
       amount: applied,
       withheld: withholdingApplied,
       sale,
+    };
+  }
+
+  /** Lo que sigue a guardar un recaudo de despacho: cartera, saldo y factura. */
+  private async announceDispatchCodPayment(
+    order: {
+      id: number;
+      order_number: string;
+      customer_id: number | null;
+      payment_form: string | null;
+      stores: { organization_id: number } | null;
+    },
+    payment: {
+      id: number;
+      applied: number;
+      withholdingApplied: number;
+      newRemaining: number;
+    },
+    input: {
+      storeId: number;
+      withholdingBreakdown?: {
+        retefuente?: number;
+        reteiva?: number;
+        reteica?: number;
+      };
+      track?: (work: unknown) => void;
+      resume?: boolean;
+    },
+  ): Promise<void> {
+    // Post-commit: the AR listener applies the payment to the order's
+    // receivable (same event `registerCreditPayment` emits). A repeated notice
+    // carries `replayed`: each listener first looks for what it already did.
+    if (order.payment_form === '2') {
+      const payload = {
+        credit_id: order.id,
+        installment_id: 0,
+        payment_id: payment.id,
+        amount: payment.applied,
+        store_id: input.storeId,
+        organization_id: order.stores?.organization_id ?? null,
+        credit_number: order.order_number,
+        installment_number: 0,
+        customer_id: order.customer_id,
+        order_id: order.id,
+        user_id: RequestContextService.getUserId(),
+        // Withholding settled with this collection (route stop). Consumed by
+        // the AR listener (AR drops by amount + W) and the accounting listener
+        // (extra DR retención / CR CxC entry). Omitted when W = 0.
+        ...(payment.withholdingApplied > 0
+          ? {
+              withholding_amount: payment.withholdingApplied,
+              withholding_breakdown: this.scaleWithholdingBreakdown(
+                input.withholdingBreakdown,
+                payment.withholdingApplied,
+              ),
+            }
+          : {}),
+        ...(input.resume ? { replayed: true } : {}),
+      };
+      if (input.track && typeof this.eventEmitter.emitAsync === 'function') {
+        input.track(
+          this.eventEmitter.emitAsync('installment_payment.received', payload),
+        );
+      } else {
+        this.eventEmitter.emit('installment_payment.received', payload);
+      }
+      return;
+    }
+
+    // QUI-1328 — de contado nadie más avisa que bajó el saldo: el listado de
+    // órdenes lo relee. A crédito ya salió `installment_payment.received`.
+    this.eventEmitter?.emit?.(ORDER_BALANCE_CHANGED_EVENT, {
+      store_id: input.storeId,
+      order_id: order.id,
+    });
+    // cod-auto-invoicing S2 — recaudo de contado de una orden ya entregada.
+    if (payment.newRemaining <= 0) {
+      await this.emitDeliveredOrderInvoiceIfReady(order.id, 'dispatch_cod_payment');
+    }
+  }
+
+  /** El recaudo ya guardado, leído de su pago, con sus avisos repetidos. */
+  private async resumeDispatchCodPayment(
+    paymentId: number,
+    orderId: number,
+    input: Parameters<OrderFlowService['applyDispatchCodPayment']>[0],
+  ): Promise<DispatchCodPaymentResult> {
+    const [payment, order] = await Promise.all([
+      this.prisma.payments.findFirst({
+        where: { id: paymentId },
+        select: {
+          state: true,
+          amount: true,
+          withheld_amount: true,
+          gateway_response: true,
+        },
+      }),
+      this.prisma.orders.findFirst({
+        where: { id: orderId, store_id: input.storeId },
+        select: {
+          id: true,
+          customer_id: true,
+          order_number: true,
+          payment_form: true,
+          remaining_balance: true,
+          stores: { select: { organization_id: true } },
+        },
+      }),
+    ]);
+    // Anulado mientras tanto: ya no hay recaudo que avisar.
+    if (!payment || !order || payment.state === 'cancelled') {
+      return { payment_id: paymentId, already_registered: true };
+    }
+    const applied = Number(payment.amount);
+    const withheld =
+      order.payment_form === '2'
+        ? Number(
+            (payment.gateway_response as { withholding_applied?: number } | null)
+              ?.withholding_applied ?? 0,
+          )
+        : Number(payment.withheld_amount ?? 0);
+    await this.announceDispatchCodPayment(
+      order,
+      {
+        id: paymentId,
+        applied,
+        withholdingApplied: withheld,
+        newRemaining: Number(order.remaining_balance ?? 0),
+      },
+      input,
+    );
+    return {
+      payment_id: paymentId,
+      already_registered: false,
+      order_id: order.id,
+      order_number: order.order_number,
+      amount: applied,
+      withheld,
+      sale: readRecognizedSale(
+        payment.gateway_response,
+        Math.round((applied + withheld) * 100) / 100,
+      ),
     };
   }
 

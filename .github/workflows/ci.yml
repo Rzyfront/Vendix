@@ -1063,6 +1063,7 @@ jobs:
           src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
           src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
           src/domains/store/dispatch-routes/utils/route-stop-calc.spec.ts
+          src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
           src/domains/store/commissions/services/commission-events.listener.spec.ts
           src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts

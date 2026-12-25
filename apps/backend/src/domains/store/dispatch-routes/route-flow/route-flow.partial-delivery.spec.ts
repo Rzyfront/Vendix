@@ -237,7 +237,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       // Payment of the whole order is recorded.
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200, stop_id: STOP_ID }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -711,7 +711,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       );
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200, registered }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -728,7 +728,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       );
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 0, withholding_breakdown: { retefuente: 200 } }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -924,7 +924,8 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
           { id: 1, result: 'partial', return_dispatch_note: { id: RETURN_ID, status: 'confirmed' } },
           { id: 2, result: 'partial', return_dispatch_note: { id: 902, status: 'confirmed' } },
         ]),
-      ).resolves.toBeUndefined();
+        // La que falló queda por recibir: el repaso la vuelve a intentar.
+      ).resolves.toBe(false);
       expect(dispatchNoteFlowMock.receive).toHaveBeenNthCalledWith(2, 902);
     });
   });
