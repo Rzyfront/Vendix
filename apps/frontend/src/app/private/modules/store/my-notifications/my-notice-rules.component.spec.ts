@@ -88,6 +88,11 @@ describe('MyNoticeRulesComponent (QUI-1395)', () => {
     expect(localStorage.getItem(SOUND_KEY)).toBeNull();
   });
 
+  it('dice qué llega aunque los avisos estén en silencio, incluidos los correos del negocio', () => {
+    render();
+    expect(text()).toContain('algunos correos del negocio, como el cierre de caja, llegan siempre');
+  });
+
   it('pausa, dice hasta cuándo y reanuda', () => {
     const component = render();
     expect(component.quietOn()).toBeFalse();
