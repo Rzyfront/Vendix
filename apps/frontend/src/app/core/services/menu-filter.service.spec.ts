@@ -2413,6 +2413,27 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     expect(service.firstActiveModuleRoute(configFirst)).toBe('/admin/analytics/overview');
   });
 
+  it('QUI-1392: con todo Finanzas apagado, «Asistente fiscal» no deja el módulo en el menú', async () => {
+    const finance = [realEntry('Finanzas')];
+    const key = (child: MenuItem) => child.panelUiKey ?? child.orderKey!;
+    const others = finance[0].children!.filter((child) => child.label !== 'Asistente fiscal').map(key);
+    const off = (keys: string[]) => Object.fromEntries(keys.map((name) => [name, false]));
+    const shown = async () => {
+      const groups = await firstValueFrom(service.filterMenuItems(finance).pipe(take(1)));
+      return groups.flatMap((group) => group.children!.map((child) => child.label));
+    };
+    owner = true;
+    setUserPanel({ settings: true });
+    // Con uno solo encendido, el asistente sigue donde estaba.
+    setStorePanel(off(others.filter((name) => name !== 'expenses')));
+    expect(await shown()).toContain('Asistente fiscal');
+    setStorePanel(off(others));
+    expect(await shown()).toEqual([]);
+    expect(service.firstActiveModuleRoute(finance)).not.toBe('/admin/fiscal/wizard');
+    // Salir del menú no cierra el enlace.
+    expect(service.closedByOptOutPanel('/admin/fiscal/wizard', finance)).toBeFalse();
+  });
+
   describe('QUI-1228: Cajas pasa de Configuración a Finanzas sin cambiar quién la ve', () => {
     const ROUTE = '/admin/cash-registers';
     /** The entry as it was before the move: a plain child of Configuración. */

@@ -134,7 +134,11 @@ export function keysInside(node: PanelModuleNode): string[] {
 /** The entry shows, as long as the ones it lives in do. */
 export function isNodeOn(node: PanelModuleNode, isOn: (key: string) => boolean): boolean {
   if (node.shownBy.length) return node.shownBy.some(isOn);
-  // A group without a key shows for what it has inside; a screen opened by permission, always.
+  // A group without a key shows for what it switches: «Asistente fiscal», that goes
+  // with «Configuración», does not keep «Finanzas» on (nor in the menu, `leavesWithGroup`).
+  const switched = node.children.filter((child) => keysInside(child).length);
+  if (switched.length) return switched.some((child) => isNodeOn(child, isOn));
+  // A screen opened by permission, always.
   return !node.children.length || node.children.some((child) => isNodeOn(child, isOn));
 }
 

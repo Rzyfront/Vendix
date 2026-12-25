@@ -15,6 +15,7 @@ import {
   resolvePanelOrder,
   savedPanelOrder,
 } from '../../../../../../core/utils/panel-order.util';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
@@ -24,7 +25,8 @@ import {
   type StoreIndustry,
   getModulesHiddenByIndustries,
 } from '../../../../../../shared/constants/industry-modules.constant';
-import type { PanelOrder } from '../../../../../../shared/constants/panel-order';
+import { OWNER_KEPT_ENTRIES, type PanelOrder } from '../../../../../../shared/constants/panel-order';
+import { STORE_TYPE_HIDDEN_MODULES } from '../../../../../../shared/constants/store-type-modules.constant';
 import { sameValue } from '../same-value';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
 import { SettingsDraftService } from '../settings-draft.service';
@@ -60,6 +62,8 @@ const switchedOff = (modules: Modules): Modules =>
             [appsEnabled]="appsEnabled()"
             [value]="value()"
             [hiddenByIndustry]="hiddenByIndustry()"
+            [hiddenByStoreType]="hiddenByStoreType()"
+            [keptByOwner]="keptByOwner"
             [order]="order()"
             (valueChange)="onChange($event)"
             (orderChange)="onOrderChange($event)"
@@ -85,6 +89,7 @@ export class ModulesEditor {
   private readonly store = inject(SettingsEditorStore);
   private readonly panelOrder = inject(PanelOrderService);
   private readonly toast = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
 
   protected readonly value = computed(() => this.store.value<Modules>(MODULES, {}));
   protected readonly appsEnabled = computed(() => this.store.value<boolean>('apps.enabled', false));
@@ -92,6 +97,13 @@ export class ModulesEditor {
     const industries = this.store.value<StoreIndustry[]>('general.industries', []);
     return getModulesHiddenByIndustries(industries.length ? industries : ['retail']);
   });
+
+  /** As the menu does: the saved type or, without it, the one of the session. */
+  protected readonly hiddenByStoreType = computed(
+    () =>
+      STORE_TYPE_HIDDEN_MODULES[this.store.value<string>('general.store_type', '') || this.auth.userStoreType() || ''] ?? [],
+  );
+  protected readonly keptByOwner = OWNER_KEPT_ENTRIES.STORE_ADMIN;
 
   /** What the server has; `null` = the recommended order. */
   private readonly savedOrder = linkedSignal<Partial<PanelOrder> | null>(() =>

@@ -12,6 +12,7 @@ import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { PanelOrderService } from '../../../core/services/panel-order.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import {
+  appliedPanelHidden,
   changePanelOrder,
   movePanelKey,
   orderMenuItems,
@@ -120,6 +121,10 @@ const sameOrder = (a: PanelOrder, b: PanelOrder): boolean => {
           Guardar cambios
         </app-button>
       </div>
+    } @else if (available()) {
+      <p class="p-10 text-center text-sm text-text-secondary" role="status">
+        Todavía no tienes módulos. Pídele a un administrador que te active los que necesitas.
+      </p>
     } @else {
       <div class="flex justify-center p-10"><app-spinner size="md" /></div>
     }
@@ -138,9 +143,8 @@ export class MyProfilePanelComponent {
   protected readonly hasOrder = this.panel === 'STORE_ADMIN';
   protected readonly nothingHidden = NOTHING_HIDDEN;
 
-  private readonly available = toSignal(this.menuFilter.availableTree$(this.tree), {
-    initialValue: [] as MenuItem[],
-  });
+  /** `undefined` until the menu is known. */
+  protected readonly available = toSignal<MenuItem[]>(this.menuFilter.availableTree$(this.tree));
 
   private readonly config = computed(() => this.auth.userSettings()?.config);
   private readonly savedOrder = computed(() => changePanelOrder(savedPanelOrder(this.config())));
@@ -156,6 +160,10 @@ export class MyProfilePanelComponent {
     return next === undefined ? this.savedOrder() : (next ?? NOTHING_HIDDEN);
   });
   private readonly hidden = computed(() => this.nextHidden() ?? this.savedHidden());
+  /** The same as the menu, that shows whole when everything in it was hidden. */
+  private readonly applied = computed(() =>
+    appliedPanelHidden(this.available() ?? [], this.hidden(), !!this.auth.isOwner()),
+  );
   private readonly order = computed(() =>
     resolvePanelOrder(this.ownOrder(), savedPanelOrder(this.auth.storeSettings())),
   );
@@ -173,13 +181,13 @@ export class MyProfilePanelComponent {
 
   /** Entries with a key, in the order being edited. */
   private readonly items = computed(() => {
-    const items = this.available().filter((item) => panelEntryKey(item));
+    const items = (this.available() ?? []).filter((item) => panelEntryKey(item));
     return this.hasOrder ? orderMenuItems(items, this.order()) : items;
   });
 
   protected readonly cards = computed<PanelCard[]>(() => {
     const kept: readonly string[] = this.auth.isOwner() ? OWNER_KEPT_ENTRIES[this.panel] : [];
-    const { modules, submodules } = this.hidden();
+    const { modules, submodules } = this.applied();
     const cards = this.items().map((item): PanelCard => {
       const key = panelEntryKey(item)!;
       const on = !modules.includes(key) || kept.includes(key);
@@ -244,7 +252,7 @@ export class MyProfilePanelComponent {
   protected onToggle({ path: [moduleKey, childKey], on }: PanelCardToggle): void {
     const module = this.cards().find((card) => card.key === moduleKey);
     if (!module) return;
-    const { modules, submodules } = this.hidden();
+    const { modules, submodules } = this.applied();
     const inView = module.children.map((child) => child.key);
     // What this menu does not show today keeps the choice it had.
     const outOfView = (submodules[moduleKey] ?? []).filter((key) => !inView.includes(key));

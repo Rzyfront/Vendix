@@ -10,6 +10,7 @@ import {
   StoreIndustry,
   getModulesHiddenByIndustries,
 } from '../../shared/constants/industry-modules.constant';
+import { STORE_TYPE_HIDDEN_MODULES } from '../../shared/constants/store-type-modules.constant';
 import {
   MODULE_INDUSTRIES,
   type ModuleIndustry,
@@ -373,19 +374,6 @@ export class MenuFilterService {
   );
 
   /**
-   * Modules hidden per store type.
-   * - physical/popup/kiosko: hide ecommerce (no online store)
-   * - online: hide POS and cash registers (no physical presence)
-   * - hybrid: show everything
-   */
-  private storeTypeHiddenModules: Record<string, string[]> = {
-    physical: ['ecommerce'],
-    popup: ['ecommerce'],
-    kiosko: ['ecommerce'],
-    online: ['pos', 'settings_cash_registers'],
-  };
-
-  /**
    * Mapping between menu item labels and panel_ui module keys.
    * This maps the Spanish menu labels to the English module keys stored in panel_ui.
    * Includes both parent modules and individual sub-modules.
@@ -736,7 +724,7 @@ export class MenuFilterService {
           // (login snapshot).
           const storeType = storeSettings?.general?.store_type || loginStoreType;
           const hiddenByStoreType =
-            this.storeTypeHiddenModules[storeType || ''] || [];
+            STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
 
           // The normal visible-modules selector intentionally removes fiscal
           // module keys while an area is inactive. Reader-only fallback items
@@ -1161,7 +1149,7 @@ export class MenuFilterService {
     const hiddenBySettings = this.hiddenBySettings(settings);
     if (keys.every((key) => hiddenBySettings.includes(key))) return 'store_panel_ui';
     const storeType = settings?.general?.store_type || this.authFacade.userStoreType();
-    const hiddenByStoreType = this.storeTypeHiddenModules[storeType || ''] || [];
+    const hiddenByStoreType = STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
     if (keys.every((key) => hiddenByStoreType.includes(key))) return 'store_type';
     const rawPanel = this.authFacade.currentAppPanelUi();
     if (!rawPanel || typeof rawPanel !== 'object' || !keys.some((key) => (rawPanel as Record<string, unknown>)[key] === true)) return 'user_panel_ui';
@@ -1382,7 +1370,7 @@ export class MenuFilterService {
       // Only include if it has visible children
       else if (item.children && item.children.length > 0) {
         const filteredChildren = this.filterItemsRecursive(
-          item.children,
+          this.childrenOfOpenGroup(item.children),
           visibleModules,
           operatingScope,
           fiscalScope,
@@ -1671,7 +1659,7 @@ export class MenuFilterService {
       const storeType =
         settings?.general?.store_type || this.authFacade.userStoreType();
       const hiddenByStoreType =
-        this.storeTypeHiddenModules[storeType || ''] || [];
+        STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
       if (moduleKeys.every((key) => hiddenByStoreType.includes(key))) {
         return {
           visible: false,
@@ -2374,6 +2362,17 @@ export class MenuFilterService {
     return null;
   }
 
+  /**
+   * Children of a group without a key of its own. With all the others switched
+   * off (for the person or the store), a `leavesWithGroup` entry goes too, so
+   * the group is really off. It is only the menu: the link still opens.
+   */
+  private childrenOfOpenGroup(children: MenuItem[]): MenuItem[] {
+    const staying = children.filter((child) => !child.leavesWithGroup);
+    if (staying.length === children.length) return children;
+    return staying.some((child) => this.optOutPanelAllows(child)) ? children : staying;
+  }
+
   private firstVisibleRoute(items: MenuItem[]): string | null {
     for (const item of items) {
       // Una pantalla que solo se configura no compite como página de llegada:
@@ -2409,7 +2408,7 @@ export class MenuFilterService {
         // Un grupo sin ruta propia (header de grupo) cae a su primer hijo visible.
         if (item.route) return item.route;
         if (item.children?.length) {
-          const child = this.firstVisibleRoute(item.children);
+          const child = this.firstVisibleRoute(this.childrenOfOpenGroup(item.children));
           if (child) return child;
         }
       }

@@ -67,7 +67,7 @@ export function searchPanelCards(cards: readonly PanelCard[], query: string): Pa
 
 /** «8 de 9»: submodules that show. The ones that do not apply here do not count. */
 export function panelCardCount(card: PanelCard): string {
-  const countable = card.children.filter((child) => child.on || !child.hasSwitch || !child.note);
+  const countable = card.children.filter((child) => child.on || !child.hasSwitch || !(child.locked && child.note));
   if (!countable.length) return '';
   return `${countable.filter((child) => child.on).length} de ${countable.length}`;
 }

@@ -8,7 +8,7 @@ import { resolvePanelOrder } from '../../../core/utils/panel-order.util';
 import { APP_MODULES } from '../../constants/app-modules.constant';
 import { PANEL_CATALOG_WITH_APPS } from '../../constants/panel-catalog.constant';
 import { type PanelCard, panelCardCount, searchPanelCards } from './panel-cards.model';
-import { type PanelModuleNode, keysInside, panelModulesTree } from './panel-modules-tree';
+import { type PanelModuleNode, isNodeOn, keysInside, panelModulesTree, switchPanelNode } from './panel-modules-tree';
 import { PanelUiModulesEditorComponent } from './panel-ui-modules-editor.component';
 
 type Modules = Record<string, boolean>;
@@ -108,10 +108,22 @@ describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
   });
 
   it('Finanzas se enciende y apaga por lo que tiene adentro, sin tocar Configuración', async () => {
-    await setup();
+    await setup({ preview: true });
+    const inPreview = () => [...el.querySelectorAll('.preview li')].some((item) => item.textContent!.includes('Finanzas'));
+    expect(inPreview()).toBeTrue();
     await click(toggleOf('finance'));
     expect(emitted[0]).toEqual(jasmine.objectContaining({ expenses: false, payroll: false, payroll_runs: false, settings: true }));
+    expect(card('finance').querySelector('.pill')!.textContent).toMatch(/^0 de /);
+    expect(inPreview()).toBeFalse();
+
+    // Al volver a abrir sigue apagada, y se enciende con un solo toque.
+    const saved = fixture.componentInstance.value();
+    TestBed.resetTestingModule();
+    await setup({ preview: true, value: saved });
     expect(toggleOf('finance').getAttribute('aria-pressed')).toBe('false');
+    await click(toggleOf('finance'));
+    expect(emitted[0]).toEqual(jasmine.objectContaining({ expenses: true, payroll: true, payroll_runs: true }));
+    expect(inPreview()).toBeTrue();
   });
 
   it('un submódulo que depende de otro lo dice y no tiene interruptor propio', async () => {
@@ -189,6 +201,16 @@ describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
 });
 
 describe('panelModulesTree', () => {
+  it('ningún módulo sigue encendido después de apagarlo', () => {
+    for (const apps of [true, false]) {
+      const stillOn = panelModulesTree('STORE_ADMIN', apps).filter((node) => {
+        const next = switchPanelNode({}, [node], false, { isGated: () => false, closeEmptyModule: true });
+        return isNodeOn(node, (key) => next[key] !== false);
+      });
+      expect(stillOn.map((node) => node.key)).toEqual([]);
+    }
+  });
+
   const flat = (nodes: readonly PanelModuleNode[]): PanelModuleNode[] =>
     nodes.flatMap((node) => [node, ...flat(node.children)]);
 

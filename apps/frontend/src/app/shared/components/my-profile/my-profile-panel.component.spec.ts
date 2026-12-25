@@ -134,6 +134,24 @@ describe('QUI-1392 · «Mi panel» de Mi perfil', () => {
     expect(toggleOf('orders-orders_sales').disabled).toBeTrue();
   });
 
+  it('si el negocio quitó lo único que dejó a la vista, muestra el menú completo como se ve', async () => {
+    const modules = ['dashboard', 'pos', 'orders', 'settings'];
+    await setup({ stored: { panel_hidden: { STORE_ADMIN: { modules, submodules: {} } } } });
+    for (const key of modules) expect(isOn(key)).toBeTrue();
+    expect(fixture.componentInstance.hasUnsavedChanges()).toBeFalse();
+    await click(toggleOf('pos'));
+    expect(isOn('pos')).toBeFalse();
+    expect(isOn('orders')).toBeTrue();
+    await click(button('save-panel'));
+    expect(order.saveOwnHidden).toHaveBeenCalledOnceWith('STORE_ADMIN', { modules: ['pos'], submodules: {} });
+  });
+
+  it('sin ningún módulo lo explica en vez de seguir cargando', async () => {
+    await setup({ menu: [] });
+    expect(el.querySelector('app-spinner')).toBeNull();
+    expect(el.textContent).toContain('Todavía no tienes módulos');
+  });
+
   it('el dueño no puede apagar su Configuración', async () => {
     await setup({ owner: true, stored: { panel_hidden: { STORE_ADMIN: { modules: ['settings'], submodules: {} } } } });
     expect(isOn('settings')).toBeTrue();

@@ -1,5 +1,6 @@
 import type { MenuItem } from '../../shared/components/sidebar/sidebar.component';
 import {
+  HIDEABLE_PANEL_NODES,
   OWNER_KEPT_ENTRIES,
   PANEL_HIDDEN_KEY,
   PANEL_ORDER_KEY,
@@ -144,15 +145,16 @@ export const panelEntryKey = (item: MenuItem): string | undefined => item.orderK
 export const panelOfMenu = (items: readonly MenuItem[]): HideablePanel =>
   items.some((item) => item.hideKey) ? 'ORG_ADMIN' : 'STORE_ADMIN';
 
-/** What the person hid from their own menu (`user_settings.config`), always complete. */
+/** What the person hid from their own menu (`user_settings.config`), always complete and without keys that no longer exist. */
 export function savedPanelHidden(config: unknown, panel: HideablePanel): PanelOrder {
   const saved = asRecord(asRecord(asRecord(config)?.[PANEL_HIDDEN_KEY])?.[panel]);
-  const strings = (value: unknown) =>
-    Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : [];
+  const nodes = HIDEABLE_PANEL_NODES[panel];
+  const known = (value: unknown, keys: readonly string[]) => (Array.isArray(value) ? keys.filter((key) => value.includes(key)) : []);
+  const children = asRecord(saved?.['submodules']) ?? {};
   return {
-    modules: strings(saved?.['modules']),
+    modules: known(saved?.['modules'], nodes.map((node) => node.key)),
     submodules: Object.fromEntries(
-      Object.entries(asRecord(saved?.['submodules']) ?? {}).map(([key, keys]) => [key, strings(keys)]),
+      nodes.filter((node) => node.key in children).map((node) => [node.key, known(children[node.key], node.children ?? [])]),
     ),
   };
 }
@@ -161,28 +163,44 @@ export function savedPanelHidden(config: unknown, panel: HideablePanel): PanelOr
 const keptEntries = (panel: HideablePanel, isOwner: boolean): readonly string[] =>
   isOwner ? OWNER_KEPT_ENTRIES[panel] : [];
 
-/**
- * QUI-1392 · Last step of the menu: takes out what the person hid. It only
- * subtracts from what already passed every other filter. A group left with
- * nothing inside goes too, and a menu that would end up empty is shown whole.
- */
-export function hideMenuItems(
-  items: readonly MenuItem[],
-  hidden: PanelOrder,
-  isOwner: boolean,
-): MenuItem[] {
+/** What is left without what the person hid. A group left with nothing inside goes too. */
+function withoutHiddenItems(items: readonly MenuItem[], hidden: PanelOrder, isOwner: boolean): MenuItem[] {
   const kept = keptEntries(panelOfMenu(items), isOwner);
   const isHidden = (keys: readonly string[] | undefined, item: MenuItem) => {
     const key = panelEntryKey(item);
     return !!key && !!keys?.includes(key) && !kept.includes(key);
   };
 
-  const visible = items.flatMap((item) => {
+  return items.flatMap((item) => {
     if (isHidden(hidden.modules, item)) return [];
     const hiddenChildren = hidden.submodules[panelEntryKey(item) ?? ''];
     if (!item.children?.length || !hiddenChildren?.length) return [item];
     const children = item.children.filter((child) => !isHidden(hiddenChildren, child));
     return children.length ? [{ ...item, children }] : [];
   });
+}
+
+/**
+ * QUI-1392 · Last step of the menu: takes out what the person hid. It only
+ * subtracts from what already passed every other filter, and a menu that would
+ * end up empty is shown whole.
+ */
+export function hideMenuItems(items: readonly MenuItem[], hidden: PanelOrder, isOwner: boolean): MenuItem[] {
+  const visible = withoutHiddenItems(items, hidden, isOwner);
   return visible.length ? visible : [...items];
+}
+
+/**
+ * What the person hid as their menu applies it: when it would be left empty and
+ * is shown whole, only what is out of this menu still counts as hidden.
+ */
+export function appliedPanelHidden(items: readonly MenuItem[], hidden: PanelOrder, isOwner: boolean): PanelOrder {
+  if (!items.length || withoutHiddenItems(items, hidden, isOwner).length) return hidden;
+  const inMenu = new Map(items.map((item) => [panelEntryKey(item), (item.children ?? []).map(panelEntryKey)]));
+  return {
+    modules: hidden.modules.filter((key) => !inMenu.has(key)),
+    submodules: Object.fromEntries(
+      Object.entries(hidden.submodules).map(([key, keys]) => [key, keys.filter((child) => !inMenu.get(key)?.includes(child))]),
+    ),
+  };
 }

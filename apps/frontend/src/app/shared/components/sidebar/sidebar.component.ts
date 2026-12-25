@@ -83,6 +83,11 @@ export interface MenuItem {
    * group then shows with nothing else). Never the landing page of a person.
    */
   permissionOnly?: boolean;
+  /**
+   * QUI-1392: it borrows the key of another module, so it does not hold its
+   * group in the menu once everything else in it is switched off.
+   */
+  leavesWithGroup?: boolean;
   requiresFeature?: string;
   /**
    * Clave de panel_ui cuando el nodo viene del catálogo (no del sidebar):

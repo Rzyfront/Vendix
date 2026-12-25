@@ -161,6 +161,13 @@ describe('lo que cada persona oculta de su menú (QUI-1392)', () => {
     expect(
       savedPanelHidden({ panel_hidden: { STORE_ADMIN: { modules: ['pos', 3], submodules: { orders: 'x' } } } }, 'STORE_ADMIN'),
     ).toEqual({ modules: ['pos'], submodules: { orders: [] } });
+    // Una llave que ya no existe haría que el servidor rechazara todo el guardado.
+    expect(
+      savedPanelHidden(
+        { panel_hidden: { STORE_ADMIN: { modules: ['retirado', 'pos'], submodules: { orders: ['retirado', 'payments'], retirado: ['x'] } } } },
+        'STORE_ADMIN',
+      ),
+    ).toEqual({ modules: ['pos'], submodules: { orders: ['payments'] } });
   });
 
   it('las claves que comparte el servidor son las del menú real', () => {

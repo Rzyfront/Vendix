@@ -2,7 +2,7 @@
 
 ## Key files
 
-- `apps/frontend/src/app/core/services/menu-filter.service.ts` — `filterMenuItems`, `moduleKeyMap`, `storeTypeHiddenModules`, `diagnose()` / `diagnoseModule()`, `passesAuthorizationGates()`, `authorizationGates$`
+- `apps/frontend/src/app/core/services/menu-filter.service.ts` — `filterMenuItems`, `moduleKeyMap`, `diagnose()` / `diagnoseModule()`, `passesAuthorizationGates()`, `authorizationGates$`
 - `apps/frontend/src/app/shared/constants/industry-modules.constant.ts` — `STORE_INDUSTRIES`, `StoreIndustry`, `INDUSTRY_HIDDEN_MODULES`, `getModulesHiddenByIndustries()`
 - `apps/frontend/src/app/shared/constants/app-modules.constant.ts` — `APP_MODULES` (editable catalog)
 - `apps/frontend/src/app/shared/constants/store-module-catalog.constant.ts` — `STORE_MODULE_BY_KEY`, `resolveStoreModule()`
@@ -63,7 +63,8 @@ Storage-agnostic. Turns `panel_ui` into cards (`panel-modules-tree.ts`: grouping
 | --- | --- |
 | `appType` (required) | Panel to render |
 | `value` (required) | Resolved `Record<string,boolean>`; absent / `true` = on |
-| `hiddenByIndustry` / `hiddenByStore` | Gated keys → off, disabled + badge "Industria"/"Tienda" |
+| `hiddenByIndustry` / `hiddenByStore` / `hiddenByStoreType` | Gated keys → off, disabled + badge "Industria"/"Tienda"/"Tipo de tienda" |
+| `keptByOwner` | Entries that, when off, say «Visible para el dueño» |
 | `order` | Resolved `PanelOrder`; without it there is no grip |
 | `preview` | «Así se verá el menú», only on wide screens |
 | `appsEnabled` | `store_settings.apps.enabled`: «Apps» group or «Tienda en línea» |

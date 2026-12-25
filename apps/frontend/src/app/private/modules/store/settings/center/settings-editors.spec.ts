@@ -133,7 +133,7 @@ describe('Configuración · editores de General', () => {
         {
           provide: AuthFacade,
           useValue: {
-            isRestaurant: signal(false), isOwner: signal(true), isAdmin: signal(false), hasAnyRole: () => false, hasAnyPermission: () => false,
+            isRestaurant: signal(false), isOwner: signal(true), userStoreType: signal(null), isAdmin: signal(false), hasAnyRole: () => false, hasAnyPermission: () => false,
             updateStoreLogo: () => undefined, updateStoreSlug: () => undefined,
             storeSettings: signal({}), updateStoreSettings: () => undefined,
           },
@@ -472,6 +472,28 @@ describe('Configuración · editores de General', () => {
     await store.save();
     const saved = (sent[0]['panel_ui'] as Record<string, unknown>)['STORE_ADMIN'];
     expect(saved).toEqual({ restaurant_ops: false, customers: false });
+  });
+
+  it('la vista previa respeta el tipo de tienda, y avisa que el dueño conserva Configuración (QUI-1392)', async () => {
+    server = writePath(server, 'general.store_type', 'physical') as Record<string, unknown>;
+    server = writePath(server, 'panel_ui.STORE_ADMIN', { ecommerce: false }) as Record<string, unknown>;
+    const { fixture, store, el } = await open(ModulesEditor);
+    const card = (key: string) => el.querySelector<HTMLElement>(`[data-testid="panel-card-${key}"]`)!;
+    const preview = () => [...el.querySelectorAll('.preview li')].map((item) => item.textContent!.trim());
+    expect(card('ecommerce').textContent).toContain('Tipo de tienda');
+    expect(card('ecommerce').querySelector<HTMLButtonElement>('app-toggle button')!.disabled).toBeTrue();
+    expect(preview()).not.toContain('Tienda en línea');
+    expect(preview()).toContain('Punto de Venta');
+
+    expect(card('settings').textContent).not.toContain('Visible para el dueño');
+    card('settings').querySelector<HTMLButtonElement>('app-toggle button')!.click();
+    await settle(fixture);
+    expect(card('settings').textContent).toContain('Visible para el dueño');
+    expect(card('settings').querySelector<HTMLButtonElement>('app-toggle button')!.disabled).toBeFalse();
+    // Lo que el tipo de tienda bloquea conserva lo que tenía guardado.
+    expect(store.value<Record<string, boolean>>('panel_ui.STORE_ADMIN')).toEqual(
+      jasmine.objectContaining({ ecommerce: false, settings: false }),
+    );
   });
 
   it('el orden de los módulos va en el mismo «Guardar cambios» y, si falla, no se pierde', async () => {
