@@ -30,6 +30,8 @@ import {
 import {
   PatchVendorSupportFiscalConfigDto,
   SubscriptionFiscalEnvironment,
+  VendorSupportAdjustmentNote,
+  VendorSupportAdjustments,
   VendorSupportDocument,
   VendorSupportFiscalConfig,
   VendorSupportFiscalOutcome,
@@ -55,9 +57,11 @@ import {
   SKIPPED_SEND_LABELS,
   closedDeclarationsWarning,
 } from '../../vendor-support-document.constants';
+import { VendorSupportAdjustmentModalComponent } from '../../components/vendor-support-adjustment-modal/vendor-support-adjustment-modal.component';
 import {
   VendorSupportDetailAction,
   VendorSupportDocumentDetailModalComponent,
+  VendorSupportNoteAction,
 } from '../../components/vendor-support-document-detail-modal/vendor-support-document-detail-modal.component';
 import { VendorSupportDocumentFormModalComponent } from '../../components/vendor-support-document-form-modal/vendor-support-document-form-modal.component';
 
@@ -66,6 +70,12 @@ const outcomeLabel = (value: unknown): string =>
 
 const documentStatusLabel = (value: unknown): string =>
   DOCUMENT_STATUS_LABELS[value as VendorSupportDocument['status']] ?? '—';
+
+const NOTE_ENDPOINTS = {
+  confirm: 'confirm',
+  'discard-note': 'discard',
+  'post-note': 'post-entry',
+} as const;
 
 interface VendorSupportFiscalFormControls {
   is_enabled: FormControl<boolean>;
@@ -96,6 +106,7 @@ interface VendorSupportFiscalFormControls {
     SelectorComponent,
     StatsComponent,
     ToggleComponent,
+    VendorSupportAdjustmentModalComponent,
     VendorSupportDocumentDetailModalComponent,
     VendorSupportDocumentFormModalComponent,
   ],
@@ -133,7 +144,13 @@ export class PlatformSupportDocumentComponent {
   readonly detailOpen = signal(false);
   readonly formOpen = signal(false);
   /** Acción en curso: mientras exista, ninguna otra arranca. */
-  readonly busy = signal<VendorSupportDetailAction | null>(null);
+  readonly busy = signal<
+    VendorSupportDetailAction | VendorSupportNoteAction | null
+  >(null);
+  readonly busyNote = signal<number | null>(null);
+  readonly adjustOpen = signal(false);
+  /** Notas de ajuste del documento abierto. */
+  readonly adjustments = signal<VendorSupportAdjustments | null>(null);
   private readonly documentsRequest$ = new Subject<void>();
 
   readonly filters: FilterConfig[] = [
@@ -401,7 +418,9 @@ export class PlatformSupportDocumentComponent {
 
   openDetail(document: VendorSupportDocument): void {
     this.selected.set(document);
+    this.adjustments.set(null);
     this.detailOpen.set(true);
+    void this.loadAdjustments(document);
   }
 
   async onSaved(id: number): Promise<void> {
@@ -424,6 +443,10 @@ export class PlatformSupportDocumentComponent {
     if (this.busy() || this.retryingId()) return;
     if (action === 'edit') {
       this.openForm(doc);
+      return;
+    }
+    if (action === 'adjust') {
+      this.adjustOpen.set(true);
       return;
     }
     // Se reserva antes de preguntar: un segundo clic no abre otro proceso.
@@ -498,13 +521,141 @@ export class PlatformSupportDocumentComponent {
     }
   }
 
-  private async refreshDetail(id: number): Promise<void> {
+  /** Un documento que la DIAN no ha aceptado no tiene notas de ajuste. */
+  private async loadAdjustments(doc: VendorSupportDocument): Promise<void> {
+    if (!['accepted', 'accepted_test'].includes(doc.fiscal_outcome)) {
+      this.adjustments.set(null);
+      return;
+    }
+    try {
+      const current = await firstValueFrom(
+        this.fiscal.getVendorSupportAdjustments(doc.id),
+      );
+      if (this.selected()?.id === doc.id) this.adjustments.set(current);
+    } catch (error) {
+      this.toast.error((await parseApiErrorAsync(error)).userMessage, 'Error');
+    }
+  }
+
+  async runNote(
+    action: VendorSupportNoteAction,
+    note: VendorSupportAdjustmentNote,
+    doc: VendorSupportDocument,
+  ): Promise<void> {
+    if (this.busy() || this.retryingId()) return;
+    this.busy.set(action);
+    this.busyNote.set(note.id);
+    try {
+      if (action === 'note-pdf') {
+        downloadBlob(
+          await firstValueFrom(
+            this.fiscal.downloadVendorSupportAdjustmentPdf(doc.id, note.id),
+          ),
+          `${note.document_number}.pdf`,
+        );
+        return;
+      }
+      if (action === 'discard-note' && !(await this.confirmDiscard(note))) {
+        return;
+      }
+      const current = await firstValueFrom(
+        this.fiscal.runVendorSupportAdjustmentAction(
+          doc.id,
+          note.id,
+          NOTE_ENDPOINTS[action],
+        ),
+      );
+      const updated = current.notes.find((own) => own.id === note.id);
+      if (action === 'confirm') {
+        this.announceNote(updated);
+      } else if (action === 'post-note' && updated?.entry_missing) {
+        this.toast.warning('Falta registrarla en la contabilidad.');
+      } else {
+        this.toast.success(
+          action === 'discard-note'
+            ? 'Nota de ajuste descartada'
+            : 'Nota de ajuste contabilizada',
+        );
+      }
+      this.refreshAfterChange();
+      await this.refreshDetail(doc.id);
+    } catch (error) {
+      this.toast.error((await parseApiErrorAsync(error)).userMessage, 'Error');
+      if (action !== 'note-pdf') await this.refreshDetail(doc.id);
+    } finally {
+      this.busy.set(null);
+      this.busyNote.set(null);
+    }
+  }
+
+  private confirmDiscard(note: VendorSupportAdjustmentNote): Promise<boolean> {
+    return this.dialog.confirm({
+      title: 'Descartar nota de ajuste',
+      message: `Se descartará la nota ${note.document_number}. El documento soporte sigue igual y ese número no se vuelve a usar.`,
+      confirmText: 'Descartar',
+      confirmVariant: 'danger',
+    });
+  }
+
+  /** La DIAN ya respondió por la nota: se muestra cómo quedó todo. */
+  async onAdjusted(current: VendorSupportAdjustments): Promise<void> {
+    this.announceNote(current.notes.at(-1));
+    this.refreshAfterChange();
+    const doc = this.selected();
+    if (doc) await this.refreshDetail(doc.id);
+  }
+
+  private announceNote(note: VendorSupportAdjustmentNote | undefined): void {
+    switch (note?.outcome) {
+      case 'accepted': {
+        const accepted =
+          note.type === 'void'
+            ? 'La DIAN aceptó la nota y el documento soporte quedó anulado'
+            : 'La DIAN aceptó la nota de ajuste';
+        if (note.entry_missing) {
+          this.toast.warning(
+            `${accepted}. En unos minutos abre el documento y toca «Contabilizar».`,
+            'Falta registrarla en la contabilidad',
+          );
+        } else {
+          this.toast.success(accepted);
+        }
+        return;
+      }
+      case 'accepted_test':
+        this.toast.success('La DIAN aceptó la prueba en Sandbox');
+        return;
+      case 'rejected':
+        this.toast.error(
+          note.error_message || 'Revisa el motivo.',
+          'La DIAN rechazó la nota',
+        );
+        return;
+      case 'failed':
+        this.toast.error(
+          note.error_message || 'Intenta de nuevo.',
+          'No se envió a la DIAN',
+        );
+        return;
+      case 'uncertain':
+        this.toast.warning(
+          'La DIAN no confirmó el resultado. Toca «Confirmar con la DIAN» en unos minutos.',
+        );
+        return;
+      default:
+        this.toast.info('La nota de ajuste se está enviando a la DIAN');
+    }
+  }
+
+  async refreshDetail(id: number): Promise<void> {
     if (!this.detailOpen() || this.selected()?.id !== id) return;
     try {
       const current = await firstValueFrom(
         this.fiscal.getVendorSupportDocument(id),
       );
-      if (this.selected()?.id === id) this.selected.set(current);
+      if (this.selected()?.id !== id) return;
+      this.selected.set(current);
+      await this.loadAdjustments(current);
     } catch {
       // El aviso del error ya salió; la lista muestra el estado real.
     }
@@ -534,6 +685,21 @@ export class PlatformSupportDocumentComponent {
         confirmVariant: 'danger',
       });
     }
+    if (action === 'mark-paid' && doc.fiscal_outcome === 'accepted') {
+      // Se lee de nuevo: si la DIAN acepta esa nota después, se pagó de más.
+      const { notes } = await firstValueFrom(
+        this.fiscal.getVendorSupportAdjustments(doc.id),
+      );
+      const open = notes.find((note) =>
+        ['in_progress', 'uncertain'].includes(note.outcome),
+      );
+      if (!open) return true;
+      return this.dialog.confirm({
+        title: 'Marcar como pagado',
+        message: `La nota de ajuste ${open.document_number} todavía no tiene respuesta de la DIAN. Si la acepta después del pago, el proveedor tendrá que devolver ese valor.`,
+        confirmText: 'Marcar pagado',
+      });
+    }
     if (action === 'transmit') {
       return this.confirmSend(`${doc.invoice_number} de ${doc.vendor_name}`);
     }
@@ -550,7 +716,7 @@ export class PlatformSupportDocumentComponent {
     return true;
   }
 
-  /** Lo que la DIAN acepta en producción ya no se puede anular aquí. */
+  /** Lo que la DIAN acepta en producción solo cambia con una nota de ajuste. */
   private confirmSend(purchase: string, approving = false): Promise<boolean> {
     const sandbox = this.config()?.settings.environment === 'test';
     return this.dialog.confirm({
@@ -558,7 +724,7 @@ export class PlatformSupportDocumentComponent {
       message: `Se ${approving ? 'aprobará y ' : ''}enviará la compra ${purchase}. ${
         sandbox
           ? 'Es una prueba en Sandbox, sin validez fiscal.'
-          : 'Si la DIAN la acepta, ya no se podrá anular desde aquí.'
+          : 'Si la DIAN la acepta, solo se podrá anular o corregir con una nota de ajuste.'
       }`,
       confirmText: approving ? 'Aprobar y enviar' : 'Enviar',
     });
@@ -575,7 +741,10 @@ export class PlatformSupportDocumentComponent {
       ? (result as { reason?: string }).reason
       : null;
     const doc = await firstValueFrom(this.fiscal.getVendorSupportDocument(id));
-    if (this.selected()?.id === id) this.selected.set(doc);
+    if (this.selected()?.id === id) {
+      this.selected.set(doc);
+      void this.loadAdjustments(doc);
+    }
 
     if (action === 'mark-paid') {
       this.toast.success('Documento soporte marcado como pagado');

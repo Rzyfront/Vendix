@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, UseGua
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { VendixWhatsappAccessService } from '../../../../vendix-whatsapp/assistant/vendix-whatsapp-access.service';
 import { VendixWhatsappLinksService } from '../../../../vendix-whatsapp/links/vendix-whatsapp-links.service';
 import { VendixWhatsappStoresService } from '../../../../vendix-whatsapp/stores/vendix-whatsapp-stores.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -29,6 +30,7 @@ export class VendixWhatsappController {
     private readonly stores: VendixWhatsappStoresService,
     private readonly preferences: VendixWhatsappPreferencesService,
     private readonly response: ResponseService,
+    private readonly access: VendixWhatsappAccessService,
   ) {}
 
   @Get()
@@ -109,7 +111,7 @@ export class VendixWhatsappController {
     );
   }
 
-  /** Preguntar por la tienda desde el chat (dueños y administradores). */
+  /** «Vex por WhatsApp» de la tienda (dueños y administradores). */
   @Patch('store/assistant')
   @Permissions('store:settings:update')
   async setAssistant(@Body() dto: UpdateVendixWhatsappSwitchDto) {
@@ -147,12 +149,13 @@ export class VendixWhatsappController {
   }
 
   private async view(store_id: number, user_id: number) {
-    const [store, mine, notices] = await Promise.all([
+    const [store, chat, mine, notices] = await Promise.all([
       this.stores.state(store_id),
+      this.access.canAsk(user_id, store_id),
       this.links.view(user_id),
       this.preferences.list(store_id, user_id),
     ]);
-    return { store: { available: store.available, enabled: store.enabled }, ...mine, notices };
+    return { store: { available: store.available, enabled: store.enabled, chat }, ...mine, notices };
   }
 
   private context(): { store_id: number; user_id: number } {
