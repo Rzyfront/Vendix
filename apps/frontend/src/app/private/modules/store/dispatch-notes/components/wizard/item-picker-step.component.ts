@@ -57,6 +57,7 @@ import {
   DocumentLinesApi,
   DocumentLinesNotice,
   ImportDocumentLine,
+  ImportDocumentLineUnmatched,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
   documentLineKey,
@@ -65,6 +66,8 @@ import {
   documentLinesFractionNotice,
   documentLinesHandOffWarning,
   documentLinesNotice,
+  documentLinesRefused,
+  documentLinesUnpricedNotice,
   mergeDocumentLines,
   readDocumentLinesHandoff,
   sumQuantities,
@@ -386,7 +389,7 @@ interface PendingLink {
             <span class="text-xs text-[var(--color-text-muted)]">{{ importLinesCopy.loading }}</span>
           </div>
         }
-        @for (notice of importLinesNotices(); track notice.title) {
+        @for (notice of importLinesNotices(); track notice.kind) {
           <app-alert-banner variant="warning" tone="token" icon="alert-triangle" [heading]="notice.title">
             <p>{{ notice.hint }}</p>
             <ul class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto break-words">
@@ -693,8 +696,35 @@ export class ItemPickerStepComponent {
   // --- Líneas del Importador (u5-20, `?import_run&table`) ---
   readonly importLinesCopy = DOCUMENT_LINES_COPY;
   readonly importLinesLoading = signal(false);
-  /** «2 líneas sin producto» y cantidades decimales; vacío sin `?import_run`. */
-  readonly importLinesNotices = signal<DocumentLinesNotice[]>([]);
+  /**
+   * «2 líneas sin producto» y los ítems de la importación que siguen sin costo
+   * o con cantidad decimal (se van al corregirlos o quitarlos). Vacío sin
+   * `?import_run`.
+   */
+  readonly importLinesNotices = computed<DocumentLinesNotice[]>(() => {
+    const keys = this.importLineKeys();
+    const lines = this.wizardService
+      .items()
+      .filter((item) => keys.has(documentLineKey(item.product_id, item.product_variant_id)))
+      .map((item) => ({
+        name: item.product_name,
+        quantity: item.dispatched_quantity,
+        unit_cost: item.unit_price,
+      }));
+    const dismissed = this.wizardService.dismissedImportNotices();
+    return [
+      documentLinesNotice(this.importUnmatched()),
+      documentLinesUnpricedNotice(
+        lines,
+        this.wizardService.subtype() === 'purchase_receipt'
+          ? DOCUMENT_LINES_COPY.unpricedReceiptHint
+          : DOCUMENT_LINES_COPY.unpricedDispatchHint,
+      ),
+      documentLinesFractionNotice(lines),
+    ].filter((notice) => notice !== null && !dismissed.has(notice.kind)) as DocumentLinesNotice[];
+  });
+  private readonly importUnmatched = signal<readonly ImportDocumentLineUnmatched[]>([]);
+  private readonly importLineKeys = signal<ReadonlySet<string>>(new Set());
 
   // --- Manual search state ---
   readonly searchResults = signal<Product[]>([]);
@@ -1103,21 +1133,19 @@ export class ItemPickerStepComponent {
               );
             }
           }
-          this.importLinesNotices.set(
-            [
-              documentLinesNotice(view.unmatched),
-              documentLinesFractionNotice(
-                this.wizardService.items().map((item) => ({
-                  name: item.product_name,
-                  quantity: item.dispatched_quantity,
-                })),
-              ),
-            ].filter((notice) => notice !== null),
+          this.importUnmatched.set(view.unmatched);
+          this.importLineKeys.set(
+            new Set(view.lines.map((line) => documentLineKey(line.product_id, line.product_variant_id))),
           );
           this.handOffImport(handoff);
         },
         error: (err: unknown) => {
           this.importLinesLoading.set(false);
+          if (!documentLinesRefused(err)) {
+            // Un fallo pasajero deja la URL: volver al paso lo reintenta.
+            this.toast.error(DOCUMENT_LINES_COPY.readRetryStep);
+            return;
+          }
           void clearDocumentLinesHandoff(this.router, this.route);
           this.toast.error(documentLinesErrorMessage(err, DOCUMENT_LINES_COPY.readError));
         },
@@ -1179,14 +1207,15 @@ export class ItemPickerStepComponent {
   /**
    * The value of a line without cost. A purchase receipt takes the catalog
    * COST: its price becomes the inventory cost, so a sale price would inflate
-   * it (0 lets the server keep the current cost). The other types take the
-   * sale price, like the Excel load of this step (`itemFromProduct`).
+   * it (0 lets the server keep the current cost). The search does not bring
+   * the variants, and the cost of the base product is not theirs: a variant
+   * stays at 0. The other types take the sale price, like the Excel load of
+   * this step (`itemFromProduct`).
    */
   private catalogPrice(product: Product | undefined, variantId?: number): number {
     if (!product) return 0;
     if (this.wizardService.subtype() === 'purchase_receipt') {
-      const variant = product.product_variants?.find((v) => v.id === variantId);
-      return Number(variant?.cost_price ?? product.cost) || 0;
+      return variantId == null ? Number(product.cost) || 0 : 0;
     }
     return Number(product.final_price || product.price) || 0;
   }
@@ -1218,7 +1247,7 @@ export class ItemPickerStepComponent {
   }
 
   dismissImportLinesNotice(notice: DocumentLinesNotice): void {
-    this.importLinesNotices.update((notices) => notices.filter((n) => n !== notice));
+    this.wizardService.dismissedImportNotices.update((kinds) => new Set(kinds).add(notice.kind));
   }
 
   /** Sin atarlo al paso: salir de él no debe cancelar el cierre. */

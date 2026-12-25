@@ -270,18 +270,6 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(component.importLinesNotices()).toEqual([]);
     });
 
-    it('avisa de las cantidades decimales, que la orden no puede guardar', async () => {
-      api.lines.and.returnValue(
-        of({ lines: [{ product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2.5, unit_cost: 900 }], unmatched: [] }),
-      );
-      const component = create();
-      await component.ngOnInit();
-
-      expect(component.importLinesNotices()).toEqual([
-        { title: '1 línea con cantidad decimal', hint: DOCUMENT_LINES_COPY.fractionHint, labels: ['Cable: 2,5'] },
-      ]);
-    });
-
     it('muestra que está cargando mientras llegan las líneas', async () => {
       const pending = new Subject<ImportDocumentLines>();
       api.lines.and.returnValue(pending);
@@ -318,6 +306,18 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(component.importLinesNotices()).toEqual([]);
       expect(router.navigate).toHaveBeenCalledTimes(1);
     });
+
+    for (const status of [0, 500]) {
+      it(`un fallo pasajero al leer (${status}) conserva la URL para reintentar al recargar`, async () => {
+        api.lines.and.returnValue(throwError(() => new HttpErrorResponse({ status })));
+        const component = create();
+        await component.ngOnInit();
+
+        expect(toast.error).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.readRetryOrder);
+        expect(router.navigate).not.toHaveBeenCalled();
+        expect(component.importLinesLoading()).toBeFalse();
+      });
+    }
 
     it('si el cierre falla, las líneas quedan y avisa', async () => {
       api.handedOff.and.returnValue(
@@ -370,8 +370,9 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
   /** The real cart: its merge with a draft is what the double cannot show. */
   describe('con un borrador en el carrito (PopCartService real)', () => {
     let realCart: PopCartService;
+    let component: PopComponent;
 
-    async function takeOver(lines: ImportDocumentLine[]): Promise<void> {
+    async function takeOver(lines: ImportDocumentLine[], withDraft = true): Promise<void> {
       cartProvider = [
         PopCartService,
         {
@@ -380,12 +381,26 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
         },
       ];
       api.lines.and.returnValue(of({ lines, unmatched: [] }));
-      const component = create();
+      component = create();
       realCart = TestBed.inject(PopCartService);
       const product = { id: 55, name: 'Tornillo', code: 'T-1', cost: 5000, price: 0, stock: 0, is_active: true };
-      realCart.addToCart({ product, quantity: 10, unit_cost: 5000 }).subscribe();
-      realCart.addToCart({ product, variant: { id: 8, sku: 'T-1-M' }, quantity: 1, unit_cost: 7000 }).subscribe();
-      await component.ngOnInit();
+      if (withDraft) {
+        realCart.addToCart({ product, quantity: 10, unit_cost: 5000 }).subscribe();
+        realCart.addToCart({ product, variant: { id: 8, sku: 'T-1-M' }, quantity: 1, unit_cost: 7000 }).subscribe();
+      }
+      // `tick` runs ngOnInit (calling it here too would take the lines twice)
+      // and the effect behind `cartState$`.
+      TestBed.tick();
+      await new Promise((resolve) => setTimeout(resolve));
+      TestBed.tick();
+    }
+
+    function editLine(productId: number, change: { quantity?: number; unit_cost?: number }): void {
+      const item = realCart.currentState.items.find((i) => i.product.id === productId && !i.variant)!;
+      realCart
+        .updateCartItem({ itemId: item.id, quantity: item.quantity, unit_cost: item.unit_cost, ...change })
+        .subscribe();
+      TestBed.tick();
     }
 
     const cartLines = () =>
@@ -403,7 +418,45 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
         [55, 8, 4, 7000],
         [55, null, 12, 5000],
       ]);
-      expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3, 2));
+      expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3, 2, true));
+      // Only the one that stayed at 0, not the ones that kept their cost.
+      expect(component.importLinesNotices()).toEqual([
+        { kind: 'unpriced', title: '1 línea sin costo', hint: DOCUMENT_LINES_COPY.unpricedOrderHint, labels: ['Nuevo'] },
+      ]);
+    });
+
+    it('avisa de las líneas sin costo por su nombre, y el aviso se va al escribirlo', async () => {
+      await takeOver(
+        [
+          { product_id: 60, sku: 'N-1', name: 'Cable', quantity: 4 },
+          { product_id: 61, sku: 'N-2', name: 'Tubo', quantity: 1, unit_cost: 800 },
+          { product_id: 62, sku: 'N-3', name: 'Codo', quantity: 2 },
+        ],
+        false,
+      );
+      expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3));
+      expect(component.importLinesNotices().map((n) => n.title)).toEqual(['2 líneas sin costo']);
+      expect([...component.importLinesNotices()[0].labels].sort()).toEqual(['Cable', 'Codo']);
+
+      editLine(60, { unit_cost: 1500 });
+      expect(component.importLinesNotices()[0].labels).toEqual(['Codo']);
+      editLine(62, { unit_cost: 300 });
+      expect(component.importLinesNotices()).toEqual([]);
+    });
+
+    it('avisa de las cantidades decimales según lo que quedó en el carrito', async () => {
+      await takeOver([{ product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2.5, unit_cost: 900 }], false);
+      expect(component.importLinesNotices()).toEqual([
+        {
+          kind: 'fraction',
+          title: '1 línea con cantidad decimal',
+          hint: DOCUMENT_LINES_COPY.fractionHint,
+          labels: ['Cable: 2,5'],
+        },
+      ]);
+
+      editLine(5, { quantity: 5 });
+      expect(component.importLinesNotices()).toEqual([]);
     });
 
     it('una línea con costo actualiza el del borrador', async () => {

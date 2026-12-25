@@ -1,5 +1,6 @@
-import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
+import { Component, NO_ERRORS_SCHEMA, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { ActivatedRoute, Params, Router } from '@angular/router';
 import { BehaviorSubject, of } from 'rxjs';
 
@@ -14,6 +15,16 @@ import { DOCUMENT_LINES_COPY } from '../settings/imports/services/document-lines
 
 const PUBLIC_ID = '3f2b8c1e-9a4d-4c2e-8f1a-0b6d7e5c4a21';
 
+/** The assistant as the list sees it: its inputs, outputs and state. */
+@Component({ selector: 'app-dispatch-note-wizard', standalone: true, template: '' })
+class WizardStubComponent {
+  readonly isOpen = input(false);
+  readonly importHint = input<string | null>(null);
+  readonly isOpenChange = output<boolean>();
+  readonly created = output<void>();
+  readonly wizardService = { placedImport: signal<string | null>(null) };
+}
+
 /**
  * u5-20 — the list of Remisiones opens its assistant when «Llevar a la
  * remisión» arrives with `?import_run&table`; the step «Ítems y bodega»
@@ -25,7 +36,7 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
   let toast: { error: jasmine.Spy };
   let notes: { getStats: jasmine.Spy; invalidateCache: jasmine.Spy };
 
-  function create(params: Params): DispatchNotesComponent {
+  function configure(params: Params): void {
     queryParams$ = new BehaviorSubject<Params>(params);
     TestBed.configureTestingModule({
       providers: [
@@ -45,6 +56,10 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
         { provide: ToastService, useValue: toast },
       ],
     });
+  }
+
+  function create(params: Params): DispatchNotesComponent {
+    configure(params);
     TestBed.overrideComponent(DispatchNotesComponent, { set: { template: '', imports: [] } });
     return TestBed.createComponent(DispatchNotesComponent).componentInstance;
   }
@@ -109,6 +124,25 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
 
     expect(component.is_modal_open()).toBeFalse();
     expect(component.importHint()).toBeNull();
+  });
+
+  it('la plantilla conecta el asistente: recibe el aviso y dice si la remisión lleva las líneas', () => {
+    configure({ import_run: PUBLIC_ID, table: '42' });
+    TestBed.overrideComponent(DispatchNotesComponent, {
+      set: { imports: [WizardStubComponent], schemas: [NO_ERRORS_SCHEMA] },
+    });
+    const fixture = TestBed.createComponent(DispatchNotesComponent);
+    spyOn(fixture.componentInstance, 'refreshData');
+    fixture.detectChanges();
+    const wizard: WizardStubComponent = fixture.debugElement.query(By.directive(WizardStubComponent)).componentInstance;
+
+    expect(wizard.isOpen()).toBeTrue();
+    expect(wizard.importHint()).toBe(DOCUMENT_LINES_COPY.dispatchHint);
+    wizard.created.emit();
+    expect(router.navigate).not.toHaveBeenCalled();
+    wizard.wizardService.placedImport.set('run/42');
+    wizard.created.emit();
+    expect(router.navigate).toHaveBeenCalledTimes(1);
   });
 
   describe('sin ?import_run (igual que hoy, D4)', () => {

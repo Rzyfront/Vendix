@@ -14,6 +14,8 @@ import {
   documentLinesHandOffWarning,
   ImportDocumentLine,
   documentLinesNotice,
+  documentLinesRefused,
+  documentLinesUnpricedNotice,
   mergeDocumentLines,
   readDocumentLinesHandoff,
 } from './document-lines.api';
@@ -52,6 +54,7 @@ describe('document-lines.api (u5-20)', () => {
         { row_ref: 'S1!A30', label: 'REF-999' },
       ]);
       expect(notice).toEqual({
+        kind: 'unmatched',
         title: '2 líneas sin producto',
         hint: DOCUMENT_LINES_COPY.unmatchedHint,
         labels: ['Tornillo 3/8', 'REF-999'],
@@ -75,6 +78,7 @@ describe('document-lines.api (u5-20)', () => {
           { name: 'Tornillo', quantity: 3 },
         ]),
       ).toEqual({
+        kind: 'fraction',
         title: '1 línea con cantidad decimal',
         hint: DOCUMENT_LINES_COPY.fractionHint,
         labels: ['Cable: 2,5'],
@@ -84,6 +88,31 @@ describe('document-lines.api (u5-20)', () => {
     it('is null when every quantity is whole', () => {
       expect(documentLinesFractionNotice([{ name: 'Tornillo', quantity: 3 }])).toBeNull();
     });
+  });
+
+  describe('documentLinesUnpricedNotice', () => {
+    it('names the lines at 0 with the hint of the receiver', () => {
+      expect(
+        documentLinesUnpricedNotice(
+          [
+            { name: 'Cable', unit_cost: 0 },
+            { name: 'Tornillo', unit_cost: 500 },
+          ],
+          'pista',
+        ),
+      ).toEqual({ kind: 'unpriced', title: '1 línea sin costo', hint: 'pista', labels: ['Cable'] });
+    });
+
+    it('is null when every line has a cost', () => {
+      expect(documentLinesUnpricedNotice([{ name: 'Tornillo', unit_cost: 500 }], 'pista')).toBeNull();
+    });
+  });
+
+  it('documentLinesRefused: a business refusal, not a passing failure', () => {
+    const refused = (status: number) => documentLinesRefused(new HttpErrorResponse({ status }));
+    expect([400, 403, 404, 409].map(refused)).toEqual([true, true, true, true]);
+    expect([0, 401, 408, 429, 500, 503].map(refused)).toEqual([false, false, false, false, false, false]);
+    expect(documentLinesRefused(new Error('x'))).toBeFalse();
   });
 
   describe('mergeDocumentLines', () => {
@@ -145,6 +174,15 @@ describe('document-lines.api (u5-20)', () => {
     expect(DOCUMENT_LINES_COPY.loaded(1)).toBe('1 línea de la importación cargada');
     expect(DOCUMENT_LINES_COPY.loaded(28, 1)).toBe(
       '28 líneas de la importación cargadas; las repetidas del mismo producto se sumaron en una.',
+    );
+  });
+
+  it('loaded says when the order already had other lines', () => {
+    expect(DOCUMENT_LINES_COPY.loaded(2, 0, true)).toBe(
+      '2 líneas de la importación cargadas. La orden ya tenía otras líneas: revisa que sean de la misma compra.',
+    );
+    expect(DOCUMENT_LINES_COPY.loaded(2, 1, true)).toBe(
+      '2 líneas de la importación cargadas; las repetidas del mismo producto se sumaron en una. La orden ya tenía otras líneas: revisa que sean de la misma compra.',
     );
   });
 

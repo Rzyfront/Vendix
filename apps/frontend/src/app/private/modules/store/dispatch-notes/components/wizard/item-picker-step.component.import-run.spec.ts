@@ -170,7 +170,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       expect(wizard.items()[1].unit_price).toBe(1001);
     });
 
-    it('sin costo, una recepción de compra toma el costo del catálogo, nunca el precio de venta', () => {
+    it('sin costo, una recepción de compra toma el costo del catálogo, nunca el precio de venta ni el costo base en una variante', () => {
       api.lines.and.returnValue(
         of({
           lines: [
@@ -184,18 +184,48 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       products.searchProducts.and.callFake(({ search }: { search: string }) => {
         const catalog: Record<string, unknown> = {
           A: { id: 1, final_price: 4500, cost: 3000, requires_serial_numbers: true },
-          'B-M': { id: 2, final_price: 9000, cost: 5000, product_variants: [{ id: 20, cost_price: 5500 }] },
+          // The search never brings `product_variants`: 5000 is the base cost.
+          'B-M': { id: 2, final_price: 9000, cost: 5000, requires_serial_numbers: true },
           C: { id: 3, final_price: 700 },
         };
         return of({ products: [catalog[search]] });
       });
-      create();
+      const step = create();
 
       expect(wizard.items().map((i) => [i.unit_price, i.requires_serial_numbers])).toEqual([
         [3000, true],
-        [5500, false],
+        [0, true],
         [0, false],
       ]);
+      expect(step.importLinesNotices()).toEqual([
+        {
+          kind: 'unpriced',
+          title: '2 líneas sin costo',
+          hint: DOCUMENT_LINES_COPY.unpricedReceiptHint,
+          labels: ['Variante', 'Sin costo'],
+        },
+      ]);
+    });
+
+    it('una línea sin costo ni SKU en un traslado queda en 0 y lo dice', () => {
+      wizard.setDirection('outbound');
+      wizard.setSubtype('transfer_out');
+      api.lines.and.returnValue(
+        of({ lines: [{ product_id: 3, sku: null, name: 'Sin código', quantity: 1 }], unmatched: [] }),
+      );
+      const step = create();
+
+      expect(products.searchProducts).not.toHaveBeenCalled();
+      expect(step.importLinesNotices()).toEqual([
+        {
+          kind: 'unpriced',
+          title: '1 línea sin costo',
+          hint: DOCUMENT_LINES_COPY.unpricedDispatchHint,
+          labels: ['Sin código'],
+        },
+      ]);
+      step.removeItem(0);
+      expect(step.importLinesNotices()).toEqual([]);
     });
 
     it('busca los productos sin costo de a pocos, no todos a la vez', () => {
@@ -263,10 +293,16 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       );
       const step = create();
       expect(step.importLinesNotices()).toEqual([
-        { title: '1 línea con cantidad decimal', hint: DOCUMENT_LINES_COPY.fractionHint, labels: ['Cable: 2,5'] },
+        {
+          kind: 'fraction',
+          title: '1 línea con cantidad decimal',
+          hint: DOCUMENT_LINES_COPY.fractionHint,
+          labels: ['Cable: 2,5'],
+        },
       ]);
 
       step.onQtyChange(0, 3);
+      expect(step.importLinesNotices()).toEqual([]);
       expect(create().importLinesNotices()).toEqual([]);
     });
 
@@ -325,6 +361,31 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       // Idempotent on the server: retries a close that failed the first time.
       expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
     });
+
+    it('volver al paso no repite un aviso que la persona ya cerró', () => {
+      const step = create();
+      step.dismissImportLinesNotice(step.importLinesNotices()[0]);
+      const again = create();
+
+      expect(again.importLinesNotices().map((n) => n.kind)).toEqual(['unpriced']);
+      // Another type loads them again, with all its notices.
+      wizard.setSubtype('customer_return');
+      expect(create().importLinesNotices().map((n) => n.kind)).toEqual(['unmatched', 'unpriced']);
+    });
+
+    for (const status of [0, 503]) {
+      it(`un fallo pasajero al leer (${status}) conserva la URL: volver al paso las trae`, () => {
+        api.lines.and.returnValue(throwError(() => new HttpErrorResponse({ status })));
+        const step = create();
+        expect(toast.error).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.readRetryStep);
+        expect(router.navigate).not.toHaveBeenCalled();
+        expect(step.importLinesLoading()).toBeFalse();
+
+        api.lines.and.returnValue(of(importView()));
+        create();
+        expect(wizard.items().length).toBe(28);
+      });
+    }
 
     it('cambiar el tipo vacía los ítems y las vuelve a traer', () => {
       create();
@@ -420,7 +481,8 @@ describe('ItemPickerStepComponent — aviso en pantalla (u5-20)', () => {
     const labels = Array.from(host.querySelectorAll('app-alert-banner [role="alert"] li')).map((li) =>
       li.textContent?.trim(),
     );
-    expect(labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
+    // The two notices: without product, and the line that entered at 0.
+    expect(labels).toEqual(['Tornillo sin catálogo', 'REF-999', 'Producto 28']);
     expect(host.textContent).toContain('Producto 28');
 
     const dismiss = Array.from(host.querySelectorAll<HTMLButtonElement>('app-alert-banner button')).find(

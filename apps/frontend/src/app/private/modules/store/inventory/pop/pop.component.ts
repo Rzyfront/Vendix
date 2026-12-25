@@ -111,7 +111,9 @@ import {
   DOCUMENT_LINES_COPY,
   DocumentLinesApi,
   DocumentLinesNotice,
+  DocumentLinesNoticeKind,
   ImportDocumentLine,
+  ImportDocumentLineUnmatched,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
   documentLineKey,
@@ -120,6 +122,8 @@ import {
   documentLinesFractionNotice,
   documentLinesHandOffWarning,
   documentLinesNotice,
+  documentLinesRefused,
+  documentLinesUnpricedNotice,
   mergeDocumentLines,
   readDocumentLinesHandoff,
 } from '../../settings/imports/services/document-lines.api';
@@ -173,7 +177,7 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
  * code, so saving the order never creates a product. Without cost the line
  * keeps `cartCost` (the cost of the same product already in the cart, which
  * the cart would otherwise overwrite when it adds them up), else it enters at
- * 0, as a bulk row without «Precio Compra» does today.
+ * 0 and the screen says so, as a bulk row without «Precio Compra» does today.
  */
 function documentLineCartRequest(line: ImportDocumentLine, cartCost?: number): AddToPopCartRequest {
   const unit_cost = line.unit_cost ?? cartCost ?? 0;
@@ -233,7 +237,7 @@ function documentLineCartRequest(line: ImportDocumentLine, cartCost?: number): A
           <span class="text-sm text-[var(--color-text-secondary)]">{{ importLinesCopy.loading }}</span>
         </div>
       }
-      @for (notice of importLinesNotices(); track notice.title) {
+      @for (notice of importLinesNotices(); track notice.kind) {
         <app-alert-banner
           class="flex-none"
           variant="warning"
@@ -503,9 +507,27 @@ export class PopComponent implements OnInit, OnDestroy {
   readonly importLinesCopy = DOCUMENT_LINES_COPY;
   /**
    * u5-20 — avisos de «Llevar al asistente»: «2 líneas sin producto» con su
-   * etiqueta y las cantidades decimales. Vacío sin `?import_run`.
+   * etiqueta, y las líneas de la importación que en el carrito siguen sin
+   * costo o con cantidad decimal (se van al corregirlas). Vacío sin
+   * `?import_run`.
    */
-  readonly importLinesNotices = signal<DocumentLinesNotice[]>([]);
+  readonly importLinesNotices = computed<DocumentLinesNotice[]>(() => {
+    const keys = this.importLineKeys();
+    const lines = keys.size
+      ? (this.cartState()?.items ?? [])
+          .filter((item) => !item.is_prebulk && keys.has(documentLineKey(item.product.id, item.variant?.id)))
+          .map((item) => ({ name: item.product.name, quantity: item.quantity, unit_cost: item.unit_cost }))
+      : [];
+    const dismissed = this.dismissedImportNotices();
+    return [
+      documentLinesNotice(this.importUnmatched()),
+      documentLinesUnpricedNotice(lines, DOCUMENT_LINES_COPY.unpricedOrderHint),
+      documentLinesFractionNotice(lines),
+    ].filter((notice) => notice !== null && !dismissed.has(notice.kind)) as DocumentLinesNotice[];
+  });
+  private readonly importUnmatched = signal<readonly ImportDocumentLineUnmatched[]>([]);
+  private readonly importLineKeys = signal<ReadonlySet<string>>(new Set());
+  private readonly dismissedImportNotices = signal<ReadonlySet<DocumentLinesNoticeKind>>(new Set());
   readonly importLinesLoading = signal(false);
   /**
    * PASO 1 — Acción diferida. Cuando el usuario dispara guardar/crear/recibir
@@ -1016,10 +1038,9 @@ export class PopComponent implements OnInit, OnDestroy {
       .subscribe({
         next: (view) => {
           this.importLinesLoading.set(false);
-          const unmatched = documentLinesNotice(view.unmatched);
           if (view.lines.length === 0) {
             void clearDocumentLinesHandoff(this.router, this.route);
-            this.importLinesNotices.set(unmatched ? [unmatched] : []);
+            this.importUnmatched.set(view.unmatched);
             if (view.unmatched.length === 0) {
               this.toastService.warning(DOCUMENT_LINES_COPY.empty);
             } else {
@@ -1030,7 +1051,8 @@ export class PopComponent implements OnInit, OnDestroy {
           const merged = mergeDocumentLines(view.lines);
           // Costos ya capturados en el borrador: una línea sin costo no los borra.
           const cartCosts = new Map<string, number>();
-          for (const item of this.popCartService.currentState.items) {
+          const draft = this.popCartService.currentState.items;
+          for (const item of draft) {
             if (item.is_prebulk) continue;
             const key = documentLineKey(item.product.id, item.variant?.id);
             if (!cartCosts.has(key)) cartCosts.set(key, item.unit_cost);
@@ -1038,9 +1060,6 @@ export class PopComponent implements OnInit, OnDestroy {
           const costInCart = (line: ImportDocumentLine): number | undefined =>
             cartCosts.get(documentLineKey(line.product_id, line.product_variant_id));
           const joined = merged.lines.filter((line) => costInCart(line) !== undefined).length;
-          const fractions = documentLinesFractionNotice(
-            merged.lines.map((line) => ({ name: documentLineName(line), quantity: line.quantity })),
-          );
           // Alta en lote del carrito (un solo cálculo del resumen); las líneas
           // regulares se suman a la misma línea del producto, como hoy.
           this.popCartService
@@ -1051,11 +1070,14 @@ export class PopComponent implements OnInit, OnDestroy {
                 // El carrito persiste: sin los parámetros, recargar no las
                 // repite. Si falla, se quedan para reintentar al recargar.
                 void clearDocumentLinesHandoff(this.router, this.route);
-                this.importLinesNotices.set(
-                  [unmatched, fractions].filter((notice) => notice !== null),
+                this.importUnmatched.set(view.unmatched);
+                this.importLineKeys.set(
+                  new Set(
+                    merged.lines.map((line) => documentLineKey(line.product_id, line.product_variant_id)),
+                  ),
                 );
                 this.toastService.success(
-                  DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined),
+                  DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined, draft.length > 0),
                 );
                 this.handOffImport(api, handoff);
               },
@@ -1064,6 +1086,11 @@ export class PopComponent implements OnInit, OnDestroy {
         },
         error: (err: unknown) => {
           this.importLinesLoading.set(false);
+          if (!documentLinesRefused(err)) {
+            // Un fallo pasajero deja la URL: recargar lo reintenta.
+            this.toastService.error(DOCUMENT_LINES_COPY.readRetryOrder);
+            return;
+          }
           void clearDocumentLinesHandoff(this.router, this.route);
           this.toastService.error(
             documentLinesErrorMessage(err, DOCUMENT_LINES_COPY.readError),
@@ -1080,7 +1107,7 @@ export class PopComponent implements OnInit, OnDestroy {
   }
 
   dismissImportLinesNotice(notice: DocumentLinesNotice): void {
-    this.importLinesNotices.update((notices) => notices.filter((n) => n !== notice));
+    this.dismissedImportNotices.update((kinds) => new Set(kinds).add(notice.kind));
   }
 
   @HostListener('window:resize')

@@ -81,14 +81,24 @@ export const DOCUMENT_LINES_COPY = {
   unmatchedHint: 'No están en tu catálogo, o su cantidad o su costo no se pudo leer: agrégalas a mano.',
   fractionTitle: (count: number): string => `${lineCount(count)} con cantidad decimal`,
   fractionHint: 'Aquí solo se guardan cantidades enteras: ajústalas antes de guardar.',
-  loaded: (count: number, merged = 0): string => {
+  unpricedTitle: (count: number): string => `${lineCount(count)} sin costo`,
+  unpricedOrderHint: 'El archivo no trae su costo de compra: escríbelo en la orden antes de guardarla.',
+  unpricedReceiptHint:
+    'La remisión queda sin el valor de estas líneas. El inventario conserva el costo que ya tiene.',
+  unpricedDispatchHint: 'El archivo no trae su costo: la remisión queda sin el valor de estas líneas.',
+  loaded: (count: number, merged = 0, draft = false): string => {
     const loaded =
       count === 1 ? '1 línea de la importación cargada' : `${count} líneas de la importación cargadas`;
-    return merged > 0 ? `${loaded}; las repetidas del mismo producto se sumaron en una.` : loaded;
+    const text = merged > 0 ? `${loaded}; las repetidas del mismo producto se sumaron en una.` : loaded;
+    if (!draft) return text;
+    return `${text}${merged > 0 ? '' : '.'} La orden ya tenía otras líneas: revisa que sean de la misma compra.`;
   },
   loading: 'Cargando las líneas de la importación…',
   empty: 'La importación no trae líneas para cargar.',
   readError: 'No pudimos traer las líneas de la importación.',
+  readRetryOrder: 'No pudimos traer las líneas de la importación. Recarga la página para volver a intentarlo.',
+  readRetryStep:
+    'No pudimos traer las líneas de la importación. Vuelve a entrar a «Ítems y bodega» para intentarlo de nuevo.',
   placeError: 'No pudimos cargar las líneas de la importación en la orden. Recarga la página para volver a intentarlo.',
   handOffError: 'Las líneas quedaron cargadas, pero la importación no se pudo cerrar.',
   existingOrder: 'Las líneas de la importación solo se cargan en una orden de compra nueva.',
@@ -97,8 +107,11 @@ export const DOCUMENT_LINES_COPY = {
   dismiss: 'Cerrar aviso',
 } as const;
 
+export type DocumentLinesNoticeKind = 'unmatched' | 'unpriced' | 'fraction';
+
 /** A notice about lines the person still has to look at. */
 export interface DocumentLinesNotice {
+  kind: DocumentLinesNoticeKind;
   title: string;
   hint: string;
   labels: string[];
@@ -110,6 +123,7 @@ export function documentLinesNotice(
 ): DocumentLinesNotice | null {
   if (unmatched.length === 0) return null;
   return {
+    kind: 'unmatched',
     title: DOCUMENT_LINES_COPY.unmatchedTitle(unmatched.length),
     hint: DOCUMENT_LINES_COPY.unmatchedHint,
     labels: unmatched.map((row) => row.label),
@@ -126,9 +140,25 @@ export function documentLinesFractionNotice(
   const fractions = lines.filter((line) => !Number.isInteger(line.quantity));
   if (fractions.length === 0) return null;
   return {
+    kind: 'fraction',
     title: DOCUMENT_LINES_COPY.fractionTitle(fractions.length),
     hint: DOCUMENT_LINES_COPY.fractionHint,
     labels: fractions.map((line) => `${line.name}: ${String(line.quantity).replace('.', ',')}`),
+  };
+}
+
+/** «3 líneas sin costo»: they entered at 0, which the person must know. */
+export function documentLinesUnpricedNotice(
+  lines: readonly { name: string; unit_cost: number }[],
+  hint: string,
+): DocumentLinesNotice | null {
+  const unpriced = lines.filter((line) => !(line.unit_cost > 0));
+  if (unpriced.length === 0) return null;
+  return {
+    kind: 'unpriced',
+    title: DOCUMENT_LINES_COPY.unpricedTitle(unpriced.length),
+    hint,
+    labels: unpriced.map((line) => line.name),
   };
 }
 
@@ -196,6 +226,16 @@ export function mergeDocumentLines(lines: readonly ImportDocumentLine[]): {
 /** Business message of the server, else `fallback` (never the browser's jargon). */
 export function documentLinesErrorMessage(err: unknown, fallback: string): string {
   return extractApiError(err).message ?? fallback;
+}
+
+/**
+ * The server refused the lines (closed, foreign or missing import, no
+ * permission), so asking again is useless. A network cut, an expired session,
+ * a throttle or a 5xx is not a refusal: the URL keeps the params to retry.
+ */
+export function documentLinesRefused(err: unknown): boolean {
+  const status = extractApiError(err).status ?? 0;
+  return status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 }
 
 /** Warning when the lines were placed but `handed-off` failed. */
