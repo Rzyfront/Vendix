@@ -640,12 +640,12 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
               @if (result.success) {
                 <!-- El envío puede terminar en «sent» (la DIAN aún procesa): solo «accepted» es aceptado. -->
                 @if (result.status === 'accepted') {
-                  El documento soporte fue aceptado por la DIAN.
+                  {{ isAdjustment() ? 'La nota de ajuste fue aceptada' : 'El documento soporte fue aceptado' }} por la DIAN.
                 } @else {
-                  El documento soporte se envió a la DIAN. Consulta su estado en el detalle del documento.
+                  {{ isAdjustment() ? 'La nota de ajuste' : 'El documento soporte' }} se envió a la DIAN. Consulta su estado en el detalle del documento.
                 }
               } @else {
-                {{ isAdjustment() ? 'La nota de ajuste se creó' : 'El documento soporte se creó' }}, pero la DIAN no lo aceptó{{ result.message ? ': ' + result.message : '.' }} Puedes revisarlo y reintentar desde el detalle del documento.
+                {{ isAdjustment() ? 'La nota de ajuste se creó' : 'El documento soporte se creó' }}, pero todavía no está {{ isAdjustment() ? 'aceptada' : 'aceptado' }} por la DIAN{{ result.message ? ': ' + result.message : '.' }} Puedes revisarlo y reintentar desde el detalle del documento.
               }
             </span>
           </div>
@@ -1341,6 +1341,11 @@ export class SupportDocumentCreateComponent {
           'El documento quedó guardado, pero el soporte no se pudo adjuntar. Adjúntalo desde el detalle.',
         );
       }
+    }
+    if (!editing && !this.formOptions()) {
+      this.toast.warning(
+        'El documento quedó guardado sin enviar a la DIAN. Envíalo desde el detalle.',
+      );
     }
     this.submitting.set(false);
     this.created.emit(saved);

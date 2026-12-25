@@ -420,6 +420,38 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     expect(c.optionsLoading()).toBeFalse();
   });
 
+  it('si no se supo si se envía solo, avisa que quedó guardado sin enviar', async () => {
+    const f = setup(null, null);
+    const toast = TestBed.inject(ToastService);
+    const c = f.componentInstance as unknown as {
+      formOptions: { set(value: SupportFormOptions | null): void };
+      submitManual(): Promise<void>;
+    };
+    await c.submitManual();
+    expect(toast.warning).not.toHaveBeenCalled();
+
+    c.formOptions.set(null);
+    await c.submitManual();
+    expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('sin enviar a la DIAN'));
+  });
+
+  it('el resultado del envío nombra la nota de ajuste y no afirma un rechazo', () => {
+    const f = setup(null, null);
+    const c = f.componentInstance;
+    c.form.controls['invoice_type'].setValue('support_adjustment_note');
+    c.emissionResult.set({
+      attempted: true, success: true, status: 'accepted', error_code: null, message: null,
+    });
+    f.detectChanges();
+    expect(text(f)).toContain('La nota de ajuste fue aceptada por la DIAN');
+
+    c.emissionResult.set({
+      attempted: true, success: false, status: null, error_code: null, message: 'Sin respuesta',
+    });
+    f.detectChanges();
+    expect(text(f)).toContain('todavía no está aceptada por la DIAN: Sin respuesta');
+  });
+
   it('reuses the same client_request_id when the user retries after an error', () => {
     const f = setup(draftFixture());
     const c = f.componentInstance;

@@ -136,11 +136,28 @@ describe('InvoiceFlowService support documents', () => {
     };
     (prisma.invoices as any).updateMany ??= jest.fn().mockResolvedValue({ count: 1 });
     // QUI-1261: una factura de orden se valida con la fila de la orden bloqueada.
+    // QUI-1382: los efectos de un documento soporte quedan antes en la bandeja.
+    let settlement: Record<string, any> | null = null;
+    const accounting_entry_failures = {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async ({ data }: any) => {
+        settlement = { id: 1, resolved_at: null, ...data };
+        return settlement;
+      }),
+      update: jest.fn(async ({ data }: any) => Object.assign(settlement ?? {}, data)),
+    };
+    (configClient as any).accounting_entry_failures = accounting_entry_failures;
     (configClient as any).$transaction = (fn: (tx: unknown) => unknown) =>
       fn({
-        $queryRaw: jest.fn().mockResolvedValue([]),
+        $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
+          sql.join('?').includes('accounting_entry_failures') && settlement
+            ? [settlement]
+            : [],
+        ),
         order_items: { findMany: jest.fn().mockResolvedValue([]) },
         invoices: prisma.invoices,
+        accounts_payable: prisma.accounts_payable,
+        accounting_entry_failures,
       });
     const provider = {
       sendSupportDocument: jest.fn().mockResolvedValue({

@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { HttpException } from '@nestjs/common';
 import { InvoiceFlowService, resolveDiscardRoute } from './invoice-flow.service';
 
@@ -525,16 +526,12 @@ describe('InvoiceFlowService — la nota de ajuste baja la cuenta por pagar (QUI
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue(payable ? [payable] : []),
       accounts_payable: { update: jest.fn() },
-    };
-    const prisma = {
       invoices: { findFirst: jest.fn().mockResolvedValue({ withholding_amount: 40 }) },
       withholding_calculations: {
         findMany: jest.fn().mockResolvedValue([{ withholding_amount: 40 }]),
       },
-      withoutScope: () => ({
-        $transaction: (run: (client: unknown) => unknown) => run(tx),
-      }),
     };
+    const prisma = {};
     const none = {} as never;
     const service = new InvoiceFlowService(
       prisma as never, none, none, none, none, none, none, none, none, none, none, none,
@@ -542,9 +539,9 @@ describe('InvoiceFlowService — la nota de ajuste baja la cuenta por pagar (QUI
     const apply = () =>
       (
         service as unknown as {
-          applyAdjustmentToAccountsPayable(note: InvoiceRow): Promise<number | null>;
+          applyAdjustmentToAccountsPayable(client: unknown, note: InvoiceRow): Promise<number | null>;
         }
-      ).applyAdjustmentToAccountsPayable({
+      ).applyAdjustmentToAccountsPayable(tx, {
         id: 20,
         organization_id: 1,
         related_invoice_id: 9,
@@ -588,5 +585,162 @@ describe('InvoiceFlowService — la nota de ajuste baja la cuenta por pagar (QUI
     const { tx, apply } = setup(null);
     await expect(apply()).resolves.toBeNull();
     expect(tx.accounts_payable.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('InvoiceFlowService — efectos de un documento soporte aceptado (QUI-1382)', () => {
+  const NOTE: InvoiceRow = {
+    id: 20,
+    organization_id: 1,
+    store_id: 2,
+    supplier_id: 7,
+    related_invoice_id: 9,
+    invoice_type: 'support_adjustment_note',
+    invoice_number: 'NA1',
+    status: 'accepted',
+    subtotal_amount: 200,
+    tax_amount: 0,
+    total_amount: 200,
+    withholding_amount: 0,
+  };
+  const REVERSAL = {
+    role: 'practiced',
+    reversal: true,
+    scalar: 0,
+    year: 2026,
+    resolution: { lines: [], uvt_value_used: 0, counterparty_type: null },
+  };
+
+  /** Base en memoria que deshace lo escrito si la transacción falla. */
+  const setup = (late: InvoiceRow | null = null, late_rows: InvoiceRow[] = []) => {
+    const db = {
+      payable: {
+        id: 7, original_amount: 1000, paid_amount: 0, balance: 1000, status: 'open', notes: null,
+      } as InvoiceRow,
+      failure: null as InvoiceRow | null,
+      lock_error: null as Error | null,
+    };
+    const accounting_entry_failures = {
+      findFirst: jest.fn(async () =>
+        db.failure && !db.failure.resolved_at ? db.failure : null,
+      ),
+      create: jest.fn(async ({ data }: { data: InvoiceRow }) => {
+        db.failure = { id: 31, resolved_at: null, ...data };
+        return db.failure;
+      }),
+      update: jest.fn(async ({ data }: { data: InvoiceRow }) => Object.assign(db.failure!, data)),
+    };
+    const tx = {
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
+        if (sql.join('?').includes('accounting_entry_failures')) return [db.failure];
+        if (db.lock_error) throw db.lock_error;
+        return [db.payable];
+      }),
+      accounting_entry_failures,
+      accounts_payable: {
+        update: jest.fn(async ({ data }: { data: InvoiceRow }) => Object.assign(db.payable, data)),
+      },
+      invoices: {
+        findFirst: jest.fn().mockResolvedValue({ withholding_amount: 0 }),
+        update: jest.fn(async ({ data }: { data: InvoiceRow }) => ({ ...NOTE, ...data })),
+      },
+      withholding_calculations: {
+        findMany: jest.fn(async ({ where }: { where: InvoiceRow }) =>
+          where.purchase_order_id ? late_rows : [],
+        ),
+      },
+    };
+    const persistWithholdingLines = jest.fn().mockResolvedValue(undefined);
+    const emit = jest.fn();
+    const enqueueRetry = jest.fn().mockResolvedValue(undefined);
+    const none = {} as never;
+    const service = new InvoiceFlowService(
+      {
+        invoices: { findFirst: jest.fn().mockResolvedValue(NOTE) },
+        withoutScope: () => ({
+          accounting_entry_failures,
+          $transaction: (run: (client: unknown) => unknown) => run(tx),
+        }),
+      } as never,
+      none, { emit } as never, none, none, none,
+      { persistWithholdingLines } as never,
+      none, none, none, none, none, undefined, undefined,
+      { adjustForSupportNote: jest.fn().mockResolvedValue(late) } as never,
+      { get: () => ({ enqueueRetry }) } as never,
+    );
+    const inside = service as unknown as {
+      openSupportSettlement(i: InvoiceRow, b: unknown[]): Promise<number>;
+      settleOrQueueSupport(i: InvoiceRow, id: number): Promise<InvoiceRow>;
+    };
+    const run = <T>(fn: () => Promise<T>) =>
+      RequestContextService.run(
+        { organization_id: 1, store_id: 2, user_id: 5, is_super_admin: false, is_owner: false },
+        fn,
+      );
+    const accept = () =>
+      run(async () =>
+        inside.settleOrQueueSupport(NOTE, await inside.openSupportSettlement(NOTE, [REVERSAL])),
+      );
+    return { db, service, accept, run, emit, enqueueRetry, persistWithholdingLines };
+  };
+
+  it('si falla la cuenta por pagar queda en la bandeja, se reintenta y se aplica una sola vez', async () => {
+    const { db, service, accept, run, emit, enqueueRetry } = setup();
+    db.lock_error = new Error('lock timeout');
+
+    // La nota ya está aceptada: no se devuelve un error.
+    await expect(accept()).resolves.toMatchObject({ id: 20 });
+    expect(db.failure).toMatchObject({
+      handler_key: 'support_document_settlement', source_id: 20, resolved_at: null,
+    });
+    expect(enqueueRetry).toHaveBeenCalledWith(31);
+    expect(emit).not.toHaveBeenCalled();
+    expect(Number(db.payable.balance)).toBe(1000);
+
+    db.lock_error = null;
+    await run(() => service.completeSupportSettlement(20));
+    await run(() => service.completeSupportSettlement(20));
+    expect(Number(db.payable.balance)).toBe(800);
+    expect(db.failure!.resolved_at).toBeInstanceOf(Date);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'support_document.accepted',
+      expect.objectContaining({ invoice_id: 20, total_amount: 200 }),
+    );
+  });
+
+  it('sin fallos no queda nada pendiente ni se encola', async () => {
+    const { db, accept, emit, enqueueRetry } = setup();
+    await accept();
+    expect(db.failure!.resolved_at).toBeInstanceOf(Date);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(enqueueRetry).not.toHaveBeenCalled();
+  });
+
+  it('devuelve la retención tardía que un pago ya había descontado', async () => {
+    const { db, accept, emit, persistWithholdingLines } = setup(
+      { purchase_order_id: 100, subtotal_amount: 1000, tax_amount: 0 },
+      [
+        {
+          concept_id: 3,
+          withholding_type: 'retefuente',
+          base_amount: 1000,
+          withholding_rate: 0.025,
+          withholding_amount: 25,
+          concept: { code: 'COMPRAS', name: 'Compras', account_code: null },
+        },
+      ],
+    );
+    await accept();
+    expect(persistWithholdingLines).toHaveBeenCalledWith(
+      expect.objectContaining({
+        invoice_id: 20,
+        reversal: true,
+        lines: [expect.objectContaining({ concept_id: 3, base: 200, amount: 5 })],
+      }),
+    );
+    expect(emit.mock.calls[0][1]).toMatchObject({ withholding_amount: 5 });
+    // Esa retención nunca se restó de esta cuenta: baja el total de la nota.
+    expect(Number(db.payable.balance)).toBe(800);
   });
 });

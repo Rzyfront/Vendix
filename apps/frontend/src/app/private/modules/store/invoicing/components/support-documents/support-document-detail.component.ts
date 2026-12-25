@@ -911,7 +911,7 @@ export class SupportDocumentDetailComponent {
     if (!doc || !this.canDiscard() || this.acting()) return;
     const confirmed = await this.dialog.confirm({
       title: 'Descartar documento soporte',
-      message: `El documento ${doc.invoice_number} nunca se envió a la DIAN. Al descartarlo queda cancelado.`,
+      message: `El documento ${doc.invoice_number} no está aceptado por la DIAN. Al descartarlo queda cancelado.`,
       confirmText: 'Descartar',
       cancelText: 'Volver',
       confirmVariant: 'danger',

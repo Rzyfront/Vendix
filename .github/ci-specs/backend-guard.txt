@@ -66,6 +66,7 @@ src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
 src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
+src/domains/store/accounts-payable/accounts-payable.service.spec.ts
 src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts
@@ -74,6 +75,7 @@ src/domains/store/data-collection/template-json/template-json.contract.parity.sp
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-flow.service.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
@@ -112,6 +114,7 @@ src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts
 src/domains/store/vendix-print/vendix-print.pairing.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
+src/domains/store/withholding-tax/late-withholding.service.spec.ts
 src/domains/store/withholding-tax/practiced-withholding-lines.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts

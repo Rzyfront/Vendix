@@ -213,9 +213,10 @@ export class AccountsPayableService {
         paid_amount: Prisma.Decimal;
         balance: Prisma.Decimal;
         status: string;
+        notes: string | null;
       }>
     >`
-      SELECT original_amount, paid_amount, balance, status
+      SELECT original_amount, paid_amount, balance, status, notes
       FROM accounts_payable
       WHERE id = ${ap_id}
       FOR NO KEY UPDATE`;
@@ -516,23 +517,29 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
     }
 
-    if (ap.status === 'paid') {
-      throw new BadRequestException(
-        'No se puede castigar una cuenta ya pagada',
-      );
-    }
-
-    if (ap.status === 'written_off') {
-      throw new BadRequestException('Esta cuenta ya fue castigada');
-    }
-
-    const updated = await this.prisma.accounts_payable.update({
-      where: { id: ap_id },
-      data: {
-        status: 'written_off',
-        notes:
-          `${ap.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
-      },
+    // QUI-1382 — el saldo se lee con la fila bloqueada: se castiga lo que de
+    // verdad queda, aunque entre un pago o una nota de ajuste al mismo tiempo.
+    const { updated, amount } = await this.prisma.$transaction(async (tx) => {
+      const current = await this.lockPayable(tx, ap_id);
+      if (current.status === 'paid') {
+        throw new BadRequestException(
+          'No se puede castigar una cuenta ya pagada',
+        );
+      }
+      if (current.status === 'written_off') {
+        throw new BadRequestException('Esta cuenta ya fue castigada');
+      }
+      return {
+        amount: Number(current.balance),
+        updated: await tx.accounts_payable.update({
+          where: { id: ap_id },
+          data: {
+            status: 'written_off',
+            notes:
+              `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
+          },
+        }),
+      };
     });
 
     // Emit event for accounting entry
@@ -541,7 +548,7 @@ export class AccountsPayableService {
       organization_id: ap.organization_id,
       store_id: ap.store_id,
       supplier_id: ap.supplier_id,
-      amount: Number(ap.balance),
+      amount,
       document_number: ap.document_number,
       user_id,
     });
