@@ -489,7 +489,34 @@ export class PlatformSupportDocumentComponent {
         confirmVariant: 'danger',
       });
     }
+    if (action === 'transmit') {
+      return this.confirmSend(`${doc.invoice_number} de ${doc.vendor_name}`);
+    }
+    if (action === 'approve') {
+      const settings = this.config()?.settings;
+      // Sin configuración cargada se pregunta: podría enviarse solo.
+      if (!settings || (settings.is_enabled && settings.auto_transmit)) {
+        return this.confirmSend(
+          `${doc.invoice_number} de ${doc.vendor_name}`,
+          true,
+        );
+      }
+    }
     return Promise.resolve(true);
+  }
+
+  /** Lo que la DIAN acepta en producción ya no se puede anular aquí. */
+  private confirmSend(purchase: string, approving = false): Promise<boolean> {
+    const sandbox = this.config()?.settings.environment === 'test';
+    return this.dialog.confirm({
+      title: approving ? 'Aprobar y enviar a la DIAN' : 'Enviar a la DIAN',
+      message: `Se ${approving ? 'aprobará y ' : ''}enviará la compra ${purchase}. ${
+        sandbox
+          ? 'Es una prueba en Sandbox, sin validez fiscal.'
+          : 'Si la DIAN la acepta, ya no se podrá anular desde aquí.'
+      }`,
+      confirmText: approving ? 'Aprobar y enviar' : 'Enviar',
+    });
   }
 
   /** Cuenta qué pasó, con el estado que quedó guardado. */
@@ -513,6 +540,12 @@ export class PlatformSupportDocumentComponent {
       this.toast.success('Documento soporte anulado');
       return;
     }
+    const send_error = (result as { send_error?: string | null } | null)
+      ?.send_error;
+    if (action === 'approve' && send_error) {
+      this.toast.warning(send_error, 'Quedó aprobado, pero no se envió');
+      return;
+    }
     if (skipped && SKIPPED_SEND_LABELS[skipped]) {
       this.toast.warning(SKIPPED_SEND_LABELS[skipped]);
       return;
@@ -533,6 +566,9 @@ export class PlatformSupportDocumentComponent {
         return;
       case 'accepted':
         this.toast.success('La DIAN aceptó el documento soporte');
+        return;
+      case 'accepted_test':
+        this.toast.success('La DIAN aceptó la prueba en Sandbox');
         return;
       case 'rejected':
         this.toast.error(reason || 'Revisa el motivo.', 'La DIAN lo rechazó');
@@ -669,9 +705,17 @@ export class PlatformSupportDocumentComponent {
       });
   }
 
-  onRetry(row: VendorSupportFiscalTransmission): void {
+  async onRetry(row: VendorSupportFiscalTransmission): Promise<void> {
     if (!this.canRetry(row) || this.retryingId() || this.busy()) return;
     this.retryingId.set(row.id);
+    const doc = row.vendor_support_document;
+    const confirmed = await this.confirmSend(
+      doc ? `${doc.invoice_number} de ${doc.vendor_name}` : row.document_number,
+    );
+    if (!confirmed) {
+      this.retryingId.set(null);
+      return;
+    }
     this.fiscal
       .retryVendorSupportTransmission(row.id)
       .pipe(

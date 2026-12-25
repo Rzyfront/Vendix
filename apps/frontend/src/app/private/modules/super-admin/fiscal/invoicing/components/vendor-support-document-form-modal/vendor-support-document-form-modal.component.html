@@ -29,7 +29,7 @@
           [control]="form.controls.vendor_nit"
           [required]="true"
           [maxlength]="20"
-          inputMode="numeric"
+          [inputMode]="isNit() ? 'numeric' : 'text'"
           [helperText]="numberHelp()"
         ></app-input>
         <app-selector
@@ -98,6 +98,7 @@
           formControlName="vendor_postal_code"
           [control]="form.controls.vendor_postal_code"
           [maxlength]="10"
+          [helperText]="inColombia() ? '6 dígitos' : ''"
         ></app-input>
       </div>
     </section>

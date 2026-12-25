@@ -466,6 +466,7 @@ export interface VendorSupportFiscalTransmission {
 export type VendorSupportFiscalOutcome =
   | 'none'
   | 'accepted'
+  | 'accepted_test'
   | 'in_progress'
   | 'uncertain'
   | 'rejected'
@@ -537,6 +538,8 @@ export interface VendorSupportDocument {
   account_code: string;
   description: string | null;
   has_pdf: boolean;
+  /** Solo al aprobar: por qué el envío automático no arrancó. */
+  send_error?: string | null;
   fiscal_outcome: VendorSupportFiscalOutcome;
   fiscal_transmission: {
     id: number;

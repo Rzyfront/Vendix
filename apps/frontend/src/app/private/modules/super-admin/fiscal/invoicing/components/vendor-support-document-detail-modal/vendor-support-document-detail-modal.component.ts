@@ -101,6 +101,13 @@ export class VendorSupportDocumentDetailModalComponent {
     ),
   );
 
+  /** También en Sandbox: su PDF sale marcado como prueba. */
+  readonly isAccepted = computed(() =>
+    ['accepted', 'accepted_test'].includes(
+      this.document()?.fiscal_outcome ?? '',
+    ),
+  );
+
   readonly canVoid = computed(() => {
     const status = this.document()?.status;
     return status === 'approved' || status === 'paid';

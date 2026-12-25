@@ -77,6 +77,7 @@ describe('Documento soporte de la plataforma', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
   let ready: boolean;
+  let auto: boolean;
 
   const page = (list: unknown[]) =>
     of({
@@ -86,6 +87,7 @@ describe('Documento soporte de la plataforma', () => {
 
   beforeEach(() => {
     ready = true;
+    auto = false;
     api = jasmine.createSpyObj<FiscalBillingAdminService>('api', [
       'getVendorSupportFiscalConfig',
       'listVendorSupportTransmissions',
@@ -103,7 +105,7 @@ describe('Documento soporte de la plataforma', () => {
           credentials_ready: ready,
           settings: {
             is_enabled: true,
-            auto_transmit: false,
+            auto_transmit: auto,
             environment: 'test',
             invoice_resolution_id: null,
           },
@@ -123,6 +125,7 @@ describe('Documento soporte de la plataforma', () => {
       'info',
     ]);
     dialog = jasmine.createSpyObj<DialogService>('dialog', ['confirm']);
+    dialog.confirm.and.resolveTo(true);
 
     TestBed.configureTestingModule({
       imports: [
@@ -225,6 +228,45 @@ describe('Documento soporte de la plataforma', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it('no envía ni reintenta sin confirmar', async () => {
+    dialog.confirm.and.resolveTo(false);
+    const { componentInstance: view } = await render();
+    await view.run('transmit', doc());
+    await view.onRetry(transmission('rejected'));
+    expect(dialog.confirm).toHaveBeenCalledTimes(2);
+    expect(api.runVendorSupportDocumentAction).not.toHaveBeenCalled();
+    expect(api.retryVendorSupportTransmission).not.toHaveBeenCalled();
+    expect(view.retryingId()).toBeNull();
+  });
+
+  it('aprobar solo pide confirmar si además envía a la DIAN', async () => {
+    api.runVendorSupportDocumentAction.and.returnValue(of(doc()));
+    const manual = await render();
+    await manual.componentInstance.run('approve', doc({ status: 'pending' }));
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(api.runVendorSupportDocumentAction).toHaveBeenCalledTimes(1);
+
+    auto = true;
+    dialog.confirm.and.resolveTo(false);
+    const automatic = await render();
+    await automatic.componentInstance.run('approve', doc({ status: 'pending' }));
+    expect(dialog.confirm).toHaveBeenCalledTimes(1);
+    expect(api.runVendorSupportDocumentAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('si el envío automático no arrancó, dice por qué', async () => {
+    api.runVendorSupportDocumentAction.and.returnValue(
+      of(doc({ send_error: 'La resolución no está vigente.' })),
+    );
+    const { componentInstance: view } = await render();
+    await view.run('approve', doc({ status: 'pending' }));
+    expect(toast.warning).toHaveBeenCalledWith(
+      'La resolución no está vigente.',
+      'Quedó aprobado, pero no se envió',
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('no anula ni elimina sin confirmar', async () => {
     dialog.confirm.and.resolveTo(false);
     const { componentInstance: view } = await render();
@@ -310,6 +352,33 @@ describe('Documento soporte de la plataforma', () => {
       expect(controls.vendor_city_code.valid).toBeTrue();
       expect(controls.vendor_city_name.invalid).toBeTrue();
       expect(controls.vendor_document_type.value).toBe('50');
+    });
+
+    it('acepta letras en el documento extranjero y no en el NIT', async () => {
+      api.saveVendorSupportDocument.and.returnValue(of(doc()));
+      const form = await openForm(doc({ status: 'pending' }));
+      const { controls } = form.form;
+      controls.vendor_nit.setValue('AB-123456');
+      expect(controls.vendor_nit.invalid).toBeTrue();
+      controls.vendor_document_type.setValue('41');
+      expect(controls.vendor_nit.valid).toBeTrue();
+      controls.vendor_nit.setValue('ab-123456');
+      await form.submit();
+      const [payload] = api.saveVendorSupportDocument.calls.mostRecent().args;
+      expect(payload.vendor_nit).toBe('AB123456');
+      expect(payload.vendor_nit_dv).toBeNull();
+    });
+
+    it('pide 6 dígitos de código postal solo en Colombia', async () => {
+      const form = await openForm(null);
+      const { controls } = form.form;
+      controls.vendor_postal_code.setValue('0500');
+      expect(controls.vendor_postal_code.invalid).toBeTrue();
+      controls.vendor_postal_code.setValue('050021');
+      expect(controls.vendor_postal_code.valid).toBeTrue();
+      controls.vendor_country_code.setValue('US');
+      controls.vendor_postal_code.setValue('SW1A 1AA');
+      expect(controls.vendor_postal_code.valid).toBeTrue();
     });
 
     it('ofrece solo los documentos que la DIAN admite según la residencia', async () => {

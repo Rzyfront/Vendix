@@ -90,7 +90,7 @@
         }
       </dl>
 
-      @if (doc.fiscal_outcome === 'accepted' && doc.fiscal_transmission?.cuds) {
+      @if (isAccepted() && doc.fiscal_transmission?.cuds) {
         <p class="break-all text-xs text-text-secondary">
           CUDS {{ doc.fiscal_transmission?.cuds }}
         </p>
@@ -111,7 +111,7 @@
           Adjunto
         </app-button>
       }
-      @if (doc.fiscal_outcome === 'accepted') {
+      @if (isAccepted()) {
         <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'pdf'" (clicked)="action.emit('pdf')">
           <app-icon slot="icon" name="download" [size]="14"></app-icon>
           Descargar PDF

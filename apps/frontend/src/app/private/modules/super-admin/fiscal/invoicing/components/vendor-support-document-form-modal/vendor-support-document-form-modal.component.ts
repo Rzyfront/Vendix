@@ -65,6 +65,10 @@ import {
 } from '../../vendor-support-document.constants';
 
 const PLATFORM_TIMEZONE = 'America/Bogota';
+const NIT_PATTERN = Validators.pattern(/^[\d.\s]+$/);
+/** La DIAN admite letras en el documento de un no residente. */
+const FOREIGN_ID_PATTERN = Validators.pattern(/^[A-Za-z\d.\s-]+$/);
+const COLOMBIA_POSTAL_PATTERN = Validators.pattern(/^\s*\d{6}\s*$/);
 
 /**
  * Crea, edita o corrige un documento soporte de Vendix. Los totales de la
@@ -121,7 +125,7 @@ export class VendorSupportDocumentFormModalComponent {
 
   readonly form = this.fb.nonNullable.group({
     vendor_document_type: [NIT, Validators.required],
-    vendor_nit: ['', [Validators.required, Validators.pattern(/^[\d.\s]+$/)]],
+    vendor_nit: ['', [Validators.required, NIT_PATTERN]],
     vendor_name: ['', Validators.required],
     vendor_person_type: ['2', Validators.required],
     vendor_country_code: [COLOMBIA, Validators.required],
@@ -129,7 +133,7 @@ export class VendorSupportDocumentFormModalComponent {
     vendor_city_code: this.fb.control<string | null>(null, Validators.required),
     vendor_city_name: [''],
     vendor_address: ['', Validators.required],
-    vendor_postal_code: [''],
+    vendor_postal_code: ['', COLOMBIA_POSTAL_PATTERN],
     vendor_email: ['', Validators.email],
     invoice_number: ['', Validators.required],
     issue_date: [this.today, Validators.required],
@@ -171,7 +175,7 @@ export class VendorSupportDocumentFormModalComponent {
       : 'Se declara como no residente en Colombia.',
   );
   readonly numberHelp = computed(() => {
-    if (!this.isNit()) return 'Solo números';
+    if (!this.isNit()) return 'Letras y números, como en el documento';
     const digit = this.verificationDigit();
     return digit ? `Dígito de verificación: ${digit}` : '';
   });
@@ -265,6 +269,15 @@ export class VendorSupportDocumentFormModalComponent {
     controls.vendor_country_code.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((country) => this.applyCountry(country));
+    controls.vendor_document_type.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((type) => {
+        controls.vendor_nit.setValidators([
+          Validators.required,
+          type === NIT ? NIT_PATTERN : FOREIGN_ID_PATTERN,
+        ]);
+        controls.vendor_nit.updateValueAndValidity();
+      });
     controls.payment_form.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((form) => {
@@ -445,6 +458,7 @@ export class VendorSupportDocumentFormModalComponent {
     const {
       vendor_city_code: municipality,
       vendor_city_name: city,
+      vendor_postal_code: postal_code,
       vendor_document_type: type,
     } = this.form.controls;
     const local = country === COLOMBIA;
@@ -452,6 +466,8 @@ export class VendorSupportDocumentFormModalComponent {
     municipality.updateValueAndValidity();
     city.setValidators(local ? null : Validators.required);
     city.updateValueAndValidity();
+    postal_code.setValidators(local ? COLOMBIA_POSTAL_PATTERN : null);
+    postal_code.updateValueAndValidity();
     if (!local && type.value === NIT) type.setValue(FOREIGN_NIT);
     if (local && type.value === FOREIGN_NIT) type.setValue(NIT);
   }
@@ -501,7 +517,10 @@ export class VendorSupportDocumentFormModalComponent {
     const optional = (value: string) => value.trim() || null;
     return {
       vendor_document_type: v.vendor_document_type,
-      vendor_nit: v.vendor_nit.replace(/\D/g, ''),
+      vendor_nit:
+        v.vendor_document_type === NIT
+          ? v.vendor_nit.replace(/\D/g, '')
+          : v.vendor_nit.replace(/[^A-Za-z\d]/g, '').toUpperCase(),
       vendor_nit_dv:
         v.vendor_document_type === NIT ? this.verificationDigit() : null,
       vendor_name: v.vendor_name.trim(),

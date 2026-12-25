@@ -95,6 +95,7 @@ export const FISCAL_OUTCOME_LABELS: Record<VendorSupportFiscalOutcome, string> =
   {
     none: 'Sin enviar',
     accepted: 'Aceptado',
+    accepted_test: 'Aceptado (prueba)',
     in_progress: 'Enviando',
     uncertain: 'Por confirmar',
     rejected: 'Rechazado',
@@ -105,6 +106,7 @@ export const FISCAL_OUTCOME_LABELS: Record<VendorSupportFiscalOutcome, string> =
 export const FISCAL_OUTCOME_COLORS: Record<string, string> = {
   none: 'var(--color-text-secondary)',
   accepted: 'var(--color-success)',
+  accepted_test: 'var(--color-info)',
   in_progress: 'var(--color-warning)',
   uncertain: 'var(--color-warning)',
   rejected: 'var(--color-error)',
