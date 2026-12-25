@@ -3736,7 +3736,57 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
           { min_quantity: 3, max_quantity: 5, type: 'percentage', value: 10 },
         ],
       }]);
-      expect((service as any).codePromotionScope(5)).toEqual({ product_ids: [1], priority: 0, tier_percentage: 10 });
+      expect((service as any).codePromotion(5)).toEqual({
+        line_scope: { product_ids: [1], priority: 0, tier_percentage: 10 }, full_amount: 3570,
+      });
+    });
+
+    it('escala «Por producto»: solo participan los productos que alcanzan el tramo', async () => {
+      const scaled = {
+        ...cookiePromo, rule_type: 'quantity_tiered', quantity_grouping: 'per_product',
+        promotion_products: [{ product_id: 1 }, { product_id: 2 }],
+        promotion_quantity_tiers: [{ id: 1, min_quantity: 3, max_quantity: null, type: 'fixed_amount', value: 4000 }],
+      };
+      await firstValueFrom(service.applyPromotions([scaled]));
+      expect(summary()).toEqual(jasmine.objectContaining({ taxAmount: 5061.34, total: 36700 }));
+
+      // 2 + 1 unidades suman 3, pero ningún producto llega: no descuenta.
+      const two = { ...soap, quantity: 2, totalPrice: 23800, taxAmount: 3800 };
+      service.cartState.set({ ...service.getCurrentState(), items: [two, cookie] });
+      await firstValueFrom(service.applyPromotions([scaled]));
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 0, total: 28800 }));
+    });
+
+    it('escala «Por producto»: cada producto recibe su propio tramo', async () => {
+      await firstValueFrom(service.applyPromotions([{
+        ...cookiePromo, rule_type: 'quantity_tiered', quantity_grouping: 'per_product',
+        promotion_products: [{ product_id: 1 }, { product_id: 2 }],
+        promotion_quantity_tiers: [
+          { id: 1, min_quantity: 1, max_quantity: 2, type: 'percentage', value: 10 },
+          { id: 2, min_quantity: 3, max_quantity: null, type: 'percentage', value: 20 },
+        ],
+      }]));
+      // 20 % de 35.700 + 10 % de 5.000.
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 6500, taxAmount: 4560, total: 33060 }));
+    });
+
+    it('propina y cupón: parten del bruto antes del descuento, como el cobro', async () => {
+      expect(service.couponBase()).toBe(40700);
+      await firstValueFrom(service.applyPromotions([
+        { ...cookiePromo, value: 3570, promotion_products: [{ product_id: 1 }] },
+      ]));
+      expect(summary().taxAmount).toBe(5130);
+      expect(summary().grossBeforeDiscount).toBe(40700);
+      expect(service.couponBase()).toBe(37130);
+      // Un cupón ya puesto se reemplaza: no baja la base del nuevo.
+      await firstValueFrom(service.applyCouponDiscount({
+        coupon_id: 9, code: 'DIEZ', discount_type: 'PERCENTAGE', discount_value: 10, discount_amount: 3713,
+      }));
+      expect(summary().total).toBe(33417);
+      expect(service.couponBase()).toBe(37130);
+      await firstValueFrom(service.applyPromotions([]));
+      await firstValueFrom(service.removeCoupon());
+      expect(summary().grossBeforeDiscount).toBeUndefined();
     });
 
     it('sin descuentos todo queda como siempre', async () => {
@@ -3755,6 +3805,15 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
       expect(scopeOf(order, row)).toEqual({ product_ids: [2] });
       expect(scopeOf({ ...order, coupon_id: 3 }, row)).toBeUndefined();
       expect(scopeOf(order, { promotions: { scope: 'order' } })).toBeUndefined();
+
+      // Con dos promociones, cada una a los suyos.
+      const both = { order_items: [{ product_id: 1, discount_amount: '3000' }, { product_id: 2, discount_amount: '1000' }] };
+      service.setActivePromotions([
+        { ...cookiePromo, id: 4, promotion_products: [{ product_id: 1 }] },
+        cookiePromo,
+      ]);
+      expect(scopeOf(both, { ...row, promotion_id: 4 })).toEqual({ product_ids: [1] });
+      expect(scopeOf(both, { ...row, promotion_id: 5 })).toEqual({ product_ids: [2] });
     });
   });
 

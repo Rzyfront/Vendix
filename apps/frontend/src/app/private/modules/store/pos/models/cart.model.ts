@@ -194,12 +194,20 @@ export interface StationLineCharge {
   accumulates_consumption?: boolean;
 }
 
+export interface PromotionProductTier {
+  product_ids: number[];
+  type: 'percentage' | 'fixed';
+  value: number;
+}
+
 /** Líneas a las que se limita el descuento de una promoción de producto o categoría. */
 export interface PromotionLineScope {
   product_ids?: number[];
   category_ids?: number[];
   /** Escala en porcentaje: el descuento se redondea línea por línea. */
   tier_percentage?: number;
+  /** Escala «Por producto»: el tramo que alcanzó cada producto. */
+  product_tiers?: PromotionProductTier[];
   /** Prioridad de la promoción: la menor gana la línea que dos comparten. */
   priority?: number;
 }
@@ -243,12 +251,19 @@ export interface CartDiscount {
   affected_products?: string[];
   /** Ausente = promoción de toda la orden: el descuento se reparte entre todas las líneas. */
   line_scope?: PromotionLineScope;
+  /**
+   * Promoción puesta con un código: lo que descuenta por sí sola. `amount` es
+   * lo que AGREGA a la automática, que puede ser menos.
+   */
+  full_amount?: number;
 }
 
 export interface CartSummary {
   subtotal: number;
   taxAmount: number;
   discountAmount: number;
+  /** Productos con IVA ANTES del descuento: base de la propina sugerida y del cupón. */
+  grossBeforeDiscount?: number;
   total: number;
   itemCount: number;
   totalItems: number;

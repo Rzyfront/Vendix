@@ -4,6 +4,7 @@ import { DocumentPrintService } from '../../../../../shared/services/print';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { computeSuggestedTip } from '../../../../../core/utils/tip-policy.util';
+import { grossBeforeDiscount } from '../utils/pos-discount-tax.util';
 import type { CartState } from './pos-cart.service';
 import { cartOptionLines } from '../models/cart.model';
 import type { TicketData, TicketItem } from '../models/ticket.model';
@@ -173,7 +174,7 @@ export class PosPreCuentaPrintService {
       },
       preBill: true,
       ...(withholding > 0 ? { withholding } : {}),
-      ...this.suggestedTipField(subtotal + taxAmount),
+      ...this.suggestedTipField(grossBeforeDiscount(summary)),
     };
   }
 

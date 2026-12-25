@@ -82,7 +82,12 @@ import {
   resolvePromotionTierQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
-import { discountedCartTotals, promotionLineScope, PromotionRules } from '../utils/pos-discount-tax.util';
+import {
+  discountedCartTotals,
+  grossBeforeDiscount,
+  promotionLineScope,
+  PromotionRules,
+} from '../utils/pos-discount-tax.util';
 import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
@@ -1669,10 +1674,18 @@ export class PosCartService {
     const hasCoupon =
       order?.coupon_id != null || !!order?.coupon_code || (order?.coupon_uses?.length ?? 0) > 0;
     if ((scope !== 'product' && scope !== 'category') || hasCoupon) return undefined;
+    // Con varias promociones, la vigente dice cuáles de esos son los suyos.
+    const promo = this.activePromotions.find((p) => Number(p.id) === Number(row.promotion_id));
+    const live = promo ? promotionLineScope(promo) : undefined;
     const productIds = (order?.order_items ?? [])
       .filter((item: any) => item.product_id != null && Number(item.discount_amount ?? 0) > 0)
       .map((item: any) => Number(item.product_id));
-    return productIds.length > 0 ? { product_ids: productIds } : undefined;
+    const own = productIds.filter((id: number) => live?.product_ids?.includes(id) ?? true);
+    if (productIds.length === 0) return undefined;
+    return {
+      product_ids: own.length > 0 ? own : productIds,
+      ...(live?.category_ids ? { category_ids: live.category_ids } : {}),
+    };
   }
 
   /**
@@ -2847,7 +2860,8 @@ export class PosCartService {
    *   6. Scale per-line discounts proportionally so their sum equals the
    *      final aggregate (persisted snapshot must match per-item breakdown).
    *
-   * Flat-rule behaviour remains untouched: same flat branch as before.
+   * With `quantity_grouping: 'per_product'` each product resolves its own tier;
+   * see `quotePromotion`.
    */
   applyPromotions(activePromotions: any[]): Observable<CartState> {
     this.setActivePromotions(activePromotions);
@@ -2892,208 +2906,37 @@ export class PosCartService {
           // Check min purchase
           if (promo.min_purchase_amount && subtotal < Number(promo.min_purchase_amount)) continue;
 
-          const applicableTotal = this.calculatePromotionApplicableTotal(
-            promo,
-            currentState.items,
-          );
-          if (applicableTotal <= 0) continue;
+          // Un candidato que no descuenta nada NO compite: con más prioridad
+          // le quitaría el lugar al descuento que sí aplica (igual que el motor).
+          const quoted = this.quotePromotion(promo, currentState.items);
+          if (!quoted) continue;
 
-          // -----------------------------------------------------------------
-          // quantity_tiered branch — mirror backend engine math above.
-          // -----------------------------------------------------------------
-          if (promo.rule_type === 'quantity_tiered') {
-            const sortedTiers = (promo.promotion_quantity_tiers ?? [])
-              .slice()
-              .sort((a: any, b: any) => {
-                if (a.min_quantity !== b.min_quantity)
-                  return a.min_quantity - b.min_quantity;
-                if (a.sort_order !== b.sort_order)
-                  return a.sort_order - b.sort_order;
-                return Number(a.id) - Number(b.id);
-              });
-
-            if (sortedTiers.length === 0) continue;
-
-            const applicableItems = this.getPromotionApplicableItems(
-              promo,
-              currentState.items,
-            );
-
-            // Tier is resolved ONCE from the AGGREGATED scope quantity, then
-            // fixed for every line in scope — mirror of the backend engine.
-            const scopedQty = applicableItems.reduce(
-              (sum, item) => sum + this.getEffectiveItemQuantity(item),
-              0,
-            );
-            const matchedTier = sortedTiers.find(
-              (t: any) =>
-                t.min_quantity <= scopedQty &&
-                (t.max_quantity === null ||
-                  t.max_quantity === undefined ||
-                  t.max_quantity >= scopedQty),
-            );
-            if (!matchedTier) continue;
-
-            // Discount priced with the SINGLE resolved tier.
-            //  - percentage: per line (lineTotal × tier.value / 100), summed.
-            //  - fixed_amount: a FLAT tier.value applied ONCE over the scope
-            //    subtotal (applicableTotal), NOT tier.value × units. This
-            //    mirrors the authoritative backend semantics so the cashier
-            //    preview equals the amount actually charged at payment.
-            const perLineDiscount: Array<{ item: CartItem; discount: number }> =
-              [];
-            let rawTotal = 0;
-            if (matchedTier.type === 'percentage') {
-              for (const item of applicableItems) {
-                const lineDiscount = this.computeTierDiscountForResolvedTier(
-                  Number(item.finalPrice),
-                  Number(item.quantity),
-                  matchedTier,
-                );
-                perLineDiscount.push({ item, discount: lineDiscount });
-                rawTotal = this.roundMoney(rawTotal + lineDiscount);
-              }
-            } else {
-              const tierValue = Number(matchedTier.value);
-              rawTotal =
-                Number.isFinite(tierValue) && tierValue > 0
-                  ? this.roundMoney(Math.min(tierValue, applicableTotal))
-                  : 0;
-            }
-
-            if (rawTotal <= 0) continue;
-
-            // Apply the global `max_discount_amount` cap on top of the summed
-            // line discounts; never exceed the applicable scoped total either.
-            let discountAmount = rawTotal;
-            const maxDiscountAmount = this.toOptionalNumber(promo.max_discount_amount);
-            if (maxDiscountAmount !== null && maxDiscountAmount > 0) {
-              discountAmount = Math.min(discountAmount, maxDiscountAmount);
-            }
-            discountAmount = Math.min(discountAmount, applicableTotal);
-            discountAmount = this.roundMoney(discountAmount);
-            if (discountAmount <= 0) continue;
-
-            // Proportionally scale per-line discounts to match the capped
-            // total so the persisted snapshot matches the per-item breakdown.
-            // We only feed the AGGREGATE `discount_amount` into
-            // `CartDiscount.amount` — that's what `calculateSummary` reads
-            // to subtract from the cart total. Per-line persistence is the
-            // backend's job; we mirror math, not state.
-            //
-            // The iteration is kept (instead of just `discountAmount`) so the
-            // rounding-and-last-share remainder logic stays in lockstep with
-            // the engine — any future drift here would silently mis-preview.
-            const scale = rawTotal > 0 ? discountAmount / rawTotal : 0;
-            let assigned = 0;
-            perLineDiscount.forEach(({ item: _item }, i) => {
-              const isLast = i === perLineDiscount.length - 1;
-              const rawShare = perLineDiscount[i].discount;
-              const proportionalShare = this.roundMoney(rawShare * scale);
-              const share = isLast
-                ? this.roundMoney(discountAmount - assigned)
-                : proportionalShare;
-              assigned = this.roundMoney(assigned + share);
-              // `share` is bounded above by `discountAmount`, which itself
-              // was capped at `applicableTotal` and `max_discount_amount`;
-              // so it cannot exceed a single line total here. No mutation.
-            });
-
-            const candidateDiscount: CartDiscount = {
+          const priority = Number(promo.priority ?? 0);
+          const id = Number(promo.id);
+          if (
+            winner !== null &&
+            (priority > winner.priority || (priority === winner.priority && id >= winner.id))
+          ) {
+            continue;
+          }
+          winner = {
+            discount: {
               id: 'PROMO_' + promo.id,
               type: promo.type === 'percentage' ? 'percentage' : 'fixed',
               value: Number(promo.value),
               description: promo.name,
-              amount: discountAmount,
+              amount: quoted.amount,
               promotion_id: promo.id,
               is_auto_applied: true,
               // Presentation-only tier label (mirrors backend "Desde N und: -X%").
-              badge_label: this.buildTierBadgeLabel(matchedTier),
-              // Affected products for tiered promos that scope to a subset of
-              // the cart (e.g. `quantity_tiered` on a specific product). For
-              // `scope: 'order'` this is empty and the UI hides the suffix.
-              affected_products: this.collectAffectedProducts(
-                promo,
-                applicableItems,
-              ),
-              line_scope: this.tieredLineScope(promo, matchedTier),
-            };
-            if (
-              winner === null ||
-              Number(promo.priority ?? 0) < winner.priority ||
-              (Number(promo.priority ?? 0) === winner.priority &&
-                Number(promo.id) < winner.id)
-            ) {
-              winner = {
-                discount: candidateDiscount,
-                priority: Number(promo.priority ?? 0),
-                id: Number(promo.id),
-              };
-            }
-            continue;
-          }
-
-          // Flat branch (untouched) — preserved bit-for-bit with prior logic.
-          // Calculate discount
-          let discountAmount = 0;
-          if (promo.type === 'percentage') {
-            discountAmount = applicableTotal * (Number(promo.value) / 100);
-          } else {
-            discountAmount = Math.min(Number(promo.value), applicableTotal);
-          }
-
-          const maxDiscountAmount = this.toOptionalNumber(promo.max_discount_amount);
-          if (maxDiscountAmount !== null && maxDiscountAmount > 0) {
-            discountAmount = Math.min(discountAmount, maxDiscountAmount);
-          }
-
-          // Un candidato que no descuenta nada NO compite. Sin esta guarda,
-          // una promo flat con `value = 0` entra a la comparación de abajo y,
-          // si su prioridad es más alta, GANA — y como el modelo es
-          // winner-takes-all, suprime al descuento real que sí aplicaba.
-          //
-          // El motor del backend ya descarta estos candidatos
-          // (`promotion-engine.service.ts`: `if (discountAmount <= 0) continue`)
-          // y la rama tiered de acá también. La flat era la única sin la
-          // guarda, así que el mismo carrito daba un precio en el POS y otro
-          // en el carrito online — y el POS persiste su propio
-          // `discount_amount` (`pos-order.service.ts`), el backend no
-          // recalcula. `value = 0` es guardable porque el DTO es `@Min(0)`.
-          if (discountAmount <= 0) continue;
-
-          // For scope: 'order' the affected list is empty (whole order). The
-          // POS UI hides the suffix in that case so the operator sees a clean
-          // discount line for order-wide promos.
-          const flatApplicableItems = this.getPromotionApplicableItems(
-            promo,
-            currentState.items,
-          );
-          const candidateDiscount: CartDiscount = {
-            id: 'PROMO_' + promo.id,
-            type: promo.type === 'percentage' ? 'percentage' : 'fixed',
-            value: Number(promo.value),
-            description: promo.name,
-            amount: Math.round(discountAmount * 100) / 100,
-            promotion_id: promo.id,
-            is_auto_applied: true,
-            affected_products: this.collectAffectedProducts(
-              promo,
-              flatApplicableItems,
-            ),
-            line_scope: promotionLineScope(promo),
+              ...(quoted.tier ? { badge_label: this.buildTierBadgeLabel(quoted.tier) } : {}),
+              // Empty for `scope: 'order'`: the UI hides the suffix.
+              affected_products: this.collectAffectedProducts(promo, quoted.items),
+              line_scope: quoted.line_scope,
+            },
+            priority,
+            id,
           };
-          if (
-            winner === null ||
-            Number(promo.priority ?? 0) < winner.priority ||
-            (Number(promo.priority ?? 0) === winner.priority &&
-              Number(promo.id) < winner.id)
-          ) {
-            winner = {
-              discount: candidateDiscount,
-              priority: Number(promo.priority ?? 0),
-              id: Number(promo.id),
-            };
-          }
         }
 
         // Push ONLY the winner to the final discounts list. All other
@@ -3122,11 +2965,96 @@ export class PosCartService {
     this.activePromotions = promotions ?? [];
   }
 
-  private tieredLineScope(promo: any, tier: any): PromotionLineScope | undefined {
+  /**
+   * Monto y alcance de UNA promoción sobre el carrito, como la evalúa el motor
+   * del servidor; `null` si no descuenta. En una escala el tramo se decide con
+   * la cantidad de todo el alcance o, si es «Por producto», con la de cada
+   * producto: los que no llegan a un tramo no participan.
+   */
+  private quotePromotion(
+    promo: any,
+    items: CartItem[],
+  ): { amount: number; items: CartItem[]; line_scope?: PromotionLineScope; tier?: any } | null {
+    const totalOf = (list: CartItem[]) => list.reduce((sum, item) => sum + item.totalPrice, 0);
     const scope = promotionLineScope(promo);
-    return scope && tier?.type === 'percentage'
-      ? { ...scope, tier_percentage: Number(tier.value) }
-      : scope;
+    let lines = this.getPromotionApplicableItems(promo, items);
+    let raw = 0;
+    let line_scope = scope;
+    let tier: any;
+
+    if (promo.rule_type === 'quantity_tiered') {
+      const groups = this.matchedTiers(promo, lines);
+      if (groups.length === 0) return null;
+      for (const group of groups) {
+        const value = Number(group.tier.value);
+        raw +=
+          group.tier.type === 'percentage'
+            ? group.items.reduce(
+                (sum, item) =>
+                  sum +
+                  this.computeTierDiscountForResolvedTier(
+                    Number(item.finalPrice),
+                    Number(item.quantity),
+                    group.tier,
+                  ),
+                0,
+              )
+            : value > 0
+              ? Math.min(value, totalOf(group.items))
+              : 0;
+        if (!tier || value > Number(tier.value)) tier = group.tier;
+      }
+      lines = groups.flatMap((group) => group.items);
+      if (scope && promo.quantity_grouping === 'per_product') {
+        const idsOf = (list: CartItem[]) => [...new Set(list.map((item) => Number(item.product.id)))];
+        line_scope = {
+          product_ids: idsOf(lines),
+          priority: scope.priority,
+          product_tiers: groups.map((group) => ({
+            product_ids: idsOf(group.items),
+            type: group.tier.type === 'percentage' ? 'percentage' : 'fixed',
+            value: Number(group.tier.value),
+          })),
+        };
+      } else if (scope && tier.type === 'percentage') {
+        line_scope = { ...scope, tier_percentage: Number(tier.value) };
+      }
+    } else {
+      raw =
+        promo.type === 'percentage'
+          ? totalOf(lines) * (Number(promo.value) / 100)
+          : Number(promo.value);
+    }
+
+    const max = this.toOptionalNumber(promo.max_discount_amount);
+    const amount = this.roundMoney(
+      Math.min(raw, totalOf(lines), max !== null && max > 0 ? max : Infinity),
+    );
+    return amount > 0 ? { amount, items: lines, line_scope, tier } : null;
+  }
+
+  /** Tramos de una escala que alcanza el carrito, cada uno con sus líneas. */
+  private matchedTiers(promo: any, items: CartItem[]): Array<{ tier: any; items: CartItem[] }> {
+    const tiers = [...(promo.promotion_quantity_tiers ?? [])].sort(
+      (a: any, b: any) =>
+        a.min_quantity - b.min_quantity ||
+        (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+        Number(a.id) - Number(b.id),
+    );
+    const byProduct = new Map<number, CartItem[]>();
+    for (const item of items) {
+      const key = promo.quantity_grouping === 'per_product' ? Number(item.product.id) : 0;
+      byProduct.set(key, [...(byProduct.get(key) ?? []), item]);
+    }
+    const matched = new Map<any, CartItem[]>();
+    for (const group of byProduct.values()) {
+      const quantity = group.reduce((sum, item) => sum + this.getEffectiveItemQuantity(item), 0);
+      const tier = tiers.find(
+        (t: any) => t.min_quantity <= quantity && (t.max_quantity ?? Infinity) >= quantity,
+      );
+      if (tier) matched.set(tier, [...(matched.get(tier) ?? []), ...group]);
+    }
+    return [...matched].map(([tier, group]) => ({ tier, items: group }));
   }
 
   /** Reglas de promociones de la tienda, con los mismos valores por defecto del servidor. */
@@ -3139,27 +3067,33 @@ export class PosCartService {
     };
   }
 
-  /** Alcance de la promoción de un código escrito en la casilla de cupón. */
-  private codePromotionScope(promotionId: number): PromotionLineScope | undefined {
+  /** Alcance y monto propio de la promoción de un código escrito en la casilla de cupón. */
+  private codePromotion(promotionId: number): Pick<CartDiscount, 'line_scope' | 'full_amount'> {
     const promo = this.activePromotions.find((p) => Number(p.id) === promotionId);
-    if (!promo) return undefined;
-    if (promo.rule_type !== 'quantity_tiered') return promotionLineScope(promo);
-    const quantity = this.getPromotionApplicableItems(promo, this.cartState().items).reduce(
-      (sum, item) => sum + this.getEffectiveItemQuantity(item),
-      0,
-    );
-    const tier = [...(promo.promotion_quantity_tiers ?? [])]
-      .sort((a: any, b: any) => a.min_quantity - b.min_quantity)
-      .find((t: any) => t.min_quantity <= quantity && (t.max_quantity ?? Infinity) >= quantity);
-    return this.tieredLineScope(promo, tier);
+    if (!promo) return {};
+    const quoted = this.quotePromotion(promo, this.cartState().items);
+    if (!quoted) return { line_scope: promotionLineScope(promo) };
+    // Al acumular, el motor no usa el tramo en una escala de toda la orden: ahí
+    // solo es confiable el monto que respondió al validar el código.
+    if (promo.rule_type === 'quantity_tiered' && !quoted.line_scope) return {};
+    return { line_scope: quoted.line_scope, full_amount: quoted.amount };
+  }
+
+  /**
+   * Compra sobre la que el servidor calcula el cupón: el bruto antes del
+   * descuento menos las promociones que ya están puestas.
+   */
+  couponBase(): number {
+    const { appliedDiscounts, summary } = this.cartState();
+    const promotions = appliedDiscounts
+      .filter((d) => d.promotion_id != null && !this.isCodeDiscount(d))
+      .reduce((sum, d) => sum + d.amount, 0);
+    return Math.max(0, this.roundMoney(grossBeforeDiscount(summary) - promotions));
   }
 
   /**
    * Pick the items that fall inside the promotion's scope (product, category,
-   * or order-wide). Used by the quantity_tiered branch — pure mirror of the
-   * existing `calculatePromotionApplicableTotal` filter, but returns the
-   * items themselves instead of summing them. Scope semantics are NOT
-   * changed; this is just a non-mutating read.
+   * or order-wide).
    */
   private getPromotionApplicableItems(promo: any, items: CartItem[]): CartItem[] {
     if (promo.scope === 'product') {
@@ -3380,7 +3314,7 @@ export class PosCartService {
       ...(isPromotionCode
         ? {
             code_promotion_id: Number(couponValidation.promotion_id),
-            line_scope: this.codePromotionScope(Number(couponValidation.promotion_id)),
+            ...this.codePromotion(Number(couponValidation.promotion_id)),
           }
         : { coupon_id: couponValidation.coupon_id }),
       coupon_code: code,
@@ -4521,7 +4455,12 @@ export class PosCartService {
     const totals =
       grossDiscount > 0
         ? discountedCartTotals(items, discounts, this.promotionRules())
-        : { subtotal, discountAmount: 0, taxAmount: this.roundMoney(preDiscountTax) };
+        : {
+            subtotal,
+            discountAmount: 0,
+            taxAmount: this.roundMoney(preDiscountTax),
+            grossBeforeDiscount: undefined,
+          };
 
     // Total = bruto − descuento en bruto (== subtotal − descuento base + impuesto).
     const total = this.roundMoney(grossTotal - grossDiscount);
@@ -4548,34 +4487,6 @@ export class PosCartService {
    */
   private calculateSubtotal(items: CartItem[]): number {
     return items.reduce((sum, item) => sum + item.totalPrice, 0);
-  }
-
-  private calculatePromotionApplicableTotal(promo: any, items: CartItem[]): number {
-    if (promo.scope === 'product') {
-      const promoProductIds = (promo.promotion_products || [])
-        .map((pp: any) => Number(pp.product_id))
-        .filter((id: number) => Number.isFinite(id));
-
-      return items
-        .filter((item) => promoProductIds.includes(Number(item.product.id)))
-        .reduce((sum, item) => sum + item.totalPrice, 0);
-    }
-
-    if (promo.scope === 'category') {
-      const promoCategoryIds = (promo.promotion_categories || [])
-        .map((pc: any) => Number(pc.category_id))
-        .filter((id: number) => Number.isFinite(id));
-
-      return items
-        .filter((item) =>
-          this.getItemCategoryIds(item).some((categoryId) =>
-            promoCategoryIds.includes(categoryId),
-          ),
-        )
-        .reduce((sum, item) => sum + item.totalPrice, 0);
-    }
-
-    return this.calculateSubtotal(items);
   }
 
   private getItemCategoryIds(item: CartItem): number[] {

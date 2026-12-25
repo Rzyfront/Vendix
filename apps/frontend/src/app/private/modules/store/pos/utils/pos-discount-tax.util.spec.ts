@@ -72,7 +72,9 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
 
   for (const [name, items, discounts, [subtotal, discountAmount, taxAmount]] of cases) {
     it(name, () => {
-      expect(discountedCartTotals(items, discounts)).toEqual({ subtotal, discountAmount, taxAmount });
+      expect(discountedCartTotals(items, discounts)).toEqual(
+        jasmine.objectContaining({ subtotal, discountAmount, taxAmount }),
+      );
       // Cuadra con lo que se cobra (bruto − descuento). El servidor también deja
       // suelto un centavo cuando ninguna base de la línea mayor lo cierra.
       const charged = items.reduce((s, i) => s + i.totalPrice, 0) - discounts.reduce((s, d) => s + d.amount, 0);
@@ -90,6 +92,7 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
       subtotal: 35000,
       discountAmount: 3000,
       taxAmount: 5130,
+      grossBeforeDiscount: 40700,
     });
   });
 
@@ -102,8 +105,9 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
 describe('tienda que acumula promociones', () => {
   const auto = (amount: number, line_scope?: PromotionLineScope, extra: Partial<CartDiscount> = {}) =>
     ({ ...promo(amount, line_scope), is_auto_applied: true, ...extra }) as CartDiscount;
-  const code = (amount: number, line_scope?: PromotionLineScope) =>
-    ({ ...promo(amount, line_scope), id: 'k', promotion_id: undefined, code_promotion_id: 8 }) as CartDiscount;
+  // `full`: lo que descuenta el código por sí solo; `amount`: lo que agrega.
+  const code = (amount: number, line_scope?: PromotionLineScope, full = amount) =>
+    ({ ...promo(amount, line_scope), id: 'k', promotion_id: undefined, code_promotion_id: 8, full_amount: full }) as CartDiscount;
   const scope = (ids: number[], priority = 0) => ({ product_ids: ids, priority });
   const all = () => [soap(), cookie(), bread()];
   // Con precio editado, la caja y el motor pesan la línea por el mismo precio.
@@ -117,14 +121,17 @@ describe('tienda que acumula promociones', () => {
     ['con «Solo la mejor» el código reemplaza a la automática',
       [soap(), cookie()], [auto(3570, scope([1])), code(1000, scope([2]))], {}, [4570, 5700]],
     ['el código gana por prioridad la línea que comparten',
-      edited(all()), [auto(4000, scope([1, 2], 5)), code(4508.6, scope([2, 3], 1))], stacking, [7647.65, 6439.05]],
+      edited(all()), [auto(4000, scope([1, 2], 5)), code(4508.6, scope([2, 3], 1), 5000)], stacking, [7647.65, 6439.05]],
     ['la automática conserva por prioridad la línea que comparten',
-      edited(all()), [auto(4000, scope([1, 2], 1)), code(4060.15, scope([2, 3], 5))], stacking, [7199.2, 6439.05]],
+      edited(all()), [auto(4000, scope([1, 2], 1)), code(4060.15, scope([2, 3], 5), 5000)], stacking, [7199.2, 6439.05]],
     ['con la misma prioridad gana la que más descuenta',
-      edited([soap(), cookie()]), [auto(1000, scope([2])), code(11000, scope([1, 2]))], stacking, [10319.41, 4019.41]],
+      edited([soap(), cookie()]), [auto(1000, scope([2])), code(11000, scope([1, 2]), 12000)], stacking, [10319.41, 4019.41]],
     ['automática de toda la orden y código de un producto',
-      edited([soap(), cookie()]), [auto(4070, undefined, { type: 'percentage', value: 10 }), code(900, scope([2]))],
+      edited([soap(), cookie()]), [auto(4070, undefined, { type: 'percentage', value: 10 }), code(900, scope([2]), 1000)],
       stacking, [4400, 5130]],
+    ['con tope de descuento combinado (50 %) bajan las dos en proporción',
+      edited([line(1, 11900, 10000, [0.19]), cookie()]),
+      [auto(4500, scope([2])), code(3950, scope([1]), 9000)], stacking, [7550.56, 1000.56]],
     ['sin sumar la de toda la orden, el código de un producto la reemplaza',
       [soap(), cookie()], [auto(1000), code(2000, scope([2]))],
       { stacking: true, allowOrderStacking: false }, [3000, 5700]],

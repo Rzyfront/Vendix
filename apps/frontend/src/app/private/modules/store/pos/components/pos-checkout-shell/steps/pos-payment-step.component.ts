@@ -87,6 +87,7 @@ import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-sel
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
 import { resolveStockUnitsConsumed } from '../../../utils/line-units.util';
+import { grossBeforeDiscount } from '../../../utils/pos-discount-tax.util';
 import {
   COD_FREE_CREDIT_NOTICE,
   shouldSwitchCodToFreeCredit,
@@ -872,10 +873,7 @@ export class PosPaymentStepComponent implements OnInit {
   /** True while the collector is on the «Sin costo» step (nothing to charge). */
   readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
   /** Backend `resolveTip` uses gross products, never discounted total or shipping. */
-  readonly tipBase = computed<number>(() => {
-    const summary = this.cartState()?.summary;
-    return (summary?.subtotal ?? 0) + (summary?.taxAmount ?? 0);
-  });
+  readonly tipBase = computed<number>(() => grossBeforeDiscount(this.cartState()?.summary));
 
   // ── Footer-facing collector projections (read by the shell) ──────────────
   readonly tipAmount = computed<number>(() => {
