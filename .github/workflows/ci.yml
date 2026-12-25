@@ -1230,6 +1230,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+      # QUI-1396: el plano suma las líneas de cada cuenta con SQL directo; solo la
+      # base real muestra que la suma cuadra y que no trae otra tienda.
+      - name: Jest — cuentas del plano de mesas contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
       # QUI-1386: dos personas crean o reordenan mesas a la vez; solo con el
       # bloqueo real se ve que no se repiten nombres ni quedan grupos a medias.
       - name: Jest — orden y creación simultánea de mesas contra Postgres
@@ -1649,6 +1656,8 @@ jobs:
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
           --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
           --include='**/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts'
+          --include='**/restaurant-ops/tables/services/tables-floor-read.service.spec.ts'
+          --include='**/restaurant-ops/tables/utils/floor-changes.util.spec.ts'
           --include='**/shared/components/confirmation-modal/confirmation-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.actions.spec.ts'

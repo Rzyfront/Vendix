@@ -2305,6 +2305,22 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
   });
 
   describe('QUI-1396 — validar sin armar la cuenta completa', () => {
+    it.each([null, 9])('poner o quitar el cliente (%p) avisa a las otras pantallas después de guardar', async (customerId) => {
+      const announce = jest.fn();
+      (tablesService as any).announceTableChanged = announce;
+      jest.spyOn(service, 'findOne').mockResolvedValue({
+        id: 1, table_id: 5, order_id: 100, closed_at: null, order: { id: 100, customer: { id: 3 } },
+      } as any);
+      prismaMock.users = { findUnique: jest.fn().mockResolvedValue({ id: 9 }) };
+      prismaMock.orders.updateMany = jest.fn().mockImplementation(async () => {
+        expect(announce).not.toHaveBeenCalled();
+        return { count: 1 };
+      });
+      await service.assignCustomer(1, customerId);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce).toHaveBeenCalledWith(expect.any(Number), 5);
+    });
+
     it('listPayments no lee líneas, cocina ni impuestos', async () => {
       prismaMock.table_sessions.findFirst.mockResolvedValue({
         id: 1, order_id: 100, closed_at: null, order: { id: 100, state: 'draft' },
@@ -2676,16 +2692,14 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     });
 
     it('is idempotent: a second close on the same session is a no-op', async () => {
-      // First close: `findOne` se llama DOS veces — al inicio (línea 1030) y
-      // al final antes de retornar (línea 1060). Ambas con la sesión abierta.
+      // Cada cierre lee la sesión dos veces: lo mínimo para decidir y, al final,
+      // la cuenta completa que devuelve. La segunda vez ya viene cerrada.
+      const closed = mockSession({ closed_at: new Date() });
       (prismaMock.table_sessions.findFirst as jest.Mock)
         .mockResolvedValueOnce(mockSession())
-        .mockResolvedValueOnce(mockSession());
-      // Second close: `findOne` se llama UNA vez (la sesión ya viene cerrada
-      // → short-circuit antes de la segunda llamada del final).
-      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValueOnce(
-        mockSession({ closed_at: new Date() }),
-      );
+        .mockResolvedValueOnce(mockSession())
+        .mockResolvedValueOnce(closed)
+        .mockResolvedValueOnce(closed);
 
       prismaMock.table_sessions.update.mockResolvedValue({});
       prismaMock.tables.update.mockResolvedValue({});

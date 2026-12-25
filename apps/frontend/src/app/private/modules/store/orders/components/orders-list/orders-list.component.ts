@@ -1140,8 +1140,9 @@ export class OrdersListComponent {
     // que necesita un dropdown de filtro. listPaginated() obligaria a
     // paginar un desplegable, sin sentido para un restaurante con decenas
     // de mesas.
+    // `shared`: en «Mi restaurante» el plano de al lado ya lo está leyendo.
     this.tablesService
-      .getFloorMap()
+      .getFloorMap(null, { shared: true })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (tables: Table[]) => this.tables.set(tables ?? []),
