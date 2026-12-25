@@ -459,6 +459,34 @@ describe('InvoicingService support adjustment notes', () => {
         expect(data.invoice_taxes).toBeUndefined();
       });
 
+      it('con el mes anterior cerrado se corrige con la fecha de hoy', async () => {
+        const { prisma, correct } = setup(1);
+        // Junio de 2026, el mes del documento, está cerrado.
+        prisma.fiscal_periods.findFirst.mockImplementation(({ where }: any) => {
+          const day = JSON.stringify(where);
+          return Promise.resolve(
+            day.includes('2026-06') ? { id: 1, name: 'Junio', status: 'closed' } : null,
+          );
+        });
+        await expect(correct({ correct_support: true })).rejects.toBeDefined();
+        await correct(
+          { correct_support: true },
+          { issue_date: '2026-07-10', notes: 'corregido' },
+        );
+        expect(prisma.invoices.update).toHaveBeenCalledTimes(1);
+      });
+
+      it('si nació de una orden de compra no cambia de proveedor', async () => {
+        const { prisma, correct } = setup(1);
+        prisma.invoices.findFirst.mockResolvedValue({ ...rejected, purchase_order_id: 9 });
+        await expect(
+          correct({ correct_support: true }, { supplier_id: 51 }),
+        ).rejects.toMatchObject({ errorCode: 'INVOICING_VALIDATE_001' });
+        expect(prisma.invoices.update).not.toHaveBeenCalled();
+        await correct({ correct_support: true }, { supplier_id: supplier.id });
+        expect(prisma.invoices.update).toHaveBeenCalledTimes(1);
+      });
+
       it('la edición normal sigue sin tocar un rechazado', async () => {
         const { prisma, correct } = setup(1);
         await expect(correct()).rejects.toMatchObject({

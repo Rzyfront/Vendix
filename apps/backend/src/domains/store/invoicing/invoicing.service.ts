@@ -1856,6 +1856,7 @@ export class InvoicingService {
         status: true,
         cufe: true,
         total_amount: true,
+        tax_amount: true,
         expense_account_code: true,
       },
     });
@@ -2457,7 +2458,7 @@ export class InvoicingService {
       await assertAdjustmentFitsOriginal(
         this.prisma,
         support_adjustment_original,
-        calculated.totals.total_amount,
+        calculated.totals,
       );
     }
     const expense_account_code = is_support
@@ -5723,12 +5724,16 @@ export class InvoicingService {
       );
     }
 
-    await this.assertFiscalPeriodOpen(
-      invoice.accounting_entity_id,
-      invoice.issue_date,
-      'update',
-      Number(invoice.organization_id),
-    );
+    // Un rechazado nunca se contabilizó: si se corrige con otra fecha, el mes
+    // de la anterior puede estar cerrado. Solo cuenta la fecha nueva.
+    if (!(is_support_correction && dto.issue_date)) {
+      await this.assertFiscalPeriodOpen(
+        invoice.accounting_entity_id,
+        invoice.issue_date,
+        'update',
+        Number(invoice.organization_id),
+      );
+    }
 
     if (dto.issue_date) {
       await this.assertFiscalPeriodOpen(
@@ -5736,6 +5741,21 @@ export class InvoicingService {
         new Date(dto.issue_date),
         'update',
         Number(invoice.organization_id),
+      );
+    }
+
+    // El que nació de una orden de compra sigue siendo del proveedor de la orden.
+    if (
+      invoice.invoice_type === 'support_document' &&
+      invoice.purchase_order_id != null &&
+      invoice.supplier_id != null &&
+      dto.supplier_id !== undefined &&
+      Number(dto.supplier_id) !== Number(invoice.supplier_id)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_VALIDATE_001,
+        'Este documento salió de una orden de compra: su proveedor es el de la orden y no se puede cambiar.',
+        { invoice_id: id, purchase_order_id: invoice.purchase_order_id },
       );
     }
 
@@ -6150,7 +6170,7 @@ export class InvoicingService {
             dto.related_invoice_id ?? invoice.related_invoice_id!,
             invoice.accounting_entity_id,
           ),
-          calculated.totals.total_amount,
+          calculated.totals,
           id,
         );
       }

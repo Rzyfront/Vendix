@@ -519,3 +519,66 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
     expect(body(error).message).toMatch(/nota de ajuste/i);
   });
 });
+
+describe('InvoiceFlowService — la nota de ajuste baja la cuenta por pagar (QUI-1382)', () => {
+  const setup = (payable: InvoiceRow | null) => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue(payable ? [payable] : []),
+      accounts_payable: { update: jest.fn() },
+    };
+    const prisma = {
+      invoices: { findFirst: jest.fn().mockResolvedValue({ withholding_amount: 40 }) },
+      withholding_calculations: {
+        findMany: jest.fn().mockResolvedValue([{ withholding_amount: 40 }]),
+      },
+      withoutScope: () => ({
+        $transaction: (run: (client: unknown) => unknown) => run(tx),
+      }),
+    };
+    const none = {} as never;
+    const service = new InvoiceFlowService(
+      prisma as never, none, none, none, none, none, none, none, none, none, none, none,
+    );
+    const apply = () =>
+      (
+        service as unknown as {
+          applyAdjustmentToAccountsPayable(note: InvoiceRow): Promise<number | null>;
+        }
+      ).applyAdjustmentToAccountsPayable({
+        id: 20,
+        organization_id: 1,
+        related_invoice_id: 9,
+        invoice_number: 'NA1',
+        total_amount: 500,
+        withholding_amount: 20,
+      });
+    return { tx, apply };
+  };
+
+  it('lee el saldo con la cuenta bloqueada y lo baja en la misma transacción', async () => {
+    const { tx, apply } = setup({
+      id: 7, original_amount: 960, paid_amount: 0, balance: 960, status: 'open', notes: null,
+    });
+    await expect(apply()).resolves.toBe(7);
+    expect(tx.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR NO KEY UPDATE');
+    const { where, data } = tx.accounts_payable.update.mock.calls[0][0];
+    expect(where).toEqual({ id: 7 });
+    expect(Number(data.balance)).toBe(480);
+  });
+
+  it('con la compra ya pagada deja escrito el saldo a favor', async () => {
+    const { tx, apply } = setup({
+      id: 7, original_amount: 960, paid_amount: 960, balance: 0, status: 'paid', notes: 'Compra',
+    });
+    await apply();
+    const { data } = tx.accounts_payable.update.mock.calls[0][0];
+    expect(Number(data.balance)).toBe(0);
+    expect(data.notes).toContain('saldo a favor 480.00');
+  });
+
+  it('sin cuenta por pagar no escribe nada', async () => {
+    const { tx, apply } = setup(null);
+    await expect(apply()).resolves.toBeNull();
+    expect(tx.accounts_payable.update).not.toHaveBeenCalled();
+  });
+});

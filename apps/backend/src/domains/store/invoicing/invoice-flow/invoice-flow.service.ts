@@ -1974,45 +1974,52 @@ export class InvoiceFlowService {
       original?.withholding_amount,
       practiced.map((row) => row.withholding_amount),
     );
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const payable = await this.prisma.accounts_payable.findFirst({
-        where: {
-          organization_id: note.organization_id,
-          source_type: 'support_document',
-          source_id: note.related_invoice_id,
-        },
-      });
-      if (!payable) {
-        this.logger.warn(
-          `Support adjustment note #${note.id}: document #${note.related_invoice_id} has no account payable to reduce`,
-        );
-        return null;
-      }
-      const { in_favor, ...next } = adjustPayable(payable, reduction);
-      const remark =
-        `Nota de ajuste ${note.invoice_number}: -${reduction.toFixed(2)}` +
-        (in_favor.greaterThan(0)
-          ? ` (saldo a favor ${in_favor.toFixed(2)})`
-          : '');
-      // Solo si nadie registró un pago entre la lectura y la escritura.
-      const saved = await this.prisma.accounts_payable.updateMany({
-        where: {
-          id: payable.id,
-          balance: payable.balance,
-          original_amount: payable.original_amount,
-        },
-        data: {
-          ...next,
-          notes: [payable.notes, remark].filter(Boolean).join('\n'),
-          updated_at: new Date(),
-        },
-      });
-      if (saved.count === 1) return payable.id;
+    // Con la fila bloqueada, igual que al registrar un pago: ninguno pisa al otro.
+    const payable_id = await this.prisma
+      .withoutScope()
+      .$transaction(async (tx: Prisma.TransactionClient) => {
+        const [payable] = await tx.$queryRaw<
+          Array<{
+            id: number;
+            original_amount: Prisma.Decimal;
+            paid_amount: Prisma.Decimal;
+            balance: Prisma.Decimal;
+            status: string;
+            notes: string | null;
+          }>
+        >`
+          SELECT id, original_amount, paid_amount, balance, status::text AS status, notes
+          FROM accounts_payable
+          WHERE organization_id = ${note.organization_id}
+            AND source_type = 'support_document'
+            AND source_id = ${note.related_invoice_id}
+          ORDER BY id
+          LIMIT 1
+          FOR NO KEY UPDATE`;
+        if (!payable) return null;
+        const { in_favor, ...next } = adjustPayable(payable, reduction);
+        const remark =
+          `Nota de ajuste ${note.invoice_number}: -${reduction.toFixed(2)}` +
+          (in_favor.greaterThan(0)
+            ? ` (saldo a favor ${in_favor.toFixed(2)}: cóbralo o crúzalo con el proveedor)`
+            : '');
+        await tx.accounts_payable.update({
+          where: { id: payable.id },
+          data: {
+            ...next,
+            notes: [payable.notes, remark].filter(Boolean).join('\n'),
+            updated_at: new Date(),
+          },
+        });
+        return payable.id;
+        // Espera a que terminen los pagos que tengan la cuenta bloqueada.
+      }, { maxWait: 10_000, timeout: 30_000 });
+    if (payable_id == null) {
+      this.logger.error(
+        `Support adjustment note #${note.id}: document #${note.related_invoice_id} has no account payable to reduce`,
+      );
     }
-    this.logger.error(
-      `Support adjustment note #${note.id}: could not reduce the account payable of document #${note.related_invoice_id}`,
-    );
-    return null;
+    return payable_id;
   }
 
   /**
@@ -4977,13 +4984,18 @@ export class InvoiceFlowService {
     if (invoice.invoice_type === 'support_adjustment_note') {
       const original = await this.prisma.invoices.findFirst({
         where: { id: invoice.related_invoice_id },
-        select: { id: true, invoice_number: true, total_amount: true },
+        select: {
+          id: true,
+          invoice_number: true,
+          total_amount: true,
+          tax_amount: true,
+        },
       });
       if (original) {
         await assertAdjustmentFitsOriginal(
           this.prisma,
           original,
-          invoice.total_amount,
+          invoice,
           id,
         );
       }

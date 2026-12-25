@@ -45,9 +45,26 @@ describe('nota de ajuste al documento soporte', () => {
       { subtotal_amount: 1000, tax_amount: 190 },
       original,
       [retefuente],
-      [{ concept_id: 1, withholding_amount: -30 }],
+      [{ concept_id: 1, base_amount: -750, withholding_amount: -30 }],
     );
     expect(line.amount).toBe(10);
+  });
+
+  it('tres notas por tercios devuelven toda la retención, sin dejar un centavo', () => {
+    const note = (subtotal_amount: number, earlier: number) =>
+      adjustmentWithholdingLines(
+        { subtotal_amount, tax_amount: 0 },
+        original,
+        [retefuente],
+        Array.from({ length: earlier }, () => ({
+          concept_id: 1,
+          base_amount: -333.33,
+          withholding_amount: -13.33,
+        })),
+      )[0].amount;
+    expect(note(333.33, 0)).toBe(13.33);
+    expect(note(333.33, 1)).toBe(13.33);
+    expect(note(333.34, 2)).toBe(13.34);
   });
 
   it('sin desglose devuelve el valor en proporción', () => {
@@ -69,19 +86,31 @@ describe('nota de ajuste al documento soporte', () => {
   });
 
   describe('tope entre notas', () => {
-    const document = { id: 5, invoice_number: 'DS100', total_amount: 1190 };
-    const check = (adjusted: number, pending: string | null, total: number) =>
+    const document = {
+      id: 5,
+      invoice_number: 'DS100',
+      total_amount: 1190,
+      tax_amount: 190,
+    };
+    const check = (
+      adjusted: number,
+      pending: string | null,
+      total: number,
+      tax = 0,
+      adjusted_tax = 0,
+    ) =>
       assertAdjustmentFitsOriginal(
         {
           invoices: {
-            aggregate: jest.fn().mockResolvedValue({ _sum: { total_amount: adjusted } }),
+            aggregate: jest.fn().mockResolvedValue({ _sum: { total_amount: adjusted, tax_amount: adjusted_tax },
+            }),
             findFirst: jest
               .fn()
               .mockResolvedValue(pending ? { invoice_number: pending } : null),
           },
         },
         document,
-        total,
+        { total_amount: total, tax_amount: tax },
       );
 
     it('dice qué nota sin aceptar ocupa el cupo, no que ya se ajustó', async () => {
@@ -91,8 +120,21 @@ describe('nota de ajuste al documento soporte', () => {
     });
 
     it('con todas aceptadas dice que ya se ajustó, y lo que cabe pasa', async () => {
-      await expect(check(1190, null, 100)).rejects.toThrow('ya fue ajustado por completo');
-      await expect(check(1000, 'NA7', 190)).resolves.toBeUndefined();
+      await expect(check(1190, null, 100, 0, 190)).rejects.toThrow('ya fue ajustado por completo');
+      await expect(check(1000, 'NA7', 190, 30, 160)).resolves.toBeUndefined();
+    });
+
+    it('no deja devolver la compra completa sin su IVA', async () => {
+      await expect(check(0, null, 1190, 0)).rejects.toThrow('el mismo impuesto de la compra');
+      await expect(check(0, null, 1190, 190)).resolves.toBeUndefined();
+      await expect(check(0, null, 1000, 0)).resolves.toBeUndefined();
+    });
+
+    it('no deja devolver más IVA del que queda', async () => {
+      await expect(check(595, null, 595, 100, 95)).rejects.toThrow(
+        'devuelve $100.00 de impuesto y al documento DS100 le quedan $95.00',
+      );
+      await expect(check(595, null, 595, 95, 95)).resolves.toBeUndefined();
     });
   });
 

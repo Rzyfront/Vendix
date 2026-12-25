@@ -11,6 +11,9 @@ type Money = Prisma.Decimal | number | string | null | undefined;
 
 const dec = (value: Money) => new Prisma.Decimal(value ?? 0);
 
+/** Centavos que varias notas parciales pueden sumar solo por redondeo. */
+const ROUNDING = new Prisma.Decimal('0.05');
+
 interface Amounts {
   subtotal_amount: Money;
   tax_amount: Money;
@@ -46,13 +49,18 @@ export function adjustmentWithholdingScalar(
 /**
  * Retenciones que deja sin efecto una nota de ajuste, por concepto y en
  * positivo. `earlier` son las filas (negativas) de notas anteriores del mismo
- * documento: entre todas nunca devuelven más de lo que se retuvo.
+ * documento: entre todas nunca devuelven más de lo que se retuvo, y la que
+ * completa la base devuelve todo lo que falta, sin dejar centavos por redondeo.
  */
 export function adjustmentWithholdingLines(
   note: Amounts,
   original: Amounts,
   practiced: PracticedRow[],
-  earlier: Array<{ concept_id: number; withholding_amount: Money }>,
+  earlier: Array<{
+    concept_id: number;
+    base_amount: Money;
+    withholding_amount: Money;
+  }>,
 ): WithholdingLine[] {
   return practiced.flatMap((row): WithholdingLine[] => {
     const type = (row.withholding_type ?? 'retefuente') as WithholdingTypeValue;
@@ -60,16 +68,23 @@ export function adjustmentWithholdingLines(
       type === 'reteiva'
         ? ratio(note.tax_amount, original.tax_amount)
         : ratio(note.subtotal_amount, original.subtotal_amount);
-    const left = earlier
-      .filter((item) => item.concept_id === row.concept_id)
-      .reduce(
-        (sum, item) => sum.plus(dec(item.withholding_amount)),
-        dec(row.withholding_amount),
-      );
-    const amount = Prisma.Decimal.min(
-      left,
-      dec(row.withholding_amount).times(part).toDecimalPlaces(2),
+    const base = dec(row.base_amount).times(part).toDecimalPlaces(2);
+    const returned = earlier.filter((item) => item.concept_id === row.concept_id);
+    const left = returned.reduce(
+      (sum, item) => sum.plus(dec(item.withholding_amount)),
+      dec(row.withholding_amount),
     );
+    const base_left = returned.reduce(
+      (sum, item) => sum.plus(dec(item.base_amount)),
+      dec(row.base_amount).minus(base),
+    );
+    const completes = part.greaterThan(0) && base_left.lessThanOrEqualTo(ROUNDING);
+    const amount = completes
+      ? left
+      : Prisma.Decimal.min(
+          left,
+          dec(row.withholding_amount).times(part).toDecimalPlaces(2),
+        );
     if (amount.lessThanOrEqualTo(0)) return [];
     return [
       {
@@ -77,7 +92,7 @@ export function adjustmentWithholdingLines(
         concept_code: row.concept.code,
         concept_id: row.concept_id,
         rate: dec(row.withholding_rate).toNumber(),
-        base: dec(row.base_amount).times(part).toDecimalPlaces(2).toNumber(),
+        base: base.toNumber(),
         amount: amount.toNumber(),
         role: 'practiced',
         account_role: buildWithholdingAccountRole('practiced', type),
@@ -113,16 +128,27 @@ export function adjustmentPayableReduction(
   );
 }
 
-/** Entre todas sus notas no se puede devolver más de lo que se compró. */
+/**
+ * Entre todas sus notas no se puede devolver más de lo que se compró: ni en
+ * total, ni en impuesto, ni antes de impuestos. Sin separar los dos últimos, una
+ * nota por el total «Sin impuesto» dejaba vivo el IVA descontable de la compra.
+ */
 export async function assertAdjustmentFitsOriginal(
   prisma: {
     invoices: {
-      aggregate(args: any): Promise<{ _sum: { total_amount?: Money } }>;
+      aggregate(
+        args: any,
+      ): Promise<{ _sum: { total_amount?: Money; tax_amount?: Money } }>;
       findFirst(args: any): Promise<{ invoice_number: string | null } | null>;
     };
   },
-  original: { id: number; invoice_number: string | null; total_amount: Money },
-  total: Money,
+  original: {
+    id: number;
+    invoice_number: string | null;
+    total_amount: Money;
+    tax_amount: Money;
+  },
+  note: { total_amount: Money; tax_amount: Money },
   note_id?: number,
 ): Promise<void> {
   const others = {
@@ -132,27 +158,45 @@ export async function assertAdjustmentFitsOriginal(
   };
   const earlier = await prisma.invoices.aggregate({
     where: { ...others, status: { notIn: ['cancelled', 'voided'] } },
-    _sum: { total_amount: true },
+    _sum: { total_amount: true, tax_amount: true },
   });
   const left = dec(original.total_amount).minus(dec(earlier._sum.total_amount));
-  if (dec(total).lessThanOrEqualTo(left)) return;
+  const tax_left = dec(original.tax_amount).minus(dec(earlier._sum.tax_amount));
+  const net_left = left.minus(tax_left);
+  const tax = dec(note.tax_amount);
+  const net = dec(note.total_amount).minus(tax);
+  const over_total = dec(note.total_amount).greaterThan(left);
+  const over_tax = tax.greaterThan(tax_left.plus(ROUNDING));
+  const over_net = net.greaterThan(net_left.plus(ROUNDING));
+  if (!over_total && !over_tax && !over_net) return;
   // Una nota sin aceptar también ocupa cupo: hay que decir cuál es.
   const pending = await prisma.invoices.findFirst({
     where: { ...others, status: { notIn: ['cancelled', 'voided', 'accepted'] } },
     select: { invoice_number: true },
     orderBy: { id: 'desc' },
   });
-  const over = left.greaterThan(0)
-    ? `La nota supera lo que queda por ajustar del documento ${original.invoice_number}: $${left.toFixed(2)}.`
-    : pending
-      ? `No queda valor por ajustar en el documento ${original.invoice_number}.`
-      : `El documento ${original.invoice_number} ya fue ajustado por completo.`;
+  const money = (value: Prisma.Decimal) =>
+    `$${Prisma.Decimal.max(0, value).toFixed(2)}`;
+  const split = over_tax
+    ? `La nota devuelve ${money(tax)} de impuesto y al documento ${original.invoice_number} le quedan ${money(tax_left)} por ajustar.`
+    : `La nota devuelve ${money(net)} antes de impuestos y al documento ${original.invoice_number} le quedan ${money(net_left)} por ajustar.`;
+  const over = !over_total
+    ? `${split} Elige en cada línea el mismo impuesto de la compra.`
+    : left.greaterThan(0)
+      ? `La nota supera lo que queda por ajustar del documento ${original.invoice_number}: $${left.toFixed(2)}.`
+      : pending
+        ? `No queda valor por ajustar en el documento ${original.invoice_number}.`
+        : `El documento ${original.invoice_number} ya fue ajustado por completo.`;
   throw new VendixHttpException(
     ErrorCodes.INVOICING_VALIDATE_001,
     pending
       ? `${over} La nota ${pending.invoice_number ?? 'anterior'} aún no está aceptada y ocupa parte de ese valor: envíala o anúlala primero.`
       : over,
-    { related_invoice_id: original.id, available: left.toFixed(2) },
+    {
+      related_invoice_id: original.id,
+      available: left.toFixed(2),
+      available_tax: tax_left.toFixed(2),
+    },
   );
 }
 
