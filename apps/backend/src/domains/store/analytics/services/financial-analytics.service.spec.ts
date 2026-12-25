@@ -23,7 +23,7 @@ type MockStorePrismaService = {
     findMany?: jest.Mock;
   };
   expenses: { aggregate: jest.Mock; findMany: jest.Mock };
-  order_return_decisions?: { groupBy: jest.Mock };
+  order_return_decisions: { groupBy?: jest.Mock; aggregate: jest.Mock };
   cash_register_sessions: {
     findMany: jest.Mock;
     count: jest.Mock;
@@ -64,6 +64,7 @@ describe('FinancialAnalyticsService', () => {
       order_items: { findMany: jest.fn() },
       refunds: { aggregate: jest.fn() },
       expenses: { aggregate: jest.fn(), findMany: jest.fn() },
+      order_return_decisions: { aggregate: jest.fn().mockResolvedValue({ _sum: {} }) },
       cash_register_sessions: {
         findMany: jest.fn(),
         count: jest.fn(),
@@ -768,6 +769,22 @@ describe('FinancialAnalyticsService', () => {
       expect(result.costs.cost_of_goods_sold).toBe(0);
       expect(result.costs.gross_profit).toBe(0);
       expect(result.bottom_line.net_profit).toBe(0);
+    });
+
+    it('QUI-1402: lo repuesto suma al costo y lo que volvió sin devolver dinero lo baja', async () => {
+      mockSql(60000);
+      prisma.order_return_decisions.aggregate.mockImplementation(({ where }) =>
+        Promise.resolve({
+          _sum: where.replacement_at ? { replacement_cost: 900 } : { returned_cost: 300 },
+        }),
+      );
+
+      const result = await service.getProfitLossSummary(QUERY as any);
+
+      expect(result.costs.return_decision_cogs).toBe(600);
+      expect(result.costs.cost_of_goods_sold).toBe(600);
+      expect(result.bottom_line.net_profit).toBe(-600);
+      expect(result.cash.net_profit).toBe(-600);
     });
 
     it('merma o sin devolución: el costo se queda (no hay reversa)', async () => {
@@ -2139,9 +2156,7 @@ describe('FinancialAnalyticsService', () => {
           _count: { id: opts.previous.count },
         });
       prisma.refunds.groupBy = jest.fn().mockResolvedValue([]);
-      prisma.order_return_decisions = {
-        groupBy: jest.fn().mockResolvedValue(opts.withoutRefund ?? []),
-      };
+      prisma.order_return_decisions.groupBy = jest.fn().mockResolvedValue(opts.withoutRefund ?? []);
       const revenueAgg = (subtotal: number) => ({
         _sum: {
           subtotal_amount: subtotal,

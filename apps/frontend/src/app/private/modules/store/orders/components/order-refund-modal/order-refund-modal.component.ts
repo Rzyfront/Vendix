@@ -49,9 +49,11 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
 import { MoneyRefundFieldsComponent } from '../order-money-refund-modal/money-refund-fields.component';
 import { MoneyRefundForm } from '../order-money-refund-modal/money-refund-form';
 import { ReturnDecisionStepComponent, ReturnItemChange } from './return-decision-step.component';
+import { returnDecisionLabel } from '../order-return-decisions/order-return-decisions.component';
 import {
   asksReplacementSerials,
   asksReturnedSerials,
+  blockedAction,
   isDecided,
   MoneyBlocks,
   namesOf,
@@ -370,7 +372,7 @@ interface ReturnSummaryRow {
                 [reasons]="reasonPresets"
                 [selected]="reason()"
                 [disabled]="isProcessing()"
-                label="Motivos rápidos del reembolso"
+                label="Motivos rápidos de la devolución"
                 (picked)="pickReason($event)"
               />
               <app-textarea
@@ -398,7 +400,7 @@ interface ReturnSummaryRow {
             [locations]="locationOptions()"
             (change)="changeItems($event)"
             (perProductChange)="setPerProduct($event)"
-            (isPartChange)="isPart.set($event)"
+            (isPartChange)="setPart($event)"
           />
         }
 
@@ -939,6 +941,8 @@ export class OrderRefundModalComponent {
   orderStale = output<void>();
   /** La devolución quedó registrada, pero el dinero no salió o falta confirmarlo. */
   readonly moneyFailed = output<string>();
+  /** El envío ya había quedado registrado antes: dice qué quedó, que puede no ser lo último elegido. */
+  readonly alreadyRecorded = output<string>();
 
   // ── Services ────────────────────────────────────────────────
   private ordersService = inject(StoreOrdersService);
@@ -1270,9 +1274,12 @@ export class OrderRefundModalComponent {
 
   // ── Computed ────────────────────────────────────────────────
 
-  readonly selectedItems = computed(() =>
-    this.refundItems().filter((i) => i.selected),
-  );
+  readonly selectedItems = computed(() => {
+    const isPart = this.isPart() === true && !this.isPerProduct();
+    return this.refundItems()
+      .filter((item) => item.selected)
+      .map((item) => ({ ...item, isPart: isPart && item.decision === 'refund' }));
+  });
 
   // ── QUI-1402 — la decisión ──────────────────────────────────
 
@@ -1295,12 +1302,7 @@ export class OrderRefundModalComponent {
     };
   });
 
-  readonly isPartialMoney = computed(
-    () =>
-      !this.isPerProduct() &&
-      this.isPart() === true &&
-      this.selectedItems().some((item) => item.decision === 'refund'),
-  );
+  readonly isPartialMoney = computed(() => this.selectedItems().some((item) => item.isPart));
   private readonly refundLines = computed(() =>
     this.isPartialMoney() ? [] : this.selectedItems().filter((i) => i.decision === 'refund'),
   );
@@ -1714,10 +1716,24 @@ export class OrderRefundModalComponent {
     );
   }
 
+  /** Entre todo y una parte cambia lo que puede pasar con el producto: se vuelve a preguntar. */
+  setPart(isPart: boolean | null): void {
+    const was = this.isPart() === true;
+    this.isPart.set(isPart);
+    if (was === (isPart === true)) return;
+    this.refundItems.update((items) =>
+      items.map((item) =>
+        item.selected && (!item.limits.is_delivered || blockedAction({ ...item, isPart: true }, 'restock'))
+          ? { ...item, inventoryAction: null, returnedSerialIds: [] }
+          : { ...item, returnedSerialIds: [] },
+      ),
+    );
+  }
+
   /** Una decisión para todo empieza sin marcar: no se adivina cuál de todas vale. */
   setPerProduct(isPerProduct: boolean): void {
     this.isPerProduct.set(isPerProduct);
-    this.isPart.set(null);
+    this.setPart(null);
     if (!isPerProduct) this.clearSharedIfMixed();
   }
 
@@ -2101,7 +2117,8 @@ export class OrderRefundModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          if (result.money_error) this.finish(undefined, result.money_error);
+          if (result.is_repeated) this.finish(undefined, undefined, this.recordedText(result));
+          else if (result.money_error) this.finish(undefined, result.money_error);
           else this.finish(result.refunds.length > 0 ? this.stateOf(result.refunds) : 'settled');
         },
         error: (error) => this.onSubmitError(error),
@@ -2117,10 +2134,25 @@ export class OrderRefundModalComponent {
     return (refunds.find((row) => row.state === 'processing') ?? refunds[0])?.state;
   }
 
-  private finish(state: string | undefined, money_error?: string): void {
+  /** «1 × Camiseta: Se repuso. Dinero: $400». */
+  private recordedText({ decisions, refunds, money_error }: ReturnDecisionResult): string {
+    const cash = refunds
+      .filter((row) => row.state === 'completed')
+      .reduce((sum, row) => sum + Number(row.amount), 0);
+    return [
+      ...decisions.map(
+        (row) => `${row.quantity} × ${row.order_items.product_name}: ${returnDecisionLabel(row)}.`,
+      ),
+      cash > 0 ? `Dinero: ${this.currency.format(cash)}.` : '',
+      money_error ?? '',
+    ].filter(Boolean).join(' ');
+  }
+
+  private finish(state: string | undefined, money_error?: string, recorded?: string): void {
     this.isProcessing.set(false);
     this.submitFailed = false;
-    if (money_error) this.moneyFailed.emit(money_error);
+    if (recorded) this.alreadyRecorded.emit(recorded);
+    else if (money_error) this.moneyFailed.emit(money_error);
     else this.refundSubmitted.emit(state);
     this.onModalClosed();
   }

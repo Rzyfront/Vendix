@@ -487,10 +487,20 @@ export class ReturnDecisionService {
     user_id: number,
     after: AfterCommit,
   ) {
+    const limits = limitsForLine(order, line, by_note);
+    // Una parte del dinero sin que vuelva el producto no mueve mercancía: vale antes de la
+    // entrega y para lo que ya volvió con una remisión.
+    if (input.decision === 'partial_refund' && input.inventory_action === 'no_return') {
+      if (input.quantity > limits.available) {
+        throw new VendixHttpException(ErrorCodes.RET_DECISION_QUANTITY_001, undefined, {
+          order_item_id: line.id, available: limits.available,
+        });
+      }
+      return { location_id: null, returned_cost: 0, returned_serials: null, replaced: null };
+    }
     if (!this.isDelivered(order, line)) {
       throw new VendixHttpException(ErrorCodes.RET_DECISION_NOT_DELIVERED_001);
     }
-    const limits = limitsForLine(order, line, by_note);
     if (input.quantity > limits.decidable) {
       throw new VendixHttpException(
         ErrorCodes.RET_DECISION_QUANTITY_001,

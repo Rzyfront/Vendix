@@ -391,7 +391,7 @@ export interface RefundsSummary {
 /** One row of `GET /store/analytics/financial/refunds/without-refund`. */
 export interface ReturnWithoutRefundRow {
   id: number;
-  /** ISO instant; render in the store timezone. */
+  /** When it counts: the delivery if it was replaced, otherwise the decision. ISO instant; render in the store timezone. */
   created_at: string;
   order_id: number;
   order_number: string;

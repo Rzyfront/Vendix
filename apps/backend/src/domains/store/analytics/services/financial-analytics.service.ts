@@ -1363,6 +1363,27 @@ export class FinancialAnalyticsService {
   }
 
   /**
+   * QUI-1402 — cost of the returns settled without giving the units' money back: what left
+   * as a replacement minus what came back sellable. Each part counts on the day its journal
+   * entry is posted (delivery / decision). Same order states as {@link aggregateCogs}.
+   */
+  private async aggregateReturnDecisionCogs(start: Date, end: Date): Promise<number> {
+    const orders = { state: { in: [...REVENUE_STATES] } };
+    const window = { gte: start, lte: end };
+    const [delivered, returned] = await Promise.all([
+      this.prisma.order_return_decisions.aggregate({
+        where: { orders, replacement_status: 'delivered', replacement_at: window },
+        _sum: { replacement_cost: true },
+      }),
+      this.prisma.order_return_decisions.aggregate({
+        where: { orders, created_at: window },
+        _sum: { returned_cost: true },
+      }),
+    ]);
+    return Number(delivered._sum.replacement_cost ?? 0) - Number(returned._sum.returned_cost ?? 0);
+  }
+
+  /**
    * COGS RETURNED TO STOCK by the window's refunds (QUI-1056).
    *
    * A refund line flagged `inventory_action = 'restock'` puts the goods back on
@@ -1769,6 +1790,8 @@ export class FinancialAnalyticsService {
       expenseCashAccumulated,
       restockedCogsCash,
       previousRestockedCogsCash,
+      decisionCogs,
+      previousDecisionCogs,
     ] = await Promise.all([
       this.aggregatePendingRefunds(storeId, startDate, endDate),
       this.aggregateExpenseCashOut(startDate, endDate),
@@ -1781,6 +1804,8 @@ export class FinancialAnalyticsService {
         previousEndDate,
         'cash',
       ),
+      this.aggregateReturnDecisionCogs(startDate, endDate),
+      this.aggregateReturnDecisionCogs(previousStartDate, previousEndDate),
     ]);
 
     const {
@@ -1797,7 +1822,7 @@ export class FinancialAnalyticsService {
     const cashTax = cashCurrent.passthroughTax;
     const cashIncomeWithoutTax = cashIncome - cashTax;
     // QUI-1056: merchandise a refund put back on the shelf is not a cost.
-    const cashCogs = cashCurrent.cogs - restockedCogsCash;
+    const cashCogs = cashCurrent.cogs - restockedCogsCash + decisionCogs;
     // Refunds are netted OUT of profit (money handed back is not earnings) but
     // their own tax portion went back too, so only the net-of-tax part reduces it.
     const refundNetOfTax = refundCashCurrent.amount - refundCashCurrent.tax;
@@ -1829,7 +1854,7 @@ export class FinancialAnalyticsService {
     const previousCashProfit =
       cashPrevious.income -
       cashPrevious.passthroughTax -
-      (cashPrevious.cogs - previousRestockedCogsCash) -
+      (cashPrevious.cogs - previousRestockedCogsCash + previousDecisionCogs) -
       previousRefundNetOfTax;
     const previousCashBalance =
       cashPrevious.income - refundCashPrevious.amount - expenseCashPrevious;
@@ -1863,7 +1888,7 @@ export class FinancialAnalyticsService {
     // only — write_off / no_return stay a cost), in the same period the refund
     // nets the revenue, so a sold + refunded + restocked order closes to zero.
     const grossCOGS = cogsResult.cogs;
-    const totalCOGS = grossCOGS - restockedCogs;
+    const totalCOGS = grossCOGS - restockedCogs + decisionCogs;
     const refundAmount = Number(refundAggregates._sum.amount || 0);
     const refundSubtotal = Number(refundAggregates._sum.subtotal_refund || 0);
     const refundTax = Number(refundAggregates._sum.tax_refund || 0);
@@ -1923,6 +1948,7 @@ export class FinancialAnalyticsService {
     const previousNetProfit =
       previousOperatingRevenue -
       previousCogsResult.cogs -
+      previousDecisionCogs -
       previousExpenseAggregates;
     const previousOrderCount = previousOrderAggregates._count.id || 0;
     // Previous-period balance mirrors the current one (total_invoiced −
@@ -2041,12 +2067,14 @@ export class FinancialAnalyticsService {
         tax_collected: this.round2(taxCollected),
       },
       costs: {
-        /** Net of {@link restocked_cogs} (QUI-1056). */
+        /** Net of {@link restocked_cogs} (QUI-1056), plus {@link return_decision_cogs}. */
         cost_of_goods_sold: this.round2(totalCOGS),
         /** COGS of the period's sales before any refund reversal. */
         gross_cost_of_goods_sold: this.round2(grossCOGS),
         /** Cost returned to stock by the period's `restock` refunds. */
         restocked_cogs: this.round2(restockedCogs),
+        /** Replacements the store paid for, minus goods back without a refund (QUI-1402). */
+        return_decision_cogs: this.round2(decisionCogs),
         gross_profit: this.round2(grossProfit),
         gross_margin: this.round2(grossMargin),
         /** Auditability of the COGS above — see `CostCoverage`. */
@@ -2484,15 +2512,25 @@ export class FinancialAnalyticsService {
   /**
    * QUI-1402 — returns settled without giving the units' money back. Replacing costs the
    * store what left minus what came back sellable; they are not refunds, so they never
-   * enter "Total reembolsado" nor the return rate. The day is the decision's.
+   * enter "Total reembolsado" nor the return rate.
    */
+  private returnsWithoutRefundIn(start: Date, end: Date) {
+    const window = { gte: start, lte: end };
+    // The cost is the store's when the replacement leaves, not when it was promised.
+    return {
+      decision: { in: ['replace', 'customer_assumes'] },
+      OR: [
+        { replacement_status: 'delivered', replacement_at: window },
+        { replacement_status: { in: ['pending', 'cancelled'] }, created_at: window },
+        { replacement_status: null, created_at: window },
+      ],
+    };
+  }
+
   private async aggregateReturnsWithoutRefund(start: Date, end: Date) {
     const rows = await this.prisma.order_return_decisions.groupBy({
       by: ['decision', 'replacement_status'],
-      where: {
-        decision: { in: ['replace', 'customer_assumes'] },
-        created_at: { gte: start, lte: end },
-      },
+      where: this.returnsWithoutRefundIn(start, end),
       _sum: { quantity: true, replacement_cost: true, returned_cost: true },
     });
     const units = (pick: (row: (typeof rows)[number]) => boolean) =>
@@ -2523,10 +2561,7 @@ export class FinancialAnalyticsService {
       Math.max(1, Math.floor(Number(query.page)) || 1),
       REFUNDS_LIST_MAX_PAGE,
     );
-    const where = {
-      decision: { in: ['replace', 'customer_assumes'] },
-      created_at: { gte: startDate, lte: endDate },
-    };
+    const where = this.returnsWithoutRefundIn(startDate, endDate);
     const [rows, total] = await Promise.all([
       this.prisma.order_return_decisions.findMany({
         where,
@@ -2535,7 +2570,8 @@ export class FinancialAnalyticsService {
         take: limit,
         select: {
           id: true, created_at: true, order_id: true, decision: true, quantity: true,
-          reason: true, replacement_status: true, replacement_cost: true, returned_cost: true,
+          reason: true, replacement_status: true, replacement_at: true, replacement_cost: true,
+          returned_cost: true,
           orders: { select: { order_number: true } },
           order_items: { select: { product_name: true } },
           decided_by: { select: { first_name: true, last_name: true } },
@@ -2546,7 +2582,10 @@ export class FinancialAnalyticsService {
     return {
       data: rows.map((row) => ({
         id: row.id,
-        created_at: row.created_at.toISOString(),
+        // The day it counts in the period.
+        created_at: (
+          (row.replacement_status === 'delivered' && row.replacement_at) || row.created_at
+        ).toISOString(),
         order_id: row.order_id,
         order_number: row.orders.order_number,
         product_name: row.order_items.product_name,

@@ -33,6 +33,7 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
   let api: Record<string, jasmine.Spy>;
   let submitted: (string | undefined)[];
   let failed: string[];
+  let recorded: string[];
 
   const line = (extra: Partial<ReturnLineOptions> = {}): ReturnLineOptions => ({
     order_item_id: 1, available: 1, returnable: 1, decidable: 1, held: 1, pending_replacement: 0,
@@ -74,8 +75,10 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     document.body.appendChild(fixture.nativeElement);
     submitted = [];
     failed = [];
+    recorded = [];
     fixture.componentInstance.refundSubmitted.subscribe((state) => submitted.push(state));
     fixture.componentInstance.moneyFailed.subscribe((message) => failed.push(message));
+    fixture.componentInstance.alreadyRecorded.subscribe((message) => recorded.push(message));
   });
 
   afterEach(() => {
@@ -357,6 +360,84 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
       amount: 400, payment_id: 7, refund_method: 'cash', order_effect: 'discount', expected_paid: 1000,
     });
     expect(sent().money).toBeUndefined();
+  });
+
+  it('«Una parte» de algo sin entregar: el producto sigue en el pedido y no puede volver', async () => {
+    const modal = await reach([line({ is_delivered: false })]);
+    await tap('return-choice-refund');
+    await tap('return-product-restock');
+    await tap('return-part');
+    expect(modal.refundItems()[0].inventoryAction).toBeNull();
+    expect(find('return-product-restock')!.disabled).toBeTrue();
+    expect(find('return-product-write_off')!.disabled).toBeTrue();
+    expect(find('return-product-no_return')!.textContent).toContain('Sigue en el pedido');
+    expect(modal.canAdvance()).toBeFalse();
+    await tap('return-product-no_return');
+    expect(modal.canAdvance()).toBeTrue();
+    expect(modal['buildDecision']().lines[0]).toEqual(jasmine.objectContaining({
+      decision: 'partial_refund', inventory_action: 'no_return', location_id: undefined,
+    }));
+    // Con todo el dinero o con otra opción se vuelve a preguntar qué pasa con el producto.
+    await tap('return-choice-store_credit');
+    expect(modal.canAdvance()).toBeFalse();
+    await tap('return-choice-refund');
+    await tap('return-product-no_return');
+    await tap('return-whole');
+    expect(modal.canAdvance()).toBeFalse();
+    expect(find('return-product-restock')!.disabled).toBeFalse();
+  });
+
+  it('«Una parte» de lo que ya volvió con una remisión no lo suma otra vez', async () => {
+    const modal = await reach([line({ decidable: 0, held: 0 })]);
+    await tap('return-choice-refund');
+    await tap('return-part');
+    expect(find('return-product-restock')!.disabled).toBeTrue();
+    expect(find('return-product-no_return')!.textContent).toContain('Ya está en la tienda');
+    await tap('return-product-no_return');
+    expect(modal.canAdvance()).toBeTrue();
+  });
+
+  it('«Una parte» con varios seriales pregunta cuál volvió', async () => {
+    const modal = await reach([line({
+      is_serialized: true, serials_per_unit: 1,
+      sold_serials: [{ id: 1, serial_number: 'S-1' }, { id: 2, serial_number: 'S-2' }],
+    })]);
+    await tap('return-choice-refund');
+    await tap('return-part');
+    await tap('return-product-restock');
+    expect(modal.canAdvance()).toBeFalse();
+    find('return-serials-returnedSerialIds')!.querySelectorAll('button')[1].click();
+    await settle();
+    expect(modal.canAdvance()).toBeTrue();
+    expect(modal['buildDecision']().lines[0].returned_serial_ids).toEqual([2]);
+  });
+
+  it('volver a «Reponer» quita el aviso viejo de que no había existencias', async () => {
+    const modal = await reach([line({ replaceable: null })]);
+    await tap('return-choice-replace');
+    modal.refundItems.update((rows) => rows.map((row) => ({ ...row, isOutOfStock: true })));
+    await tap('return-choice-refund');
+    await tap('return-choice-replace');
+    expect(find('return-short')).toBeNull();
+  });
+
+  it('si el envío anterior sí había quedado, dice qué quedó y no que se hizo lo último elegido', async () => {
+    const modal = await reach([line()]);
+    await tap('return-choice-replace');
+    await tap('return-product-no_return');
+    modal.nextStep();
+    modal.submitRefund();
+    answers.decide.next({
+      is_repeated: true, money_error: null,
+      decisions: [{
+        quantity: 1, decision: 'refund', replacement_status: null, refunds: { state: 'completed' },
+        order_items: { product_name: 'Camisa 1', variant_sku: null },
+      }] as unknown as ReturnDecisionResult['decisions'],
+      refunds: [{ id: 9, amount: '1000', state: 'completed' }],
+    });
+    expect(recorded).toEqual(['1 × Camisa 1: Se devolvió el dinero. Dinero: $1000.']);
+    expect(submitted).toEqual([]);
+    expect(failed).toEqual([]);
   });
 
   it('con seriales se elige cuál se entrega y cuál volvió', async () => {

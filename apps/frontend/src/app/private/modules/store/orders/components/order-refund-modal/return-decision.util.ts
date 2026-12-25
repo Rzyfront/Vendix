@@ -24,6 +24,8 @@ export interface ReturnItemState {
   /** El servidor dijo que no alcanza (combos y platos no se saben antes). */
   isOutOfStock: boolean;
   replaceLater: boolean;
+  /** Solo se devuelve una parte de su dinero. */
+  isPart?: boolean;
   returnedSerialIds: number[];
   replacementSerialIds: number[];
   // CP-REFUND-FLOW-REDESIGN paso 6/8 — un plato ya disparado (`isFiredDish`) devuelve sus
@@ -54,12 +56,13 @@ export const PRODUCT_ACTIONS: readonly { value: InventoryAction; icon: IconName 
 ];
 
 /** Lo que volvió con una remisión solo lo cuenta el reembolso. */
-const returnableOf = ({ decision, limits }: ReturnItemState): number =>
-  decision === 'replace' || decision === 'customer_assumes' ? limits.held : limits.returnable;
+const returnableOf = ({ decision, limits, isPart }: ReturnItemState): number =>
+  isPart || decision === 'replace' || decision === 'customer_assumes' ? limits.held : limits.returnable;
 
 export function productActionLabel(item: ReturnItemState, action: InventoryAction): string {
   if (action === 'restock') return 'Vuelve a la venta';
   if (action === 'write_off') return 'Está dañado';
+  if (item.isPart && !item.limits.is_delivered) return 'Sigue en el pedido';
   if (item.quantity > returnableOf(item)) return 'Ya está en la tienda';
   return item.decision === 'customer_assumes' ? 'Se lo queda el cliente' : 'No volvió';
 }
@@ -78,7 +81,8 @@ export function blockedChoice(
 }
 
 export const blockedAction = (item: ReturnItemState, action: InventoryAction): boolean =>
-  action !== 'no_return' && item.quantity > returnableOf(item);
+  action !== 'no_return' &&
+  ((item.isPart === true && !item.limits.is_delivered) || item.quantity > returnableOf(item));
 
 /** No alcanza para reponer ahora. Lo que vuelve a la venta cuenta como existencia. */
 export function isShort(item: ReturnItemState): boolean {
@@ -95,7 +99,7 @@ export const serialsNeeded = (item: ReturnItemState): number =>
 
 /** Hay que decir cuáles son: el cliente tiene más de los que devuelve o le reponen. */
 export const asksReturnedSerials = (item: ReturnItemState): boolean =>
-  (item.decision === 'replace' || item.decision === 'customer_assumes') &&
+  (item.isPart || item.decision === 'replace' || item.decision === 'customer_assumes') &&
   item.inventoryAction !== null &&
   (item.decision === 'replace' || item.inventoryAction !== 'no_return') &&
   item.limits.sold_serials.length > serialsNeeded(item);

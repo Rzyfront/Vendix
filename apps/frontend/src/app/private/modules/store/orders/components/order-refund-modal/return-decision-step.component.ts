@@ -155,7 +155,7 @@ const OPTION =
                     : 'border-border bg-surface text-text-primary enabled:hover:border-text-secondary'"
                 >
                   <app-icon [name]="action.icon" [size]="16" class="flex-shrink-0" />
-                  <span class="min-w-0">{{ actionLabel(first, action.value) }}</span>
+                  <span class="min-w-0">{{ actionLabel(shownIn(group), action.value) }}</span>
                 </button>
               }
             </div>
@@ -283,6 +283,11 @@ export class ReturnDecisionStepComponent {
     return group.items.some((item) => blockedAction(item, action));
   }
 
+  /** Si algo del grupo ya se entregó, «Sigue en el pedido» no vale para todos. */
+  shownIn(group: DecisionGroup): ReturnItemState {
+    return group.items.find((item) => item.limits.is_delivered) ?? group.items[0];
+  }
+
   isMoney(item: ReturnItemState): boolean {
     return item.decision === 'refund' || item.decision === 'store_credit';
   }
@@ -290,7 +295,14 @@ export class ReturnDecisionStepComponent {
   choose(group: DecisionGroup, decision: ReturnChoice): void {
     this.change.emit({
       id: group.id,
-      patch: { decision, replaceLater: false, returnedSerialIds: [], replacementSerialIds: [] },
+      patch: {
+        decision, replaceLater: false, isOutOfStock: false,
+        // «Sigue en el pedido» solo responde por una parte del dinero.
+        ...(group.items.some((item) => item.isPart && item.decision !== decision)
+          ? { inventoryAction: null }
+          : {}),
+        returnedSerialIds: [], replacementSerialIds: [],
+      },
     });
   }
 

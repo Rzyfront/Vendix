@@ -7,6 +7,7 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
+import { FinancialAnalyticsService } from '../../../analytics/services/financial-analytics.service';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
 import { CostingMethodResolverService } from '../../../inventory/shared/services/costing-method-resolver.service';
@@ -271,6 +272,8 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
   };
   const rowsOf = (sale: Sale) =>
     db.order_return_decisions.findMany({ where: { order_id: sale.id }, orderBy: { id: 'asc' } });
+  const paymentOf = async (sale: Sale) =>
+    (await db.payments.findFirstOrThrow({ where: { order_id: sale.id } })).id;
   const codeOf = (promise: Promise<unknown>) =>
     promise.then(
       () => 'sin error',
@@ -704,6 +707,112 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(result.refunds.map((row) => [Number(row.amount), row.state])).toEqual([[400, 'completed']]);
       expect(await onHand(shop, product)).toBe(10);
       expect((await rowsOf(sale))[0].refund_id).toBe(result.refunds[0].id);
+    });
+  });
+
+  describe('Una parte del dinero sin que vuelva el producto', () => {
+    const part = {
+      partial: {
+        amount: 400, refund_method: 'cash' as const, order_effect: 'discount' as const, expected_paid: 1000,
+      },
+    };
+
+    it('pagado y sin entregar: sale el dinero, el producto sigue en el pedido y después se entrega', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product }], { deliver: false, state: 'processing' });
+      const { lines } = await as(shop, () => returns.getOptions(sale.id));
+      expect(lines[0]).toMatchObject({ is_delivered: false, available: 1 });
+
+      const partial = { ...part.partial, payment_id: await paymentOf(sale) };
+      // Lo que no ha salido no puede volver.
+      expect(
+        await codeOf(decide(sale, [line(sale.items[0], 'partial_refund', 'restock')], { partial })),
+      ).toBe('RET_DECISION_NOT_DELIVERED_001');
+      expect(await db.refunds.count({ where: { order_id: sale.id, state: 'completed' } })).toBe(0);
+
+      const result = await decide(sale, [line(sale.items[0], 'partial_refund', 'no_return')], { partial });
+      expect(result).toMatchObject({ money_error: null });
+      expect(result.refunds.map((row) => [Number(row.amount), row.state])).toEqual([[400, 'completed']]);
+      expect(await rowsOf(sale)).toMatchObject([
+        { decision: 'partial_refund', inventory_action: 'no_return', refund_id: result.refunds[0].id },
+      ]);
+      expect(await onHand(shop, product)).toBe(10);
+      expect(costs).toEqual([]);
+      const order = await db.orders.findUniqueOrThrow({
+        where: { id: sale.id }, include: { order_items: true },
+      });
+      expect(Number(order.grand_total)).toBe(600);
+      expect(order.order_items[0]).toMatchObject({ quantity: 1, cancelled_at: null });
+      const after = await as(shop, () => returns.getOptions(sale.id));
+      expect(after.lines[0]).toMatchObject({ available: 1 });
+    });
+
+    it('lo que ya volvió con una remisión: sale el dinero y no entra otra vez', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product }]);
+      await returnNote(sale, product, 1);
+      const before = await onHand(shop, product);
+      const partial = { ...part.partial, payment_id: await paymentOf(sale) };
+      expect(
+        await codeOf(decide(sale, [line(sale.items[0], 'partial_refund', 'restock')], { partial })),
+      ).toBe('RET_DECISION_QUANTITY_001');
+      const result = await decide(sale, [line(sale.items[0], 'partial_refund', 'no_return')], { partial });
+      expect(result.refunds.map((row) => Number(row.amount))).toEqual([400]);
+      expect(await onHand(shop, product)).toBe(before);
+    });
+
+    it('no pasa de las unidades del pedido', async () => {
+      const shop = await openShop();
+      const sale = await sell(shop, [{ product_id: await addProduct(shop) }]);
+      expect(
+        await codeOf(
+          decide(sale, [line(sale.items[0], 'partial_refund', 'no_return', { quantity: 2 })], {
+            partial: { ...part.partial, payment_id: await paymentOf(sale) },
+          }),
+        ),
+      ).toBe('RET_DECISION_QUANTITY_001');
+    });
+  });
+
+  describe('Analíticas', () => {
+    const analytics = new FinancialAnalyticsService(
+      prisma, { get: async () => undefined, set: async () => undefined } as any,
+    );
+    const month = (n: number) => ({ date_from: `2025-${n}-01`, date_to: `2025-${n}-30` }) as any;
+    const profit = (shop: Shop, n: number) =>
+      as(shop, () => analytics.getProfitLossSummary(month(n)));
+
+    it('la utilidad y el reporte cuentan la reposición el mes en que se entregó', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      const [replaced, assumed] = await rowsOf(sale);
+      // Se decidió en noviembre y se entregó en diciembre.
+      await db.order_return_decisions.update({
+        where: { id: replaced.id },
+        data: { created_at: new Date('2025-11-29T15:00:00Z'), replacement_at: new Date('2025-12-05T15:00:00Z') },
+      });
+      await db.order_return_decisions.update({
+        where: { id: assumed.id }, data: { created_at: new Date('2025-11-29T15:00:00Z') },
+      });
+
+      const [november, december] = [await profit(shop, 11), await profit(shop, 12)];
+      expect([november.costs.cost_of_goods_sold, december.costs.cost_of_goods_sold]).toEqual([-600, 600]);
+      expect([november.bottom_line.net_profit, december.bottom_line.net_profit]).toEqual([600, -600]);
+      expect(december.cash.net_profit).toBe(-600);
+
+      const list = (n: number) => as(shop, () => analytics.getReturnsWithoutRefundList(month(n)));
+      const summary = (n: number) => as(shop, () => analytics.getRefundsSummary(month(n)));
+      expect((await list(11)).data).toMatchObject([{ id: assumed.id, store_cost: 0 }]);
+      expect((await list(12)).data).toMatchObject([
+        { id: replaced.id, store_cost: 600, created_at: '2025-12-05T15:00:00.000Z' },
+      ]);
+      expect((await summary(11)).without_refund).toMatchObject({ customer_units: 1, store_cost: 0 });
+      expect((await summary(12)).without_refund).toMatchObject({ replaced_units: 1, store_cost: 600 });
     });
   });
 

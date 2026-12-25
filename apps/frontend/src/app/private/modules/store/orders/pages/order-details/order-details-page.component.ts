@@ -6507,6 +6507,14 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
+  onReturnAlreadyRecorded(recorded: string): void {
+    this.showRefundModal.set(false);
+    this.toastService.warning(
+      `Esta devolución ya había quedado registrada y no se hizo otra. Quedó así: ${recorded}`,
+    );
+    this.loadData();
+  }
+
   onRefundSubmitted(state?: string): void {
     this.showRefundModal.set(false);
     if (state === 'processing') {

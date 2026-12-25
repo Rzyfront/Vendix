@@ -196,6 +196,7 @@ export class OrderReturnDecisionsComponent {
   }
 
   productLabel(row: ReturnDecisionRecord): string {
+    if (row.decision === 'partial_refund' && row.inventory_action === 'no_return') return 'solo dinero';
     return row.decision === 'customer_assumes' && row.inventory_action === 'no_return'
       ? 'se lo quedó el cliente'
       : PRODUCT_LABELS[row.inventory_action];

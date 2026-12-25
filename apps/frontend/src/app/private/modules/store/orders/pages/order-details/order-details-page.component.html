@@ -5276,6 +5276,7 @@
         (closed)="showRefundModal.set(false)"
         (refundSubmitted)="onRefundSubmitted($event)"
         (moneyFailed)="onReturnMoneyFailed($event)"
+        (alreadyRecorded)="onReturnAlreadyRecorded($event)"
         (orderStale)="loadData()"
       />
     }
