@@ -2867,6 +2867,16 @@
             </div>
           }
 
+          <!-- QUI-1383: lo que volvió de una entrega parcial ya facturada. -->
+          @if (showsUndeliveredReturns) {
+            <app-undelivered-returns
+              class="od-o-flow"
+              [orderId]="order()?.id ?? null"
+              [refreshKey]="order()"
+              (changed)="onUndeliveredReturnChanged()"
+            />
+          }
+
           <!-- Refund History (for partial refunds or detailed view) -->
           @if (orderRefunds() && orderRefunds().length > 0) {
             <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true" data-testid="refund-history-card">

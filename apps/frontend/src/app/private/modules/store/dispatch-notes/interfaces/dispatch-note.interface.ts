@@ -206,6 +206,8 @@ export type ReturnReplacementBlockCode =
   | 'collected_delivered_only'
   | 'return_not_active'
   | 'already_replaced'
+  | 'credited'
+  | 'refunded'
   | 'no_original_order';
 
 /** Where the replacement goes (Rafael, 7-dic). Default: `original_order`. */

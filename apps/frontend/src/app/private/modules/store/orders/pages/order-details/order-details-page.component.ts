@@ -425,6 +425,7 @@ import {
   RepartosService,
   RepartosApiError,
 } from '../../../../store-delivery/services/repartos.service';
+import { UndeliveredReturnsComponent } from '../../../dispatch-notes/components/undelivered-returns/undelivered-returns.component';
 import { STATUS_LABELS as DISPATCH_NOTE_STATUS_LABELS } from '../../../dispatch-notes/constants/dispatch-note.constants';
 import {
   resolveFiscalAlert,
@@ -1415,6 +1416,9 @@ export function orderEventLabel(
     return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
   if (evt.event_type === 'balance_adjusted') {
+    if (evt.payload?.['reason'] === 'partial_delivery_credit_note') {
+      return `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+    }
     // QUI-1127: partial route delivery collected only the delivered value.
     const returnNumber = evt.payload?.['return_dispatch_number'];
     const base = `Saldo ajustado por entrega parcial: −${formatAmount(evt.amount)}`;
@@ -1575,6 +1579,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     SelectorComponent,
     ProductionOrderDetailModalComponent,
     BadgeComponent,
+    UndeliveredReturnsComponent,
     ScheduledFulfillmentNoticeComponent,
     ScheduleExistingOrderModalComponent,
     OrderCancelRetentionComponent,
@@ -6808,6 +6813,18 @@ export class OrderDetailsPageComponent {
           this.dispatchNotesError.set(true);
         },
       });
+  }
+
+  /**
+   * QUI-1383: la tarjeta lee lo pendiente y se oculta sola si no hay nada. No
+   * depende de las remisiones: quien solo factura no las puede leer.
+   */
+  readonly showsUndeliveredReturns = this.menuFilter.industryAllowsModule('orders_dispatch_routes');
+
+  onUndeliveredReturnChanged(): void {
+    this.refreshOrder();
+    this.loadInvoiceNotes();
+    this.loadDispatchNotes();
   }
 
   /** Human label for a dispatch-note status (reuses the shared constant). */
