@@ -21,7 +21,8 @@ permissions:
 # Audits omite el push cuando un PR abierto ya cubre esta rama.
 # Develop nunca corta una corrida en curso: es la red de seguridad de los PR,
 # que solo corren lo que les toca. Si entran varios cambios seguidos, espera el
-# último, que los trae todos.
+# último, que los trae todos. Salvo «Backend Tests (PR regressions)»: mira solo
+# las pruebas que cambió ese último push; las demás ya corrieron en su PR.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.head_ref != 'develop' }}

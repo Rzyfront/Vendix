@@ -46,8 +46,11 @@ const BACKEND_CONFIG = [
 
 /**
  * Archivos que leen otros con `fs`: el import no lo muestra. Quien lee y no está
- * aquí hace que su trabajo corra siempre (y deja un aviso), así que olvidar una
- * línea cuesta minutos, nunca una falla sin ver.
+ * aquí hace que su trabajo corra siempre (y deja un aviso). Dos casos NO se
+ * detectan, y su falla se ve apenas en el push a develop:
+ *  - un archivo ya anotado que empieza a leer otra ruta: súmala a su línea;
+ *  - en Flujos con Postgres, quien arma por partes una ruta de fuera del backend
+ *    (`'frontend', 'src'`): anótalo aquí.
  */
 const AI = 'apps/backend/src/ai-engine';
 const WEB = 'apps/frontend/src/app';
