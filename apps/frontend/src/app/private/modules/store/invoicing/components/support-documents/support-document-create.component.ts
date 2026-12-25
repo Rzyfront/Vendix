@@ -44,6 +44,7 @@ import type {
   SupportDocumentAdjustmentSource,
   SupportDocumentDetail,
   SupportDocumentItemDto,
+  SupportDocumentLineRate,
   SupportDocumentEmissionOutcome,
   SupportDocumentRow,
   SupportDocumentType,
@@ -64,25 +65,48 @@ import {
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import { formatDateOnlyUTC, toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { absorbInclusiveLine, dianLineExtension } from '@money-kernel/dian-money';
 import { Subscription, distinctUntilChanged, firstValueFrom } from 'rxjs';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+interface LineInput {
+  quantity?: unknown;
+  unit_price?: unknown;
+  discount_amount?: unknown;
+  /** El precio ya trae el impuesto dentro. */
+  is_inclusive?: unknown;
+  /** Unidades a las que corresponde el precio (1.000 g a $28.000/kg). */
+  price_unit_quantity?: unknown;
+}
+
 /**
- * Cuota de la línea con las tarifas de la OC sobre la base editada (impuesto
- * adicional, como `is_inclusive: false`). Es la misma que calcula el servidor;
- * él tiene la última palabra.
+ * Base e impuesto de la línea con el mismo cálculo del servidor, que tiene la
+ * última palabra: divide por la unidad del precio y, si el impuesto va incluido,
+ * lo separa en vez de sumarlo.
  */
-function lineTaxFromRates(
-  line: { quantity?: unknown; unit_price?: unknown; discount_amount?: unknown },
-  rates: readonly PurchaseOrderSupportDraftTax[],
-): number {
-  const base =
-    (Number(line.quantity) || 0) * (Number(line.unit_price) || 0) -
-    (Number(line.discount_amount) || 0);
-  return round2(
-    rates.reduce((acc, t) => acc + round2((base * (Number(t.tax_rate) || 0)) / 100), 0),
-  );
+function lineAmounts(
+  line: LineInput,
+  rates: readonly { tax_rate: unknown; tax_type?: string; is_inclusive?: boolean }[],
+): { base: number; tax: number } {
+  const { base, quotas } = absorbInclusiveLine({
+    gross: dianLineExtension({
+      quantity: Number(line.quantity) || 0,
+      unit_price: Number(line.unit_price) || 0,
+      discount_amount: Number(line.discount_amount) || 0,
+      price_unit_quantity: Number(line.price_unit_quantity) || 1,
+    }),
+    rates: rates.map((rate) => ({
+      rate: Number(rate.tax_rate) || 0,
+      rate_basis: rate.tax_type === 'ica' ? 'per_mil' : 'percent',
+      tax_type: rate.tax_type,
+      is_inclusive: rate.is_inclusive ?? line.is_inclusive === true,
+    })),
+  });
+  return {
+    base: base.toNumber(),
+    tax: round2(quotas.reduce((sum, { quota }) => sum + quota.toNumber(), 0)),
+  };
 }
 
 /** Mismas reglas de vencimiento que el backend (`DUE_DATE_*`), evaluadas en vivo. */
@@ -418,6 +442,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
                     size="lg"
                     label="Precio unitario"
                     [currency]="true"
+                    [helperText]="priceHint(item.value)"
                     formControlName="unit_price"
                     [control]="item.get('unit_price')"
                     [required]="true"
@@ -704,6 +729,7 @@ export class SupportDocumentCreateComponent {
   readonly closedDeclarations = signal<SupportClosedDeclaration[]>([]);
   readonly file = signal<File | null>(null);
   private readonly withholdingIds = signal<number[]>([]);
+  private issueDate = '';
   private optionsRequest?: Subscription;
   private readinessRequest?: Subscription;
   private declarationsRequest?: Subscription;
@@ -852,16 +878,7 @@ export class SupportDocumentCreateComponent {
     return this.itemsArray.controls.reduce(
       (sum, control) => {
         const line = control.getRawValue() as Record<string, unknown>;
-        const base = round2(
-          (Number(line['quantity']) || 0) * (Number(line['unit_price']) || 0) -
-            (Number(line['discount_amount']) || 0),
-        );
-        const rates = this.lineRates(line);
-        // Desde una orden de compra, o con varios impuestos, mandan sus tarifas.
-        const tax =
-          this.isPoMode() || rates.length > 1
-            ? lineTaxFromRates(line, rates)
-            : round2((base * (Number(line['tax_rate']) || 0)) / 100);
+        const { base, tax } = lineAmounts(line, this.effectiveRates(line));
         return {
           subtotal: round2(sum.subtotal + base),
           tax: round2(sum.tax + tax),
@@ -984,9 +1001,9 @@ export class SupportDocumentCreateComponent {
     this.form.controls['issue_date'].valueChanges
       .pipe(distinctUntilChanged(), takeUntilDestroyed(this.destroyRef))
       .subscribe((date) => {
-        if (this.isOpen() && /^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) {
-          this.loadFormOptions(date);
-        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) return;
+        this.moveCashDueDate(date);
+        if (this.isOpen()) this.loadFormOptions(date);
       });
 
     // Cuando cambia a nota de ajuste, related_invoice_id se vuelve obligatorio.
@@ -1138,6 +1155,8 @@ export class SupportDocumentCreateComponent {
       tax_rate: [0],
       product_id: [v?.product_id ?? null],
       product_variant_id: [v?.product_variant_id ?? null],
+      is_inclusive: [false],
+      price_unit_quantity: [1],
       // Tarifas de la OC (modo OC). Sin ellas el servidor rechaza la cuota.
       taxes: this.fb.control<PurchaseOrderSupportDraftTax[]>(v?.taxes ?? []),
     });
@@ -1153,6 +1172,34 @@ export class SupportDocumentCreateComponent {
       .join(' + ');
   }
 
+  /** Desde una orden de compra, o con varios impuestos, mandan sus tarifas. */
+  private effectiveRates(line: Record<string, unknown>): SupportDocumentLineRate[] {
+    const rates = this.lineRates(line);
+    if (this.isPoMode() || rates.length > 1) return rates;
+    const tax_rate = Number(line['tax_rate']) || 0;
+    if (tax_rate <= 0) return [];
+    // Primero el impuesto de la propia línea: IVA e INC pueden tener igual tarifa.
+    const own = [...rates, ...(this.editing()?.invoice_taxes ?? [])].find(
+      (tax) => Number(tax.tax_rate) === tax_rate,
+    );
+    return [
+      { tax_name: own?.tax_name ?? 'IVA', tax_rate, tax_type: own?.tax_type ?? 'iva' },
+    ];
+  }
+
+  /** Aclara un precio que no es el de una unidad sin impuesto. */
+  priceHint(line: Record<string, unknown>): string {
+    const per = Number(line['price_unit_quantity']) || 1;
+    return [
+      line['is_inclusive'] === true && this.effectiveRates(line).length > 0
+        ? 'Impuesto incluido'
+        : '',
+      per > 1 ? `Por cada ${per} unidades` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
   /**
    * Modo OC, o línea con varios impuestos al corregir: la cuota es de solo
    * lectura y sale de sus tarifas sobre la base editada; así no queda una cuota
@@ -1163,7 +1210,7 @@ export class SupportDocumentCreateComponent {
       const line = group.getRawValue() as Record<string, unknown>;
       const rates = this.lineRates(line);
       if (!this.isPoMode() && rates.length < 2) continue;
-      const derived = lineTaxFromRates(line, rates);
+      const derived = lineAmounts(line, rates).tax;
       if (Number(line['tax_amount']) !== derived) {
         group.get('tax_amount')?.setValue(derived, { emitEvent: false });
       }
@@ -1176,13 +1223,16 @@ export class SupportDocumentCreateComponent {
       tax_name: t.tax_name,
       tax_rate: Number(t.tax_rate),
       ...(t.tax_type ? { tax_type: t.tax_type } : {}),
+      ...(t.is_inclusive === undefined ? {} : { is_inclusive: t.is_inclusive }),
     }));
     return {
       description: String(it['description'] ?? ''),
       quantity: Number(it['quantity']),
       unit_price: Number(it['unit_price']),
       discount_amount: Number(it['discount_amount']) || 0,
-      ...(rates.length > 0 ? { taxes: rates, is_inclusive: false } : { tax_amount: 0 }),
+      ...(rates.length > 0
+        ? { taxes: rates, is_inclusive: it['is_inclusive'] === true }
+        : { tax_amount: 0 }),
     };
   }
 
@@ -1298,7 +1348,6 @@ export class SupportDocumentCreateComponent {
   }
 
   private itemsPayload(): SupportDocumentItemDto[] {
-    const own = this.editing()?.invoice_taxes ?? [];
     return (this.itemsArray.getRawValue() as Record<string, unknown>[]).map((it) => {
       const product = {
         ...(it['product_id'] ? { product_id: Number(it['product_id']) } : {}),
@@ -1306,30 +1355,18 @@ export class SupportDocumentCreateComponent {
           ? { product_variant_id: Number(it['product_variant_id']) }
           : {}),
       };
-      const rates = this.lineRates(it);
-      if (rates.length > 1) return { ...product, ...this.toPurchaseOrderItem(it) };
-      const rate = Number(it['tax_rate']) || 0;
-      // Primero el impuesto de la propia línea: IVA e INC pueden tener igual tarifa.
-      const tax = [...rates, ...own].find(
-        (candidate) => Number(candidate.tax_rate) === rate,
-      );
+      if (this.lineRates(it).length > 1) {
+        return { ...product, ...this.toPurchaseOrderItem(it) };
+      }
+      const taxes = this.effectiveRates(it);
       return {
         ...product,
         description: String(it['description'] ?? ''),
         quantity: Number(it['quantity']),
         unit_price: Number(it['unit_price']),
         discount_amount: Number(it['discount_amount']) || 0,
-        ...(rate > 0
-          ? {
-              taxes: [
-                {
-                  tax_name: tax?.tax_name ?? 'IVA',
-                  tax_rate: rate,
-                  tax_type: tax?.tax_type ?? 'iva',
-                },
-              ],
-              is_inclusive: false,
-            }
+        ...(taxes.length > 0
+          ? { taxes, is_inclusive: it['is_inclusive'] === true }
           : { tax_amount: 0 }),
       };
     });
@@ -1368,6 +1405,7 @@ export class SupportDocumentCreateComponent {
         this.itemFromDocument(
           item,
           taxes.filter((tax) => tax.invoice_item_id === item.id),
+          taxes.filter((tax) => tax.invoice_item_id == null),
         ),
         { emitEvent: false },
       );
@@ -1391,16 +1429,30 @@ export class SupportDocumentCreateComponent {
   }
 
   /** `own` son los impuestos guardados en la línea; vacío si van en la cabecera. */
-  private itemFromDocument(item: InvoiceItem, own: InvoiceTax[]): FormGroup {
+  private itemFromDocument(
+    item: InvoiceItem,
+    own: InvoiceTax[],
+    header: InvoiceTax[],
+  ): FormGroup {
     const quantity = Number(item.quantity) || 0;
     const unit_price = Number(item.unit_price) || 0;
     const discount_amount = Number(item.discount_amount) || 0;
-    const base = quantity * unit_price - discount_amount;
+    const price_unit_quantity = Number(item.price_unit_quantity) || 1;
+    // Su único impuesto: el de la línea o, si lleva cuota, el de la cabecera.
+    const candidates = own.length > 0 ? own : Number(item.tax_amount) > 0 ? header : [];
+    const single = candidates.length === 1 ? candidates[0] : undefined;
+    const is_inclusive = (single?.is_inclusive ?? item.is_inclusive) === true;
+    const { base: net } = lineAmounts(
+      { quantity, unit_price, discount_amount, price_unit_quantity },
+      [],
+    );
+    // Con el impuesto incluido, la base es lo que queda al quitarlo del precio.
+    const base = is_inclusive ? net - Number(item.tax_amount) : net;
     const percent = base > 0 ? (Number(item.tax_amount) / base) * 100 : 0;
     // La tarifa guardada más cercana: la cuota de la línea viene redondeada.
     const tax_rate =
-      own.length > 0
-        ? Number(own[0].tax_rate)
+      own.length > 0 || single
+        ? Number((single ?? own[0]).tax_rate)
         : this.taxRateOptions()
             .map((option) => Number(option.value))
             .reduce((best, rate) =>
@@ -1419,10 +1471,30 @@ export class SupportDocumentCreateComponent {
         tax_rate: Number(tax.tax_rate),
         tax_type: tax.tax_type,
         tax_amount: Number(tax.tax_amount),
+        // Varios impuestos pueden mezclar uno incluido y otro adicional.
+        ...(own.length > 1 && tax.is_inclusive != null
+          ? { is_inclusive: tax.is_inclusive }
+          : {}),
       })),
     });
-    group.patchValue({ tax_rate }, { emitEvent: false });
+    group.patchValue(
+      { tax_rate, is_inclusive, price_unit_quantity },
+      { emitEvent: false },
+    );
     return group;
+  }
+
+  /**
+   * De contado se paga el día de la emisión: al cambiarla, la fecha de pago la
+   * acompaña. Si no, corregir con la fecha de hoy fallaba por vencimiento.
+   */
+  private moveCashDueDate(date: string): void {
+    const previous = this.issueDate;
+    this.issueDate = date;
+    const due = this.form.controls['due_date'];
+    if (!due.value || due.value !== previous) return;
+    if (this.form.controls['payment_form'].value === PAYMENT_FORM_CREDIT) return;
+    due.setValue(date);
   }
 
   private loadFormOptions(date: string): void {

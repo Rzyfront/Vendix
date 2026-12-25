@@ -850,6 +850,8 @@ export interface InvoiceTax {
    * habría rebautizado IVA.
    */
   tax_type?: string;
+  /** El precio de la línea ya trae este impuesto dentro. */
+  is_inclusive?: boolean | null;
 }
 
 export interface InvoiceResolution {

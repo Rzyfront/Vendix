@@ -644,6 +644,85 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     expect(dto.items[1].taxes).toEqual([{ tax_name: 'INC', tax_rate: 8, tax_type: 'inc' }]);
   });
 
+  describe('corregir sin cambiar nada deja el mismo total', () => {
+    const open = (item: object, taxes: object[], over: object = {}) => {
+      const editing = {
+        id: 30,
+        status: 'rejected',
+        invoice_type: 'support_document',
+        supplier_id: 5,
+        issue_date: '2026-12-10T00:00:00.000Z',
+        due_date: '2026-12-10T00:00:00.000Z',
+        payment_form: '1',
+        invoice_items: [{ id: 1, description: 'Queso', discount_amount: '0', ...item }],
+        invoice_taxes: taxes,
+        ...over,
+      } as unknown as SupportDocumentDetail;
+      return setup(null, null, { inputs: { editing } });
+    };
+    const save = (c: SupportDocumentCreateComponent) => {
+      c.onSubmit();
+      return service.update.calls.mostRecent().args[1];
+    };
+
+    it('con el IVA incluido en el precio', () => {
+      const f = open(
+        { quantity: '1', unit_price: '119000', tax_amount: '19000', is_inclusive: true },
+        [{ tax_name: 'IVA', tax_rate: '19.00', tax_type: 'iva', is_inclusive: true }],
+      );
+      const c = f.componentInstance;
+      expect(c.totals()).toEqual({ subtotal: 100000, tax: 19000, total: 119000, payable: 119000 });
+      expect(text(f)).toContain('Impuesto incluido');
+      const [line] = save(c).items;
+      expect(line.unit_price).toBe(119000);
+      expect(line.is_inclusive).toBeTrue();
+      expect(line.taxes).toEqual([{ tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' }]);
+    });
+
+    it('con el precio por kilo y la cantidad en gramos', () => {
+      const f = open(
+        { quantity: '1000', unit_price: '28000', price_unit_quantity: 1000, product_id: 4, tax_amount: '5320' },
+        [{ tax_name: 'IVA', tax_rate: '19.00', tax_type: 'iva', is_inclusive: false }],
+      );
+      const c = f.componentInstance;
+      expect(c.totals()).toEqual({ subtotal: 28000, tax: 5320, total: 33320, payable: 33320 });
+      expect(text(f)).toContain('Por cada 1000 unidades');
+      const [line] = save(c).items;
+      expect(line.taxes).toEqual([{ tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' }]);
+      expect(line.is_inclusive).toBeFalse();
+    });
+
+    it('con un impuesto incluido y otro adicional en la misma línea', () => {
+      const f = open(
+        { quantity: '1', unit_price: '119000', tax_amount: '27000', is_inclusive: false },
+        [
+          { invoice_item_id: 1, tax_name: 'IVA', tax_rate: '19', tax_type: 'iva', tax_amount: '19000', is_inclusive: true },
+          { invoice_item_id: 1, tax_name: 'INC', tax_rate: '8', tax_type: 'inc', tax_amount: '8000', is_inclusive: false },
+        ],
+      );
+      const c = f.componentInstance;
+      expect(c.totals().total).toBe(127000);
+      expect(save(c).items[0].taxes).toEqual([
+        { tax_name: 'IVA', tax_rate: 19, tax_type: 'iva', is_inclusive: true },
+        { tax_name: 'INC', tax_rate: 8, tax_type: 'inc', is_inclusive: false },
+      ]);
+    });
+
+    it('de contado, la fecha de pago acompaña a la de emisión', () => {
+      const item = { quantity: '1', unit_price: '1000', tax_amount: '0' };
+      const cash = open(item, []).componentInstance;
+      cash.form.patchValue({ issue_date: '2026-12-25' });
+      expect(save(cash).due_date).toBe('2026-12-25');
+    });
+
+    it('a crédito, el vencimiento no se mueve solo', () => {
+      const item = { quantity: '1', unit_price: '1000', tax_amount: '0' };
+      const credit = open(item, [], { payment_form: '2' }).componentInstance;
+      credit.form.patchValue({ issue_date: '2026-12-25' });
+      expect(credit.form.value.due_date).toBe('2026-12-10');
+    });
+  });
+
   it('avisa que una retención escrita a mano se reemplaza al guardar', () => {
     const editing = {
       id: 30,

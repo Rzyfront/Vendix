@@ -332,10 +332,11 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
       markRejected: jest.fn(),
     };
     const none = {} as never;
+    const emit = jest.fn();
     const service = new InvoiceFlowService(
       prisma as never,
       { resolve: jest.fn().mockResolvedValue(provider) } as never,
-      none, none, ledger as never, none, none, none, none, none, none, none,
+      { emit } as never, none, ledger as never, none, none, none, none, none, none, none,
     );
     const apply = jest
       .spyOn(service as never, 'applyDianAcceptance' as never)
@@ -343,7 +344,7 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
     jest
       .spyOn(service as never, 'resolveWithholdingBatches' as never)
       .mockResolvedValue([] as never);
-    return { service, provider, ledger, updateMany, apply };
+    return { service, provider, ledger, updateMany, apply, emit };
   };
 
   it('aceptado: aplica el resultado una vez y nunca vuelve a enviar', async () => {
@@ -377,11 +378,12 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
   });
 
   it('la DIAN no lo tiene: queda para reenviar, sin llamarlo rechazo', async () => {
-    const { service, updateMany, ledger } = setup(inProcess(), {
+    const { service, updateMany, ledger, emit } = setup(inProcess(), {
       status: 'rejected',
       provider_data: { dian_status_code: '66' },
     });
     await expect(service.confirmSupportDocument(9)).resolves.toMatchObject({ outcome: 'not_received' });
+    expect(emit).not.toHaveBeenCalled();
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 9, status: 'sent' },
@@ -390,6 +392,33 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
     );
     expect(ledger.markError).toHaveBeenCalled();
     expect(ledger.markRejected).not.toHaveBeenCalled();
+  });
+
+  it('un rechazo que llega al consultar avisa una vez, igual que al enviar', async () => {
+    const rejected = {
+      status: 'rejected',
+      provider_data: {
+        dian_status_code: '99',
+        dian_errors: [{ code: 'DSAJ25a', message: 'Tipo de documento no válido' }],
+      },
+    };
+    const first = setup(inProcess(), rejected);
+    await expect(first.service.confirmSupportDocument(9)).resolves.toMatchObject({ outcome: 'rejected' });
+    expect(first.emit).toHaveBeenCalledTimes(1);
+    expect(first.emit).toHaveBeenCalledWith('invoice.dian_rejected', {
+      invoice_id: 9,
+      store_id: 2,
+      organization_id: 1,
+      invoice_type: 'support_document',
+      invoice_number: 'DS100',
+      reason: 'DSAJ25a: Tipo de documento no válido',
+    });
+
+    // Otra consulta ya lo había guardado: no se avisa dos veces.
+    const second = setup(inProcess(), rejected);
+    second.updateMany.mockResolvedValue({ count: 0 });
+    await second.service.confirmSupportDocument(9);
+    expect(second.emit).not.toHaveBeenCalled();
   });
 
   it('recién enviado, «no encontrado» todavía es en proceso', async () => {

@@ -208,13 +208,26 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
         await missingCodes(
           purchaseOrder({
             suppliers: supplier({
-              document_type: 'CC',
+              document_type: 'CE',
               verification_digit: null,
             }),
           }),
         ),
       ).toEqual([]);
     });
+
+    it.each(['CC', '13', 'PPT', '48'])(
+      'avisa que la DIAN rechaza un proveedor identificado con %s (QUI-1382)',
+      async (document_type) => {
+        expect(
+          await missingCodes(
+            purchaseOrder({
+              suppliers: supplier({ document_type, verification_digit: null }),
+            }),
+          ),
+        ).toEqual(['SUPPLIER_DOCUMENT_TYPE_REQUIRED']);
+      },
+    );
 
     it('OC sin ítems -> ITEMS_REQUIRED (target review)', async () => {
       poFindFirst.mockResolvedValue(

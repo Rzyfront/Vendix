@@ -1942,13 +1942,13 @@ export class InvoicingService {
 
   /**
    * Un valor retenido sin concepto bajaba la cuenta por pagar y no llegaba a la
-   * DIAN ni a la declaración (QUI-1382).
+   * declaración (QUI-1382).
    */
   private assertWithholdingHasConcept(amount?: number): void {
     if (!(Number(amount) > 0)) return;
     throw new VendixHttpException(
       ErrorCodes.INVOICING_WITHHOLDING_002,
-      'Elige la retención por su concepto: un valor escrito a mano no llega a la DIAN ni a la declaración.',
+      'Elige la retención por su concepto: un valor escrito a mano no llega a la declaración de retenciones.',
     );
   }
 

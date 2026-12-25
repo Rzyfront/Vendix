@@ -3,6 +3,7 @@ import {
   adjustmentPayableReduction,
   adjustmentWithholdingLines,
   adjustmentWithholdingScalar,
+  assertAdjustmentFitsOriginal,
 } from './support-document-adjustment.util';
 
 describe('nota de ajuste al documento soporte', () => {
@@ -65,6 +66,34 @@ describe('nota de ajuste al documento soporte', () => {
     expect(Number(adjustmentPayableReduction(note, 40_000, [40_000]))).toBe(1_150_000);
     // Sin desglose registrado manda el valor de la nota.
     expect(Number(adjustmentPayableReduction(note, 40_000, []))).toBe(1_150_000);
+  });
+
+  describe('tope entre notas', () => {
+    const document = { id: 5, invoice_number: 'DS100', total_amount: 1190 };
+    const check = (adjusted: number, pending: string | null, total: number) =>
+      assertAdjustmentFitsOriginal(
+        {
+          invoices: {
+            aggregate: jest.fn().mockResolvedValue({ _sum: { total_amount: adjusted } }),
+            findFirst: jest
+              .fn()
+              .mockResolvedValue(pending ? { invoice_number: pending } : null),
+          },
+        },
+        document,
+        total,
+      );
+
+    it('dice qué nota sin aceptar ocupa el cupo, no que ya se ajustó', async () => {
+      const error = await check(1190, 'NA7', 100).catch((e) => e);
+      expect(error.message).toContain('La nota NA7 aún no está aceptada');
+      expect(error.message).not.toContain('ya fue ajustado');
+    });
+
+    it('con todas aceptadas dice que ya se ajustó, y lo que cabe pasa', async () => {
+      await expect(check(1190, null, 100)).rejects.toThrow('ya fue ajustado por completo');
+      await expect(check(1000, 'NA7', 190)).resolves.toBeUndefined();
+    });
   });
 
   it('baja la cuenta por pagar y separa lo ya pagado de más', () => {

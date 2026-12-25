@@ -86,6 +86,8 @@ export interface SupportDocumentLineRate {
   /** Porcentaje (ej: 19 para 19%). */
   tax_rate: number;
   tax_type?: string;
+  /** Solo si difiere entre los impuestos de la línea. */
+  is_inclusive?: boolean;
 }
 
 /** Impuesto de una línea del borrador de la OC (filas `purchase_order_item_taxes`). */

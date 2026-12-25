@@ -118,28 +118,40 @@ export async function assertAdjustmentFitsOriginal(
   prisma: {
     invoices: {
       aggregate(args: any): Promise<{ _sum: { total_amount?: Money } }>;
+      findFirst(args: any): Promise<{ invoice_number: string | null } | null>;
     };
   },
   original: { id: number; invoice_number: string | null; total_amount: Money },
   total: Money,
   note_id?: number,
 ): Promise<void> {
+  const others = {
+    related_invoice_id: original.id,
+    invoice_type: 'support_adjustment_note',
+    ...(note_id ? { id: { not: note_id } } : {}),
+  };
   const earlier = await prisma.invoices.aggregate({
-    where: {
-      related_invoice_id: original.id,
-      invoice_type: 'support_adjustment_note',
-      status: { notIn: ['cancelled', 'voided'] },
-      ...(note_id ? { id: { not: note_id } } : {}),
-    },
+    where: { ...others, status: { notIn: ['cancelled', 'voided'] } },
     _sum: { total_amount: true },
   });
   const left = dec(original.total_amount).minus(dec(earlier._sum.total_amount));
   if (dec(total).lessThanOrEqualTo(left)) return;
+  // Una nota sin aceptar también ocupa cupo: hay que decir cuál es.
+  const pending = await prisma.invoices.findFirst({
+    where: { ...others, status: { notIn: ['cancelled', 'voided', 'accepted'] } },
+    select: { invoice_number: true },
+    orderBy: { id: 'desc' },
+  });
+  const over = left.greaterThan(0)
+    ? `La nota supera lo que queda por ajustar del documento ${original.invoice_number}: $${left.toFixed(2)}.`
+    : pending
+      ? `No queda valor por ajustar en el documento ${original.invoice_number}.`
+      : `El documento ${original.invoice_number} ya fue ajustado por completo.`;
   throw new VendixHttpException(
     ErrorCodes.INVOICING_VALIDATE_001,
-    left.greaterThan(0)
-      ? `La nota supera lo que queda por ajustar del documento ${original.invoice_number}: $${left.toFixed(2)}.`
-      : `El documento ${original.invoice_number} ya fue ajustado por completo.`,
+    pending
+      ? `${over} La nota ${pending.invoice_number ?? 'anterior'} aún no está aceptada y ocupa parte de ese valor: envíala o anúlala primero.`
+      : over,
     { related_invoice_id: original.id, available: left.toFixed(2) },
   );
 }

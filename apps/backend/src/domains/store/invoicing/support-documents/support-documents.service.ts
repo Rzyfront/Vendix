@@ -18,7 +18,6 @@ import {
   VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
   matchesEntityRule,
 } from '../../accounting/shared/entity-account-code';
-import { resolveIdentificationType } from '../validators/customer-fiscal-identity.validator';
 import { findClosedDeclarationsOfInvoice } from '../../../fiscal-operations/services/store-support-declarations.util';
 import {
   computeSupportGaps,
@@ -131,17 +130,6 @@ export class SupportDocumentsService {
       supplier,
       draft: {},
     }).filter((gap) => gap.target === 'supplier');
-    // Anexo del documento soporte (DSAJ25a): a un residente solo se le acepta
-    // el NIT del RUT; con cédula la DIAN rechaza y el número ya se gastó.
-    if (resolveIdentificationType(supplier.document_type)?.code === '13') {
-      missing.push({
-        code: 'SUPPLIER_DOCUMENT_TYPE_REQUIRED',
-        field: 'supplier.document_type',
-        label:
-          'La DIAN no acepta cédula en el documento soporte: usa el NIT del RUT del proveedor',
-        target: 'supplier',
-      });
-    }
     return { ready: missing.length === 0, missing };
   }
 
