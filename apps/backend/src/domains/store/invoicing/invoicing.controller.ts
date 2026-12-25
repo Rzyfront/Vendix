@@ -510,6 +510,14 @@ export class InvoicingController {
     return this.response_service.success(result);
   }
 
+  /** QUI-1370 — reembolsos de la venta por los que se pregunta en la nota crédito. */
+  @Get(':id/refund-options')
+  @Permissions('invoicing:read')
+  async getRefundOptions(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.credit_notes_service.getRefundOptions(id);
+    return this.response_service.success(result);
+  }
+
   @Get(':id/note-context')
   @Permissions('invoicing:read')
   async getNoteContext(

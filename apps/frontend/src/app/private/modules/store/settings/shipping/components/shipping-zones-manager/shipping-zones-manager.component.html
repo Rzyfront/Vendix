@@ -1,0 +1,158 @@
+<div class="flex flex-col gap-3">
+  <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+    <app-inputsearch
+      class="min-w-0 flex-1"
+      placeholder="Buscar zona, ciudad o método"
+      (searchChange)="search.set($event)"
+    />
+    <div class="flex gap-2">
+      <app-button size="sm" variant="outline" (clicked)="openZone(null)">
+        <app-icon slot="icon" name="map-pin" [size]="16" />
+        Nueva zona
+      </app-button>
+      <app-button size="sm" (clicked)="openRate(null)">
+        <app-icon slot="icon" name="plus" [size]="16" />
+        Agregar tarifa
+      </app-button>
+    </div>
+  </div>
+
+  @if (loading()) {
+    @for (i of [1, 2, 3]; track i) {
+      <div class="h-24 rounded-2xl bg-surface motion-safe:animate-pulse"></div>
+    }
+  } @else if (load_failed()) {
+    <app-empty-state
+      mode="error"
+      icon="alert-triangle"
+      title="No pudimos cargar tus zonas"
+      actionButtonText="Reintentar"
+      (actionClick)="load()"
+      (retry)="load()"
+    />
+  } @else if (zones().length === 0) {
+    <app-empty-state
+      icon="map-pin"
+      title="Aún no tienes zonas de envío"
+      description="Crea una para decir a dónde envías y cuánto cobras"
+      actionButtonText="Nueva zona"
+      actionButtonIcon="plus"
+      (actionClick)="openZone(null)"
+    />
+  } @else if (visible_rows().length === 0) {
+    <p class="py-8 text-center text-sm text-text-secondary">Ninguna zona coincide</p>
+  }
+
+  @for (row of visible_rows(); track row.zone.id) {
+    <article class="rounded-2xl border border-border bg-surface" [attr.aria-label]="row.zone.name">
+      <div class="flex flex-col gap-3 p-4 lg:flex-row lg:items-start lg:justify-between">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h4 class="text-sm font-semibold text-text-primary">{{ row.zone.name }}</h4>
+            <app-badge [variant]="row.zone.is_active ? 'success' : 'neutral'" size="xs">
+              {{ row.zone.is_active ? 'Activa' : 'Apagada' }}
+            </app-badge>
+          </div>
+          <p class="mt-1 text-xs text-text-secondary">{{ row.coverage }}</p>
+          @if (row.methods) {
+            <p class="mt-1 text-xs text-text-secondary">
+              <span class="font-semibold">Métodos:</span> {{ row.methods }}
+            </p>
+          }
+        </div>
+
+        <div class="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4">
+          <app-button size="sm" variant="outline" [fullWidth]="true" [ariaLabel]="'Editar zona ' + row.zone.name" (clicked)="openZone(row.zone)">
+            <app-icon slot="icon" name="pencil" [size]="14" />
+            Editar
+          </app-button>
+          <app-button size="sm" variant="outline-danger" [fullWidth]="true" [disabled]="busy()" [ariaLabel]="'Eliminar zona ' + row.zone.name" (clicked)="deleteZone(row.zone)">
+            <app-icon slot="icon" name="trash-2" [size]="14" />
+            Eliminar
+          </app-button>
+          <app-button size="sm" variant="ghost" [fullWidth]="true" [disabled]="busy()" [ariaLabel]="'Duplicar zona ' + row.zone.name" (clicked)="duplicateZone(row.zone)">
+            <app-icon slot="icon" name="copy" [size]="14" />
+            Duplicar
+          </app-button>
+          <app-button size="sm" variant="ghost" [fullWidth]="true" [disabled]="busy()" [ariaLabel]="(row.zone.is_active ? 'Desactivar zona ' : 'Activar zona ') + row.zone.name" (clicked)="toggleZone(row.zone)">
+            <app-icon slot="icon" [name]="row.zone.is_active ? 'pause' : 'play'" [size]="14" />
+            {{ row.zone.is_active ? 'Desactivar' : 'Activar' }}
+          </app-button>
+        </div>
+      </div>
+
+      @if (row.issue; as issue) {
+        <p class="mx-4 mb-3 flex items-center gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-xs text-text-primary">
+          <app-icon name="alert-triangle" [size]="14" class="shrink-0 text-warning" />
+          {{ issueLabel(issue) }}
+        </p>
+      }
+
+      @if (row.rates.length > 0) {
+        <ul class="border-t border-border">
+          @for (rate of row.rates; track rate.id) {
+            <li class="flex flex-col gap-2 border-b border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0">
+                <p class="flex flex-wrap items-center gap-2 text-sm font-medium text-text-primary">
+                  {{ rateTitle(rate) }}
+                  @if (!rate.is_active) {
+                    <app-badge variant="neutral" size="xs">Apagada</app-badge>
+                  } @else if (rate.shipping_method?.is_active === false) {
+                    <app-badge variant="neutral" size="xs">Método apagado</app-badge>
+                  }
+                </p>
+                <p class="mt-0.5 text-xs text-text-secondary">{{ rateDetail(rate) }}</p>
+              </div>
+              <div class="flex shrink-0 flex-wrap gap-2">
+                @if (!rate.is_active) {
+                  <app-button size="sm" variant="ghost" [disabled]="busy()" [ariaLabel]="'Activar tarifa ' + rateTitle(rate)" (clicked)="activateRate(rate)">
+                    Activar
+                  </app-button>
+                }
+                <app-button size="sm" variant="outline" [ariaLabel]="'Editar tarifa ' + rateTitle(rate)" (clicked)="openRate(rate)">
+                  <app-icon slot="icon" name="pencil" [size]="14" />
+                  Editar
+                </app-button>
+                <app-button size="sm" variant="outline-danger" [disabled]="busy()" [ariaLabel]="'Eliminar tarifa ' + rateTitle(rate)" (clicked)="deleteRate(rate)">
+                  <app-icon slot="icon" name="trash-2" [size]="14" />
+                  Eliminar
+                </app-button>
+              </div>
+            </li>
+          }
+        </ul>
+      }
+
+      <div class="px-4 py-2" [class.border-t]="row.rates.length === 0" [class.border-border]="row.rates.length === 0">
+        <app-button size="sm" variant="ghost" [ariaLabel]="'Agregar tarifa en ' + row.zone.name" (clicked)="openRate(null, row.zone.id)">
+          <app-icon slot="icon" name="plus" [size]="14" />
+          Agregar tarifa
+        </app-button>
+      </div>
+    </article>
+  }
+</div>
+
+<!-- @if por fuera: cada apertura arma la ventana con los datos del momento. -->
+@if (zone_modal(); as modal) {
+  <app-zone-modal
+    [mode]="modal.zone ? 'edit' : 'create'"
+    [zone]="modal.zone ?? undefined"
+    [used_by]="modal.zone ? affectedMethods(modal.zone) : []"
+    (close)="zone_modal.set(null)"
+    (saved)="onZoneSaved()"
+  />
+}
+
+@if (rate_modal(); as modal) {
+  <app-add-rate-wizard-modal
+    [method_id]="method_id()"
+    [methods]="methods()"
+    [existing_zones]="zones()"
+    [preselected_zone_id]="modal.zone_id"
+    [edit_rate]="modal.rate"
+    (close)="rate_modal.set(null)"
+    (saved)="onRateSaved()"
+    (zones_changed)="load()"
+  />
+}

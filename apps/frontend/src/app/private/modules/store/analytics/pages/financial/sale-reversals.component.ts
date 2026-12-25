@@ -1,6 +1,6 @@
 import { Component, DestroyRef, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import type { Subscription } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -25,6 +25,12 @@ import {
 } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import type { TableAction } from '../../../../../../shared/components/table/table.component';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlDate,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import {
   formatStoreDateTime,
@@ -33,7 +39,6 @@ import {
 } from '../../../../../../shared/utils/date.util';
 import { AnalyticsRefreshService, Refreshable } from '../../../shared/services/analytics-refresh.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
-import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
 import {
@@ -86,6 +91,25 @@ const EXCLUDE_OPTIONS = [
 const MULTI_KEYS = ['person_user_id', 'reason_category', 'exclude'] as const;
 type MultiKey = (typeof MULTI_KEYS)[number];
 
+const DATE_PRESETS: NonNullable<DateRangeFilter['preset']>[] = [
+  'today', 'yesterday', 'day', 'thisWeek', 'lastWeek', 'thisMonth', 'lastMonth', 'thisYear', 'lastYear', 'custom',
+];
+
+/** QUI-1374: período, filtros, pestaña y página viajan en la URL para volver desde una orden. */
+const URL_STATE: ListUrlConfig = {
+  path: '/admin/analytics/financial/reversals',
+  rules: {
+    start_date: urlDate(),
+    end_date: urlDate(),
+    preset: urlOneOf(DATE_PRESETS),
+    // «0» es «Sin registro».
+    person_user_id: { accepts: (value) => /^\d{1,9}$/.test(value), multi: true },
+    reason_category: urlOneOf(REASON_OPTIONS.map((option) => option.value), true),
+    exclude: urlOneOf(EXCLUDE_OPTIONS.map((option) => option.value), true),
+    tab: urlOneOf(['sales', 'cancellations', 'kitchen', 'refunds', 'review']),
+  },
+};
+
 /**
  * QUI-1349 — one report that starts from the sales: what was cancelled and
  * refunded in each one, when, how much, why and who did it.
@@ -126,9 +150,9 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly downloads = inject(ReportDownloadService);
-  private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly urlState = inject(ListUrlStateService);
 
   /** Rango compartido con las demás vistas de Analíticas y Reportes. */
   readonly dateRange = inject(DateRangeSyncService).dateRange;
@@ -450,16 +474,49 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   // ----------------------------------------------------------------- data
 
   constructor() {
+    // La señal es global: un «Actualizar» anterior a esta pantalla no cuenta.
+    const initial = this.analyticsRefresh.refreshSignal();
     effect(() => {
-      if (this.analyticsRefresh.refreshSignal() > 0) untracked(() => this.loadData());
+      if (this.analyticsRefresh.refreshSignal() !== initial) untracked(() => this.loadData());
     });
   }
 
   ngOnInit(): void {
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
-    if (urlRange) this.dateRange.set(urlRange);
+    this.restoreFromUrl();
     this.currencyService.loadCurrency();
-    this.loadData();
+    this.loadSummary();
+    this.loadList();
+  }
+
+  private restoreFromUrl(): void {
+    const { values, page } = this.urlState.read(URL_STATE);
+    const { start_date, end_date, preset, tab } = values as Record<string, string | undefined>;
+    if (start_date && end_date) {
+      this.dateRange.set({ start_date, end_date, preset: preset as DateRangeFilter['preset'] });
+    }
+    const list = (key: MultiKey): string[] => (values[key] as string[] | undefined) ?? [];
+    this.multi.set({
+      person_user_id: list('person_user_id'),
+      reason_category: list('reason_category'),
+      exclude: list('exclude'),
+    });
+    if (tab) this.activeTab.set(tab as ReportTab);
+    this.listPage.set(page);
+  }
+
+  private saveToUrl(): void {
+    const { start_date, end_date, preset } = this.dateRange();
+    this.urlState.write(URL_STATE, {
+      search: '',
+      page: this.listPage(),
+      values: {
+        start_date,
+        end_date,
+        preset: preset ?? null,
+        ...this.multi(),
+        tab: this.activeTab() === 'sales' ? null : this.activeTab(),
+      },
+    });
   }
 
   refresh(): void {
@@ -469,6 +526,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   loadData(): void {
     this.loadSummary();
     this.listPage.set(1);
+    this.saveToUrl();
     this.loadList();
   }
 
@@ -489,6 +547,8 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
               for (const p of summary.people) next.set(String(p.id), p.name);
               return next;
             });
+            // «Cocina» puede venir en la URL de una tienda que no es restaurante.
+            if (!this.tabs().some((tab) => tab.id === this.activeTab())) this.selectTab('sales');
           }
           this.loading.set(false);
         },
@@ -520,6 +580,11 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
           this.sales.set(view === 'sales' ? (rows as ReversalSale[]) : []);
           this.details.set(view === 'sales' ? [] : (rows as ReversalDetailRow[]));
           this.listTotal.set(response?.meta?.total ?? 0);
+          // La página de la URL pudo quedarse sin filas: se muestra la última que existe.
+          if (this.listPage() > this.listTotalPages()) {
+            this.onPageChange(this.listTotalPages());
+            return;
+          }
           this.listLoading.set(false);
         },
         error: () => {
@@ -540,11 +605,13 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     this.details.set([]);
     this.listTotal.set(0);
     this.listPage.set(1);
+    this.saveToUrl();
     this.loadList();
   }
 
   onPageChange(page: number): void {
     this.listPage.set(page);
+    this.saveToUrl();
     this.loadList();
   }
 

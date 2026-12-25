@@ -1961,7 +1961,7 @@ export class AutoEntryService {
    *    back is not a return and later refunds belong to the new invoice. A
    *    document of the replaced one only sees that invoice.
    *  - A refund made before the invoice was never billed in it (QUI-1261),
-   *    unless one of its credit notes says so (`refund_id`).
+   *    unless one of its credit notes says so (`refund_id`, `refund_answers`).
    */
   private async orderReturns(
     organization_id: number,
@@ -2006,6 +2006,7 @@ export class AutoEntryService {
           id: true,
           total_amount: true,
           refund_id: true,
+          refund_answers: { select: { refund_id: true, is_included: true } },
           related_invoice_id: true,
           accounting_status: true,
           invoice_taxes: {
@@ -2102,7 +2103,11 @@ export class AutoEntryService {
       return replacement ? [{ invoice, until: replacement.at }] : [];
     });
     const notesOfRefund = (refund_id: number) =>
-      note_rows.filter((note) => note.refund_id === refund_id);
+      note_rows.filter(
+        (note) =>
+          note.refund_id === refund_id ||
+          note.refund_answers?.some((row) => row.is_included && row.refund_id === refund_id),
+      );
     const current_date =
       refund_rows.find((row) => current.kind === 'refund' && row.id === current.id)
         ?.created_at ?? null;
@@ -2250,6 +2255,9 @@ export class AutoEntryService {
         cents: toCents(row.total_amount),
         refund_id:
           row.refund_id != null && linkable.has(row.refund_id) ? row.refund_id : null,
+        refund_answers: new Map(
+          (row.refund_answers ?? []).map((answer) => [answer.refund_id, answer.is_included]),
+        ),
         lines: row.invoice_items.map((item) => {
           const line = identity.ofBilled(item);
           return {
@@ -2276,6 +2284,7 @@ export class AutoEntryService {
   ): number | null {
     return (
       returns.notes.find((note) => note.refund_id === refund_id)?.invoice_id ??
+      returns.notes.find((note) => note.refund_answers?.get(refund_id))?.invoice_id ??
       returns.refunds.find((refund) => refund.id === refund_id)?.billed_in ??
       returns.invoices[0]?.id ??
       null
@@ -2495,10 +2504,13 @@ export class AutoEntryService {
     transaction?: Prisma.TransactionClient;
     /** Returns of the order, when the caller already read them. */
     returns?: OrderReturns;
+    /** Also the invoices of a POS sale (QUI-1370, see `answered`). */
+    pos_sale?: boolean;
   }): Promise<OwnSaleReversal | null> {
     const { organization_id, order_id, current } = params;
     const db: ReturnReader = params.transaction ?? this.prisma.withoutScope();
     const credit_sale = await this.isBookedAsCreditSale(order_id, organization_id, db);
+    const any_invoice = credit_sale || params.pos_sale === true;
     const has_notes = await db.invoices.findFirst({
       where: {
         organization_id,
@@ -2506,7 +2518,7 @@ export class AutoEntryService {
         related_invoice: {
           order_id,
           organization_id,
-          ...(credit_sale ? {} : { accounting_status: { not: 'not_applicable' } }),
+          ...(any_invoice ? {} : { accounting_status: { not: 'not_applicable' } }),
         },
       },
       select: { id: true },
@@ -2516,7 +2528,7 @@ export class AutoEntryService {
     const returns =
       params.returns ?? (await this.orderReturns(organization_id, order_id, current, db));
     const invoices = returns.invoices.filter(
-      (invoice) => credit_sale || invoice.accounting_status !== 'not_applicable',
+      (invoice) => any_invoice || invoice.accounting_status !== 'not_applicable',
     );
     const invoice_ids = new Set(invoices.map((invoice) => invoice.id));
     const undone = credit_sale
@@ -2625,7 +2637,9 @@ export class AutoEntryService {
 
     const note_entries = others.filter((entry) => kindOf(entry) === 'note');
     const linked = notes.find(
-      (note) => current.kind === 'refund' && note.refund_id === current.id,
+      (note) =>
+        current.kind === 'refund' &&
+        (note.refund_id === current.id || note.refund_answers?.get(current.id)),
     );
     const counterpart_code =
       (
@@ -6087,6 +6101,8 @@ export class AutoEntryService {
     cash_account_code: string;
     /** Posted before the grouping-account check (e.g. 1105): not postable today. */
     cash_account_is_grouping: boolean;
+    /** The person said which refunds a note of the order includes (QUI-1370). */
+    answered: boolean;
   } | null> {
     const db = transaction ?? this.prisma.withoutScope();
     const notes = await db.invoices.findMany({
@@ -6095,7 +6111,11 @@ export class AutoEntryService {
         invoice_type: 'credit_note',
         related_invoice: { order_id, accounting_status: 'not_applicable' },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        status: true,
+        refund_answers: { select: { id: true }, take: 1 },
+      },
     });
     if (!notes.length) return null;
     if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
@@ -6134,12 +6154,40 @@ export class AutoEntryService {
       entry_ids: (entries as any[]).map((e) => e.id),
       cash_account_code: String(credit_line.account.code),
       cash_account_is_grouping: credit_line.account.accepts_entries === false,
+      answered: notes.some(
+        (note) => note.status === 'accepted' && !!note.refund_answers?.length,
+      ),
     };
+  }
+
+  /**
+   * QUI-1370 — did the person say which refunds the credit notes of this order
+   * include? Then a POS sale is reversed document by document, like any other,
+   * instead of comparing the totals of the order. `credit_note_id` counts even
+   * if its acceptance is not visible yet.
+   */
+  private async hasRefundAnswers(
+    order_id: number,
+    organization_id: number,
+    credit_note_id: number,
+  ): Promise<boolean> {
+    const note = await this.prisma.withoutScope().invoices.findFirst({
+      where: {
+        organization_id,
+        invoice_type: 'credit_note',
+        related_invoice: { order_id, organization_id },
+        refund_answers: { some: {} },
+        OR: [{ status: 'accepted' }, { id: credit_note_id }],
+      },
+      select: { refund_answers: { select: { id: true }, take: 1 } },
+    });
+    return !!note?.refund_answers?.length;
   }
 
   private async ownSaleReversalForNote(
     credit_note_id: number,
     organization_id: number,
+    pos_sale = false,
   ) {
     const note = await this.prisma.withoutScope().invoices.findFirst({
       where: { id: credit_note_id, organization_id },
@@ -6153,6 +6201,7 @@ export class AutoEntryService {
       organization_id,
       order_id,
       current: { kind: 'note', id: credit_note_id },
+      pos_sale,
     });
   }
 
@@ -6298,12 +6347,15 @@ export class AutoEntryService {
         reason: 'reissue_mirror_credit_note',
       };
     }
+    const answered =
+      !!pos_sale &&
+      (await this.hasRefundAnswers(pos_sale.order_id, data.organization_id, data.invoice_id));
     if (pos_sale) {
       const refunded = await this.sumPostedRefundEntries(
         pos_sale.order_id,
         data.organization_id,
       );
-      if (refunded.cents > 0n && refunded.cents + 1n >= getCents(data.total)) {
+      if (!answered && refunded.cents > 0n && refunded.cents + 1n >= getCents(data.total)) {
         this.logger.log(
           `credit_note.accepted #${data.invoice_id}: la orden #${pos_sale.order_id} ya ` +
             `reversó la venta en refund.completed [${refunded.entry_ids.join(', ')}]; ` +
@@ -6321,12 +6373,14 @@ export class AutoEntryService {
         };
       }
       if (refunded.cents > 0n) {
-        this.logger.warn(
-          `credit_note.accepted #${data.invoice_id}: refund.completed de la orden ` +
-            `#${pos_sale.order_id} [${refunded.entry_ids.join(', ')}] reversó ` +
-            `${formatCents(refunded.cents)}, menos que la NC (${data.total}); ` +
-            `se postea la NC completa: revisar reverso parcial duplicado.`,
-        );
+        if (!answered) {
+          this.logger.warn(
+            `credit_note.accepted #${data.invoice_id}: refund.completed de la orden ` +
+              `#${pos_sale.order_id} [${refunded.entry_ids.join(', ')}] reversó ` +
+              `${formatCents(refunded.cents)}, menos que la NC (${data.total}); ` +
+              `se postea la NC completa: revisar reverso parcial duplicado.`,
+          );
+        }
       } else if (
         await this.isReissueMirrorCreditNote(
           data.invoice_id,
@@ -6376,9 +6430,13 @@ export class AutoEntryService {
     // QUI-1231: an invoice that booked its own revenue has the same single lane,
     // and so does a credit sale (QUI-1280).
     const lane =
-      data.platform_transmission || pos_sale
+      data.platform_transmission || (pos_sale && !answered)
         ? null
-        : await this.ownSaleReversalForNote(data.invoice_id, data.organization_id);
+        : await this.ownSaleReversalForNote(
+            data.invoice_id,
+            data.organization_id,
+            answered,
+          );
     if (lane?.own_cents === 0n) {
       this.logger.log(
         `credit_note.accepted #${data.invoice_id}: la devolución ya se reversó en ` +
@@ -10116,13 +10174,15 @@ export class AutoEntryService {
     // cobro, este refund no los reversa otra vez. Sólo reclasifica esa cuenta
     // contra el canal real de salida del dinero (p.ej. NC acreditó 1105 y el
     // refund salió por banco 1110). Misma cuenta ⇒ no hay nada que postear.
-    const credit_note_lane = data.order_id
+    const pos_notes = data.order_id
       ? await this.findPostedPosCreditNoteReversal(
           data.order_id,
           data.organization_id,
           transaction,
         )
       : null;
+    // QUI-1370: what the person said is compared document by document, below.
+    const credit_note_lane = pos_notes?.answered ? null : pos_notes;
     const sale_value = gross_amount - Number(data.tip_amount ?? 0);
     const current: CurrentReturn = {
       kind: from_return_order ? 'return_order' : 'refund',
@@ -10353,6 +10413,7 @@ export class AutoEntryService {
             current,
             transaction,
             returns: order_returns,
+            pos_sale: pos_notes?.answered ?? false,
           })
         : null;
     if (lane?.posted_entry_id != null) return { id: lane.posted_entry_id };

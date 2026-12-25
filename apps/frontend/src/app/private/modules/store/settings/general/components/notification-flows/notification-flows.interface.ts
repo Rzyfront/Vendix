@@ -72,6 +72,8 @@ export interface NotificationFlow {
   keywords: string[];
   channels: NotificationFlowChannels;
   delivery: NotificationFlowDelivery;
+  /** QUI-1379: the store writes who receives it (`app-notice-recipients`). */
+  external_recipients?: boolean;
   default_recipients: NotificationFlowRecipients;
   lock: NotificationFlowLock | null;
   /** `panel_ui` keys that make it visible (any of them active); empty = always. */

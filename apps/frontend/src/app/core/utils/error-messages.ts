@@ -450,6 +450,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta parada ya fue liquidada con otro resultado.',
   DISPATCH_ROUTE_COLLECTION_MISMATCH:
     'El recaudo no cuadra con el saldo pendiente de la orden.',
+  DISPATCH_ROUTE_CASH_SESSION_REQUIRED:
+    'Elige una caja abierta para registrar el recaudo de la ruta.',
+  DISPATCH_ROUTE_CASH_SESSION_INVALID:
+    'La caja elegida ya no está abierta. Elige otra caja abierta y vuelve a cerrar.',
+  DISPATCH_ROUTE_QUICK_CLOSE_STALE:
+    'La ruta cambió mientras la revisabas. No se guardó nada: revisa la tabla y vuelve a cerrar.',
+  DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE:
+    'El recaudo recibido no coincide con el esperado. Escribe el motivo de la diferencia.',
+  DISPATCH_ROUTE_QUICK_CLOSE_FAILED:
+    'Una remisión no se pudo guardar. La ruta no se cerró y no quedó nada a medias.',
   DISPATCH_ROUTE_BATCH_INVALID:
     'No se liquidó ninguna parada: una o más no pasaron la validación. Revisa el detalle y vuelve a confirmar.',
   ORDERS_BULK_LOCKED_001:
@@ -1910,6 +1920,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este tipo de documento todavía no está disponible en la facturación de la plataforma.',
   INVOICING_FISCAL_COVERAGE_001:
     'Esta venta se cobró sin un documento fiscal emitido. Emite la factura o el documento equivalente.',
+  INVOICING_NOTE_REFUND_001:
+    'Los reembolsos de esta venta cambiaron. Vuelve a elegir cuáles incluye la nota.',
+  INVOICING_NOTE_REFUND_002:
+    'Esas unidades ya se devolvieron en un reembolso. Marca que la nota lo incluye o corrige las cantidades.',
+  INVOICING_NOTE_REFUND_003:
+    'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
+  INVOICING_NOTE_REFUND_004:
+    'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
   INVOICING_REFUND_UNCONFIRMED_001:
     'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:

@@ -419,6 +419,37 @@ describe('configure_withholding_and_ica · vista previa, confirmación y plan', 
       });
     }));
 
+  it('al cambiar a qué aplica, dice la cuenta que quedó y avisa del cambio', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      const notice = 'El concepto ahora usa 236525.';
+      const before = { ...CONCEPT, applies_to: 'purchase', account_code: '236540' };
+      const after = {
+        ...before,
+        applies_to: 'service',
+        account_code: '236525',
+        supplier_type_filter: 'persona_natural',
+      };
+      deps.withholdingTaxService.findAllConcepts.mockResolvedValue([before] as any);
+      deps.withholdingTaxService.updateConcept.mockImplementation(async () => {
+        deps.withholdingTaxService.findAllConcepts.mockResolvedValue([after] as any);
+        return { ...after, account_notice: notice } as any;
+      });
+      const answer = await apply(registry, 'configure_withholding_and_ica', {
+        concept_code: before.code,
+        applies_to: 'service',
+      });
+      expect(answer).toMatchObject({
+        aviso_cuenta: notice,
+        verificado: true,
+        quedo: {
+          aplica_a: 'Servicios',
+          cuenta_contable: '236525',
+          tipo_de_proveedor: 'persona_natural',
+        },
+      });
+    }));
+
   describe('concepto que sigue la tabla oficial (QUI-1208)', () => {
     // Propio 2,5 % desde 27 UVT; oficial 3 % desde 10.
     const FOLLOWER = {
@@ -775,6 +806,8 @@ describe('record_fiscal_payment_or_evidence · período y obligación reales', (
         applied: true,
         obligation: 'IVA bimestral sep-oct 2026',
         evidence: 'Formulario de la declaración (PDF)',
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
     }));
 });

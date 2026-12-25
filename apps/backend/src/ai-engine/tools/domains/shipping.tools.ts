@@ -813,7 +813,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           zone_id: {
             type: 'number',
             description:
-              'ID de la zona (requerido en update/delete-zone y create-rate).',
+              'ID de la zona (requerido en update/delete-zone y create-rate). En update-rate mueve la tarifa a esa zona.',
           },
           rate_id: {
             type: 'number',
@@ -1035,6 +1035,16 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             status: 'ok',
             target: `Edición — tarifa #${rateId}`,
             changes: [
+              ...(args.zone_id !== undefined
+                ? [
+                    {
+                      field: 'zone_id',
+                      label: 'Zona',
+                      from: null,
+                      to: `#${Number(args.zone_id)}`,
+                    },
+                  ]
+                : []),
               ...(args.base_cost !== undefined
                 ? [
                     {
@@ -1184,6 +1194,9 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               );
             }
             const checked = toValidatedDto(UpdateRateDto, {
+              ...(args.zone_id !== undefined
+                ? { shipping_zone_id: Number(args.zone_id) }
+                : {}),
               ...(args.name !== undefined
                 ? { name: String(args.name) }
                 : {}),

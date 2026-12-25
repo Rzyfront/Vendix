@@ -1,3 +1,4 @@
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
@@ -1700,7 +1701,10 @@ describe('TableSessionPageComponent waiter delivery', () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     };
 
+    let finish: jasmine.Spy;
+
     beforeEach(() => {
+      finish = spyOn(TestBed.inject(PanelHistoryService), 'finish');
       api.payTableSession.and.returnValue(of({}));
       api.getOrderReassignmentEvidence.and.returnValue(of({
         id: 30, state: 'processing', total_paid: '20000', active_financial_split_id: null,
@@ -1726,6 +1730,8 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(api.closeSession).toHaveBeenCalledOnceWith(7);
       expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith('Cobro realizado y mesa cerrada');
+      // «Atrás» no reabre la mesa cerrada (QUI-1374).
+      expect(finish).toHaveBeenCalledBefore(router.navigate);
       expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/tables']);
     });
 
@@ -1738,6 +1744,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
       await flush();
 
+      expect(finish).not.toHaveBeenCalled();
       expect(api.closeSession).not.toHaveBeenCalled();
       expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith(

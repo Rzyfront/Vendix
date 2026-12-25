@@ -32,6 +32,8 @@ interface DispatchNoteEvent {
   store_id: number;
   sales_order_id?: number | null;
   order_id?: number | null;
+  /** See `DispatchNoteDeliveredEvent.defer_order_reconcile`. */
+  defer_order_reconcile?: boolean;
 }
 
 /** QUI-893 B3 — `dispatch_note.invoiced` carries the invoicer. */
@@ -778,15 +780,18 @@ export class DispatchNoteEventsListener {
             );
           }
         }
-        try {
-          await this.orderFlowService.reconcileOrderFromDispatch(
-            dispatch_note.order_id,
-            dispatch_note.store_id,
-          );
-        } catch (err) {
-          this.logger.error(
-            `[delivered] Failed to reconcile order #${dispatch_note.order_id}: ${err.message}`,
-          );
+        // The route quick close reconciles each order after its last remisión.
+        if (!event.defer_order_reconcile) {
+          try {
+            await this.orderFlowService.reconcileOrderFromDispatch(
+              dispatch_note.order_id,
+              dispatch_note.store_id,
+            );
+          } catch (err) {
+            this.logger.error(
+              `[delivered] Failed to reconcile order #${dispatch_note.order_id}: ${err.message}`,
+            );
+          }
         }
       }
 

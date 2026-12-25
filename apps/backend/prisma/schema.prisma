@@ -139,6 +139,7 @@ model users {
   push_subscriptions         push_subscriptions[]
   platform_push_subscriptions platform_push_subscriptions[]
   notification_deliveries    notification_deliveries[]
+  notice_recipients          notice_recipients[]
   created_tickets            support_tickets[]            @relation("ticket_creator")
   assigned_tickets           support_tickets[]            @relation("ticket_assigned")
   uploaded_attachments       support_attachments[]        @relation("attachment_uploaded_by")
@@ -1272,6 +1273,8 @@ model stores {
   notification_subscriptions  notification_subscriptions[]
   push_subscriptions          push_subscriptions[]
   notification_deliveries     notification_deliveries[]
+  notice_recipients           notice_recipients[]
+  notice_recipient_deliveries notice_recipient_deliveries[]
   scheduled_reminders         scheduled_reminders[]
   support_tickets             support_tickets[]
   invoices                    invoices[]
@@ -4379,6 +4382,26 @@ model credit_note_refund_items {
   @@index([refund_item_id])
 }
 
+/// QUI-1370 — respuesta de la persona al crear una nota crédito a mano sobre una
+/// venta que ya tenía reembolsos: una fila por cada reembolso que vio.
+/// `is_included` = la nota documenta también ese reembolso; `false` = es otra
+/// devolución. Sin filas = nunca se preguntó (notas anteriores, automáticas o de
+/// API): la contabilidad las compara por producto y unidades, como siempre.
+///
+/// La nota guiada por un reembolso (`invoices.refund_id`) no usa esta tabla.
+model credit_note_refund_answers {
+  id             Int       @id @default(autoincrement())
+  credit_note_id Int
+  refund_id      Int
+  is_included    Boolean
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  credit_note    invoices  @relation(fields: [credit_note_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  refund         refunds   @relation(fields: [refund_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([credit_note_id, refund_id])
+  @@index([refund_id])
+}
+
 model refunds {
   id                    Int                @id @default(autoincrement())
   order_id              Int
@@ -4419,6 +4442,7 @@ model refunds {
   /// CP-REFUND-FLOW-REDESIGN paso 7 — NCs vinculadas a este refund
   /// (`invoices.refund_id`). Back-relation, sin columna propia.
   invoices              invoices[]
+  credit_note_answers   credit_note_refund_answers[]
   orders                orders             @relation(fields: [order_id], references: [id], onUpdate: NoAction)
   payments              payments?          @relation(fields: [payment_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ar_payments           ar_payments?       @relation(fields: [ar_payment_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -6927,6 +6951,93 @@ model template_assignments {
   @@index([store_id, channel, template_id])
 }
 
+/// QUI-1379 · Estado de un destinatario elegido por la tienda para un aviso.
+enum notice_recipient_status_enum {
+  pending
+  active
+  opted_out
+  removed
+}
+
+/// QUI-1379 · Destinatarios que la tienda escribe para un aviso (`flow_key` del
+/// catálogo): personal de la tienda (`user_id`), correos y números de WhatsApp.
+/// Una dirección ajena nace `pending` y solo recibe al confirmar (`active`).
+/// Quitarla la deja `removed`, no la borra: así no se puede volver a escribir a
+/// quien ya se dio de baja sin pedirle permiso otra vez.
+/// Migración aditiva: 20270504133700_notice_recipients.
+model notice_recipients {
+  id                   Int                          @id @default(autoincrement())
+  store_id             Int
+  flow_key             String                       @db.VarChar(100)
+  channel              template_channel_enum
+  /// Correo en minúsculas, teléfono E.164 o `user:<id>` para personal de la tienda.
+  address              String                       @db.VarChar(191)
+  user_id              Int?
+  name                 String?                      @db.VarChar(120)
+  /// Qué recibe; lo valida el proveedor del aviso (caja: `{ cash_register_ids, only_difference }`).
+  filters              Json                         @default("{}")
+  status               notice_recipient_status_enum @default(pending)
+  confirmation_sent_at DateTime?                    @db.Timestamp(6)
+  confirmation_count   Int                          @default(0)
+  confirmation_error   String?                      @db.Text
+  /// Id de Meta del mensaje de confirmación: si no llega, la tienda lo ve.
+  confirmation_message_id String?                   @db.VarChar(191)
+  confirmed_at         DateTime?                    @db.Timestamp(6)
+  opted_out_at         DateTime?                    @db.Timestamp(6)
+  created_by_user_id   Int?
+  created_at           DateTime                     @default(now()) @db.Timestamp(6)
+  updated_at           DateTime                     @default(now()) @updatedAt @db.Timestamp(6)
+
+  store      stores                        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user       users?                        @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  deliveries notice_recipient_deliveries[]
+
+  @@unique([store_id, flow_key, channel, address])
+  @@index([user_id])
+  @@index([confirmation_message_id])
+}
+
+/// QUI-1379 · Envío de un aviso a un destinatario: outbox con reintentos y
+/// bitácora. La drena `NoticeDeliveriesJob` (solo worker). `dedupe_key` da «una
+/// sola vez» por aviso, origen y dirección.
+/// Migración aditiva: 20270504133700_notice_recipients.
+model notice_recipient_deliveries {
+  id                  Int                               @id @default(autoincrement())
+  store_id            Int
+  recipient_id        Int?
+  flow_key            String                            @db.VarChar(100)
+  /// Registro que originó el aviso (caja: `cash_register_sessions.id`).
+  source_id           Int
+  channel             template_channel_enum
+  dedupe_key          String                            @db.VarChar(191)
+  /// Dirección real a la que sale (correo o teléfono).
+  address             String                            @db.VarChar(191)
+  status              notification_delivery_status_enum @default(pending)
+  attempts            Int                               @default(0)
+  /// Próximo intento; mientras un worker la procesa, fin de su lease.
+  next_attempt_at     DateTime                          @default(now()) @db.Timestamp(6)
+  sent_at             DateTime?                         @db.Timestamp(6)
+  /// WhatsApp: Meta confirmó que llegó al teléfono.
+  delivered_at        DateTime?                         @db.Timestamp(6)
+  provider_message_id String?                           @db.VarChar(191)
+  error               String?                           @db.Text
+  /// Datos del aviso que no están en el registro (caja: `{ blind_close }`).
+  payload             Json                              @default("{}")
+  /// Quien lo reenvió a mano; null = envío automático.
+  requested_by_user_id Int?
+  created_at          DateTime                          @default(now()) @db.Timestamp(6)
+  updated_at          DateTime                          @default(now()) @updatedAt @db.Timestamp(6)
+
+  store     stores             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  recipient notice_recipients? @relation(fields: [recipient_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([store_id, flow_key, dedupe_key])
+  @@index([status, next_attempt_at])
+  @@index([store_id, flow_key, source_id])
+  @@index([recipient_id])
+  @@index([provider_message_id])
+}
+
 /// QUI-1196 · Configuración de un flujo de notificación por tienda. Solo guarda
 /// lo que la tienda cambió: un campo nulo (o la ausencia de fila) toma el
 /// default del catálogo (`notification-flow-catalog.ts`), que reproduce lo que
@@ -9286,6 +9397,7 @@ model invoices {
   created_by_user          users?                     @relation("invoices_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   invoice_items            invoice_items[]
   credit_note_refund_items credit_note_refund_items[]
+  refund_answers           credit_note_refund_answers[]
   invoice_taxes            invoice_taxes[]
   withholding_calculations withholding_calculations[]
   invoice_retry_queue      invoice_retry_queue[]

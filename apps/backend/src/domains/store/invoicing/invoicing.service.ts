@@ -6125,6 +6125,10 @@ export class InvoicingService {
     // `findOne` ya validó el tenant; sin scope para leer la resolución aunque
     // sea compartida (sin tienda).
     await this.prisma.withoutScope().$transaction(async (tx: any) => {
+      // QUI-1370: what the person said about the refunds goes with the draft.
+      if (invoice.invoice_type === 'credit_note') {
+        await tx.credit_note_refund_answers?.deleteMany({ where: { credit_note_id: id } });
+      }
       await tx.invoices.delete({
         where: { id },
       });

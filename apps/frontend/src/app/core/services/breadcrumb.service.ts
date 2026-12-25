@@ -2255,6 +2255,12 @@ export class BreadcrumbService {
       icon: 'truck',
     },
     {
+      path: '/admin/settings/shipping/zonas',
+      title: 'Zonas de envío',
+      parent: 'Configuración',
+      icon: 'map-pin',
+    },
+    {
       path: '/admin/settings/legal-documents',
       title: 'Documentos Legales',
       parent: 'Configuración',

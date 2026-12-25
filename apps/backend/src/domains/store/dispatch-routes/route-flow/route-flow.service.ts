@@ -32,6 +32,9 @@ import { assertCreditSaleTakesPayments } from '../../orders/order-flow/credit-sa
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   CloseDispatchRouteDto,
+  QuickCloseDto,
+  QuickClosePreviewDto,
+  QuickCloseStopDto,
   ReleaseStopDto,
   ReorderStopsDto,
   SettleStopDto,
@@ -68,10 +71,28 @@ import {
   emitCarrierRouteUpdated,
 } from '../utils/carrier-route-guard';
 import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
+import {
+  QUICK_CLOSE_REJECT_REASON,
+  QUICK_CLOSE_RELEASE_REASON,
+  QuickCloseRow,
+  QuickCloseSummary,
+  cardDueAfterReturns,
+  declaredCashFromReceived,
+  fromCents,
+  nextOrderBalance,
+  noteLineTotal,
+  quickCloseToken,
+  refundOfReturned,
+  returnedUnitsByLine,
+  summarizeQuickClose,
+  toCents as moneyToCents,
+  undeliveredLineCents,
+} from '../utils/quick-close.util';
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   CardTerminalDueOrder,
+  resolveCardTerminalDue,
   resolveNoteCardTerminalDue,
 } from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
@@ -227,6 +248,12 @@ interface PreparedStopSettle {
   paymentInput: PaymentReceivedInput | null;
   /** Present only for `result: 'partial'`. */
   partial: PartialSettlePlan | null;
+  /**
+   * Quick close only: most that the undelivered value may take off the order
+   * balance. Several stops of one order settle in ONE transaction there, so the
+   * live balance still includes what the previous stops collected.
+   */
+  write_off_cap?: number;
 }
 
 /** A validated release of ONE stop, ready to be written in a transaction. */
@@ -248,6 +275,69 @@ type PreparedSettleResult =
 export type AtomicStopItem =
   | { kind: 'settle'; stop_id: number; dto: SettleStopDto }
   | { kind: 'release'; stop_id: number; reason: string };
+
+/** Quick close: the settle read plus what the table shows. */
+const QUICK_CLOSE_STOP_INCLUDE = {
+  dispatch_note: {
+    select: {
+      ...SETTLE_STOP_INCLUDE.dispatch_note.select,
+      order: {
+        select: {
+          ...SETTLE_STOP_INCLUDE.dispatch_note.select.order.select,
+          order_number: true,
+        },
+      },
+      customer: {
+        select: {
+          is_withholding_agent: true,
+          legal_name: true,
+          first_name: true,
+          last_name: true,
+        },
+      },
+      dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
+    },
+  },
+  // What a partial settled before (detailed path) already sent back.
+  return_dispatch_note: {
+    select: {
+      dispatch_note_items: {
+        orderBy: { id: 'asc' as const },
+        select: {
+          product_id: true,
+          product_variant_id: true,
+          unit_price: true,
+          dispatched_quantity: true,
+        },
+      },
+    },
+  },
+};
+
+/** Result of computing a quick close: what is shown and what would be written. */
+interface QuickCloseComputation {
+  route: { id: number; route_number: string; status: string; notes: string | null };
+  rows: QuickCloseRow[];
+  summary: QuickCloseSummary;
+  token: string;
+  plans: Array<PreparedStopSettle | PreparedStopRelease>;
+  /** Live balance each order had when the plans were computed. */
+  initial_balances: Map<number, number>;
+  /** Balance each order will have once every stop's payment is applied. */
+  final_balances: Map<number, number>;
+}
+
+/** How long the quick close waits for the post-commit effects before answering. */
+const QUICK_CLOSE_EFFECTS_WAIT_MS = 20_000;
+
+/** Figures of a closed route, needed by the post-commit effects. */
+interface ClosedRouteTotals {
+  total_collected: number;
+  total_changes: number;
+  total_withholdings: number;
+  total_credit: number;
+  cash_variance: number;
+}
 
 const ROUTE_INCLUDE = {
   vehicle: true,
@@ -946,12 +1036,16 @@ export class RouteFlowService {
     dto: SettleStopDto,
     store_id: number,
     user_id: number | undefined,
+    /** Stop already read with at least {@link SETTLE_STOP_INCLUDE}. */
+    preloaded?: SettleStopRecord,
   ): Promise<PreparedSettleResult> {
     const id = route.id;
-    const stop = await this.prisma.dispatch_route_stops.findFirst({
-      where: { id: stopId, route_id: id },
-      include: SETTLE_STOP_INCLUDE,
-    });
+    const stop =
+      preloaded ??
+      (await this.prisma.dispatch_route_stops.findFirst({
+        where: { id: stopId, route_id: id },
+        include: SETTLE_STOP_INCLUDE,
+      }));
     if (!stop) throw new NotFoundException(`Parada #${stopId} no encontrada`);
     if (!['dispatched', 'in_transit'].includes(route.status)) {
       throw new BadRequestException(
@@ -1348,17 +1442,8 @@ export class RouteFlowService {
       const unit_price = Number(line.unit_price ?? 0);
       const discount = Number(line.discount_amount ?? 0);
       const tax = Number(line.tax_amount ?? 0);
-      const lineTotal =
-        line.total_price != null
-          ? Number(line.total_price)
-          : unit_price * dispatched - discount + tax;
       const ratio = qty / dispatched;
-      // Integer-cents formula shared with the frontend partial-delivery editor
-      // (`round(cents(total) × qty / dispatched)`): any other operation order
-      // diverges at half-cent boundaries and the exact-collection check 400s.
-      const backCents = Math.round(
-        (Math.round(lineTotal * 100) * qty) / dispatched,
-      );
+      const backCents = undeliveredLineCents(line, qty);
       undeliveredCents += backCents;
       const discountBack = Math.round(discount * ratio * 100) / 100;
       let taxBack = Math.round(tax * ratio * 100) / 100;
@@ -1504,6 +1589,8 @@ export class RouteFlowService {
   private async applySettleInTx(
     tx: Prisma.TransactionClient,
     plan: PreparedStopSettle,
+    /** The quick close refreshes the totals ONCE, after its last stop. */
+    refreshTotals = true,
   ): Promise<AppliedSettle> {
     const { dto, stop } = plan;
     await this.lockOpenRouteInTx(tx, plan.route_id, plan.store_id);
@@ -1590,7 +1677,10 @@ export class RouteFlowService {
       await this.orderFlowService.writeOffUndeliveredBalanceInTx(tx, {
         orderId,
         storeId: plan.store_id,
-        amount: plan.partial.undelivered_amount,
+        amount: Math.min(
+          plan.partial.undelivered_amount,
+          plan.write_off_cap ?? Infinity,
+        ),
         userId: plan.user_id,
         payload: {
           dispatch_note_id: stop.dispatch_note_id,
@@ -1633,7 +1723,7 @@ export class RouteFlowService {
     });
 
     // Keep parent totals in sync so the detail page reflects live "Recaudado".
-    await this.refreshRouteTotals(tx, plan.route_id);
+    if (refreshTotals) await this.refreshRouteTotals(tx, plan.route_id);
 
     // NOTE: the linked COD order state is NOT written here. `settleStop`
     // emits `dispatch_note.delivered` post-commit (see emitSettleSideEffects);
@@ -1765,6 +1855,11 @@ export class RouteFlowService {
   private async emitSettleSideEffects(
     plan: PreparedStopSettle,
     deliveredEventPayload: DeliveredNotePayload | null,
+    /**
+     * Quick close: the route closes right after, so each listener must finish
+     * before the next step (payment applied → stock out → order finished).
+     */
+    awaitListeners = false,
   ): Promise<void> {
     const { stop, dto, store_id, user_id } = plan;
     const id = plan.route_id;
@@ -1777,7 +1872,7 @@ export class RouteFlowService {
       const paymentInput = plan.paymentInput;
       if (paymentInput) {
         await this.runPostCommit(plan, 'payment.received', () =>
-          this.registerAndAnnounceCollection(plan, paymentInput),
+          this.registerAndAnnounceCollection(plan, paymentInput, awaitListeners),
         );
       }
       // No hay rama de venta a crédito: una parada entregada está cobrada al
@@ -1812,8 +1907,15 @@ export class RouteFlowService {
     // MUST be after the $transaction so the note's 'delivered' status is already
     // committed when the listener re-reads it.
     if (deliveredEventPayload) {
-      await this.runPostCommit(plan, 'dispatch_note.delivered', () => {
-        this.eventEmitter.emit('dispatch_note.delivered', deliveredEventPayload);
+      await this.runPostCommit(plan, 'dispatch_note.delivered', async () => {
+        if (awaitListeners) {
+          await this.eventEmitter.emitAsync(
+            'dispatch_note.delivered',
+            deliveredEventPayload,
+          );
+        } else {
+          this.eventEmitter.emit('dispatch_note.delivered', deliveredEventPayload);
+        }
       });
     }
 
@@ -1836,6 +1938,8 @@ export class RouteFlowService {
   private async registerAndAnnounceCollection(
     plan: PreparedStopSettle,
     paymentInput: PaymentReceivedInput,
+    /** Cierre rápido: el siguiente paso espera a que terminen los listeners. */
+    awaitListeners = false,
   ): Promise<void> {
     const key = `dispatch_route_stop:${plan.stop_id}`;
     const lines = breakdownLines(plan.dto.payment_breakdown);
@@ -1887,7 +1991,10 @@ export class RouteFlowService {
       if (registered && !(registered.amount + registered.withheld > 0)) continue;
       await this.cashSettlement.emitPaymentReceived(
         { ...payment, ...(registered ? { registered } : {}) },
-        { cashMovementHandled: true },
+        {
+          cashMovementHandled: true,
+          ...(awaitListeners ? { awaitListeners } : {}),
+        },
       );
     }
     // Con el saldo de la orden ya abonado: lo pagado antes de la ruta deja de
@@ -1976,10 +2083,13 @@ export class RouteFlowService {
     stopId: number,
     reason: string,
     user_id: number | undefined,
+    preloaded?: SettleStopRecord,
   ): Promise<PreparedStopRelease> {
-    const stop = await this.prisma.dispatch_route_stops.findFirst({
-      where: { id: stopId, route_id: route.id },
-    });
+    const stop =
+      preloaded ??
+      (await this.prisma.dispatch_route_stops.findFirst({
+        where: { id: stopId, route_id: route.id },
+      }));
     if (!stop) throw new NotFoundException(`Parada #${stopId} no encontrada`);
     if (['closed', 'voided'].includes(route.status)) {
       throw new BadRequestException(
@@ -2068,6 +2178,7 @@ export class RouteFlowService {
   private async applyReleaseInTx(
     tx: Prisma.TransactionClient,
     plan: PreparedStopRelease,
+    refreshTotals = true,
   ) {
     await this.lockOpenRouteInTx(tx, plan.route_id, plan.store_id);
     // Same conditional write as the settle (see applySettleInTx).
@@ -2101,7 +2212,7 @@ export class RouteFlowService {
 
     // Released stops drop out of pending; refresh aggregates so the detail
     // page re-computes the "A cobrar" / variance projections live.
-    await this.refreshRouteTotals(tx, plan.route_id);
+    if (refreshTotals) await this.refreshRouteTotals(tx, plan.route_id);
 
     return updated_stop;
   }
@@ -2363,10 +2474,11 @@ export class RouteFlowService {
   private async refreshRouteTotals(
     prismaClient: Prisma.TransactionClient | StorePrismaService,
     route_id: number,
+    orderBalances?: ReadonlyMap<number, number>,
   ): Promise<void> {
     // QUI-1130 — single owner in utils/release-note-stops so the remisión
     // flow (void / off-route delivery) refreshes the same aggregates.
-    await refreshDispatchRouteTotals(prismaClient, route_id);
+    await refreshDispatchRouteTotals(prismaClient, route_id, orderBalances);
   }
 
   /**
@@ -2410,124 +2522,163 @@ export class RouteFlowService {
       );
     }
 
-    const declared_cash = Number(dto.declared_cash);
-    let total_collected = 0;
-    let total_changes = 0;
-    let total_withholdings = 0;
-    let total_credit = 0;
-    let cash_variance = 0;
-
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { updated, totals } = await this.prisma.$transaction(async (tx) => {
       // QUI-660: conductor esperado bajo el mismo lock de fila (no-op sin opts).
       await assertExpectedDriverInTx(tx, id, store_id, opts);
-      // D11: lock de la ruta + re-chequeo de estado bajo lock (doble envío).
-      const locked = await tx.$queryRaw<{ id: number; status: string }[]>`
-        SELECT id, status FROM dispatch_routes
-        WHERE id = ${id} AND store_id = ${store_id}
+      return this.closeRouteInTx(tx, id, dto, store_id, user_id);
+    });
+    await this.emitCloseSideEffects(updated, totals, store_id, user_id);
+    return this.withDerivedStopPrepaid(updated);
+  }
+
+  /**
+   * Writes of the close, inside the caller's transaction: locks the route,
+   * re-checks it, books the collection in the cash session and closes. Shared
+   * by {@link close} and {@link quickClose}.
+   */
+  private async closeRouteInTx(
+    tx: Prisma.TransactionClient,
+    id: number,
+    dto: CloseDispatchRouteDto,
+    store_id: number,
+    user_id: number | undefined,
+    /** Quick close: order balances once its stops are paid (not stored yet). */
+    orderBalances?: ReadonlyMap<number, number>,
+  ) {
+    const session_id = dto.cash_register_session_id;
+    const declared_cash = Number(dto.declared_cash);
+    // D11: lock de la ruta + re-chequeo de estado bajo lock (doble envío).
+    const locked = await tx.$queryRaw<{ id: number; status: string }[]>`
+      SELECT id, status FROM dispatch_routes
+      WHERE id = ${id} AND store_id = ${store_id}
+      FOR UPDATE
+    `;
+    if (locked.length !== 1) {
+      throw new NotFoundException(`Ruta #${id} no encontrada`);
+    }
+    const locked_status = locked[0].status;
+    if (locked_status === 'closed') {
+      throw new VendixHttpException(ErrorCodes.DISPATCH_ROUTE_ALREADY_CLOSED);
+    }
+    if (!['dispatched', 'in_transit'].includes(locked_status)) {
+      throw new BadRequestException(
+        `No se puede cerrar una ruta en estado '${locked_status}'`,
+      );
+    }
+
+    // Paradas re-leídas bajo lock para que totales y movimientos no usen un
+    // snapshot previo a la liquidación concurrente de una parada.
+    const fresh = this.withDerivedStopPrepaid<{
+      route_number: string;
+      notes: string | null;
+      stops: SettleStopRecord[];
+    }>(
+      await tx.dispatch_routes.findFirstOrThrow({
+        where: { id, store_id },
+        include: ROUTE_INCLUDE,
+      }),
+    );
+    const non_terminal = fresh.stops.filter(
+      (s) =>
+        !['delivered', 'partial', 'rejected', 'released'].includes(s.status),
+    );
+    if (non_terminal.length > 0) {
+      throw new BadRequestException(
+        `Hay ${non_terminal.length} parada(s) sin liquidar. Liquida o libera todas las paradas antes de cerrar.`,
+      );
+    }
+
+    // Same pure aggregator the live-updates use, so close-time totals match
+    // the per-stop refresh in `settleStop`/`releaseStop` byte-for-byte.
+    const agg = aggregateRouteTotals(fresh.stops);
+    const { total_collected, total_changes, total_withholdings, total_credit } =
+      agg;
+    // cash_variance = declared_cash - cash collected (fórmula única en el
+    // contrato de analytics; solo efectivo de paradas no prepagas).
+    const cash_variance =
+      Math.round((declared_cash - computeCashCollected(fresh.stops)) * 100) /
+      100;
+
+    let settlement_cash_user_id: number | undefined;
+    if (session_id) {
+      const sessions = await tx.$queryRaw<{ id: number; opened_by: number }[]>`
+        SELECT id, opened_by FROM cash_register_sessions
+        WHERE id = ${session_id} AND store_id = ${store_id} AND status = 'open'
         FOR UPDATE
       `;
-      if (locked.length !== 1) {
-        throw new NotFoundException(`Ruta #${id} no encontrada`);
-      }
-      const locked_status = locked[0].status;
-      if (locked_status === 'closed') {
-        throw new VendixHttpException(ErrorCodes.DISPATCH_ROUTE_ALREADY_CLOSED);
-      }
-      if (!['dispatched', 'in_transit'].includes(locked_status)) {
-        throw new BadRequestException(
-          `No se puede cerrar una ruta en estado '${locked_status}'`,
+      if (sessions.length !== 1) {
+        throw new VendixHttpException(
+          ErrorCodes.DISPATCH_ROUTE_CASH_SESSION_INVALID,
         );
       }
-
-      // Paradas re-leídas bajo lock para que totales y movimientos no usen un
-      // snapshot previo a la liquidación concurrente de una parada.
-      const fresh = this.withDerivedStopPrepaid(
-        await tx.dispatch_routes.findFirstOrThrow({
-          where: { id, store_id },
-          include: ROUTE_INCLUDE,
-        }),
-      );
-      const non_terminal = fresh.stops.filter(
-        (s) =>
-          !['delivered', 'partial', 'rejected', 'released'].includes(s.status),
-      );
-      if (non_terminal.length > 0) {
-        throw new BadRequestException(
-          `Hay ${non_terminal.length} parada(s) sin liquidar. Liquida o libera todas las paradas antes de cerrar.`,
-        );
+      settlement_cash_user_id = Number(sessions[0].opened_by);
+      // B20: el efectivo del recaudo entra al cajón de quien liquida; la
+      // sesión de otro usuario no puede recibirlo.
+      if (!user_id || settlement_cash_user_id !== Number(user_id)) {
+        throw new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001);
       }
-
-      // Same pure aggregator the live-updates use, so close-time totals match
-      // the per-stop refresh in `settleStop`/`releaseStop` byte-for-byte.
-      const agg = aggregateRouteTotals(fresh.stops);
-      total_collected = agg.total_collected;
-      total_changes = agg.total_changes;
-      total_withholdings = agg.total_withholdings;
-      total_credit = agg.total_credit;
-      // cash_variance = declared_cash - cash collected (fórmula única en el
-      // contrato de analytics; solo efectivo de paradas no prepagas).
-      cash_variance =
-        Math.round(
-          (declared_cash - computeCashCollected(fresh.stops)) * 100,
-        ) / 100;
-
-      let settlement_cash_user_id: number | undefined;
-      if (session_id) {
-        const sessions = await tx.$queryRaw<{ id: number; opened_by: number }[]>`
-          SELECT id, opened_by FROM cash_register_sessions
-          WHERE id = ${session_id} AND store_id = ${store_id} AND status = 'open'
-          FOR UPDATE
-        `;
-        if (sessions.length !== 1) {
-          throw new VendixHttpException(
-            ErrorCodes.DISPATCH_ROUTE_CASH_SESSION_INVALID,
-          );
-        }
-        settlement_cash_user_id = Number(sessions[0].opened_by);
-        // B20: el efectivo del recaudo entra al cajón de quien liquida; la
-        // sesión de otro usuario no puede recibirlo.
-        if (!user_id || settlement_cash_user_id !== Number(user_id)) {
-          throw new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001);
-        }
-        await this.cashSettlement.recordRouteCloseMovements(tx, {
-          store_id,
-          route_id: id,
-          route_number: fresh.route_number,
-          session_id,
-          responsible_user_id: settlement_cash_user_id as number,
-          stops: fresh.stops,
-        });
-      }
-
-      // «A cobrar» y «prepagado» quedan con el saldo vivo del cierre.
-      await this.refreshRouteTotals(tx, id);
-      const updated_route = await tx.dispatch_routes.update({
-        where: { id },
-        data: {
-          status: 'closed',
-          closed_at: new Date(),
-          closed_by_user_id: user_id,
-          total_collected,
-          total_changes,
-          total_withholdings,
-          total_credit,
-          declared_cash,
-          cash_variance,
-          notes: this.closingNotes(fresh.notes, dto.notes),
-          ...(session_id
-            ? {
-                settlement_cash_session_id: session_id,
-                settlement_cash_user_id,
-                cash_settled_at: new Date(),
-              }
-            : {}),
-          updated_at: new Date(),
-        },
-        include: ROUTE_INCLUDE,
+      await this.cashSettlement.recordRouteCloseMovements(tx, {
+        store_id,
+        route_id: id,
+        route_number: fresh.route_number,
+        session_id,
+        responsible_user_id: settlement_cash_user_id as number,
+        stops: fresh.stops,
       });
+    }
 
-      return updated_route;
+    // «A cobrar» y «prepagado» quedan con el saldo vivo del cierre.
+    await this.refreshRouteTotals(tx, id, orderBalances);
+    const updated_route = await tx.dispatch_routes.update({
+      where: { id },
+      data: {
+        status: 'closed',
+        closed_at: new Date(),
+        closed_by_user_id: user_id,
+        total_collected,
+        total_changes,
+        total_withholdings,
+        total_credit,
+        declared_cash,
+        cash_variance,
+        notes: this.closingNotes(fresh.notes, dto.notes),
+        ...(session_id
+          ? {
+              settlement_cash_session_id: session_id,
+              settlement_cash_user_id,
+              cash_settled_at: new Date(),
+            }
+          : {}),
+        updated_at: new Date(),
+      },
+      include: ROUTE_INCLUDE,
     });
+
+    const totals: ClosedRouteTotals = {
+      total_collected,
+      total_changes,
+      total_withholdings,
+      total_credit,
+      cash_variance,
+    };
+    return { updated: updated_route, totals };
+  }
+
+  /** Post-commit effects of the close (events, order state, returns). */
+  private async emitCloseSideEffects(
+    updated: Awaited<ReturnType<RouteFlowService['closeRouteInTx']>>['updated'],
+    totals: ClosedRouteTotals,
+    store_id: number,
+    user_id: number | undefined,
+  ): Promise<void> {
+    const id = updated.id;
+    const {
+      total_collected,
+      total_changes,
+      total_withholdings,
+      total_credit,
+      cash_variance,
+    } = totals;
 
     // Conductor/responsable del faltante: interno (driver_user_id) o externo.
     // El asiento de faltante (CxC 1365) usa este id/etiqueta como tercero.
@@ -2580,7 +2731,890 @@ export class RouteFlowService {
     this.logger.log(
       `Planilla #${id} cerrada. Recaudado=${total_collected} Variance=${cash_variance}`,
     );
-    return this.withDerivedStopPrepaid(updated);
+  }
+
+  /**
+   * QUI-1376 — quick close, step 1: compute every figure of closing the route
+   * with these choices, WITHOUT writing. The screen shows this answer as it is.
+   */
+  async previewQuickClose(id: number, dto: QuickClosePreviewDto) {
+    const store_id = this.getStoreId();
+    const user_id = RequestContextService.getContext()?.user_id;
+    const { route, rows, summary, token } = await this.computeQuickClose(
+      id,
+      dto.stops ?? [],
+      store_id,
+      user_id,
+    );
+    return {
+      route: { id: route.id, route_number: route.route_number, status: route.status },
+      stops: rows,
+      summary,
+      token,
+    };
+  }
+
+  /**
+   * Rows, totals and write plans of a quick close. Every pending stop is
+   * prepared by the SAME `prepareSettle` / `prepareRelease` of the detailed
+   * path, in route order, against the order balance the previous stops of this
+   * route would have left (the detailed path settles them one by one).
+   */
+  private async computeQuickClose(
+    id: number,
+    choices: ReadonlyArray<QuickCloseStopDto>,
+    store_id: number,
+    user_id: number | undefined,
+  ): Promise<QuickCloseComputation> {
+    const route = await this.prisma.dispatch_routes.findFirst({
+      where: { id, store_id },
+      select: { id: true, route_number: true, status: true, notes: true },
+    });
+    if (!route) throw new NotFoundException(`Ruta #${id} no encontrada`);
+    if (route.status === 'closed') {
+      throw new VendixHttpException(ErrorCodes.DISPATCH_ROUTE_ALREADY_CLOSED);
+    }
+    if (!['dispatched', 'in_transit'].includes(route.status)) {
+      throw new BadRequestException(
+        `No se puede cerrar una ruta en estado '${route.status}'`,
+      );
+    }
+    const stops: SettleStopRecord[] =
+      await this.prisma.dispatch_route_stops.findMany({
+        where: { route_id: id },
+        orderBy: [{ stop_sequence: 'asc' }, { id: 'asc' }],
+        include: QUICK_CLOSE_STOP_INCLUDE,
+      });
+
+    const choiceById = new Map<number, QuickCloseStopDto>();
+    for (const choice of choices) {
+      if (choiceById.has(choice.stop_id)) {
+        throw new VendixHttpException(
+          ErrorCodes.DISPATCH_ROUTE_BATCH_INVALID,
+          `La parada #${choice.stop_id} viene repetida.`,
+        );
+      }
+      choiceById.set(choice.stop_id, choice);
+    }
+    const foreign = choices.filter(
+      (c) => !stops.some((s) => s.id === c.stop_id),
+    );
+    if (foreign.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_QUICK_CLOSE_STALE,
+        'La ruta cambió: hay remisiones que ya no están en ella. Revisa la tabla de nuevo.',
+      );
+    }
+
+    const initial_balances = new Map<number, number>();
+    const balances = new Map<number, number>();
+    for (const stop of stops) {
+      const order_id = stop.dispatch_note?.order_id;
+      const balance = stop.dispatch_note?.order?.remaining_balance;
+      if (order_id != null && balance != null && !balances.has(order_id)) {
+        initial_balances.set(order_id, Number(balance));
+        balances.set(order_id, Number(balance));
+      }
+    }
+
+    const rows: QuickCloseRow[] = [];
+    const plans: QuickCloseComputation['plans'] = [];
+    for (const stop of stops) {
+      if (['delivered', 'partial', 'rejected', 'released'].includes(stop.status)) {
+        rows.push(this.registeredQuickCloseRow(stop));
+        continue;
+      }
+      const { row, plan, order_balance } = await this.prepareQuickCloseStop(
+        route,
+        this.withOrderBalance(stop, balances),
+        choiceById.get(stop.id),
+        store_id,
+        user_id,
+      );
+      rows.push(row);
+      if (!plan) continue;
+      plans.push(plan);
+      const order_id = stop.dispatch_note?.order_id;
+      if (order_id != null && order_balance != null) {
+        balances.set(order_id, order_balance);
+      }
+    }
+
+    await this.assignReturnedMoney(stops, rows, initial_balances);
+
+    return {
+      route,
+      rows,
+      summary: summarizeQuickClose(rows),
+      token: quickCloseToken(route, rows),
+      plans,
+      initial_balances,
+      // The close reads the totals with every stop already paid.
+      final_balances: balances,
+    };
+  }
+
+  /**
+   * Sets `refund_due`, `credit_undiscounted` and the datáfono figures of every
+   * row. Per ORDER, not per remisión: an advance belongs to the order, so
+   * rejecting one remisión while another one collects its full value leaves money
+   * to give back. Only informs; the close neither refunds nor adjusts the
+   * receivable or the pending datáfono payment.
+   */
+  private async assignReturnedMoney(
+    stops: ReadonlyArray<SettleStopRecord>,
+    rows: ReadonlyArray<QuickCloseRow>,
+    initial_balances: ReadonlyMap<number, number>,
+  ): Promise<void> {
+    const facts = await this.readRegisteredReturns(stops);
+    const groups = new Map<
+      string,
+      {
+        owed: number;
+        /** Datáfono payment pending on the order. */
+        card_due: number;
+        is_credit: boolean;
+        rows: QuickCloseRow[];
+        lines: Array<{ row: QuickCloseRow; returned: number; written_off: number }>;
+      }
+    >();
+    rows.forEach((row, i) => {
+      const stop = stops[i];
+      const note = stop.dispatch_note;
+      const is_credit = note.order?.payment_form === '2';
+      const quick = row.source === 'quick';
+      const balance =
+        note.order_id != null ? initial_balances.get(note.order_id) : undefined;
+      const key = balance !== undefined ? `order:${note.order_id}` : `stop:${stop.id}`;
+      let group = groups.get(key);
+      if (!group) {
+        const card_due = resolveCardTerminalDue(note.order);
+        group = {
+          owed:
+            balance !== undefined
+              ? moneyToCents(balance) + moneyToCents(card_due)
+              : // Without an order balance the remisión answers for itself.
+                quick || row.action !== 'deliver'
+                ? moneyToCents(derivePendingAmount(stop))
+                : 0,
+          card_due,
+          is_credit,
+          rows: [],
+          lines: [],
+        };
+        groups.set(key, group);
+      }
+      group.rows.push(row);
+      if (quick) {
+        group.owed -=
+          moneyToCents(row.collected_amount) + moneyToCents(row.withholding_amount);
+      } else if (balance !== undefined && !is_credit) {
+        // Only a credit sale takes the withholding off the order balance.
+        group.owed -= moneyToCents(row.withholding_amount);
+      }
+      const returned = quick
+        ? row.action === 'reject'
+          ? row.grand_total
+          : row.action === 'deliver'
+            ? row.undelivered_amount
+            : 0
+        : this.registeredReturnedValue(stop, row, facts.replaced);
+      if (!(returned > 0)) return;
+      group.lines.push({
+        row,
+        returned,
+        written_off:
+          !quick && stop.partial_collection_mode === 'delivered_only'
+            ? (facts.written_off.get(stop.id) ?? returned)
+            : 0,
+      });
+    });
+
+    for (const [key, group] of groups) {
+      const { owed, card_due, is_credit, lines } = group;
+      // What the store already gave back for the registered returns.
+      const refunded = facts.refunded.get(key) ?? 0;
+      const refunds = refundOfReturned(lines, fromCents(Math.max(owed, 0)) + refunded);
+      lines.forEach(({ row, returned }, i) => {
+        row.refund_due = refunds[i];
+        if (is_credit && !(card_due > 0)) {
+          row.credit_undiscounted = fromCents(
+            Math.max(moneyToCents(returned) - moneyToCents(refunds[i]), 0),
+          );
+        }
+      });
+      if (!(card_due > 0)) continue;
+      const returned = new Map(lines.map((l) => [l.row, l.returned]));
+      cardDueAfterReturns(
+        group.rows.map((row) => ({
+          due: row.card_due_amount,
+          returned: returned.get(row) ?? 0,
+          refund: row.refund_due,
+        })),
+        card_due,
+      ).forEach(({ due, undiscounted, covered }, i) => {
+        const row = group.rows[i];
+        row.card_due_amount = due;
+        row.card_undiscounted = undiscounted;
+        row.already_paid = fromCents(
+          moneyToCents(row.already_paid) + moneyToCents(covered),
+        );
+      });
+    }
+  }
+
+  /** Value a stop settled before (detailed path) gave back to the store. */
+  private registeredReturnedValue(
+    stop: SettleStopRecord,
+    row: QuickCloseRow,
+    replaced: ReadonlySet<number>,
+  ): number {
+    if (row.action === 'reject') {
+      // A rejected remisión may have been delivered later by another way.
+      return ['delivered', 'invoiced'].includes(stop.dispatch_note.status)
+        ? 0
+        : row.grand_total;
+    }
+    if (stop.status !== 'partial' || replaced.has(stop.return_dispatch_note_id)) {
+      return 0;
+    }
+    // «Recaudar el total»: the operator charged it on purpose, to send the
+    // missing goods later. Prepaid and credit stops never had that choice.
+    const chose_full =
+      stop.partial_collection_mode === 'full' &&
+      !row.is_prepaid &&
+      stop.dispatch_note.order?.payment_form !== '2';
+    return chose_full ? 0 : row.undelivered_amount;
+  }
+
+  /**
+   * What happened to the returns of the stops settled before: balance written
+   * off by stop, money already refunded by order, and returns the store answered
+   * with a replacement (those goods are owed, not their money).
+   */
+  private async readRegisteredReturns(stops: ReadonlyArray<SettleStopRecord>) {
+    const written_off = new Map<number, number>();
+    const refunded = new Map<string, number>();
+    const replaced = new Set<number>();
+    const settled = stops.filter((s) => ['partial', 'rejected'].includes(s.status));
+    const settledAt = new Map<number, Date>();
+    for (const stop of settled) {
+      const order_id = stop.dispatch_note.order_id;
+      if (order_id == null || !stop.settled_at) continue;
+      const first = settledAt.get(order_id);
+      if (!first || stop.settled_at < first) settledAt.set(order_id, stop.settled_at);
+    }
+    const order_ids = [...settledAt.keys()];
+    const return_ids = settled
+      .map((s) => s.return_dispatch_note_id)
+      .filter((id): id is number => id != null);
+
+    if (order_ids.length > 0) {
+      const [adjustments, refunds] = await Promise.all([
+        this.prisma.order_events.findMany({
+          where: { order_id: { in: order_ids }, event_type: 'balance_adjusted' },
+          select: { amount: true, payload: true },
+        }),
+        this.prisma.refunds.findMany({
+          where: {
+            order_id: { in: order_ids },
+            state: { notIn: ['failed', 'cancelled'] },
+          },
+          select: { order_id: true, amount: true, requested_at: true },
+        }),
+      ]);
+      for (const event of adjustments) {
+        const stop_id = (event.payload as { stop_id?: number } | null)?.stop_id;
+        if (stop_id != null) written_off.set(stop_id, Number(event.amount ?? 0));
+      }
+      for (const refund of refunds) {
+        const since = settledAt.get(refund.order_id);
+        if (!since || !refund.requested_at || refund.requested_at < since) continue;
+        const key = `order:${refund.order_id}`;
+        refunded.set(key, (refunded.get(key) ?? 0) + Number(refund.amount));
+      }
+    }
+    if (return_ids.length > 0) {
+      const replacements = await this.prisma.dispatch_notes.findMany({
+        where: {
+          related_dispatch_id: { in: return_ids },
+          reason: 'replacement_shipment',
+          status: { not: 'voided' },
+        },
+        select: { related_dispatch_id: true },
+      });
+      for (const note of replacements) replaced.add(note.related_dispatch_id);
+    }
+    return { written_off, refunded, replaced };
+  }
+
+  /** The stop as the detailed path would read it now, with this order balance. */
+  private withOrderBalance(
+    stop: SettleStopRecord,
+    balances: ReadonlyMap<number, number>,
+  ): SettleStopRecord {
+    const note = stop.dispatch_note;
+    const balance = note?.order_id != null ? balances.get(note.order_id) : undefined;
+    if (balance === undefined) return stop;
+    return {
+      ...stop,
+      dispatch_note: {
+        ...note,
+        order: { ...note.order, remaining_balance: balance },
+      },
+    };
+  }
+
+  /** Fields of a quick-close row that do not depend on the choice. */
+  private baseQuickCloseRow(stop: SettleStopRecord) {
+    const note = stop.dispatch_note;
+    return {
+      stop_id: stop.id as number,
+      stop_sequence: stop.stop_sequence as number,
+      dispatch_note_id: stop.dispatch_note_id as number,
+      dispatch_number: note.dispatch_number as string,
+      order_number: (note.order?.order_number ??
+        note.sales_order?.order_number ??
+        null) as string | null,
+      customer_name:
+        resolveCustomerSnapshotName(note.customer_name, note.customer) ?? '',
+      grand_total: Number(note.grand_total ?? 0),
+      is_installments:
+        note.order?.payment_form === '2' &&
+        note.order?.credit_type === 'installments',
+    };
+  }
+
+  private quickCloseItems(
+    stop: SettleStopRecord,
+    undelivered: ReadonlyMap<number, number>,
+  ): QuickCloseRow['items'] {
+    return (stop.dispatch_note.dispatch_note_items ?? []).map(
+      (line: SettleStopRecord) => {
+        const dispatched = Number(line.dispatched_quantity);
+        const back = undelivered.get(line.id) ?? 0;
+        const product = line.product?.name ?? `Producto #${line.product_id}`;
+        const variant = line.product_variant?.name ?? line.product_variant?.sku;
+        return {
+          id: line.id,
+          name: variant ? `${product} · ${variant}` : product,
+          sku: line.product_variant?.sku ?? line.product?.sku ?? null,
+          dispatched_quantity: dispatched,
+          undelivered_quantity: back,
+          delivered_quantity: dispatched - back,
+          total: noteLineTotal(line),
+          undelivered_amount: fromCents(undeliveredLineCents(line, back)),
+        };
+      },
+    );
+  }
+
+  /** Row of a stop settled before (detailed path): shown as it was recorded. */
+  private registeredQuickCloseRow(stop: SettleStopRecord): QuickCloseRow {
+    const base = this.baseQuickCloseRow(stop);
+    const delivered = stop.status === 'delivered' || stop.status === 'partial';
+    const is_prepaid = deriveStopIsPrepaid(stop);
+    const undelivered_amount = Number(stop.undelivered_amount ?? 0);
+    const collected =
+      Number(stop.collected_amount ?? 0) + Number(stop.anticipo_amount ?? 0);
+    const withholding = Number(stop.withholding_amount ?? 0);
+    const card_due = resolveNoteCardTerminalDue(stop.dispatch_note);
+    const written_off =
+      stop.partial_collection_mode === 'delivered_only' ? undelivered_amount : 0;
+    const is_credit = stop.dispatch_note.order?.payment_form === '2';
+    return {
+      ...base,
+      source: 'registered',
+      action: delivered
+        ? 'deliver'
+        : stop.status === 'rejected'
+          ? 'reject'
+          : 'release',
+      delivered_amount: delivered
+        ? fromCents(moneyToCents(base.grand_total) - moneyToCents(undelivered_amount))
+        : 0,
+      undelivered_amount,
+      already_paid:
+        !delivered || (is_credit && !is_prepaid)
+          ? 0
+          : fromCents(
+              Math.max(
+                moneyToCents(base.grand_total) -
+                  moneyToCents(collected) -
+                  moneyToCents(withholding) -
+                  moneyToCents(written_off) -
+                  moneyToCents(card_due),
+                0,
+              ),
+            ),
+      collected_amount: delivered && !is_prepaid ? collected : 0,
+      max_collected: collected,
+      withholding_amount: withholding,
+      payment_method:
+        !stop.payment_method || stop.payment_method === 'prepaid'
+          ? 'cash'
+          : stop.payment_method,
+      is_prepaid,
+      needs_withholding: false,
+      card_due_amount: delivered ? card_due : 0,
+      // These need the whole order: see `assignReturnedMoney`.
+      refund_due: 0,
+      credit_undiscounted: 0,
+      card_undiscounted: 0,
+      items: this.quickCloseItems(
+        stop,
+        returnedUnitsByLine(
+          stop.dispatch_note.dispatch_note_items ?? [],
+          stop.return_dispatch_note?.dispatch_note_items ?? [],
+        ),
+      ),
+      error: null,
+    };
+  }
+
+  /**
+   * One pending stop with the user's choice: the row to show and the plan to
+   * write. A rule that fails is reported on the row (`error`) and gives no plan.
+   */
+  private async prepareQuickCloseStop(
+    route: { id: number; status: string },
+    stop: SettleStopRecord,
+    choice: QuickCloseStopDto | undefined,
+    store_id: number,
+    user_id: number | undefined,
+  ): Promise<{
+    row: QuickCloseRow;
+    plan: PreparedStopSettle | PreparedStopRelease | null;
+    /** Order balance once this stop's payment is applied. */
+    order_balance: number | null;
+  }> {
+    const action = choice?.action ?? 'deliver';
+    const note = stop.dispatch_note;
+    const base = this.baseQuickCloseRow(stop);
+    const is_prepaid = deriveStopIsPrepaid(stop);
+    const pending = derivePendingAmount(stop);
+    const card_due = resolveNoteCardTerminalDue(note);
+    const is_credit = note.order?.payment_form === '2';
+
+    const undelivered = new Map<number, number>();
+    if (action === 'deliver') {
+      for (const item of choice?.items ?? []) {
+        if (item.undelivered_quantity > 0) {
+          undelivered.set(item.dispatch_note_item_id, item.undelivered_quantity);
+        }
+      }
+    }
+    const is_partial = undelivered.size > 0;
+    const items = this.quickCloseItems(stop, undelivered);
+    const undelivered_amount = fromCents(
+      items.reduce((acc, i) => acc + moneyToCents(i.undelivered_amount), 0),
+    );
+
+    // What the driver must bring. A credit sale keeps its whole debt in
+    // cartera, so its partial collects like a complete delivery.
+    const owes_nothing = is_prepaid || pending <= 0;
+    const delivered_only = is_partial && !owes_nothing && !is_credit;
+    const expected = delivered_only
+      ? fromCents(
+          Math.max(moneyToCents(pending) - moneyToCents(undelivered_amount), 0),
+        )
+      : owes_nothing
+        ? 0
+        : pending;
+    const needs_withholding =
+      action === 'deliver' && !!note.customer?.is_withholding_agent && !owes_nothing;
+    const breakdown = needs_withholding ? choice?.withholding_breakdown : undefined;
+    const withholding = fromCents(
+      moneyToCents(breakdown?.retefuente) +
+        moneyToCents(breakdown?.reteiva) +
+        moneyToCents(breakdown?.reteica),
+    );
+    const max_collected = fromCents(
+      Math.max(moneyToCents(expected) - moneyToCents(withholding), 0),
+    );
+    const collected =
+      base.is_installments && choice?.collected_amount !== undefined
+        ? choice.collected_amount
+        : max_collected;
+    const method = choice?.payment_method ?? 'cash';
+
+    const delivering = action === 'deliver';
+    const row: QuickCloseRow = {
+      ...base,
+      source: 'quick',
+      action,
+      delivered_amount: delivering
+        ? fromCents(moneyToCents(base.grand_total) - moneyToCents(undelivered_amount))
+        : 0,
+      undelivered_amount,
+      already_paid: delivering
+        ? fromCents(
+            Math.max(
+              moneyToCents(base.grand_total) -
+                moneyToCents(pending) -
+                moneyToCents(card_due),
+              0,
+            ),
+          )
+        : 0,
+      collected_amount: delivering ? collected : 0,
+      max_collected: delivering ? max_collected : 0,
+      withholding_amount: delivering ? withholding : 0,
+      payment_method: method,
+      is_prepaid,
+      needs_withholding,
+      card_due_amount: delivering ? card_due : 0,
+      // These need the whole order: see `assignReturnedMoney`.
+      refund_due: 0,
+      credit_undiscounted: 0,
+      card_undiscounted: 0,
+      items,
+      error: null,
+    };
+
+    try {
+      if (action === 'release') {
+        const plan = await this.prepareRelease(
+          route,
+          stop.id,
+          QUICK_CLOSE_RELEASE_REASON,
+          user_id,
+          stop,
+        );
+        return { row, plan, order_balance: null };
+      }
+      const dto: SettleStopDto = !delivering
+        ? {
+            result: 'rejected',
+            collected_amount: 0,
+            change_amount: 0,
+            payment_method: 'cash',
+            reason: QUICK_CLOSE_REJECT_REASON,
+          }
+        : {
+            result: is_partial ? 'partial' : 'delivered',
+            collected_amount: collected,
+            change_amount: 0,
+            payment_method: owes_nothing ? 'prepaid' : method,
+            ...(is_partial
+              ? {
+                  partial_items: [...undelivered].map(
+                    ([dispatch_note_item_id, undelivered_quantity]) => ({
+                      dispatch_note_item_id,
+                      undelivered_quantity,
+                      reason: 'rejected_by_customer' as const,
+                      disposition: 'restock' as const,
+                    }),
+                  ),
+                  partial_collection_mode: delivered_only
+                    ? ('delivered_only' as const)
+                    : ('full' as const),
+                }
+              : {}),
+            ...(withholding > 0
+              ? {
+                  withholding_amount: withholding,
+                  withholding_breakdown: {
+                    ...(breakdown?.retefuente ? { retefuente: breakdown.retefuente } : {}),
+                    ...(breakdown?.reteiva ? { reteiva: breakdown.reteiva } : {}),
+                    ...(breakdown?.reteica ? { reteica: breakdown.reteica } : {}),
+                  },
+                }
+              : {}),
+          };
+      const plan = await this.prepareSettle(
+        route,
+        stop.id,
+        dto,
+        store_id,
+        user_id,
+        stop,
+      );
+      if (plan.kind === 'idempotent') {
+        return { row, plan: null, order_balance: null };
+      }
+      const balance = note.order?.remaining_balance;
+      if (balance == null) {
+        return { row, plan, order_balance: null };
+      }
+      const live = Math.max(Number(balance), 0);
+      const written_off =
+        plan.partial?.collection_mode === 'delivered_only'
+          ? Math.min(plan.partial.undelivered_amount, live)
+          : 0;
+      if (written_off > 0) plan.write_off_cap = written_off;
+      const paid = plan.paymentInput ? plan.paymentInput.amount : 0;
+      return {
+        row,
+        plan,
+        order_balance: nextOrderBalance(live, {
+          written_off,
+          collected: paid,
+          withholding: plan.paymentInput ? plan.withholding : 0,
+          is_credit,
+        }),
+      };
+    } catch (err) {
+      if (!(err instanceof HttpException)) throw err;
+      row.error = err.message;
+      return { row, plan: null, order_balance: null };
+    }
+  }
+
+  /**
+   * QUI-1376 — quick close, step 2: settle or release every pending stop AND
+   * close the route in ONE transaction. All or nothing.
+   *
+   * - Same writes as the detailed path (`applySettleInTx`, `applyReleaseInTx`,
+   *   `closeRouteInTx`) and same post-commit effects, in the same order.
+   * - Repeated or simultaneous confirmations serialize on the route row: the
+   *   second one finds it closed and answers `already_closed` writing nothing.
+   * - `preview_token` must match what the server computes now; otherwise 409
+   *   and nothing is written: the user never confirms figures they did not see.
+   */
+  async quickClose(id: number, dto: QuickCloseDto) {
+    const store_id = this.getStoreId();
+    const user_id = RequestContextService.getContext()?.user_id;
+    const alreadyClosed = async () => {
+      const route = await this.getRoute(id, store_id);
+      return { already_closed: true, route };
+    };
+
+    let computed: QuickCloseComputation;
+    try {
+      computed = await this.computeQuickClose(id, dto.stops ?? [], store_id, user_id);
+    } catch (err) {
+      if (this.isAlreadyClosedError(err)) return alreadyClosed();
+      throw err;
+    }
+    const { route, rows, summary, plans } = computed;
+
+    const invalid = rows.filter((r) => r.error);
+    if (invalid.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_BATCH_INVALID,
+        `No se cerró la ruta ni se guardó ningún cambio. ${invalid
+          .map((r) => `${r.dispatch_number} (${r.customer_name}): ${r.error}`)
+          .join(' | ')}`,
+        { errors: invalid.map((r) => ({ stop_id: r.stop_id, message: r.error })) },
+      );
+    }
+    if (computed.token !== dto.preview_token) this.throwQuickCloseStale();
+
+    const declared = declaredCashFromReceived(dto.received_total, summary);
+    if (!declared) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE,
+        `El faltante supera el efectivo esperado (${summary.expected_cash}). Si una transferencia o un datáfono no llegó, corrige esa remisión en la tabla.`,
+      );
+    }
+    const reason = dto.difference_reason?.trim();
+    if (declared.difference !== 0 && !reason) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE,
+        'Escribe el motivo de la diferencia antes de cerrar la ruta.',
+      );
+    }
+    if (
+      !dto.cash_register_session_id &&
+      (await this.cashSettlement.isCashRegisterRequired())
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.DISPATCH_ROUTE_CASH_SESSION_REQUIRED,
+      );
+    }
+    const difference_note =
+      declared.difference !== 0
+        ? `${declared.difference > 0 ? 'Sobrante' : 'Faltante'}: ${reason}`
+        : undefined;
+    const closeDto: CloseDispatchRouteDto = {
+      declared_cash: declared.declared_cash,
+      cash_register_session_id: dto.cash_register_session_id,
+      // The close appends it to the notes the route already had.
+      notes: difference_note,
+    };
+    const rowByStop = new Map(rows.map((r) => [r.stop_id, r]));
+
+    let result: Awaited<ReturnType<RouteFlowService['closeRouteInTx']>>;
+    let applied: Array<AppliedSettle | null>;
+    try {
+      ({ result, applied } = await this.prisma.$transaction(
+        async (tx) => {
+          await this.lockQuickClose(tx, id, store_id, computed);
+          const applied: Array<AppliedSettle | null> = [];
+          for (const plan of plans) {
+            try {
+              if (plan.kind === 'release') {
+                await this.applyReleaseInTx(tx, plan, false);
+                applied.push(null);
+              } else {
+                applied.push(await this.applySettleInTx(tx, plan, false));
+              }
+            } catch (err) {
+              this.throwQuickCloseStopFailed(rowByStop.get(plan.stop_id), err);
+            }
+          }
+          const result = await this.closeRouteInTx(
+            tx,
+            id,
+            closeDto,
+            store_id,
+            user_id,
+            computed.final_balances,
+          );
+          return { result, applied };
+        },
+        // Same limits as `settleStopsAtomically`: only writes happen inside.
+        { timeout: 60_000, maxWait: 10_000 },
+      ));
+    } catch (err) {
+      if (this.isAlreadyClosedError(err)) return alreadyClosed();
+      throw err;
+    }
+
+    const effects = this.runQuickCloseEffects(
+      plans,
+      applied,
+      result,
+      store_id,
+      user_id,
+    );
+    // Everything is committed. A long route keeps applying its effects after
+    // the answer instead of leaving the user waiting (or a proxy timing out).
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      effects,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, QUICK_CLOSE_EFFECTS_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+
+    return {
+      already_closed: false,
+      route: this.withDerivedStopPrepaid(result.updated),
+    };
+  }
+
+  /**
+   * Post-commit effects of the quick close, in the order the detailed path
+   * produces them: each stop (payment, then stock), then the route close.
+   * Never rejects: the route is already closed.
+   */
+  private async runQuickCloseEffects(
+    plans: QuickCloseComputation['plans'],
+    applied: Array<AppliedSettle | null>,
+    result: Awaited<ReturnType<RouteFlowService['closeRouteInTx']>>,
+    store_id: number,
+    user_id: number | undefined,
+  ): Promise<void> {
+    for (let i = 0; i < plans.length; i++) {
+      const plan = plans[i];
+      if (plan.kind === 'release') continue;
+      const payload = applied[i]?.deliveredEventPayload ?? null;
+      await this.emitSettleSideEffects(
+        plan,
+        // The route is already closed, so the order would reach `finished` on
+        // its FIRST delivered remisión, before the stock of the others leaves.
+        // The close reconciles every order once, below.
+        payload ? { ...payload, defer_order_reconcile: true } : null,
+        true,
+      );
+    }
+    try {
+      await this.emitCloseSideEffects(
+        result.updated,
+        result.totals,
+        store_id,
+        user_id,
+      );
+    } catch (err) {
+      this.logger.error(
+        `[quickClose] Ruta #${result.updated.id}: falló un efecto posterior al cierre (la ruta SÍ quedó cerrada): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        err instanceof Error ? err.stack : undefined,
+      );
+    }
+  }
+
+  private isAlreadyClosedError(err: unknown): boolean {
+    return (
+      err instanceof VendixHttpException &&
+      err.errorCode === ErrorCodes.DISPATCH_ROUTE_ALREADY_CLOSED.code
+    );
+  }
+
+  private throwQuickCloseStale(): never {
+    throw new VendixHttpException(
+      ErrorCodes.DISPATCH_ROUTE_QUICK_CLOSE_STALE,
+      'La ruta cambió mientras la revisabas (otra persona registró algo o entró un pago). No se guardó nada: revisa la tabla y vuelve a cerrar.',
+    );
+  }
+
+  /** Names the remisión that stopped the close. Thrown inside the tx. */
+  private throwQuickCloseStopFailed(
+    row: QuickCloseRow | undefined,
+    err: unknown,
+  ): never {
+    const label = row
+      ? `la remisión ${row.dispatch_number} (${row.customer_name})`
+      : 'una remisión';
+    if (!(err instanceof HttpException)) {
+      this.logger.error(
+        `[quickClose] Falló ${label}: ${err instanceof Error ? err.message : String(err)}`,
+        err instanceof Error ? err.stack : undefined,
+      );
+    }
+    const why =
+      err instanceof HttpException
+        ? err.message
+        : 'ocurrió un error al guardarla. Inténtalo de nuevo';
+    throw new VendixHttpException(
+      ErrorCodes.DISPATCH_ROUTE_QUICK_CLOSE_FAILED,
+      `No se cerró la ruta ni se guardó ningún cambio por ${label}: ${why}`,
+    );
+  }
+
+  /**
+   * First statements of the quick-close transaction: lock the route, then the
+   * orders it collects, and require both as they were when the figures were
+   * computed (a payment approved meanwhile must not be collected twice).
+   */
+  private async lockQuickClose(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+    computed: QuickCloseComputation,
+  ): Promise<void> {
+    const locked = await tx.$queryRaw<{ status: string }[]>`
+      SELECT status FROM dispatch_routes
+      WHERE id = ${id} AND store_id = ${store_id}
+      FOR UPDATE
+    `;
+    if (locked[0]?.status === 'closed') {
+      throw new VendixHttpException(ErrorCodes.DISPATCH_ROUTE_ALREADY_CLOSED);
+    }
+    if (locked[0]?.status !== computed.route.status) this.throwQuickCloseStale();
+
+    const order_ids = [...computed.initial_balances.keys()];
+    if (order_ids.length === 0) return;
+    const orders = await tx.$queryRaw<
+      { id: number; remaining_balance: Prisma.Decimal | null }[]
+    >`
+      SELECT id, remaining_balance FROM orders
+      WHERE store_id = ${store_id} AND id IN (${Prisma.join(order_ids)})
+      ORDER BY id
+      FOR UPDATE
+    `;
+    const unchanged =
+      orders.length === order_ids.length &&
+      orders.every(
+        (o) =>
+          moneyToCents(o.remaining_balance) ===
+          moneyToCents(computed.initial_balances.get(Number(o.id))),
+      );
+    if (!unchanged) this.throwQuickCloseStale();
   }
 
   /**

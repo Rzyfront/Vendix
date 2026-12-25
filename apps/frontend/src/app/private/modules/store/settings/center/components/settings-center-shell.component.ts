@@ -19,6 +19,7 @@ import { SettingsCenterService } from '../settings-center.service';
 import { SettingsDraftService } from '../settings-draft.service';
 import { SettingsSaveBarComponent } from './settings-save-bar.component';
 import { SettingsSearchResultsComponent } from './settings-search-results.component';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 const pathOf = (url: string): string => url.split(/[?#]/)[0];
 
@@ -48,13 +49,14 @@ const pathOf = (url: string): string => url.split(/[?#]/)[0];
     @if (section(); as current) {
       <header class="sticky top-0 z-30 -mx-1 border-b border-border bg-surface px-3 py-2 md:-mx-4 md:px-4" #header>
         <div class="mx-auto flex w-full max-w-5xl items-center gap-2">
-          <a
+          <button
+            type="button"
             class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-text-secondary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary md:hidden"
-            [routerLink]="root"
+            (click)="panelHistory.back(root)"
             aria-label="Atrás"
           >
             <app-icon name="arrow-left" [size]="20" />
-          </a>
+          </button>
           <div class="relative min-w-0 flex-1 md:flex-none" (focusout)="onFocusOut($event, menuOpen)">
             <h1>
               <button
@@ -123,6 +125,7 @@ const pathOf = (url: string): string => url.split(/[?#]/)[0];
   `,
 })
 export class SettingsCenterShellComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   protected readonly center = inject(SettingsCenterService);
   protected readonly root = SETTINGS_CENTER_ROUTE;
   private readonly router = inject(Router);

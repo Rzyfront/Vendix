@@ -276,7 +276,7 @@ function build() {
     redeem: jest.fn().mockResolvedValue('ok'),
   };
   const registry = new AIToolRegistry(confirmations as any, events);
-  registry.registerMany(createFiscalImportVexTools({ bulkImport, s3 }));
+  registry.registerMany(createFiscalImportVexTools({ bulkImport, s3, journalEntries: journal }));
 
   const attach = (rows: Array<Record<string, unknown>>, name = 'Asientos enero.xlsx') =>
     attachments.read.mockResolvedValue({

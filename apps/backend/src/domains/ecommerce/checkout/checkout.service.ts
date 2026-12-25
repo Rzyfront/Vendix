@@ -119,8 +119,10 @@ import { isPlanSale, planLineName, type PlanVariantFields } from '../../store/re
 import { ServicePlansService, type PlanBookingResolution } from '../../store/reservations/service-plans/service-plans.service';
 import {
   ShippingCalculatorService,
+  type AddressDTO,
   type AddressScope,
 } from '../../store/shipping/shipping-calculator.service';
+import { isUsableGeoName } from 'src/common/utils/geo-name.util';
 import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
@@ -674,6 +676,48 @@ export class CheckoutService {
           : 0)
       );
     }, 0);
+  }
+
+  /**
+   * QUI-1373 — una tarifa conserva su id al moverla de zona: al confirmar se
+   * exige que su zona siga activa y cubra la dirección, con la MISMA regla del
+   * cotizador (`resolveMatchingZones`). El retiro en tienda no depende de la
+   * cobertura. Las direcciones viejas guardadas con el ID del catálogo en vez
+   * del nombre no se pueden comparar (la tienda en línea las traduce al
+   * cotizar): no se rechazan por eso.
+   */
+  private async assertRateCoversAddress(
+    rate: {
+      shipping_zone_id: number;
+      shipping_method?: { type?: unknown } | null;
+      shipping_zone?: { is_active?: boolean | null } | null;
+    },
+    store_id: number | undefined,
+    address: AddressDTO | null,
+  ): Promise<void> {
+    if (rate.shipping_method?.type === 'pickup') return;
+
+    let covered = rate.shipping_zone?.is_active !== false;
+    if (
+      covered &&
+      store_id &&
+      this.shippingCalculator &&
+      address?.country_code &&
+      isUsableGeoName(address.city) &&
+      (!address.state_province || isUsableGeoName(address.state_province))
+    ) {
+      const zones = await this.shippingCalculator.resolveMatchingZones(
+        store_id,
+        address,
+      );
+      covered = zones.some((zone) => zone.id === rate.shipping_zone_id);
+    }
+    if (!covered) {
+      throw new VendixHttpException(
+        ErrorCodes.ECOM_CHECKOUT_003,
+        'La tarifa de envío seleccionada ya no cubre tu dirección; vuelve a cotizar el envío',
+      );
+    }
   }
 
   /**
@@ -2663,6 +2707,11 @@ export class CheckoutService {
       ) {
         throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_003);
       }
+      await this.assertRateCoversAddress(
+        rate,
+        store_id,
+        shipping_address_snapshot,
+      );
 
       shipping_method_id = rate.shipping_method_id;
       shipping_rate_id = rate.id;
@@ -4286,6 +4335,11 @@ export class CheckoutService {
       ) {
         throw new VendixHttpException(ErrorCodes.ORD_SHIP_RATE_MISMATCH_001);
       }
+      await this.assertRateCoversAddress(
+        rate,
+        wa_store_id,
+        shipping_address_snapshot,
+      );
       wa_shipping_method_id = rate.shipping_method_id;
       wa_shipping_rate_id = rate.id;
       wa_delivery_type = deriveDeliveryType(rate.shipping_method.type);

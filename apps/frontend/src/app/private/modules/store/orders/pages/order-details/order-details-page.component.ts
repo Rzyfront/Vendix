@@ -1633,6 +1633,8 @@ export class OrderDetailsPageComponent {
    * detalle de una sesión de caja (`return_to`), esa pantalla con la sesión.
    */
   readonly backRoute = signal('/admin/orders');
+  /** QUI-1374 — `return_to` manda; el listado solo es el respaldo. */
+  readonly backExplicit = signal(false);
   /**
    * C.9 CP-pos-exclusive-tax-double-charge — entrada del diccionario de alerta
    * fiscal para el `fiscal_alert_code` de la orden; `null` = sin banner. El
@@ -4019,6 +4021,7 @@ export class OrderDetailsPageComponent {
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;
         const returnTo = qp.get('return_to');
+        this.backExplicit.set(isInternalReturnUrl(returnTo));
         if (isInternalReturnUrl(returnTo)) {
           const tree = this.router.parseUrl(returnTo);
           this.backRoute.set(returnTo.split(/[?#]/)[0]);

@@ -242,6 +242,27 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       .map((item) => item.product_name);
   }
 
+  /** Las comandas tal como quedaron guardadas, leídas de nuevo. */
+  const readSavedTickets = (ticketIds: number[]) =>
+    readBack(
+      () =>
+        Promise.all(
+          ticketIds.map((id) => kitchenFireService.findTicketById(id)),
+        ),
+      (tickets) => ({
+        comandas: tickets.map((ticket: any) => ({
+          ticket_id: ticket.id,
+          estado: ticket.status,
+          platos: (ticket.items ?? []).map((item: any) => ({
+            plato: item.product?.name ?? null,
+            cantidad: Number(item.quantity),
+            estado: item.status,
+          })),
+        })),
+      }),
+      'list_kitchen_tickets',
+    );
+
   return [
     // ─── K-1: preview_kitchen_fire (READ) ──────────────────────────
     {
@@ -499,6 +520,11 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             ...(fired.stock_warnings
               ? { stock_warnings: fired.stock_warnings }
               : {}),
+            ...(await readSavedTickets(
+              fired.kitchen_ticket_ids?.length
+                ? fired.kitchen_ticket_ids
+                : [fired.kitchen_ticket_id],
+            )),
           });
         } catch (error) {
           const info = describeToolError(error);
@@ -677,6 +703,10 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             ticket_ids: resent.ticketIds,
             fired_item_ids: resent.firedItemIds,
             cancelled_ticket_ids: resent.cancelledTicketIds,
+            ...(await readSavedTickets([
+              ...(resent.ticketIds?.length ? resent.ticketIds : [resent.ticketId]),
+              ...(resent.cancelledTicketIds ?? []),
+            ])),
           });
         } catch (error) {
           const info = describeToolError(error);

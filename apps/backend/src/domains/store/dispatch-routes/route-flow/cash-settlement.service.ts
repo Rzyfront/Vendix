@@ -323,7 +323,11 @@ export class CashSettlementService {
 
   async emitPaymentReceived(
     input: PaymentReceivedInput,
-    _options: { cashMovementHandled?: boolean } = {},
+    options: {
+      cashMovementHandled?: boolean;
+      /** Resolve only when every listener has finished (quick close). */
+      awaitListeners?: boolean;
+    } = {},
   ) {
     // Resolve organization_id from store if missing
     let organization_id = input.organization_id;
@@ -404,7 +408,7 @@ export class CashSettlementService {
     // Lo que de verdad saldó la orden: si otro pago llegó primero, es menos.
     const amount = registered?.amount ?? input.amount;
 
-    this.eventEmitter.emit('payment.received', {
+    const payload = {
       payment_id: registered?.payment_id ?? null,
       source_type: 'dispatch_route',
       source_id: input.route_id,
@@ -437,7 +441,12 @@ export class CashSettlementService {
       ...(accountingOrderId != null
         ? { accounting_order_id: accountingOrderId }
         : {}),
-    });
+    };
+    if (options.awaitListeners) {
+      await this.eventEmitter.emitAsync('payment.received', payload);
+    } else {
+      this.eventEmitter.emit('payment.received', payload);
+    }
   }
 
   // NOTA: `emitCreditSale` fue eliminado. En ruta DSD no hay venta a crédito:

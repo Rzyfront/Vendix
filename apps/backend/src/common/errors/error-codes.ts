@@ -5101,6 +5101,31 @@ export const ErrorCodes = {
     devMessage:
       'Invoice note source item is missing, ambiguous, or does not belong to the corrected invoice',
   },
+  /** QUI-1370 — reembolsos que una nota crédito manual dice incluir. */
+  INVOICING_NOTE_REFUND_001: {
+    code: 'INVOICING_NOTE_REFUND_001',
+    httpStatus: 409,
+    devMessage:
+      'Los reembolsos de esta venta cambiaron. Vuelve a elegir cuáles incluye la nota.',
+  },
+  INVOICING_NOTE_REFUND_002: {
+    code: 'INVOICING_NOTE_REFUND_002',
+    httpStatus: 422,
+    devMessage:
+      'Esas unidades ya se devolvieron en un reembolso. Marca que la nota lo incluye o corrige las cantidades.',
+  },
+  INVOICING_NOTE_REFUND_003: {
+    code: 'INVOICING_NOTE_REFUND_003',
+    httpStatus: 409,
+    devMessage:
+      'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
+  },
+  INVOICING_NOTE_REFUND_004: {
+    code: 'INVOICING_NOTE_REFUND_004',
+    httpStatus: 422,
+    devMessage:
+      'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
+  },
   INVOICING_REFUND_UNCONFIRMED_001: {
     code: 'INVOICING_REFUND_UNCONFIRMED_001',
     httpStatus: 409,
@@ -7226,6 +7251,25 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'The route is already closed',
+  },
+  /** QUI-1376 — quick close of a route. */
+  DISPATCH_ROUTE_QUICK_CLOSE_STALE: {
+    code: 'DISPATCH_ROUTE_QUICK_CLOSE_STALE',
+    httpStatus: 409,
+    devMessage:
+      'The route changed after the quick-close preview; nothing was written',
+  },
+  DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE: {
+    code: 'DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE',
+    httpStatus: 400,
+    devMessage:
+      'The received collection differs from the expected one without a reason, or the shortage exceeds the expected cash',
+  },
+  DISPATCH_ROUTE_QUICK_CLOSE_FAILED: {
+    code: 'DISPATCH_ROUTE_QUICK_CLOSE_FAILED',
+    httpStatus: 409,
+    devMessage:
+      'One stop could not be written; the whole quick close was rolled back',
   },
   DISPATCH_NOTE_INVALID_SUBTYPE_FOR_DIRECTION: {
     code: 'DISPATCH_NOTE_INVALID_SUBTYPE_FOR_DIRECTION',
@@ -9610,6 +9654,91 @@ export const ErrorCodes = {
     code: 'NOTIFICATION_FLOW_BULK_EMPTY',
     httpStatus: 400,
     devMessage: 'Indica qué quieres cambiar en el grupo.',
+  },
+
+  // QUI-1379 · destinatarios elegidos por la tienda para un aviso
+  NOTICE_RECIPIENT_NOT_FOUND: {
+    code: 'NOTICE_RECIPIENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese destinatario ya no está en la lista.',
+  },
+  NOTICE_RECIPIENT_FLOW_INVALID: {
+    code: 'NOTICE_RECIPIENT_FLOW_INVALID',
+    httpStatus: 422,
+    devMessage: 'Este aviso no se puede enviar a destinatarios elegidos.',
+  },
+  NOTICE_RECIPIENT_ADDRESS_INVALID: {
+    code: 'NOTICE_RECIPIENT_ADDRESS_INVALID',
+    httpStatus: 422,
+    devMessage: 'Escribe un correo o un número de WhatsApp válido.',
+    field: 'address',
+  },
+  NOTICE_RECIPIENT_USER_INVALID: {
+    code: 'NOTICE_RECIPIENT_USER_INVALID',
+    httpStatus: 422,
+    devMessage: 'Esa persona no pertenece al personal activo de la tienda o no tiene correo.',
+    field: 'user_id',
+  },
+  NOTICE_RECIPIENT_EXISTS: {
+    code: 'NOTICE_RECIPIENT_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ese destinatario ya está en la lista.',
+  },
+  NOTICE_RECIPIENT_LIMIT: {
+    code: 'NOTICE_RECIPIENT_LIMIT',
+    httpStatus: 422,
+    devMessage: 'Este aviso ya tiene el máximo de destinatarios.',
+  },
+  NOTICE_RECIPIENT_FILTERS_INVALID: {
+    code: 'NOTICE_RECIPIENT_FILTERS_INVALID',
+    httpStatus: 422,
+    devMessage: 'Elige cajas de esta tienda.',
+    field: 'filters',
+  },
+  NOTICE_RECIPIENT_NOT_CONFIRMED: {
+    code: 'NOTICE_RECIPIENT_NOT_CONFIRMED',
+    httpStatus: 409,
+    devMessage: 'Ese destinatario todavía no ha confirmado.',
+  },
+  NOTICE_RECIPIENT_CONFIRMATION_WAIT: {
+    code: 'NOTICE_RECIPIENT_CONFIRMATION_WAIT',
+    httpStatus: 429,
+    devMessage: 'Ya le enviamos la confirmación. Espera unos minutos antes de repetirla.',
+  },
+  NOTICE_RECIPIENT_CONFIRMATION_LIMIT: {
+    code: 'NOTICE_RECIPIENT_CONFIRMATION_LIMIT',
+    httpStatus: 429,
+    devMessage: 'Ya se enviaron todas las confirmaciones permitidas a destinatarios nuevos.',
+  },
+  NOTICE_RECIPIENT_WHATSAPP_NOT_READY: {
+    code: 'NOTICE_RECIPIENT_WHATSAPP_NOT_READY',
+    httpStatus: 422,
+    devMessage: 'WhatsApp todavía no está listo para enviar este aviso. Puedes usar el correo.',
+  },
+  NOTICE_DELIVERY_SOURCE_INVALID: {
+    code: 'NOTICE_DELIVERY_SOURCE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Solo se puede enviar un cierre de una caja ya cerrada.',
+  },
+  NOTICE_DELIVERY_FLOW_OFF: {
+    code: 'NOTICE_DELIVERY_FLOW_OFF',
+    httpStatus: 409,
+    devMessage: 'Activa «Enviar cada cierre» para poder reenviarlo.',
+  },
+  NOTICE_DELIVERY_NO_RECIPIENTS: {
+    code: 'NOTICE_DELIVERY_NO_RECIPIENTS',
+    httpStatus: 422,
+    devMessage: 'Ningún destinatario confirmado puede recibir este cierre.',
+  },
+  NOTICE_DELIVERY_IN_PROGRESS: {
+    code: 'NOTICE_DELIVERY_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage: 'Este cierre ya se está enviando.',
+  },
+  NOTICE_DELIVERY_WAIT: {
+    code: 'NOTICE_DELIVERY_WAIT',
+    httpStatus: 429,
+    devMessage: 'Este cierre se acaba de enviar. Espera 5 minutos para reenviarlo.',
   },
 
   // Help Center

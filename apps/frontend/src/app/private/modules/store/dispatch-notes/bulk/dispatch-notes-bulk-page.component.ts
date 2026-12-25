@@ -19,7 +19,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
 import { Observable, firstValueFrom } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -60,6 +59,7 @@ import {
 import { isShippingDispatchNote } from '../utils/dispatch-shipping.util';
 import { DispatchNotePrintService } from '../services/dispatch-note-print.service';
 import { DispatchNotesService } from '../services/dispatch-notes.service';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../shared/services/list-url-state.service';
 
 /** Máximo de remisiones por operación masiva. */
@@ -168,13 +168,13 @@ type ModalStage = 'confirm' | 'running' | 'done';
   templateUrl: './dispatch-notes-bulk-page.component.html',
 })
 export class DispatchNotesBulkPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly notesService = inject(DispatchNotesService);
   private readonly listUrl = inject(ListUrlStateService);
   private readonly printService = inject(DispatchNotePrintService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
   private readonly toast = inject(ToastService);
-  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly maxIds = MAX_BULK_DISPATCH_NOTES;
@@ -499,7 +499,7 @@ export class DispatchNotesBulkPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/orders/dispatch-notes'], {
+      this.panelHistory.back('/admin/orders/dispatch-notes', {
         queryParams: this.listUrl.returnParams('/admin/orders/dispatch-notes'),
       });
     } else if (actionId === 'print') {

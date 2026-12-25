@@ -23,6 +23,8 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
     qty?: number;
     amount?: number;
     shipping?: number;
+    /** QUI-1370: ¿incluye cada reembolso? */
+    answers?: Record<number, boolean>;
   };
 
   const dec = (n: number) => new Prisma.Decimal(n);
@@ -144,7 +146,14 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
       if (n.shipping) {
         noteLines.set(SHIPPING_INVOICE_ITEM_ID, { quantity: dec(1), total: dec(n.shipping) });
       }
-      return { credit_note_id: 800 + i, refund_id: n.refund_id, lines: noteLines };
+      return {
+        credit_note_id: 800 + i,
+        refund_id: n.refund_id,
+        refund_answers: new Map(
+          Object.entries(n.answers ?? {}).map(([id, included]) => [Number(id), included]),
+        ),
+        lines: noteLines,
+      };
     });
     const balance: any = {
       credited: opts.creditedFails
@@ -179,6 +188,30 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
 
     expect(result.fe_notice).toBeNull();
     expect(result.pending_nc_refund_ids).toEqual([]);
+  });
+
+  it('QUI-1370: la nota manual cubre los reembolsos que incluye, nunca los que son otra devolución', async () => {
+    const pendingOf = async (answers: Record<number, boolean>, qty = 1) =>
+      (await harness({
+        itemQty: 5,
+        refunds: [{ id: 11, qty: 1 }, { id: 12, qty: 1 }],
+        credited: { qty, fully: false },
+        notes: [{ refund_id: null, qty, answers }],
+      }).service.getCoverage(ORDER_ID)).pending_nc_refund_ids;
+
+    expect(await pendingOf({ 11: false, 12: true })).toEqual([11]);
+    expect(await pendingOf({ 11: false, 12: false })).toEqual([11, 12]);
+    expect(await pendingOf({ 11: true, 12: true }, 2)).toEqual([]);
+    // #12 llegó después de la nota: se compara como siempre.
+    expect(await pendingOf({ 11: false })).toEqual([11]);
+  });
+
+  it('QUI-1370: en borrador, el reembolso que la nota incluye no se vuelve a pedir', async () => {
+    const { service, prisma } = harness({ itemQty: 5, refunds: [{ id: 11, qty: 1 }, { id: 12, qty: 1 }] });
+    prisma.invoices.findMany.mockResolvedValue([
+      { id: 90, refund_id: null, refund_answers: [{ refund_id: 11 }] },
+    ]);
+    expect((await service.getCoverage(ORDER_ID)).pending_nc_refund_ids).toEqual([12]);
   });
 
   it('QUI-1359: sin confirmar por la pasarela no se pide su NC; al confirmarse, el aviso vuelve', async () => {
