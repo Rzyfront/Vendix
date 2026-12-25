@@ -1409,6 +1409,9 @@ export interface ImportRowIssue {
   suggestion?: string;
 }
 
+/** `IMPORT_EXISTING_CHOICES` (import-decisions.ts) as a row carries it. */
+export type ImportRowChoice = 'keep' | 'update' | 'replace' | 'create_separate';
+
 /** One editable staging row (table `import_staging_rows`). */
 export interface ImportStagingRow {
   id: number;
@@ -1419,6 +1422,8 @@ export interface ImportStagingRow {
   action: ImportRowAction;
   status: ImportRowStatus;
   existing_id?: number | null;
+  /** What the person does with the record it repeats (§18.4.3); `keep` by default. */
+  existing_choice?: ImportRowChoice | null;
   issues: ImportRowIssue[];
   /** Opaque: the row_ref of the head row of the group (§4.6). */
   group_key?: string | null;
@@ -1799,7 +1804,37 @@ export interface ImportExistingMatch {
   /** The row repeats another row of the same file. */
   same_file_row?: ImportRowRef;
   /** What the file would change in the existing record. */
-  changes?: { field: string; before: string | null; after: string | null }[];
+  changes?: ImportExistingFieldChange[];
+}
+
+/** One field of an existing record, before and after the load (§18.4.3). */
+export interface ImportExistingFieldChange {
+  field: string;
+  before: string | null;
+  after: string | null;
+  /** The quantity of a product that is already in the store: a count, with its entry. */
+  high_impact?: true;
+  /** Warehouse of the count. */
+  location?: string;
+}
+
+/** `PATCH …/rows/:row_ref/existing-choice`: one repeated row (and its product). */
+export interface ImportSetExistingChoiceRequest {
+  revision: number;
+  choice: ImportRowChoice;
+}
+
+/** `PATCH …/rows/existing-choice`: every repeated row of the table, or the ones of `match`. */
+export interface ImportSetExistingChoicesRequest extends ImportSetExistingChoiceRequest {
+  match?: 'existing' | 'possible' | 'other_store';
+}
+
+export interface ImportSetExistingChoiceResult {
+  revision: number;
+  /** Rows that now have the choice. */
+  updated: number;
+  /** Repeated rows it does not apply to: they stay as they were. */
+  left: number;
 }
 
 /** Count of one table: `received` = sum of `outcomes` (§18.1). */
@@ -1869,6 +1904,18 @@ export interface ImportStockEntryProduct {
   amount: string;
 }
 
+/** Entries of the counts that add units, or of the ones that take them. */
+export interface ImportStockCountEntries {
+  entries_count: number;
+  /** Decimal string, two decimals. */
+  total: string;
+  debit_account: ImportStockEntryAccount | null;
+  credit_account: ImportStockEntryAccount | null;
+  created?: number;
+  in_process?: number;
+  missing?: number;
+}
+
 /**
  * Entries of the initial stock of a run (§18.4.2): the inventory account
  * against the opening balance, one per product or variant with a cost and per
@@ -1907,6 +1954,12 @@ export interface ImportStockEntryView {
    * account stopped working after «Cargar». Absent when it could not be read.
    */
   unclassified?: number;
+  /**
+   * Counts of the products the store already had (`existing_choice` update or
+   * replace, §18.4.3): the difference with their stock, apart from the
+   * initial stock above. Absent when the import counts nothing.
+   */
+  counts?: { surplus: ImportStockCountEntries; shrinkage: ImportStockCountEntries; without_cost: number };
 }
 
 /** A non-blocking notice of a table: copy key and its parameters (§14.9). */
