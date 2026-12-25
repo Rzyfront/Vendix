@@ -115,6 +115,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
   );
   Object.assign(sender, { provider: meta });
   const recipients = new NotificationRecipientsService(prisma);
+  const access = new VendixWhatsappAccessService(prisma, config);
   const links = new VendixWhatsappLinksService(
     prisma,
     config,
@@ -123,6 +124,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     recipients,
     email as never,
     redis as never,
+    access,
   );
   const inbound = new VendixWhatsappInboundService(
     prisma,
@@ -130,7 +132,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     sender,
     templates,
     usage,
-    new VendixWhatsappAccessService(prisma, config),
+    access,
     { enqueue: async () => undefined } as never,
   );
   const silence = new NoticeSilenceService(prisma);
@@ -526,6 +528,59 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(await start(await createUser([store], role_id))).toBe('VENDIX_WHATSAPP_NOT_STAFF');
       for (let i = 0; i < 5; i++) expect(await start(laura, 'mala')).toBe('VENDIX_WHATSAPP_PASSWORD_INVALID');
       expect(await start(laura)).toBe('VENDIX_WHATSAPP_TOO_MANY_ATTEMPTS');
+    });
+
+    it('el código generado se recuerda hasta que llega, se cancela o vence', async () => {
+      const start = () => links.start(store, laura, { password: PASSWORD, consent_version: CONSENT_VERSION });
+      expect((await links.view(laura)).waiting).toBeNull();
+      const { code: written } = await start();
+      const { waiting } = await links.view(laura);
+      expect(waiting!.expires_in).toBeGreaterThan(590);
+      expect(waiting!.expires_in).toBeLessThanOrEqual(600);
+      await says(newPhone(), { kind: 'code', code_hash: hashLinkCode(written) });
+      expect(await links.view(laura)).toMatchObject({ waiting: null, pending: { id: expect.any(Number) } });
+      await start();
+      await links.cancelPending(laura);
+      expect((await links.view(laura)).waiting).toBeNull();
+      await start();
+      await db.platform_whatsapp_link_codes.updateMany({
+        where: { user_id: laura, status: 'issued' },
+        data: { expires_at: new Date(Date.now() - 1000) },
+      });
+      expect((await links.view(laura)).waiting).toBeNull();
+    });
+
+    it('con «Vex por WhatsApp» y los avisos apagados conecta quien puede preguntar, y no sale ningún aviso', async () => {
+      const start = (user: number, store_id = store) =>
+        code(links.start(store_id, user, { password: PASSWORD, consent_version: CONSENT_VERSION }));
+      const admin_role = await db.roles.create({
+        data: { name: 'admin', organization_id: org } as never,
+        select: { id: true },
+      });
+      const boss = await createUser([store], admin_role.id);
+      await stores.setEnabled(store, false, 0);
+      await config.update({ assistant_enabled: true }, null);
+      try {
+        expect(await start(boss)).toBe('VENDIX_WHATSAPP_UNAVAILABLE');
+        expect(await stores.setAssistant(store, true, 0)).toMatchObject({ enabled: false, assistant_enabled: true });
+        // Un cajero no puede preguntar: sin avisos, conectar no le serviría.
+        expect(await start(laura)).toBe('VENDIX_WHATSAPP_UNAVAILABLE');
+        // Ni el administrador desde una tienda que no es suya.
+        expect(await start(boss, other_store)).not.toBe('ok');
+
+        await wants(boss);
+        await connect(boss, newPhone());
+        const welcome = meta.send.mock.calls.at(-1)![0].body;
+        expect(welcome).toContain('Escribe MENÚ');
+        expect(welcome).not.toContain('Elige tus avisos');
+        expect(await announce((await createOrder()).id)).toBe(0);
+        expect(notices()).toHaveLength(0);
+        // Apagar o encender uno no mueve el otro.
+        expect(await stores.setEnabled(store, true, 0)).toMatchObject({ enabled: true, assistant_enabled: true });
+        expect(await stores.setAssistant(store, false, 0)).toMatchObject({ enabled: true, assistant_enabled: false });
+      } finally {
+        await config.update({ assistant_enabled: false }, null);
+      }
     });
 
     it('un administrador solo ve y desconecta al personal de su tienda', async () => {
@@ -1190,6 +1245,35 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(notices()).toHaveLength(1);
     });
 
+    it('con el cierre y la diferencia en «Enviar siempre» llega un solo mensaje', async () => {
+      await connect(laura, newPhone());
+      await wants(laura, 'cash_discrepancy', store, true);
+      await addToCloses(laura);
+      await preferences.update(store, laura, 'cash_close', { always: true });
+      const clock = (ms: number) => new Date(Date.now() - 5 * 3_600_000 + ms).toISOString().slice(11, 16);
+      await links.setQuietHours(laura, { enabled: true, start: clock(-3_600_000), end: clock(3_600_000) });
+      const register = await db.cash_registers.create({
+        data: { store_id: store, name: 'Caja 5', code: `C${++sequence}` } as never,
+      });
+      const session = await db.cash_register_sessions.create({
+        data: { store_id: store, cash_register_id: register.id, opened_by: laura, opening_amount: 0 } as never,
+      });
+      await closes.enqueue(CLOSE, store, session.id, {});
+      await outbox.enqueue({
+        store_id: store,
+        type: 'cash_session_discrepancy',
+        flow_key: 'cash_session_discrepancy',
+        data: { session_id: session.id, difference: -2000 },
+      });
+      await dispatch();
+      await dispatchCloses();
+      await retryNow();
+      expect((await closeRows(laura)).at(-1)!.status).toBe('sent');
+      expect((await deliveries(laura)).at(-1)!.status).toBe('skipped');
+      expect(notices()).toHaveLength(1);
+      expect(notices()[0][0].template.name).toBe(VENDIX_WHATSAPP_TEMPLATES.cash_close.name);
+    });
+
     it('«Dejar de recibir» abre la página que lo quita; para volver acepta desde su correo', async () => {
       await connect(laura, newPhone());
       const { id } = await addToCloses(laura);
@@ -1235,7 +1319,11 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         }
       };
       expect(await find()).toBeUndefined();
-      expect(await find(` ${name.toUpperCase()} `)).toMatchObject({ enabled: false, monthly_limit: null });
+      expect(await find(` ${name.toUpperCase()} `)).toMatchObject({
+        organization_name: `WA ${run}`,
+        enabled: false,
+        monthly_limit: null,
+      });
       await stores.updateByVendix(other_store, { monthly_limit: 7 }, null);
       expect(await find()).toMatchObject({ enabled: false, monthly_limit: 7, effective_limit: 7 });
       await db.platform_whatsapp_store_settings.deleteMany({ where: { store_id: other_store } });

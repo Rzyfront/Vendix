@@ -1,8 +1,9 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { EMPTY, Observable, Subscription, catchError, exhaustMap, finalize, takeUntil, timer } from 'rxjs';
+import { EMPTY, Observable, Subscription, catchError, exhaustMap, finalize, timer } from 'rxjs';
 
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
@@ -20,15 +21,16 @@ export const LINK_CODE_MS = 10 * 60_000;
 
 /**
  * QUI-1380 · «Mi WhatsApp»: connect my phone and choose what arrives there.
- * Nothing shows until the store turns the channel on, unless the person already
- * has a phone connected: disconnecting must always be possible.
+ * Nothing shows until the store turns on its notices or Vex by WhatsApp, unless
+ * the person already has a phone connected: disconnecting must always be possible.
+ * «Vex por WhatsApp» shows it too, only with the connection.
  */
 @Component({
   selector: 'app-my-whatsapp',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block' },
-  imports: [FormsModule, ButtonComponent, CardComponent, InputComponent, ToggleComponent],
+  host: { class: 'block empty:hidden' },
+  imports: [NgTemplateOutlet, FormsModule, ButtonComponent, CardComponent, InputComponent, ToggleComponent],
   templateUrl: './my-whatsapp.component.html',
 })
 export class MyWhatsappComponent {
@@ -39,6 +41,10 @@ export class MyWhatsappComponent {
 
   /** Quiet hours of the person, saved in «Avisos a mi manera»; `null` = not known yet. */
   readonly quietOn = input<boolean | null>(null);
+  /** Inside another card: connect, state and disconnect, without the choice of notices. */
+  readonly connectionOnly = input(false);
+  /** A phone was connected or disconnected. */
+  readonly connectionChange = output<void>();
 
   readonly view = signal<MyWhatsappView | null>(null);
   readonly loadError = signal('');
@@ -51,11 +57,18 @@ export class MyWhatsappComponent {
   readonly code = signal<WhatsappLinkCode | null>(null);
   readonly qr = signal<string | null>(null);
 
+  /** The store sends notices. */
   protected readonly storeOn = computed(() => {
     const store = this.view()?.store;
     return !!store && store.available && store.enabled;
   });
-  protected readonly visible = computed(() => this.storeOn() || !!this.view()?.link || !!this.view()?.pending);
+  protected readonly canConnect = computed(() => this.storeOn() || !!this.view()?.store.chat);
+  protected readonly invitation = computed(() =>
+    this.connectionOnly() || !this.storeOn()
+      ? 'Conecta tu celular para hablar con Vex.'
+      : 'Recibe los avisos de tu tienda en tu celular.',
+  );
+  protected readonly visible = computed(() => this.canConnect() || !!this.view()?.link || !!this.view()?.pending);
   /** «Enviar siempre» only means something with quiet hours. */
   protected readonly silenced = computed(
     () => this.quietOn() ?? this.view()?.link?.quiet_hours.enabled ?? false,
@@ -73,7 +86,11 @@ export class MyWhatsappComponent {
       .mine()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (view) => this.view.set(view),
+        next: (view) => {
+          this.view.set(view);
+          // The code was generated before this screen opened.
+          if (view.waiting && !this.code() && this.canConnect()) this.waitForPhone(view.waiting.expires_in * 1000);
+        },
         error: (error: unknown) => {
           // Not staff of this store: there is nothing here for this person.
           if (error instanceof HttpErrorResponse && [403, 404].includes(error.status)) return;
@@ -109,7 +126,7 @@ export class MyWhatsappComponent {
           this.resetForm();
           this.code.set(code);
           void this.drawQr(code.whatsapp_url);
-          this.waitForPhone();
+          this.waitForPhone(LINK_CODE_MS);
         },
         error: (error: unknown) => this.formError.set(parseApiError(error).userMessage),
       });
@@ -121,6 +138,7 @@ export class MyWhatsappComponent {
       this.api.confirm(id),
       (view) => {
         this.view.set(view);
+        this.connectionChange.emit();
         this.toast.success('Celular conectado');
       },
       // The code expired or was used: show what is there now.
@@ -138,13 +156,16 @@ export class MyWhatsappComponent {
   async unlink(): Promise<void> {
     const confirmed = await this.dialog.confirm({
       title: 'Desconectar celular',
-      message: 'Dejarás de recibir avisos de Vendix por WhatsApp en todas tus tiendas.',
+      message: 'Dejarás de usar el WhatsApp de Vendix en todas tus tiendas.',
       confirmText: 'Desconectar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
     });
     if (!confirmed) return;
-    this.run(this.api.unlink(), (view) => this.view.set(view));
+    this.run(this.api.unlink(), (view) => {
+      this.view.set(view);
+      this.connectionChange.emit();
+    });
   }
 
   // ── What arrives and when ─────────────────────────────────────────────────
@@ -170,33 +191,36 @@ export class MyWhatsappComponent {
 
   // ── Internals ─────────────────────────────────────────────────────────────
 
-  private waitForPhone(): void {
+  private waitForPhone(ms: number): void {
     this.polling?.unsubscribe();
-    const over = timer(LINK_CODE_MS);
+    // Its own clock: closing the screen also ends the wait, and the code still works.
+    const expiry = timer(ms)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        this.stopWaiting();
+        this.toast.warning('El código venció. Genera uno nuevo.');
+      });
     this.polling = timer(LINK_POLL_MS, LINK_POLL_MS)
       .pipe(
         // One failed question is not the end: the next one may answer.
         exhaustMap(() => this.api.mine().pipe(catchError(() => EMPTY))),
-        takeUntil(over),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe({
-        next: (view) => {
-          if (!view.pending) return;
-          this.stopWaiting();
-          this.view.set(view);
-        },
-        complete: () => {
-          if (!this.code()) return;
-          this.stopWaiting();
-          this.toast.warning('El código venció. Genera uno nuevo.');
-        },
+      .subscribe((view) => {
+        // Confirmed in another screen: there is nothing left to wait for.
+        const connected = !!view.link && view.link.connected_at !== this.view()?.link?.connected_at;
+        if (!view.pending && !connected) return;
+        this.stopWaiting();
+        this.view.set(view);
+        if (connected) this.connectionChange.emit();
       });
+    this.polling.add(expiry);
   }
 
   private stopWaiting(): void {
     this.code.set(null);
     this.qr.set(null);
+    this.view.update((view) => view && { ...view, waiting: null });
     this.polling?.unsubscribe();
   }
 

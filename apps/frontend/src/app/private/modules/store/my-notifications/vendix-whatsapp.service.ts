@@ -22,10 +22,13 @@ export interface QuietHours {
 }
 
 export interface MyWhatsappView {
-  store: { available: boolean; enabled: boolean };
+  /** `chat`: this person can talk to Vex about this store by WhatsApp. */
+  store: { available: boolean; enabled: boolean; chat: boolean };
   link: { phone_ending: string; connected_at: string; opted_out: boolean; quiet_hours: QuietHours } | null;
   /** Phone that sent the code and waits for «Sí, es mío». */
   pending: { id: number; phone_ending: string; expires_at: string } | null;
+  /** A code was generated and no phone has sent it yet; `expires_in` in seconds. */
+  waiting: { expires_in: number } | null;
   consent: { version: string; text: string };
   notices: MyWhatsappNotice[];
 }
@@ -40,9 +43,10 @@ export interface WhatsappLinkCode {
 export interface StoreWhatsappView {
   /** Vendix offers the channel to this store. */
   available: boolean;
+  /** «Avisos por WhatsApp». Each switch goes on its own. */
   enabled: boolean;
   blocked: boolean;
-  /** Owners and administrators can ask about the store in the chat. */
+  /** «Vex por WhatsApp»: owners and administrators ask about the store in the chat. */
   assistant_available: boolean;
   assistant_enabled: boolean;
   /** They can also approve changes in the chat. */

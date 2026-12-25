@@ -40,7 +40,7 @@ export class VendixWhatsappStoresService {
     };
   }
 
-  /** Canal, tienda e interruptores encendidos. */
+  /** Avisos encendidos. No dice nada de las consultas: cada interruptor va solo. */
   async isOn(store_id: number): Promise<boolean> {
     const state = await this.state(store_id);
     return state.available && state.enabled;
@@ -54,13 +54,10 @@ export class VendixWhatsappStoresService {
     return this.view(store_id);
   }
 
-  /** Consultas por el chat: van sobre el canal, que debe estar encendido. */
+  /** «Vex por WhatsApp»: basta con que Vendix lo ofrezca; no enciende los avisos. */
   async setAssistant(store_id: number, assistant_enabled: boolean, user_id: number) {
-    if (assistant_enabled) {
-      const state = await this.state(store_id);
-      if (!state.assistant_available || !state.enabled) {
-        throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
-      }
+    if (assistant_enabled && !(await this.state(store_id)).assistant_available) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
     }
     await this.save(store_id, { assistant_enabled }, user_id);
     return this.view(store_id);
@@ -70,7 +67,7 @@ export class VendixWhatsappStoresService {
   async setApprovals(store_id: number, approvals_enabled: boolean, user_id: number) {
     if (approvals_enabled) {
       const state = await this.state(store_id);
-      if (!state.approvals_available || !state.enabled || !state.assistant_enabled) {
+      if (!state.approvals_available || !state.assistant_enabled) {
         throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
       }
     }
@@ -124,6 +121,7 @@ export class VendixWhatsappStoresService {
         select: {
           id: true,
           name: true,
+          organizations: { select: { name: true } },
           platform_whatsapp_store_settings: true,
           platform_whatsapp_usage: { where: { period_start } },
         },
@@ -138,6 +136,8 @@ export class VendixWhatsappStoresService {
         return {
           store_id: store.id,
           name: store.name,
+          /** Dos organizaciones pueden tener tiendas con el mismo nombre. */
+          organization_name: store.organizations.name,
           enabled: settings?.enabled ?? false,
           blocked: settings?.blocked ?? false,
           assistant_enabled: settings?.assistant_enabled ?? false,

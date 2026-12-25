@@ -543,13 +543,11 @@ export class OrdersListComponent {
         type: 'select',
         options: [
           { value: '', label: 'Todas las Mesas' },
-          ...ts
-            .slice()
-            .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
-            .map((t) => ({
-              value: String(t.id),
-              label: t.zone ? `${t.name} (${t.zone})` : t.name,
-            })),
+          // QUI-1386: ya vienen en el orden del servidor; no se reordenan aquí.
+          ...ts.map((t) => ({
+            value: String(t.id),
+            label: t.zone ? `${t.name} (${t.zone})` : t.name,
+          })),
         ],
       });
     }

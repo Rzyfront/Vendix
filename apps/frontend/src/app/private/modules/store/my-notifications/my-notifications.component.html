@@ -51,7 +51,7 @@
 
   <app-my-notice-rules #rules />
 
-  <app-my-whatsapp [quietOn]="rules.quietOn()" />
+  <app-my-whatsapp [quietOn]="rules.quietOn()" (connectionChange)="rules.load()" />
 
   @if (loading()) {
     <p class="text-sm text-[var(--color-text-secondary)]">
