@@ -521,6 +521,8 @@ export interface InvoicingSettings {
   pos?: PosInvoicingSettings;
   /** Comportamiento fiscal de la venta en línea (e-commerce). */
   ecommerce?: EcommerceInvoicingSettings;
+  /** Documento soporte creado a mano. Sin valor: se envía a mano. */
+  support_document?: { auto_emit?: boolean };
 }
 
 /**
