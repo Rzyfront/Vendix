@@ -79,6 +79,7 @@ describe('MyWhatsappComponent (QUI-1380)', () => {
     api.unlink.and.returnValue(of(view({ store: { available: false, enabled: false } })));
     click(button('Desconectar'));
     await fixture.whenStable();
+    fixture.detectChanges();
     expect(api.unlink).toHaveBeenCalledTimes(1);
     expect(text().trim()).toBe('');
   });
