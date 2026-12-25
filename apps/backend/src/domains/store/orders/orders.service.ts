@@ -1784,10 +1784,7 @@ export class OrdersService {
               },
             },
           },
-          refunds: {
-            where: { state: 'completed' },
-            select: { amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
-          },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
           // Cliente para la columna "Cliente" de los listados (wizard de
           // remisiones, lista de órdenes). findAll ya FILTRA por users en la
           // búsqueda pero no los devolvía → "No data" en la lista. Select
@@ -1878,15 +1875,8 @@ export class OrdersService {
           is_partially_refunded,
           // QUI-1314 — lo que falta por cobrar (0 si está paga o anulada).
           pending_balance: computeOrderPendingBalance(order),
-          // QUI-1371 — el saldo del detalle, para Vex. La consulta ya filtra
-          // los reembolsos completados, pero no trae su estado.
-          balance_due: orderBalanceDue({
-            ...order,
-            refunds: (order.refunds ?? []).map((refund) => ({
-              ...refund,
-              state: 'completed',
-            })),
-          }),
+          // QUI-1371 — el saldo del detalle, para Vex.
+          balance_due: orderBalanceDue(order),
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
@@ -2315,14 +2305,11 @@ export class OrdersService {
         // devueltos, que solo están en `amount`.
         refunds: {
           select: {
-            state: true,
-            amount: true,
-            payment_id: true,
+            ...COMPLETED_REFUNDS_NET_SELECT.select,
             // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
             refund_method: true,
             withholding_reversed: true,
             notes: true,
-            refund_items: REFUND_ITEMS_NET_SELECT,
           },
         },
         // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
@@ -2529,7 +2516,12 @@ export class OrdersService {
           },
         },
         // QUI-1311 — orden anterior o nueva cuando una vaciada con dinero siguió en otra.
-        order_events: ORDER_LINK_EVENTS,
+        // Y lo que una ruta condonó por no entregado (`balance_adjusted`).
+        order_events: {
+          ...ORDER_LINK_EVENTS,
+          where: { event_type: { in: [ORDER_LINK_EVENTS.where.event_type, 'balance_adjusted'] } },
+          select: { ...ORDER_LINK_EVENTS.select, event_type: true, amount: true },
+        },
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
         // + horario para el aviso de programación del detalle.
         fulfillment_schedule: {
@@ -2915,6 +2907,10 @@ export class OrdersService {
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
+      // La ventana de cobro no pide lo que la ruta condonó.
+      written_off_amount: (order.order_events ?? [])
+        .filter((event) => event.event_type === 'balance_adjusted')
+        .reduce((sum, event) => sum + Number(event.amount ?? 0), 0),
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.
@@ -3063,7 +3059,7 @@ export class OrdersService {
         },
         order_items: { select: { id: true } },
         // QUI-1371 — `remaining_balance` solo no es el saldo (`orderBalanceDue`).
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
         refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     });

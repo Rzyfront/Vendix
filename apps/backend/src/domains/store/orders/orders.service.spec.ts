@@ -1,4 +1,5 @@
 import { Workbook } from 'exceljs';
+import { COMPLETED_REFUNDS_NET_SELECT } from './shared/refund-cancelled-lines.util';
 import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -830,7 +831,7 @@ describe('OrdersService', () => {
 
       it('balance_due es el saldo del detalle, también al buscar por id (QUI-1371)', async () => {
         const base = { payment_form: '1', payments: [], refunds: [], order_items: [] };
-        const rows = [
+        const rows: any[] = [
           { ...base, id: 1, state: 'created', grand_total: 45_000, remaining_balance: 0 },
           // Contraentrega a la que le quitaron productos: la columna quedó vieja.
           { ...base, id: 2, state: 'created', grand_total: 45_000, remaining_balance: 60_000 },
@@ -843,11 +844,14 @@ describe('OrdersService', () => {
             refunds: [{ state: 'completed', amount: 40_000, refund_items: [{ refund_amount: 40_000, tax_amount: 0, order_items: { cancelled_at: '2026-12-24' } }] }],
           },
         ];
-        const expected = [45_000, 45_000, 0, 20_000, 10_000];
-        // La consulta de la lista no pide el estado del reembolso.
-        mockPrismaService.orders.findMany.mockResolvedValue(
-          rows.map((row) => ({ ...row, refunds: row.refunds.map(({ state: _state, ...refund }: any) => refund) })),
-        );
+        rows.push({
+          // Pagó 30.000 + 70.000 y le devolvieron el primero sin quitar productos.
+          ...base, id: 6, state: 'delivered', grand_total: 100_000, remaining_balance: 0, tip_amount: 0,
+          payments: [{ id: 1, state: 'succeeded', amount: 30_000 }, { id: 2, state: 'succeeded', amount: 70_000 }],
+          refunds: [{ state: 'completed', amount: 30_000, payment_id: 1, refund_items: [] }],
+        });
+        const expected = [45_000, 45_000, 0, 20_000, 10_000, 30_000];
+        mockPrismaService.orders.findMany.mockResolvedValue(rows);
         mockPrismaService.orders.count.mockResolvedValue(rows.length);
 
         const result = await service.findAll({} as any);
@@ -1218,19 +1222,7 @@ describe('OrdersService', () => {
         ]);
       expect(result.data[0]).not.toHaveProperty('refunds');
       expect(mockPrismaService.orders.findMany.mock.calls[0][0].include.refunds)
-        .toEqual({
-          where: { state: 'completed' },
-          select: {
-            amount: true,
-            refund_items: {
-              select: {
-                refund_amount: true,
-                tax_amount: true,
-                order_items: { select: { cancelled_at: true } },
-              },
-            },
-          },
-        });
+        .toEqual(COMPLETED_REFUNDS_NET_SELECT);
     });
 
     it('lo reembolsado antes de entregar no se resta otra vez (ya bajó grand_total)', async () => {
@@ -1721,6 +1713,9 @@ describe('OrdersService', () => {
         state: true,
         amount: true,
         payment_id: true,
+        subtotal_refund: true,
+        tax_refund: true,
+        shipping_refund: true,
         refund_method: true,
         withholding_reversed: true,
         notes: true,
