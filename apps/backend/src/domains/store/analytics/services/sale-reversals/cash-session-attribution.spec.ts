@@ -1,4 +1,4 @@
-import { type CancellationPayout, type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
+import { type CancellationPayout, type OrderSessions, sessionOfCancellation, sessionOfRefund, type SessionWindow } from './cash-session-attribution';
 
 const t = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
 const ana = { id: 7, name: 'Ana' };
@@ -77,5 +77,40 @@ describe('QUI-1378 · a qué sesión de caja pertenece una cancelación', () => 
   it('dos cierres del mismo día nunca cuentan la misma cancelación', () => {
     const shifts = [session(1, 7, '08:00', '11:59'), session(2, 7, '12:00', '20:00')];
     expect(sessionOfCancellation(row({ person: ana }), shifts, none)).toBe(2);
+  });
+});
+
+describe('QUI-1378 · a qué sesión de caja pertenece una devolución sin caja registrada', () => {
+  const refund = (extra: object = {}) => ({ at: t('12:00'), order_id: 1, person: ana, tags: [], refund_cash: 0, ...extra });
+
+  it('va a la caja abierta de quien devolvió, aunque también haya cerrado otra', () => {
+    const shifts = [
+      { ...session(1, 8, '08:00', '18:00'), closed_by: 7 },
+      { ...session(2, 7, '09:00', '19:00'), closed_by: 7 },
+    ];
+    expect(sessionOfRefund(refund(), shifts, links({ origin: 1 }))).toBe(2);
+  });
+
+  it('con dos cajas de la misma persona sale en una sola', () => {
+    const own = [session(1, 7, '08:00', null), session(3, 7, '08:30', null)];
+    expect(sessionOfRefund(refund(), own, none)).toBe(1);
+    expect(sessionOfRefund(refund(), own, links({ collected_in: [3] }))).toBe(3);
+  });
+
+  it('sin caja propia va a la de la orden; si no, a la primera que cerró', () => {
+    expect(sessionOfRefund(refund({ person: support }), both, links({ origin: 2 }))).toBe(2);
+    const closedBySupport = [
+      { ...session(1, 7, '08:00', '19:00'), closed_by: 99 },
+      { ...session(2, 8, '09:00', '18:00'), closed_by: 99 },
+    ];
+    expect(sessionOfRefund(refund({ person: support }), closedBySupport, none)).toBe(2);
+    expect(sessionOfRefund(refund({ person: support }), both, none)).toBeNull();
+    expect(sessionOfRefund(refund({ person: support }), [both[0]], none)).toBe(1);
+  });
+
+  it('el efectivo que falta por entregar no se le carga a la caja de la orden', () => {
+    const pending = refund({ person: support, refund_cash: 50000 });
+    expect(sessionOfRefund(pending, both, links({ origin: 2 }))).toBeNull();
+    expect(sessionOfRefund(pending, [both[0]], none)).toBeNull();
   });
 });

@@ -13,31 +13,31 @@ const payout = (partial: Partial<RefundPayout> = {}): RefundPayout => ({
   order_id: 1, reference: 'refund:9', payment_id: 1, method: 'Efectivo', amount: 60000,
   in_cash: true, created_at: at('12:00'), ...partial,
 });
-const BOTH = { other: 40000, paid_by: ['Efectivo', 'Tarjeta'] };
+const BOTH = { other: 40000, cash: 60000, unrecorded: 0, paid_by: ['Efectivo', 'Tarjeta'] };
 
 describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios', () => {
   it('venta mixta: da igual cuál se cobró primero', () => {
-    expect(splitRefund(refund(), sale([CASH, CARD]), [payout()])).toEqual(BOTH);
+    expect(splitRefund(refund(), sale([CASH, CARD]), [payout()])).toMatchObject(BOTH);
     const cardFirst = [{ ...CARD, id: 1 }, { ...CASH, id: 2 }];
     const linkedToCard = refund({ payment_id: 1, payment_method: 'Tarjeta', payment_is_cash: false });
-    expect(splitRefund(linkedToCard, sale(cardFirst), [payout({ payment_id: 2 })])).toEqual(BOTH);
+    expect(splitRefund(linkedToCard, sale(cardFirst), [payout({ payment_id: 2 })])).toMatchObject(BOTH);
   });
 
   it('sin movimientos de caja sigue la regla de la devolución: primero el efectivo', () => {
-    expect(splitRefund(refund(), sale([CASH, CARD]), [])).toEqual(BOTH);
-    expect(splitRefund(refund({ amount: 50000 }), sale([CASH, CARD]), [])).toEqual({
+    expect(splitRefund(refund(), sale([CASH, CARD]), [])).toMatchObject(BOTH);
+    expect(splitRefund(refund({ amount: 50000 }), sale([CASH, CARD]), [])).toMatchObject({
       other: 0, paid_by: ['Efectivo'],
     });
     // An earlier refund already used the cash.
     const before = payout({ reference: 'refund:8', created_at: at('11:00') });
-    expect(splitRefund(refund({ amount: 40000 }), sale([CASH, CARD]), [before])).toEqual({
+    expect(splitRefund(refund({ amount: 40000 }), sale([CASH, CARD]), [before])).toMatchObject({
       other: 40000, paid_by: ['Tarjeta'],
     });
   });
 
   it('con movimientos de los otros medios, el resto fue efectivo', () => {
     const card = payout({ payment_id: 2, method: 'Tarjeta', amount: 40000, in_cash: false });
-    expect(splitRefund(refund(), sale([CASH, CARD]), [card])).toEqual(BOTH);
+    expect(splitRefund(refund(), sale([CASH, CARD]), [card])).toMatchObject(BOTH);
   });
 
   it('la retención no es dinero que salió', () => {
@@ -54,11 +54,11 @@ describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios',
   it('cancelar una venta mixta deja una devolución por medio: la de tarjeta es toda tarjeta', () => {
     const leg = refund({ amount: 40000, payment_id: 2, payment_method: 'Tarjeta', payment_is_cash: false });
     // Its origin rules, not the state of the sale: it may have been reactivated.
-    expect(splitRefund({ ...leg, from_cancellation: true }, sale([CASH, CARD]), [])).toEqual({
+    expect(splitRefund({ ...leg, from_cancellation: true }, sale([CASH, CARD]), [])).toMatchObject({
       other: 40000, paid_by: ['Tarjeta'],
     });
     // An ordinary refund still gives the cash back first.
-    expect(splitRefund(leg, sale([CASH, CARD]), [])).toEqual({ other: 0, paid_by: ['Efectivo'] });
+    expect(splitRefund(leg, sale([CASH, CARD]), [])).toMatchObject({ other: 0, paid_by: ['Efectivo'] });
   });
 
   it('un abono de Cartera se devuelve entero por el medio con que se recibió', () => {
@@ -67,17 +67,17 @@ describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios',
       amount: 40000, payment_id: null, ar_payment_id: 5, payment_method: 'Transferencia', payment_is_cash: false,
     });
     const credit = sale([{ ...CASH, amount: 20000 }, abono]);
-    expect(splitRefund(leg, credit, [])).toEqual({ other: 40000, paid_by: ['Transferencia'] });
+    expect(splitRefund(leg, credit, [])).toMatchObject({ other: 40000, paid_by: ['Transferencia'] });
     expect(
       splitRefund({ ...leg, payment_method: 'Efectivo', payment_is_cash: true }, credit, []),
-    ).toEqual({ other: 0, paid_by: ['Efectivo'] });
+    ).toMatchObject({ other: 0, cash: 40000, unrecorded: 40000, paid_by: ['Efectivo'] });
     // Closed by hand later: what left the cash register rules.
     expect(splitRefund(leg, credit, [payout({ payment_id: null, amount: 40000 })]).other).toBe(0);
   });
 
   it('una devolución normal se reparte solo entre los pagos de la venta, no entre sus abonos', () => {
     const abono: SalePayment = { id: null, at: at('11:00'), amount: 40000, method: 'Efectivo', is_cash: true };
-    expect(splitRefund(refund(), sale([CASH, CARD, abono]), [])).toEqual(BOTH);
+    expect(splitRefund(refund(), sale([CASH, CARD, abono]), [])).toMatchObject(BOTH);
   });
 
   it('con varios medios que no son efectivo y sin registro, no se inventa cuál', () => {

@@ -19,13 +19,13 @@ const row = (partial: Partial<ReversalRow> = {}): ReversalRow => ({
   tax: 800, at: t('12:00'), reason: 'Demora', reason_category: 'delay',
   person: { id: 7, name: 'Ana' }, tags: [], stage: 'before_send', delivered_at: null,
   delivered_by: null, food: null, station: null, unexplained: false, explanation: null, cost: null,
-  refund_id: null, refund_method: null, refund_paid_by: [], refund_other: 0, minutes_since_payment: null, items: [], ...partial,
+  refund_id: null, refund_method: null, refund_paid_by: [], refund_other: 0, refund_cash: 0, refund_unrecorded: 0, minutes_since_payment: null, items: [], ...partial,
 });
 
 const sale = (partial: Partial<SaleContext> = {}): SaleContext => ({
   order_id: 1, order_number: 'ORD-1', created_at: t('10:00'), state: 'finished', grand_total: 0,
   customer_name: 'Marta', seller: null, collector: null, paid_at: null, payment_methods: [],
-  payments: [], paid_in_cash: false, table_name: 'Mesa 4', session_closings: [], ...partial,
+  payments: [], given_back: [], paid_in_cash: false, table_name: 'Mesa 4', session_closings: [], ...partial,
 } as SaleContext);
 const sales = (partial: Partial<SaleContext> = {}) => new Map([[1, sale(partial)]]);
 const paid = (amount: number, at = t('11:00')) => ({ id: 1, at, amount, method: 'Efectivo', is_cash: true });
@@ -52,6 +52,22 @@ describe('QUI-1378 · dinero que nunca entró', () => {
   it('un producto cancelado después de cobrar todo sí había entrado', () => {
     const context = sales({ payments: [paid(30800)], grand_total: 20000 });
     expect(neverEntered([row()], context)).toBe(0);
+  });
+
+  it('cancelada, reactivada y cancelada otra vez sin volver a cobrar: la segunda nunca entró', () => {
+    const again = row({ whole_order: true });
+    const collector = { id: 7, name: 'Ana' };
+    const first = { at: t('11:10'), amount: 10800 };
+    const context = sales({ payments: [paid(10800)], given_back: [first], collector });
+    expect(neverEntered([again], context)).toBe(10800);
+    expect(groupReversals([again], context)[0].collector_name).toBeNull();
+    // Its own refund, written with the cancellation, does not count.
+    const once = sales({ payments: [paid(10800)], given_back: [{ at: t('12:00'), amount: 10800 }], collector });
+    expect(neverEntered([again], once)).toBe(0);
+    expect(groupReversals([again], once)[0].collector_name).toBe('Ana');
+    // Collected again before the second one.
+    const twice = sales({ payments: [paid(10800), paid(10800, t('11:30'))], given_back: [first], collector });
+    expect(neverEntered([again], twice)).toBe(0);
   });
 });
 
@@ -167,6 +183,13 @@ describe('QUI-1378 · bloque del cierre', () => {
     });
   });
 
+  it('un abono en efectivo devuelto sin movimiento de caja se dice aparte', () => {
+    const refund = row({ key: 'refund:1', kind: 'refund', refund_id: 1, amount: 40000, refund_cash: 40000, refund_unrecorded: 40000 });
+    expect(buildCloseReversals({ rows: [refund], sales: sales() }, [], true)!.money).toEqual({
+      cash_out: 0, other_out: 0, never_entered: 0, unrecorded_cash: 40000,
+    });
+  });
+
   it('cuenta órdenes, separa grupos y dice qué salió', () => {
     const block = buildCloseReversals(
       {
@@ -178,7 +201,7 @@ describe('QUI-1378 · bloque del cierre', () => {
     )!;
     expect(block.cancellations).toEqual({ count: 1, total: 21600, tax: 1600 });
     expect(block.refunds).toEqual({ count: 1, total: 3500, tax: 100 });
-    expect(block.money).toEqual({ cash_out: 3500, other_out: 0, never_entered: 21600 });
+    expect(block.money).toEqual({ cash_out: 3500, other_out: 0, never_entered: 21600, unrecorded_cash: 0 });
   });
 
   it('corta con «y N más» sin perder el total, y lo que falta explicar va primero', () => {

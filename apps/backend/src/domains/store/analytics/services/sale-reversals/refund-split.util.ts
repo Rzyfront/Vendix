@@ -30,6 +30,10 @@ export interface RefundToSplit {
 export interface RefundSplit {
   /** Money given back by methods other than cash. */
   other: number;
+  /** Money given back in cash. */
+  cash: number;
+  /** Part of that cash that left no movement in any cash session. */
+  unrecorded: number;
   /** Methods behind «Medio de pago original». */
   paid_by: string[];
 }
@@ -57,7 +61,13 @@ export function splitRefund(
 ): RefundSplit {
   const money = Math.max(0, cents(refund.amount) - cents(refund.withholding));
   if (!paysOriginalMethod(refund.refund_method)) {
-    return { other: refund.refund_method === 'cash' ? 0 : money / 100, paid_by: [] };
+    const inCash = refund.refund_method === 'cash';
+    return {
+      other: inCash ? 0 : money / 100,
+      cash: inCash ? money / 100 : 0,
+      unrecorded: 0,
+      paid_by: [],
+    };
   }
 
   // An ordinary refund is only shared out among the payments of the sale.
@@ -69,10 +79,13 @@ export function splitRefund(
   const ownOther = own.filter((m) => !m.in_cash);
 
   // Cancelling a credit sale leaves one refund per Cartera collection, whole and
-  // by the method it was received with.
+  // by the method it was received with. Giving back its cash writes no movement.
   if (refund.ar_payment_id != null && !own.length) {
+    const inCash = refund.payment_is_cash ? money / 100 : 0;
     return {
       other: refund.payment_is_cash ? 0 : money / 100,
+      cash: inCash,
+      unrecorded: inCash,
       paid_by: names([refund.payment_method]),
     };
   }
@@ -99,10 +112,11 @@ export function splitRefund(
   }
   cash = Math.min(money, Math.max(0, cash));
   const other = money - cash;
+  const shares = { other: other / 100, cash: cash / 100, unrecorded: 0 };
 
   const methods = names(payments.map((p) => p.method));
   if (methods.length <= 1) {
-    return { other: other / 100, paid_by: names([refund.payment_method ?? methods[0] ?? null]) };
+    return { ...shares, paid_by: names([refund.payment_method ?? methods[0] ?? null]) };
   }
   const paid_by = cash > 0 ? names(inCash.map((p) => p.method)) : [];
   if (other > 0) {
@@ -115,5 +129,5 @@ export function splitRefund(
     // Several could have received it and nothing says which.
     else paid_by.push('Medio de pago original');
   }
-  return { other: other / 100, paid_by: names(paid_by) };
+  return { ...shares, paid_by: names(paid_by) };
 }

@@ -2699,6 +2699,9 @@ export class PrintLayoutComposerService {
                 (rv.money.other_out > 0
                   ? row('Devuelto por otros medios', fmt(rv.money.other_out))
                   : '') +
+                (rv.money.unrecorded_cash > 0
+                  ? row('Abonos en efectivo devueltos, sin salida de caja registrada', fmt(rv.money.unrecorded_cash))
+                  : '') +
                 (rv.money.never_entered > 0
                   ? row('Cancelado sin cobrar (nunca entró)', fmt(rv.money.never_entered))
                   : ''),

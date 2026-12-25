@@ -69,6 +69,7 @@ const sale = (id: number, extra: Record<string, unknown> = {}) => ({
 const ANSWERS: Array<[RegExp, unknown[]]> = [
   // First: it also mentions the refunds.
   [/AS origin/, []],
+  [/AS given_back/, []], // what earlier cancellations gave back (QUI-1378)
   [/AS in_cash/, []], // what refunds took out of the cash registers (QUI-1378)
   [/e\.event_type = \?/, []], // explanations (QUI-1378)
   [/AS revenue/, [{ revenue: '100000' }]],
@@ -914,6 +915,67 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         const kinds = async (scope: { id: number }) => (await read(scope, again)).rows.map((r) => r.kind);
         expect(new Set(await kinds(window))).toEqual(new Set(['cancellation']));
         expect(await kinds({ ...window, ...other })).toEqual(['refund']);
+      });
+    });
+
+    describe('devolución normal por transferencia', () => {
+      // The administrator (8) has #78 open, refunds order 4 and later closes #77 too.
+      const cashier = { ...window, store_id: 1, opened_by: 7, closed_by: 8 };
+      const admin = { ...other, store_id: 1, closed_by: 8 };
+      const REFUND = {
+        id: 41, cash_session_id: null, notes: null, processed_at: at('20:00'), refund_method: 'bank_transfer',
+      };
+      const close = async (
+        scope: typeof cashier,
+        { recorded_in = null as number | null, person_id = 8, links = [link(4, 77)] as object[], sessions = [cashier, admin] } = {},
+      ) => {
+        const [base] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
+        const movement = { type: 'refund', reference: 'refund:41' };
+        prisma.cash_register_movements.findMany
+          .mockResolvedValueOnce((recorded_in === scope.id ? [movement] : []) as never)
+          .mockResolvedValueOnce((recorded_in ? [movement] : []) as never);
+        const ruled = recorded_in === scope.id || [scope.opened_by, scope.closed_by].includes(person_id);
+        prisma.refunds.findMany
+          .mockResolvedValueOnce((ruled ? [REFUND] : []) as never)
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([REFUND] as never);
+        const read = [{ ...base, amount: '50000', refund_method: 'bank_transfer', person_id }];
+        let result!: Awaited<ReturnType<typeof service.forCashSession>>;
+        await answering('s\\.opened_by', sessions, () =>
+          answering('AS origin', links, async () => {
+            // As the database does: only the refunds asked for.
+            await answering('FROM refunds r', read, async () => {
+              result = await service.forCashSession(scope as never);
+            });
+          }),
+        ).finally(() => {
+          prisma.cash_register_movements.findMany.mockReset().mockResolvedValue([movement] as never);
+          prisma.refunds.findMany.mockReset().mockResolvedValue([{ id: 41 }] as never);
+        });
+        const asked = queries.filter((q) => /FROM refunds r\s+JOIN orders/.test(q.text) && /tax_refund/.test(q.text)).at(-1)!;
+        const wanted = asked.values.some((v) => Array.isArray(v) && v.includes(41));
+        const rows = result.rows.filter((r) => r.refund_id === 41 && wanted);
+        const block = buildCloseReversals({ rows, sales: result.sales }, [], true);
+        return { total: block?.refunds.total ?? 0, other_out: block?.money.other_out ?? 0, unassigned: result.unassigned };
+      };
+
+      it.each([
+        ['registrada en la caja del administrador', 78],
+        ['sin movimiento, porque la tienda no registra pagos no efectivo', null],
+      ])('%s: sale en un solo cierre aunque cierre también la otra', async (_, recorded_in) => {
+        expect(await close(admin, { recorded_in })).toMatchObject({ total: 50000, other_out: 50000 });
+        expect(await close(cashier, { recorded_in })).toMatchObject({ total: 0, other_out: 0 });
+      });
+
+      it('hecha sin caja abierta, sale en la de su orden', async () => {
+        expect(await close(cashier, { person_id: 99 })).toMatchObject({ total: 50000, other_out: 50000 });
+        expect(await close(admin, { person_id: 99 })).toMatchObject({ total: 0 });
+      });
+
+      it('si nada la relaciona con una caja, el cierre lo avisa', async () => {
+        const { unassigned: before } = await close(cashier, { person_id: 99 });
+        const lost = await close(cashier, { person_id: 99, links: [] });
+        expect(lost).toMatchObject({ total: 0, unassigned: before + 1 });
       });
     });
 

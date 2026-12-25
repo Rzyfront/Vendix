@@ -122,6 +122,10 @@ export interface ReversalRow {
   refund_paid_by: string[];
   /** Money of the refund given back by methods other than cash. */
   refund_other: number;
+  /** Money of the refund given back in cash. */
+  refund_cash: number;
+  /** Part of that cash without its movement in any cash session. */
+  refund_unrecorded: number;
   /** Minutes between collecting the sale and giving the money back. */
   minutes_since_payment: number | null;
   items: RefundedItem[];
@@ -149,6 +153,8 @@ export interface SaleContext {
   payment_methods: string[];
   /** Money received for the sale, to know what had really entered. */
   payments: SalePayment[];
+  /** What cancelling the sale gave back, each time it was cancelled. */
+  given_back: { at: Date; amount: number }[];
   paid_in_cash: boolean;
   table_name: string | null;
   /** Closings of the cash sessions the sale went through. */

@@ -198,7 +198,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
   const REVERSALS: NonNullable<CashSessionCloseReport['reversals']> = {
     cancellations: { count: 17, total: 90000, tax: 4200 },
     refunds: { count: 1, total: 10000, tax: 1597 },
-    money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
+    money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0 },
     in_both: 2,
     unassigned: 0,
     unexplained: { count: 1, total: 25000 },
@@ -248,7 +248,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     }).text;
     expect(failed).toContain('No se pudieron cargar las canceladas y devueltas');
     expect(failed).toContain('Devoluciones (1): $10.000');
-    expect(text({ ...REVERSALS, unassigned: 1 })).toContain('1 cancelación de este turno no tiene caja identificada');
+    expect(text({ ...REVERSALS, unassigned: 1 })).toContain('1 cancelación o devolución de este turno no tiene caja identificada');
     expect(text(REVERSALS)).not.toContain('caja identificada');
   });
 });

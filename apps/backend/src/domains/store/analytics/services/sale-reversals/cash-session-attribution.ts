@@ -3,6 +3,7 @@ import type { ReversalRow } from './sale-reversals.types';
 export interface SessionWindow {
   id: number;
   opened_by: number | null;
+  closed_by?: number | null;
   opened_at: Date;
   closed_at: Date | null;
 }
@@ -70,5 +71,38 @@ export function sessionOfCancellation(
   if (linked.length) return linked[0];
   // Support clean-ups and automatic work are not part of anybody's shift.
   if (row.tags.includes('bulk') || row.tags.includes('automatic')) return null;
+  return open.length === 1 ? open[0].id : null;
+}
+
+/**
+ * QUI-1378 — cash session of a refund nobody tied to one; `null` = nothing says
+ * so. Only one, however many the same person opened or closed. In order: the one
+ * of the person who refunded, the one the order comes from, the first that person
+ * closed, the only one open. Cash still to be handed out goes to the session it
+ * leaves from, so it is never guessed by the order.
+ */
+export function sessionOfRefund(
+  refund: Pick<ReversalRow, 'at' | 'order_id' | 'person' | 'tags' | 'refund_cash'>,
+  sessions: readonly SessionWindow[],
+  orders: ReadonlyMap<number, OrderSessions>,
+): number | null {
+  const { at, person } = refund;
+  const open = sessions.filter((s) => s.opened_at <= at && (!s.closed_at || at <= s.closed_at));
+  const order = orders.get(refund.order_id);
+  const linked = [order?.origin ?? null, ...(order?.collected_in ?? [])].flatMap(
+    (id) => open.find((s) => s.id === id) ?? [],
+  );
+  const known = person.id > 0;
+  const own = known ? open.filter((s) => s.opened_by === person.id) : [];
+  const mine = linked.find((s) => own.includes(s)) ?? own[0];
+  if (mine) return mine.id;
+  const pendingCash = refund.refund_cash > 0;
+  if (linked.length && !pendingCash) return linked[0].id;
+  // The first one closed: a later closing must not claim it again.
+  const [closed] = open
+    .filter((s) => known && s.closed_at && s.closed_by === person.id)
+    .sort((a, b) => a.closed_at!.getTime() - b.closed_at!.getTime());
+  if (closed) return closed.id;
+  if (pendingCash || refund.tags.includes('bulk') || refund.tags.includes('automatic')) return null;
   return open.length === 1 ? open[0].id : null;
 }

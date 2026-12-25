@@ -401,6 +401,7 @@ export class CashSessionReversalsComponent {
     return [
       { label: 'Salió de la caja en efectivo', amount: m.cash_out },
       { label: 'Devuelto por otros medios', amount: m.other_out },
+      { label: 'Abonos en efectivo devueltos, sin salida de caja registrada', amount: m.unrecorded_cash },
       { label: 'Cancelado sin cobrar (nunca entró)', amount: m.never_entered },
     ].filter((line) => line.amount > 0);
   });
@@ -497,7 +498,13 @@ export class CashSessionReversalsComponent {
         },
         error: (error: unknown) => {
           this.saving.set(false);
-          this.toast.error(extractApiError(error).message ?? 'No se pudo guardar la explicación');
+          const { code, message } = extractApiError(error);
+          this.toast.error(message ?? 'No se pudo guardar la explicación');
+          // Otra persona lo aclaró primero: ya no está pendiente.
+          if (code !== 'CASH_SESSION_REVERSAL_EXPLAINED_001') return;
+          this.editing.set(null);
+          this.reload();
+          this.explained.emit();
         },
       });
   }

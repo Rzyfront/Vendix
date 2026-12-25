@@ -113,8 +113,8 @@ export interface CashCloseReversals {
   /** `count` = órdenes con algo cancelado; `total` = solo lo cancelado. */
   cancellations: { count: number; total: number; tax: number };
   /**
-   * Pueden no ser los de `returns`: ahí el reembolso de una cancelación sin caja
-   * registrada va por horario y cajero; aquí, con su orden.
+   * Pueden no ser los de `returns`: ahí un reembolso sin caja registrada sale en
+   * toda caja que abrió o cerró quien lo hizo; aquí, en una sola.
    */
   refunds: { count: number; total: number; tax: number };
   money: {
@@ -124,12 +124,14 @@ export interface CashCloseReversals {
     other_out: number;
     /** Cancelado sin haberse cobrado: nunca entró. */
     never_entered: number;
+    /** Abonos de Cartera en efectivo devueltos sin movimiento de caja: el esperado no los resta. */
+    unrecorded_cash: number;
   };
   /** Órdenes cobradas y canceladas: su valor está en los dos grupos. */
   in_both: number;
   /** Productos entregados y cancelados sin motivo claro que nadie explicó. */
   unexplained: { count: number; total: number };
-  /** Órdenes canceladas en el turno sin caja identificable: fuera de estos totales. */
+  /** Órdenes canceladas o devueltas en el turno sin caja identificable: fuera de estos totales. */
   unassigned: number;
   /** Opción de la tienda: imprimir el listado o solo los totales. */
   show_detail: boolean;

@@ -98,11 +98,11 @@ export const inBothGroupsNote = (count: number): string =>
     ? '1 orden está en los dos grupos: no la sumes dos veces'
     : `${count} órdenes están en los dos grupos: no las sumes dos veces`;
 
-/** QUI-1378 — canceladas en el turno que no se pudieron asignar a una caja. */
+/** QUI-1378 — canceladas o devueltas en el turno que no se pudieron asignar a una caja. */
 export const unassignedNote = (count: number): string =>
   count === 1
-    ? '1 cancelación de este turno no tiene caja identificada: está en el reporte por período'
-    : `${count} cancelaciones de este turno no tienen caja identificada: están en el reporte por período`;
+    ? '1 cancelación o devolución de este turno no tiene caja identificada: está en el reporte por período'
+    : `${count} cancelaciones o devoluciones de este turno no tienen caja identificada: están en el reporte por período`;
 
 export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
 
@@ -144,6 +144,9 @@ function reversalLines(
       : []),
     ...(rv.money.other_out > 0
       ? [`Devuelto por otros medios: ${money(rv.money.other_out)}`]
+      : []),
+    ...(rv.money.unrecorded_cash > 0
+      ? [`Abonos en efectivo devueltos, sin salida de caja registrada: ${money(rv.money.unrecorded_cash)}`]
       : []),
     ...(rv.money.never_entered > 0
       ? [`Cancelado sin cobrar (nunca entró): ${money(rv.money.never_entered)}`]

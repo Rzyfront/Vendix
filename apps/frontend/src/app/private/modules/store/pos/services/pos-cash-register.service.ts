@@ -271,7 +271,7 @@ export type SessionReversalKind = 'cancellation' | 'refund';
 export interface CashCloseReversals {
   cancellations: { count: number; total: number; tax: number };
   refunds: { count: number; total: number; tax: number };
-  money: { cash_out: number; other_out: number; never_entered: number };
+  money: { cash_out: number; other_out: number; unrecorded_cash: number; never_entered: number };
   /** Órdenes cobradas y canceladas: su valor está en los dos grupos. */
   in_both: number;
   unexplained: { count: number; total: number };
@@ -296,11 +296,11 @@ export const inBothGroupsNote = (count: number): string =>
     ? '1 orden está en los dos grupos: no la sumes dos veces'
     : `${count} órdenes están en los dos grupos: no las sumes dos veces`;
 
-/** QUI-1378 — canceladas en el turno que no se pudieron asignar a una caja. */
+/** QUI-1378 — canceladas o devueltas en el turno que no se pudieron asignar a una caja. */
 export const unassignedNote = (count: number): string =>
   count === 1
-    ? '1 cancelación de este turno no tiene caja identificada: está en el reporte por período'
-    : `${count} cancelaciones de este turno no tienen caja identificada: están en el reporte por período`;
+    ? '1 cancelación o devolución de este turno no tiene caja identificada: está en el reporte por período'
+    : `${count} cancelaciones o devoluciones de este turno no tienen caja identificada: están en el reporte por período`;
 
 export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
 

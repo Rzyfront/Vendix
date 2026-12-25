@@ -11,6 +11,7 @@ import {
   STAGE_STATE_LABELS,
 } from '../../analytics/services/sale-reversals/sale-reversals.types';
 import { refundActionLabel } from '../../analytics/services/sale-reversals/reversal-outcome.util';
+import { CANCELLATION_SPREAD_MS } from '../../analytics/services/sale-reversals/cash-session-attribution';
 import { isMeaninglessReason } from '../../analytics/utils/reversal-reason.util';
 import type { CashCloseReversals } from './interfaces/cash-session-close-report.interface';
 
@@ -77,6 +78,22 @@ export function countOrders(rows: readonly ReversalRow[]): number {
   return new Set(rows.map((r) => r.order_id)).size;
 }
 
+/** Cents the sale had received, and had not given back, when it was cancelled. */
+function heldBefore(
+  rows: readonly ReversalRow[],
+  sale: SaleContext | undefined,
+): { held: number; given_back: number } {
+  const last = Math.max(...rows.map((r) => r.at.getTime()));
+  const paid = (sale?.payments ?? [])
+    .filter((p) => p.at !== null && p.at.getTime() <= last)
+    .reduce((sum, p) => sum + cents(p.amount), 0);
+  // An earlier cancellation gave it back; this one's own refund does not count.
+  const given_back = (sale?.given_back ?? [])
+    .filter((g) => g.at.getTime() < last - CANCELLATION_SPREAD_MS)
+    .reduce((sum, g) => sum + cents(g.amount), 0);
+  return { held: Math.max(paid - given_back, 0), given_back };
+}
+
 /** Groups the rows: a cancelled order with its products, or one refund. */
 export function groupReversals(
   rows: readonly ReversalRow[],
@@ -94,6 +111,9 @@ export function groupReversals(
   return [...groups].map(([key, list]) => {
     const [first] = list;
     const sale = sales.get(first.order_id);
+    const { held, given_back } = heldBefore(list, sale);
+    // Reactivated and cancelled again without collecting it again.
+    const uncollected = first.kind === 'cancellation' && given_back > 0 && held === 0;
     return {
       key,
       kind: first.kind,
@@ -106,7 +126,7 @@ export function groupReversals(
       tax: total(list.map((r) => r.tax)),
       reasons: distinct(list.map(reasonText)),
       people: distinct(list.map((r) => r.person.name)),
-      collector_name: sale?.collector?.name ?? null,
+      collector_name: uncollected ? null : (sale?.collector?.name ?? null),
       refund_methods:
         first.kind === 'refund'
           ? distinct(
@@ -173,14 +193,11 @@ export function neverEntered(
   let result = 0;
   for (const [order_id, rows] of byOrder) {
     const value = rows.reduce((sum, r) => sum + cents(r.amount), 0);
-    const last = Math.max(...rows.map((r) => r.at.getTime()));
     const sale = sales.get(order_id);
-    const paid = (sale?.payments ?? [])
-      .filter((p) => p.at !== null && p.at.getTime() <= last)
-      .reduce((sum, p) => sum + cents(p.amount), 0);
+    const { held } = heldBefore(rows, sale);
     // What the rest of the order still costs was paid by that same money.
     const kept = rows.some((r) => r.whole_order) ? 0 : cents(sale?.grand_total ?? 0);
-    result += value - Math.min(Math.max(paid - kept, 0), Math.max(value, 0));
+    result += value - Math.min(Math.max(held - kept, 0), Math.max(value, 0));
   }
   return result / 100;
 }
@@ -271,6 +288,7 @@ export function buildCloseReversals(
     money: {
       ...moneyOut(movements, cancellations, refunds),
       never_entered: neverEntered(cancellations, data.sales),
+      unrecorded_cash: total(refunds.map((r) => r.refund_unrecorded)),
     },
     // Refunded first and then cancelled adds nothing: there is nothing to repeat.
     in_both: countOrders(

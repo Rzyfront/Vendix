@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
@@ -23,7 +24,7 @@ import { CashSessionReversalsComponent } from './cash-session-reversals.componen
 const TOTALS: CashCloseReversals = {
   cancellations: { count: 21, total: 90000, tax: 4200 },
   refunds: { count: 1, total: 10000, tax: 1597 },
-  money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
+  money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0 },
   in_both: 1,
   unassigned: 0,
   unexplained: { count: 1, total: 25000 },
@@ -139,7 +140,7 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     expect(byId('reversals-unassigned')).toBeNull();
     fixture.componentRef.setInput('totals', { ...TOTALS, unassigned: 1 });
     await fixture.whenStable();
-    expect(byId('reversals-unassigned')!.textContent).toContain('1 cancelación de este turno');
+    expect(byId('reversals-unassigned')!.textContent).toContain('1 cancelación o devolución de este turno');
   });
 
   it('la orden se abre con el regreso a esta sesión, y cierra la ventana', async () => {
@@ -218,6 +219,37 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     await fixture.whenStable();
     expect(toast.error).toHaveBeenCalled();
     expect(component.editing()).toBe('item:1');
+  });
+
+  it('si otra persona lo aclaró primero, recarga el listado y deja de estar pendiente', async () => {
+    await open();
+    await click(byId('reversals-toggle-cancellation')!);
+    await click(button('Aclarar'));
+    api.getSessionReversals.calls.reset();
+    api.explainReversal.and.returnValue(
+      throwError(() => new HttpErrorResponse({
+        status: 409,
+        error: { error_code: 'CASH_SESSION_REVERSAL_EXPLAINED_001', message: 'Ya se aclaró qué se hizo con este producto.' },
+      })),
+    );
+    const component = fixture.componentInstance;
+    const explained = jasmine.createSpy('explained');
+    component.explained.subscribe(explained);
+    component.outcome.set('lost');
+    component.saveExplanation();
+    await fixture.whenStable();
+    expect(toast.error).toHaveBeenCalledOnceWith('Ya se aclaró qué se hizo con este producto.');
+    expect(component.editing()).toBeNull();
+    expect(api.getSessionReversals).toHaveBeenCalledTimes(1);
+    expect(explained).toHaveBeenCalledTimes(1);
+  });
+
+  it('un abono en efectivo devuelto sin salida de caja se dice aparte', async () => {
+    await open();
+    expect(text()).not.toContain('sin salida de caja registrada');
+    fixture.componentRef.setInput('totals', { ...TOTALS, money: { ...TOTALS.money, unrecorded_cash: 40000 } });
+    await fixture.whenStable();
+    expect(text()).toContain('Abonos en efectivo devueltos, sin salida de caja registrada');
   });
 
   it('sin permisos no se ofrece aclarar ni el reporte', async () => {
@@ -326,7 +358,7 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
       'No se pudieron cargar las canceladas y devueltas',
     );
     expect(service.buildBody(report({ ...TOTALS, unassigned: 1 }))).toContain(
-      '1 cancelación de este turno no tiene caja identificada',
+      '1 cancelación o devolución de este turno no tiene caja identificada',
     );
   });
 });
