@@ -737,20 +737,25 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       return order.id;
     }
     const itemsOf = (orderId: number) => db.order_items.findMany({ where: { order_id: orderId }, orderBy: { id: 'asc' } });
-    /** «Cancelar» 1 de 2 unidades, por el mismo camino de la pantalla. */
-    async function cancelOneUnit(orderId: number, orderItemId: number) {
+    /**
+     * «Cancelar» 1 de 2 unidades, por el mismo camino de la pantalla. `debtStays`: como
+     * quedaban las órdenes de antes, cuando cancelar un producto no bajaba la deuda.
+     */
+    async function cancelOneUnit(orderId: number, orderItemId: number, debtStays = true) {
+      const { remaining_balance } = await snapshot(orderId);
       (orderFlow as any).kitchenFireService = {};
       try {
         await asStaff(() =>
           prisma.$transaction(async (tx: any) =>
             orderFlow.cancelOrderItemUnitsInTx(tx, {
-              order: await orderFlow.getOrder(orderId, tx), orderItemId, units: 1, expectedQuantity: 2, reason: 'Pidió una menos',
+              order: { ...(await orderFlow.getOrder(orderId, tx)), ...(debtStays ? { payment_form: '1' } : {}) }, orderItemId, units: 1, expectedQuantity: 2, reason: 'Pidió una menos',
             }),
           ),
         );
       } finally {
         (orderFlow as any).kitchenFireService = undefined;
       }
+      if (debtStays) await db.orders.update({ where: { id: orderId }, data: { remaining_balance } });
     }
     const pay = (orderId: number, amount: number, state: 'succeeded' | 'partially_refunded', method: number) =>
       db.payments.create({ data: { order_id: orderId, amount, state, paid_at: new Date(), store_payment_method_id: method } });
@@ -765,6 +770,29 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       });
       await db.order_items.update({ where: { id: orderItemId }, data: { cancelled_at: new Date(), refunded_qty: 1 } });
     }
+
+    it('cancelar una unidad baja la orden y Cartera; al cancelar el resto solo sale lo que se pagó, con su impuesto', async () => {
+      const orderId = await creditOrder([line(2, 100_000, 0.19)], { subtotal: 200_000, tax: 38_000 });
+      const [item] = await itemsOf(orderId);
+      await cancelOneUnit(orderId, item.id, false);
+
+      const reduced = await snapshot(orderId);
+      expect([Number(reduced.grand_total), Number(reduced.remaining_balance)]).toEqual([119_000, 119_000]);
+      const receivable = await db.accounts_receivable.findFirstOrThrow({ where: { source_type: 'credit_sale', source_id: orderId } });
+      expect([Number(receivable.balance), Number(receivable.cancelled_amount), receivable.status]).toEqual([119_000, 119_000, 'open']);
+
+      await db.order_items.update({ where: { id: item.id }, data: { cancelled_at: new Date() } });
+      await pay(orderId, 119_000, 'succeeded', onlineMethodId);
+      await db.orders.update({
+        where: { id: orderId }, data: { total_paid: 119_000, remaining_balance: 0, subtotal_amount: 0, tax_amount: 0, grand_total: 0 },
+      });
+      await cancel(orderId);
+
+      const { refunds } = await snapshot(orderId);
+      expect(await payByHand(orderId, refunds[0].id)).toEqual([
+        expect.objectContaining({ amount: 119_000, subtotal: 100_000, tax_amount: 19_000, tip_amount: 0, shipping: 0 }),
+      ]);
+    });
 
     it('2 unidades de $100.000 + 19 %, una cancelada en parte y la otra reembolsada: $100.000 y $19.000 de impuesto', async () => {
       const orderId = await creditOrder([line(2, 100_000, 0.19)], { subtotal: 200_000, tax: 38_000 });

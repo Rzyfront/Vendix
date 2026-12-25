@@ -292,13 +292,13 @@ describe('Venta a crédito: cancelar un producto baja la deuda en todas partes',
   });
 
   it.each([
-    ['cancelar', (h: ReturnType<typeof build>) => h.cancel(A)],
-    ['reversar la entrega', (h: ReturnType<typeof build>) => h.reverse(A)],
-    ['cancelar en cocina', (h: ReturnType<typeof build>) => h.kitchen([A])],
-  ])('con un abono, %s se sigue rechazando y nada cambia', async (_name, run) => {
+    ['cancelar', 'TABLE_SESSION_ITEM_NOT_REMOVABLE', (h: ReturnType<typeof build>) => h.cancel(A)],
+    ['reversar la entrega', 'ORD_ITEM_CANCEL_CREDIT_PAID_001', (h: ReturnType<typeof build>) => h.reverse(A)],
+    ['cancelar en cocina', 'ORD_ITEM_CANCEL_CREDIT_PAID_001', (h: ReturnType<typeof build>) => h.kitchen([A])],
+  ])('con un abono, %s se sigue rechazando y nada cambia', async (_name, errorCode, run) => {
     const h = build({ delivered: true, order: { total_paid: 20000, payments: [{ id: 1, state: 'succeeded', amount: 20000 }] } });
     const before = JSON.stringify(h.db);
-    await expect(run(h)).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+    await expect(run(h)).rejects.toMatchObject({ errorCode });
     expect(JSON.stringify(h.db)).toBe(before);
     expect(h.events).toHaveLength(0);
   });

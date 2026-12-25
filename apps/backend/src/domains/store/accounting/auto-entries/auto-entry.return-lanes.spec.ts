@@ -118,6 +118,7 @@ const build = () => {
     invoice_items: [],
     withholding_concepts: [],
     fiscal_transmissions: [],
+    order_events: [],
   };
   const table = (name: string) => ({
     findMany: jest.fn(async ({ where }: any = {}) => t[name].filter((r) => matches(r, where))),
