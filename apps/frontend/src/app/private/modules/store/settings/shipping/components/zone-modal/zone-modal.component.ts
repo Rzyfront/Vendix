@@ -165,8 +165,14 @@ const savedNames = (names: string[]): Map<string, string> =>
             class="text-[10px] text-gray-400 mt-1.5 px-1 flex items-center gap-1"
           >
             <app-icon name="info" size="10"></app-icon>
-            Selecciona primero uno o más departamentos. Dejar vacío para cubrir
-            todos sus municipios.
+            @if (selectedDepartments().length > 0) {
+              Dejar vacío para cubrir todos los municipios de esos departamentos.
+            } @else if (selectedCities().length > 0) {
+              Para agregar otras ciudades, elige su departamento.
+            } @else {
+              Selecciona primero uno o más departamentos. Dejar vacío para cubrir
+              todos sus municipios.
+            }
           </p>
         </div>
 

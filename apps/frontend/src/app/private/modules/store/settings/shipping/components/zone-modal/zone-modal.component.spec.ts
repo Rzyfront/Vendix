@@ -100,6 +100,7 @@ describe('ZoneModalComponent', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent!;
     expect(text).toContain('Esta zona cubrirá Medellín.');
     expect(text).not.toContain('Todo Colombia');
+    expect(text).not.toContain('Selecciona primero');
     expect(c.cityOptions().map((o) => o.value)).toEqual(['Medellín']);
 
     c.onCitiesChange([]);
