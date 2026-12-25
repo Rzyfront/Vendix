@@ -38,10 +38,15 @@ interface Stored {
 const stored: Stored[] = [];
 let inFlight = 0;
 
-// Una respuesta en vivo abandonada puede no haber escrito aún sus cabeceras.
-const isLive = (req: Request, res: Response): boolean =>
-  String(res.getHeader('content-type') ?? '').startsWith('text/event-stream') ||
-  String(req.headers?.accept ?? '').includes('text/event-stream');
+// Una respuesta en vivo abandonada puede no haber escrito aún sus cabeceras:
+// solo ahí cuenta lo que se pidió. Las IA conectadas aceptan los dos formatos y
+// reciben una respuesta normal.
+const isLive = (req: Request, res: Response): boolean => {
+  const type = String(res.getHeader('content-type') ?? '');
+  if (type) return type.startsWith('text/event-stream');
+  const accept = String(req.headers?.accept ?? '');
+  return accept.includes('text/event-stream') && !accept.includes('application/json');
+};
 
 const pausesWithin = (
   from: number,
