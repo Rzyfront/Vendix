@@ -8,8 +8,11 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import {
+  TableFloorMapComponent,
+  type TablesRepositionedEvent,
+} from './table-floor-map.component';
 import { FLOOR_CARD, FLOOR_DRAW_SCALE } from './floor-map-motion.util';
-import { TableFloorMapComponent } from './table-floor-map.component';
 
 /** Moneda sin HTTP y hora de Bogotá. */
 const DATA_PROVIDERS = [
@@ -448,6 +451,301 @@ describe('TableFloorMapComponent mesa pagada', () => {
   });
 });
 
+// QUI-1387 — espacio propio al arrastrar y «Alinear mesas».
+describe('TableFloorMapComponent edición del plano', () => {
+  let fixture: ComponentFixture<TableFloorMapComponent>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let saved: TablesRepositionedEvent[];
+  const permissions = signal<string[]>(['store:tables:update']);
+
+  beforeEach(async () => {
+    permissions.set(['store:tables:update']);
+    saved = [];
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: toast },
+        { provide: AuthFacade, useValue: { userPermissions: permissions } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+    fixture.componentInstance.tablesRepositioned.subscribe((ev) => saved.push(ev));
+  });
+
+  afterEach(() => fixture.destroy());
+
+  const render = (tables: Table[], editable = true) => {
+    fixture.componentRef.setInput('tables', tables);
+    fixture.componentRef.setInput('editable', editable);
+    fixture.detectChanges();
+    fixture.componentInstance.zoom.set(1);
+    fixture.detectChanges();
+  };
+  const el = () => fixture.nativeElement as HTMLElement;
+  const tile = (index: number) => el().querySelectorAll<HTMLElement>('.table-cell')[index];
+  const places = () => fixture.componentInstance.cells().map(({ x, y }) => [x, y]);
+  const pointer = (type: string, x: number, y: number, pointerId = 1) =>
+    new PointerEvent(type, { bubbles: true, button: 0, pointerId, pointerType: 'touch', clientX: x, clientY: y });
+  /** Arrastra una mesa; la distancia va en las medidas en que se guarda. */
+  const drag = (index: number, dx: number, dy: number, release = true) => {
+    const target = tile(index);
+    const [x, y] = [dx * FLOOR_DRAW_SCALE, dy * FLOOR_DRAW_SCALE];
+    target.dispatchEvent(pointer('pointerdown', 0, 0));
+    target.dispatchEvent(pointer('pointermove', x, y));
+    fixture.detectChanges();
+    if (release) target.dispatchEvent(pointer('pointerup', x, y));
+    fixture.detectChanges();
+  };
+  const button = (text: string) =>
+    [...el().querySelectorAll<HTMLButtonElement>('.align-bar button')].find((b) =>
+      b.textContent?.includes(text),
+    );
+  const click = (text: string) => {
+    button(text)!.click();
+    fixture.detectChanges();
+  };
+
+  it('abre un plano con mesas pegadas sin moverlas ni guardar', () => {
+    render([table(1, 0, 0), table(2, 30, 20)]);
+    expect(places()).toEqual([[0, 0], [30, 20]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('al soltar una mesa sobre otra la deja en el hueco más cercano', () => {
+    render([table(1, 0, 0), table(2, 600, 0)]);
+    drag(1, -560, 20, false);
+    const spot = el().querySelector<HTMLElement>('.drop-spot')!;
+    expect(parseFloat(spot.style.left)).toBeCloseTo(40 * FLOOR_DRAW_SCALE, 1);
+    expect(parseFloat(spot.style.top)).toBeCloseTo(140 * FLOOR_DRAW_SCALE, 1);
+    expect(spot.offsetHeight).toBe(FLOOR_CARD.height);
+
+    tile(1).dispatchEvent(pointer('pointerup', -560, 20));
+    fixture.detectChanges();
+    expect(saved).toEqual([
+      { source: 'drag', positions: [{ id: 2, pos_x: 40, pos_y: 140 }] },
+    ]);
+    expect(places()).toEqual([[0, 0], [40, 140]]);
+    expect(el().querySelector('.drop-spot')).toBeNull();
+  });
+
+  it('muestra la guía y empareja la mesa con su vecina', () => {
+    render([table(1, 0, 0), table(2, 600, 300)]);
+    drag(1, 0, -296, false);
+    const line = el().querySelector('.guide--horizontal')!.getBoundingClientRect();
+    const neighbor = tile(0).getBoundingClientRect();
+    expect(line.top + line.height / 2).toBeCloseTo(neighbor.top + neighbor.height / 2, 0);
+    tile(1).dispatchEvent(pointer('pointerup', 0, -296));
+    expect(saved[0].positions).toEqual([{ id: 2, pos_x: 600, pos_y: 0 }]);
+  });
+
+  it('guarda también el lugar de las mesas que el plano ubicó solo', () => {
+    render([table(1, null, null), table(2, null, null), table(3, null, null)]);
+    drag(0, 0, 500);
+    expect(places()).toEqual([[0, 500], [174, 0], [348, 0]]);
+    expect(saved[0].positions.map((p) => p.id)).toEqual([1, 2, 3]);
+  });
+
+  it('un segundo dedo cancela el arrastre y la mesa vuelve a su lugar', () => {
+    // El navegador no conoce un segundo dedo simulado.
+    spyOn(Element.prototype, 'setPointerCapture');
+    render([table(1, 0, 0), table(2, 600, 0)]);
+    drag(1, 200, 200, false);
+    el().querySelector('.floor-viewport')!.dispatchEvent(pointer('pointerdown', 5, 5, 2));
+    fixture.detectChanges();
+    expect(places()).toEqual([[0, 0], [600, 0]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('un toque sin arrastre sigue abriendo la mesa', () => {
+    render([table(1, 0, 0), table(2, 600, 0)]);
+    const clicked = jasmine.createSpy('tableClicked');
+    fixture.componentInstance.tableClicked.subscribe(clicked);
+    drag(0, 2, 2);
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(places()).toEqual([[0, 0], [600, 0]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('muestra el resultado antes de guardar, guarda todo junto y permite deshacer', () => {
+    render([table(1, 0, 0), table(2, 180, 20), table(3, 90, 60)]);
+    const before = places();
+    click('Alinear mesas');
+    const aligned = places();
+    expect(aligned).not.toEqual(before);
+    expect(saved).toEqual([]);
+
+    click('Guardar');
+    expect(saved.length).toBe(1);
+    expect(saved[0].source).toBe('align');
+    expect(places()).toEqual(aligned);
+
+    click('Deshacer');
+    expect(saved[1].source).toBe('undo');
+    expect(places()).toEqual(before);
+    expect(button('Deshacer')).toBeUndefined();
+  });
+
+  it('cancelar deja el plano como estaba', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    click('Alinear mesas');
+    click('Cancelar');
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('cancelar conserva el acercamiento que tenía la persona', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    const map = fixture.componentInstance;
+    map.zoom.set(1.8);
+    map.panX.set(-120);
+    map.panY.set(35);
+    click('Alinear mesas');
+    click('Cancelar');
+    expect([map.zoom(), map.panX(), map.panY()]).toEqual([1.8, -120, 35]);
+  });
+
+  it('si no se pudo guardar «Deshacer», se puede intentar otra vez', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    click('Alinear mesas');
+    click('Guardar');
+    const aligned = places();
+    const alignedTables = aligned.map(([x, y], i) => table(i + 1, x, y));
+    render(alignedTables);
+    click('Deshacer');
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+    expect(button('Deshacer')).toBeUndefined();
+
+    // El guardado falla: la página devuelve las mesas a lo último guardado.
+    render(alignedTables.map((t) => ({ ...t })));
+    click('Deshacer');
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+    expect(saved.map((s) => s.source)).toEqual(['align', 'undo', 'undo']);
+  });
+
+  it('avisa y no mueve nada si una zona no cabe sin cambiar de lado', () => {
+    const plan = [
+      [0, 0], [160, 6], [320, 0], [0, 140], [160, 146], [320, 140],
+      [494, 0], [668, 0], [494, 140], [668, 140],
+    ];
+    render(plan.map(([x, y], i) => ({ ...table(i + 1, x, y), zone: i < 6 ? 'A' : 'B' })));
+    fixture.componentInstance.setScope('zone:A');
+    fixture.detectChanges();
+    click('Alinear mesas');
+    expect(toast.warning).toHaveBeenCalledOnceWith(
+      jasmine.stringMatching('No hay espacio para alinear estas mesas sin mover las demás'),
+    );
+    expect(places()).toEqual(plan);
+    expect(fixture.componentInstance.isPreviewing()).toBeFalse();
+  });
+
+  it('con una sola mesa elegida pide al menos dos', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    fixture.componentInstance.setScope('picked');
+    fixture.detectChanges();
+    drag(1, 0, 0);
+    click('Alinear mesas');
+    expect(toast.info).toHaveBeenCalledOnceWith('Se necesitan al menos dos mesas para alinear');
+  });
+
+  it('en la vista previa no se arrastran las mesas', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    click('Alinear mesas');
+    const aligned = places();
+    fixture.componentInstance.zoom.set(1);
+    drag(0, 300, 300);
+    expect(places()).toEqual(aligned);
+    expect(saved).toEqual([]);
+  });
+
+  it('avisa cuando ya están alineadas', () => {
+    render([table(1, 0, 0), table(2, 174, 0)]);
+    click('Alinear mesas');
+    expect(toast.info).toHaveBeenCalledOnceWith('Las mesas ya están alineadas');
+    expect(fixture.componentInstance.isPreviewing()).toBeFalse();
+  });
+
+  it('alinea solo una zona', () => {
+    render([
+      { ...table(1, 0, 0), zone: 'Terraza' },
+      { ...table(2, 180, 20), zone: 'Terraza' },
+      { ...table(3, 0, 600), zone: 'Salón' },
+      { ...table(4, 180, 620), zone: 'Salón' },
+    ]);
+    expect(fixture.componentInstance.scopeOptions().map((o) => o.label)).toEqual([
+      'Todo el plano', 'Salón', 'Terraza', 'Elegir mesas',
+    ]);
+    fixture.componentInstance.setScope('zone:Salón');
+    fixture.detectChanges();
+    click('Alinear mesas');
+    expect(places().slice(0, 2)).toEqual([[0, 0], [180, 20]]);
+    expect(places()[2][1]).toBe(places()[3][1]);
+  });
+
+  it('alinea solo las mesas tocadas', () => {
+    render([table(1, 0, 0), table(2, 180, 20), table(3, 700, 33)]);
+    const clicked = jasmine.createSpy('tableClicked');
+    fixture.componentInstance.tableClicked.subscribe(clicked);
+    fixture.componentInstance.setScope('picked');
+    fixture.detectChanges();
+    expect(button('Alinear mesas')!.disabled).toBeTrue();
+
+    drag(0, 0, 0);
+    drag(1, 0, 0);
+    expect(clicked).not.toHaveBeenCalled();
+    expect(el().querySelectorAll('.is-scoped').length).toBe(2);
+    click('Alinear mesas');
+    expect(places()[0][1]).toBe(places()[1][1]);
+    expect(places()[2]).toEqual([700, 33]);
+  });
+
+  it('al elegir mesas o en la vista previa, tocar «Limpieza» no libera la mesa', () => {
+    const service = TestBed.inject(TablesService) as jasmine.SpyObj<TablesService>;
+    service.releaseTable.and.returnValue(of(table(1, 0, 0)));
+    const release = () => tile(0).querySelector<HTMLElement>('.is-action');
+    const pill = () => release() ?? tile(0).querySelector<HTMLElement>('.status')!;
+    const tapPill = () => {
+      pill().dispatchEvent(pointer('pointerdown', 0, 0));
+      pill().dispatchEvent(pointer('pointerup', 0, 0));
+      pill().click();
+      fixture.detectChanges();
+    };
+    render([{ ...table(1, 0, 0), status: 'cleaning' }, table(2, 180, 20)]);
+
+    fixture.componentInstance.setScope('picked');
+    fixture.detectChanges();
+    expect(release()).toBeNull();
+    tapPill();
+    expect(tile(0).classList).toContain('is-scoped');
+
+    fixture.componentInstance.setScope('all');
+    fixture.detectChanges();
+    click('Alinear mesas');
+    tapPill();
+    expect(fixture.componentInstance.isPreviewing()).toBeTrue();
+    expect(service.releaseTable).not.toHaveBeenCalled();
+
+    click('Cancelar');
+    tapPill();
+    expect(service.releaseTable).toHaveBeenCalledTimes(1);
+  });
+
+  it('no ofrece alinear en solo lectura ni sin permiso de editar mesas', () => {
+    render([table(1, 0, 0), table(2, 180, 20)], false);
+    expect(el().querySelector('.align-bar')).toBeNull();
+    drag(0, 300, 300);
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+
+    permissions.set([]);
+    render([table(1, 0, 0), table(2, 180, 20)], true);
+    expect(el().querySelector('.align-bar')).toBeNull();
+  });
+});
+
 // QUI-1388 — la mesa muestra cómo va su cuenta y el mapa responde mejor.
 describe('TableFloorMapComponent información y movimiento', () => {
   let fixture: ComponentFixture<TableFloorMapComponent>;
@@ -814,13 +1112,16 @@ describe('TableFloorMapComponent información y movimiento', () => {
       reduceMotion(false);
       fixture.componentRef.setInput('editable', true);
       fixture.detectChanges();
-      const moved = jasmine.createSpy('tableMoved');
-      map().tableMoved.subscribe(moved);
+      const moved = jasmine.createSpy('tablesRepositioned');
+      map().tablesRepositioned.subscribe(moved);
       const start = map().panX();
       fling(tiles()[0]);
       run(20);
       expect(map().panX()).toBe(start);
-      expect(moved).toHaveBeenCalledOnceWith({ id: 1, pos_x: Math.round(60 / FLOOR_DRAW_SCALE), pos_y: 0 });
+      expect(moved).toHaveBeenCalledOnceWith({
+        source: 'drag',
+        positions: [{ id: 1, pos_x: Math.round(60 / FLOOR_DRAW_SCALE), pos_y: 0 }],
+      });
     });
 
     it('el impulso se detiene al llegar al borde y las mesas siguen a la vista', () => {
@@ -852,8 +1153,8 @@ describe('TableFloorMapComponent información y movimiento', () => {
 
     it('mover una mesa y devolverla no guarda nada, con cualquier acercamiento', () => {
       fixture.componentRef.setInput('editable', true);
-      const moved = jasmine.createSpy('tableMoved');
-      map().tableMoved.subscribe(moved);
+      const moved = jasmine.createSpy('tablesRepositioned');
+      map().tablesRepositioned.subscribe(moved);
       for (const zoom of [1, 0.73, 0.4]) {
         render([table(1, 13, 7), table(2, 187, 7)], zoom);
         const tile = tiles()[0];

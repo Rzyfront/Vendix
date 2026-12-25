@@ -28,6 +28,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         create: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
+        count: jest.fn(),
         delete: jest.fn(),
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
@@ -369,6 +370,60 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         VendixHttpException,
       );
       expect(prismaMock.tables.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1387 — «Alinear mesas» guarda todas las posiciones o ninguna.
+  describe('updatePositions', () => {
+    const positions = [
+      { id: 7, pos_x: 174, pos_y: 0 },
+      { id: 3, pos_x: 0, pos_y: 0 },
+    ];
+
+    beforeEach(() => {
+      prismaMock.tables.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    });
+
+    it('saves every position in one transaction, only for this store', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(2);
+      await expect(service.updatePositions({ positions })).resolves.toEqual({
+        count: 2,
+      });
+      expect(prismaMock.tables.count).toHaveBeenCalledWith({
+        where: { id: { in: [3, 7] }, store_id: STORE_ID },
+      });
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(
+        prismaMock.tables.updateMany.mock.calls.map(([args]: any) => args),
+      ).toEqual([
+        {
+          where: { id: 3, store_id: STORE_ID },
+          data: { pos_x: 0, pos_y: 0, updated_at: expect.any(Date) },
+        },
+        {
+          where: { id: 7, store_id: STORE_ID },
+          data: { pos_x: 174, pos_y: 0, updated_at: expect.any(Date) },
+        },
+      ]);
+    });
+
+    it('writes nothing when a table belongs to another store', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(1);
+      await expect(
+        service.updatePositions({ positions }),
+      ).rejects.toBeInstanceOf(VendixHttpException);
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      expect(prismaMock.tables.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('aborts the transaction when a table disappears while saving', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(2);
+      prismaMock.tables.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+      await expect(
+        service.updatePositions({ positions }),
+      ).rejects.toBeInstanceOf(VendixHttpException);
     });
   });
 
