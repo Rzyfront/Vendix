@@ -18,6 +18,8 @@ export interface VendixWhatsappRuntime {
   enabled: boolean;
   /** Interruptor general de las consultas por el chat. */
   assistant_enabled: boolean;
+  /** Interruptor general de los cambios aprobados por el chat. */
+  approvals_enabled: boolean;
   /** Tiene todo lo necesario para enviar y recibir. */
   configured: boolean;
   app_secret: string | null;
@@ -36,6 +38,7 @@ export interface VendixWhatsappRuntime {
 const PLAIN_FIELDS = [
   'enabled',
   'assistant_enabled',
+  'approvals_enabled',
   'app_id',
   'waba_id',
   'phone_number_id',
@@ -67,6 +70,7 @@ export class VendixWhatsappConfigService {
     return {
       enabled: stored.enabled === true,
       assistant_enabled: stored.assistant_enabled === true,
+      approvals_enabled: stored.approvals_enabled === true,
       configured: Boolean(
         app_secret &&
           verify_token &&
@@ -94,6 +98,7 @@ export class VendixWhatsappConfigService {
     return {
       enabled: runtime.enabled,
       assistant_enabled: runtime.assistant_enabled,
+      approvals_enabled: runtime.approvals_enabled,
       configured: runtime.configured,
       app_id: stored.app_id ?? null,
       waba_id: runtime.waba_id,

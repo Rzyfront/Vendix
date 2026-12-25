@@ -14,9 +14,10 @@ export const TABLE_ACCOUNT_ORDER_SELECT = {
   users: { select: { first_name: true, last_name: true } },
   state: true,
   grand_total: true,
+  tip_amount: true,
   remaining_balance: true,
   payment_form: true,
-  payments: { select: { state: true, amount: true, withheld_amount: true } },
+  payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
   refunds: COMPLETED_REFUNDS_NET_SELECT,
   order_items: {
     where: { cancelled_at: null },

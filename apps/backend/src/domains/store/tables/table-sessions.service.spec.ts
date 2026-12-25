@@ -4041,6 +4041,24 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         expect((await viewWith([pay('pending', 50000)])).balance_due).toBe(50000);
       });
 
+      it('un cobro devuelto sin quitar productos se vuelve a cobrar en la mesa', async () => {
+        const charge = (id: number) => ({ id, state: 'succeeded', amount: 30000, withheld_amount: 0 });
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...findOneRow(),
+          order: {
+            ...findOneRow().order, grand_total: 100000, tip_amount: 0, payments: [charge(1), charge(2)],
+            refunds: [{
+              state: 'completed', amount: 30000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [],
+            }],
+          },
+        });
+        const order = (await service.findOne(83)).order as any;
+        expect(order.balance_due).toBe(70000);
+        expect(order.refunds).toBeUndefined();
+        const { select } = (prismaMock.table_sessions.findFirst as jest.Mock).mock.calls.at(-1)[0].include.order;
+        expect(select.refunds.where).toEqual({ state: 'completed' });
+      });
+
       it('QUI-1360: a crédito, el saldo por cobrar descuenta lo abonado en Cuentas por cobrar', async () => {
         (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
           ...findOneRow(),

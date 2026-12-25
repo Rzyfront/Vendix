@@ -90,7 +90,10 @@ function messageJob(message: Json, assistant: boolean): VendixWhatsappInboundJob
     str(record(message.button).text) ??
     str(record(interactive.button_reply).title) ??
     '';
-  const intent = readIntent(text);
+  // Un botón o una fila de este chat se lee por su identificador, no por su
+  // título: «Cancelar» un cambio no es la palabra CANCELAR.
+  const tapped = str(record(interactive.button_reply).id) ?? str(record(interactive.list_reply).id);
+  const intent: InboundIntent = tapped?.startsWith('wa:') ? { kind: 'other' } : readIntent(text);
   const input = assistant && intent.kind === 'other' ? readInput(message, text) : null;
   return [
     { type: 'message', message_id, from: { phone, meta_user_id }, intent, ...(input ? { input } : {}) },
