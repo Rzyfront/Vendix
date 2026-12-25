@@ -1,5 +1,4 @@
 import { Component, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import {
   ModalComponent,
   ButtonComponent,
@@ -17,6 +16,7 @@ import {
   PaymentPendingView,
   TablePaymentLeg,
 } from '../../interfaces/table.interface';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Restaurant Suite — table checkout / payment-confirmation modal.
@@ -127,7 +127,7 @@ export type TablePaymentMode = 'pos' | 'confirm';
   selector: 'app-table-payment-modal',
   standalone: true,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     ModalComponent,
     ButtonComponent,
     IconComponent,

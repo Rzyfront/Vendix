@@ -7,7 +7,6 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, map, of } from 'rxjs';
-import { DatePipe } from '@angular/common';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   ButtonComponent,
@@ -28,6 +27,8 @@ import {
   AssignableBankAccount,
 } from '../../interfaces/accounting.interface';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * E.2 (CP-POLLO-ARABE-727 / cross-ref QUI-728) — pagos sin asignar.
@@ -48,6 +49,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
   selector: 'vendix-unassigned-payments',
   standalone: true,
   imports: [
+    PanelDatePipe,
     ButtonComponent,
     IconComponent,
     StatsComponent,
@@ -57,7 +59,6 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
     SelectorComponent,
     PaginationComponent,
     CurrencyPipe,
-    DatePipe,
   ],
   template: `
     <div class="w-full">
@@ -195,7 +196,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
                           {{ payment.amount | currency: 0 }}
                         </span>
                         <span class="ml-2 text-[10px] text-text-secondary">
-                          {{ payment.paid_at | date: 'dd/MM/yyyy HH:mm' }}
+                          {{ payment.paid_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                         </span>
                       </div>
                     </div>
@@ -224,7 +225,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
                     </span>
                   </div>
                   <div class="col-span-2 text-sm text-gray-600 truncate">
-                    {{ payment.paid_at | date: 'dd/MM/yyyy HH:mm' }}
+                    {{ payment.paid_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                   </div>
                   <div class="col-span-2 text-sm text-gray-600 truncate">
                     {{ payment.payment_method_display || payment.payment_method || '—' }}
@@ -331,7 +332,7 @@ export class UnassignedPaymentsComponent {
   loading = signal(false);
   searchTerm = signal('');
   page = signal(1);
-  limit = signal(25);
+  limit = signal(initialPageSize(25));
   totalItems = signal(0);
 
   totalPages = computed(() =>

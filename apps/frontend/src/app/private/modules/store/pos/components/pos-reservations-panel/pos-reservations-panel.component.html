@@ -41,7 +41,7 @@
       <div class="timeline" role="list" aria-label="Línea de tiempo de reservas">
         @for (slot of timeSlots; track slot) {
           <div class="time-row" aria-hidden="true">
-            <span class="time-label">{{ slot }}</span>
+            <span class="time-label">{{ slot | panelClock }}</span>
             <div class="time-line"></div>
           </div>
         }

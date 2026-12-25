@@ -20,7 +20,7 @@ import {
   PrintAgent,
   PrintPrinter,
 } from '../../../../../../shared/services/vendix-print/vendix-print.models';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 
 const PAPER_WIDTHS = [80, 58];
 
@@ -143,7 +143,7 @@ export class PrintAgentCardComponent {
   protected readonly lastSeen = computed(() => {
     const at = this.agent().last_seen_at;
     const tz = this.timezone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return at ? `Última conexión: ${formatStoreDateTime(at, tz)}` : 'Aún no se ha conectado';
+    return at ? `Última conexión: ${formatPanelDateTime(at, tz)}` : 'Aún no se ha conectado';
   });
 
   protected readonly printers = computed(() =>

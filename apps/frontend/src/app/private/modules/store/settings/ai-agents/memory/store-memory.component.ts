@@ -13,7 +13,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { canConfigureAiAgents } from '../../../../../../core/guards/vexi-settings.guard';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   StoreMemoryItem,
   StoreMemoryLimits,
@@ -438,7 +438,7 @@ export class StoreMemoryComponent {
   }
 
   absoluteDate(iso: string): string {
-    return formatStoreDateTime(iso, this.timezone());
+    return formatPanelDateTime(iso, this.timezone());
   }
 
   relativeDate(iso: string): string {

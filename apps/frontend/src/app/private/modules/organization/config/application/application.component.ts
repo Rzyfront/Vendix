@@ -29,6 +29,7 @@ import {
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 type BrandingControlName =
   | 'name'
@@ -1184,11 +1185,11 @@ export class ApplicationComponent {
   }
 
   private formatTime(date: Date): string {
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-    }).format(date);
+    })).format(date);
   }
 
   private colorControl(value: string): FormControl<string> {

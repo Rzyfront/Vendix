@@ -30,6 +30,7 @@ import {
   type TaxExcelPreview,
   type TaxHistoryBatch,
 } from '../../services/product-taxes.service';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 const VIA_LABELS: Record<string, string> = {
   manual: 'A mano',
@@ -381,10 +382,10 @@ export class TaxExcelModalComponent {
     const date = new Date(value);
     return Number.isNaN(date.getTime())
       ? ''
-      : new Intl.DateTimeFormat('es-CO', {
+      : new Intl.DateTimeFormat('es-CO', panelHour({
           dateStyle: 'medium',
           timeStyle: 'short',
-        }).format(date);
+        })).format(date);
   }
 
   protected restart(): void {

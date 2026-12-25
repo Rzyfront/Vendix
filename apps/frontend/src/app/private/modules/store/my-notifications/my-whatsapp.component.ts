@@ -39,6 +39,8 @@ export class MyWhatsappComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
+  /** Quiet hours or pause of the person, saved in «Avisos a mi manera»; `null` = not known yet. */
+  readonly quietOn = input<boolean | null>(null);
   /** Inside another card: connect, state and disconnect, without the choice of notices. */
   readonly connectionOnly = input(false);
   /** A phone was connected or disconnected. */
@@ -54,8 +56,6 @@ export class MyWhatsappComponent {
   readonly formError = signal('');
   readonly code = signal<WhatsappLinkCode | null>(null);
   readonly qr = signal<string | null>(null);
-  /** Hours typed and not saved yet. */
-  private readonly hours = signal<{ start: string; end: string } | null>(null);
 
   /** The store sends notices. */
   readonly storeOn = computed(() => {
@@ -74,21 +74,12 @@ export class MyWhatsappComponent {
     const view = this.view();
     return !!view && !view.link && !view.pending && !view.waiting && !this.code() && !this.asking();
   });
-  protected readonly quiet = computed(() => this.view()?.link?.quiet_hours ?? null);
-  protected readonly shownHours = computed(
-    () => this.hours() ?? { start: this.quiet()?.start ?? '', end: this.quiet()?.end ?? '' },
+  /** «Enviar siempre» only means something in quiet hours or a pause. */
+  protected readonly silenced = computed(
+    () => this.quietOn() ?? this.view()?.link?.quiet_hours.enabled ?? false,
   );
-  protected readonly hoursChanged = computed(() => {
-    const typed = this.hours();
-    const saved = this.quiet();
-    return !!typed && !!saved && (typed.start !== saved.start || typed.end !== saved.end);
-  });
 
   private polling?: Subscription;
-
-  hasUnsavedChanges(): boolean {
-    return this.hoursChanged();
-  }
 
   constructor() {
     this.load();
@@ -177,7 +168,6 @@ export class MyWhatsappComponent {
     });
     if (!confirmed) return;
     this.run(this.api.unlink(), (view) => {
-      this.hours.set(null);
       this.view.set(view);
       this.connectionChange.emit();
     });
@@ -201,32 +191,6 @@ export class MyWhatsappComponent {
       }),
       this.api.setNotice(notice.key, change),
       (notices) => this.view.update((view) => view && { ...view, notices }),
-    );
-  }
-
-  setQuiet(enabled: boolean): void {
-    // The switch does not save hours still being typed.
-    this.hours.set(null);
-    this.saveQuiet(enabled);
-  }
-
-  setHour(edge: 'start' | 'end', value: string): void {
-    this.hours.set({ ...this.shownHours(), [edge]: value });
-  }
-
-  saveHours(): void {
-    this.saveQuiet(true);
-  }
-
-  private saveQuiet(enabled: boolean): void {
-    const quiet = { enabled, ...this.shownHours() };
-    this.optimistic(
-      (view) => ({ ...view, link: view.link && { ...view.link, quiet_hours: { ...view.link.quiet_hours, enabled } } }),
-      this.api.setQuietHours(quiet),
-      (view) => {
-        this.hours.set(null);
-        this.view.set(view);
-      },
     );
   }
 

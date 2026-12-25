@@ -11,11 +11,12 @@ import { BadgeComponent, BadgeVariant } from '../../../../shared/components/badg
 import { TooltipComponent } from '../../../../shared/components/tooltip/tooltip.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { arrivalActionLabel, industryAllowsArrival } from '../reservations/utils/booking-industry-actions.util';
+import { PanelClockPipe } from '../../../../shared/pipes/panel-clock.pipe';
 
 @Component({
   selector: 'app-consultations',
   standalone: true,
-  imports: [IconComponent, CardComponent, BadgeComponent, TooltipComponent],
+  imports: [PanelClockPipe, IconComponent, CardComponent, BadgeComponent, TooltipComponent],
   template: `
     <div class="p-4 sm:p-6">
       <!-- Header -->
@@ -100,7 +101,7 @@ import { arrivalActionLabel, industryAllowsArrival } from '../reservations/utils
               <div class="text-xs space-y-1" style="color: var(--color-text-muted)">
                 <div class="flex items-center gap-1">
                   <app-icon name="clock" [size]="12"></app-icon>
-                  {{ c.start_time.slice(0, 5) }} - {{ c.end_time.slice(0, 5) }}
+                  {{ c.start_time.slice(0, 5) | panelClock }} - {{ c.end_time.slice(0, 5) | panelClock }}
                 </div>
                 <div class="flex items-center gap-1">
                   <app-icon name="package" [size]="12"></app-icon>
@@ -179,7 +180,7 @@ import { arrivalActionLabel, industryAllowsArrival } from '../reservations/utils
               @for (c of consultations(); track c.id) {
                 <tr class="border-t" style="border-color: var(--color-border); background: var(--color-surface)">
                   <td class="px-4 py-3 whitespace-nowrap" style="color: var(--color-text)">
-                    {{ c.start_time.slice(0, 5) }}
+                    {{ c.start_time.slice(0, 5) | panelClock }}
                   </td>
                   <td class="px-4 py-3" style="color: var(--color-text)">
                     <div class="font-medium">{{ c.customer.first_name }} {{ c.customer.last_name }}</div>

@@ -13,6 +13,7 @@ import type {
 import { AiTierBadgeComponent, formatAiTokens } from './ai-tier-badge.component';
 import { ButtonComponent } from '../button/button.component';
 import { AiTopupModalComponent } from '../../../private/modules/store/subscription/components/ai-topup/ai-topup-modal.component';
+import { panelHour } from '../../utils/panel-reading.util';
 
 const WINDOW_LABELS: Record<AiPoolWindowView['key'], string> = {
   window: 'Últimas 5 horas',
@@ -159,12 +160,12 @@ export class AiPoolMeterComponent {
     if (!w.resets_at) return 'Empieza con tu próximo uso';
     const date = new Date(w.resets_at);
     if (Number.isNaN(date.getTime())) return '';
-    const when = date.toLocaleString('es-CO', {
+    const when = date.toLocaleString('es-CO', panelHour({
       day: 'numeric',
       month: 'short',
       hour: 'numeric',
       minute: '2-digit',
-    });
+    }));
     return `Se libera el ${when}`;
   }
 }

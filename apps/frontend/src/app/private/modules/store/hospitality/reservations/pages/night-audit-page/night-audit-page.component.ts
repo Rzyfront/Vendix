@@ -40,6 +40,7 @@ import { NightAuditView } from '../../interfaces/night-audit.interface';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
 import { ReservationDetailModalComponent } from '../../components/reservation-detail-modal/reservation-detail-modal.component';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 type AuditTab = 'pending_arrivals' | 'no_shows' | 'discrepancies';
 
@@ -791,7 +792,7 @@ export class HospitalityNightAuditPageComponent implements OnInit {
     // R-FORM-11 — "28 oct 2026, 8:26 p. m.", never "28/10/2026".
     if (!value) return '';
     const date = new Date(value);
-    const time = date.toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' });
+    const time = date.toLocaleTimeString('es-CO', panelHour({ hour: 'numeric', minute: '2-digit' }));
     return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}, ${time}`;
   }
 

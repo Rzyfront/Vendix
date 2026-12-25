@@ -4,6 +4,7 @@ import {
   IsBoolean,
   IsDateString,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -72,6 +73,14 @@ export class CreatePurchaseOrderSupportDocumentDto {
   @Type(() => InvoiceWithholdingInputDto)
   @ArrayMaxSize(20)
   withholdings?: InvoiceWithholdingInputDto[];
+
+  /** Mismo contrato que `CreateInvoiceDto.withholding_concept_ids`. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  withholding_concept_ids?: number[];
 
   @IsArray({ message: 'items debe ser un arreglo de líneas.' })
   @ArrayMaxSize(100, { message: 'El documento admite máximo 100 líneas.' })

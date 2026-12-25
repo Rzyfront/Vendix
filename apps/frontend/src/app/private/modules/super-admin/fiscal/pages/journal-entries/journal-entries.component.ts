@@ -57,6 +57,7 @@ import {
 } from '../../interfaces/superadmin-fiscal.interface';
 import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
 import { FiscalRequirementsService } from '../../../../../../shared/services/fiscal-requirements.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface JournalLineForm {
   account_code: FormControl<string>;
@@ -132,7 +133,7 @@ export class JournalEntriesComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 20,
+    limit: initialPageSize(20),
     total: 0,
     totalPages: 0,
   });

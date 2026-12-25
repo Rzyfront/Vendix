@@ -23,6 +23,7 @@ import {
   DocumentsLibraryApiService,
   libraryErrorMessage,
 } from '../../services/documents-library-api.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** "Buscar": files of every dossier by name, type, tags and the text read from them. */
 @Component({
@@ -133,7 +134,7 @@ export class DocumentsSearchPageComponent implements OnInit {
   private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = 20;
+  readonly limit = initialPageSize(20);
   readonly subjectOptions = [{ value: '', label: 'Todos' }, ...SUBJECT_TYPE_OPTIONS];
   readonly canManage = this.auth.isOwner() || this.auth.hasPermission('store:workflows:manage');
 

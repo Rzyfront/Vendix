@@ -116,49 +116,6 @@
               />
             </div>
             @if (!link.opted_out) {
-              <div class="flex flex-col gap-3 px-4 py-3">
-                <div class="flex items-center justify-between gap-4">
-                  <div class="min-w-0">
-                    <p class="text-sm font-medium text-text-primary">Horario sin mensajes</p>
-                    <p class="text-xs text-text-secondary">Los avisos te llegan juntos al terminar.</p>
-                  </div>
-                  <app-toggle
-                    ariaLabel="Horario sin mensajes"
-                    [checked]="link.quiet_hours.enabled"
-                    [disabled]="busy()"
-                    (toggled)="setQuiet($event)"
-                  />
-                </div>
-                @if (link.quiet_hours.enabled) {
-                  <div class="flex flex-wrap items-end gap-2">
-                    <app-input
-                      class="w-32"
-                      label="Desde"
-                      type="time"
-                      size="sm"
-                      [ngModel]="shownHours().start"
-                      (ngModelChange)="setHour('start', $event)"
-                    />
-                    <app-input
-                      class="w-32"
-                      label="Hasta"
-                      type="time"
-                      size="sm"
-                      [ngModel]="shownHours().end"
-                      (ngModelChange)="setHour('end', $event)"
-                    />
-                    @if (hoursChanged()) {
-                      <app-button
-                        size="sm"
-                        [disabled]="busy() || !shownHours().start || !shownHours().end"
-                        (clicked)="saveHours()"
-                      >
-                        Guardar
-                      </app-button>
-                    }
-                  </div>
-                }
-              </div>
               @if (storeOn()) {
                 @for (notice of v.notices; track notice.key) {
                   <div class="flex flex-col gap-2 px-4 py-3" data-testid="whatsapp-notice">
@@ -176,9 +133,9 @@
                         />
                       }
                     </div>
-                    @if (notice.enabled && link.quiet_hours.enabled) {
+                    @if (notice.enabled && (silenced() || notice.always)) {
                       <div class="flex items-center justify-between gap-4">
-                        <p class="text-xs text-text-secondary">Enviar siempre, también en el horario sin mensajes</p>
+                        <p class="text-xs text-text-secondary">Enviar siempre, también en el horario sin molestar y en pausa</p>
                         <app-toggle
                           [ariaLabel]="'Enviar siempre: ' + notice.label"
                           [checked]="notice.always"

@@ -38,6 +38,7 @@ import {
   PlatformTestAlertSeverity,
 } from '../../interfaces';
 import { MonitoringAlertsService, MonitoringService } from '../../services';
+import { initialPageSize, panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 const AUTO_REFRESH_MS = 30_000;
@@ -97,7 +98,7 @@ export function formatAlertDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' });
+  return date.toLocaleString('es-CO', panelHour({ dateStyle: 'short', timeStyle: 'short' }));
 }
 
 interface AlertRow extends PlatformAlertView {
@@ -336,7 +337,7 @@ export class MonitoringAlertsPage implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly route = inject(ActivatedRoute);
 
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
 
   readonly statusOptions = [
     { value: 'open', label: 'Abiertas' },
@@ -672,7 +673,7 @@ export class MonitoringAlertsPage implements OnInit {
       severity: severity === 'all' ? undefined : severity,
       search: this.search(),
       page: this.page(),
-      limit: PAGE_SIZE,
+      limit: this.pageSize,
     };
   }
 

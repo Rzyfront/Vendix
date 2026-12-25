@@ -17,11 +17,12 @@ import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pi
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { TableColumn, TableComponent } from '../../../../../../shared/components/table/table.component';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-layaway-detail-page',
   standalone: true,
-  imports: [RouterModule, IconComponent, FormsModule, ModalComponent, StatsComponent, StickyHeaderComponent, CardComponent, BadgeComponent, CurrencyPipe, TableComponent,
+  imports: [PanelDatePipe, RouterModule, IconComponent, FormsModule, ModalComponent, StatsComponent, StickyHeaderComponent, CardComponent, BadgeComponent, CurrencyPipe, TableComponent,
     DatePipe,
     NgClass,
   ],

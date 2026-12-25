@@ -127,7 +127,7 @@ import { TablesService } from '../../../restaurant-ops/tables/services/tables.se
 import { AddressPayload } from '../../../../../../shared/components';
 import {
   formatDateOnlyUTC,
-  formatStoreDateTime,
+  formatPanelDateTime,
 } from '../../../../../../shared/utils/date.util';
 import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
 import {
@@ -1515,6 +1515,9 @@ import { OrderWithholdingCertificateComponent } from '../../components/order-wit
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -1530,7 +1533,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
+  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -1614,7 +1617,7 @@ export class OrderDetailsPageComponent {
   readonly reviewDateLabel = computed(() => {
     const review = this.orderReview();
     return review
-      ? formatStoreDateTime(review.created_at, this.settingsFacade.timezone())
+      ? formatPanelDateTime(review.created_at, this.settingsFacade.timezone())
       : '';
   });
 
@@ -3568,7 +3571,7 @@ export class OrderDetailsPageComponent {
           i === events.length - 1
             ? ('current' as const)
             : ('completed' as const),
-        date: formatStoreDateTime(
+        date: formatPanelDateTime(
           evt.created_at,
           this.settingsFacade.timezone(),
         ),
@@ -4143,9 +4146,7 @@ export class OrderDetailsPageComponent {
       () => {
         const el = document.getElementById('splitAccountsAnchor');
         if (!el) return;
-        const reduceMotion =
-          window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ??
-          false;
+        const reduceMotion = prefersReducedMotion();
         el.scrollIntoView({
           behavior: reduceMotion ? 'auto' : 'smooth',
           block: 'start',
@@ -6627,8 +6628,7 @@ export class OrderDetailsPageComponent {
   focusGestionEnvio(): void {
     const el = document.getElementById('gestionEnvioAnchor');
     if (!el) return;
-    const reduceMotion =
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    const reduceMotion = prefersReducedMotion();
     el.scrollIntoView({
       behavior: reduceMotion ? 'auto' : 'smooth',
       block: 'start',
@@ -6772,11 +6772,11 @@ export class OrderDetailsPageComponent {
     return {
       orderId: order.id,
       orderNumber: order.order_number,
-      dateFormatted: this.formatDate(
-        !dispatchAt || Number.isNaN(dispatchAt.getTime())
-          ? new Date().toISOString()
-          : dispatchAt.toISOString(),
-      ),
+      // Va al tiquete: sin la hora de 12 o 24 de la persona (QUI-1395).
+      dateFormatted: (!dispatchAt || Number.isNaN(dispatchAt.getTime())
+        ? new Date()
+        : dispatchAt
+      ).toLocaleString(),
       storeName,
       customer: {
         name: customerName,
@@ -7237,7 +7237,7 @@ export class OrderDetailsPageComponent {
 
   formatDate(dateString: string | undefined): string {
     if (!dateString) return 'N/A';
-    return new Date(dateString).toLocaleString();
+    return new Date(dateString).toLocaleString(undefined, panelHour());
   }
 
   /** Booking date is a @db.Date: always read in UTC so it never shifts a day (S15). */
@@ -7347,7 +7347,7 @@ export class OrderDetailsPageComponent {
     return orderEventLabel(
       evt,
       (amount) => this.currencyService.format(amount),
-      (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+      (iso) => formatPanelDateTime(iso, this.settingsFacade.timezone()),
     );
   }
 
@@ -7359,7 +7359,7 @@ export class OrderDetailsPageComponent {
 
   /** QUI-1359 — fecha y hora en la zona horaria de la tienda. */
   storeDateTime(value: string): string {
-    return formatStoreDateTime(value, this.settingsFacade.timezone());
+    return formatPanelDateTime(value, this.settingsFacade.timezone());
   }
 
   /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
@@ -7376,7 +7376,7 @@ export class OrderDetailsPageComponent {
   getOrderEventChanges(evt: OrderEvent): OrderHistoryChangeView[] {
     return orderEventChanges(evt, {
       money: (amount) => this.currencyService.format(amount),
-      date: (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+      date: (iso) => formatPanelDateTime(iso, this.settingsFacade.timezone()),
     });
   }
 
@@ -8645,7 +8645,7 @@ export class OrderDetailsPageComponent {
       deliveryHint:
         delivery === 'delivered'
           ? item.delivered_at
-            ? `Entregado · ${new Date(item.delivered_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}`
+            ? `Entregado · ${new Date(item.delivered_at).toLocaleString('es-CO', panelHour({ dateStyle: 'medium', timeStyle: 'short' }))}`
             : 'Entregado'
           : delivery === 'deliverable'
             ? 'Marcar entregado'

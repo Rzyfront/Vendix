@@ -35,6 +35,7 @@ import {
   urlId,
   urlText,
 } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un cliente y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -197,7 +198,7 @@ export class CustomersComponent {
 
   // Pagination
   page = signal(this.restored.page);
-  limit = signal(10);
+  limit = signal(initialPageSize(10));
   totalItems = signal(0);
   private searchQuery = signal(this.initialSearch);
   private readonly locationFilter = signal<CustomerLocationFilter>(this.initialLocation);

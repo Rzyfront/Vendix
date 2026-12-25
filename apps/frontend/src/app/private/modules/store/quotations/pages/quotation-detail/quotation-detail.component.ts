@@ -26,6 +26,7 @@ import { ContractsService } from '../../../contracts/services/contracts.service'
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 const STATUS_LABELS: Record<QuotationStatus, string> = {
   draft: 'Borrador',
@@ -58,6 +59,7 @@ interface ContractEconomicLineDisplay {
   selector: 'app-quotation-detail',
   standalone: true,
   imports: [
+    PanelDatePipe,
     AppImageDirective,
     DatePipe,
     RouterLink,
@@ -347,7 +349,7 @@ interface ContractEconomicLineDisplay {
                 </div>
                 <div class="flex justify-between items-center">
                   <dt class="text-text-secondary">Creada</dt>
-                  <dd class="font-semibold text-gray-900">{{ quotation()!.created_at | date:'dd/MM/yyyy HH:mm' }}</dd>
+                  <dd class="font-semibold text-gray-900">{{ quotation()!.created_at | panelDate: 'dd/MM/yyyy HH:mm' }}</dd>
                 </div>
                 @if (quotation()!.created_by_user) {
                   <div class="flex justify-between items-center">

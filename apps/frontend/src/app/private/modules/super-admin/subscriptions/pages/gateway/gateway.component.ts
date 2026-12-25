@@ -6,7 +6,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { DatePipe } from '@angular/common';
 import {
   AbstractControl,
   FormBuilder,
@@ -38,6 +37,7 @@ import {
 } from '../../interfaces/platform-gateway.interface';
 import { GatewayAdminService } from '../../services/gateway-admin.service';
 import { environment } from '../../../../../../../environments/environment';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Reactive form shape for the Wompi platform-gateway configuration.
@@ -76,8 +76,8 @@ const confirmProductionValidator: ValidatorFn = (
   selector: 'app-gateway',
   standalone: true,
   imports: [
+    PanelDatePipe,
     ReactiveFormsModule,
-    DatePipe,
     StickyHeaderComponent,
     InputComponent,
     SelectorComponent,

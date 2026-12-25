@@ -23,6 +23,7 @@ import {
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DispatchRouteMonitorRow } from '../../interfaces/planilla.interface';
+import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
 
 // Custom-badge / cell colorMap: TableComponent + ItemListComponent resolve these
 // to INLINE styles, so values MUST be 7-char hex colors (Tailwind class strings
@@ -147,8 +148,8 @@ export class PlanillaMonitorComponent implements OnInit {
   readonly totalPages = signal(1);
   readonly totalItems = signal(0);
 
-  readonly limit = signal(20);
-  readonly limitOptions = [10, 20, 50, 100];
+  readonly limit = signal(initialPageSize(20));
+  readonly limitOptions = pageSizeOptions([10, 20, 50, 100], this.limit());
   readonly limitSelectorOptions: SelectorOption[] = this.limitOptions.map(
     (n) => ({ value: n, label: String(n) }),
   );

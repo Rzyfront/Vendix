@@ -38,7 +38,7 @@ import {
   VendorSupportFiscalTransmission,
 } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { downloadBlob } from '../../../../../../../shared/utils/download-blob.util';
 import { parseApiErrorAsync } from '../../../../../../../core/utils/parse-api-error';
 import { FiscalBillingAdminService } from '../../../../subscriptions/services/fiscal-billing-admin.service';
@@ -64,6 +64,7 @@ import {
   VendorSupportNoteAction,
 } from '../../components/vendor-support-document-detail-modal/vendor-support-document-detail-modal.component';
 import { VendorSupportDocumentFormModalComponent } from '../../components/vendor-support-document-form-modal/vendor-support-document-form-modal.component';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const outcomeLabel = (value: unknown): string =>
   FISCAL_OUTCOME_LABELS[value as VendorSupportFiscalOutcome] ?? '—';
@@ -129,14 +130,14 @@ export class PlatformSupportDocumentComponent {
   readonly retryingId = signal<number | null>(null);
   readonly isEnabled = signal(false);
   readonly selectedEnvironment = signal<SubscriptionFiscalEnvironment>('test');
-  readonly pagination = signal({ page: 1, limit: 20, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(20), total: 0, totalPages: 0 });
 
   readonly environmentOptions = ENVIRONMENT_OPTIONS;
 
   // ── Documentos ─────────────────────────────────────────────
   readonly documents = signal<VendorSupportDocument[]>([]);
   readonly loadingDocuments = signal(false);
-  readonly documentsPage = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly documentsPage = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
   readonly search = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly selected = signal<VendorSupportDocument | null>(null);
@@ -823,7 +824,7 @@ export class PlatformSupportDocumentComponent {
 
   private dateTime(value: unknown): string {
     return value
-      ? formatStoreDateTime(String(value), 'America/Bogota')
+      ? formatPanelDateTime(String(value), 'America/Bogota')
       : '—';
   }
 

@@ -31,7 +31,7 @@ import {
   TableNotePillComponent,
   ToastService,
 } from '../../../../../../../shared/components';
-import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime, formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
 import type { BadgeVariant } from '../../../../../../../shared/components/badge/badge.component';
 import { productionStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
 import { addDays, fullDate } from '../../../../scheduled-orders/utils/ymd.util';
@@ -58,6 +58,7 @@ import { ProductionDaySuppliesComponent } from '../production-day-supplies/produ
 import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
 import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
 import { rememberInHomePanel } from '../../../../dashboard/home-panels/home-panel-memory.service';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** One hour block of the vertical timeline. */
 interface HourGroup {
@@ -586,7 +587,7 @@ export class ProductionDayListComponent {
       const key = hour ?? NO_TIME_KEY;
       let group = byHour.get(key);
       if (!group) {
-        group = { key, label: hour ? `${hour}:00` : 'Sin hora', cards: [] };
+        group = { key, label: hour ? panelClock(`${hour}:00`) : 'Sin hora', cards: [] };
         byHour.set(key, group);
       }
       group.cards.push(card);
@@ -818,7 +819,7 @@ export class ProductionDayListComponent {
 
   cardTimeLabel(card: ProductionDayCard): string {
     if (!card.due_at) return 'Sin hora';
-    const time = formatStoreDateTime(card.due_at, this.tz(), {
+    const time = formatPanelDateTime(card.due_at, this.tz(), {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,

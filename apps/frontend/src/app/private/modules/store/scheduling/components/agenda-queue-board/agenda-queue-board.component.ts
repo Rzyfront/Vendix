@@ -19,6 +19,9 @@ import {
 } from '../../../../../../shared/components';
 import { ReservationsService } from '../../../reservations/services/reservations.service';
 import { QueueBoard, QueueBoardRow } from '../../../reservations/interfaces/reservation.interface';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 /**
  * Pestaña Cola de Agenda (agenda-unificada, Rafael 2026-11-24).
@@ -39,7 +42,7 @@ import { QueueBoard, QueueBoardRow } from '../../../reservations/interfaces/rese
 @Component({
   selector: 'app-agenda-queue-board',
   standalone: true,
-  imports: [CommonModule, IconComponent, SpinnerComponent],
+  imports: [PanelClockPipe, PanelDatePipe, CommonModule, IconComponent, SpinnerComponent],
   templateUrl: './agenda-queue-board.component.html',
   styleUrls: ['./agenda-queue-board.component.scss'],
 })
@@ -207,7 +210,7 @@ export class AgendaQueueBoardComponent implements OnInit, OnDestroy {
     if (row.minutes_to_start <= -5) return `Atrasado ${Math.abs(row.minutes_to_start)} min`;
     if (row.minutes_to_start <= 0) return 'Debe estar entrando';
     if (row.minutes_to_start < 60) return `En ${row.minutes_to_start} min`;
-    return `A las ${row.start_time.slice(0, 5)}`;
+    return `A las ${panelClock(row.start_time.slice(0, 5))}`;
   }
 
   statusLabel(row: QueueBoardRow): string {
