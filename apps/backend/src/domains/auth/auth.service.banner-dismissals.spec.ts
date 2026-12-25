@@ -58,6 +58,15 @@ describe('AuthService · decisiones sobre banners en la cuenta (QUI-1286)', () =
       expect(savedConfig()).toEqual({ theme: 'dark', banner_dismissals: stored });
     });
 
+    it('tampoco pisa el horario sin molestar ni la pausa (QUI-1395)', async () => {
+      const notice_silence = { quiet: null, paused_until: '2026-12-25T12:00:00.000Z' };
+      prisma.user_settings.findUnique.mockResolvedValue({ config: { theme: 'light', notice_silence } });
+
+      await service.updateSettings(7, { config: { theme: 'dark', notice_silence: { quiet: 'x' } } });
+
+      expect(savedConfig()).toEqual({ theme: 'dark', notice_silence });
+    });
+
     it('sin decisiones guardadas no inventa la llave', async () => {
       prisma.user_settings.findUnique.mockResolvedValue({ config: { theme: 'light' } });
 

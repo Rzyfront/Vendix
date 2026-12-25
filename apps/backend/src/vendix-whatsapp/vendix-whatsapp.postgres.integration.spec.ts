@@ -20,6 +20,8 @@ import {
   VENDIX_NOTICE_BLOCKED,
   VendixWhatsappNoticeChannel,
 } from '../domains/store/notifications/external/vendix-whatsapp-notice.channel';
+import { NoticeSilenceService } from '../domains/store/notifications/silence/notice-silence.service';
+import { HELD_BY_SILENCE } from '../domains/store/notifications/silence/notice-silence.util';
 import { VendixWhatsappContentService } from '../domains/store/notifications/vendix-whatsapp/vendix-whatsapp-content.service';
 import {
   HELD_BY_QUIET_HOURS,
@@ -131,6 +133,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     new VendixWhatsappAccessService(prisma, config),
     { enqueue: async () => undefined } as never,
   );
+  const silence = new NoticeSilenceService(prisma);
   const mine = new MyNotificationsService(
     prisma,
     {} as never,
@@ -153,6 +156,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     sender,
     usage,
     admins as never,
+    silence,
   );
 
   // ── «Enviar cada cierre» (QUI-1379) con su cola real; el contenido es un doble ──
@@ -184,6 +188,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     templates,
     sender,
     { get: () => job } as never,
+    silence,
   );
   const targets = new NoticeTargetsService(prisma, recipients, channel);
   const store_channel = { send: jest.fn(), status: async () => ({ state: 'not_connected', templates: [] }) };
@@ -783,6 +788,76 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
         variables: [expect.any(String), '2 pedidos nuevos'],
       });
       expect((await deliveries(laura)).every((d) => d.status === 'sent')).toBe(true);
+    });
+
+    // ── QUI-1395 · un solo horario para todos los canales ──
+    const now = () => new Date();
+    const always_quiet = { enabled: true, days: [0, 1, 2, 3, 4, 5, 6], start: '00:01', end: '00:00', applies_to: 'all' as const };
+    const devices = async () => (await silence.silentPeople(store, [laura], 'new_order', 'device', now())).size;
+    const wa_hours = () =>
+      db.platform_whatsapp_links.findFirst({
+        where: { user_id: laura, status: 'active' },
+        select: { quiet_enabled: true, quiet_start: true, quiet_end: true },
+      });
+
+    it('el horario que ya tenía en WhatsApp se ve en el ajuste nuevo y solo silencia ese canal', async () => {
+      await connect(laura, newPhone());
+      await links.setQuietHours(laura, { enabled: true, start: '00:01', end: '00:00' });
+      expect(await silence.view(laura, store)).toMatchObject({
+        quiet: { ...always_quiet, applies_to: 'whatsapp' },
+        paused_until: null,
+        timezone: 'America/Bogota',
+        whatsapp_connected: true,
+      });
+      expect(await devices()).toBe(0);
+      // Pausar y reanudar no le quita ese horario.
+      await silence.pause(laura, store, 'hour');
+      expect(await devices()).toBe(1);
+      await silence.pause(laura, store, null);
+      expect(await devices()).toBe(0);
+      expect((await silence.view(laura, store)).quiet).toMatchObject({ enabled: true, applies_to: 'whatsapp' });
+    });
+
+    it('guarda sin tocar el resto de su configuración ni a otra persona, y fábrica lo borra todo', async () => {
+      await connect(laura, newPhone());
+      const other = await createUser([store]);
+      const panel = { panel_ui: { STORE_ADMIN: { pos: true } } };
+      await db.user_settings.create({ data: { user_id: laura, config: panel } });
+      const config = async () =>
+        (await db.user_settings.findUnique({ where: { user_id: laura } })).config;
+
+      await silence.saveQuiet(laura, always_quiet);
+      expect(await config()).toEqual({ ...panel, notice_silence: { quiet: always_quiet, paused_until: null } });
+      expect(await wa_hours()).toEqual({ quiet_enabled: true, quiet_start: '00:01', quiet_end: '00:00' });
+      const people = await silence.silentPeople(store, [laura, other], 'new_order', 'device');
+      expect([...people.keys()]).toEqual([laura]);
+      // Un panel abierto desde antes sigue guardando por WhatsApp.
+      await silence.followWhatsappHours(laura, { enabled: true, start: '23:00', end: '05:00' });
+      expect((await silence.view(laura, store)).quiet).toEqual({ ...always_quiet, start: '23:00', end: '05:00' });
+
+      await silence.reset(laura);
+      expect(await config()).toEqual(panel);
+      expect((await wa_hours()).quiet_enabled).toBe(false);
+      expect((await silence.view(laura, store)).quiet.enabled).toBe(false);
+      expect(await code(silence.saveQuiet(laura, { ...always_quiet, end: '00:01' }))).toBe(
+        'VENDIX_WHATSAPP_QUIET_INVALID',
+      );
+    });
+
+    it('en pausa WhatsApp espera y, al reanudar, sale en el siguiente envío', async () => {
+      await connect(laura, newPhone());
+      await wants(laura);
+      await silence.pause(laura, store, 'tomorrow');
+      await announce((await createOrder()).id);
+      await dispatch();
+      expect(notices()).toHaveLength(0);
+      const [held] = await deliveries(laura);
+      expect(held).toMatchObject({ status: 'pending', attempts: 0, error: HELD_BY_SILENCE });
+      expect(held.next_attempt_at.getTime()).toBeGreaterThan(Date.now());
+
+      await silence.pause(laura, store, null);
+      await dispatch();
+      expect(notices()).toHaveLength(1);
     });
 
     it('sin confirmación de Meta no se repite; un rechazo temporal sí, y no gasta cupo', async () => {

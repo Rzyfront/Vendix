@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
-import { resolveTimezoneCascade } from '../../../../common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import {
   VendixWhatsappSendOutcome,
@@ -20,18 +19,21 @@ import {
   DELIVERY_MAX_ATTEMPTS,
 } from '../notification-deliveries.job';
 import { NotificationsService } from '../notifications.service';
-import { quietUntil } from './quiet-hours.util';
+import { NoticeSilenceService } from '../silence/notice-silence.service';
+import { HELD_BY_SILENCE } from '../silence/notice-silence.util';
 import { VendixWhatsappContentService } from './vendix-whatsapp-content.service';
 import { VendixWhatsappEligibilityService } from './vendix-whatsapp-eligibility.service';
 import { CASH_CLOSE_FLOW, VendixWhatsappNotice, digestText, noticeOfFlow } from './vendix-whatsapp-notices';
 
 /** Marca (`error`) de una fila que esperó el fin del horario sin mensajes. */
-export const HELD_BY_QUIET_HOURS = 'Horario sin mensajes';
+export const HELD_BY_QUIET_HOURS = HELD_BY_SILENCE;
 /** Marca de la diferencia de caja que espera saber si el cierre completo sale. */
 export const WAITING_FOR_CLOSE = 'Espera el cierre completo';
 const WAITING_FOR_CLOSE_MS = 2 * 60_000;
 /** Un aviso más viejo ya no informa: se descarta en vez de llegar tarde. */
 export const DELIVERY_MAX_AGE_MS = 24 * 3_600_000;
+/** El que esperó por el silencio de la persona puede sumar horario y pausa. */
+export const HELD_MAX_AGE_MS = 2 * DELIVERY_MAX_AGE_MS;
 
 interface ClaimedRow {
   id: number;
@@ -75,6 +77,7 @@ export class VendixWhatsappDeliveriesJob {
     private readonly sender: VendixWhatsappSenderService,
     private readonly usage: VendixWhatsappUsageService,
     private readonly notifications: NotificationsService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -174,18 +177,15 @@ export class VendixWhatsappDeliveriesJob {
     const payload = parsePayload(row.payload);
     const notice = noticeOfFlow(payload.flow_key);
     if (!notice || !payload.flow_key) return this.skip(row, 'Aviso desconocido');
-    if (now.getTime() - row.created_at.getTime() > DELIVERY_MAX_AGE_MS) {
+    const max_age = row.error === HELD_BY_QUIET_HOURS ? HELD_MAX_AGE_MS : DELIVERY_MAX_AGE_MS;
+    if (now.getTime() - row.created_at.getTime() > max_age) {
       return this.skip(row, 'El aviso es de hace más de un día');
     }
     // Apagado = se cancela; al encender de nuevo no llegan avisos viejos.
     if (!(await this.stores.isOn(row.store_id))) return this.skip(row, 'Canal apagado');
     const eligible = await this.eligibility.check(row.store_id, row.user_id, notice, payload.flow_key);
     if (!eligible.ok) return this.skip(row, eligible.reason);
-    const store = await this.prisma.stores.findUnique({
-      where: { id: row.store_id },
-      select: { timezone: true },
-    });
-    const until = quietUntil(eligible.link, resolveTimezoneCascade(store?.timezone), now);
+    const until = await this.silence.whatsappSilentUntil(row.store_id, eligible.link, now);
     // «Enviar siempre» en su horario sin mensajes sale ya: el cierre espera al final.
     const urgent = eligible.always && until !== null;
     const close =

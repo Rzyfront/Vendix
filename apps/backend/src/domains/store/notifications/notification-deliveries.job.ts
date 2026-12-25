@@ -12,6 +12,8 @@ import {
   NotificationFlowPolicyService,
 } from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
+import { NoticeSilenceService } from './silence/notice-silence.service';
+import { HELD_BY_SILENCE } from './silence/notice-silence.util';
 import {
   DELIVERY_BACKOFF_MINUTES,
   DELIVERY_BATCH,
@@ -45,11 +47,16 @@ export interface DeliverySummary {
   claimed: number;
   sent: number;
   skipped: number;
+  /** Esperan el fin del horario sin molestar o de la pausa (QUI-1395). */
+  held: number;
   retried: number;
   failed: number;
 }
 
-type DeliveryOutcome = { status: 'sent' } | { status: 'skipped'; reason: string };
+type DeliveryOutcome =
+  | { status: 'sent' }
+  | { status: 'skipped'; reason: string }
+  | { status: 'held'; until: Date };
 
 /**
  * Entrega el correo de los avisos personales encolados por
@@ -67,6 +74,9 @@ type DeliveryOutcome = { status: 'sent' } | { status: 'skipped'; reason: string 
  * maestro de tienda no lo apagó. Si algo falla, la fila queda `skipped` con
  * el motivo, sin enviar. El correo sale con la plantilla que la tienda eligió
  * para el flujo o, sin ella, con el correo por defecto.
+ *
+ * En el horario sin molestar o la pausa de la persona, el correo espera y sale
+ * al terminar (QUI-1395): con la campana del flujo apagada es su único rastro.
  */
 @Injectable()
 export class NotificationDeliveriesJob {
@@ -79,6 +89,7 @@ export class NotificationDeliveriesJob {
     private readonly preferences: NotificationPreferencesService,
     private readonly email_service: NotificationEmailService,
     private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -106,7 +117,7 @@ export class NotificationDeliveriesJob {
     let processed = 0;
     for (;;) {
       const summary = await this.dispatchBatch();
-      processed += summary.sent + summary.skipped + summary.retried + summary.failed;
+      processed += summary.sent + summary.skipped + summary.held + summary.retried + summary.failed;
       if (summary.claimed === 0 || clock() - startedAt >= budgetMs) break;
     }
     return processed;
@@ -122,6 +133,7 @@ export class NotificationDeliveriesJob {
       claimed: rows.length,
       sent: 0,
       skipped: 0,
+      held: 0,
       retried: 0,
       failed: buried,
     };
@@ -132,7 +144,7 @@ export class NotificationDeliveriesJob {
     const templates = new Map<string, Promise<number | null>>();
     for (const row of rows) {
       try {
-        const outcome = await this.deliver(row, masters, flows, templates);
+        const outcome = await this.deliver(row, now, masters, flows, templates);
         await this.finish(row, outcome);
         summary[outcome.status]++;
       } catch (error) {
@@ -186,6 +198,7 @@ export class NotificationDeliveriesJob {
 
   private async deliver(
     row: ClaimedDelivery,
+    now: Date,
     masters: Map<number, Promise<boolean>>,
     flows: Map<string, Promise<EffectiveNotificationFlow>> = new Map(),
     templates: Map<string, Promise<number | null>> = new Map(),
@@ -205,6 +218,9 @@ export class NotificationDeliveriesJob {
         return { status: 'skipped', reason: 'E-mail preference is off' };
       }
     }
+    const silent = await this.silence.silentPeople(row.store_id, [row.user_id], row.type, 'email', now);
+    const until = silent.get(row.user_id);
+    if (until) return { status: 'held', until };
     const payload = parsePayload(row.payload);
     const by_key = !!payload.flow_key && !!getNotificationFlow(payload.flow_key);
     const flow_id = `${row.store_id}|${by_key ? `flow:${payload.flow_key}` : `type:${row.type}`}`;
@@ -262,6 +278,14 @@ export class NotificationDeliveriesJob {
 
   private async finish(row: ClaimedDelivery, outcome: DeliveryOutcome): Promise<void> {
     const now = new Date();
+    if (outcome.status === 'held') {
+      // Esperar no gasta un intento.
+      await this.global_prisma.notification_deliveries.updateMany({
+        where: { id: row.id, status: 'pending' },
+        data: { next_attempt_at: outcome.until, error: HELD_BY_SILENCE, attempts: { decrement: 1 } },
+      });
+      return;
+    }
     await this.global_prisma.notification_deliveries.updateMany({
       where: { id: row.id, status: 'pending' },
       data:

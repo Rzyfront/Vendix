@@ -9,6 +9,7 @@ import {
   NotificationDeliveriesJob,
   ClaimedDelivery,
 } from './notification-deliveries.job';
+import { HELD_BY_SILENCE } from './silence/notice-silence.util';
 import { NotificationRecipient } from './notification-recipients.service';
 
 const NOW = new Date('2026-12-28T10:00:00Z');
@@ -43,6 +44,8 @@ function build(opts: {
   /** Correo del flujo en la tienda (default: encendido, como hoy). */
   hubEmail?: boolean;
   templateId?: number | null;
+  /** Fin del horario sin molestar o de la pausa (QUI-1395). */
+  silentUntil?: Date;
 } = {}) {
   const updateMany = jest.fn().mockImplementation(({ where }) =>
     Promise.resolve({ count: where.attempts ? opts.buried ?? 0 : 1 }),
@@ -72,12 +75,16 @@ function build(opts: {
     .fn()
     .mockImplementation((_s, type: string) => Promise.resolve(flowFor(type)));
 
+  const silentPeople = jest
+    .fn()
+    .mockResolvedValue(new Map(opts.silentUntil ? [[5, opts.silentUntil]] : []));
   const job = new NotificationDeliveriesJob(
     prisma,
     { classify } as any,
     { resolveForUsers } as any,
     { send, isStoreEmailEnabled, resolveFlowTemplateId } as any,
     { resolveFlow, resolveEmission } as any,
+    { silentPeople } as any,
   );
   return {
     job,
@@ -90,6 +97,7 @@ function build(opts: {
     resolveEmission,
     isStoreEmailEnabled,
     resolveFlowTemplateId,
+    silentPeople,
   };
 }
 
@@ -120,6 +128,20 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       data: { status: 'sent', sent_at: expect.any(Date), error: null },
     });
     expect(summary).toMatchObject({ claimed: 1, sent: 1, retried: 0, failed: 0 });
+  });
+
+  it('en silencio espera hasta el final, sin gastar intento ni enviar', async () => {
+    const until = new Date('2026-12-28T12:00:00Z');
+    const { job, send, updateMany, silentPeople } = build({ silentUntil: until });
+    const summary = await job.dispatchBatch(20, NOW);
+
+    expect(silentPeople).toHaveBeenCalledWith(STORE_ID, [5], 'crm_task_assigned', 'email', NOW);
+    expect(send).not.toHaveBeenCalled();
+    expect(finishCall(updateMany)).toEqual({
+      where: { id: 1, status: 'pending' },
+      data: { next_attempt_at: until, error: HELD_BY_SILENCE, attempts: { decrement: 1 } },
+    });
+    expect(summary).toMatchObject({ claimed: 1, sent: 0, held: 1, skipped: 0 });
   });
 
   it('lee el maestro de correo de la tienda una vez por lote, no por fila', async () => {

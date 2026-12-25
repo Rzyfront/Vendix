@@ -4,6 +4,7 @@ import {
   BannerDismissalRecord,
   mergeBannerDismissals,
 } from './utils/banner-dismissals.util';
+import { NOTICE_SILENCE_CONFIG_KEY } from '../store/notifications/silence/notice-silence.util';
 import {
   Injectable,
   Logger,
@@ -641,25 +642,25 @@ export class AuthService {
   async updateSettings(userId: number, updateSettingsDto: any) {
     const { config } = updateSettingsDto;
 
-    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`.
-    // El cliente manda aquí su `config` completo, que puede venir viejo de otra
-    // sesión: se ignora esa llave y se conserva la del servidor.
+    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`
+    // y `notice_silence` (QUI-1395) solo `/auth/settings/notices`. El cliente
+    // manda aquí su `config` completo, que puede venir viejo de otra sesión: se
+    // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
     if (config && typeof config === 'object' && !Array.isArray(config)) {
       const existing = await this.prismaService.user_settings.findUnique({
         where: { user_id: userId },
         select: { config: true },
       });
-      const stored =
+      const stored: Record<string, any> =
         existing?.config && typeof existing.config === 'object'
-          ? (existing.config as Record<string, any>)[BANNER_DISMISSALS_CONFIG_KEY]
-          : undefined;
-      const { [BANNER_DISMISSALS_CONFIG_KEY]: _ignored, ...rest } = config as Record<
-        string,
-        any
-      >;
-      nextConfig =
-        stored === undefined ? rest : { ...rest, [BANNER_DISMISSALS_CONFIG_KEY]: stored };
+          ? (existing.config as Record<string, any>)
+          : {};
+      nextConfig = { ...config };
+      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, NOTICE_SILENCE_CONFIG_KEY]) {
+        delete nextConfig[key];
+        if (stored[key] !== undefined) nextConfig[key] = stored[key];
+      }
     }
 
     return this.prismaService.user_settings.upsert({
