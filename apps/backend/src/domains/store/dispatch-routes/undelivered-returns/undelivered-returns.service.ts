@@ -8,14 +8,13 @@ import type { ReturnReplacementView } from '../../dispatch-notes/utils/return-re
 import { CreditNotesService } from '../../invoicing/credit-notes/credit-notes.service';
 import {
   OPEN_RETURN_NOTE_WHERE,
-  hasFreeReplacement,
-  manualUnitsByLine,
   takeUnits,
   type UndeliveredReturn,
 } from '../../invoicing/credit-notes/undelivered-return.util';
 import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { getSettledOrderAmount } from '../../payments/services/payment-validator.service';
+import { replacedUnits } from '../utils/route-returned-units.util';
 import { creditPaidAmount } from '../../payments/utils/order-balance-sync.util';
 import {
   REFUND_OF_ORDER_SELECT,
@@ -63,7 +62,6 @@ export interface UndeliveredReturnView {
 
 const WAITING_DIAN = 'La nota crédito se puede hacer cuando la DIAN acepte la factura.';
 const NO_PREVIEW = 'No se pudo preparar la nota crédito. Hazla desde la factura.';
-/** La reposición ya está en manos del cliente. */
 const DELIVERED_NOTE = ['delivered', 'invoiced'];
 const DELIVERED_ORDER = ['delivered', 'finished'];
 
@@ -112,6 +110,10 @@ export class UndeliveredReturnsService {
       throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_001);
     }
 
+    // Lo que se decide es lo que queda sin reponer: una reposición a la vista no estorba.
+    const has_replacement = !!(
+      view.replacement?.replacement ?? view.replacement?.replacement_order
+    );
     await this.prisma.$transaction(async (tx) => {
       // El mismo bloqueo que usan la nota crédito y la reposición.
       await tx.$queryRaw`
@@ -123,7 +125,8 @@ export class UndeliveredReturnsService {
         where: { return_dispatch_note_id: return_id, credit_note: { is: OPEN_RETURN_NOTE_WHERE } },
         select: { id: true },
       });
-      if (noted || (await hasFreeReplacement(tx, store_id, { id: return_id, uncollected: false }))) {
+      const replaced = await replacedUnits(tx, store_id, [{ return_dispatch_note: { id: return_id } }]);
+      if (noted || (!has_replacement && replaced.has(return_id))) {
         throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_001);
       }
       if (decision === 'later') {
@@ -193,7 +196,7 @@ export class UndeliveredReturnsService {
       (row) =>
         row.credit_note ||
         row.other_note ||
-        row.replaced ||
+        row.replaced_items ||
         row.proposal ||
         row.manual_notes?.length,
     );
@@ -282,7 +285,7 @@ export class UndeliveredReturnsService {
               note_id: note?.id ?? null,
               total,
               debt_applied,
-              items: withoutManual(row),
+              items: row.open_items ?? row.items,
             })),
         ],
       );
@@ -326,7 +329,7 @@ export class UndeliveredReturnsService {
         };
         const note = row.credit_note ?? row.other_note ?? (row.proposal ? null : manual.at(-1)?.note) ?? null;
         const replacement =
-          (note && !row.replaced) || row.uncollected
+          (note && !row.replaced_items) || row.uncollected
             ? null
             : await this.replacements.describe({
                 id: row.id,
@@ -334,7 +337,10 @@ export class UndeliveredReturnsService {
                 reason: null,
                 related_dispatch_id: null,
               });
-        const status = statusOf(row, replacement, amounts.refund_due);
+        const status = statusOf(row, replacement, {
+          refund_due: amounts.refund_due,
+          is_refunded: !!refunded.get(row.id)?.is_whole,
+        });
         if (!status) continue;
 
         const own_note = noteOf(row);
@@ -362,14 +368,15 @@ export class UndeliveredReturnsService {
           },
           replacement,
           // La nota descuenta lo que falta, que puede ser menos de lo que volvió.
-          items: preview
-            ? preview.lines.map((line) => ({
-                product_name: line.description,
-                quantity: line.quantity,
-              }))
-            : row.replaced
-              ? owedItems(row, replacement)
-              : row.items,
+          items:
+            status === 'replacement_open'
+              ? namesOf(row.replaced_items ?? [])
+              : preview
+                ? preview.lines.map((line) => ({
+                    product_name: line.description,
+                    quantity: line.quantity,
+                  }))
+                : unreplacedItems(row),
           tax_amount: preview?.tax_amount ?? null,
           total_amount: total,
           ...amounts,
@@ -380,11 +387,13 @@ export class UndeliveredReturnsService {
             !note &&
             !row.replaced &&
             !!replacement?.destinations.standalone.available,
-          replace_items: replacement?.owed_units?.some(
-            (quantity, index) => quantity < (row.items[index]?.quantity ?? 0),
-          )
-            ? owedItems(row, replacement)
-            : null,
+          replace_items:
+            !row.replaced_items &&
+            replacement?.owed_units?.some(
+              (quantity, index) => quantity < (row.items[index]?.quantity ?? 0),
+            )
+              ? owedItems(row, replacement)
+              : null,
         });
       }
     }
@@ -414,13 +423,21 @@ function noteOf(row: UndeliveredReturn) {
   return is_manual ? null : row.other_note;
 }
 
-/** Lo que volvió, sin las unidades que ya lleva una nota hecha a mano. */
-function withoutManual(row: UndeliveredReturn): UndeliveredReturn['items'] {
-  const taken = manualUnitsByLine((row.manual_notes ?? []).flatMap((part) => part.items));
-  return row.items.map((item) => ({
-    ...item,
-    quantity: takeUnits(taken, item.order_item_id, item.quantity),
-  }));
+const namesOf = (items: UndeliveredReturn['items']) =>
+  items.map(({ product_name, quantity }) => ({ product_name, quantity }));
+
+/** Lo que volvió, sin lo que se repuso. */
+function unreplacedItems(row: UndeliveredReturn) {
+  const sent = new Map<number | null, number>();
+  for (const item of row.replaced_items ?? []) {
+    sent.set(item.order_item_id, (sent.get(item.order_item_id) ?? 0) + item.quantity);
+  }
+  return namesOf(
+    row.items.map((item) => ({
+      ...item,
+      quantity: takeUnits(sent, item.order_item_id, item.quantity),
+    })),
+  ).filter((item) => item.quantity > 0);
 }
 
 /** Lo que falta reponer: sin las unidades ya reembolsadas o descontadas con una nota. */
@@ -436,22 +453,30 @@ function owedItems(row: UndeliveredReturn, replacement: ReturnReplacementView | 
 function statusOf(
   row: UndeliveredReturn,
   replacement: ReturnReplacementView | null,
-  refund_due: number,
+  { refund_due, is_refunded }: { refund_due: number; is_refunded: boolean },
 ): UndeliveredReturnStatus | null {
+  const is_replacing = !!row.replaced_items && !isDelivered(replacement);
   if (row.credit_note) {
     if (row.credit_note.status !== 'accepted') return 'note_open';
-    return refund_due > 0 ? 'refund_due' : null;
+    if (refund_due > 0) return 'refund_due';
+    return is_replacing ? 'replacement_open' : null;
   }
   // Hecha por otro camino: lleva estas unidades aunque la DIAN no la acepte aún.
   if (row.other_note) return 'note_open';
   // Aceptadas las notas a mano, puede faltar devolver el dinero de esas unidades.
   const settled = refund_due > 0 && row.manual_notes?.length ? 'refund_due' : null;
-  if (row.replaced) {
-    const delivered = replacement?.replacement
-      ? DELIVERED_NOTE.includes(replacement.replacement.status ?? '')
-      : DELIVERED_ORDER.includes(replacement?.replacement_order?.state ?? '');
-    return delivered ? settled : 'replacement_open';
-  }
+  // Si lo que falta ya se reembolsó, su nota puede esperar a que llegue la reposición.
+  if (is_replacing && (!row.proposal || is_refunded)) return 'replacement_open';
   if (!row.proposal) return settled;
-  return row.decision === 'replacement' ? 'replacement_pending' : 'pending';
+  // Con una reposición, la decisión de reponer ya se cumplió: lo que queda es otra cosa.
+  return row.decision === 'replacement' && !row.replaced_items
+    ? 'replacement_pending'
+    : 'pending';
+}
+
+/** La reposición ya está en manos del cliente. */
+function isDelivered(replacement: ReturnReplacementView | null): boolean {
+  return replacement?.replacement
+    ? DELIVERED_NOTE.includes(replacement.replacement.status ?? '')
+    : DELIVERED_ORDER.includes(replacement?.replacement_order?.state ?? '');
 }
