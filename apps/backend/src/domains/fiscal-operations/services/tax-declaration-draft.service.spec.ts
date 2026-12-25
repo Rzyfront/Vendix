@@ -919,7 +919,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     };
     type RefundInput = {
       date: string; tax: number; base?: number; items?: any[]; created?: string;
-      state?: string; shipping?: number; amount?: number;
+      state?: string; shipping?: number; amount?: number; unbooked?: number;
     };
 
     /** Borrador del bimestre que termina en `period_month` para una sola venta y sus devoluciones. */
@@ -939,6 +939,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         processed_at: (refund.state ?? 'completed') === 'completed' ? new Date(refund.date) : null,
         tax_refund: refund.tax, subtotal_refund: refund.base ?? refund.tax / 0.19, refund_items: refund.items ?? [],
         shipping_refund: refund.shipping ?? 0,
+        gateway_response: refund.unbooked ? { unbooked_amount: refund.unbooked } : null,
         amount: refund.amount ?? (refund.base ?? refund.tax / 0.19) + refund.tax + (refund.shipping ?? 0),
       }));
       prisma.orders.findMany.mockImplementation(async ({ where, select }: any) =>
@@ -989,6 +990,14 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       const preview = await draft(sale('refunded', '2025-12-20'), [{ date: '2026-02-12', tax: 19000 }]);
       expect(preview.totals.generated_tax_amount).toBe(-19000);
       expect(taxes(preview)).toEqual([['refund', -19000]]);
+    });
+
+    it('QUI-1397: el dinero de más que se devolvió no baja la base del IVA', async () => {
+      // Venta de 100.000 + IVA pagada con 124.000: el subtotal devuelto trae los 5.000 de más.
+      const preview = await draft(sale('refunded', '2025-12-20'), [
+        { date: '2026-02-12', tax: 19000, base: 105000, unbooked: 5000 },
+      ]);
+      expect(preview.lines.map((line: any) => [line.base_amount, line.tax_amount])).toEqual([[-100000, -19000]]);
     });
 
     it('una devolución parcial del mismo período resta solo su parte', async () => {

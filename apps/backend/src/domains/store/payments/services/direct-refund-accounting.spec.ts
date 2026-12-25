@@ -66,6 +66,7 @@ const CODES: Record<string, string> = {
   'refund.completed.vat_payable': '240802',
   'refund.completed.shipping_income_reversal': '414505',
   'refund.completed.original_payment': '111005',
+  'refund.completed.bank_transfer': '111005',
   'withholding.suffered.retefuente_receivable': '135515',
 };
 /** Cuentas de la prueba: banco (caja o banco), venta neta, impuesto, envío, propina, cartera. */
@@ -394,7 +395,7 @@ function build(sold: Sale = SIMPLE) {
       await settled();
       return result;
     },
-    resolve: async (state: 'completed' | 'failed', id = 900) => {
+    resolve: async (state: 'completed' | 'failed', id = 900, channel = RefundPayoutChannel.GATEWAY) => {
       list('refunds').forEach((row) => {
         if (row.gateway_response?.late_void_until) {
           row.gateway_response = {
@@ -404,7 +405,7 @@ function build(sold: Sale = SIMPLE) {
       });
       const result = await flow.manuallyResolveRefund(
         ORDER, id, state, 'Revisado', 3,
-        ...(state === 'completed' ? ['COMP-1', RefundPayoutChannel.GATEWAY] as const : []),
+        ...(state === 'completed' ? ['COMP-1', channel] as const : []),
       ).catch((error) => error);
       await settled();
       return result;
@@ -748,6 +749,10 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     Object.assign(h.rows('payments')[0], { amount: 124000, gateway_response: { overpaid_amount: 5000 } });
     await h.direct();
     expect(h.balance('refund.completed')).toEqual({ banco: -119000, venta: 100000, iva: 19000 });
+    // El subtotal trae los 5.000; con esta marca, reportes e IVA los descuentan.
+    expect(h.rows('refunds')[0]).toMatchObject({
+      subtotal_refund: 105000, tax_refund: 19000, gateway_response: { unbooked_amount: 5000 },
+    });
   });
 
   it('el sobrante de un crédito, que tiene su propio asiento, no va en este', async () => {
@@ -804,6 +809,19 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
       expect(h.balance('refund.completed').banco).toBe(-20000);
       await h.pay(20000);
       expect(h.balance()).toEqual(once);
+    }
+  });
+
+  it('cerrada a mano por transferencia: el asiento lo dice, también si vuelve a cartera', async () => {
+    for (const invoiced of [false, true]) {
+      const h = build();
+      if (invoiced) h.invoice();
+      await h.charge();
+      h.answer.status = 'pending';
+      await h.direct(20000);
+      await h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER);
+      const payout = h.entries()[0].accounting_entry_lines.find((line: Row) => line.credit_amount > 0);
+      expect(payout).toMatchObject({ description: 'Transferencia bancaria al cliente', credit_amount: 20000 });
     }
   });
 
