@@ -759,7 +759,7 @@ const DETAILS: Record<string, Detail> = {
   // Un producto tiene una sola marca: la que tiene hoy es la que pierde.
   assign_products_to_brand: async ({ product_ids }, { db }) => {
     const wanted = ids(product_ids);
-    const found = await db.products.findMany({
+    const found: { id: number; name: string; brands: { name: string } | null }[] = await db.products.findMany({
       where: { id: { in: wanted } },
       select: { id: true, name: true, brands: { select: { name: true } } },
     });
