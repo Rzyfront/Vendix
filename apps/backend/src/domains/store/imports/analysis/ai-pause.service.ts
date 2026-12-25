@@ -36,6 +36,7 @@ import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import { hasRegisteredAiConsent } from './ai-consent';
+import { ImportRereadRescueService } from './import-reread-rescue.service';
 import { IMPORT_AI_FINAL_SOURCE_FAILURES } from './import-ai-lane-reader';
 import {
   IMPORT_AI_READING_FAILED_MESSAGE,
@@ -449,6 +450,8 @@ export class AiPauseService implements ImportAiReadPause {
     @Optional() private readonly subscription?: SubscriptionAccessService,
     /** u5-21: the author's open screen hears what the sweep decided. */
     @Optional() private readonly progress?: ImportProgressPublisher,
+    /** u4-06: a reread nobody finishes goes back to its preview. */
+    @Optional() private readonly rereads?: ImportRereadRescueService,
   ) {}
 
   // ─── Pause (the reader's port) ────────────────────────────────────────────
@@ -899,6 +902,9 @@ export class AiPauseService implements ImportAiReadPause {
    * 5. A pass of the fast lane, with or without AI: queued again once; if the
    *    recovered one dies too, `failed/analysis_infra`.
    *
+   * A reread (u4-06) is none of these: without a job it goes back to its
+   * preview ({@link recoverReread}) and is not counted here.
+   *
    * Every change closes the running stage and reaches the author's open
    * screen. When BullMQ cannot be read nothing is decided. Each run is
    * handled in `runIsolated` with ITS store.
@@ -939,6 +945,7 @@ export class AiPauseService implements ImportAiReadPause {
     cutoff: Date,
     now: Date,
   ): Promise<'queued' | 'asked' | 'failed' | null> {
+    if (await this.recoverReread(run, cutoff)) return null;
     const consent = hasRegisteredAiConsent(run.ai_consent) ? run.ai_consent : null;
     const resumed = consent !== null && resumeMarkOf(run) !== null;
     const jobs = await this.dispatcher.jobsOf({ ...run, accepted_at: consent?.accepted_at ?? null, resumed });
@@ -1039,6 +1046,19 @@ export class AiPauseService implements ImportAiReadPause {
       ai_resume_job_id: null,
       stage_progress: json(markRunningWaiting(stagesOf(run))),
     });
+  }
+
+  /**
+   * «Volver a leer páginas» (u4-06): `true` when the run is in a reread, which
+   * is never one of the cases above, whatever its `ai_consent` says. Without a
+   * job of its own it is rescued.
+   */
+  private async recoverReread(run: PauseRunRow, cutoff: Date): Promise<boolean> {
+    const accepted_at = await this.rereads?.acceptanceOf(run);
+    if (!accepted_at) return false;
+    if (await this.dispatcher.hasLiveReread({ ...run, accepted_at })) return true;
+    if (await this.rereads?.rescue(run, { accepted_at, cutoff })) await this.tell(run);
+    return true;
   }
 
   /** Compare-and-set out of `analyzing`; with `cutoff`, only if the run is still silent. */

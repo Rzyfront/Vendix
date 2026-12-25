@@ -5,6 +5,7 @@ import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { isRereadablePage } from '../extract/document/reread-pages';
 import { EXPENSE_DOCUMENT_ERASED_MESSAGE, ExpensesImportTarget } from '../adapters/expenses/expenses.import-target';
 import { anonymousImportColumnMap } from '../cleanup/import-retention.service';
 import { ImportSplitService } from '../split/import-split.service';
@@ -1274,6 +1275,67 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       422,
       'IMPORT_AI_RANGE_INVALID',
     );
+  });
+
+  it('u4-06: una página excluida queda marcada como excluida aunque se hubiera leído, y su compañera de lote sigue fallida', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+      source: {
+        format_class: 'pdf',
+        pages_total: 4,
+        pages_failed_ai: [{ page: 4, code: 'timeout' }],
+        ai_batches: [
+          { pages: [3, 4], status: 'failed' },
+          { pages: [3], mode: 'reread', status: 'saved' },
+        ],
+      },
+    });
+    await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1, 3] }));
+    const s = w.db.rows('import_sources', { id: source.id })[0];
+    expect(s.ai_batches.map((b: any) => [b.pages, b.status])).toEqual([
+      [[3], 'excluded'],
+      [[4], 'failed'],
+      [[3], 'saved'],
+      [[1, 3], 'excluded'],
+    ]);
+    expect(s.pages_failed_ai).toEqual([{ page: 4, code: 'timeout' }]);
+  });
+
+  it('u4-06: páginas 3–4 failed_ai escritas a mano → se puede cargar; si una tabla queda fuera, la página vuelve a frenar', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+      source: { format_class: 'pdf', pages_total: 4, pages_failed_ai: [{ page: 3, code: 'timeout' }, { page: 4, code: 'timeout' }], ai_batches: [{ pages: [3, 4], status: 'failed' }] },
+    });
+    const canConfirm = async () => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).can_confirm;
+    const write = async (page: number) => {
+      const { table_id } = await asUser(AUTHOR, () =>
+        w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page }),
+      );
+      return w.db.rows('import_tables', { id: BigInt(table_id) })[0];
+    };
+    expect(await canConfirm()).toBe(false);
+    await write(3);
+    expect(await canConfirm()).toBe(false);
+    const manual = await write(4);
+    expect(await canConfirm()).toBe(true);
+    manual.status = 'skipped';
+    expect(await canConfirm()).toBe(false);
+  });
+
+  it('u4-06: excluir un texto que la IA ya leyó deja la marca; uno que nunca leyó no la necesita', async () => {
+    for (const [batches, expected] of [
+      [[{ pages: [1], mode: 'free_text', status: 'saved' }], ['saved', 'excluded']],
+      [[], []],
+    ] as [unknown[], string[]][]) {
+      const w = build();
+      const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+        source: { format_class: 'text', pages_total: 1, ai_batches: batches },
+      });
+      await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1] }));
+      const s = w.db.rows('import_sources', { id: source.id })[0];
+      expect(s.ai_batches.map((b: any) => b.status)).toEqual(expected);
+      expect(isRereadablePage(s as any, 1)).toBe(false);
+    }
   });
 
   it('extender dos veces → la segunda responde 409', async () => {

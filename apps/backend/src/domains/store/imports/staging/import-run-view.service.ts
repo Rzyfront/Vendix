@@ -55,10 +55,11 @@ import {
   type RelationSpec,
 } from '../contracts/imports-contract';
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
-import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
+import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
+import { failedAiPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
@@ -164,6 +165,7 @@ export interface StagingSourceRecord {
   storage_status: string;
   pages_total: number | null;
   pages_done: number | null;
+  page_modes?: unknown;
   pages_pending: number[];
   pages_failed_ai: unknown;
   ai_batches: unknown;
@@ -280,6 +282,17 @@ export function failedPagesOf(value: unknown): { page: number; code: ImportAiBat
   return value
     .filter((p) => p && typeof p === 'object' && Number.isInteger((p as { page?: unknown }).page))
     .map((p) => ({ page: (p as { page: number }).page, code: (p as { code: ImportAiBatchReason }).code }));
+}
+
+/** The failed pages still to solve: not the ones written by hand in a table that loads (§7.6). */
+function openFailedPages(
+  source: Pick<StagingSourceRecord, 'id' | 'pages_failed_ai'>,
+  tables: readonly StagingTableRecord[],
+): { page: number; code: ImportAiBatchReason }[] {
+  const failed = failedPagesOf(source.pages_failed_ai);
+  if (!failed.length) return failed;
+  const handwritten = handwrittenPages(source.id, tables);
+  return failed.filter((p) => !handwritten.has(p.page));
 }
 
 /** A saved AI batch whose single page or strip was still cut (u4-02). */
@@ -422,7 +435,7 @@ export class ImportRunViewService {
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
       available_actions: isAuthor
-        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
+        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources), tables)
         : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
@@ -472,7 +485,7 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisionView(d, tables)),
-      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable), duplicates),
+      sources: this.sourceViews(run, sources, tables, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
@@ -755,7 +768,7 @@ export class ImportRunViewService {
     // has to be fixed or excluded (or its table left out) first.
     const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
     if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
-    const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
+    const failedSources = new Set(sources.filter((s) => openFailedPages(s, tables).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
       return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
@@ -1100,6 +1113,7 @@ export class ImportRunViewService {
   private sourceViews(
     run: StagingRunRecord,
     sources: StagingSourceRecord[],
+    tables: StagingTableRecord[],
     load?: ImportRowLimit,
     duplicates?: ReadonlyMap<number, ImportDuplicateOf>,
   ): ImportSourceView[] {
@@ -1109,7 +1123,7 @@ export class ImportRunViewService {
     const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
     const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
       unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id)));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id), tables));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1139,10 +1153,12 @@ export class ImportRunViewService {
     pending: boolean,
     limit: ImportRowLimit | undefined,
     duplicate_of?: ImportDuplicateOf,
+    tables: readonly StagingTableRecord[] = [],
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
+    const rereadFailed = rereadFailedPages(s);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1151,7 +1167,8 @@ export class ImportRunViewService {
       pages_total: s.pages_total,
       pages_done: s.pages_done,
       pages_unread: [...(s.pages_pending ?? [])],
-      pages_failed_ai: failedPagesOf(s.pages_failed_ai),
+      pages_failed_ai: openFailedPages(s, tables),
+      ...(rereadFailed.length ? { pages_reread_failed: rereadFailed } : {}),
       // A source the AI reader failed as a whole shows why (§7.2); the
       // run offers «Escribir a mano» (`actionsOf`).
       ...(failures.has(s.id)
@@ -1188,6 +1205,8 @@ export class ImportRunViewService {
     consentActions: ImportRunActionId[] | null = null,
     /** §8.5 actions of `ai_quota` / `subscription_state` with the live pool (u4-05). */
     pauseActions: ImportRunActionId[] | null = null,
+    /** Tables of the run: a page written by hand is not offered to be read again (u4-06). */
+    tables: StagingTableRecord[] = [],
   ): ImportRunActionId[] {
     const out = new Set<ImportRunActionId>();
     const reason = run.needs_input_reason;
@@ -1215,10 +1234,18 @@ export class ImportRunViewService {
         out.add('skip_ai');
       }
     }
-    if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {
-      if (aiPlanEnabled) out.add('retry_pages');
+    if (this.access.isEditable(run) && sources.some((s) => openFailedPages(s, tables).length > 0)) {
       out.add('exclude_pages');
       out.add('manual_entry');
+    }
+    // `POST …/pages/reread` (u4-06, §7.6): only where it is accepted, with
+    // the original still stored, the AI read switched on and a plan with AI.
+    if (importAiReadOn() && aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
+      const stored = sources
+        .filter((s) => s.storage_status === 'stored')
+        .map((s) => ({ ...s, handwritten: handwrittenPages(s.id, tables) }));
+      if (stored.some((s) => failedAiPages(s).length > 0)) out.add('retry_pages');
+      if (stored.some((s) => improvablePages(s).length > 0)) out.add('improve_pages');
     }
     // A page read by AI that was still cut (§7.2 «Respuesta cortada»): its
     // rows are doubtful and the person may write the rest by hand.

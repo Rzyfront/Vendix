@@ -41,9 +41,26 @@ export abstract class ImportStagingWriterPort {
     rows: readonly StagingExtractedRow[],
   ): Promise<number>;
   /** `checkpoint` runs between pages and throws once the run was cancelled or timed out. */
-  abstract prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void>;
+  abstract prepareTable(
+    run: StagingRunRecord,
+    tableId: bigint,
+    checkpoint?: () => Promise<void>,
+    /** {@link documentTables} read before the change: they are validated too. */
+    regrouped?: readonly bigint[],
+  ): Promise<void>;
+  /** Tables that share a document with any of `tableIds` (u4-07): read before these leave the run. */
+  abstract documentTables(run: StagingRunRecord, tableIds: readonly bigint[]): Promise<bigint[]>;
   /** Once per file with tables of a document, after the last one was prepared. */
   abstract checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void>;
+  /** «¿A qué módulo va esta tabla?»; without `options`, the module it has or leaving it out. */
+  abstract askTarget(
+    run: StagingRunRecord,
+    tableId: bigint,
+    options?: { value: string; label: string }[],
+    again?: boolean,
+  ): Promise<void>;
+  /** Checks and recounts what the AI read; `true` when a `row_limit` card took the run to review. */
+  abstract closeAiRead(run: StagingRunRecord): Promise<boolean>;
   abstract reconcileCorrectedTable(
     run: StagingRunRecord,
     oldTableId: bigint,

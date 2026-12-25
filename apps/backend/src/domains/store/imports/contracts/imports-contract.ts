@@ -2075,6 +2075,8 @@ export interface ImportSourceView {
   pages_unread: number[];
   /** §13.4; with any, the tables of the source cannot confirm. */
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
+  /** u4-06 (§7.6): pages whose last reread did not work; they keep the rows they had and do not block. */
+  pages_reread_failed?: { page: number; code: ImportAiBatchReason }[];
   status: string;
   /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
   original?: 'kept' | 'deleted' | 'none';

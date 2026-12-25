@@ -16,7 +16,7 @@ import {
 } from './import-ai-lane-reader';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { ImportAnalysisStubPipeline } from './import-analysis-pipeline';
-import { ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
+import { IMPORT_ANALYZE_AI_INFRA_RETRIES, ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
 import {
   IMPORT_ANALYZE_AI_CONCURRENCY,
   IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS,
@@ -146,7 +146,7 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
   let fastQueue: { add: jest.Mock };
   let sse: { push: jest.Mock; pushToUser: jest.Mock };
 
-  const aiProcessorWith = (reader: ImportAiLaneReader) =>
+  const aiProcessorWith = (reader: ImportAiLaneReader, rereads?: { rescue: jest.Mock }) =>
     new ImportAnalyzeAiProcessor(
       service,
       slots as any,
@@ -154,6 +154,8 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       new ImportAnalysisRunWriter(prisma as any),
       new ImportProgressPublisher(sse as any, prisma as any),
       fastQueue as any,
+      undefined,
+      rereads as any,
     );
 
   beforeEach(() => {
@@ -178,6 +180,91 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
   afterEach(() => {
     (RequestContextService as any).currentContext = undefined;
     jest.restoreAllMocks();
+  });
+
+  it('u4-06: una relectura lee con la aceptación de sus lotes aunque el run no tenga ai_consent, y vuelve a revisión', async () => {
+    runs[0].ai_consent = null;
+    const at = '2026-12-20T09:00:00.000Z';
+    let seen: Partial<ImportAiLaneReadContext> = {};
+    const processor = aiProcessorWith(
+      new ScriptedReader(async (ctx) => {
+        seen = { consent: ctx.consent, reread: ctx.reread };
+        return { outcome: 'read' };
+      }),
+    );
+    const data = aiSnapshot({ reread: true, accepted_at: at });
+    expect(await processor.process(fakeJob(data) as any, 't')).toEqual({ outcome: 'read' });
+    expect(seen).toEqual({ consent: null, reread: { accepted_at: at } });
+    expect(fastQueue.add.mock.calls[0][1]).toMatchObject({ phase: 'after_ai' });
+    expect(runs[0].ai_consent).toBeNull();
+  });
+
+  describe('u4-06: una relectura que no puede seguir vuelve a la revisión, nunca a failed', () => {
+    const at = '2026-12-20T09:00:00.000Z';
+    const data = aiSnapshot({ reread: true, accepted_at: at });
+    const reads = () => new ScriptedReader(async () => ({ outcome: 'read' }));
+    const rescuer = () => ({
+      rescue: jest.fn(async () => {
+        runs[0].status = 'ready';
+        return true;
+      }),
+    });
+    const run = async (reader: ImportAiLaneReader, rereads: { rescue: jest.Mock }, job: Row = fakeJob(data)) =>
+      aiProcessorWith(reader, rereads)
+        .process(job as any, 't')
+        .then((r) => r.outcome, (e: Error) => e.message);
+    const rescued = (rereads: { rescue: jest.Mock }) => {
+      expect(rereads.rescue).toHaveBeenCalledTimes(1);
+      expect(rereads.rescue).toHaveBeenCalledWith({ id: 1, store_id: 7, revision: 0, ai_pause_seq: 0 }, { accepted_at: at });
+      expect(runs[0]).toMatchObject({ status: 'ready' });
+      expect(runs[0].failure_code).toBeUndefined();
+      expect(sse.pushToUser.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'ready' });
+    };
+
+    it.each([['sin ai_consent', null], ['con ai_consent', consent]])('la lectura lanza, %s', async (_name, value) => {
+      runs[0].ai_consent = value;
+      const rereads = rescuer();
+      expect(await run(new ScriptedReader(async () => Promise.reject(new Error('boom'))), rereads)).toBe('IMPORT_AI_LANE_FAILED');
+      rescued(rereads);
+    });
+
+    it('los reintentos por fallas alrededor de la lectura se agotan', async () => {
+      const rereads = rescuer();
+      slots.acquire.mockRejectedValue(new Error('redis down'));
+      const job = fakeJob({ ...data, infra_retries: IMPORT_ANALYZE_AI_INFRA_RETRIES });
+      expect(await run(reads(), rereads, job)).toBe('IMPORT_AI_LANE_FAILED');
+      rescued(rereads);
+    });
+
+    it('esperando turno, moveToDelayed falla', async () => {
+      const rereads = rescuer();
+      slots.acquire.mockResolvedValue(false);
+      const job = { ...fakeJob(data), moveToDelayed: jest.fn(async () => Promise.reject(new Error('redis down'))) };
+      expect(await run(reads(), rereads, job)).toBe('IMPORT_AI_LANE_NOT_CHAINED');
+      rescued(rereads);
+    });
+
+    it('no se puede entregar al carril rápido', async () => {
+      jest.useFakeTimers();
+      try {
+        const rereads = rescuer();
+        fastQueue.add.mockRejectedValue(new Error('redis down'));
+        const done = run(reads(), rereads);
+        await jest.advanceTimersByTimeAsync(IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS * IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS * 2);
+        expect(await done).toBe('IMPORT_AI_LANE_HANDBACK_FAILED');
+        rescued(rereads);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('si el rescate tampoco puede, queda analyzing para el barrido; si la importación ya no es suya, no la toca', async () => {
+      const boom = () => new ScriptedReader(async () => Promise.reject(new Error('boom')));
+      expect(await run(boom(), { rescue: jest.fn(async () => Promise.reject(new Error('db down'))) })).toBe('IMPORT_AI_LANE_FAILED');
+      expect(runs[0].status).toBe('analyzing');
+      expect(await run(boom(), { rescue: jest.fn(async () => false) })).toBe('cancelled');
+      expect(runs[0].status).toBe('analyzing');
+    });
   });
 
   describe('aislamiento del tenant', () => {
