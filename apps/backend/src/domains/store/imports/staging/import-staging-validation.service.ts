@@ -475,7 +475,7 @@ export class ImportStagingValidationService {
       return { id: row.id, raw, errors, ...(note?.severity === 'error' ? { action: 'error', status: 'error' } : {}) };
     });
     await this.repo.updateRows(ctx.tenant, run.id, updates);
-    return asked.map(({ row }) => ({ ...this.stagingRow(ctx, row), raw: readRaw(row.raw) as Record<string, unknown> }));
+    return asked.map(({ row }) => ({ ...this.stagingRow(ctx, row), raw: { ...readRaw(row.raw) } }));
   }
 
   /**
