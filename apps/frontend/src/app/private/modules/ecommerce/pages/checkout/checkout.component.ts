@@ -27,6 +27,7 @@ import {
   forkJoin,
   of,
   timeout,
+  type Observable,
 } from 'rxjs';
 import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
@@ -3151,11 +3152,45 @@ export class CheckoutComponent implements OnInit {
     this.shipping_cost.set(0);
   }
 
+  /** Valor de los productos según el servidor, solo para el carrito que lo recibió. */
+  private charged_products: { cart: string; gross: number } | null = null;
+
+  private cartSignature(): string {
+    return JSON.stringify(
+      (this.cart()?.items ?? []).map((item) => [this.lineKey(item), item.quantity]),
+    );
+  }
+
+  /** Cotiza con el valor vigente de los productos cuando el servidor ya lo dijo. */
+  private quoteShipping(
+    address: Parameters<CartService['getShippingEstimates']>[0],
+  ): Observable<any[]> {
+    const charged = this.charged_products;
+    return charged && charged.cart === this.cartSignature()
+      ? this.cart_service.getShippingEstimates(address, charged.gross)
+      : this.cart_service.getShippingEstimates(address);
+  }
+
   /**
    * La tienda cambió la tarifa mientras el comprador pagaba: se recotiza sola y
    * vuelve a mostrar el pago con el envío nuevo, para que lo revise y confirme.
    */
-  private async requoteChangedShipping(): Promise<void> {
+  private async requoteChangedShipping(err: unknown): Promise<void> {
+    const details = (parseApiError(err).details ?? {}) as {
+      shipping_rate_id?: unknown;
+      shipping_cost?: unknown;
+      products_gross?: unknown;
+    };
+    const rejected = {
+      id: this.selected_shipping_option_id,
+      cost: this.shipping_cost(),
+    };
+    if (typeof details.products_gross === 'number') {
+      this.charged_products = {
+        cart: this.cartSignature(),
+        gross: details.products_gross,
+      };
+    }
     this.clearShippingQuote();
     this.error_message.set('');
     if (this.selected_delivery() === 'pickup') {
@@ -3163,6 +3198,26 @@ export class CheckoutComponent implements OnInit {
     } else {
       const key = this.currentAddressKey();
       if (key) await this.refreshShippingQuote(key);
+    }
+    // La tarifa que eligió se conserva si la tienda la sigue ofreciendo.
+    const same = this.shipping_options().find((o) => o.id === rejected.id);
+    if (same && this.selected_shipping_option_id !== same.id) {
+      this.selectShippingMethod(same, same.cost);
+    }
+    // Se muestra lo que el servidor va a cobrar por ella, aunque la cotización
+    // diga otra cosa: si no, la siguiente confirmación se rechazaría igual.
+    const charged = details.shipping_cost;
+    if (
+      typeof charged === 'number' &&
+      this.selected_shipping_option_id != null &&
+      this.selected_shipping_option_id === details.shipping_rate_id
+    ) {
+      this.shipping_cost.set(charged);
+      this.shipping_options.update((options) =>
+        options.map((o) =>
+          o.id === details.shipping_rate_id ? { ...o, cost: charged } : o,
+        ),
+      );
     }
     if (this.selected_shipping_option_id == null) {
       const message =
@@ -3176,9 +3231,20 @@ export class CheckoutComponent implements OnInit {
       return;
     }
     if (this.step() > this.paymentStep) this.step.set(this.paymentStep);
-    const message = 'El envío cambió mientras pagabas. Revisa el nuevo valor y confirma.';
+    const unchanged =
+      this.selected_shipping_option_id === rejected.id &&
+      this.shipping_cost() === rejected.cost;
+    const message = unchanged
+      ? 'No pudimos confirmar este envío. Intenta de nuevo o elige otra opción de entrega.'
+      : 'El envío cambió mientras pagabas. Revisa el nuevo valor y confirma.';
     this.error_message.set(message);
-    this.toast.warning(message, 'El envío cambió');
+    this.toast.warning(message, unchanged ? 'Revisa el envío' : 'El envío cambió');
+  }
+
+  /** El envío que el comprador tiene en pantalla, si eligió una tarifa. */
+  private quotedShippingCost(): number | undefined {
+    const cost = Number(this.shipping_cost());
+    return this.selected_shipping_option_id && Number.isFinite(cost) ? cost : undefined;
   }
 
   private isShippingChange(err: unknown): boolean {
@@ -3294,13 +3360,12 @@ export class CheckoutComponent implements OnInit {
     }
     this.loading_shipping.set(true);
     return new Promise<void>((resolve) => {
-      this.cart_service
-        .getShippingEstimates({
-          country_code: addr.country_code ?? 'CO',
-          state_province: addr.state_province,
-          city: addr.city,
-          postal_code: addr.postal_code,
-        })
+      this.quoteShipping({
+        country_code: addr.country_code ?? 'CO',
+        state_province: addr.state_province,
+        city: addr.city,
+        postal_code: addr.postal_code,
+      })
         .subscribe({
           next: (options) => {
             this.loading_shipping.set(false);
@@ -3493,7 +3558,7 @@ export class CheckoutComponent implements OnInit {
     this.shipping_quote_failed_key = null;
 
     return new Promise<void>((resolve) => {
-      this.cart_service.getShippingEstimates(address).subscribe({
+      this.quoteShipping(address).subscribe({
         next: (options) => {
           // Anti-carrera: la respuesta lenta de una dirección vieja se
           // descarta antes de tocar signals (auditoría D.3).
@@ -4035,6 +4100,7 @@ export class CheckoutComponent implements OnInit {
         ? {
             shipping_method_id: this.selected_shipping_method_id,
             shipping_rate_id: this.selected_shipping_option_id ?? undefined,
+            quoted_shipping_cost: this.quotedShippingCost(),
           }
         : {}),
       ...(inlineAddress ? { shipping_address: inlineAddress } : {}),
@@ -4072,7 +4138,7 @@ export class CheckoutComponent implements OnInit {
         error: async (err) => {
           // Sigue ocupado mientras recotiza: un segundo toque no manda la tarifa vieja.
           const changed = this.isShippingChange(err);
-          if (changed) await this.requoteChangedShipping();
+          if (changed) await this.requoteChangedShipping(err);
           this.is_submitting.set(false);
           if (changed) return;
           const msg = extractApiErrorMessage(err);
@@ -5023,6 +5089,7 @@ export class CheckoutComponent implements OnInit {
         ? {
             shipping_method_id: this.selected_shipping_method_id || undefined,
             shipping_rate_id: this.selected_shipping_option_id || undefined,
+            quoted_shipping_cost: this.quotedShippingCost(),
           }
         : {}),
       // Include booking data if there are bookable services
@@ -5163,7 +5230,7 @@ export class CheckoutComponent implements OnInit {
           },
           error: async (err) => {
             const changed = this.isShippingChange(err);
-            if (changed) await this.requoteChangedShipping();
+            if (changed) await this.requoteChangedShipping(err);
             this.wompiWidgetLoading.set(false);
             if (changed) return;
             const msg = extractApiErrorMessage(err);
@@ -5191,7 +5258,7 @@ export class CheckoutComponent implements OnInit {
         },
         error: async (err) => {
           const changed = this.isShippingChange(err);
-          if (changed) await this.requoteChangedShipping();
+          if (changed) await this.requoteChangedShipping(err);
           this.is_submitting.set(false);
           if (changed) return;
           const msg = extractApiErrorMessage(err);

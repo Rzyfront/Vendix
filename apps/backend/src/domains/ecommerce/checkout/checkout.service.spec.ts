@@ -3609,20 +3609,22 @@ describe('CheckoutService - promotions and coupons', () => {
       mockOrderCreate(25000);
     });
 
-    const web = (address: object = MEDELLIN) =>
+    const web = (address: object = MEDELLIN, extra: object = {}) =>
       service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
         guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 31,
         shipping_address: address,
+        ...extra,
       } as any);
-    const whatsapp = (address: object = MEDELLIN) =>
+    const whatsapp = (address: object = MEDELLIN, extra: object = {}) =>
       service.whatsappCheckout({
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
         guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 31,
         shipping_address: address,
+        ...extra,
       } as any);
 
     it.each([['web', web], ['WhatsApp', whatsapp]])(
@@ -3707,6 +3709,61 @@ describe('CheckoutService - promotions and coupons', () => {
         priced({ min_val: 50000, shipping_method: { id: 4, type: 'pickup' } });
         await web();
         expect(prisma.orders.create).toHaveBeenCalled();
+      });
+    });
+
+    /**
+     * QUI-1373 — Como comprador en línea, si la tienda sube el envío mientras
+     * pago, quiero ver el valor nuevo antes de comprometerme con el pedido.
+     */
+    describe('la tienda cambia solo el costo de la tarifa mientras el comprador paga', () => {
+      const covering = (over: Record<string, unknown> = {}) =>
+        storePrisma.shipping_rates.findFirst.mockResolvedValue(
+          rate({
+            shipping_zone_id: 3,
+            shipping_zone: { id: 3, store_id: STORE_ID, is_active: true },
+            ...over,
+          }),
+        );
+
+      for (const [channel, buy] of [['web', web], ['WhatsApp', whatsapp]] as const) {
+        it.each([
+          ['subió de $5.000 a $15.000', {}, 5000, 15000],
+          ['bajó de $20.000 a $15.000', {}, 20000, 15000],
+          ['dejó de ser gratis', { free_shipping_threshold: 50000 }, 0, 15000],
+          ['ahora es gratis', { free_shipping_threshold: 10000 }, 15000, 0],
+        ])(`${channel}: %s → no crea el pedido y devuelve el envío vigente`, async (_name, over, seen, now) => {
+          covering(over);
+          const error = await buy(MEDELLIN, { quoted_shipping_cost: seen }).catch((e) => e);
+          expect(error.errorCode).toBe(ErrorCodes.ECOM_CHECKOUT_003.code);
+          expect(error.getResponse().details).toEqual({
+            shipping_rate_id: 31,
+            shipping_cost: now,
+            products_gross: 10000,
+          });
+          expect(prisma.orders.create).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          ['el mismo envío que vio', { quoted_shipping_cost: 15000 }],
+          ['un centavo de redondeo', { quoted_shipping_cost: 15000.01 }],
+          ['cliente anterior, sin el dato', {}],
+        ])(`${channel}: %s → cobra el valor del servidor`, async (_name, extra) => {
+          covering();
+          await buy(MEDELLIN, extra);
+          expect(prisma.orders.create.mock.calls[0][0].data.shipping_cost).toBe(15000);
+        });
+      }
+
+      it('con reservas también avisa, sin el valor de los productos (el cotizador no conoce ese precio)', async () => {
+        covering();
+        jest.spyOn(service as any, 'getCheckoutSettings').mockResolvedValue({ allow_guest_booking: true });
+        const error = await web(MEDELLIN, {
+          quoted_shipping_cost: 5000,
+          bookings: [{ product_id: PRODUCT_BASE.id, date: '2027-01-10', start_time: '10:00', end_time: '11:00' }],
+        }).catch((e) => e);
+        expect(error.getResponse().details).toEqual({ shipping_rate_id: 31, shipping_cost: 15000 });
+        expect(prisma.orders.create).not.toHaveBeenCalled();
       });
     });
 

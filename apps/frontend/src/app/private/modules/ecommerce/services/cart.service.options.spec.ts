@@ -70,6 +70,20 @@ describe('CartService — adiciones (QUI-1277)', () => {
     expect(cart.cart()!.subtotal).toBe(205000);
   });
 
+  it('cotiza el envío con el precio del carrito, o con el valor vigente si el servidor ya lo dijo', () => {
+    const cart = setup();
+    cart.addProduct(100, 1);
+    cart.addProduct(100, 1, { optionSelection: pick([13]) });
+    const prices = (gross?: number) => {
+      cart.getShippingEstimates({ country_code: 'CO' }, gross).subscribe();
+      const request = http.expectOne((r) => r.url.endsWith('/shipping/calculate'));
+      request.flush([]);
+      return request.request.body.items.map((i: { price: number }) => i.price);
+    };
+    expect(prices()).toEqual([45000, 50000]);
+    expect(prices(48000)).toEqual([48000, 0]);
+  });
+
   it('invitado: cambiar cantidad, nota o quitar toca solo esa línea', () => {
     const cart = setup();
     const edit = TestBed.inject(CartLineEditService);

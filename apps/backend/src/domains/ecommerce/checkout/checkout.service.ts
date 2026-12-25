@@ -11,6 +11,7 @@ import { isSaleNature } from '../../store/products/services/product-usage-nature
 import { HttpException, Injectable, Optional } from '@nestjs/common';
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { differsByAtLeastCents } from '@common/money-kernel/money-compare';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
 import { CartService } from '../cart/cart.service';
 import { TaxesService } from '../../store/taxes/taxes.service';
@@ -578,8 +579,37 @@ export class CheckoutService {
       throw new VendixHttpException(
         ErrorCodes.ECOM_CHECKOUT_003,
         'Tu compra ya no cumple el monto de la tarifa de envío seleccionada; vuelve a cotizar el envío',
+        { products_gross },
       );
     }
+  }
+
+  /**
+   * QUI-1373 — el comprador confirma el envío que vio. Si la tienda cambió el
+   * costo, el envío gratis o el precio por kilómetro mientras pagaba, no se
+   * crea la orden: se devuelve el envío vigente para que lo revise.
+   *
+   * - Sin `quoted` (cliente viejo) no se compara: rige el valor del servidor.
+   * - Un centavo es redondeo, no un cambio.
+   * - Aplica también a las reservas: se cobran a un precio que el cotizador no
+   *   conoce, y por eso no se devuelve `products_gross` para recotizarlas.
+   */
+  private static assertQuotedShippingCost(
+    quoted: number | null | undefined,
+    charged: number,
+    shipping_rate_id: number,
+    products_gross?: number,
+  ): void {
+    if (quoted == null || !differsByAtLeastCents(quoted, charged, 2)) return;
+    throw new VendixHttpException(
+      ErrorCodes.ECOM_CHECKOUT_003,
+      'El costo del envío cambió. Revisa el nuevo valor antes de confirmar.',
+      {
+        shipping_rate_id,
+        shipping_cost: charged,
+        ...(products_gross != null ? { products_gross } : {}),
+      },
+    );
   }
 
   /**
@@ -3077,6 +3107,14 @@ export class CheckoutService {
       );
       shipping_cost = charge.gross;
       shipping_tax_is_inclusive = charge.is_inclusive;
+      CheckoutService.assertQuotedShippingCost(
+        dto.quoted_shipping_cost,
+        shipping_cost,
+        selected_rate.id,
+        dto.bookings?.length
+          ? undefined
+          : this.roundMoney(subtotal + total_tax),
+      );
     }
 
     // Copia del impuesto del envío (tarifa elegida). Va incluido en
@@ -4416,6 +4454,12 @@ export class CheckoutService {
       );
       wa_shipping_cost = wa_charge.gross;
       wa_shipping_tax_is_inclusive = wa_charge.is_inclusive;
+      CheckoutService.assertQuotedShippingCost(
+        dto.quoted_shipping_cost,
+        wa_shipping_cost,
+        rate.id,
+        this.roundMoney(subtotal + total_tax),
+      );
     } else if (dto.shipping_method_id) {
       const method = await this.store_prisma.shipping_methods.findFirst({
         where: {

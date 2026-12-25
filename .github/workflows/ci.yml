@@ -320,6 +320,7 @@ jobs:
           src/domains/ecommerce/catalog/catalog.service.spec.ts
           src/domains/ecommerce/catalog/catalog-copy.service.spec.ts
           src/domains/ecommerce/checkout/checkout.service.spec.ts
+          src/domains/ecommerce/checkout/dto/checkout.dto.spec.ts
           src/domains/ecommerce/wishlist/wishlist.service.spec.ts
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
       # pasos de Jest): con el cliente Prisma generado, el typecheck por

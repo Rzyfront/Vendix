@@ -110,6 +110,8 @@ export interface CheckoutRequest {
   shipping_address?: CheckoutShippingAddress;
   shipping_method_id?: number;
   shipping_rate_id?: number;
+  /** Envío mostrado al confirmar; el servidor avisa si ya no es ese. */
+  quoted_shipping_cost?: number;
   /**
    * Requerido en el checkout normal. Se omite por completo (undefined) en el
    * fallback WhatsApp (`pending_shipping_assignment:true`): la orden nace sin
@@ -244,6 +246,8 @@ export interface WhatsappCheckoutRequest {
   }>;
   shipping_method_id?: number;
   shipping_rate_id?: number;
+  /** Envío mostrado al confirmar; el servidor avisa si ya no es ese. */
+  quoted_shipping_cost?: number;
   /** Dirección guardada elegida (solo con sesión); manda sobre la principal. */
   shipping_address_id?: number;
   shipping_address?: CheckoutShippingAddress;
