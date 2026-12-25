@@ -67,8 +67,9 @@ const poolOf = (cap = MONTH_CAP, over: Partial<AiPoolStatusView> = {}): AiPoolSt
   ...over,
 });
 
-const reportOf = (ai_pool?: AiPoolStatusView): AiUsageReport => ({
-  periodStart: null,
+/** Without a balance: `failed` = no answer at all; else the store answered that it has none. */
+const reportOf = (ai_pool?: AiPoolStatusView, failed = !ai_pool): AiUsageReport => ({
+  periodStart: failed ? null : '2026-12-01T00:00:00.000Z',
   consumption: null,
   ...(ai_pool ? { ai_pool } : {}),
 });
@@ -248,6 +249,49 @@ describe('Chip de IA usada (u5-07, §14.4, §14.13)', () => {
     await settle();
     expect(meter()).not.toBeNull();
     expect(chipText()).toBe('IA · 4 %');
+  });
+
+  const retryButton = (): HTMLButtonElement | undefined =>
+    Array.from(dialog()!.querySelectorAll('button')).find((button) => button.textContent!.trim() === 'Reintentar');
+
+  it('una tienda sin saldo de IA lo dice con su texto, sin «Reintentar»', async () => {
+    await render(runWith(0), reportOf(undefined, false));
+    await openDialog();
+    expect(dialog()!.textContent).toContain('Tu tienda no tiene un saldo de IA para mostrar');
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull();
+    expect(retryButton()).toBeUndefined();
+  });
+
+  it('con el tope del mes en 0 dice «no disponible»', async () => {
+    await render(runWith(0), reportOf(poolOf(0)));
+    expect(chipText()).toBe('IA · no disponible');
+    await openDialog();
+    expect(dialog()!.textContent).toContain('Tu plan no incluye saldo de IA');
+  });
+
+  it('«Reintentar» conserva el foco dentro del diálogo: mientras carga, si falla y si funciona', async () => {
+    await render(runWith(40_000), reportOf());
+    await openDialog();
+    let answer!: (report: AiUsageReport) => void;
+    usage.and.callFake(() => new Promise((resolve) => (answer = resolve)));
+
+    const retry = retryButton()!;
+    retry.focus();
+    retry.click();
+    await settle();
+    expect(dialog()!.textContent).toContain('Cargando tu saldo de IA');
+    expect(document.activeElement).toBe(retry);
+    answer(reportOf());
+    await settle();
+    expect(document.activeElement).toBe(retry);
+
+    retry.click();
+    await settle();
+    answer(reportOf(poolOf()));
+    await settle();
+    expect(meter()).not.toBeNull();
+    expect(retryButton()).toBeUndefined();
+    expect(document.activeElement).toBe(dialog());
   });
 
   it('al salir de la pantalla no deja el diálogo en la página', async () => {
