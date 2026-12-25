@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ScheduleApPaymentDto } from '../dto/schedule-ap-payment.dto';
+import { withPurchaseOrderNumber } from '../utils/ap-source-number.util';
 
 @Injectable()
 export class ApSchedulingService {
@@ -116,7 +117,7 @@ export class ApSchedulingService {
     const now = new Date();
     const future = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 
-    return this.prisma.ap_payment_schedules.findMany({
+    const schedules = await this.prisma.ap_payment_schedules.findMany({
       where: {
         status: 'scheduled',
         scheduled_date: { gte: now, lte: future },
@@ -125,6 +126,9 @@ export class ApSchedulingService {
         accounts_payable: {
           select: {
             id: true,
+            organization_id: true,
+            source_type: true,
+            source_id: true,
             document_number: true,
             balance: true,
             priority: true,
@@ -137,5 +141,13 @@ export class ApSchedulingService {
       },
       orderBy: { scheduled_date: 'asc' },
     });
+
+    const accounts = await withPurchaseOrderNumber<
+      (typeof schedules)[number]['accounts_payable']
+    >(
+      this.prisma,
+      schedules.map((s) => s.accounts_payable),
+    );
+    return schedules.map((s, i) => ({ ...s, accounts_payable: accounts[i] }));
   }
 }
