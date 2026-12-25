@@ -8755,6 +8755,9 @@ export class OrderFlowService {
    * F-082: suma `order_item_taxes.tax_amount` (fiable por línea), conserva
    * envío/propina/descuento y aplica clamp a 0. D.4 (F-001): la propina
    * porcentual se re-deriva sobre la base viva; la fija se respeta.
+   *
+   * `cancelled`: líneas que acaban de salir; con `partialTax`, solo unas unidades.
+   * `true` = venta a crédito cuya deuda bajó.
    */
   private async recalcOrderTotalsAfterItemCancelInTx(
     tx: Prisma.TransactionClient,
@@ -8774,7 +8777,13 @@ export class OrderFlowService {
             },
           })
         : null;
-    const after = await this.recalcOrderTotalsFromActiveLinesInTx(tx, order, orderId);
+    // Cancelar solo unas unidades no se lleva la parte del descuento de la línea.
+    const discountOverride = await this.discountWithoutCancelledLinesInTx(
+      tx, order, orderId, cancelled.partialTax == null ? cancelled.orderItemIds : [],
+    );
+    const after = await this.recalcOrderTotalsFromActiveLinesInTx(
+      tx, order, orderId, discountOverride != null ? { discountOverride } : undefined,
+    );
     if (!before) return false;
     return this.lowerCreditDebtInTx(tx, order, orderId, before, after, cancelled);
   }
@@ -8900,6 +8909,34 @@ export class OrderFlowService {
       store_id: order.store_id,
       user_id: RequestContextService.getUserId(),
     });
+  }
+
+  /**
+   * QUI-1397 — con dinero devuelto como descuento, cada línea guarda su parte en
+   * `discount_amount` (`forgiveReturnedMoney`). La línea cancelada se lleva la suya:
+   * dejarla en el encabezado cobraría de menos por las que quedan. `null` = sin cambio.
+   */
+  private async discountWithoutCancelledLinesInTx(
+    tx: Prisma.TransactionClient,
+    order: any,
+    orderId: number,
+    cancelledItemIds: number[],
+  ): Promise<number | null> {
+    if (cancelledItemIds.length === 0) return null;
+    const refunds = await this.completedRefundsOf(tx, { id: orderId, payments: order?.payments });
+    if (!refunds.some((refund) => Number(refund.order_discount_amount ?? 0) > 0)) return null;
+    const [header, lines] = await Promise.all([
+      tx.orders.findFirst({ where: { id: orderId }, select: { discount_amount: true } }),
+      tx.order_items.findMany({
+        where: { id: { in: cancelledItemIds }, order_id: orderId },
+        select: { discount_amount: true },
+      }),
+    ]);
+    const next = lines.reduce(
+      (left, line) => left.minus(line.discount_amount ?? 0),
+      new Prisma.Decimal(header?.discount_amount ?? 0),
+    );
+    return Prisma.Decimal.max(0, next).toDecimalPlaces(2).toNumber();
   }
 
   /**

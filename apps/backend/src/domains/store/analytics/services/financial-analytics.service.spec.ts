@@ -577,8 +577,8 @@ describe('FinancialAnalyticsService', () => {
 
       expect(cashSql.length).toBeGreaterThanOrEqual(1);
       for (const sql of cashSql) {
-        expect(sql).toContain('SUM(p.amount + p.withheld_amount) AS paid_in_window');
-        expect(sql).not.toMatch(/SUM\(p\.amount\) AS paid_in_window/);
+        expect(sql).toContain('p.amount + p.withheld_amount AS income');
+        expect(sql).not.toMatch(/p\.amount AS income/);
       }
     });
   });
@@ -903,7 +903,7 @@ describe('FinancialAnalyticsService', () => {
         .filter((sql: string) => /paid_per_order/.test(sql));
       expect(income).toHaveLength(2);
       for (const sql of income) {
-        expect(sql).toContain('(ppo.paid_in_window - ppo.surplus_returned) / NULLIF(');
+        expect(sql).toContain('p.amount + p.withheld_amount - sp.returned AS toward_sale');
         expect(sql).toContain('COALESCE(SUM(paid_in_window), 0) AS income');
       }
     });
