@@ -106,7 +106,7 @@
 | S8 | Documento, contacto, salarios y salud van ocultos salvo que la llave lo permita. |
 | S9 | Cada consulta queda registrada con persona, conexión, tienda, acción, resultado y hora. |
 | S10 | Hay cupos por llave y por tienda. Al pasarse, se responde cuándo reintentar. |
-| S11 | Nace apagado por tienda, con interruptor general de Vendix. |
+| S11 | Nace apagado por tienda y con el interruptor general de Vendix también apagado. |
 | S12 | La sección, la guía y su API exigen el permiso de conexión, también en el servidor. |
 | S13 | La llave se ve una vez. Después solo se ven su comienzo, estado, uso y vencimiento. |
 | S14 | El dueño ve y desconecta todas; los demás, las suyas. |
@@ -200,3 +200,4 @@
 ## Log
 
 - 2026-12-25 · mcp-1: servidor, llaves, catálogo, cupos, registro, API de administración y pruebas con el cliente oficial. 23 consultas se dejan solo en Vendix por ahora (grupo `held` de `mcp-catalog.ts`).
+- 2026-12-25 · mcp-1, corrección 1: cuatro consultas más se dejan solo en Vendix (27 en total): nómina por centro de costo, envíos de PILA, estado de consolidación y personas de un segmento. El interruptor general nace apagado de verdad: sin configurar, nadie se conecta. Se ocultan también fijos, direcciones y «cédula de Ana 103…» dentro de textos, y dejan de ocultarse totales y códigos que parecen un celular. Pendiente para mcp-2: cortar la IA de quien no tiene sesiones abiertas al cerrar las suyas o las de todos, y tope de intentos con llaves inventadas.

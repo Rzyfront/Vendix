@@ -19,6 +19,7 @@ describe('lo que recibe una IA externa', () => {
     'total', 'ingresos', 'stock_available', 'order_number', 'invoice_number', 'name', 'sku',
     'document_type', 'has_email', 'payment_method', 'platform', 'unit', 'units', 'created_at',
     'category', 'latest_order', 'average', 'percentage', 'planned_total', 'items_count',
+    'average_age', 'whatsapp_sales', 'phone_orders',
   ])('deja ver %s', (key) => {
     expect(hide({ [key]: 'dato' })).toEqual({ [key]: 'dato' });
   });
@@ -40,6 +41,34 @@ describe('lo que recibe una IA externa', () => {
     expect(
       hide('Ana · CC 1.020.345.678, cel 300 123 4567, ana@x.co, NIT 900123456-7'),
     ).toBe(`Ana · CC ${HIDDEN}, cel ${HIDDEN}, ${HIDDEN}, NIT ${HIDDEN}`);
+  });
+
+  it.each([
+    ['Llamar al 6014567890', `Llamar al ${HIDDEN}`],
+    ['fijo (601) 456 7890', `fijo ${HIDDEN}`],
+    ['cédula de Ana 1032456789', `cédula de Ana ${HIDDEN}`],
+    ['cedula de Ana Ruiz: 1.032.456.789', `cedula de Ana Ruiz: ${HIDDEN}`],
+    ['Entregar en Cra 7 # 12-34', `Entregar en ${HIDDEN}`],
+    ['Calle 45A sur No. 12B-34, apto 2', `${HIDDEN}, apto 2`],
+  ])('limpia «%s»', (text, clean) => {
+    expect(hide({ nota: text })).toEqual({ nota: clean });
+    expect(show({ nota: text })).toEqual({ nota: text });
+  });
+
+  it('deja ver montos enteros y códigos que parecen un celular', () => {
+    const value = {
+      total: '3500000000',
+      total_amount: '3120000000',
+      sku: '3104567890',
+      order_number: '6014567890',
+      nota: 'Copia de la cédula del 2026-12-25, calle 80, talla 12-34',
+    };
+    expect(hide(value)).toEqual(value);
+    // Solo el número suelto: un texto en esos campos se limpia igual.
+    expect(hide({ total: 'cel 3104567890', nota: '3104567890' })).toEqual({
+      total: `cel ${HIDDEN}`,
+      nota: HIDDEN,
+    });
   });
 
   it('no confunde dinero, fechas ni códigos de barras con un celular', () => {

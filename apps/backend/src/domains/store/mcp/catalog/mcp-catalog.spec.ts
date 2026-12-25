@@ -54,6 +54,17 @@ describe('catálogo para una IA externa', () => {
     expect(reachable.every((tool) => tool.readOnly === true)).toBe(true);
   });
 
+  it.each([
+    // Con contabilidad unificada suman o listan lo de todas las tiendas.
+    'get_consolidation_status',
+    'get_cost_center_report',
+    'list_pila_submissions',
+    // Guarda el conteo del segmento.
+    'get_crm_segment_members',
+  ])('%s se consulta solo en Vendix', (name) => {
+    expect(mcpActionGroup(name)).toBe('held');
+  });
+
   it('las de entrada son consultas', () => {
     expect(MCP_DIRECT_ACTIONS.map(mcpActionGroup)).toEqual(
       MCP_DIRECT_ACTIONS.map(() => 'read'),

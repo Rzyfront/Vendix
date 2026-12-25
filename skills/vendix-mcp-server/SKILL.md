@@ -11,7 +11,7 @@ metadata:
 
 ## Qué es
 
-Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Solo consulta. Nace apagada por tienda. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
+Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Solo consulta. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
 
 Todo vive en `apps/backend/src/domains/store/mcp/`:
 
@@ -41,7 +41,7 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 Antes de ponerla en `read` lee su handler y los servicios que llama:
 
 - ¿Escribe, cambia un estado, llama a otro servicio o gasta IA? → `held` o el grupo de cambios. Se tolera completar valores por defecto que el panel también completa al abrir la pantalla.
-- ¿Su alcance es la tienda? Una conexión es de una sola tienda: si la consulta trabaja a nivel de organización → `held` (ver `vendix-prisma-scopes`).
+- ¿Su alcance es la tienda? Una conexión es de una sola tienda: si la consulta trabaja a nivel de organización, o su servicio no filtra por tienda cuando el alcance fiscal es de organización (`withStoreVisibility`) → `held` (ver `vendix-prisma-scopes`).
 - ¿Trae empleados o salarios? → `people` (exige `mcp:personal_data`).
 - ¿Trae configuración, cuentas o llaves? → `held`.
 - ¿Un campo personal o secreto nuevo? → agrégalo a `mcp-output.ts` con su caso en `mcp-output.spec.ts`.

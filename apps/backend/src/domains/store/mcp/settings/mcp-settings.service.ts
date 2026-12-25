@@ -5,7 +5,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { MCP_PLATFORM_SETTINGS_KEY } from '../mcp.constants';
 
 export interface McpSwitches {
-  /** Interruptor general de Vendix. */
+  /** Interruptor general de Vendix; nace apagado. */
   platform_enabled: boolean;
   /** Lo enciende la tienda; nace apagado. */
   enabled: boolean;
@@ -50,7 +50,7 @@ export class McpSettingsService {
       select: { value: true },
     });
     const value = row?.value as { enabled?: unknown } | null | undefined;
-    return value?.enabled !== false;
+    return value?.enabled === true;
   }
 
   async setEnabled(

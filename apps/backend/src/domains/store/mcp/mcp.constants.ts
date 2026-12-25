@@ -4,7 +4,7 @@ export const MCP_MANAGE_PERMISSION = 'store:integrations:mcp:manage';
 
 export const MCP_PERSONAL_DATA_SCOPE = 'mcp:personal_data';
 
-/** Interruptor general de Vendix en `platform_settings`. Sin fila, encendido. */
+/** Interruptor general de Vendix en `platform_settings`. Sin fila, apagado. */
 export const MCP_PLATFORM_SETTINGS_KEY = 'mcp_connections';
 
 export const MCP_MAX_BODY_BYTES = 1024 * 1024;

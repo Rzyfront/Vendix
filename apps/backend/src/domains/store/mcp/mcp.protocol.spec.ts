@@ -60,6 +60,7 @@ describe('conexión de una IA externa', () => {
   let registry: AIToolRegistry;
   let written: jest.Mock;
   let sales: jest.Mock;
+  let payroll: jest.Mock;
   let plan: { mode: string; reason?: string };
   let logs: string[];
 
@@ -90,6 +91,7 @@ describe('conexión de una IA externa', () => {
     world = mcpWorld();
     redis = new FakeCounterRedis();
     written = jest.fn();
+    payroll = jest.fn(async () => JSON.stringify({ tiendas: [STORE_A, STORE_B] }));
     plan = { mode: 'allow' };
     registry = new AIToolRegistry({} as never);
     sales = jest.fn(async () => ({
@@ -123,6 +125,11 @@ describe('conexión de una IA externa', () => {
       tool('get_payroll_run', {
         requiredPermissions: ['store:payroll:runs:read'],
         handler: async () => JSON.stringify({ neto: 1 }),
+      }),
+      // Con contabilidad unificada, su servicio suma todas las tiendas.
+      tool('get_cost_center_report', {
+        requiredPermissions: ['store:payroll:runs:read'],
+        handler: payroll,
       }),
       // Marcadas como lectura en el código, y aun así no son consultas.
       tool('queue_task', { handler: written }),
@@ -314,11 +321,12 @@ describe('conexión de una IA externa', () => {
       ],
       [
         'Vendix lo apaga para todos',
-        () =>
-          void world.rows.platform_settings.push({
-            key: 'mcp_connections',
-            value: { enabled: false },
-          }),
+        () => (world.rows.platform_settings[0].value = { enabled: false }),
+        'MCP_DISABLED',
+      ],
+      [
+        'Vendix nunca lo encendió',
+        () => void world.rows.platform_settings.shift(),
         'MCP_DISABLED',
       ],
       [
@@ -428,6 +436,23 @@ describe('conexión de una IA externa', () => {
       expect((await consult(withData, 'get_payroll_run')).isError).toBe(false);
       await without.close();
       await withData.close();
+    });
+
+    it('la nómina que suma todas las tiendas no sale, ni con datos personales', async () => {
+      const scopes = ['mcp:read', 'mcp:personal_data'];
+      const client = await connect(world.key(STORE_A, { scopes }));
+      expect(await consult(client, 'get_cost_center_report')).toMatchObject({
+        isError: true,
+        text: 'Eso se consulta en Vendix.',
+      });
+      const found = JSON.parse(
+        (await ask(client, 'vendix_buscar_acciones', { texto: 'cost center report' })).text,
+      );
+      expect((found.consultas ?? []).map((c: any) => c.accion)).not.toContain(
+        'get_cost_center_report',
+      );
+      expect(payroll).not.toHaveBeenCalled();
+      await client.close();
     });
 
     it('contacto oculto, y los textos ajenos van marcados como datos', async () => {

@@ -38,14 +38,28 @@ const PERSONAL_KEY = new RegExp(
 
 /** Parecen personales por el nombre y no lo son. */
 const NOT_PERSONAL_KEY =
-  /^(has|is|tiene|requires|show|include)_|_(count|enabled|required|total_count)$|^(ip_)?address_id$|email_verified|document_type/;
+  /^(has|is|tiene|requires|show|include)_|_(count|enabled|required|total_count|sales|orders|ventas|ordenes)$|^(average|avg)_age$|^(ip_)?address_id$|email_verified|document_type/;
 
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 /** Celular colombiano, con o sin indicativo y separadores. */
 const PHONE =
   /(?<![\w.])(?:\+?57[\s.-]?)?3\d{2}[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
+/** Fijo colombiano: 60 + indicativo + 7 dígitos. */
+const LANDLINE =
+  /(?<![\w.])(?:\+?57[\s.-]?)?\(?60[1-8]\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
+/** «Cra 7 # 12-34»: exige el numeral para no tapar otros textos. */
+const STREET =
+  /\b(?:carrera|cra|kra|cr|calle|cll|cl|avenida|av|ak|ac|diagonal|dg|transversal|tv)\.?\s*\d{1,3}\s?[a-z]?(?:\s*bis)?(?:\s*(?:sur|norte|este|oeste))?\s*(?:#|n[°ºo]\.?)\s*\d{1,3}\s?[a-z]?\s*-\s*\d{1,3}/gi;
+/** «cédula de Ana 1032456789»: hasta cinco palabras entre medio. */
+const NAMED_DOCUMENT =
+  /\b(c[eé]dula|identificaci[oó]n)((?:\s+\p{L}+){1,5}\s*[:#-]?\s*)(?:\d{1,3}(?:[.\s]\d{3}){2,3}|\d{6,10})(?!\d)/giu;
 const DOCUMENT =
   /\b(cc|c\.c\.|ce|nit|c[eé]dula|documento)(\s*(?:n[°ºo]\.?)?\s*[:#-]?\s*)\d[\d.\s-]{4,}\d/gi;
+
+/** Campos cuyo número suelto es dinero o un código del negocio, no un celular. */
+const NUMBER_KEY =
+  /(^|_)(total|subtotal|amount|monto|price|precio|cost|costo|revenue|ingresos|balance|saldo|sku|barcode|order_number|invoice_number)($|_)/;
+const PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
 
 const VENDIX_KEY = /vdx_(?:live|test|mcp)_[\w-]+/g;
 const JWT = /\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g;
@@ -86,8 +100,16 @@ function cleanText(text: string, personalData: boolean): string {
   return safe
     .replace(EMAIL, HIDDEN)
     .replace(PHONE, HIDDEN)
-    .replace(DOCUMENT, `$1$2${HIDDEN}`);
+    .replace(LANDLINE, HIDDEN)
+    .replace(STREET, HIDDEN)
+    .replace(DOCUMENT, `$1$2${HIDDEN}`)
+    .replace(NAMED_DOCUMENT, `$1$2${HIDDEN}`);
 }
+
+const isBusinessNumber = (key: string, value: unknown): boolean =>
+  typeof value === 'string' &&
+  PLAIN_NUMBER.test(value) &&
+  NUMBER_KEY.test(normalizeKey(key));
 
 const isEmpty = (value: unknown): boolean =>
   value === null ||
@@ -114,7 +136,9 @@ export function cleanMcpData(value: unknown, personalData: boolean): unknown {
     out[name] =
       !personalData && isPersonalKey(key) && !isEmpty(item)
         ? HIDDEN
-        : cleanMcpData(item, personalData);
+        : isBusinessNumber(key, item)
+          ? item
+          : cleanMcpData(item, personalData);
   }
   return out;
 }

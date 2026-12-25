@@ -39,9 +39,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'get_business_snapshot',
     'get_cash_session_close_report',
     'get_cash_session_status',
-    'get_consolidation_status',
     'get_crm_pipeline',
-    'get_crm_segment_members',
     'get_customer_crm_profile',
     'get_customer_history',
     'get_customer_segments',
@@ -168,14 +166,12 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
   ],
   /** Nómina y empleados: además exigen que la llave permita datos personales. */
   people: [
-    'get_cost_center_report',
     'get_payroll_run',
     'get_payroll_settings',
     'list_cost_centers',
     'list_employees',
     'list_payroll_novelties',
     'list_payroll_runs',
-    'list_pila_submissions',
     'list_settlements',
   ],
   /**
@@ -185,16 +181,20 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
   held: [
     // Alcance de organización: definir qué debe mostrar una conexión de una sola tienda.
     'find_transfer_products',
+    'get_consolidation_status',
+    'get_cost_center_report',
     'get_employee',
     'get_employee_fiscal_profile',
     'get_supplier',
     'get_withholding_certificate',
     'list_employee_advances',
     'list_exogenous_reports',
+    'list_pila_submissions',
     'list_return_orders',
     'preview_exogenous_format',
     'validate_exogenous_readiness',
     // Cambian estados, guardan algo o llaman a otro servicio aunque se llamen consulta.
+    'get_crm_segment_members',
     'get_payment_status',
     'get_payroll_dian_status',
     'get_pila_flatfile',

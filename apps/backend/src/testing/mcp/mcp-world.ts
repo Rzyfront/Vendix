@@ -108,7 +108,9 @@ export function mcpWorld() {
       { store_id: STORE_A, enabled: true, blocked: false },
       { store_id: STORE_B, enabled: true, blocked: false },
     ] as Row[],
-    platform_settings: [] as Row[],
+    platform_settings: [
+      { key: 'mcp_connections', value: { enabled: true } },
+    ] as Row[],
     mcp_activity: [] as Row[],
   };
 
