@@ -11,3 +11,4 @@ export { AddStopsDto, AddStopItemDto } from './add-stops.dto';
 export { ReorderStopsDto, ReorderStopItemDto } from './reorder-stops.dto';
 export { AvailableNotesQueryDto } from './available-notes-query.dto';
 export { AssignCarrierDto } from './assign-carrier.dto';
+export { QuickCloseDto, QuickClosePreviewDto, QuickCloseStopDto } from './quick-close.dto';

@@ -7252,6 +7252,25 @@ export const ErrorCodes = {
     devMessage:
       'The route is already closed',
   },
+  /** QUI-1376 — quick close of a route. */
+  DISPATCH_ROUTE_QUICK_CLOSE_STALE: {
+    code: 'DISPATCH_ROUTE_QUICK_CLOSE_STALE',
+    httpStatus: 409,
+    devMessage:
+      'The route changed after the quick-close preview; nothing was written',
+  },
+  DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE: {
+    code: 'DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE',
+    httpStatus: 400,
+    devMessage:
+      'The received collection differs from the expected one without a reason, or the shortage exceeds the expected cash',
+  },
+  DISPATCH_ROUTE_QUICK_CLOSE_FAILED: {
+    code: 'DISPATCH_ROUTE_QUICK_CLOSE_FAILED',
+    httpStatus: 409,
+    devMessage:
+      'One stop could not be written; the whole quick close was rolled back',
+  },
   DISPATCH_NOTE_INVALID_SUBTYPE_FOR_DIRECTION: {
     code: 'DISPATCH_NOTE_INVALID_SUBTYPE_FOR_DIRECTION',
     httpStatus: 400,
