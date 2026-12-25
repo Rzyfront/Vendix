@@ -41,6 +41,9 @@ export interface PaymentReceivedEvent {
   payment_method: string;
   /** `dispatch_route`: collected on a delivery route stop. */
   source_type?: string;
+  payment_id?: number | null;
+  /** Sent again after a restart: the notice may be out already. */
+  replayed?: boolean;
 }
 
 export interface NewCustomerEvent {

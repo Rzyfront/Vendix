@@ -222,6 +222,18 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     expect(component.collectorRemaining()).toBe(20000);
   });
 
+  it('QUI-1376: lo que la ruta no entregó no se cobra con el datáfono', () => {
+    const component = setup(0, 100000, [
+      {
+        state: 'pending',
+        amount: 60000,
+        gateway_response: { route_undelivered: [{ stop_id: 1, amount: 40000 }] },
+      } as never,
+    ]);
+    expect(component.chargeAmount()).toBe(60000);
+    expect(component.manualAmountExceedsBalance(100000)).toBeTrue();
+  });
+
   it('usa el saldo real con centavos si el saldo persistido aún no está computado', () => {
     const component = setup(0, 38000.01, [{ state: 'succeeded', amount: 10000.02 }]);
     expect(component.chargeAmount()).toBe(27999.99);

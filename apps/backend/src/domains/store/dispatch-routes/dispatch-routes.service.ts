@@ -26,6 +26,7 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RouteNumberGenerator } from './utils/route-number-generator';
 import { activeStopWhere, isActiveStop } from './utils/active-stop';
+import { loadLineSerials } from './utils/line-serials.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   effectiveDriverUserId,
@@ -56,6 +57,8 @@ import {
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   resolveNoteCardTerminalDue,
+  withoutPaymentResponses,
+  withoutRoutePaymentResponses,
 } from './utils/card-terminal-due';
 import {
   STOP_NOTE_ITEMS_SELECT,
@@ -621,7 +624,7 @@ export class DispatchRoutesService {
             previous_driver: null,
           });
         }
-        return created;
+        return withoutRoutePaymentResponses(created);
       } catch (error) {
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -806,6 +809,7 @@ export class DispatchRoutesService {
         card_due_amount,
         dispatch_note: {
           ...dn,
+          order: withoutPaymentResponses(dn.order),
           customer_name: resolveCustomerSnapshotName(
             dn.customer_name,
             dn.customer,
@@ -845,21 +849,13 @@ export class DispatchRoutesService {
     const lines: any[] = stops.flatMap(
       (stop) => stop.dispatch_note?.dispatch_note_items ?? [],
     );
-    if (lines.length === 0) return;
-    const links = await this.prisma.sales_document_serials.findMany({
-      where: {
-        document_item_type: 'dispatch_note_item',
-        document_item_id: { in: lines.map((line) => line.id) },
-      },
-      select: {
-        document_item_id: true,
-        serial: { select: { id: true, serial_number: true } },
-      },
-      orderBy: { id: 'asc' },
-    });
+    const serials = await loadLineSerials(
+      this.prisma,
+      lines.map((line) => line.id),
+    );
     for (const line of lines) {
-      const own = links.filter((link) => link.document_item_id === line.id);
-      if (own.length > 0) line.serials = own.map((link) => link.serial);
+      const own = serials.get(line.id);
+      if (own) line.serials = own;
     }
   }
 
@@ -1095,7 +1091,7 @@ export class DispatchRoutesService {
     );
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   async update(id: number, dto: UpdateDispatchRouteDto) {
@@ -1174,7 +1170,7 @@ export class DispatchRoutesService {
       emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'edited');
     }
 
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   /**
@@ -1364,7 +1360,7 @@ export class DispatchRoutesService {
       previous_driver: effectiveDriverUserId(route),
     });
 
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   /**

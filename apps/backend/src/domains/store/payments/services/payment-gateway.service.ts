@@ -695,10 +695,22 @@ export class PaymentGatewayService {
         );
       }
 
-      const processor = this.getProcessor(
-        payment.store_payment_method?.system_payment_method?.type || 'card',
+      const methodType =
+        payment.store_payment_method?.system_payment_method?.type || 'card';
+      // Nadie afuera sabe de un cobro de mostrador: vale lo guardado, que sí
+      // refleja si ya se devolvió.
+      if (methodType === 'cash' || methodType === 'voucher') {
+        return {
+          status: payment.state,
+          transactionId,
+          amount: Number(payment.amount),
+          paidAt: payment.paid_at ?? undefined,
+        };
+      }
+      return await this.getProcessor(methodType).getPaymentStatus(
+        transactionId,
+        timeoutMs,
       );
-      return await processor.getPaymentStatus(transactionId, timeoutMs);
     } catch (error) {
       if (error instanceof PaymentError) {
         throw error;

@@ -112,28 +112,61 @@ describe('Unidades que volvieron por la ruta', () => {
 
   describe('un reembolso no repone lo que ya repuso la ruta', () => {
     const none = { restocked: 0, discarded: 0 };
-    const paid = { paid: { restocked: 2, discarded: 0 }, unpaid: none };
+    const returned = (restocked: number, discarded: number) => [
+      { settled_at: new Date('2026-12-20T10:00:00Z'), restocked, discarded },
+    ];
+    const paid = { paid: returned(2, 0), unpaid: none };
+    const before = (quantity: number, day = 21) =>
+      quantity > 0
+        ? [{ quantity, created_at: new Date(`2026-12-${day}T10:00:00Z`) }]
+        : [];
 
     it.each([
       ['las 2 que volvieron', 0, 2, 2],
       ['3: las 2 que volvieron y 1 del cliente', 0, 3, 2],
       ['1 más, ya reembolsadas las 2', 2, 1, 0],
-    ])('reembolsar %s', (_name, before, quantity, restocked) => {
-      expect(unitsBackByRoute(paid, { sold: 5, before, quantity })).toEqual({
+    ])('reembolsar %s', (_name, refunded, quantity, restocked) => {
+      expect(
+        unitsBackByRoute(paid, { sold: 5, before: before(refunded), quantity }),
+      ).toMatchObject({
         restocked,
         discarded: 0,
       });
     });
 
     it('lo nunca cobrado queda al final: antes van las que tiene el cliente', () => {
-      const unpaid = { paid: none, unpaid: { restocked: 2, discarded: 0 } };
-      expect(unitsBackByRoute(unpaid, { sold: 5, before: 0, quantity: 3 })).toEqual(none);
-      expect(unitsBackByRoute(unpaid, { sold: 5, before: 0, quantity: 5 }).restocked).toBe(2);
+      const unpaid = { paid: [], unpaid: { restocked: 2, discarded: 0 } };
+      expect(unitsBackByRoute(unpaid, { sold: 5, before: [], quantity: 3 })).toMatchObject(none);
+      expect(unitsBackByRoute(unpaid, { sold: 5, before: [], quantity: 5 }).restocked).toBe(2);
+    });
+
+    it.each([
+      // Volvieron 2 y el cliente tiene 3.
+      ['1: pudo ser de cualquiera', 0, 1, { min: 0, max: 1 }],
+      ['4: al menos 1 volvió con la ruta', 0, 4, { min: 1, max: 2 }],
+      ['las 5: no hay nada que preguntar', 0, 5, { min: 2, max: 2 }],
+      ['1 cuando ya se reembolsaron las 2 de la ruta', 2, 1, { min: 0, max: 0 }],
+    ])('pregunta solo si hace falta: reembolsar %s', (_name, refunded, quantity, range) => {
+      expect(
+        unitsBackByRoute(paid, { sold: 5, before: before(refunded), quantity }),
+      ).toMatchObject(range);
+    });
+
+    it('si era de las que tenía el cliente, entra a bodega', () => {
+      const args = { sold: 5, before: [], quantity: 1 };
+      expect(unitsBackByRoute(paid, { ...args, asked: 0 })).toMatchObject(none);
+      expect(unitsBackByRoute(paid, { ...args, asked: 1 }).restocked).toBe(1);
+    });
+
+    it('un reembolso anterior a la ruta no gasta las que volvieron con ella', () => {
+      const args = { sold: 10, quantity: 2 };
+      expect(unitsBackByRoute(paid, { ...args, before: before(1, 19) }).restocked).toBe(2);
+      expect(unitsBackByRoute(paid, { ...args, before: before(1, 21) }).restocked).toBe(1);
     });
 
     it('lo desechado en la ruta tampoco entra a bodega', () => {
-      const discarded = { paid: { restocked: 0, discarded: 2 }, unpaid: none };
-      expect(unitsBackByRoute(discarded, { sold: 5, before: 0, quantity: 2 })).toEqual({
+      const discarded = { paid: returned(0, 2), unpaid: none };
+      expect(unitsBackByRoute(discarded, { sold: 5, before: [], quantity: 2 })).toMatchObject({
         restocked: 0,
         discarded: 2,
       });
@@ -145,8 +178,9 @@ describe('Unidades que volvieron por la ruta', () => {
    * por devolver. La tienda reembolsa por unidades.
    */
   describe('el abono supera lo entregado', () => {
-    const refundOf = (quantity: number, id = 1) => ({
+    const refundOf = (quantity: number, id = 1, route_returned_quantity?: number) => ({
       quantity,
+      route_returned_quantity,
       refund_id: id,
       refund_amount: 119 * quantity,
       tax_amount: 19 * quantity,
@@ -177,6 +211,15 @@ describe('Unidades que volvieron por la ruta', () => {
       ['además vuelve 1 de las entregadas', [2, 1], [2, 200, 38]],
     ])('la factura resta una sola vez: %s', (_name, units, expected) => {
       const refunds = units.map((quantity, i) => refundOf(quantity, i + 1));
+      expect(billed(advance(500, refunds))).toEqual(expected);
+    });
+
+    it.each([
+      ['la factura baja a 2 unidades', [1], [0], [2, 200, 38]],
+      ['1 de la ruta y 1 del cliente', [2], [1], [2, 200, 38]],
+      ['después, las 2 de la ruta', [1, 2], [0, 2], [2, 200, 38]],
+    ])('si devuelve una de las que sí recibió: %s', (_name, units, by_route, expected) => {
+      const refunds = units.map((quantity, i) => refundOf(quantity, i + 1, by_route[i]));
       expect(billed(advance(500, refunds))).toEqual(expected);
     });
 
@@ -229,6 +272,11 @@ describe('Unidades que volvieron por la ruta', () => {
         const source = advance(500, [refundOf(2, 1), refundOf(1, 2)]);
         await expect(check(source, 3, 2)).resolves.toBeUndefined();
       });
+      it('si el cliente devuelve una de las que recibió, también', async () => {
+        await expect(
+          check(advance(500, [refundOf(1, 1, 0)]), 3, 1),
+        ).resolves.toBeUndefined();
+      });
       it('mezcladas en un reembolso: no acredita las que no se facturaron', async () => {
         await expect(check(advance(500, [refundOf(3)]), 3, 1)).rejects.toMatchObject(rejected);
       });
@@ -259,8 +307,8 @@ describe('Unidades que volvieron por la ruta', () => {
       ['sin excedente, las que tiene el cliente sí entran', 357, 0],
     ])('%s', async (_name, paid, restocked) => {
       expect(
-        unitsBackByRoute(await loaded(advance(paid)), { sold: 5, before: 0, quantity: 2 }),
-      ).toEqual({ restocked, discarded: 0 });
+        unitsBackByRoute(await loaded(advance(paid)), { sold: 5, before: [], quantity: 2 }),
+      ).toMatchObject({ restocked, discarded: 0 });
     });
 
     it('con dos entregas parciales, el excedente es de la última', async () => {
@@ -280,7 +328,9 @@ describe('Unidades que volvieron por la ruta', () => {
       });
       source.dispatch_notes[0].dispatch_route_stops = [stop(24, 10, 1), stop(23, 9, 2)];
       expect(await loaded(source)).toEqual({
-        paid: { restocked: 1, discarded: 0 },
+        paid: [
+          { settled_at: new Date('2026-12-24T10:00:00Z'), restocked: 1, discarded: 0 },
+        ],
         unpaid: { restocked: 2, discarded: 0 },
       });
     });
