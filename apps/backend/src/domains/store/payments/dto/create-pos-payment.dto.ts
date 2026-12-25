@@ -242,6 +242,16 @@ export class PosOrderItemDto {
   @Type(() => Number)
   applied_price_tier_id?: number;
 
+  /**
+   * Código de barras leído, cuando es el propio de la presentación aplicada.
+   * Prueba que la caja se leyó y no se eligió de una lista: sin el permiso de
+   * listas, el servidor solo acepta la presentación si este código es el suyo.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  scanned_barcode?: string;
+
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)

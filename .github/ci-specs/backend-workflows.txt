@@ -262,6 +262,7 @@ src/domains/store/payment-links/payment-links.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
 src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
 src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
+src/domains/store/payments/counter-charge-balance.spec.ts
 src/domains/store/payments/counter-charge-taxes.spec.ts
 src/domains/store/payments/guards/payment-confirm.guard.spec.ts
 src/domains/store/payments/payment-gateway.service.spec.ts
@@ -297,6 +298,7 @@ src/domains/store/products/products-bulk-edit.controller.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
 src/domains/store/products/products.service.spec.ts
 src/domains/store/products/services/product-variant.service.spec.ts
+src/domains/store/products/services/scanned-presentation.util.spec.ts
 src/domains/store/products/tax-review/product-tax-excel.service.spec.ts
 src/domains/store/products/tax-review/product-tax-match.util.spec.ts
 src/domains/store/products/tax-review/product-tax-review.service.spec.ts

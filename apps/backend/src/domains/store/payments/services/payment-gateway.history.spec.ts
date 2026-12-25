@@ -266,4 +266,18 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
       orderHistory.record.mock.calls.some(([, e]) => e.type === 'state_changed'),
     ).toBe(false);
   });
+
+  it('devolver una parte del pago sin quitar productos la deja debiendo', async () => {
+    const { prisma, service } = build(refunds_state_enum.completed, { refundAmount: 10000, paid: 30000 });
+    const order = await prisma.orders.findUnique();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      tip_amount: 0,
+      refunds: [{ ...order.refunds[0], subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] }],
+    });
+    await service.refundPayment('tx-1', 10000, 'cliente');
+    expect(prisma.orders.update).toHaveBeenCalledWith({
+      where: { id: ORDER_ID }, data: expect.objectContaining({ total_paid: 20000, remaining_balance: 10000 }),
+    });
+  });
 });

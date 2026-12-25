@@ -328,6 +328,7 @@
 **/pos/components/pos-order-confirmation.component.spec.ts
 **/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts
 **/pos/components/pos-product-selection.category-pills.spec.ts
+**/pos/components/pos-product-selection.options.spec.ts
 **/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts
 **/pos/components/pos-session-detail-modal.component.spec.ts
 **/pos/components/pos-session-open-modal.component.spec.ts
