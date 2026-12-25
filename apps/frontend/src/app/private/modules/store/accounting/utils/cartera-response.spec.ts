@@ -1,5 +1,5 @@
 import { Type, provideZonelessChangeDetection } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { DeferBlockBehavior, DeferBlockState, TestBed } from '@angular/core/testing';
 import { HttpResponse, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { ActivatedRoute, convertToParamMap } from '@angular/router';
 import { firstValueFrom, of } from 'rxjs';
@@ -32,6 +32,7 @@ const SCREENS = [
 function configure(): void {
   const params = convertToParamMap({ store_id: '1' });
   TestBed.configureTestingModule({
+    deferBlockBehavior: DeferBlockBehavior.Manual,
     providers: [
       provideZonelessChangeDetection(),
       provideHttpClient(
@@ -51,11 +52,26 @@ async function render(component: Type<unknown>): Promise<HTMLElement> {
   const fixture = TestBed.createComponent(component);
   await fixture.whenStable();
   fixture.detectChanges();
+  if (fixture.nativeElement.querySelector('app-table')) {
+    // El cuerpo de la tabla espera a entrar en pantalla (`@defer (on viewport)`);
+    // va antes que las ventanas de detalle y de pago.
+    const [body] = await fixture.getDeferBlocks();
+    await body.render(DeferBlockState.Complete);
+  }
   return fixture.nativeElement as HTMLElement;
 }
 
-const text = (el: Element | null | undefined): string => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+/** Texto visible con un espacio entre elementos: Angular los pega al compilar. */
+function text(el: Element | null | undefined): string {
+  if (!el) return '';
+  const parts: string[] = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) parts.push(walker.currentNode.textContent ?? '');
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
 const cards = (el: HTMLElement): string[] => Array.from(el.querySelectorAll('app-stats')).map(text);
+/** Lo mismo en celular: tarjetas en vez de tabla. */
+const mobile = (el: HTMLElement): string => text(el.querySelector('app-item-list'));
 const rows = (el: HTMLElement): string[] => Array.from(el.querySelectorAll('tbody tr')).map(text);
 
 function expectCards(el: HTMLElement, expected: Array<[string, string]>): void {
@@ -97,6 +113,8 @@ for (const { place, dashboard, aging, receivables, payables } of SCREENS) {
       expect(found[0]).toContain('Ana Ruiz');
       expect(found[1]).toContain('Sin cliente registrado');
       expect(found[1]).toContain('45 días');
+      expect(mobile(el)).toContain('Ana Ruiz');
+      expect(mobile(el)).toContain('Sin cliente registrado');
       expect(cards(el)[0]).toContain('$100000');
     });
 
@@ -104,6 +122,8 @@ for (const { place, dashboard, aging, receivables, payables } of SCREENS) {
       const el = await render(payables);
       expect(rows(el)[0]).toContain('PO-20261225-188');
       expect(rows(el)[0]).toContain('PW-Proveedor');
+      expect(mobile(el)).toContain('PO-20261225-188');
+      expect(mobile(el)).toContain('PW-Proveedor');
       expectCards(el, [
         ['Total Pendiente', '119000'], ['Vencido', '21000'], ['Programado', '64000'], ['Pagado', '8000'],
       ]);
