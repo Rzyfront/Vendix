@@ -187,7 +187,6 @@
 **/general/components/general-settings-form/general-settings-form.component.spec.ts
 **/general/components/scheduled-orders-settings-form/scheduled-orders-settings-form.component.spec.ts
 **/general/services/general-settings.store.spec.ts
-**/global-user-modals/global-user-modals.component.spec.ts
 **/guides/sector-guide.component.spec.ts
 **/home-panel-settings-form/home-panel-settings-form.component.spec.ts
 **/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts
@@ -235,9 +234,6 @@
 **/memberships/access/components/access-settings-forms.spec.ts
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
-**/my-profile/my-profile-modal.component.spec.ts
-**/my-profile/my-profile-sections.spec.ts
-**/my-profile/my-profile-start-menu.component.spec.ts
 **/orders/bulk/orders-bulk-confirm-modal.component.spec.ts
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
@@ -525,7 +521,6 @@
 **/service-stations/session-page/utils/session-pre-bill.util.spec.ts
 **/session-items-panel/session-items-panel.component.spec.ts
 **/session-page/components/session-cancel-modal/session-cancel-modal.reason-chips.spec.ts
-**/settings-modal/settings-modal.ui-scale.spec.ts
 **/settings/center/**/*.spec.ts
 **/settings/general/components/hospitality-settings-form/hospitality-settings-form.component.spec.ts
 **/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts
@@ -565,6 +560,7 @@
 **/shared/components/modal/modal.component.spec.ts
 **/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
+**/shared/components/my-profile/*.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts

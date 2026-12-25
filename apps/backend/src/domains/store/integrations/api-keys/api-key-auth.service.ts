@@ -8,6 +8,7 @@ import {
   ApiKeyEnvironment,
   WORKFLOW_API_KEY_SCOPES,
 } from './api-key.constants';
+import type { store_api_keys } from '@prisma/client';
 import {
   apiKeyEnvironmentOf,
   effectivePermissions,
@@ -51,15 +52,36 @@ export class ApiKeyAuthService {
     return new VendixHttpException(ErrorCodes.API_KEY_INVALID);
   }
 
+  /**
+   * Row of a presented key that exists, is not revoked and has not expired;
+   * `null` otherwise. Read from the database every time, never cached: that is
+   * what makes a revocation immediate. Shared with the MCP surface.
+   */
+  async findUsableKey(
+    secret: string,
+    now = new Date(),
+  ): Promise<store_api_keys | null> {
+    const hash = hashApiKey(secret);
+    const row = await this.prisma.store_api_keys.findUnique({
+      where: { key_hash: hash },
+    });
+    if (
+      !row ||
+      !hashesEqual(row.key_hash, hash) ||
+      row.revoked_at ||
+      (row.expires_at && row.expires_at.getTime() <= now.getTime())
+    ) {
+      return null;
+    }
+    return row;
+  }
+
   async authenticate(
     secret: string,
     ip: string,
     now = new Date(),
   ): Promise<ApiKeyPrincipal> {
-    const hash = hashApiKey(secret);
-    const row = await this.prisma.store_api_keys.findUnique({
-      where: { key_hash: hash },
-    });
+    const row = await this.findUsableKey(secret, now);
     // The column is NOT NULL DEFAULT 'live' (pre-I12 keys got `live` from the
     // migration). A row without a valid environment is inconsistent: it fails
     // as an invalid key instead of being assumed `live`.
@@ -67,9 +89,6 @@ export class ApiKeyAuthService {
     if (
       !row ||
       !isApiKeyEnvironment(environment) ||
-      !hashesEqual(row.key_hash, hash) ||
-      row.revoked_at ||
-      (row.expires_at && row.expires_at.getTime() <= now.getTime()) ||
       // The prefix the caller presented must match the stored environment.
       apiKeyEnvironmentOf(secret) !== environment
     ) {
@@ -152,7 +171,7 @@ export class ApiKeyAuthService {
   }
 
   /** At most one write per key per minute; the conditional update is atomic. */
-  private async touch(
+  async touch(
     id: number,
     lastUsedAt: Date | null,
     ip: string,

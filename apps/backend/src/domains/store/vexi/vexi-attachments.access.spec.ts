@@ -1,14 +1,13 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createAiToolboxTools } from '../../../ai-engine/tools/domains/ai-toolbox.tools';
-import { McpToolProvider } from '../mcp/providers/mcp-tool.provider';
 import { VexController } from '../vex/vex.controller';
 import { VexiAttachmentsService } from './vexi-attachments.service';
 
 /**
  * B2 (auditoría F6 r1): dos personas de la misma tienda. El adjunto de la
  * dueña (`att_41`, una nómina) no lo puede leer el cajero por ningún camino:
- * ni por `/mcp` (`read_attachment` con registro y proveedor reales) ni por la
+ * ni por el registro de herramientas (`read_attachment` real) ni por la
  * URL firmada del chat. La tabla en memoria evalúa el `where` que el servicio
  * envía de verdad, así que quitar el filtro por usuario rompe estos casos.
  */
@@ -121,7 +120,7 @@ describe('adjuntos del chat · aislamiento por usuario dentro de la tienda (B2)'
     service = new VexiAttachmentsService(fakePrisma(rows) as any, s3 as any);
   });
 
-  function mcp() {
+  function tools() {
     const registry = new AIToolRegistry({} as any);
     for (const tool of createAiToolboxTools({
       toolbox: {} as never,
@@ -130,7 +129,21 @@ describe('adjuntos del chat · aislamiento por usuario dentro de la tienda (B2)'
     })) {
       registry.register(tool);
     }
-    return new McpToolProvider(registry);
+    return {
+      async callTool(name: string, args: Record<string, unknown>) {
+        try {
+          const text = await registry.executeTool(name, args);
+          return { content: [{ text }] };
+        } catch (error) {
+          return { content: [{ text: (error as Error).message }], isError: true };
+        }
+      },
+    } as {
+      callTool(
+        name: string,
+        args: Record<string, unknown>,
+      ): Promise<{ content: { text: string }[]; isError?: boolean }>;
+    };
   }
 
   function urlEndpoint() {
@@ -142,11 +155,11 @@ describe('adjuntos del chat · aislamiento por usuario dentro de la tienda (B2)'
     return controller;
   }
 
-  describe('por /mcp (read_attachment)', () => {
+  describe('por el registro (read_attachment)', () => {
     it('la dueña lee su propio adjunto', async () => {
       const result = await RequestContextService.runIsolated(
         ctx(OWNER, ['store:orders:read']),
-        () => mcp().callTool('read_attachment', { attachment_id: 'att_41' }),
+        () => tools().callTool('read_attachment', { attachment_id: 'att_41' }),
       );
       expect(result.isError).toBeUndefined();
       expect(result.content[0].text).toContain('SALARIO GERENTE');
@@ -155,7 +168,7 @@ describe('adjuntos del chat · aislamiento por usuario dentro de la tienda (B2)'
     it('el cajero NO lee el adjunto de la dueña: error de no disponible y nunca baja el archivo', async () => {
       const result = await RequestContextService.runIsolated(
         ctx(CASHIER, ['store:orders:read', 'store:orders:create']),
-        () => mcp().callTool('read_attachment', { attachment_id: 'att_41' }),
+        () => tools().callTool('read_attachment', { attachment_id: 'att_41' }),
       );
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('ya no está disponible');
@@ -166,7 +179,7 @@ describe('adjuntos del chat · aislamiento por usuario dentro de la tienda (B2)'
     it('sin el prefijo (handle "41") tampoco pasa', async () => {
       const result = await RequestContextService.runIsolated(
         ctx(CASHIER, []),
-        () => mcp().callTool('read_attachment', { attachment_id: '41' }),
+        () => tools().callTool('read_attachment', { attachment_id: '41' }),
       );
       expect(result.isError).toBe(true);
       expect(s3.downloadFile).not.toHaveBeenCalled();
@@ -178,13 +191,13 @@ describe('adjuntos del chat · aislamiento por usuario dentro de la tienda (B2)'
 
       const reader = await RequestContextService.runIsolated(
         ctx(CASHIER, ['store:orders:read']),
-        () => mcp().callTool('read_attachment', { attachment_id: 'att_41' }),
+        () => tools().callTool('read_attachment', { attachment_id: 'att_41' }),
       );
       expect(reader.isError).toBeUndefined();
 
       const other = await RequestContextService.runIsolated(
         ctx(CASHIER, ['store:customers:read']),
-        () => mcp().callTool('read_attachment', { attachment_id: 'att_41' }),
+        () => tools().callTool('read_attachment', { attachment_id: 'att_41' }),
       );
       expect(other.isError).toBe(true);
     });

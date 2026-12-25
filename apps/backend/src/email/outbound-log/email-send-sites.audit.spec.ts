@@ -203,6 +203,7 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'common/incidents/platform-incident.service.ts', member: '*', calls: 1, reason: 'Incidentes de la plataforma' },
   { file: 'email/email.controller.ts', member: '*', calls: 4, reason: 'Diagnóstico de plantillas del sistema' },
   { file: 'vendix-whatsapp/links/vendix-whatsapp-links.service.ts', member: 'mail', calls: 1, reason: 'Seguridad de la cuenta: celular conectado o desconectado del personal (QUI-1380)' },
+  { file: 'domains/store/mcp/connections/mcp-connections.service.ts', member: 'notify', calls: 1, reason: 'Seguridad de la cuenta: llave de IA externa creada, a la misma persona del personal que la creó (QUI-1385)' },
   { file: 'test/test.controller.ts', member: '*', calls: 3, reason: 'Endpoints de diagnóstico' },
 ];
 

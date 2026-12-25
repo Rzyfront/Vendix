@@ -42,7 +42,13 @@ describe('JwtStrategy · sesión cerrada desde Seguridad', () => {
     last_used: new Date(),
   });
 
-  it.each(['STORE_ADMIN', 'STORE_DELIVERY', 'ORG_ADMIN'])(
+  it.each([
+    'STORE_ADMIN',
+    'STORE_DELIVERY',
+    'ORG_ADMIN',
+    'VENDIX_ADMIN',
+    'API_PARTNER_ADMIN',
+  ])(
     'rechaza de inmediato el token vigente de %s',
     async (app) => {
       const { strategy } = build(closed(SESSION_CLOSED_FROM_SECURITY_REASON));

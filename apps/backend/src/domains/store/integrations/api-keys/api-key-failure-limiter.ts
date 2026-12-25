@@ -17,14 +17,18 @@ export class ApiKeyFailureLimiter {
     { count: number; resetAt: number }
   >();
 
-  isBlocked(ip: string, now = Date.now()): boolean {
+  isBlocked(
+    ip: string,
+    now = Date.now(),
+    limit: number = API_KEY_FAILURE_LIMIT.limit,
+  ): boolean {
     const entry = this.failures.get(ip);
     if (!entry) return false;
     if (entry.resetAt <= now) {
       this.failures.delete(ip);
       return false;
     }
-    return entry.count >= API_KEY_FAILURE_LIMIT.limit;
+    return entry.count >= limit;
   }
 
   recordFailure(ip: string, now = Date.now()): void {

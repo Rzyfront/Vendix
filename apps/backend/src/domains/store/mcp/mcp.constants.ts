@@ -1,0 +1,38 @@
+/** QUI-1385 — una IA externa consulta la tienda. */
+export const MCP_CONNECT_PERMISSION = 'store:integrations:mcp';
+export const MCP_MANAGE_PERMISSION = 'store:integrations:mcp:manage';
+
+export const MCP_PERSONAL_DATA_SCOPE = 'mcp:personal_data';
+
+/** Interruptor general de Vendix en `platform_settings`. Sin fila, apagado. */
+export const MCP_PLATFORM_SETTINGS_KEY = 'mcp_connections';
+
+export const MCP_MAX_BODY_BYTES = 1024 * 1024;
+/** Mensajes en una misma petición (los programas de 2025 pueden agruparlos). */
+export const MCP_MAX_BATCH = 10;
+export const MCP_TOOL_TIMEOUT_MS = 45_000;
+
+export const MCP_KEY_PER_MINUTE = 60;
+export const MCP_STORE_PER_MINUTE = 120;
+/**
+ * Fallos por minuto de una misma IP, sumando todas las llaves. Es alto porque
+ * los programas de IA comparten salida.
+ */
+export const MCP_IP_FAILURES_PER_MINUTE = 600;
+/** Consultas al día de toda la tienda, en su día local. */
+export const MCP_STORE_PER_DAY = 2000;
+
+export const MCP_MAX_ROWS = 100;
+export const MCP_MAX_CHARS = 60_000;
+
+export const MCP_ACTIVITY_MONTHS = 12;
+
+export const MCP_EXPIRY_DAYS = [7, 30, 90, 365] as const;
+
+export const MCP_PASSWORD_ATTEMPTS = 5;
+export const MCP_PASSWORD_WINDOW_SECONDS = 15 * 60;
+
+/** Al cambiar el texto, cambia la versión: queda registrada en cada conexión. */
+export const MCP_CONSENT_VERSION = '2026-12-25';
+export const MCP_CONSENT_TEXT =
+  'Autorizo que la inteligencia artificial que conecte consulte los datos de esta tienda que yo puedo ver. Los datos salen de Vendix hacia el proveedor que elegí, que puede estar fuera del país.';

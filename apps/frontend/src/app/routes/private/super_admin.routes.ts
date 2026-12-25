@@ -1,5 +1,9 @@
 import { Routes } from '@angular/router';
 import { AuthGuard } from '../../core/guards/auth.guard';
+import {
+  MY_PROFILE_ROUTE,
+  legacyMyProfileLinkGuard,
+} from '../../shared/components/my-profile/my-profile.routes';
 
 export const superAdminRoutes: Routes = [
   {
@@ -9,12 +13,14 @@ export const superAdminRoutes: Routes = [
         '../../private/layouts/super-admin/super-admin-layout.component'
       ).then((c) => c.SuperAdminLayoutComponent),
     canActivate: [AuthGuard], // O un guardia específico para Super Admin
+    canActivateChild: [legacyMyProfileLinkGuard],
     children: [
       {
         path: '',
         pathMatch: 'full',
         redirectTo: 'dashboard',
       },
+      MY_PROFILE_ROUTE,
       {
         path: 'dashboard',
         loadComponent: () =>

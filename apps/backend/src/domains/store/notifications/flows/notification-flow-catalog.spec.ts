@@ -86,6 +86,9 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/store/customers/crm/conversations/crm-emails.service.ts': 'inbox resend of an email the store already sent, by hand (QUI-1198)',
   'domains/store/documents/signatures/signature-delivery.service.ts': 'signature link the store sends by hand',
   'domains/store/invoicing/delivery/invoice-delivery.service.ts': 'fiscal document delivery (DIAN), not a notice',
+  'domains/store/mcp/connections/mcp-connections.service.ts':
+    'mandatory account security email (an external AI key was created, QUI-1385): no store can turn it off',
+
   'domains/store/membership-access/membership-access.service.ts': 'membership_access_credentials is a locked mandatory flow',
   'domains/store/notifications/my-notifications.service.ts': 'test email the user asks for from My notifications',
   'domains/store/quotations/quotations.service.ts': 'quotation the store sends by hand',

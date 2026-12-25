@@ -45,6 +45,14 @@ describe('QUI-1395 · inicio y favoritos sobre el menú filtrado', () => {
     expect(availableHome(menu, null)).toBeNull();
   });
 
+  it('«Mi perfil» no está en el menú: ni inicio ni favorito, aunque estuviera guardada (QUI-1394)', () => {
+    const menuItems = [...STORE_ADMIN_MENU_ITEMS];
+    const profile = '/admin/mi-perfil';
+    expect(menuScreens(menuItems).filter(({ route }) => route.startsWith(profile))).toEqual([]);
+    expect(availableHome(menuItems, profile)).toBeNull();
+    expect(favoriteScreens(menuItems, [profile, `${profile}/apariencia`])).toEqual([]);
+  });
+
   it('lee la cuenta tolerando datos ausentes o dañados', () => {
     const factory = { home: null, favorites: [] };
     for (const config of [undefined, null, {}, { start_menu: null }, { start_menu: { STORE_ADMIN: { home: 3, favorites: 'x' } } }]) {

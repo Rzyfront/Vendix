@@ -29,7 +29,7 @@ const SESSION_NOTICES: Partial<Record<LogoutReason, string>> = {
   session_limit_reached:
     'Tu sesión se cerró porque la tienda alcanzó el límite de usuarios conectados a la vez de su plan.',
   session_closed_from_security:
-    'Cerraron tu sesión desde Seguridad. Inicia sesión de nuevo.',
+    'Tu sesión se cerró desde Seguridad. Inicia sesión de nuevo.',
   store_inactive:
     'Tu sesión se cerró porque la tienda está inactiva. Elige otra tienda o pide que la reactiven.',
 };
