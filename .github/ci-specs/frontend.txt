@@ -331,6 +331,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
+**/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts
 **/pos/components/pos-customer-modal.component.spec.ts
 **/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts
 **/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts

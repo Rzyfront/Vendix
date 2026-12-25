@@ -207,6 +207,10 @@ const AIU_OUT_OF_BASE_NOTICE: Readonly<Record<AiuBucket, string>> = {
           >
             {{ notice }}
           </p>
+        } @else if (counterSale()) {
+          <p class="mt-1 text-[11px] leading-snug text-warning">
+            Se cobra sin impuesto.
+          </p>
         } @else {
           <p class="mt-1 text-[11px] leading-snug text-warning">
             Esta línea declara una operación excluida o exenta. Si no lo es,
@@ -239,9 +243,14 @@ const AIU_OUT_OF_BASE_NOTICE: Readonly<Record<AiuBucket, string>> = {
 
           @if (catalogEmpty()) {
             <p class="p-3 text-xs text-[var(--color-text-secondary)]">
-              La tienda no tiene impuestos configurados. Créalos en Finanzas →
-              Impuestos de venta; una factura sin impuesto es válida sólo si la operación
-              realmente es excluida o exenta.
+              @if (counterSale()) {
+                La tienda no tiene impuestos configurados. Créalos en Finanzas →
+                Impuestos de venta.
+              } @else {
+                La tienda no tiene impuestos configurados. Créalos en Finanzas →
+                Impuestos de venta; una factura sin impuesto es válida sólo si la operación
+                realmente es excluida o exenta.
+              }
             </p>
           } @else if (visibleTaxes().length === 0) {
             <p class="p-3 text-xs text-[var(--color-text-secondary)]">
@@ -318,6 +327,9 @@ export class InvoiceLineTaxesComponent implements ControlValueAccessor {
    */
   readonly aiuTaxableBasis = input<AiuTaxableBasis | null>(null);
 
+  /** «Ítem libre» de la caja: mismos impuestos, textos sin factura ni DIAN. */
+  readonly counterSale = input<boolean>(false);
+
   /** Valor del control: los impuestos declarados para esta línea. */
   readonly value = signal<TaxSelection[]>([]);
   readonly panelOpen = signal(false);
@@ -360,6 +372,7 @@ export class InvoiceLineTaxesComponent implements ControlValueAccessor {
    * nombre de porción.
    */
   readonly triggerHint = computed(() => {
+    if (this.counterSale()) return 'Agregar impuesto a este ítem.';
     if (this.value().length > 0) {
       return 'Agregar otro impuesto a esta línea. Una línea colombiana puede llevar varios (IVA + INC).';
     }
