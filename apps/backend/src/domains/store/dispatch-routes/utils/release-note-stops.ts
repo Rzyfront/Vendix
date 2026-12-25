@@ -1,6 +1,10 @@
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { aggregateRouteTotals, deriveStopIsPrepaid } from './route-stop-calc';
+import {
+  aggregateRouteTotals,
+  deriveStopIsPrepaid,
+  type RouteLiveTotals,
+} from './route-stop-calc';
 import { CarrierRouteNoticeRow } from './carrier-route-guard';
 
 /**
@@ -11,33 +15,23 @@ import { CarrierRouteNoticeRow } from './carrier-route-guard';
 type RouteStopsClient = Prisma.TransactionClient | StorePrismaService;
 
 /**
- * Recompute and persist the parent `dispatch_routes` aggregate columns
- * (total_collected, total_to_collect, total_prepaid, total_credit,
- * total_withholdings, total_changes) from the current stop set.
- *
- * No-op when the route is closed/voided (its totals are final).
- * Single owner shared by `RouteFlowService` (settle / release / close) and the
- * remisión flow (QUI-1130: void / off-route delivery release the stop).
+ * Totals of several routes from their current stops and the live balance of
+ * their orders. Routes without stops are not in the answer.
  */
-export async function refreshDispatchRouteTotals(
+export async function readLiveRouteTotals(
   prismaClient: RouteStopsClient,
-  route_id: number,
+  route_ids: number[],
   /**
    * Order balances to use instead of the stored ones. The quick close writes
    * all its stops in one transaction, before the payments reach the orders.
    */
   orderBalances?: ReadonlyMap<number, number>,
-): Promise<void> {
-  const route = await prismaClient.dispatch_routes.findFirst({
-    where: { id: route_id },
-    select: { status: true },
-  });
-  if (!route) return;
-  if (route.status === 'closed' || route.status === 'voided') return;
-
+): Promise<Map<number, RouteLiveTotals>> {
   const stops = await prismaClient.dispatch_route_stops.findMany({
-    where: { route_id },
+    where: { route_id: { in: route_ids } },
+    orderBy: [{ stop_sequence: 'asc' }, { id: 'asc' }],
     select: {
+      route_id: true,
       status: true,
       result: true,
       is_prepaid: true,
@@ -73,33 +67,94 @@ export async function refreshDispatchRouteTotals(
     }
   }
 
+  const byRoute = new Map<number, typeof stops>();
+  for (const stop of stops) {
+    byRoute.set(stop.route_id, [...(byRoute.get(stop.route_id) ?? []), stop]);
+  }
   // Prisma returns Decimal columns — normalise to number so the pure helper
   // (which expects number | string | null) accepts them.
-  const totals = aggregateRouteTotals(
-    stops.map((s) => ({
-      is_prepaid: deriveStopIsPrepaid(s),
-      collected_amount:
-        s.collected_amount == null ? 0 : Number(s.collected_amount),
-      anticipo_amount:
-        s.anticipo_amount == null ? 0 : Number(s.anticipo_amount),
-      change_amount: s.change_amount == null ? 0 : Number(s.change_amount),
-      withholding_amount:
-        s.withholding_amount == null ? 0 : Number(s.withholding_amount),
-      credit_amount: s.credit_amount == null ? 0 : Number(s.credit_amount),
-      dispatch_note_grand_total:
-        s.dispatch_note?.grand_total == null
-          ? 0
-          : Number(s.dispatch_note.grand_total),
-      result: s.result,
-      partial_collection_mode: s.partial_collection_mode,
-      undelivered_amount:
-        s.undelivered_amount == null ? 0 : Number(s.undelivered_amount),
-      order_remaining_balance:
-        s.dispatch_note?.order?.remaining_balance == null
-          ? null
-          : Number(s.dispatch_note.order.remaining_balance),
-    })),
+  return new Map(
+    [...byRoute].map(([route_id, own]) => [
+      route_id,
+      aggregateRouteTotals(
+        own.map((s) => ({
+          is_prepaid: deriveStopIsPrepaid(s),
+          collected_amount: Number(s.collected_amount ?? 0),
+          anticipo_amount: Number(s.anticipo_amount ?? 0),
+          change_amount: Number(s.change_amount ?? 0),
+          withholding_amount: Number(s.withholding_amount ?? 0),
+          credit_amount: Number(s.credit_amount ?? 0),
+          dispatch_note_grand_total: Number(s.dispatch_note?.grand_total ?? 0),
+          result: s.result,
+          partial_collection_mode: s.partial_collection_mode,
+          undelivered_amount: Number(s.undelivered_amount ?? 0),
+          order_id: s.dispatch_note?.order_id,
+          order_remaining_balance:
+            s.dispatch_note?.order?.remaining_balance == null
+              ? null
+              : Number(s.dispatch_note.order.remaining_balance),
+        })),
+      ),
+    ]),
   );
+}
+
+/** Final totals: they never change again. */
+export const isFinalRoute = (status: string): boolean =>
+  status === 'closed' || status === 'voided';
+
+/**
+ * QUI-1376 — the routes as they must be read: while a route is open, «Total a
+ * recaudar» follows the live balance of its orders, so an advance received
+ * after planning it is not collected again. A finished route keeps what it saved.
+ */
+export async function withLiveRouteTotals<
+  R extends {
+    id: number;
+    status: string;
+    total_to_collect: Prisma.Decimal | null;
+    total_prepaid: Prisma.Decimal | null;
+  },
+>(prismaClient: RouteStopsClient, routes: R[]): Promise<R[]> {
+  const open_ids = routes.filter((r) => !isFinalRoute(r.status)).map((r) => r.id);
+  if (open_ids.length === 0) return routes;
+  const totals = await readLiveRouteTotals(prismaClient, open_ids);
+  return routes.map((route) => {
+    const live = isFinalRoute(route.status) ? undefined : totals.get(route.id);
+    return live
+      ? {
+          ...route,
+          total_to_collect: new Prisma.Decimal(live.total_to_collect),
+          total_prepaid: new Prisma.Decimal(live.total_prepaid),
+        }
+      : route;
+  });
+}
+
+/**
+ * Recompute and persist the parent `dispatch_routes` aggregate columns
+ * (total_collected, total_to_collect, total_prepaid, total_credit,
+ * total_withholdings, total_changes) from the current stop set.
+ *
+ * No-op when the route is closed/voided (its totals are final).
+ * Single owner shared by `RouteFlowService` (settle / release / close) and the
+ * remisión flow (QUI-1130: void / off-route delivery release the stop).
+ */
+export async function refreshDispatchRouteTotals(
+  prismaClient: RouteStopsClient,
+  route_id: number,
+  orderBalances?: ReadonlyMap<number, number>,
+): Promise<void> {
+  const route = await prismaClient.dispatch_routes.findFirst({
+    where: { id: route_id },
+    select: { status: true },
+  });
+  if (!route || isFinalRoute(route.status)) return;
+
+  const totals =
+    (await readLiveRouteTotals(prismaClient, [route_id], orderBalances)).get(
+      route_id,
+    ) ?? aggregateRouteTotals([]);
 
   await prismaClient.dispatch_routes.update({
     where: { id: route_id },
