@@ -51,6 +51,8 @@ describe('UndeliveredReturnsComponent', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let permissions: string[];
 
+  /** Respuesta del servidor; a la pantalla solo le importa `data`. */
+  const reply = (data: unknown) => of<any>({ data });
   const host = () => fixture.nativeElement as HTMLElement;
   const el = (id: string) => host().querySelector<HTMLElement>('[data-testid="' + id + '"]');
   const press = async (id: string) => {
@@ -67,7 +69,7 @@ describe('UndeliveredReturnsComponent', () => {
     options: { at?: 'route' | 'order'; refunds?: NoteRefundOption[] } = {},
   ): Promise<void> {
     api.list.and.returnValue(of(row ? [row] : []));
-    invoicing.getRefundOptions.and.returnValue(of({ data: options.refunds ?? [] } as never));
+    invoicing.getRefundOptions.and.returnValue(reply(options.refunds ?? []));
     fixture = TestBed.createComponent(UndeliveredReturnsComponent);
     fixture.componentRef.setInput(options.at === 'order' ? 'orderId' : 'routeId', 7);
     await fixture.whenStable();
@@ -82,8 +84,8 @@ describe('UndeliveredReturnsComponent', () => {
       'issueNote',
       'getRefundOptions',
     ]);
-    invoicing.createCreditNote.and.returnValue(of({} as never));
-    invoicing.issueNote.and.returnValue(of({} as never));
+    invoicing.createCreditNote.and.returnValue(reply({}));
+    invoicing.issueNote.and.returnValue(reply({}));
     dialog = jasmine.createSpyObj('DialogService', ['confirm']);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
     TestBed.configureTestingModule({

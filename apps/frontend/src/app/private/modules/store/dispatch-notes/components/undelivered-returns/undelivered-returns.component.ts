@@ -368,7 +368,7 @@ export class UndeliveredReturnsComponent {
   }
 
   save(row: UndeliveredReturn & { choice: UndeliveredReturnChoice; can_save: boolean }): void {
-    if (!row.can_save) return;
+    if (!row.can_save || this.busy()) return;
     if (row.choice === 'credit_note') {
       this.run(
         row.id,
