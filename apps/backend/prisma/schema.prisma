@@ -6342,8 +6342,9 @@ enum notification_delivery_status_enum {
 
 /// Outbox por destinatario y canal de los avisos personales. Una fila por
 /// (tienda, usuario, canal, dedupe_key): un mismo aviso nunca se entrega dos
-/// veces aunque el worker se reinicie. Hoy solo el correo pasa por aquí; lo
-/// drena `NotificationDeliveriesJob` (solo worker) con reintentos y backoff.
+/// veces aunque el worker se reinicie. El correo lo drena
+/// `NotificationDeliveriesJob` y el WhatsApp de Vendix (QUI-1380),
+/// `VendixWhatsappDeliveriesJob`: ambos solo en el worker, con reintentos.
 /// Migración aditiva: 20261228100500_notification_deliveries.
 model notification_deliveries {
   id              Int                               @id @default(autoincrement())

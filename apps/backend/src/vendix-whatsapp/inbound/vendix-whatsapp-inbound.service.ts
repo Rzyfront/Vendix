@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { platform_whatsapp_links } from '@prisma/client';
 import { applyNoticeWhatsappStatus } from '../../domains/store/notifications/external/notice-delivery-status';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
-import { INVALID_CODES_PER_HOUR } from '../vendix-whatsapp.constants';
+import { INVALID_CODES_PER_HOUR, LINK_CANCEL_HOURS } from '../vendix-whatsapp.constants';
 import { VendixWhatsappLinksService, WhatsappSender } from '../links/vendix-whatsapp-links.service';
 import { VendixWhatsappSenderService } from '../sender/vendix-whatsapp-sender.service';
 import { VendixWhatsappTemplatesService } from '../templates/vendix-whatsapp-templates.service';
@@ -91,7 +91,14 @@ export class VendixWhatsappInboundService {
       case 'not_me': {
         const cancelled = await this.links.cancelByPhone(job.from);
         if (link && job.intent.kind === 'not_me') await this.links.close(link, 'not_me', null);
-        else if (!cancelled) return this.help(job, link, sender_key);
+        else if (!cancelled) {
+          // La otra persona ya tocó «Sí, es mío»: CANCELAR deshace esa conexión.
+          if (!link || Date.now() - link.created_at.getTime() > LINK_CANCEL_HOURS * HOUR_MS) {
+            return this.help(job, link, sender_key);
+          }
+          await this.links.close(link, 'not_me', null);
+          return this.answer(job, 'unlinked', TEXT.unlinked, link);
+        }
         return this.answer(job, 'cancelled', TEXT.cancelled, link);
       }
       case 'stop':
@@ -191,7 +198,14 @@ export class VendixWhatsappInboundService {
     const matched =
       message.kind !== 'notice:cash_close_report' ||
       message.store_id === null ||
-      (await applyNoticeWhatsappStatus(this.prisma, message.store_id, job.message_id, job.status));
+      (await applyNoticeWhatsappStatus(
+        this.prisma,
+        message.store_id,
+        job.message_id,
+        job.status,
+        new Date(),
+        job.retryable,
+      ));
     const { count } = await this.prisma.platform_whatsapp_messages.updateMany({
       where: { id: message.id, status: { in: [...STATUS_FROM[job.status]] } },
       data: {

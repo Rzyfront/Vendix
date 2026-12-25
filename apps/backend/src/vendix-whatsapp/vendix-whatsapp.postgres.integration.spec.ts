@@ -4,6 +4,8 @@ import * as bcrypt from 'bcrypt';
 import { Pool } from 'pg';
 import { VendixWhatsappLinkController } from '../domains/public/vendix-whatsapp/vendix-whatsapp-link.controller';
 import { MyNotificationsService } from '../domains/store/notifications/my-notifications.service';
+import { findNotificationFlowByEmission } from '../domains/store/notifications/flows/notification-flow-catalog';
+import { NotificationsEventsListener } from '../domains/store/notifications/notifications-events.listener';
 import { NotificationRecipientsService } from '../domains/store/notifications/notification-recipients.service';
 import { NoticeDeliveriesJob } from '../domains/store/notifications/external/notice-deliveries.job';
 import { NoticeDeliveriesService } from '../domains/store/notifications/external/notice-deliveries.service';
@@ -275,14 +277,14 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
 
   async function createOrder(store_id = store) {
     const order = await db.orders.create({
-      data: { store_id, order_number: `WA${++sequence}`, grand_total: 85000, subtotal_amount: 85000 } as never,
+      data: { store_id, order_number: `WA${++sequence}`, grand_total: 85000, subtotal_amount: 85000, channel: 'ecommerce' } as never,
       select: { id: true, order_number: true },
     });
     return order;
   }
 
   const announce = (order_id: number, store_id = store) =>
-    outbox.enqueue({ store_id, type: 'new_order', flow_key: 'new_order', data: { order_id } });
+    outbox.enqueue({ store_id, type: 'new_order', flow_key: 'new_order_ecommerce', data: { order_id } });
 
   /** Un ciclo del envío, aunque el reloj de la base vaya unos milisegundos atrás. */
   const dispatch = async () => {
@@ -479,6 +481,9 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       // A Laura le avisan que perdió la conexión; a Ana, que conectó.
       expect(email.sendEmail).toHaveBeenCalledTimes(2);
 
+      // La de Laura queda con su prueba de revocación.
+      expect(await db.platform_whatsapp_consents.count({ where: { user_id: laura, action: 'revoked', phone } })).toBe(1);
+
       const second = newPhone();
       await connect(ana, second);
       expect((await links.view(ana)).link!.phone_ending).toBe(second.slice(-4));
@@ -567,6 +572,23 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       }
     });
 
+    it('CANCELAR también desconecta si la otra persona ya confirmó, pero no una conexión vieja', async () => {
+      const phone = newPhone();
+      await connect(laura, phone);
+      await says(phone, { kind: 'cancel' });
+      expect((await links.view(laura)).link).toBeNull();
+      expect(meta.send.mock.calls.at(-1)![0].body).toContain('ya no está conectado');
+
+      await connect(laura, phone);
+      await db.platform_whatsapp_links.updateMany({
+        where: { user_id: laura, status: 'active' },
+        data: { created_at: new Date(Date.now() - 25 * 3_600_000) },
+      });
+      await says(phone, { kind: 'cancel' });
+      expect((await links.view(laura)).link).not.toBeNull();
+      expect(meta.send.mock.calls.at(-1)![0].body).toContain('DESVINCULAR');
+    });
+
     it('a un desconocido le contesta una vez al día y deja de contestar códigos inventados', async () => {
       const phone = newPhone();
       await says(phone, { kind: 'other' });
@@ -578,6 +600,46 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
   });
 
   describe('avisos (S8 a S15)', () => {
+    it('una venta de mostrador no se avisa ni gasta el tope; un pedido de la tienda en línea sí', async () => {
+      await connect(laura, newPhone());
+      await wants(laura);
+      // Del evento de la orden al aviso, con el flujo que elige el catálogo.
+      const queued: Promise<number>[] = [];
+      const bell = {
+        createAndBroadcast: async (store_id: number, type: string, _t: string, _b: string, data: any) => {
+          const flow_key = findNotificationFlowByEmission(type, data.flow_variant)!.key;
+          queued.push(outbox.enqueue({ store_id, type, data, flow_key }));
+        },
+      };
+      const listener = new NotificationsEventsListener(
+        bell as never, prisma, {} as never, {} as never, {} as never, {} as never, {} as never,
+      );
+      const order = await createOrder();
+      const event = {
+        store_id: store, order_id: order.id, order_number: order.order_number, grand_total: 85000, currency: 'COP',
+      };
+      await listener.handleOrderCreated({ ...event, channel: 'pos' } as never);
+      expect(await queued[0]).toBe(0);
+      await listener.handleOrderCreated({ ...event, channel: 'ecommerce' } as never);
+      expect(await queued[1]).toBe(1);
+      await dispatch();
+      expect(notices()).toHaveLength(1);
+      expect((await usage.view(store)).messages).toBe(1);
+    });
+
+    it('si el proceso se cayó a mitad del envío, no se repite ni se da por enviado', async () => {
+      await connect(laura, newPhone());
+      await wants(laura);
+      await announce((await createOrder()).id);
+      const [row] = await deliveries(laura);
+      await db.platform_whatsapp_messages.create({
+        data: { reference: `notice:${row.id}`, direction: 'outbound', status: 'sending', kind: 'notice:new_order', store_id: store },
+      });
+      await dispatch();
+      expect(notices()).toHaveLength(0);
+      expect((await deliveries(laura))[0]).toMatchObject({ status: 'failed', error: 'Meta no confirmó la entrega' });
+    });
+
     it('llega una vez, con la tienda y sin datos del cliente, desde el número de Vendix', async () => {
       const phone = newPhone();
       await connect(laura, phone);
@@ -790,7 +852,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       const [row] = await closeRows(laura);
       expect(row).toMatchObject({ status: 'sent', provider_message_id: expect.any(String) });
       const done = await inbound.process(
-        { type: 'status', message_id: row.provider_message_id!, status: 'failed', category: null, error: 'x', opted_out: false },
+        { type: 'status', message_id: row.provider_message_id!, status: 'failed', category: null, error: 'x', retryable: false, opted_out: false },
         false,
       );
       expect(done).toBe(true);
@@ -799,6 +861,44 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(await closes.resend(CLOSE, store, 2, laura)).toBe(1);
       await dispatchCloses();
       expect(notices()).toHaveLength(2);
+    });
+
+    it('un fallo pasajero que Meta informa después se reintenta solo y no gasta doble cupo', async () => {
+      await connect(laura, newPhone());
+      await addToCloses(laura);
+      await closes.enqueue(CLOSE, store, 12, {});
+      await dispatchCloses();
+      const [row] = await closeRows(laura);
+      await inbound.process(
+        { type: 'status', message_id: row.provider_message_id!, status: 'failed', category: null, error: 'x', retryable: true, opted_out: false },
+        false,
+      );
+      expect((await closeRows(laura))[0].status).toBe('pending');
+      await db.notice_recipient_deliveries.update({ where: { id: row.id }, data: { next_attempt_at: new Date(0) } });
+      await dispatchCloses();
+      expect(notices()).toHaveLength(2);
+      const [again] = await closeRows(laura);
+      expect(again.status).toBe('sent');
+      expect(again.provider_message_id).not.toBe(row.provider_message_id);
+      expect((await usage.view(store)).messages).toBe(1);
+    });
+
+    it('un cierre interrumpido queda sin confirmar y se puede reenviar', async () => {
+      await connect(laura, newPhone());
+      await addToCloses(laura);
+      await closes.enqueue(CLOSE, store, 13, {});
+      const [row] = await closeRows(laura);
+      await db.platform_whatsapp_messages.create({
+        data: {
+          reference: `notice:${CLOSE}:detail:${row.id}`, direction: 'outbound', status: 'sending', kind: `notice:${CLOSE}`, store_id: store,
+        },
+      });
+      await dispatchCloses();
+      expect(notices()).toHaveLength(0);
+      expect((await closeRows(laura))[0]).toMatchObject({ status: 'failed', error: 'WhatsApp no confirmó la entrega.' });
+      expect(await closes.resend(CLOSE, store, 13, laura)).toBe(1);
+      await dispatchCloses();
+      expect(notices()).toHaveLength(1);
     });
 
     it('no le llega a quien no puede ver los valores ni en un cierre a ciegas a quien no administra', async () => {
@@ -978,6 +1078,8 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect((await deliveries(laura)).map((d) => d.status).sort()).toEqual(['sent', 'skipped', 'skipped']);
       expect(admins.createForStoreAdmins).toHaveBeenCalledTimes(1);
       expect(admins.createForStoreAdmins.mock.calls[0].slice(0, 2)).toEqual([store, 'vendix_whatsapp_limit_reached']);
+      // El cierre por este canal no tiene otra salida: el aviso lo dice.
+      expect(admins.createForStoreAdmins.mock.calls[0][3]).toContain('cierres de caja');
     });
 
     it('lo que Meta no entregó se devuelve una vez; un estado viejo no retrocede', async () => {
@@ -990,7 +1092,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       });
       const status = (value: 'delivered' | 'failed' | 'sent') =>
         inbound.process(
-          { type: 'status', message_id: sent.provider_message_id!, status: value, category: null, error: null, opted_out: false },
+          { type: 'status', message_id: sent.provider_message_id!, status: value, category: null, error: null, retryable: false, opted_out: false },
           false,
         );
       await status('failed');

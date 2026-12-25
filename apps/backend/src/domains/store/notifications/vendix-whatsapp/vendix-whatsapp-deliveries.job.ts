@@ -277,7 +277,7 @@ export class VendixWhatsappDeliveriesJob {
     }
   }
 
-  /** Un solo aviso por tienda y mes; correo y campana siguen igual. */
+  /** Un solo aviso por tienda y mes. El cierre por WhatsApp no tiene otra salida: se dice. */
   async announceLimit(store_id: number): Promise<void> {
     try {
       if (!(await this.usage.claimLimitNotice(store_id))) return;
@@ -286,7 +286,7 @@ export class VendixWhatsappDeliveriesJob {
         store_id,
         'vendix_whatsapp_limit_reached',
         'Tope de avisos por WhatsApp',
-        `La tienda usó los ${monthly_limit} mensajes de este mes. Los avisos siguen por correo y en la campana.`,
+        `La tienda usó los ${monthly_limit} mensajes de WhatsApp de este mes. Los demás avisos siguen por correo y en la campana. Los cierres de caja por el WhatsApp de Vendix no saldrán hasta el próximo mes: si los necesitas, agrega un correo en «Enviar cada cierre».`,
       );
     } catch (error) {
       this.logger.error(`Limit notice of store ${store_id} failed: ${(error as Error)?.message}`);

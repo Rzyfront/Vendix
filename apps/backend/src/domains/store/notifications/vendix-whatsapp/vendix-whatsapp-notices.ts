@@ -23,8 +23,10 @@ export const VENDIX_WHATSAPP_NOTICES: readonly VendixWhatsappNotice[] = [
   {
     key: 'new_order',
     label: 'Pedidos nuevos',
-    description: 'Cuando entra un pedido.',
-    flow_keys: ['new_order', 'new_order_ecommerce', 'new_order_whatsapp', 'new_order_agent'],
+    description: 'Cuando entra un pedido por la tienda en línea, WhatsApp o Vexi. No incluye las ventas de mostrador.',
+    // Sin el flujo base `new_order`: es cada venta del punto de venta, y
+    // agotaría el tope que comparte con el cierre de caja.
+    flow_keys: ['new_order_ecommerce', 'new_order_whatsapp', 'new_order_agent'],
     permission: 'store:orders:read',
     template: 'new_order',
     noun: ['pedido nuevo', 'pedidos nuevos'],

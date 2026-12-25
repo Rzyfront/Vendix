@@ -183,6 +183,15 @@ export class VendixWhatsappLinksService {
           where: { id: { in: previous.map((link) => link.id) }, status: 'active' },
           data: { status: 'closed', closed_reason: 'replaced', closed_at: now, closed_by: user_id },
         });
+        await tx.platform_whatsapp_consents.createMany({
+          data: previous.map((old) => ({
+            user_id: old.user_id,
+            link_id: old.id,
+            action: 'revoked' as const,
+            medium: 'vendix',
+            phone: old.phone,
+          })),
+        });
         // El horario sin mensajes es de la persona, no del celular.
         const own = previous.find((link) => link.user_id === user_id);
         const link = await tx.platform_whatsapp_links.create({

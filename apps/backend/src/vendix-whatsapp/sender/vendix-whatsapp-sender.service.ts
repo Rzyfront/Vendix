@@ -28,7 +28,8 @@ export type VendixWhatsappSendOutcome =
   | { status: 'sent'; provider_message_id?: string }
   /** Meta no confirmó: pudo llegar, así que no se repite (S15). */
   | { status: 'unknown' }
-  | { status: 'duplicate' }
+  /** Ya había salido con esta referencia. */
+  | { status: 'duplicate'; provider_message_id?: string }
   | { status: 'off' }
   | { status: 'limit' }
   | { status: 'failed'; retryable: boolean; error: string };
@@ -87,7 +88,7 @@ export class VendixWhatsappSenderService {
     const period = this.usage.period();
     const cost = runtime.price_per_message;
     const link_token = randomBytes(24).toString('base64url');
-    const id = await this.claim(message.reference, {
+    const claimed = await this.claim(message.reference, {
       kind: message.kind,
       store_id: message.store_id,
       user_id: message.user_id,
@@ -98,7 +99,8 @@ export class VendixWhatsappSenderService {
       link_path: message.path,
       link_expires_at: new Date(Date.now() + BUTTON_LINK_TTL_DAYS * 86_400_000),
     });
-    if (id === null) return { status: 'duplicate' };
+    if ('outcome' in claimed) return claimed.outcome;
+    const { id } = claimed;
 
     let reserved = false;
     try {
@@ -183,14 +185,15 @@ export class VendixWhatsappSenderService {
     try {
       const runtime = await this.config.runtime();
       if (!runtime.enabled || !runtime.configured) return { status: 'off' };
-      const id = await this.claim(message.reference, {
+      const claimed = await this.claim(message.reference, {
         kind: message.kind,
         store_id: message.store_id ?? null,
         user_id: message.user_id ?? null,
         link_id: message.link_id ?? null,
         category: 'SERVICE',
       });
-      if (id === null) return { status: 'duplicate' };
+      if ('outcome' in claimed) return claimed.outcome;
+      const { id } = claimed;
       const result = await this.deliver(runtime, message.to, message.store_id ?? 0, id, {
         body: message.body,
       });
@@ -203,12 +206,13 @@ export class VendixWhatsappSenderService {
 
   /**
    * Reserva la referencia antes de enviar. Una fila que quedó `sending` es un
-   * envío que pudo salir: no se repite. Solo se retoma la que falló con certeza.
+   * envío que pudo salir: no se repite, pero tampoco se da por enviado. Solo se
+   * retoma la que falló con certeza, también si Meta avisó el fallo después.
    */
   private async claim(
     reference: string,
     data: Omit<Prisma.platform_whatsapp_messagesUncheckedCreateInput, 'direction' | 'status' | 'reference'>,
-  ): Promise<number | null> {
+  ): Promise<{ id: number } | { outcome: VendixWhatsappSendOutcome }> {
     const row = { ...data, reference, direction: 'outbound' as const, status: 'sending' as const };
     const { count } = await this.prisma.platform_whatsapp_messages.createMany({
       data: [row],
@@ -216,16 +220,26 @@ export class VendixWhatsappSenderService {
     });
     if (count === 0) {
       const retaken = await this.prisma.platform_whatsapp_messages.updateMany({
-        where: { reference, status: 'failed', provider_message_id: null },
-        data: { ...row, error: null, cost: 0, period_start: null },
+        where: { reference, status: 'failed' },
+        data: { ...row, provider_message_id: null, error: null, cost: 0, period_start: null },
       });
-      if (retaken.count === 0) return null;
+      if (retaken.count === 0) {
+        const previous = await this.prisma.platform_whatsapp_messages.findUnique({
+          where: { reference },
+          select: { status: true, provider_message_id: true },
+        });
+        return {
+          outcome:
+            !previous || previous.status === 'sending'
+              ? { status: 'unknown' }
+              : { status: 'duplicate', provider_message_id: previous.provider_message_id ?? undefined },
+        };
+      }
     }
-    const saved = await this.prisma.platform_whatsapp_messages.findUnique({
+    return this.prisma.platform_whatsapp_messages.findUniqueOrThrow({
       where: { reference },
       select: { id: true },
     });
-    return saved?.id ?? null;
   }
 
   private async deliver(

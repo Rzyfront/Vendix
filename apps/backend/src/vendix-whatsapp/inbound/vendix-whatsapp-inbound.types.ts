@@ -21,6 +21,8 @@ export type VendixWhatsappInboundJob =
       status: 'sent' | 'delivered' | 'read' | 'failed';
       category: string | null;
       error: string | null;
+      /** El fallo es pasajero: vale la pena repetir el envío. */
+      retryable: boolean;
       /** Meta la rechazó porque la persona no quiere mensajes. */
       opted_out: boolean;
     }

@@ -19,6 +19,8 @@ export const PASSWORD_ATTEMPTS = 5;
 export const PASSWORD_WINDOW_SECONDS = 15 * 60;
 /** Códigos que no sirven, por celular y hora, antes de dejar de responder. */
 export const INVALID_CODES_PER_HOUR = 5;
+/** Tras conectar, CANCELAR en el chat todavía desconecta el celular. */
+export const LINK_CANCEL_HOURS = 24;
 /** Sin uso durante este tiempo se pide conectar otra vez (número reasignado). */
 export const LINK_STALE_DAYS = 180;
 /** Vida de los botones de un mensaje. */

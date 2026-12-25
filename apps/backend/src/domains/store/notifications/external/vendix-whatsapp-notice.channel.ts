@@ -130,9 +130,8 @@ export class VendixWhatsappNoticeChannel {
     });
     switch (outcome.status) {
       case 'sent':
-        return { sent: true, retryable: false, provider_message_id: outcome.provider_message_id };
       case 'duplicate':
-        return { sent: true, retryable: false };
+        return { sent: true, retryable: false, provider_message_id: outcome.provider_message_id };
       case 'unknown':
         return { sent: false, retryable: false, error: 'WhatsApp no confirmó la entrega.' };
       case 'off':

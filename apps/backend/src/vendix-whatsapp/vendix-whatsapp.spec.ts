@@ -88,6 +88,31 @@ describe('Entrada del número de Vendix', () => {
     expect(parseWebhook(update('333'), OWN)).toEqual([]);
   });
 
+  it('distingue un fallo pasajero de uno definitivo', () => {
+    const failed = (code: number) =>
+      parseWebhook(
+        {
+          entry: [
+            {
+              id: '222',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    metadata: { phone_number_id: '111' },
+                    statuses: [{ id: 'w1', status: 'failed', errors: [{ code, title: 'x' }] }],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        OWN,
+      )[0];
+    expect(failed(131016)).toMatchObject({ status: 'failed', retryable: true });
+    expect(failed(131026)).toMatchObject({ status: 'failed', retryable: false });
+  });
+
   it('un mensaje repetido por Meta tiene el mismo trabajo, sin «:»', () => {
     const [a] = parseWebhook(messages('111', { id: 'w1', from: '573001112233' }), OWN);
     expect(inboundJobId(a)).toBe(inboundJobId({ ...a }));
@@ -145,7 +170,13 @@ describe('Horario sin mensajes', () => {
 describe('Avisos', () => {
   it('el cierre simple no sale por aquí: va con el detalle de QUI-1379', () => {
     expect(noticeOfFlow('cash_session_closed')).toBeUndefined();
-    expect(noticeOfFlow('new_order_ecommerce')?.key).toBe('new_order');
+  });
+
+  it('«Pedidos nuevos» no incluye las ventas de mostrador', () => {
+    expect(noticeOfFlow('new_order')).toBeUndefined();
+    for (const flow of ['new_order_ecommerce', 'new_order_whatsapp', 'new_order_agent']) {
+      expect(noticeOfFlow(flow)?.key).toBe('new_order');
+    }
   });
 
   it('repetir el mismo hecho da la misma clave; otro día u otro comprobante, no', () => {

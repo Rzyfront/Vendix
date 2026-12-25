@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { mapMetaErrorCode } from '../../messaging/providers/meta-cloud.provider';
 import { isOptOutKeyword } from '../../messaging/utils/opt-out-keywords.util';
 import { toE164 } from '../../messaging/utils/mask-address.util';
 import { isWhatsappUserId } from '../../common/utils/whatsapp-username.util';
@@ -100,6 +101,7 @@ function statusJob(status: Json): VendixWhatsappInboundJob[] {
       status: value,
       category: str(record(status.pricing).category)?.toUpperCase() ?? null,
       error: error ? (str(error.title) ?? str(error.message) ?? String(error.code ?? '')) : null,
+      retryable: error ? mapMetaErrorCode(Number(error.code)).retryable : false,
       opted_out: Number(error?.code) === META_OPTED_OUT,
     },
   ];

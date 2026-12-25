@@ -49,7 +49,7 @@ Nombre visible propuesto: «Vex de Vendix».
 3. Recibo: «Cierre de caja · Tienda Centro. Caja 1, cerró Laura a las 9:04 p. m. Ventas $1.250.000. Contado $1.248.000. Diferencia −$2.000».
 4. Toco **Ver detalle**, inicio sesión si hace falta y veo el cierre.
 
-**Se acepta si:** llega una sola vez; coincide con el reporte; quien no puede ver montos recibe el aviso sin ellos, también en cierre ciego.
+**Se acepta si:** llega una sola vez; coincide con el reporte; quien no puede ver montos no recibe el cierre; en un cierre ciego solo llega a administradores (decisión 5).
 
 ### H3 · Elegir qué recibo y cuándo (entrega 1)
 
@@ -259,3 +259,4 @@ envían plantillas aprobadas como «utility».
 - 24-dic-2026 · Solo los avisos gastan el tope; las respuestas del chat se miden aparte. Si un envío queda sin confirmar no se repite. El tope por defecto es de 1.000 mensajes al mes.
 - 24-dic-2026 · Probado contra Postgres real (25 casos) y con la aplicación completa arrancada. Sin mensajes reales ni llamadas a Meta.
 - 24-dic-2026 · T1.6 lista sobre #2135: `VendixWhatsappNoticeChannel` es otra salida de la cola de QUI-1379 (sin cola nueva). El PDF se sube a Meta y viaja en el mismo mensaje. La diferencia de caja no se manda aparte a quien ya recibe el cierre, salvo «Enviar siempre» en su horario sin mensajes.
+- 24-dic-2026 · Revisión 1: «Pedidos nuevos» ya no avisa las ventas de mostrador, CANCELAR desconecta hasta 24 horas después de conectar, un envío interrumpido queda sin confirmar y no como enviado, y un fallo pasajero que Meta informa después se reintenta en el cierre.
