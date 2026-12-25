@@ -23,7 +23,7 @@ export interface RunStockOwner {
   sku: string;
   name: string;
   tracks: boolean;
-  /** Cost it is created with (0 = none). */
+  /** Cost its own row of Products gives it (0 = none). */
   cost: number;
   /** Only variants: cost of its product, the fallback of the stock writer. */
   product_cost: number;
@@ -159,9 +159,7 @@ export class ImportRunStockPreview {
         sku: variant.sku,
         name: variant.name || node.name,
         tracks,
-        // The products writer saves no cost of a variant: it has the one of its
-        // product until some stock of its own gives it another.
-        cost: 0,
+        cost: variant.cost_price ?? 0,
         product_cost: productCost,
         variant_skus: null,
       });

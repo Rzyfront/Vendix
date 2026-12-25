@@ -972,6 +972,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       result.issues.push(issue('sku', 'invalid', 'El producto no tiene seguimiento de inventario habilitado'));
       return;
     }
+    // Without a cost of its own the row takes the one the file gives in
+    // Products. It travels in the row: the products writer saves no cost of a
+    // variant, so at load time only the file knows it.
+    if (parsed.unit_cost === null && owner.cost > 0) result.data = { ...row.data, unit_cost: money(owner.cost) };
     const { location, issue: problem } = this.resolveLocation(catalog, parsed.location, input.decided);
     if (!location) {
       if (problem) result.issues.push(problem);
@@ -1014,9 +1018,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * Every initial stock the run will write, in the order of the load: the
    * «Cantidad» of its Products tables, then its stock sheets. Same rules as
    * the load: one per product or variant and warehouse, only what the run
-   * creates, and the cost of the writer (`resolveInitialLoadEntryCost`: the
-   * one of the row, else the one the product has by then). With several
-   * warehouses the second one sees the average the first one left.
+   * creates, and the cost of the writer (`resolveInitialLoadEntryCost`). A row
+   * of a sheet already carries the cost the file gives in Products; without
+   * any, a second warehouse sees the average the first one left, and a variant
+   * takes the cost of its product.
    */
   async initialStockPlan(
     storeId: number,
@@ -1464,7 +1469,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // «Excluir conteos y ajustes» (card `approval`) → 0 adjustments.
       const excludedByApproval =
         decided(INVENTORY_APPROVAL_DECISION.kind, tableId) === INVENTORY_APPROVAL_DECISION.exclude;
-      if (row.status === 'excluded' || row.action === 'skip' || excludedByApproval) {
+      // Only an initial stock left out in the preview stays out: a count with
+      // no change then is compared again with the stock of now.
+      const leftOut = row.action === 'skip' && movement === 'initial_stock';
+      if (row.status === 'excluded' || leftOut || excludedByApproval) {
         results.push({ row_id: rowId, status: 'skipped' });
         continue;
       }

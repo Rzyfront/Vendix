@@ -187,6 +187,8 @@ interface World {
     options?: {
       appliedAt?: Date;
       statuses?: ImportStagingRow['status'][];
+      /** Action the preview left on the rows (default: `create`). */
+      action?: ImportStagingRow['action'];
       /** Target of the table the rows come from (default: stock). */
       target?: string;
       /** `ctx.options.movement`, as the runner hands it over. */
@@ -342,7 +344,7 @@ async function world(
         row_ref: `1:s1:${i + 2}`,
         row_number: i + 2,
         data,
-        action: 'create',
+        action: opts.action ?? 'create',
         status: opts.statuses?.[i] ?? 'valid',
         issues:
           opts.statuses?.[i] === 'error'
@@ -549,6 +551,23 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const { results } = await w.load('initial_stock', [{ sku, quantity: 9 }], { existing: true });
       expect(results).toEqual([expect.objectContaining({ status: 'skipped', existing: expect.objectContaining({ existing_id: productId }) })]);
       expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(4);
+    });
+  });
+
+  it('a row the preview left out: a count is compared again with the stock of now, an initial stock stays out', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [counted, initial] = [`SKU-${uid()}`, `SKU-${uid()}`];
+      const productId = await w.product({ sku: counted });
+      const other = await w.product({ sku: initial });
+      await w.stock(productId, 4, 10);
+      // It was 6 in the preview, equal to the count, and two were sold since.
+      expect((await w.load('stock_count', [{ sku: counted, quantity: 6 }], { action: 'skip' })).results).toEqual([
+        expect.objectContaining({ status: 'created', movement: 'stock_count' }),
+      ]);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(6);
+      expect((await w.load('initial_stock', [{ sku: initial, quantity: 6 }], { action: 'skip' })).results).toEqual([{ row_id: expect.anything(), status: 'skipped' }]);
+      expect(num((await w.one<{ n: number }>(Prisma.sql`SELECT COUNT(*)::int AS n FROM inventory_adjustments WHERE product_id = ${other}`)).n)).toBe(0);
     });
   });
 
