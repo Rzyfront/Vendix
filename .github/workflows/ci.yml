@@ -139,7 +139,7 @@ jobs:
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
     # Última corrida: ~4 min, secuencia de producción intacta.
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
