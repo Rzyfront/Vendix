@@ -39,6 +39,7 @@ function setup() {
     {} as never,
     email as never,
     branding as never,
+    {} as never,
   );
   return { service, email };
 }

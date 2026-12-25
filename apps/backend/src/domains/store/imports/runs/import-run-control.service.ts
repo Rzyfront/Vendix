@@ -27,6 +27,7 @@ import {
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { ImportApplyTransactions } from '../apply/import-apply.ports';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
+import { STOCK_HISTORY_KEY } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
 import {
@@ -95,6 +96,14 @@ interface LoadRun {
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew). */
+function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
+  const context = record(value);
+  if (!context) return undefined;
+  const { confirm: _confirm, ...rest } = context;
+  return rest as Prisma.InputJsonValue;
+}
 
 /**
  * Run controls around the load (u2-07, §13.2–§13.5), kept out of
@@ -262,8 +271,8 @@ export class ImportRunControlService {
    * «Reintentar filas con error» (§13.5): a child run (`parent_run_id`, same
    * store by the composite FK) with the rows of the parent that ended in
    * `error`, their table definitions and their errors, in `ready` so its
-   * Revisar opens with them. The original was deleted at the end of the
-   * load (D5): the child's sources keep only the metadata. Retrying again
+   * Revisar opens with them. No file is copied: the child's sources keep the
+   * metadata and point at the parent's kept original (D21). Retrying again
    * answers the child that already took the rows (alive or loaded), so the
    * same rows are never applied twice.
    */
@@ -318,7 +327,7 @@ export class ImportRunControlService {
             user_id: parent.user_id,
             // A retry keeps where the import came from (Vex or the importer).
             origin: parent.origin,
-            context: (record(parent.context) ?? undefined) as Prisma.InputJsonValue | undefined,
+            context: retryContext(parent.context),
             status: 'ready',
             revision: 0,
             stage_progress: [],
@@ -331,6 +340,8 @@ export class ImportRunControlService {
         });
         const parentTables = await tx.import_tables.findMany({
           where: tenantWhere(store, { run_id: parent.id, id: { in: tables.map((t) => t.table_id) } }),
+          // The child gets its own (`saveRetryLedger`).
+          omit: { row_ledger: true },
           orderBy: { id: 'asc' },
         });
         const sourceMap = new Map<number, number>();
@@ -359,13 +370,23 @@ export class ImportRunControlService {
               layout: table.layout,
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
+              // A kardex is still one with only its failed rows, and a list still a list (§18.3).
+              ...(typeof record(table.decided_by)?.[STOCK_HISTORY_KEY] === 'boolean'
+                ? { decided_by: { [STOCK_HISTORY_KEY]: record(table.decided_by)![STOCK_HISTORY_KEY] as boolean } }
+                : {}),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,
+              is_payroll: table.is_payroll,
             },
             select: { id: true },
           });
           tableMap.set(BigInt(table.id), BigInt(copy.id));
+          // An error of the parent's load is not one of the child's: its own end
+          // only looks at what failed while it loaded (`hasLoadErrors`).
+          const withoutStage = Prisma.sql`CASE WHEN jsonb_typeof(s."errors") = 'array' THEN COALESCE(
+            (SELECT jsonb_agg(i.issue - 'stage' ORDER BY i.n) FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n)), '[]'::jsonb)
+            ELSE s."errors" END`;
           await importScopedExecuteRaw(
             tx,
             importScopedSql`INSERT INTO "import_staging_rows"
@@ -374,11 +395,12 @@ export class ImportRunControlService {
                "excluded", "row_version", "extraction_confidence", "created_at", "updated_at")
               SELECT ${created.id}, s."store_id", s."organization_id", ${copy.id}, s."row_ref", s."row_number",
                      s."group_key", s."data", s."raw", s."match_key", s."action", 'error', s."existing_id",
-                     s."errors", s."edited", false, 0, s."extraction_confidence", now(), now()
+                     ${withoutStage}, s."edited", false, 0, s."extraction_confidence", now(), now()
               FROM "import_staging_rows" s
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
                 AND s."status" = 'error' AND s."excluded" = false`,
           );
+          await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
         }
         await this.copyDecisions(tx, parent, created.id, tableMap);
         return { child: created, created: true };
@@ -401,6 +423,22 @@ export class ImportRunControlService {
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────
+
+  /**
+   * The rows the child received are the ones it retries, with their number in
+   * the file (§18.1): nothing of the rest of the parent's table counts here.
+   */
+  private async saveRetryLedger(tx: ImportApplyDb, storeId: number, runId: number, tableId: bigint): Promise<void> {
+    await importScopedExecuteRaw(
+      tx,
+      importScopedSql`UPDATE "import_tables" t SET "row_ledger" = c.ledger
+        FROM (SELECT jsonb_build_object('received', COUNT(*), 'first_row', MIN(s."row_number"),
+                  'last_row', MAX(s."row_number"), 'discarded', '[]'::jsonb, 'retry', true) AS ledger
+                FROM "import_staging_rows" s
+                WHERE s."run_id" = ${runId} AND s."table_id" = ${tableId} AND ${tenantSql({ store_id: storeId }, 's')}) c
+        WHERE t."id" = ${tableId} AND t."run_id" = ${runId} AND ${tenantSql({ store_id: storeId }, 't')}`,
+    );
+  }
 
   /**
    * The decisions the person already took on the parent (run-wide ones and
@@ -454,10 +492,18 @@ export class ImportRunControlService {
     childRunId: number,
     sourceId: number,
   ): Promise<number> {
+    // Waits for an «Eliminar archivo original» under way, so the child never
+    // inherits a copy that is being deleted (that one takes the same rows).
+    await importScopedQueryRaw(
+      tx,
+      importScopedSql`SELECT "id" FROM "import_sources"
+        WHERE "id" = ${sourceId} AND "run_id" = ${parent.id} AND ${tenantSql({ store_id: parent.store_id })} FOR SHARE`,
+    );
     const source = await tx.import_sources.findFirstOrThrow({
       where: tenantWhere({ store_id: parent.store_id }, { id: sourceId, run_id: parent.id }),
     });
-    // Metadata only: the child never reads (nor deletes) the original (D5).
+    // The working copy is gone; the kept original is the parent's (D21): the
+    // child points at it and never deletes it.
     const copy = await tx.import_sources.create({
       data: {
         run_id: childRunId,
@@ -473,6 +519,11 @@ export class ImportRunControlService {
         lane: source.lane,
         storage_status: 'deleted',
         deleted_at: source.deleted_at ?? new Date(),
+        archive_key: source.archived_at || source.archive_deleted_at ? source.archive_key : null,
+        archive_version_id: source.archive_version_id,
+        archived_at: source.archived_at,
+        archive_deleted_at: source.archive_deleted_at,
+        archive_deleted_by: source.archive_deleted_by,
       },
       select: { id: true },
     });

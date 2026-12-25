@@ -18,7 +18,6 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Observable, firstValueFrom } from 'rxjs';
@@ -31,7 +30,7 @@ import {
   CardComponent,
   IconComponent,
   InputComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ModalComponent,
   PaginationComponent,
@@ -153,13 +152,12 @@ type ModalStage = 'confirm' | 'running' | 'done';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule,
     AlertBannerComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
     InputComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ModalComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,

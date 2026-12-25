@@ -142,7 +142,7 @@ export const CODEMODE_ALLOWLIST: readonly CodeModeAllowlistEntry[] = Object.free
   { name: 'preview_exogenous_format', domain: 'withholding', version: '1', permissions: ['store:exogenous:preview'], parameters_hash: '1e9ca2f7eeecbb4c2b4ecc8920f64aa6d290d2b4bc830a12d9d9b530f74d9f3e' },
   { name: 'preview_kitchen_fire', domain: 'kitchen', version: '1', permissions: ['store:kitchen_fire:read'], parameters_hash: 'c7af97ca782f44f0bf2016feafe643bf582c09308ac2707afd8c000625ad2dbd' },
   { name: 'preview_product_price_tiers', domain: 'pricing', version: '1', permissions: ['store:price-tiers:read', 'store:products:read'], parameters_hash: '2591b25c596f036c83985c901390867bc30c3390b0fbd851a2de1e7883be574b' },
-  { name: 'preview_refund', domain: 'orders', version: '1', permissions: ['store:orders:order_flow:read'], parameters_hash: '89fc9e23c482c04afca57d4c49705a730eb2cd44148171b00eb70021df646a6e' },
+  { name: 'preview_refund', domain: 'orders', version: '1', permissions: ['store:orders:order_flow:read'], parameters_hash: '26f6edf6b788a5f6c11783d930c63997df6bdfc02b4c7cd18c87b55b95441613' },
   { name: 'preview_subscription_checkout', domain: 'subscriptions', version: '1', permissions: ['subscriptions:read'], parameters_hash: 'f71e7e086ef4d0776030daf55fd0a82002161529a69eba9c3b6a2309471969d1' },
   { name: 'preview_withholding', domain: 'withholding', version: '1', permissions: ['withholding:read'], parameters_hash: '918c48f6bbe07990095cddad28bc7dbc95841228f7269ebe219afa0bed638534' },
   { name: 'propose_crm_segments', domain: 'customers', version: '1', permissions: ['store:customers:read'], parameters_hash: '0c4a053c4df110e906fe7f6f51655b32c5c62344cbdb8b93ca4aed709528f3f7' },

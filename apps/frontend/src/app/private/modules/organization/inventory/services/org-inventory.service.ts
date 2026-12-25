@@ -49,6 +49,36 @@ export interface OrgStockLevelRow {
   stock_uom_code?: string | null;
 }
 
+export interface OrgStockLevelQuery {
+  store_id?: number | string;
+  location_id?: number | string;
+  search?: string;
+  only_out_of_stock?: boolean;
+  sort_by?: 'product_name' | 'store_name';
+  sort_order?: 'asc' | 'desc';
+  limit?: number;
+  page?: number;
+}
+
+/** Totals over the whole filtered inventory, not over the loaded page. */
+export interface OrgStockLevelSummary {
+  total: number;
+  available_quantity: number;
+  reserved_quantity: number;
+  out_of_stock: number;
+}
+
+/** Stores and locations of the organization that have stock records. */
+export interface OrgStockLevelFilterOptions {
+  stores: { id: number; name: string }[];
+  locations: {
+    id: number;
+    name: string;
+    store_id: number | null;
+    store_name: string | null;
+  }[];
+}
+
 export type OrgLocationType = 'warehouse' | 'store' | 'virtual' | 'transit';
 
 export interface OrgLocationRow {
@@ -212,16 +242,29 @@ export class OrgInventoryService {
   private readonly apiUrl = environment.apiUrl;
 
   // ─── Stock levels ────────────────────────────────────────────────────────
-  getStockLevels(query?: {
-    store_id?: number | string;
-    location_id?: number | string;
-    search?: string;
-    limit?: number;
-    page?: number;
-  }): Observable<ApiResponse<OrgStockLevelRow[]>> {
+  getStockLevels(
+    query?: OrgStockLevelQuery,
+  ): Observable<ApiResponse<OrgStockLevelRow[]>> {
     return this.http.get<ApiResponse<OrgStockLevelRow[]>>(
       `${this.apiUrl}/organization/inventory/stock-levels`,
       { params: this.toParams(query) },
+    );
+  }
+
+  getStockLevelsSummary(
+    query?: OrgStockLevelQuery,
+  ): Observable<ApiResponse<OrgStockLevelSummary>> {
+    return this.http.get<ApiResponse<OrgStockLevelSummary>>(
+      `${this.apiUrl}/organization/inventory/stock-levels/summary`,
+      { params: this.toParams(query) },
+    );
+  }
+
+  getStockLevelFilterOptions(): Observable<
+    ApiResponse<OrgStockLevelFilterOptions>
+  > {
+    return this.http.get<ApiResponse<OrgStockLevelFilterOptions>>(
+      `${this.apiUrl}/organization/inventory/stock-levels/filter-options`,
     );
   }
 

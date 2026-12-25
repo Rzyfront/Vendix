@@ -9,6 +9,9 @@ import { AuditService } from '../../common/audit/audit.service';
 import { OnboardingService } from '../organization/onboarding/onboarding.service';
 import { CustomersService } from '../store/customers/customers.service';
 import { DefaultPanelUIService } from '../../common/services/default-panel-ui.service';
+import { LoginLockoutService } from './services/login-lockout.service';
+import { GeoIpService } from '@common/geoip/geoip.service';
+import { TestLoginLockoutService } from '../../testing/fake-lockout-redis';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
 import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { S3Service } from '../../common/services/s3.service';
@@ -148,6 +151,11 @@ describe('AuthService - Owner Registration Flow', () => {
         // debería perder el parámetro.
         { provide: CustomersService, useValue: {} },
         // Pre-existing gap: AuthService also injects ConcurrentSessionsService.
+        {
+          provide: LoginLockoutService,
+          useValue: new TestLoginLockoutService(),
+        },
+        { provide: GeoIpService, useValue: new GeoIpService() },
         { provide: ConcurrentSessionsService, useValue: {} },
         // The customer welcome asks its flow first; as a store without configuration.
         { provide: CustomerFlowSenderService, useValue: mockCustomerFlows },

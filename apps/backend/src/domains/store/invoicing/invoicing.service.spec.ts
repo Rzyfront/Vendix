@@ -89,6 +89,7 @@ describe('InvoicingService support adjustment notes', () => {
       fiscal_close_sessions: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
       // The live-emission check reads the DIAN configuration outside the tenant
       // scope. Returning null means "no habilitación", which is the state these
       // cases assume — they assert numbering and linkage, not transmission.
@@ -262,13 +263,11 @@ describe('InvoicingService support adjustment notes', () => {
   it('blocks creation when the fiscal period is closed', async () => {
     const { service, generator } = createService({
       prisma: {
-        fiscal_close_sessions: {
-          findFirst: jest.fn().mockResolvedValue({
-            id: 300,
-            period_year: 2026,
-            period_month: 3,
-            closed_at: new Date('2026-04-05T00:00:00.000Z'),
-          }),
+        // r5 H1: el cierre es el de Contabilidad (`fiscal_periods`).
+        fiscal_periods: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValue({ id: 300, name: '2026-03' }),
         },
       },
     });

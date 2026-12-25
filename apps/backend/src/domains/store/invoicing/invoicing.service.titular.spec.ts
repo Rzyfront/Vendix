@@ -57,6 +57,7 @@ describe('InvoicingService — contrato titular (BE-2)', () => {
       },
       users: { findFirst: jest.fn() },
       fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const service = new InvoicingService(
       prisma,

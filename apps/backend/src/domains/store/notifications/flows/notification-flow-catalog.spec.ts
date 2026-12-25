@@ -119,6 +119,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'account_email_verification is a locked mandatory flow; its welcome asks «Bienvenida» (welcomeDefaultOnResend)',
   'domains/auth/auth.service.ts#deliverPasswordResetEmail#sendPasswordResetEmail':
     'callers ask account_password_reset first (forgotPasswordCustomer); the staff reset is an account email',
+  'domains/auth/auth.service.ts#notifyAccountLocked#sendEmail':
+    'mandatory account security email (login lockout, QUI-1264): the holder needs it to regain access, so no store can turn it off',
   'domains/organization/settings/fiscal-scope-events.listener.ts#handleFiscalScopeChanged#sendEmail':
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
@@ -127,6 +129,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':
     'its caller asks service_session_link and only falls back to the default email',
+  'domains/support/pqr/pqr-email.service.ts#notifyVendixOfStoreFollowUp#sendEmail':
+    'goes to the Vendix support inbox about a request the store filed to Vendix: not a notice of the store',
 };
 
 /**
@@ -275,7 +279,8 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(116);
+      // QUI-1220: + crm_opportunity_assigned.
+      expect(enumTypes.length).toBe(117);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -482,8 +487,10 @@ describe('notification flow catalog', () => {
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends; plus the 5
       // booking states of the customer (feat notif-reservas-cliente); plus
-      // the two notices of the universal importer (u2-07).
-      expect(adminFlows).toHaveLength(122);
+      // the two notices of the universal importer (u2-07); plus the CRM
+      // opportunity assignment notice (QUI-1220) and the 80 % voice-minutes
+      // warning split from the AI balance notice (QUI-1297).
+      expect(adminFlows).toHaveLength(124);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -700,6 +707,9 @@ describe('notification flow catalog', () => {
       'auto_renew_disabled_no_credential', 'auto_renew_charge_failed', 'subscription_reactivated',
       'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
       'vexi_task_failed',
+      // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
+      // without the store switching anything on.
+      'ai_voice_quota_low',
     ];
 
     /**
@@ -1078,6 +1088,20 @@ describe('notification flow catalog', () => {
       expect(findNotificationFlowByEmission('weekly_report', 'accounting_entry_failures')?.key).toBe(
         'accounting_entry_failures',
       );
+    });
+
+    it('QUI-1297: the 80 % voice warning has its own flow, on without any store override and worded in voice minutes', () => {
+      const flow = findNotificationFlowByEmission('ai_balance_low', 'voice_quota');
+      expect(flow?.key).toBe('ai_voice_quota_low');
+      // The AI balance flow keeps its own switch (it starts off).
+      expect(findNotificationFlowByEmission('ai_balance_low')?.key).toBe('ai_balance_low');
+      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
+        const effective = computeEffectiveNotificationFlow(flow!, undefined, settings);
+        expect(effective.enabled).toBe(true);
+        expect(effective.in_app).toBe(true);
+      }
+      expect(`${flow!.name} ${flow!.description}`).toMatch(/voz/i);
+      expect(`${flow!.name} ${flow!.description}`).not.toMatch(/saldo|\$|COP|precio|dinero/i);
     });
 
     it('an unknown or no-emitter type has no flow (the gate applies the new-flow default)', () => {

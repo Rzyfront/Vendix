@@ -8,6 +8,16 @@
         <p class="text-base md:text-lg text-[var(--color-text-secondary)] max-w-2xl mx-auto">
           Elige el plan que mejor se adapte a tu negocio. Empieza gratis y escala según crezcas.
         </p>
+        <a
+          [href]="demoUrl"
+          target="_blank"
+          rel="noopener"
+          data-testid="pricing-demo"
+          class="mt-6 inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl border border-[var(--color-border)] bg-surface text-sm md:text-base font-semibold text-[var(--color-text-primary)] shadow-sm transition-colors hover:border-primary-600"
+        >
+          <app-icon name="message-circle" [size]="18" class="text-primary-600"></app-icon>
+          Pedir una demo
+        </a>
       </div>
 
       <!-- SEO-OPS-18: un ciclo de cobro a la vez -->

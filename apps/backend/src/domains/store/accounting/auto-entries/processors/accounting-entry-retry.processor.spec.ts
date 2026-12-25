@@ -16,6 +16,8 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
     const auto_entry_service = {
       postAutoEntry: jest.fn(),
       reconcilePurchaseVatContributionEntry: jest.fn(),
+      voidRetriedCreditSale: jest.fn(),
+      retryCreditSaleLifecycle: jest.fn(),
     };
     const failure_service = {
       findOne: jest.fn(),
@@ -128,6 +130,52 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
     expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
     expect(moduleRef.get).not.toHaveBeenCalled();
     expect(movements.deliverRefundCashMovement).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1361: un aviso de crédito cancelado que falló sin asiento se repite entero, no como asiento', async () => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    failure_service.findOne.mockResolvedValue({
+      id: FAILURE_ID, handler_key: 'credit_sale.lifecycle', resolved_at: null,
+      event_payload: { source_type: 'credit_sale.lifecycle', source_id: 70, organization_id: 3, store_id: 10, user_id: 7, lines: [] },
+    });
+    auto_entry_service.retryCreditSaleLifecycle.mockRejectedValueOnce(new Error('timeout'));
+    await expect(processor.process({ data: { failure_id: FAILURE_ID } } as any)).rejects.toThrow('timeout');
+    expect(failure_service.recordAttempt).toHaveBeenCalledTimes(1);
+    expect(failure_service.markResolved).not.toHaveBeenCalled();
+
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(auto_entry_service.retryCreditSaleLifecycle).toHaveBeenCalledWith({ order_id: 70, organization_id: 3, user_id: 7 });
+    expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+    expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
+  });
+
+  describe('venta a crédito cuyo asiento había fallado (QUI-1361)', () => {
+    const saleFailure = {
+      id: FAILURE_ID,
+      handler_key: 'credit_sale.created',
+      resolved_at: null,
+      event_payload: { source_type: 'credit_sale.created', source_id: 70, organization_id: 3, store_id: 10, user_id: 7 },
+    };
+
+    it('al entrar la venta, reversa la que ya estaba cancelada antes de cerrar el fallo', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      failure_service.findOne.mockResolvedValue(saleFailure);
+      auto_entry_service.postAutoEntry.mockResolvedValue({ id: 501 });
+      await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+      expect(auto_entry_service.voidRetriedCreditSale).toHaveBeenCalledWith({ order_id: 70, organization_id: 3, user_id: 7 });
+      expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+    });
+
+    it('sin asiento de venta no reversa nada; si la reversa falla, el reintento sigue abierto', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      failure_service.findOne.mockResolvedValue(saleFailure);
+      auto_entry_service.postAutoEntry.mockResolvedValueOnce(null).mockResolvedValue({ id: 501 });
+      await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+      expect(auto_entry_service.voidRetriedCreditSale).not.toHaveBeenCalled();
+      auto_entry_service.voidRetriedCreditSale.mockRejectedValue(new Error('boom'));
+      await expect(processor.process({ data: { failure_id: FAILURE_ID } } as any)).rejects.toThrow('boom');
+      expect(failure_service.markResolved).not.toHaveBeenCalled();
+    });
   });
 
   describe('purchase_vat_contribution retry reconciliation', () => {

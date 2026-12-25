@@ -81,6 +81,17 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
     expect(auditService.logUpdate).not.toHaveBeenCalled();
   });
 
+  it('un PATCH parcial de `restaurant` conserva las demás claves (QUI-1272)', async () => {
+    stored.restaurant = { kitchen_mode: 'virtual', qr_auto_fire: true };
+
+    await service.updateSettings({ restaurant: { kds_voice_enabled: true } } as any);
+    expect(stored.restaurant).toMatchObject({ kds_voice_enabled: true, qr_auto_fire: true });
+
+    // Configuración → Restaurante no conoce la clave de la voz y no debe apagarla.
+    await service.updateSettings({ restaurant: { qr_auto_fire: false } } as any);
+    expect(stored.restaurant).toMatchObject({ kds_voice_enabled: true, qr_auto_fire: false });
+  });
+
   it('el valor ignorado nunca sobrescribe el legado', async () => {
     await service.updateSettings({ vexi: { voice_engine: 'pipeline' } } as any);
 
@@ -120,7 +131,7 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
 
   it('regresión: un PATCH de otra sección se comporta igual', async () => {
     await service.updateSettings({ vex: { enabled: false } });
-    expect(stored.vex).toEqual({ enabled: false });
+    expect(stored.vex).toEqual({ enabled: false, floating_avatar: false });
     expect(stored.vexi).toEqual({ enabled: true, voice_engine: 'realtime' });
 
     await service.updateSettings({ inventory: { low_stock_threshold: 5 } });

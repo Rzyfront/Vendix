@@ -211,7 +211,10 @@ const MAX_LAUNCH_SEGMENTS = 10;
                     </div>
                   </div>
                   <ul class="flex flex-col gap-0.5 text-xs text-[var(--color-text-secondary)]" role="list">
-                    <li>Excluidos por no tener consentimiento: <strong>{{ est.excluded_no_consent }}</strong></li>
+                    <li>Se dieron de baja: <strong>{{ est.excluded_opted_out ?? 0 }}</strong></li>
+                    @if (est.excluded_unknown) {
+                      <li>Sin permiso registrado: <strong>{{ est.excluded_unknown }}</strong></li>
+                    }
                     <li>Excluidos por faltarles el {{ est.channel === 'email' ? 'correo' : 'teléfono' }}: <strong>{{ est.excluded_no_address }}</strong></li>
                     @if (est.excluded_duplicate) {
                       <li>Excluidos por contacto repetido: <strong>{{ est.excluded_duplicate }}</strong></li>
@@ -365,7 +368,7 @@ const MAX_LAUNCH_SEGMENTS = 10;
                   }
                 </p>
                 <p class="text-xs text-[var(--color-text-secondary)]">
-                  Excluidos: {{ est.excluded_no_consent }} por consentimiento,
+                  Excluidos: {{ est.excluded_opted_out ?? 0 }} se dieron de baja,{{ est.excluded_unknown ? ' ' + est.excluded_unknown + ' sin permiso registrado,' : '' }}
                   {{ est.excluded_no_address }} sin dirección, {{ est.excluded_duplicate }} duplicados.
                 </p>
                 @if (costChanged()) {
@@ -562,6 +565,7 @@ export class CampaignDetailModalComponent {
       c.channel === 'email'
         ? { label: 'Aperturas', value: `${m.read}${this.openRate(m.read, m.sent)}` }
         : { label: 'Leídos', value: m.read },
+      { label: 'Respondidos', value: m.replied ?? 0 },
       { label: 'Fallidos', value: m.failed },
       { label: 'Bajas', value: m.opted_out },
     ];

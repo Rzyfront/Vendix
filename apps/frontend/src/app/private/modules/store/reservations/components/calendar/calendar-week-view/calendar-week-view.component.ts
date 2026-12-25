@@ -75,6 +75,8 @@ interface WeekDay {
   templateUrl: './calendar-week-view.component.html',
   styleUrls: ['./calendar-week-view.component.scss'],
   host: {
+    'data-ui-dense': '',
+    style: '--ui-scale: 1',
     '[style.--cal-row-px]': 'cssVars.rowPx',
     '[style.--cal-stack-row-px]': 'cssVars.stackRowPx',
     '[style.--cal-stack-toggle-px]': 'cssVars.stackTogglePx',

@@ -10,6 +10,7 @@ import { TaxesService } from '../../store/taxes/taxes.service';
 import { SettingsService } from '../../store/settings/settings.service';
 import { StockLevelManager } from '../../store/inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../../store/inventory/shared/services/stock-validator.service';
+import { SellableStockAllocator } from '../../store/inventory/shared/services/sellable-stock-allocator.service';
 import { PriceResolverService } from '../../store/products/services/price-resolver.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiProcessor } from '../../store/payments/processors/wompi/wompi.processor';
@@ -312,6 +313,7 @@ describe('CheckoutService - promotions and coupons', () => {
         {
           provide: StockValidatorService,
           useValue: {
+            resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowOversell: false }),
             resolveEffectiveTracking: jest.fn().mockReturnValue(false),
             validateAvailability: jest
               .fn()
@@ -368,6 +370,7 @@ describe('CheckoutService - promotions and coupons', () => {
           provide: CustomersService,
           useValue: {
             resolveGuestCustomerForCheckout: jest.fn().mockResolvedValue(null),
+            recordCustomerConsent: jest.fn().mockResolvedValue(undefined),
           },
         },
         { provide: PromotionEngineService, useValue: promotionEngine },
@@ -436,6 +439,11 @@ describe('CheckoutService - promotions and coupons', () => {
     jest.restoreAllMocks();
   });
 
+  /** The CustomersService double the checkout received. */
+  function customersDouble(): { recordCustomerConsent: jest.Mock } {
+    return (service as any).customersService;
+  }
+
   function mockOrderCreate(grandTotal: number) {
     prisma.orders.create.mockImplementation(({ data }: any) =>
       Promise.resolve({
@@ -469,7 +477,7 @@ describe('CheckoutService - promotions and coupons', () => {
       await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
       } as any);
 
       const orderArgs = prisma.orders.create.mock.calls[0][0].data;
@@ -489,7 +497,7 @@ describe('CheckoutService - promotions and coupons', () => {
         service.checkout({
           payment_method_id: 7,
           items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-          guest_customer: { first_name: 'Invitado' },
+          guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         } as any),
       ).rejects.toThrow('db down');
 
@@ -504,6 +512,221 @@ describe('CheckoutService - promotions and coupons', () => {
       });
     });
 
+    describe('QUI-1227 — datos del invitado en el checkout', () => {
+      const createRequest = () =>
+        (service as any).invoiceDataRequestsService.createRequest as jest.Mock;
+
+      it.each([
+        ['sin número', { first_name: 'Ana' }, 'El número es obligatorio para comprar sin registro'],
+        ['sin nombre', { phone: '3001234567' }, 'El nombre es obligatorio para comprar sin registro'],
+        [
+          'NIT sin razón social',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', document_type: 'NIT', document_number: '900123456' },
+          'La razón social es obligatoria para facturar a un NIT',
+        ],
+        [
+          'CC sin apellido',
+          { first_name: 'Ana', phone: '3001234567', document_type: 'CC', document_number: '1020304050' },
+          'El apellido es obligatorio para la factura a tu nombre',
+        ],
+        [
+          'documento sin tipo',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', document_number: '1020304050' },
+          'Elige el tipo de documento para la factura a tu nombre',
+        ],
+        [
+          'pasaporte «PP» (no existe en identification_type_enum)',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'PP', document_number: 'AB123456' },
+          'Tipo de documento no válido. Usa CC, CE, NIT, TI, RC, PA, PEP, PPT, DIE o NUIP.',
+        ],
+        [
+          'NIT con un DV que no corresponde',
+          { first_name: 'Ana', phone: '3001234567', email: 'compras@acme.co', document_type: 'NIT', document_number: '900.123.456-1', legal_name: 'ACME SAS' },
+          'El dígito de verificación no corresponde a ese NIT: escríbelo sin el guion ni el último número',
+        ],
+        [
+          'cédula con letras',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'CC', document_number: '10203A' },
+          'El número de documento no es válido para Cédula de Ciudadanía',
+        ],
+        [
+          'documento sin correo',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', document_type: 'CC', document_number: '1020304050' },
+          'Escribe el correo donde te llega la factura',
+        ],
+        [
+          'persona natural con NIT sin apellido',
+          { first_name: 'Ana', phone: '3001234567', email: 'ana@example.com', document_type: 'NIT', document_number: '1020304050', person_type: 'NATURAL' },
+          'El apellido es obligatorio para la factura a tu nombre',
+        ],
+        [
+          'persona natural con razón social',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'NIT', document_number: '1020304050', legal_name: 'ACME SAS', person_type: 'NATURAL' },
+          'Una persona natural no lleva razón social: elige persona jurídica para facturar a una empresa',
+        ],
+        [
+          'persona jurídica con cédula',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'CC', document_number: '1020304050', legal_name: 'ACME SAS', person_type: 'JURIDICA' },
+          'Una persona jurídica se factura con NIT',
+        ],
+        [
+          'persona jurídica sin NIT',
+          { first_name: 'Ana', phone: '3001234567', legal_name: 'ACME SAS', person_type: 'JURIDICA' },
+          'Escribe el NIT de la empresa para la factura',
+        ],
+        [
+          'persona jurídica sin razón social',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'NIT', document_number: '900123456', person_type: 'JURIDICA' },
+          'La razón social es obligatoria para facturar a un NIT',
+        ],
+      ])('checkout %s → 400 sin crear la orden', async (_label, guest, message) => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+
+        await expect(
+          service.checkout({
+            payment_method_id: 7,
+            items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+            guest_customer: guest,
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'ECOM_CHECKOUT_001', status: 400, message });
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('whatsappCheckout sin número → 400 sin crear la orden', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+
+        await expect(
+          service.whatsappCheckout({
+            items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+            guest_customer: { first_name: 'Ana' },
+          } as any),
+        ).rejects.toMatchObject({
+          errorCode: 'ECOM_CHECKOUT_001',
+          message: 'El número es obligatorio para comprar sin registro',
+        });
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('persona natural con NIT, nombre y apellido: no pide razón social y el tipo llega al cliente', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+        const resolve = (service as any).customersService.resolveGuestCustomerForCheckout as jest.Mock;
+
+        await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: {
+            first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com',
+            document_type: 'NIT', document_number: '1020304050', person_type: 'NATURAL',
+          },
+        } as any);
+
+        expect(resolve.mock.calls[0][1]).toMatchObject({ person_type: 'NATURAL', legal_name: null });
+        expect(createRequest()).toHaveBeenCalledWith(
+          STORE_ID, expect.any(Number), undefined,
+          expect.objectContaining({ document_type: 'NIT', document_number: '1020304050', legal_name: null, last_name: 'Gil' }),
+          { buyer_sent_data: true },
+        );
+      });
+
+      it('con datos de facturación, la solicitud de factura nace enviada con la razón social', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+        const guest = {
+          first_name: 'Ana',
+          phone: '3001234567',
+          email: 'compras@acme.co',
+          document_type: 'NIT',
+          document_number: '900123456',
+          legal_name: 'ACME SAS',
+        };
+
+        await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: guest,
+        } as any);
+
+        expect(createRequest()).toHaveBeenCalledWith(
+          STORE_ID,
+          expect.any(Number),
+          undefined,
+          expect.objectContaining({
+            document_type: 'NIT',
+            document_number: '900123456',
+            legal_name: 'ACME SAS',
+          }),
+          { buyer_sent_data: true },
+        );
+      });
+
+      it('NIT escrito con su DV correcto: el cliente y la solicitud guardan solo el número', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+        const resolve = (service as any).customersService
+          .resolveGuestCustomerForCheckout as jest.Mock;
+
+        await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: {
+            first_name: 'Ana',
+            phone: '3001234567',
+            email: 'compras@acme.co',
+            document_type: 'NIT',
+            document_number: '900.123.456-8',
+            legal_name: 'ACME SAS',
+          },
+        } as any);
+
+        expect(resolve.mock.calls[0][1]).toEqual(
+          expect.objectContaining({ document_type: 'NIT', document_number: '900123456' }),
+        );
+        expect(createRequest()).toHaveBeenCalledWith(
+          STORE_ID,
+          expect.any(Number),
+          undefined,
+          expect.objectContaining({ document_type: 'NIT', document_number: '900123456' }),
+          { buyer_sent_data: true },
+        );
+      });
+
+      it('pasaporte «pa» con correo nuevo: crea el cliente con PA y la solicitud nace enviada', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+        const resolve = (service as any).customersService
+          .resolveGuestCustomerForCheckout as jest.Mock;
+        resolve.mockResolvedValueOnce({ customer_id: 77, was_created: true });
+
+        await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: {
+            first_name: 'Ana',
+            last_name: 'Gil',
+            phone: '3001234567',
+            email: 'ana.nueva@example.com',
+            document_type: ' pa ',
+            document_number: 'ab 123456',
+          },
+        } as any);
+
+        expect(resolve.mock.calls[0][1]).toEqual(
+          expect.objectContaining({ document_type: 'PA', document_number: 'AB123456' }),
+        );
+        expect(prisma.orders.create).toHaveBeenCalled();
+        expect(createRequest()).toHaveBeenCalledWith(
+          STORE_ID,
+          expect.any(Number),
+          undefined,
+          expect.objectContaining({ document_type: 'PA', document_number: 'AB123456' }),
+          { buyer_sent_data: true },
+        );
+      });
+    });
+
     it('creates a guest checkout WITHOUT promotions (regression)', async () => {
       jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
       mockOrderCreate(10000);
@@ -512,7 +735,7 @@ describe('CheckoutService - promotions and coupons', () => {
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
         // CP-tienda-checkout-whatsapp: la venta guest exige nombre mínimo.
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
       } as any);
 
       expect(promotionEngine.quoteDiscounts).toHaveBeenCalledTimes(1);
@@ -880,7 +1103,7 @@ describe('CheckoutService - promotions and coupons', () => {
         service.checkout({
           payment_method_id: 7,
           items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-          guest_customer: { first_name: 'Invitado' },
+          guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         } as any),
       ).rejects.toMatchObject({ errorCode: 'ECOM_PRODUCT_002' });
 
@@ -908,6 +1131,49 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.payments.create).not.toHaveBeenCalled();
       expect(promotionEngine.applyPromotion).not.toHaveBeenCalled();
       expect(couponsService.registerUse).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1217: a checkout refused by its coupon records no permission', async () => {
+      const customers = customersDouble();
+      couponsService.validate.mockRejectedValue(
+        new VendixHttpException({
+          code: 'CPN_FIND_001',
+          httpStatus: 404,
+          devMessage: 'Coupon not found',
+        }),
+      );
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          coupon_code: 'NOPE',
+          contact_consent: false,
+        } as any),
+      ).rejects.toBeInstanceOf(VendixHttpException);
+
+      expect(customers.recordCustomerConsent).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1217: a placed checkout records the permission the buyer changed, after the order', async () => {
+      const customers = customersDouble();
+      mockOrderCreate(10000);
+
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        contact_consent: false,
+      } as any);
+
+      expect(customers.recordCustomerConsent).toHaveBeenCalledWith(
+        STORE_ID,
+        USER_ID,
+        { contact_consent: false, smart_ads_consent: undefined },
+        'checkout',
+      );
+      expect(prisma.orders.create.mock.invocationCallOrder[0]).toBeLessThan(
+        customers.recordCustomerConsent.mock.invocationCallOrder[0],
+      );
     });
 
     // Paso 4 — compuerta invoicing.ecommerce.auto_emit en
@@ -2952,6 +3218,105 @@ describe('CheckoutService - promotions and coupons', () => {
     });
   });
 
+  describe('QUI-1363 — «Permitir sobreventa» en línea', () => {
+    const run = {
+      'checkout()': (quantity = 5) =>
+        service.checkout({ payment_method_id: 7, items: [{ product_id: PRODUCT_BASE.id, quantity }] } as any),
+      'whatsappCheckout()': (quantity = 5) =>
+        service.whatsappCheckout({ items: [{ product_id: PRODUCT_BASE.id, quantity }] } as any),
+    };
+    let stock: any;
+    let validator: any;
+
+    function setup(allowOversell: boolean, over: object = {}, stockByLocation: Record<number, number> = {}) {
+      const product = buildProduct({ track_inventory: true, ...over } as any);
+      prisma.products.findUnique.mockResolvedValue(product);
+      stock = (service as any).stockLevelManager;
+      stock.releaseReservationsByReference = jest.fn().mockResolvedValue(undefined);
+      validator = (service as any).stockValidatorService;
+      validator.resolveInventoryPolicy.mockResolvedValue({ allowOversell });
+      validator.resolveEffectiveTracking.mockReturnValue(true);
+      validator.validateAvailability.mockResolvedValue({ isAvailable: false, available: 2 });
+      // El repartidor real sobre existencias de prueba: la misma ruta de la caja.
+      const allocator = new SellableStockAllocator({} as any);
+      jest.spyOn(allocator, 'resolveOrderSaleLocationIds').mockResolvedValue(null);
+      jest.spyOn(allocator, 'getSellableLevels').mockResolvedValue(
+        Object.entries(stockByLocation).map(([id, quantity_available]) => ({ location_id: Number(id), quantity_available })),
+      );
+      (service as any).sellableStockAllocator = allocator;
+      prisma.orders.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      prisma.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      mockOrderCreate(10000);
+    }
+    /** [bodega, unidades, permite negativo] de cada reserva. */
+    const reserved = () => stock.reserveStock.mock.calls.map((c: any[]) => [c[2], c[3], c[12]]);
+
+    describe.each(Object.keys(run) as Array<keyof typeof run>)('%s', (name) => {
+      it('activa sin existencias: crea la orden y reserva el total una sola vez, en negativo', async () => {
+        setup(true);
+        await run[name]();
+        expect(prisma.orders.create).toHaveBeenCalledTimes(1);
+        expect(reserved()).toEqual([[1, 5, true]]);
+        expect(validator.validateAvailability).not.toHaveBeenCalled();
+        expect(validator.resolveInventoryPolicy).toHaveBeenCalledTimes(1);
+        expect(validator.resolveInventoryPolicy).toHaveBeenCalledWith(STORE_ID);
+      });
+
+      it('activa con existencias repartidas: usa lo que hay y el faltante cae en una bodega', async () => {
+        setup(true, {}, { 3: 2, 4: 1 });
+        await run[name]();
+        expect(reserved()).toEqual([[3, 4, true], [4, 1, true]]);
+      });
+
+      it('activa con número de serie: rechaza antes de crear la orden y sin cantidades', async () => {
+        setup(true, { requires_serial_numbers: true });
+        const error: any = await run[name]().catch((e: unknown) => e);
+        expect(error.errorCode).toBe(ErrorCodes.ECOM_PRODUCT_002.code);
+        expect(error.message).toBe('Producto Base no está disponible en este momento.');
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('activa con número de serie: perder la última unidad al reservar tampoco dice cuánto queda', async () => {
+        setup(true, { requires_serial_numbers: true });
+        validator.validateAvailability.mockResolvedValue({ isAvailable: true, available: 9 });
+        stock.reserveStock.mockRejectedValueOnce(
+          new VendixHttpException(ErrorCodes.INV_STOCK_001, 'dejaría el disponible en -1'),
+        );
+        const error: any = await run[name]().catch((e: unknown) => e);
+        expect(error.message).toBe('Producto Base no está disponible en este momento.');
+      });
+
+      it('apagada: mismo rechazo de siempre, sin orden ni reserva', async () => {
+        setup(false);
+        await expect(run[name]()).rejects.toMatchObject({
+          errorCode: ErrorCodes.ECOM_CART_003.code,
+          message: 'Insufficient stock for Producto Base: requested 5, available 2',
+        });
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+        expect(stock.reserveStock).not.toHaveBeenCalled();
+      });
+
+      it('apagada con existencias: la reserva conserva sus argumentos', async () => {
+        setup(false);
+        validator.validateAvailability.mockResolvedValue({ isAvailable: true, available: 9 });
+        await run[name]();
+        expect(stock.reserveStock.mock.calls).toEqual([
+          [PRODUCT_BASE.id, undefined, 1, 5, 'order', 1, undefined, false],
+        ]);
+      });
+    });
+
+    it('activa en organización con bodega central: reserva todo en la central', async () => {
+      setup(true, {}, { 3: 2 });
+      jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(6);
+      const scope = (service as any).operatingScopeService;
+      scope.getOperatingScope.mockResolvedValue('ORGANIZATION');
+      scope.findCentralWarehouse.mockResolvedValue({ id: 77 });
+      await run['checkout()']();
+      expect(reserved()).toEqual([[77, 5, true]]);
+    });
+  });
+
   describe('QUI-999 — destino de la línea en el checkout', () => {
     const DISH_ID = 300;
 
@@ -3167,6 +3532,17 @@ describe('CheckoutService - promotions and coupons', () => {
       } as any);
     }
 
+    it('QUI-1363: con sobreventa el combo se vende y sus productos quedan en negativo', async () => {
+      setupCombo({ industries: [], vasoStock: 0 });
+      (service as any).stockValidatorService.resolveInventoryPolicy.mockResolvedValue({ allowOversell: true });
+      await checkoutCombo(2);
+      const reserve = (service as any).stockLevelManager.reserveStock;
+      expect(reserve.mock.calls.map((c: any[]) => [c[0], c[3], c[12]])).toEqual([
+        [VASO_ID, 4, true],
+        [LICUADORA_ID, 2, true],
+      ]);
+    });
+
     it('reserva los productos incluidos (cantidad × combos), no el combo', async () => {
       setupCombo({ industries: [], vasoStock: 10 });
       await checkoutCombo(2);
@@ -3239,7 +3615,7 @@ describe('CheckoutService - promotions and coupons', () => {
       await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 31,
         shipping_address: address,
       } as any);
@@ -3273,7 +3649,7 @@ describe('CheckoutService - promotions and coupons', () => {
         .checkout({
           payment_method_id: 7,
           items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-          guest_customer: { first_name: 'Invitado' },
+          guest_customer: { first_name: 'Invitado', phone: '3001234567' },
           shipping_rate_id: 31,
           shipping_address: address,
         } as any)
@@ -3291,7 +3667,7 @@ describe('CheckoutService - promotions and coupons', () => {
       await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_method_id: 4,
       } as any);
 
@@ -3305,6 +3681,7 @@ describe('CheckoutService - promotions and coupons', () => {
       mockOrderCreate(25000);
       await service.whatsappCheckout({
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 31,
       } as any);
 
@@ -3316,6 +3693,164 @@ describe('CheckoutService - promotions and coupons', () => {
         shipping_cost: 15000,
         grand_total: 25000,
       });
+    });
+  });
+
+  describe('PR #2011 M1 — pedido directo por WhatsApp usa la dirección elegida', () => {
+    const RATE = {
+      id: 31,
+      is_active: true,
+      base_cost: 15000,
+      shipping_method_id: 4,
+      shipping_method: { id: 4, type: 'delivery' },
+      shipping_zone: { id: 2, store_id: STORE_ID },
+    };
+    const PRIMARY = {
+      id: 7, address_line1: 'Calle Principal 1', address_line2: null,
+      city: 'Bogotá', state_province: 'Cundinamarca', country_code: 'CO',
+      postal_code: null, phone_number: '3000000001', latitude: 4.6, longitude: -74.08,
+    };
+    const CHOSEN = {
+      id: 8, address_line1: 'Carrera Elegida 99', address_line2: 'Apto 2',
+      city: 'Chía', state_province: 'Cundinamarca', country_code: 'CO',
+      postal_code: null, phone_number: '3000000002', latitude: 4.86, longitude: -74.05,
+    };
+    let shippingCost: jest.SpyInstance;
+
+    beforeEach(() => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(USER_ID);
+      storePrisma.shipping_rates.findFirst.mockResolvedValue(RATE);
+      shippingCost = jest
+        .spyOn(service as any, 'resolveConfirmShippingCost')
+        .mockResolvedValue(15000);
+      prisma.addresses.findFirst.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          where.id === CHOSEN.id ? CHOSEN : where.is_primary ? PRIMARY : null,
+        ),
+      );
+      mockOrderCreate(25000);
+    });
+
+    it('con sesión y una guardada NO principal: la orden y el envío usan esa', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+        shipping_address_id: CHOSEN.id,
+      } as any);
+
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data.shipping_address_id).toBe(CHOSEN.id);
+      expect(data.shipping_address_snapshot).toMatchObject({
+        address_line1: 'Carrera Elegida 99',
+        latitude: 4.86,
+        longitude: -74.05,
+      });
+      expect(shippingCost.mock.calls[0][1]).toMatchObject({ latitude: 4.86, longitude: -74.05 });
+      expect(prisma.addresses.findFirst).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ is_primary: true }) }),
+      );
+    });
+
+    it('con sesión y una dirección nueva en línea: no la pisa la principal', async () => {
+      const inline = {
+        address_line1: 'Nueva 5', city: 'Cajicá', country_code: 'CO',
+        latitude: 4.91, longitude: -74.02,
+      };
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+        shipping_address: inline,
+      } as any);
+
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data.shipping_address_id).toBeNull();
+      expect(data.shipping_address_snapshot).toMatchObject(inline);
+      expect(shippingCost.mock.calls[0][1]).toMatchObject({ latitude: 4.91 });
+      expect(prisma.addresses.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('con sesión y sin dirección: cae a la principal (como antes)', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+      } as any);
+
+      expect(prisma.orders.create.mock.calls[0][0].data.shipping_address_id).toBe(PRIMARY.id);
+    });
+
+    it('r8 n3: para saber si es retiro, la tarifa se busca solo en la tienda en curso', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+      } as any);
+
+      expect(storePrisma.shipping_rates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 31, is_active: true, shipping_zone: { store_id: STORE_ID } },
+        }),
+      );
+    });
+
+    it('r4 n3: con sesión, retiro en tienda sin dirección → no pega la principal', async () => {
+      storePrisma.shipping_methods.findFirst.mockResolvedValue({
+        id: 9, type: 'pickup', store_id: STORE_ID, is_active: true,
+      });
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_method_id: 9,
+      } as any);
+
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data.shipping_address_id).toBeNull();
+      expect(data.shipping_address_snapshot ?? null).toBeNull();
+      expect(prisma.addresses.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('r5 n1: la dirección elegida por id se busca solo entre las de ENVÍO', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+        shipping_address_id: CHOSEN.id,
+      } as any);
+
+      expect(prisma.addresses.findFirst).toHaveBeenCalledWith({
+        where: { id: CHOSEN.id, type: 'shipping' },
+      });
+    });
+
+    it('r5 n1: una dirección de facturación elegida por id → error, sin crear la orden', async () => {
+      prisma.addresses.findFirst.mockImplementation(({ where }: any) =>
+        Promise.resolve(where.id === 50 && where.type !== 'shipping' ? { ...CHOSEN, id: 50 } : null),
+      );
+      await expect(
+        service.whatsappCheckout({
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          shipping_address_id: 50,
+        } as any),
+      ).rejects.toBeDefined();
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('dirección guardada ajena o inexistente → error, sin crear la orden', async () => {
+      await expect(
+        service.whatsappCheckout({
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          shipping_address_id: 999,
+        } as any),
+      ).rejects.toBeDefined();
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('invitado con shipping_address_id → error', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+      await expect(
+        service.whatsappCheckout({
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: { first_name: 'Ana', phone: '3001234567' },
+          shipping_address_id: CHOSEN.id,
+        } as any),
+      ).rejects.toBeDefined();
+      expect(prisma.orders.create).not.toHaveBeenCalled();
     });
   });
 
@@ -3376,7 +3911,7 @@ describe('CheckoutService - promotions and coupons', () => {
       await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 32,
         shipping_address: address,
       } as any);
@@ -3406,7 +3941,7 @@ describe('CheckoutService - promotions and coupons', () => {
       await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 33,
         shipping_address: address,
       } as any);
@@ -3433,7 +3968,7 @@ describe('CheckoutService - promotions and coupons', () => {
         payment_method_id: 7,
         // Bruto de productos 30000 ≥ umbral 20000.
         items: [{ product_id: PRODUCT_BASE.id, quantity: 3 }],
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 34,
         shipping_address: address,
       } as any);
@@ -3458,7 +3993,7 @@ describe('CheckoutService - promotions and coupons', () => {
       await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Invitado' },
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 35,
         shipping_address: address,
       } as any);
@@ -3482,6 +4017,7 @@ describe('CheckoutService - promotions and coupons', () => {
       mockOrderCreate(21900);
       await service.whatsappCheckout({
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
         shipping_rate_id: 32,
       } as any);
 
@@ -3514,7 +4050,7 @@ describe('CheckoutService - promotions and coupons', () => {
       const result: any = await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Juan', last_name: 'Pérez' },
+        guest_customer: { first_name: 'Juan', last_name: 'Pérez', phone: '3001234567' },
       } as any);
 
       const data = prisma.orders.create.mock.calls[0][0].data;
@@ -3529,7 +4065,7 @@ describe('CheckoutService - promotions and coupons', () => {
       const result: any = await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: '  Invitado  ' },
+        guest_customer: { first_name: '  Invitado  ', phone: '3001234567' },
       } as any);
 
       const data = prisma.orders.create.mock.calls[0][0].data;
@@ -3544,7 +4080,7 @@ describe('CheckoutService - promotions and coupons', () => {
       const result: any = await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: long },
+        guest_customer: { first_name: long, phone: '3001234567' },
       } as any);
 
       const data = prisma.orders.create.mock.calls[0][0].data;
@@ -3559,7 +4095,7 @@ describe('CheckoutService - promotions and coupons', () => {
       const result: any = await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'Juan', email: 'juan@example.com' },
+        guest_customer: { first_name: 'Juan', email: 'juan@example.com', phone: '3001234567' },
       } as any);
 
       const data = prisma.orders.create.mock.calls[0][0].data;
@@ -3623,6 +4159,7 @@ describe('CheckoutService - promotions and coupons', () => {
           phone: '3001234567',
           document_type: 'NIT',
           document_number: '900123456-8',
+          legal_name: 'María Distribuciones SAS',
         },
       } as any);
 
@@ -3641,7 +4178,7 @@ describe('CheckoutService - promotions and coupons', () => {
       mockOrderCreate(10000);
       const result: any = await service.whatsappCheckout({
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'María', last_name: 'Gómez' },
+        guest_customer: { first_name: 'María', last_name: 'Gómez', phone: '3001234567' },
       } as any);
 
       const data = prisma.orders.create.mock.calls[0][0].data;
@@ -3689,13 +4226,24 @@ describe('CheckoutService - promotions and coupons', () => {
       });
     }
 
+    const receiptFile = {
+      buffer: Buffer.from('%PDF'),
+      mimetype: 'application/pdf',
+      size: 4,
+      originalname: 'pago.pdf',
+    } as any;
+
+    function checkoutDto() {
+      return {
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
+      } as any;
+    }
+
     function runCheckoutWithoutFile() {
       return service
-        .checkout({
-          payment_method_id: 7,
-          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-          guest_customer: { first_name: 'Invitado' },
-        } as any)
+        .checkout(checkoutDto())
         .then(
           () => null,
           (e) => e,
@@ -3730,6 +4278,37 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create).toHaveBeenCalledTimes(1);
       expect(prisma.payments.create).toHaveBeenCalledTimes(1);
       expect(prisma.payments.create.mock.calls[0][0].data.receipt_s3_key).toBeFalsy();
+    });
+
+    it('datáfono con archivo adjunto: lo ignora, no lo sube y crea la orden pendiente', async () => {
+      mockRequirePaymentReceipt(true);
+      mockMethod('voucher');
+      const upload = jest
+        .spyOn(service as any, 'uploadCheckoutReceipt')
+        .mockResolvedValue('receipts/pago.pdf');
+
+      await service.checkout(checkoutDto(), receiptFile);
+
+      expect(upload).not.toHaveBeenCalled();
+      expect(prisma.orders.create.mock.calls[0][0].data.state).toBe('pending_payment');
+      expect(prisma.payments.create.mock.calls[0][0].data).toMatchObject({
+        state: 'pending',
+        receipt_s3_key: null,
+        receipt_uploaded_at: null,
+      });
+    });
+
+    it('transferencia con archivo adjunto: lo sube y lo guarda en el pago (sin cambios)', async () => {
+      mockRequirePaymentReceipt(true);
+      mockMethod('bank_transfer');
+      const upload = jest
+        .spyOn(service as any, 'uploadCheckoutReceipt')
+        .mockResolvedValue('receipts/pago.pdf');
+
+      await service.checkout(checkoutDto(), receiptFile);
+
+      expect(upload).toHaveBeenCalledWith(receiptFile);
+      expect(prisma.payments.create.mock.calls[0][0].data.receipt_s3_key).toBe('receipts/pago.pdf');
     });
 
     it('flag apagado: transferencia sin comprobante crea la orden (sin cambios)', async () => {

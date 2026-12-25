@@ -4,6 +4,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import type { ErrorCodeEntry } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { CustomersService } from './customers.service';
+import { storeAddressWhere } from './store-address-where';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import {
   BulkCustomerFieldDiffDto,
@@ -121,14 +122,11 @@ interface ClassifiedRow {
  * una única transacción: la fila que falla no revierte a las demás y el
  * operador recibe el resultado por cliente.
  *
- * ## El payload SIEMPRE lleva nombre y apellido
+ * ## Nombre y apellido en el payload
  *
- * `update()` escribe `first_name: dto.first_name ?? ''` (igual con
- * `last_name`), porque el modal individual reenvía el formulario completo. Si
- * este servicio mandara solo el campo que el operador activó (p. ej. `phone`),
- * el PATCH borraría nombre y apellido de TODOS los clientes del lote. Por eso
- * el payload se completa con el valor EFECTIVO de la fila
- * (`changes.first_name ?? row.first_name`).
+ * El payload reenvía el valor EFECTIVO de la fila
+ * (`changes.first_name ?? row.first_name`) aunque el lote no lo cambie. No es
+ * obligatorio: desde QUI-1262 `update()` conserva un nombre que no viaja.
  *
  * ## Sin N+1
  *
@@ -308,6 +306,11 @@ export class CustomersBulkEditService {
             await this.replaceCustomerTags(storeId, id, nextTags, tx);
           }
         });
+        // QUI-1256: con el teléfono nuevo ya confirmado, la Bandeja puede
+        // vincular las conversaciones de ese número.
+        if (payload.phone !== undefined) {
+          this.customersService.announceContactChange(storeId, id);
+        }
 
         results.push({ id, name: this.displayName(row), status: 'ok' });
       } catch (error) {
@@ -402,7 +405,10 @@ export class CustomersBulkEditService {
             },
           },
           addresses: {
-            where: { type: { in: [...LIST_ADDRESS_TYPES] } },
+            where: {
+              type: { in: [...LIST_ADDRESS_TYPES] },
+              ...storeAddressWhere(storeId),
+            },
             select: {
               type: true,
               is_primary: true,
@@ -985,6 +991,7 @@ export class CustomersBulkEditService {
           some: {
             city: { equals: filters.city.trim(), mode: 'insensitive' },
             type: { in: [...LIST_ADDRESS_TYPES] },
+            ...storeAddressWhere(storeId),
           },
         },
       });
@@ -999,6 +1006,7 @@ export class CustomersBulkEditService {
               mode: 'insensitive',
             },
             type: { in: [...LIST_ADDRESS_TYPES] },
+            ...storeAddressWhere(storeId),
           },
         },
       });

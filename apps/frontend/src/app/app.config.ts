@@ -1,10 +1,14 @@
 import {
   ApplicationConfig,
+  EnvironmentProviders,
+  Provider,
   provideZonelessChangeDetection,
   APP_INITIALIZER,
+  ErrorHandler,
   isDevMode,
 } from '@angular/core';
-import { provideRouter } from '@angular/router';
+import { UrlHandlingStrategy, provideRouter } from '@angular/router';
+import { MesaUrlStrategy } from './core/routing/mesa-url.strategy';
 import { provideClientHydration } from '@angular/platform-browser';
 import {
   provideHttpClient,
@@ -27,6 +31,8 @@ import { approvalGateInterceptor } from './core/interceptors/approval-gate.inter
 import { errorSafetyInterceptor } from './core/interceptors/error-safety.interceptor';
 import { cacheBustingInterceptor } from './core/interceptors/cache-busting.interceptor';
 import { tenantStoreIdInterceptor } from './core/interceptors/tenant-store-id.interceptor';
+import { unsavedWorkInterceptor } from './core/app-update/unsaved-work.interceptor';
+import { AppUpdateErrorHandler } from './core/app-update/app-update-error-handler';
 import { RouteManagerService } from './core/services/route-manager.service';
 import { captureSignupAttribution } from './core/utils/signup-attribution';
 import { tenantReducer, TenantEffects } from './core/store/tenant';
@@ -111,11 +117,15 @@ export function initializeApp(
   };
 }
 
-export const appConfig: ApplicationConfig = {
-  providers: [
+/**
+ * SEO-TECH-11: proveedores comunes a las dos entradas del navegador. El arranque
+ * normal (`appConfig`) les suma su router, la hidratación y el APP_INITIALIZER que
+ * espera la resolución de dominio; el arranque comercial de la portada
+ * (`marketing-client.config.ts`) les suma un router mínimo y la hidratación, sin
+ * esperar al dominio.
+ */
+export const baseAppProviders: Array<Provider | EnvironmentProviders> = [
     provideZonelessChangeDetection(),
-    provideRouter(routes),
-    provideClientHydration(),
     provideHttpClient(
       withFetch(),
       // Order matters: auth runs first (handles 401 + token refresh) and
@@ -123,6 +133,8 @@ export const appConfig: ApplicationConfig = {
       // 402/403 response after retries. cacheBusting runs after auth to
       // avoid stripping the Authorization header on cache-bust clones.
       withInterceptors([
+        // QUI-1332 — cuenta lo que se está guardando (incluye el reintento tras renovar el token).
+        unsavedWorkInterceptor,
         authInterceptorFn,
         // M1 — Adds x-store-id to every API request so the backend can
         // resolve the tenant store context without depending on the Host
@@ -168,13 +180,23 @@ export const appConfig: ApplicationConfig = {
       traceLimit: 75,
     }),
 
+    ThemeService,
+    ToastService,
+];
+
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideRouter(routes),
+    // La mesa del QR vive en la dirección (`?mesa=`) mientras dura la visita.
+    { provide: UrlHandlingStrategy, useExisting: MesaUrlStrategy },
+    provideClientHydration(),
+    { provide: ErrorHandler, useClass: AppUpdateErrorHandler },
+    ...baseAppProviders,
     {
       provide: APP_INITIALIZER,
       useFactory: initializeApp,
       deps: [Store, RouteManagerService],
       multi: true,
     },
-    ThemeService,
-    ToastService,
   ],
 };

@@ -104,6 +104,7 @@ interface HandlerOptions {
   requestApprovals?: ImportApplyHandler['requestApprovals'];
   affectedStoreIds?: (rows: ImportStagingRow[]) => Promise<number[]>;
   undo?: 'exact' | 'best_effort';
+  maxRowsPerPage?: number;
 }
 
 const FIELDS: FieldSpec[] = [
@@ -136,6 +137,7 @@ function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: H
     revertPermission: IMPORT_TARGET_PERMISSIONS[key].revert,
     atomicity: options.atomicity ?? 'page',
     undo: options.undo ?? 'exact',
+    maxRowsPerPage: options.maxRowsPerPage,
     impact: () => 'low',
     validateRows: async () => [],
     snapshotBefore: (ids, _fields, ctx) => read(ids, ctx),
@@ -650,6 +652,47 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
     });
   });
 
+  it('tope por destino: páginas de grupos completos, sin partir uno ni saltarse filas al cortar entre páginas', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      const pages: string[][] = [];
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', {
+          maxRowsPerPage: 3,
+          onPage: (page) => {
+            pages.push(page.map((r) => String(r.data.sku).replace('G-', '')));
+            if (envRef) envRef.signals.shutdown = pages.length === 2;
+          },
+        }),
+      ]);
+      envRef = env;
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('G', 10) }]);
+      // Groups: {1,4} (apart), {2}, {3}, {5,6,7,8} (bigger than the page), {9}, {10}; row 1 already failed.
+      const group = (key: string, ...numbers: number[]) =>
+        h.tx.$executeRawUnsafe(
+          `UPDATE import_staging_rows SET group_key = $1 WHERE table_id = $2 AND row_number = ANY($3::int[])`,
+          key,
+          tables[0],
+          numbers,
+        );
+      await group('head-1', 1, 4);
+      await group('head-5', 5, 6, 7, 8);
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET status = 'error' WHERE table_id = $1 AND row_number = 1`, tables[0]);
+
+      expect(await env.runner.execute(job, JOB)).toBe('chained');
+      expect(pages).toEqual([['2', '3', '4'], ['5', '6', '7', '8']]);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(7);
+
+      env.signals.shutdown = false;
+      expect(await env.runner.execute({ ...job, kind: 'chain' }, JOB)).toBe('completed');
+      expect(pages.slice(2)).toEqual([['9', '10']]);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(9);
+      // The bar of the resumed load counts the rows of the groups already applied.
+      const apply = (await runRow(h, run.id)).stage_progress.find((s: any) => s.stage === 'apply');
+      expect(apply).toMatchObject({ done: 9, total: 9 });
+    });
+  });
+
   it('SIGTERM a mitad de la carga: termina la página, se encadena y el run termina completed con un ítem por registro', async () => {
     await withTwoStores(async (h) => {
       let envRef: Env | null = null;
@@ -1059,6 +1102,21 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
           },
         ],
       });
+    });
+  });
+
+  it('etapa 10: una tabla a la que la retención ya quitó los encabezados (u2-11) no enseña nada a la caché', async () => {
+    await withTwoStores(async (h) => {
+      const cascade = { rememberConfirmed: jest.fn(async () => undefined) };
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')], { cascade });
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      await h.tx.$executeRawUnsafe(`UPDATE import_sources SET format_class = 'sheet' WHERE run_id = $1`, run.id);
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET column_map = '[{"column_index": 0, "field": "sku"}]'::jsonb WHERE id = $1`,
+        tables[0],
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(cascade.rememberConfirmed).not.toHaveBeenCalled();
     });
   });
 

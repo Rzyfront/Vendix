@@ -103,3 +103,6 @@ pnpm-workspace.yaml
 
 # Logs de jest del job backend-test-scoped (se suben como artefacto en CI)
 apps/backend/jest-logs/
+
+# Enlace que crea Dockerfile.dev dentro del volumen (QUI-1229)
+/apps/frontend/apps/

@@ -21,7 +21,13 @@ Un solo modal para los dos carriles: detalle de orden y sesión de mesa.
 ```
 
 - `isOpen` es `model<boolean>` (canal único; no duplicar `isOpenChange`).
-- `(confirmed)` emite `{ reason, destination }` ya validado (3–500 chars).
+- `(confirmed)` emite `{ reason, destination, quantity }` ya validado (3–500 chars).
+- QUI-1333 — `[maxQuantity]` (de `partialCancelMaxUnits(item)`, en
+  `item-cancellation-units.ts`): con más de 1 muestra el selector de unidades
+  (`app-quantity-control`) y «Cancelar todas»; `[(quantity)]` expone lo elegido
+  para el preview (`previewItemCancellation(..., cancelUnits)`). El body suma
+  `partialCancelFields(item.quantity, quantity)` (`quantity` + `expected_quantity`).
+  `[title]` cambia el título para productos que no son platos.
   El padre ejecuta la mutación y reporta errores de red vía `serverError`
   sin cerrar el modal.
 - `preview`: `ItemCancellationPreview | null` de

@@ -65,7 +65,7 @@ import {
       }
 
       .user-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .user-title {
@@ -98,11 +98,11 @@ import {
       }
 
       .optional-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .optional-text {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 11px;
         font-weight: var(--fw-medium);
         letter-spacing: 0.02em;
@@ -154,7 +154,7 @@ import {
       }
 
       .section-icon-element {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .section-title {
@@ -209,7 +209,7 @@ import {
       }
 
       .help-icon:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .field-optional {

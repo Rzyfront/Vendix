@@ -321,6 +321,8 @@ export interface ProfitLossSummary {
     order_count: number;
     /**
      * Cash position: total_invoiced − refunds.total_refunds − operating_expenses.
+     * Refunds of lines cancelled before delivery are not subtracted: they
+     * already left total_invoiced.
      * Excludes COGS on purpose (consumo de inventario is an asset charge, not
      * a cash outflow). Drives the Panel "Balance" card (QUI-662).
      */

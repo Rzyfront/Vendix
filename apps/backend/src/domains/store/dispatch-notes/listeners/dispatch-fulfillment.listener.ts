@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { OnEvent } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { dispatch_fulfillment_enum } from '@prisma/client';
+import { ORDER_DISPATCH_UPDATED_EVENT } from '../../orders/services/order-sse.service';
 import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 
@@ -40,7 +41,10 @@ interface DispatchNoteFulfillmentEvent {
 export class DispatchFulfillmentListener {
   private readonly logger = new Logger(DispatchFulfillmentListener.name);
 
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly eventEmitter: EventEmitter2,
+  ) {}
 
   // One handler for every fulfillment-changing event (identical payload shape:
   // DispatchNoteFulfillmentEvent). `invoiced` is included so an order flips to
@@ -242,5 +246,9 @@ export class DispatchFulfillmentListener {
       `[fulfillment] Order #${order_id} → dispatch_fulfillment='${fulfillment}' ` +
         `(full=${fullLines}, partial=${partialLines}, total=${totalLines})`,
     );
+
+    // QUI-1328 — el listado de órdenes relee «Para enviar» en vivo. Va después
+    // de escribir la columna, para que esa lectura ya vea el valor nuevo.
+    this.eventEmitter.emit(ORDER_DISPATCH_UPDATED_EVENT, { store_id, order_id });
   }
 }

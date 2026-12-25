@@ -409,6 +409,22 @@ describe('WorkflowRecordsService (P3.6)', () => {
       ]);
     });
 
+    it('QUI-1258: a flow without «Inicio manual» is not offered on the record', async () => {
+      const r = await svc.create({ collection_id: collectionId, values: { cliente: 'Acme' } });
+      seedRelation();
+      const entry = { no_repeat_hours: 24 };
+      const byDate = { id: 'fecha', kind: 'record_date' as const, field: 'vence', days_before: 5 };
+      const auto = seedDefinition(kit.db, { ...flow('contratos', 'automatico'), entry, triggers: [byDate] });
+      const both = seedDefinition(kit.db, {
+        ...flow('contratos', 'a_mano'),
+        entry,
+        triggers: [{ id: 'mano', kind: 'manual' }, byDate],
+      });
+
+      expect((await svc.get(r.id)).flows.map((f) => f.id)).toEqual([both.definitionId]);
+      expect((await failure(svc.startFlow(r.id, auto.definitionId)))?.code).toBe('WORKFLOW_MANUAL_START_DISABLED');
+    });
+
     it('P7.3: the detail leaves out requests and flows the caller may not see', async () => {
       const r = await svc.create({ collection_id: collectionId, values: { cliente: 'Acme' } });
       seedRelation();

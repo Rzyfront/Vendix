@@ -6,6 +6,7 @@ import {
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
 import { AddToWishlistDto } from './dto/wishlist.dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { RequestContextService } from '@common/context/request-context.service';
 import { applyServicePriceFactor } from '@common/utils/service-rules.util';
 
 @Injectable()
@@ -54,7 +55,7 @@ export class WishlistService {
       });
     }
 
-    return this.mapWishlistToResponse(wishlist);
+    return this.mapWishlistToResponse(wishlist, await this.hidesStock());
   }
 
   async addItem(dto: AddToWishlistDto) {
@@ -166,7 +167,18 @@ export class WishlistService {
     return { in_wishlist: !!item };
   }
 
-  private mapWishlistToResponse(wishlist: any) {
+  /** QUI-1363: con «Permitir sobreventa» el cliente no ve existencias. */
+  private async hidesStock(): Promise<boolean> {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) return false;
+    const row = await this.prisma.store_settings.findFirst({
+      where: { store_id },
+      select: { settings: true },
+    });
+    return (row?.settings as any)?.inventory?.allow_negative_stock === true;
+  }
+
+  private mapWishlistToResponse(wishlist: any, hideStock = false) {
     // QUI-1090 r4 (P2-A): un servicio por hora vale tarifa × horas, igual que
     // en la ficha y en el cobro. Sin campos de servicio el factor es 1 y el
     // precio queda exactamente igual (regla F).
@@ -186,7 +198,7 @@ export class WishlistService {
           item.product_variant ?? null,
         ),
         sku: item.product.sku,
-        stock_quantity: item.product.stock_quantity,
+        stock_quantity: hideStock ? null : item.product.stock_quantity,
         image_url: item.product.product_images?.[0]?.image_url || null,
       },
       variant: item.product_variant

@@ -1,0 +1,193 @@
+import { Injectable } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  IMPORT_DEFERRED_LABELS,
+  IMPORT_TARGET_LABELS,
+  IMPORT_UNSUPPORTED_LABELS,
+} from '../classify/cascade/target-labels';
+import type { ImportRetryLink, ImportRowOutcome, ImportRunCountView } from '../contracts/imports-contract';
+import type { StagingRunRecord } from '../staging/staging.types';
+import type { QueryImportOutcomesDto } from './dto/query-import-outcomes.dto';
+import { IMPORT_TALLY_NEEDS_ANALYSIS, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
+import type { ImportRunTally } from './import-row-outcomes.types';
+
+export interface ImportRowOutcomeView {
+  table_id: string | null;
+  source_id: number;
+  file_name: string;
+  locator: string;
+  row_number: number;
+  outcome: ImportRowOutcome;
+  failure_code: string | null;
+  reason: string | null;
+  matched_by: string | null;
+  entity: string | null;
+  entity_id: number | null;
+}
+
+/** A retry nobody loaded: its rows are still the parent's to retry. */
+const DROPPED_RETRY_STATUSES = ['cancelled', 'expired'];
+
+const rowsText = (rows: number): string => `${rows} ${rows === 1 ? 'reintentada' : 'reintentadas'}`;
+
+interface TableNames {
+  id: bigint;
+  source_id: number;
+  table_key: string;
+  locator: string | null;
+  target_key: string | null;
+  deferred_kind: string | null;
+  unsupported_kind: string | null;
+}
+
+function tableLabel(table: TableNames | undefined): string {
+  const labels: [string | null | undefined, Readonly<Record<string, string>>][] = [
+    [table?.unsupported_kind, IMPORT_UNSUPPORTED_LABELS],
+    [table?.deferred_kind, IMPORT_DEFERRED_LABELS],
+    [table?.target_key, IMPORT_TARGET_LABELS],
+  ];
+  for (const [key, names] of labels) if (key && names[key]) return names[key];
+  return 'Sin módulo';
+}
+
+/**
+ * Reads the count of a run and the result of its rows (§18.1). Both live in
+ * `import_runs.tally` and `import_row_outcomes`, which no purge of the staging
+ * touches, so they say the same a month later.
+ */
+@Injectable()
+export class ImportRowOutcomesService {
+  constructor(private readonly prisma: StorePrismaService) {}
+
+  async count(run: Pick<StagingRunRecord, 'id' | 'tally' | 'parent_run_id' | 'row_count'>): Promise<ImportRunCountView> {
+    const tally = this.stored(run.tally);
+    const [names, retry_of, retries] = await Promise.all([
+      tally ? this.names(run.id) : null,
+      this.parentOf(run, tally),
+      this.retriesOf(run.id),
+    ]);
+    if (!tally || !names) return { tally: null, retry_of, retries };
+    const byId = new Map(names.tables.map((t) => [t.id.toString(), t]));
+    return {
+      tally: {
+        ...tally,
+        tables: tally.tables.map((table) => {
+          const named = byId.get(table.table_id);
+          return {
+            ...table,
+            file_name: names.files.get(table.source_id) ?? '',
+            locator: named?.locator ?? '',
+            label: tableLabel(named),
+            stock_reasons: Object.entries(table.stock_reasons ?? {}).map(([code, count]) => ({
+              code,
+              count,
+              text: importStockReasonText(code),
+            })),
+            ...(table.received === null ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS } : {}),
+          };
+        }),
+      },
+      retry_of,
+      retries,
+    };
+  }
+
+  async page(
+    run: Pick<StagingRunRecord, 'id'>,
+    query: QueryImportOutcomesDto,
+  ): Promise<{ data: ImportRowOutcomeView[]; total: number; page: number; limit: number }> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 50;
+    const { tables, files } = await this.names(run.id);
+    const keyOf = (t: { source_id: number; table_key: string }) => `${t.source_id}:${t.table_key}`;
+    const byKey = new Map(tables.map((t) => [keyOf(t), t]));
+    const only = query.table_id ? tables.find((t) => t.id.toString() === query.table_id) : undefined;
+    if (query.table_id && !only) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    const where = {
+      run_id: run.id,
+      ...(only ? { source_id: only.source_id, table_key: only.table_key } : {}),
+      ...(query.outcome ? { outcome: query.outcome } : {}),
+    };
+    const [rows, total] = await Promise.all([
+      this.prisma.import_row_outcomes.findMany({
+        where,
+        orderBy: [{ source_id: 'asc' }, { table_key: 'asc' }, { row_number: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.import_row_outcomes.count({ where }),
+    ]);
+    return {
+      data: rows.map((row) => {
+        const table = byKey.get(keyOf(row));
+        const outcome = row.outcome as ImportRowOutcome;
+        return {
+          table_id: table?.id.toString() ?? null,
+          source_id: row.source_id,
+          file_name: files.get(row.source_id) ?? '',
+          locator: table?.locator ?? '',
+          row_number: row.row_number,
+          outcome,
+          failure_code: row.failure_code,
+          reason: importOutcomeReasonText(outcome, row.failure_code),
+          matched_by: row.matched_by,
+          entity: row.entity,
+          entity_id: row.entity_id,
+        };
+      }),
+      total,
+      page,
+      limit,
+    };
+  }
+
+  private stored(value: unknown): ImportRunTally | null {
+    return value && typeof value === 'object' && Array.isArray((value as ImportRunTally).tables) ? (value as ImportRunTally) : null;
+  }
+
+  private async names(runId: number): Promise<{ tables: TableNames[]; files: Map<number, string> }> {
+    const [tables, sources] = await Promise.all([
+      this.prisma.import_tables.findMany({
+        where: { run_id: runId },
+        select: {
+          id: true,
+          source_id: true,
+          table_key: true,
+          locator: true,
+          target_key: true,
+          deferred_kind: true,
+          unsupported_kind: true,
+        },
+      }) as Promise<TableNames[]>,
+      this.prisma.import_sources.findMany({ where: { run_id: runId }, select: { id: true, file_name: true } }),
+    ]);
+    return { tables, files: new Map(sources.map((s) => [s.id, s.file_name])) };
+  }
+
+  private async parentOf(
+    run: Pick<StagingRunRecord, 'parent_run_id' | 'row_count'>,
+    tally: ImportRunTally | null,
+  ): Promise<ImportRetryLink | null> {
+    if (!run.parent_run_id) return null;
+    const parent = await this.prisma.import_runs.findFirst({
+      where: { id: run.parent_run_id },
+      select: { public_id: true, number: true },
+    });
+    if (!parent) return null;
+    const rows = tally?.total.received ?? run.row_count ?? 0;
+    return { ...parent, rows, text: `${rowsText(rows)} de la importación #${parent.number}` };
+  }
+
+  private async retriesOf(runId: number): Promise<ImportRetryLink[]> {
+    const children = await this.prisma.import_runs.findMany({
+      where: { parent_run_id: runId, status: { notIn: DROPPED_RETRY_STATUSES } },
+      select: { public_id: true, number: true, row_count: true, tally: true },
+      orderBy: { id: 'asc' },
+    });
+    return children.map(({ public_id, number, row_count, tally }) => {
+      const rows = this.stored(tally)?.total.received ?? row_count ?? 0;
+      return { public_id, number, rows, text: `${rowsText(rows)} en la importación #${number}` };
+    });
+  }
+}

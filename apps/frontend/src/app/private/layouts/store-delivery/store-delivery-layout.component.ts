@@ -17,6 +17,7 @@ import {
 } from '../../modules/store-delivery/services/pool-sse.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.component';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 /**
  * Cáscara móvil dedicada de Vendix Repartos (app_type STORE_DELIVERY).
@@ -48,9 +49,9 @@ import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.com
         <div class="header-top">
           <div class="brand">
             @if (storeLogo(); as logo) {
-              <img class="store-logo" [src]="logo" [alt]="storeName()" />
+              <img class="store-logo" data-ui-fixed [src]="logo" [alt]="storeName()" />
             } @else {
-              <span class="store-logo-fallback" aria-hidden="true">
+              <span class="store-logo-fallback" data-ui-fixed aria-hidden="true">
                 <app-icon name="truck" [size]="18" />
               </span>
             }
@@ -219,7 +220,7 @@ import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.com
         font-weight: 600;
         letter-spacing: 0.02em;
         text-transform: uppercase;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* Chip de estado de ruta: color + punto + texto (no solo color). */
@@ -292,7 +293,7 @@ import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.com
       }
 
       .status-line app-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         flex-shrink: 0;
       }
 
@@ -493,6 +494,9 @@ export class StoreDeliveryLayoutComponent {
   });
 
   constructor() {
+    // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
+    inject(UiScaleService).applyWhile(this.destroyRef);
+
     // Hidrata "mi ruta" al montar la cáscara (idempotente).
     this.activeRouteStore.resolve();
     // QUI-660 — stream del pool abierto mientras viva la cáscara, para recibir

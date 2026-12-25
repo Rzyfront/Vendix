@@ -200,6 +200,11 @@ export interface PaymentSubmit {
    */
   tipFromSuggested?: boolean;
   /**
+   * QUI-1362 — el cajero quitó la propina que la cuenta ya traía (p. ej. de un
+   * cobro anulado) sin poner otra. El consumidor lo traduce a `tip_amount: 0`.
+   */
+  removesPriorTip?: boolean;
+  /**
    * T1 — id del mesero que recibe la propina. Opcional: el mostrador
    * sin meseros puede cobrar sin este dato. El backend lo persiste
    * en `orders.tip_waiter_id` con FK a `users(id) ON DELETE SET NULL`.

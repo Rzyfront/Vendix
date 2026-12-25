@@ -29,6 +29,7 @@ import { operationIsGoverned } from '../../workflows/gates/approval-gate';
 
 describe('InventoryAdjustmentsService — importer hooks (u3-05)', () => {
   const tx: any = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
     $executeRawUnsafe: jest.fn(),
     stock_levels: { findFirst: jest.fn() },
     inventory_adjustments: { create: jest.fn() },

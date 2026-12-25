@@ -10,6 +10,7 @@ import { IMPORTS_ROUTES } from '../../imports.routes';
 import { ImportProgressSse } from '../../services/import-progress.sse';
 import { importRunViewFixture } from '../../state/import-run.testing';
 import type { ImportRunView } from '../../../../../../../shared/constants/imports-contract';
+import { importReviewProviders } from '../run/review/review.testing';
 import { environment } from '../../../../../../../../environments/environment';
 
 @Component({ standalone: true, template: '' })
@@ -29,8 +30,10 @@ describe('ImportsShell (u5-01, §14.2)', () => {
   let harness: RouterTestingHarness;
   let http: HttpTestingController;
   let router: Router;
+  let permissions: string[] = [];
 
   beforeEach(async () => {
+    permissions = ['store:imports:use'];
     TestBed.configureTestingModule({
       providers: [
         provideRouter([
@@ -41,6 +44,7 @@ describe('ImportsShell (u5-01, §14.2)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ImportProgressSse, useValue: { watch: () => NEVER } },
+        ...importReviewProviders(() => permissions),
       ],
     });
     harness = await RouterTestingHarness.create();
@@ -48,7 +52,11 @@ describe('ImportsShell (u5-01, §14.2)', () => {
     router = TestBed.inject(Router);
   });
 
-  afterEach(() => http.verify({ ignoreCancelled: true }));
+  afterEach(() => {
+    // La lista del Historial se prueba en su propio spec.
+    http.match((req) => req.url.endsWith('/store/imports/history'));
+    http.verify({ ignoreCancelled: true });
+  });
 
   const el = (): HTMLElement => harness.routeNativeElement!.closest('app-imports-shell') ?? harness.fixture.nativeElement;
   const header = (): HTMLElement => harness.fixture.nativeElement.querySelector('app-sticky-header');
@@ -139,5 +147,28 @@ describe('ImportsShell (u5-01, §14.2)', () => {
     await openRun(importRunViewFixture({ status: 'ready' }), '?return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft%26search%3Djuan');
     backButton().click();
     expect(await urlBecomes(router, '/admin/products?status=draft')).toBe('/admin/products?status=draft');
+  });
+
+  const tabIds = (): (string | null)[] =>
+    Array.from(header().querySelectorAll('[data-tab-id]')).map((tab) => tab.getAttribute('data-tab-id'));
+
+  for (const only of ['store:imports:read', 'store:bulk_uploads:read']) {
+    it(`solo con ${only}: sin pestaña «Nueva importación» y /new lleva al Historial`, async () => {
+      permissions = [only];
+      await harness.navigateByUrl('/admin/settings/imports/new');
+      expect(await urlBecomes(router, '/admin/settings/imports/history')).toBe('/admin/settings/imports/history');
+      await settle();
+      harness.detectChanges();
+      expect([...new Set(tabIds())]).toEqual(['history']);
+      expect(activeTab()).toBe('history');
+    });
+  }
+
+  it('con store:imports:use están las dos pestañas y /new se queda en Subir', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await settle();
+    harness.detectChanges();
+    expect([...new Set(tabIds())]).toEqual(['new', 'history']);
+    expect(router.url).toBe('/admin/settings/imports/new');
   });
 });

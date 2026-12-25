@@ -20,10 +20,11 @@ const EXPECTED_KEYS = [
   'cierre-caja',
   'conciliacion-mensual',
   'solicitud-pago',
+  'atencion-inicial-whatsapp',
 ];
 
 describe('workflow templates catalog', () => {
-  it('has exactly the 12 Administration templates', () => {
+  it('has exactly the 12 Administration templates plus the WhatsApp one', () => {
     expect(WORKFLOW_TEMPLATES.map((t) => t.key)).toEqual(EXPECTED_KEYS);
   });
 
@@ -105,5 +106,37 @@ describe('workflow templates catalog', () => {
     expect(stage('revision').transitions?.find((t) => t.on === 'return')?.to).toBe('redactar');
     const reachable = new Set(def.stages.flatMap((s) => (s.transitions ?? []).map((t) => t.to)));
     expect(reachable.has('cerrada_sin_respuesta')).toBe(true);
+  });
+  // QUI-1215 B (P5 A): only configurable WhatsApp nodes, no fixed goal or tone.
+  it('atención inicial por WhatsApp answers unassigned chats with the AI node and hands off on limit or error', () => {
+    const t = WORKFLOW_TEMPLATES.find((x) => x.key === 'atencion-inicial-whatsapp')!;
+    expect(t.name).toBe('Atención inicial por WhatsApp');
+    expect(t.definition.triggers).toEqual([
+      expect.objectContaining({
+        kind: 'event',
+        event: 'whatsapp.message_received',
+        whatsapp: expect.objectContaining({ only_unassigned: true }),
+      }),
+    ]);
+    const stage = (k: string) => t.definition.stages.find((s) => s.key === k)!;
+    const agent = stage('responder').agent!;
+    expect(stage('responder')).toMatchObject({ type: 'ai_agent', start: true });
+    expect(agent.replies_cap).toBe(10);
+    expect(Object.keys(agent)).not.toEqual(expect.arrayContaining(['goal', 'tone']));
+    // Nothing that writes runs by itself except passing the chat or ending the turn.
+    const auto = (agent.tools ?? []).filter((x) => x.mode === 'auto').map((x) => x.capability);
+    expect(auto).toEqual([
+      'vendix.catalog.search_products',
+      'vendix.customer.orders_status',
+      'vendix.customer.bookings_status',
+      'vendix.customer.balance',
+      'vendix.whatsapp.handoff',
+      'vendix.whatsapp.end_turn',
+    ]);
+    const to = (on: string) => stage('responder').transitions?.find((x) => x.on === on)?.to;
+    expect(to('limit')).toBe('pasar');
+    expect(to('error')).toBe('pasar');
+    expect(to('replied')).toBe('fin');
+    expect(stage('pasar').on_enter?.[0]).toMatchObject({ action: 'vendix.whatsapp.handoff' });
   });
 });

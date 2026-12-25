@@ -112,6 +112,14 @@ export class OptionsDropdownComponent {
    */
   readonly panelFit = input<boolean>(false);
 
+  /**
+   * Opt-in (QUI-1328): icon-only square triggers at every width, as they already
+   * are below 1024 px, for toolbars narrower than the window (split views). The
+   * side comes from the `--options-trigger-size` CSS variable (2.25rem).
+   * `false` (default) keeps the labels on desktop.
+   */
+  readonly iconOnly = input<boolean>(false);
+
   /** Emits when filter values change (after debounce) */
   readonly filterChange = output<FilterValues>();
 
@@ -129,7 +137,14 @@ export class OptionsDropdownComponent {
 
   readonly isActionsOpen = signal(false);
   readonly isFiltersOpen = signal(false);
-  readonly activeFiltersCount = signal(0);
+  /**
+   * Filtros activos: se deriva de las opciones (`filters`) y de los valores
+   * locales. Como `computed`, también se recalcula cuando las opciones llegan
+   * después que los valores (carga asíncrona), no solo cuando cambian estos.
+   */
+  readonly activeFiltersCount = computed(() =>
+    this.countActiveFilters(this.filters(), this.localFilterValues()),
+  );
 
   filterControlId(key: string): string {
     return `${this.filterIdPrefix}-${key}`;
@@ -168,7 +183,7 @@ export class OptionsDropdownComponent {
     //
     // BUG FIX admin-orders-filters: antes leíamos `this.localFilterValues()`
     // directamente dentro del effect (vía `shallowEqual` y vía
-    // `calculateActiveFiltersCount`), lo que creaba una dependencia
+    // el antiguo conteo imperativo de activos), lo que creaba una dependencia
     // reactiva entre el effect y `localFilterValues`. Resultado: cuando el
     // usuario seleccionaba un filtro, `onFilterChange()` escribía en
     // `localFilterValues` con el valor nuevo, el effect se re-disparaba
@@ -199,7 +214,6 @@ export class OptionsDropdownComponent {
           return;
         }
         this.localFilterValues.set({ ...incoming });
-        this.calculateActiveFiltersCount();
       });
     });
 
@@ -281,14 +295,12 @@ export class OptionsDropdownComponent {
       [endKey]: range.end_date || null,
       [presetKey]: range.preset || null,
     }));
-    this.calculateActiveFiltersCount();
     this.debounceTrigger$.next(this.debounceMs());
   }
 
-  private calculateActiveFiltersCount(): void {
+  private countActiveFilters(filters: FilterConfig[], values: FilterValues): number {
     let count = 0;
-    const values = this.localFilterValues();
-    for (const filter of this.filters()) {
+    for (const filter of filters) {
       // Controles que cambian la vista, no acotan datos (p. ej. Mes/Día en la Agenda móvil).
       if (filter.countsAsActive === false) continue;
       if (filter.type === 'multi-select') {
@@ -311,7 +323,7 @@ export class OptionsDropdownComponent {
         count++;
       }
     }
-    this.activeFiltersCount.set(count);
+    return count;
   }
 
   toggleActionsDropdown(): void {
@@ -387,13 +399,11 @@ export class OptionsDropdownComponent {
 
   onFilterChange(key: string, value: string | number | null): void {
     this.localFilterValues.update((prev) => ({ ...prev, [key]: value?.toString() || null }));
-    this.calculateActiveFiltersCount();
     this.debounceTrigger$.next(this.debounceMs());
   }
 
   onMultiFilterChange(key: string, values: (string | number)[]): void {
     this.localFilterValues.update((prev) => ({ ...prev, [key]: values.map((v) => v.toString()) }));
-    this.calculateActiveFiltersCount();
     this.debounceTrigger$.next(this.debounceMs());
   }
 
@@ -425,8 +435,7 @@ export class OptionsDropdownComponent {
       } else {
         this.localFilterValues.update((prev) => ({ ...prev, [key]: null }));
       }
-      this.calculateActiveFiltersCount();
-      // Emit immediately for explicit clear action
+        // Emit immediately for explicit clear action
       this.emitFilterChange();
     }
   }

@@ -45,6 +45,13 @@ describe('session-pre-bill.util (QUI-1169)', () => {
     ]);
   });
 
+  it('QUI-1362: la propina que la cuenta ya trae sale aparte y las cifras cuadran', () => {
+    const doc = buildSessionPreBill({
+      order: { ...order, grand_total: 510000, tip_amount: '10000.00' }, rental: null, charge: null, customerName: null, fallbackDue: 510000,
+    });
+    expect([doc.subtotal, doc.taxAmount, doc.tip, doc.total]).toEqual([500000, 0, 10000, 510000]);
+  });
+
   it('el alquiler en orden aparte entra como línea; sin resumen usa el saldo de la cuenta', () => {
     const doc = buildSessionPreBill({
       order: { grand_total: 100000, order_items: [] },

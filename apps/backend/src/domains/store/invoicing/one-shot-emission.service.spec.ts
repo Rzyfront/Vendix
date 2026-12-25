@@ -1152,6 +1152,37 @@ describe('OneShotEmissionService', () => {
         expect(invoicing.createFromOrder).toHaveBeenCalledWith(1);
       });
 
+      it('QUI-1227 — datos de factura del checkout de OTRA persona que la ficha vinculada: no ofrece crédito', async () => {
+        const { service, invoicing } = build({
+          order: baseOrder({
+            is_guest_checkout: true,
+            payments: [],
+            state: 'created',
+            invoice_data_requests: [
+              { status: 'completed', document_type: 'NIT', document_number: '900123456', legal_name: 'ACME SAS' },
+            ],
+          }),
+        });
+        const details = await unpaidError(service.emitOrder(1));
+        expect(details).toMatchObject({ credit_eligible: false, credit_blocker: 'customer_required' });
+        const err: any = await service.emitOrder(1, tomorrowCredit()).catch((e) => e);
+        expect(err.errorCode).toBe(ErrorCodes.INVOICING_CREDIT_CUSTOMER_REQUIRED_001.code);
+        expect(invoicing.createFromOrder).not.toHaveBeenCalled();
+      });
+
+      it('QUI-1227 — datos de factura del checkout iguales a la ficha vinculada: sí ofrece crédito', async () => {
+        const { service } = build({
+          order: baseOrder({
+            is_guest_checkout: true,
+            payments: [],
+            state: 'created',
+            invoice_data_requests: [{ status: 'completed', document_type: 'CC', document_number: '1020304050' }],
+          }),
+        });
+        const details = await unpaidError(service.emitOrder(1));
+        expect(details).toMatchObject({ credit_eligible: true });
+      });
+
       it('pedida a crédito: INVOICING_CREDIT_CUSTOMER_REQUIRED_001 y no emite', async () => {
         const { service, invoicing } = build({
           order: baseOrder({ is_guest_checkout: true, payments: [], state: 'created' }),

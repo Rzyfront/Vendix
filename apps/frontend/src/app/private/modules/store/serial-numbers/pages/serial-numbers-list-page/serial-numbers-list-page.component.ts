@@ -6,7 +6,6 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -15,9 +14,8 @@ import {
   EmptyStateComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -75,12 +73,10 @@ const statusBadgeTransform = (value: SerialNumberStatus | string): string =>
   selector: 'app-serial-numbers-list-page',
   standalone: true,
   imports: [
-    FormsModule,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

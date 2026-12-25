@@ -15,9 +15,8 @@ import {
   EmptyStateComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -60,8 +59,7 @@ const PAGE_SIZE = 20;
   imports: [
     CardComponent,
     EmptyStateComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
@@ -111,39 +109,19 @@ const PAGE_SIZE = 20;
       </div>
 
       <app-card [padding]="false" overflow="visible">
-        <div
-          class="p-2 md:px-6 md:py-4 border-b border-[var(--color-border)] flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between"
-        >
-          <div class="flex-1 min-w-0">
-            <h3 class="text-lg font-semibold text-text-primary">
-              Onboarding fiscal
-            </h3>
-            <p class="hidden sm:block text-xs text-text-secondary mt-0.5">
-              Tiendas y organizaciones que empezaron su configuración de
-              facturación electrónica
-            </p>
-          </div>
-          <div
-            class="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 w-full sm:w-auto"
-          >
-            <div class="w-full sm:w-60">
-              <app-inputsearch
-                placeholder="Buscar tienda u organización..."
-                size="sm"
-                (searchChange)="onSearchChange($event)"
-              ></app-inputsearch>
-            </div>
-            <app-options-dropdown
-              [filters]="filterConfigs()"
-              [filterValues]="filterValues()"
-              [actions]="dropdownActions"
-              [isLoading]="isLoading()"
-              (filterChange)="onFilterChange($event)"
-              (clearAllFilters)="clearFilters()"
-              (actionClick)="onActionClick($event)"
-            ></app-options-dropdown>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Onboarding fiscal"
+          placeholder="Buscar tienda u organización..."
+          (searchChange)="onSearchChange($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="isLoading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <div class="relative min-h-[400px] p-2 md:p-4">
           @if (isLoading()) {

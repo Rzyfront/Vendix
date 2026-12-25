@@ -24,6 +24,8 @@ const createClient = (
     testing?: number;
     /** `tax_id` por entidad contable (validación de cruce bajo el mismo NIT). */
     tax?: Record<number, string>;
+    /** NIT de las configuraciones DIAN por entidad contable. */
+    dianNits?: Record<number, string[]>;
   } = {},
 ) => {
   const matches = (row: any, where: any): boolean =>
@@ -75,16 +77,24 @@ const createClient = (
     }),
   };
   const tax = opts.tax ?? {};
+  const dianOf = (id: number) =>
+    (opts.dianNits?.[id] ?? []).map((nit) => ({ nit }));
   return {
     $executeRawUnsafe: jest.fn(),
     // Candado del emisor (NIT, prefijo, tipo) de la guarda 017.
     $executeRaw: jest.fn(),
     accounting_entities: {
       findFirst: jest.fn(async ({ where }: any) =>
-        tax[where.id] !== undefined ? { tax_id: tax[where.id] } : null,
+        tax[where.id] !== undefined
+          ? { tax_id: tax[where.id], dian_configurations: dianOf(where.id) }
+          : null,
       ),
       findMany: jest.fn(async () =>
-        Object.entries(tax).map(([id, tax_id]) => ({ id: Number(id), tax_id })),
+        Object.entries(tax).map(([id, tax_id]) => ({
+          id: Number(id),
+          tax_id,
+          dian_configurations: dianOf(Number(id)),
+        })),
       ),
     },
     invoice_resolutions,
@@ -339,6 +349,22 @@ describe('resolution-archive.util', () => {
       expect((tx.$executeRaw as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(rowLockOrder);
       expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
       expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('tax_id heredado igual y NIT DIAN distinto: el reemplazo pasa y el candado es por el NIT DIAN', async () => {
+      const row = noteRow({ store_id: 7 });
+      const other = noteRow({ id: 10, accounting_entity_id: 6, store_id: 8, prefix: 'NCX' });
+      const tx = createClient([row, other], {
+        tax: { 5: '900999999-1', 6: '900999999-1' },
+        dianNits: { 5: ['901111111-1'], 6: ['902222222-2'] },
+      });
+      const { replacement } = await archiveResolutionInTx(
+        tx,
+        params(row, { replacement_prefix: 'ncx' }),
+      );
+      expect(replacement).toEqual(expect.objectContaining({ prefix: 'NCX', store_id: 7 }));
+      const keys = (tx.$executeRaw as jest.Mock).mock.calls.map((c: any[]) => c[1]);
+      expect(new Set(keys)).toEqual(new Set(['numbering:901111111:ncx:credit_note']));
     });
 
     it('mismo NIT: la serie archivada pero consumida de otra tienda también bloquea el reemplazo', async () => {

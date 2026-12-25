@@ -88,11 +88,13 @@
           <header class="comment-header">
             <strong>{{ c.author_name }}</strong>
             <span class="comment-meta">
-              {{ c.author_type }} · {{ c.created_at | date: 'medium' }}
+              {{ commentAuthorLabel(c.author_type) }} · {{ c.created_at | date: 'medium' }}
               @if (c.is_internal) {
               <span class="badge badge--internal">Nota interna</span>
               } @else if (c.author_email === d.requester_email) {
               <span class="badge badge--from-customer">Mensaje del solicitante</span>
+              } @else if (c.author_type === 'platform_admin') {
+              <span class="badge badge--from-team">Respuesta de Vendix</span>
               } @else {
               <span class="badge badge--from-team">Tu respuesta</span>
               }
@@ -315,6 +317,12 @@
           maxlength="5000"
           name="editDescription"
         ></textarea>
+        @if (editDescriptionRemaining() > 0) {
+        <span class="modal-hint">
+          Mínimo {{ descriptionMinLength }} caracteres (faltan
+          {{ editDescriptionRemaining() }})
+        </span>
+        }
       </label>
       <fieldset class="modal-field modal-field--grouped">
         <legend>Datos del solicitante</legend>

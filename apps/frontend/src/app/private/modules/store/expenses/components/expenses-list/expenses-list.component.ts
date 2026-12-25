@@ -1,6 +1,12 @@
-import { Component, inject, signal, input, output } from '@angular/core';
+import {
+  Component,
+  effect,
+  inject,
+  signal,
+  input,
+  output,
+} from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
 
@@ -16,13 +22,12 @@ import {
 } from '../../state/selectors/expenses.selectors';
 
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   ButtonComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -38,9 +43,7 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
   selector: 'app-expenses-list',
   standalone: true,
   imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -80,8 +83,28 @@ export class ExpensesListComponent {
   readonly page = toSignal(this.store.select(selectPage), { initialValue: 1 });
 
   // Local tracking for template binding
-  readonly searchTerm = signal('');
-  readonly filterValues = signal<FilterValues>({});
+  // Arranca con lo que hay en el store (sobrevive al salir y volver): si no,
+  // la lista quedaba filtrada sin que la pantalla lo mostrara.
+  readonly searchTerm = signal(this.search());
+  readonly filterValues = signal<FilterValues>(this.storeFilterValues());
+
+  constructor() {
+    // Los filtros también se quitan desde fuera (al guardar un gasto, Vexi).
+    effect(() => this.searchTerm.set(this.search()));
+    effect(() => {
+      if (!this.stateFilter() && !this.dateFrom() && !this.dateTo()) {
+        this.filterValues.set({});
+      }
+    });
+  }
+
+  private storeFilterValues(): FilterValues {
+    const values: FilterValues = {};
+    if (this.stateFilter()) values['state'] = this.stateFilter();
+    if (this.dateFrom()) values['date_from'] = this.dateFrom();
+    if (this.dateTo()) values['date_to'] = this.dateTo();
+    return values;
+  }
 
   // Filter configuration for the options dropdown
   filterConfigs: FilterConfig[] = [

@@ -83,7 +83,7 @@ import { markdownToHtml } from '../../../shared/utils/markdown.util';
       }
 
       :host ::ng-deep .content-body a {
-        color: var(--color-primary, #2563eb);
+        color: var(--vx-primary-text, var(--color-primary, #2563eb));
       }
     `,
   ],

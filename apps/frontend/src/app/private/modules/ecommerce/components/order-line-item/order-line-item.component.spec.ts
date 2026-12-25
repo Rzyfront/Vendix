@@ -31,6 +31,26 @@ describe('cartItemToLineView — cantidad fija de servicios agendados (S14)', ()
   });
 });
 
+describe('cartItemToLineView — adiciones (QUI-1277)', () => {
+  it('lleva una entrada por adición para pintarlas debajo del producto', () => {
+    const view = cartItemToLineView({
+      id: 1,
+      product_id: 100,
+      quantity: 1,
+      unit_price: 55000,
+      total_price: 55000,
+      options: {
+        option_ids: [11, 12],
+        labels: ['Ingredientes: Tocineta', 'Ingredientes: Maíz'],
+        delta_unit: 10000,
+      },
+      product: { name: 'Pizza' },
+    } as never);
+    expect(view.addOns).toEqual(['Ingredientes: Tocineta', 'Ingredientes: Maíz']);
+    expect(view.lineTotal).toBe(55000);
+  });
+});
+
 describe('cartItemToLineView — precio del plan en el carrito (PR #1510 r4 P2-2)', () => {
   const line = (product: Record<string, unknown>) =>
     cartItemToLineView({
@@ -121,6 +141,15 @@ describe('OrderLineItemComponent — cita de un servicio agendado (S6)', () => {
     expect(
       el.querySelector('[data-testid="line-schedule"]')?.textContent,
     ).toContain('jue 17 dic · 8:00 a. m. – 12:00 p. m.');
+  });
+
+  it('pinta cada adición en su renglón (QUI-1277)', async () => {
+    const el = await render({ addOns: ['Ingredientes: Tocineta', 'Ingredientes: Maíz'] });
+    const rows = el.querySelectorAll('[data-testid="line-addons"] li');
+    expect(Array.from(rows).map((r) => r.textContent?.trim())).toEqual([
+      '+ Ingredientes: Tocineta',
+      '+ Ingredientes: Maíz',
+    ]);
   });
 
   it('una línea sin cita no muestra el bloque', async () => {

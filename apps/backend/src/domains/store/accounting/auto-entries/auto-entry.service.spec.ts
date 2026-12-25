@@ -123,6 +123,23 @@ describe('D.2 prepared dish disposition reclassification', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('QUI-1333: cada disposición parcial es su propio origen (no la deduplica la de la línea entera)', async () => {
+    const service = new AutoEntryService({} as any, {} as any, {} as any, {} as any, {} as any);
+    jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
+      async (_org: number, key: string, description: string, debit: number, credit: number) => ({
+        account_code: key.endsWith('cogs') ? '6135' : '1435', description, debit_amount: debit, credit_amount: credit,
+      }),
+    );
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    await service.onPreparedDishDisposition({
+      order_id: 17, order_item_id: 901, organization_id: 2, store_id: 4,
+      total_cost: 12, disposition: 'reuse', partial_disposition_id: 5501,
+    });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      source_type: 'order_item.prepared_disposition_partial', source_id: 5501,
+    }));
+  });
+
   it('active posting failure records item-scoped retry payload for repair', async () => {
     const failure = { recordFailure: jest.fn().mockResolvedValue(undefined) };
     const service = new AutoEntryService(
@@ -1214,6 +1231,29 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
     expect(result).toEqual({ id: 999 });
   });
 
+  it('un abono a crédito (installment_payment) también se revierte: DR CxC / CR caja', async () => {
+    const { service, createAutoEntry } = createService((args: any) =>
+      args.where.source_type === 'installment_payment'
+        ? originalEntryFixture({
+            accounting_entry_lines: [
+              { debit_amount: 100, credit_amount: 0, third_party_id: null, account: { code: '110505' } },
+              { debit_amount: 0, credit_amount: 100, third_party_id: null, account: { code: '130505' } },
+            ],
+          })
+        : null,
+    );
+    await service.onPaymentVoided({ payment_id: 321, organization_id: 1, store_id: 2, order_id: 70 });
+    expect(createAutoEntry).toHaveBeenCalledTimes(1);
+    expect(createAutoEntry.mock.calls[0][0]).toMatchObject({
+      source_type: 'payment.voided',
+      source_id: 321,
+      lines: [
+        { account_code: '110505', debit_amount: 0, credit_amount: 100 },
+        { account_code: '130505', debit_amount: 100, credit_amount: 0 },
+      ],
+    });
+  });
+
   it('no-op: si nunca existió asiento payment.received para ese pago, no crea nada', async () => {
     const { service, createAutoEntry, accounting_entries } = createService(
       () => null,
@@ -1227,7 +1267,7 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
       order_id: 70,
     });
 
-    expect(accounting_entries.findFirst).toHaveBeenCalledTimes(1);
+    expect(accounting_entries.findFirst).toHaveBeenCalledTimes(2);
     expect(createAutoEntry).not.toHaveBeenCalled();
     expect(result).toBeNull();
     expect(debug).toHaveBeenCalledWith(expect.stringContaining('#321'));

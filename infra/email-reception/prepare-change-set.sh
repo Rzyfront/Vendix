@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Future operator action only: creates a NON-EXECUTED CloudFormation change set.
-# Never activates a SES rule set, publishes DNS or enables the backend pilot.
+# Never activates a SES rule set, publishes DNS or turns on email reception in the backend.
 set -euo pipefail
 if [[ "${1:-}" != '--approved-inventory' || $# -ne 1 ]]; then
   echo 'Usage: populate reviewed env values, then prepare-change-set.sh --approved-inventory' >&2

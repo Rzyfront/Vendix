@@ -2,12 +2,20 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom, forkJoin } from 'rxjs';
 import {
+  WORKFLOW_LIMITS,
   WorkflowAiTask,
   WorkflowDefinitionV1,
   WorkflowFieldDef,
   WorkflowStageDef,
   WorkflowStageType,
+  WorkflowTriggerDef,
+  WorkflowTriggerKey,
 } from '../../../../../shared/workflows/contract/workflow-contract';
+import {
+  WorkflowTriggerData,
+  triggerLabel,
+  withEntryRules,
+} from '../../../../../shared/workflows/contract/workflow-triggers';
 import { validateWorkflowDefinition } from '../../../../../shared/workflows/contract/workflow-validator';
 import {
   WorkflowDefinitionRow,
@@ -15,12 +23,21 @@ import {
 } from '../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../services/workflows-api.service';
 import { toWorkflowError } from '../utils/workflow-errors.util';
+import { insertStagesAfter, withSwitchBranches, withTriggerPositions } from './components/canvas/canvas.utils';
+import {
+  freeTriggerId,
+  newTrigger,
+  withTriggerEvent,
+  withTriggerIds,
+} from './components/library/trigger-library.utils';
 import {
   EditorTab,
   STAGE_TYPE_LABEL,
   aiNodeName,
+  buildCapabilityStagePair,
   defaultTypeConfig,
   issueStageKey,
+  issueTriggerIndex,
   moveItem,
   tabForIssue,
   uniqueKey,
@@ -85,6 +102,11 @@ export class WorkflowEditorStore {
   readonly draft = signal<WorkflowDefinitionV1 | null>(null);
   readonly draftUpdatedAt = signal<string | null>(null);
   readonly selectedKey = signal<string | null>(null);
+  /**
+   * Id of the trigger node opened in the canvas; its configuration replaces
+   * the stage properties. Selecting a stage clears it.
+   */
+  private readonly triggerId = signal<string | null>(null);
   readonly activeTab = signal<EditorTab>('general');
   readonly dirty = signal(false);
   readonly savingNow = signal(false);
@@ -100,6 +122,13 @@ export class WorkflowEditorStore {
     const key = this.selectedKey();
     return this.draft()?.stages.find((s) => s.key === key) ?? null;
   });
+
+  /** The open trigger, or null (none, or it left the flow). */
+  readonly selectedTrigger = computed<WorkflowTriggerDef | null>(() => {
+    const id = this.triggerId();
+    return id ? (this.draft()?.triggers?.find((t) => t.id === id) ?? null) : null;
+  });
+  readonly triggerSelection = computed<string | null>(() => this.selectedTrigger()?.id ?? null);
 
   readonly selectedIndex = computed(() => {
     const key = this.selectedKey();
@@ -127,6 +156,29 @@ export class WorkflowEditorStore {
       map.set(key, [...(map.get(key) ?? []), issue]);
     }
     return map;
+  });
+
+  /** QUI-1258: which data each trigger brings to each step. */
+  private readonly triggerData = computed(() => new WorkflowTriggerData(this.draft()));
+
+  /** Steps that use data some of their triggers do not bring (live, while editing). */
+  readonly dataWarnings = computed<WorkflowIssueView[]>(() =>
+    (this.structural()?.warnings ?? []).filter((w) => w.code === 'TRIGGER_DATA_MISSING'),
+  );
+
+  readonly dataWarningsByStage = computed(() => {
+    const map = new Map<string, WorkflowIssueView[]>();
+    for (const w of this.dataWarnings()) {
+      if (w.stage_key) map.set(w.stage_key, [...(map.get(w.stage_key) ?? []), w]);
+    }
+    return map;
+  });
+
+  /** Problems of one trigger's own configuration. */
+  readonly selectedTriggerIssues = computed(() => {
+    const draft = this.draft();
+    const index = draft?.triggers?.findIndex((t) => t.id === this.triggerSelection()) ?? -1;
+    return index < 0 ? [] : this.issues().filter((i) => issueTriggerIndex(i) === index);
   });
 
   readonly isPublished = computed(() => this.row()?.published_version != null);
@@ -188,11 +240,14 @@ export class WorkflowEditorStore {
   }
 
   private applyDraft(definition: WorkflowDefinitionV1, updatedAt: string | null): void {
-    const draft: WorkflowDefinitionV1 = {
-      ...definition,
-      fields: definition?.fields ?? [],
-      stages: definition?.stages ?? [],
-    };
+    // QUI-1258: a flow saved before the trigger nodes opens with its manual start
+    // as one more node and the anti-duplicates rule off: it starts as it did.
+    const draft = withTriggerIds(
+      withEntryRules(
+        { ...definition, fields: definition?.fields ?? [], stages: definition?.stages ?? [] },
+        0,
+      ),
+    );
     this.draft.set(draft);
     this.draftUpdatedAt.set(updatedAt);
     this.dirty.set(false);
@@ -206,7 +261,10 @@ export class WorkflowEditorStore {
   /** Replaces the whole draft (advanced JSON panel). */
   replaceDraft(definition: WorkflowDefinitionV1): void {
     // QUI-1132: two WhatsApp template nodes never share one template assignment.
-    this.commit(() => withUniqueTemplateNodeKeys(definition));
+    // QUI-1258: one written in the previous format keeps the window of the flow.
+    this.commit((current) =>
+      withTriggerIds(withEntryRules(withUniqueTemplateNodeKeys(definition), current.entry?.no_repeat_hours ?? 0)),
+    );
     const keys = definition.stages.map((s) => s.key);
     if (!keys.includes(this.selectedKey() ?? '')) this.selectedKey.set(keys[0] ?? null);
   }
@@ -274,12 +332,68 @@ export class WorkflowEditorStore {
 
   selectStage(key: string | null, tab?: EditorTab): void {
     this.selectedKey.set(key);
+    this.triggerId.set(null);
     if (tab) this.activeTab.set(tab);
   }
 
+  /** Opens the configuration of a trigger node (null closes it). */
+  selectTrigger(id: string | null): void {
+    this.triggerId.set(id);
+  }
+
+  // ─── Triggers (QUI-1258) ───────────────────────────────────────────
+
+  /** Adds a trigger with the chosen event (at `ui`, when dropped somewhere), opens it and returns its id. */
+  addTrigger(key: WorkflowTriggerKey, ui?: { x: number; y: number }): string {
+    const triggers = this.draft()?.triggers ?? [];
+    const id = freeTriggerId(triggers);
+    this.patchDefinition({ triggers: [...triggers, { ...newTrigger(key, id), ...(ui ? { ui } : {}) }] });
+    this.selectTrigger(id);
+    return id;
+  }
+
+  updateTrigger(id: string, change: (trigger: WorkflowTriggerDef) => WorkflowTriggerDef): void {
+    this.commit((d) => ({ ...d, triggers: d.triggers?.map((t) => (t.id === id ? change(t) : t)) }));
+  }
+
+  setTriggerEvent(id: string, key: WorkflowTriggerKey): void {
+    this.updateTrigger(id, (t) => withTriggerEvent(t, key));
+  }
+
+  /** Step where the requests of a trigger enter; the start stage is stored as no `to`, so it follows it. */
+  setTriggerStage(id: string, stageKey: string | null): void {
+    const start = this.draft()?.stages.find((s) => s.start)?.key;
+    this.updateTrigger(id, ({ to: _to, ...rest }) =>
+      (stageKey && stageKey !== start ? { ...rest, to: stageKey } : rest) as WorkflowTriggerDef,
+    );
+  }
+
+  removeTrigger(id: string): void {
+    this.commit((d) => ({ ...d, triggers: d.triggers?.filter((t) => t.id !== id) }));
+  }
+
+  /** Anti-duplicates window of the flow, in whole hours (0 = off). */
+  setNoRepeatHours(hours: number): void {
+    const no_repeat_hours = Math.min(WORKFLOW_LIMITS.maxNoRepeatHours, Math.max(0, Math.trunc(hours) || 0));
+    this.patchDefinition({ entry: { no_repeat_hours } });
+  }
+
+  /** «No llega por «Mensaje de WhatsApp recibido»» when `data` may be empty at `stageKey`, else null. */
+  dataWarningAt(stageKey: string, data: string): string | null {
+    const triggers = this.draft()?.triggers ?? [];
+    const missing = this.triggerData().missingAt(stageKey, data);
+    return missing.length > 0 ? `No llega por ${missing.map((i) => `«${triggerLabel(triggers[i])}»`).join(' ni por ')}` : null;
+  }
+
   goToIssue(issue: WorkflowIssueView): void {
-    const key = issueStageKey(issue, this.draft());
-    if (key) this.selectStage(key, tabForIssue(issue));
+    const draft = this.draft();
+    const key = issueStageKey(issue, draft);
+    if (key) {
+      this.selectStage(key, tabForIssue(issue));
+      return;
+    }
+    const index = issueTriggerIndex(issue);
+    if (index !== null) this.selectTrigger(draft?.triggers?.[index]?.id ?? null);
   }
 
   // ─── Definition-level edits ────────────────────────────────────────
@@ -297,11 +411,22 @@ export class WorkflowEditorStore {
     }));
   }
 
-  /** `aiTask` (QUI-1094): an AI node of the palette, an `ai` stage preset with that task. */
-  addStage(type: WorkflowStageType, aiTask?: WorkflowAiTask): string {
+  /**
+   * `aiTask` (QUI-1094): an AI node of the palette, an `ai` stage preset with that task.
+   * `options.afterKey` (QUI-1225): inserts the stage right after that stage (see `insertStagesAfter`);
+   * `name` / `description` preset a library node such as «Switch».
+   * `switchBranches`: the «Switch» of the library; the stage gets two example
+   * conditional exits plus the «si no» (see `withSwitchBranches`) and the
+   * Transiciones tab opens to complete them.
+   */
+  addStage(
+    type: WorkflowStageType,
+    aiTask?: WorkflowAiTask,
+    options: { afterKey?: string | null; name?: string; description?: string; switchBranches?: boolean } = {},
+  ): string {
     const draft = this.draft();
     if (!draft) return '';
-    const name = type === 'ai' && aiTask ? aiNodeName(aiTask) : STAGE_TYPE_LABEL[type];
+    const name = options.name ?? (type === 'ai' && aiTask ? aiNodeName(aiTask) : STAGE_TYPE_LABEL[type]);
     const key = uniqueKey(
       name,
       draft.stages.map((s) => s.key),
@@ -313,22 +438,68 @@ export class WorkflowEditorStore {
       key,
       name,
       type,
+      ...(options.description ? { description: options.description } : {}),
       ...(type === 'end' ? { outcome: 'completed' as const } : {}),
       ...(type === 'form' || type === 'approval' || type === 'review'
         ? { assignee: { kind: 'initiator' as const } }
         : {}),
       ...config,
     };
-    this.commit((d) => ({ ...d, stages: [...d.stages, stage] }));
-    this.selectStage(key, 'general');
+    this.commit((d) => {
+      const stages = insertStagesAfter(d.stages, options.afterKey ?? null, [stage]);
+      return {
+        ...d,
+        stages: options.switchBranches ? stages.map((s) => (s.key === key ? withSwitchBranches(s) : s)) : stages,
+      };
+    });
+    this.selectStage(key, options.switchBranches ? 'transitions' : 'general');
     return key;
   }
 
-  /** Saves the canvas position (`ui`) of several stages in one edit. */
-  setStagePositions(positions: Record<string, { x: number; y: number }>): void {
+  /**
+   * QUI-1225: why a library capability cannot be inserted now (the flow
+   * would exceed its stage or field limit), or null when it fits.
+   */
+  capabilityInsertError(capabilityKey: string): string | null {
+    const draft = this.draft();
+    const pair = draft ? buildCapabilityStagePair(draft, capabilityKey) : null;
+    if (!draft || !pair) return null;
+    if (draft.stages.length + pair.stages.length > WORKFLOW_LIMITS.maxStages) {
+      return `Este nodo agrega ${pair.stages.length} etapas y un flujo admite hasta ${WORKFLOW_LIMITS.maxStages}.`;
+    }
+    if (draft.fields.length + pair.fields.length > WORKFLOW_LIMITS.maxFields) {
+      return `Este nodo agrega ${pair.fields.length} campos y un flujo admite hasta ${WORKFLOW_LIMITS.maxFields}.`;
+    }
+    return null;
+  }
+
+  /**
+   * QUI-1225: inserts a library capability as «formulario → acción» (see
+   * `buildCapabilityStagePair`) in ONE edit, optionally right after
+   * `afterKey`, selects its first stage and returns that key ('' for an
+   * unknown capability or when the flow limits would be exceeded; ask
+   * `capabilityInsertError` for the reason to show).
+   */
+  addCapability(capabilityKey: string, afterKey: string | null = null): string {
+    const draft = this.draft();
+    const pair = draft ? buildCapabilityStagePair(draft, capabilityKey) : null;
+    if (!draft || !pair || this.capabilityInsertError(capabilityKey)) return '';
+    this.commit((d) => ({
+      ...d,
+      fields: [...d.fields, ...pair.fields],
+      stages: insertStagesAfter(d.stages, afterKey, pair.stages),
+    }));
+    const first = pair.stages[0].key;
+    this.selectStage(first, 'general');
+    return first;
+  }
+
+  /** Saves the canvas position (`ui`) of several stages and triggers (`triggerNodeKey`) in one edit. */
+  setNodePositions(positions: Record<string, { x: number; y: number }>): void {
     this.commit((d) => ({
       ...d,
       stages: withStagePositions(d.stages, positions),
+      ...(d.triggers ? { triggers: withTriggerPositions(d.triggers, positions) } : {}),
     }));
   }
 
@@ -368,6 +539,16 @@ export class WorkflowEditorStore {
             ? { ...s, transitions: s.transitions.filter((t) => t.to !== key) }
             : s,
         ),
+      // The triggers that entered there go back to the start stage.
+      ...(d.triggers?.some((t) => t.to === key)
+        ? {
+            triggers: d.triggers.map((t) => {
+              if (t.to !== key) return t;
+              const { to: _to, ...rest } = t;
+              return rest as WorkflowTriggerDef;
+            }),
+          }
+        : {}),
     }));
     if (this.selectedKey() === key) {
       const rest = this.draft()?.stages ?? [];
@@ -390,7 +571,7 @@ export class WorkflowEditorStore {
     }));
   }
 
-  /** Renames a stage key and rewrites every transition that points to it. */
+  /** Renames a stage key and rewrites every transition and trigger that points to it. */
   renameStageKey(oldKey: string, newKey: string): boolean {
     const draft = this.draft();
     if (!draft || oldKey === newKey || draft.stages.some((s) => s.key === newKey)) return false;
@@ -407,6 +588,9 @@ export class WorkflowEditorStore {
             }
           : renamed;
       }),
+      ...(d.triggers
+        ? { triggers: d.triggers.map((t) => (t.to === oldKey ? { ...t, to: newKey } : t)) }
+        : {}),
     }));
     if (this.selectedKey() === oldKey) this.selectedKey.set(newKey);
     return true;

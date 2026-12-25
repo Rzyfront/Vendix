@@ -515,6 +515,20 @@ describe('FinancialAnalyticsService', () => {
       }
     });
 
+    it('QUI-1311: el costo de lo reembolsado sigue contando si la orden se cancela después', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      const costSql = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /AS cogs|AS restocked_cogs/.test(sql));
+
+      expect(costSql.length).toBeGreaterThanOrEqual(8);
+      for (const sql of costSql) {
+        expect(sql).toMatch(/oi\.cancelled_at IS NULL\)?\s+OR EXISTS \(\s+SELECT 1 FROM order_events oe/);
+        expect(sql).toContain("oe.payload->>'refunded' = 'true'");
+      }
+    });
+
     it('línea de peso legado: costo = gramos × costo por gramo, no 1 × costo', () => {
       // 180 g de carne a $30/g: quantity 1 (una pesada), 180 g consumidos.
       expect(
@@ -563,6 +577,117 @@ describe('FinancialAnalyticsService', () => {
       for (const sql of cashSql) {
         expect(sql).toContain('SUM(p.amount + p.withheld_amount) AS paid_in_window');
         expect(sql).not.toMatch(/SUM\(p\.amount\) AS paid_in_window/);
+      }
+    });
+  });
+
+  describe('reembolso antes de entregar: no se resta dos veces', () => {
+    const sqlOf = (args: unknown[]): string => {
+      const [first, ...values] = args;
+      if (!Array.isArray(first)) return (first as { sql: string }).sql;
+      return Prisma.sql(
+        first as unknown as TemplateStringsArray,
+        ...(values as never[]),
+      ).sql;
+    };
+
+    /** Órdenes del período ya recalculadas + reembolsos + parte de líneas canceladas. */
+    const arrange = (
+      order: { subtotal: number; tax: number; shipping?: number },
+      refund: { subtotal: number; tax: number; shipping?: number },
+      cancelled: { amount: number; tax: number; shipping?: number },
+    ) => {
+      const shipping = order.shipping ?? 0;
+      const shippingRefund = refund.shipping ?? 0;
+      prisma.orders.aggregate.mockResolvedValue({
+        _sum: {
+          subtotal_amount: order.subtotal,
+          discount_amount: 0,
+          tax_amount: order.tax,
+          shipping_cost: shipping,
+          shipping_tax_amount: 0,
+          grand_total: order.subtotal + order.tax + shipping,
+        },
+        _count: { id: 1 },
+      });
+      prisma.refunds.aggregate.mockResolvedValue({
+        _sum: {
+          amount: refund.subtotal + refund.tax + shippingRefund,
+          subtotal_refund: refund.subtotal,
+          tax_refund: refund.tax,
+          shipping_refund: shippingRefund,
+        },
+      });
+      prisma.expenses.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+        const sql = sqlOf(args);
+        if (/AS cancelled_amount/.test(sql)) {
+          return Promise.resolve([
+            {
+              cancelled_amount: cancelled.amount,
+              cancelled_subtotal: cancelled.amount - cancelled.tax - (cancelled.shipping ?? 0),
+              cancelled_tax: cancelled.tax,
+              cancelled_shipping_base: cancelled.shipping ?? 0,
+            },
+          ]);
+        }
+        if (/AS total_tax/.test(sql)) {
+          return Promise.resolve([
+            { tax_type: 'iva', tax_name: 'IVA', tax_rate: 0.25, is_compound: false, total_tax: order.tax, taxable_amount: order.subtotal },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+    };
+
+    // Orden de 100 (80 + 20 de IVA); la línea devuelta vale 30 (24 + 6).
+    it.each([
+      ['parcial: quedan 70', { subtotal: 56, tax: 14 }, { subtotal: 24, tax: 6 }, { amount: 30, tax: 6 }, 70, 56, 14],
+      ['total: queda 0', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20 }, { amount: 100, tax: 20 }, 0, 0, 0],
+      ['tras la entrega: igual que antes', { subtotal: 80, tax: 20 }, { subtotal: 24, tax: 6 }, { amount: 0, tax: 0 }, 70, 56, 14],
+      ['ambos tipos: 30 antes y 10 después', { subtotal: 56, tax: 14 }, { subtotal: 32, tax: 8 }, { amount: 30, tax: 6 }, 60, 48, 12],
+      ['el envío devuelto se sigue restando', { subtotal: 56, tax: 14, shipping: 10 }, { subtotal: 24, tax: 6, shipping: 3 }, { amount: 30, tax: 6 }, 77, 63, 14],
+      // QUI-1311: la orden cancelada ya no suma venta ni envío; su reembolso completo no se resta.
+      ['orden devuelta con envío y luego cancelada: queda 0', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20, shipping: 10 }, { amount: 110, tax: 20, shipping: 10 }, 0, 0, 0],
+    ])('%s', async (_name, order, refund, cancelled, balance, revenue, netTax) => {
+      arrange(order, refund, cancelled);
+
+      const pl = await service.getProfitLossSummary(QUERY as any);
+      const tax = await service.getTaxSummary(QUERY as any);
+
+      expect(pl.bottom_line.balance).toBe(balance);
+      expect(pl.comparison.balance).toBe(balance);
+      expect(pl.revenue.operating_revenue).toBe(revenue);
+      expect(pl.comparison.operating_revenue).toBe(revenue);
+      expect(pl.bottom_line.net_profit).toBe(revenue);
+      expect(tax.net_tax).toBe(netTax);
+      // Lo devuelto se sigue informando completo.
+      expect(pl.refunds.tax_refunds).toBe(refund.tax);
+      expect(tax.total_tax_refunded).toBe(refund.tax);
+    });
+
+    it('la consulta de líneas canceladas filtra tienda, estado y período', async () => {
+      await service.getTaxSummary(QUERY as any);
+
+      const sql = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .find((s: string) => /AS cancelled_amount/.test(s));
+      expect(sql).toContain('oi.cancelled_at IS NOT NULL');
+      expect(sql).toContain('o.store_id =');
+      expect(sql).toContain('r.created_at >=');
+    });
+
+    it('panel: la venta cobrada conserva el impuesto y el total de la línea reembolsada', async () => {
+      arrange({ subtotal: 56, tax: 14 }, { subtotal: 24, tax: 6 }, { amount: 30, tax: 6 });
+      await service.getProfitLossSummary(QUERY as any);
+
+      const cash = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((s: string) => /paid_per_order/.test(s));
+      expect(cash.length).toBe(3);
+      for (const sql of cash) {
+        expect(sql).toContain('o.grand_total + COALESCE(cr.amount, 0)');
+        expect(sql).toContain('+ COALESCE(cr.tax, 0)');
       }
     });
   });
@@ -1877,6 +2002,12 @@ describe('FinancialAnalyticsService', () => {
       inconsistent?: number;
       /** Freight tax inside the refunded shipping: [current, previous]. */
       shippingTax?: [number, number];
+      /** Tip returned inside the refunds: [current, previous]. */
+      tipRefund?: [number, number];
+      /** Refunded sales cancelled later (QUI-1311): [current, previous]. */
+      cancelledSales?: [number, number];
+      /** Money returned that was never a sale (QUI-1311): [current, previous]. */
+      unbooked?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
     }) => {
       prisma.refunds.aggregate
@@ -1910,8 +2041,22 @@ describe('FinancialAnalyticsService', () => {
         .mockResolvedValueOnce(revenueAgg(opts.revenue[0]))
         .mockResolvedValueOnce(revenueAgg(opts.revenue[1]));
       const shippingTaxQueue = [...(opts.shippingTax ?? [0, 0])];
+      const tipQueue = [...(opts.tipRefund ?? [0, 0])];
+      const cancelledSalesQueue = [...(opts.cancelledSales ?? [0, 0])];
+      const unbookedQueue = [...(opts.unbooked ?? [0, 0])];
       prisma.$queryRaw.mockImplementation((q: any) => {
         const text = sqlText(q);
+        if (text.includes('AS tip_refund')) {
+          return Promise.resolve([{ tip_refund: tipQueue.shift() ?? 0 }]);
+        }
+        if (text.includes('AS unbooked_refund')) {
+          return Promise.resolve([{ unbooked_refund: unbookedQueue.shift() ?? 0 }]);
+        }
+        if (text.includes('AS cancelled_sales')) {
+          return Promise.resolve([
+            { cancelled_sales: cancelledSalesQueue.shift() ?? 0 },
+          ]);
+        }
         if (text.includes('shipping_tax_refund')) {
           // Called current first, then previous (Promise.all order).
           return Promise.resolve([
@@ -1964,6 +2109,37 @@ describe('FinancialAnalyticsService', () => {
       // avg 150 vs 100 → +50 %
       expect(result.average_refund_growth).toBe(50);
       expect(result.refunds_count_growth).toBe(100);
+    });
+
+    it('QUI-1311: cancelar una venta ya reembolsada no mueve la tasa ni infla los ingresos', async () => {
+      // Venta de 300 reembolsada; antes de cancelarla la base era 3000.
+      setupSummary({
+        current: { amount: 300, subtotal: 300, tax: 0, shipping: 0, count: 1 },
+        previous: { amount: 100, count: 1 },
+        revenue: [2700, 1900],
+        cancelledSales: [300, 100],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(10); // 300 / (2700 + 300)
+      expect(result.previous_return_rate).toBe(5); // 100 / (1900 + 100)
+      expect(result.revenue_for_period).toBe(2700);
+    });
+
+    it('QUI-1311: el dinero que entró sin venta y se devolvió no sube la tasa, pero sí sale en el total', async () => {
+      setupSummary({
+        current: { amount: 308, subtotal: 308, tax: 0, shipping: 0, count: 2 },
+        previous: { amount: 105, count: 2 },
+        revenue: [3000, 2000],
+        unbooked: [8, 5],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(10); // (308 - 8) / 3000
+      expect(result.previous_return_rate).toBe(5); // (105 - 5) / 2000
+      expect(result.total_refunds).toBe(308);
     });
 
     it('QUI-631: a store that sells WITHOUT tax keeps the same return rate (base = total)', async () => {
@@ -2037,6 +2213,38 @@ describe('FinancialAnalyticsService', () => {
       expect(sql.sql).toContain('COALESCE(r.subtotal_refund, 0)');
       expect(sql.sql).toContain("r.state IN ('completed', 'approved')");
       expect(sql.values).toEqual(expect.arrayContaining([1]));
+    });
+
+    it('QUI-1293: the tip returned with a refund is neither an inconsistent split nor part of the return rate', async () => {
+      // Refund of $124.300 = products 113.000 + tip 11.300 (residue = tip).
+      setupSummary({
+        current: { amount: 124300, subtotal: 113000, tax: 0, shipping: 0, count: 1 },
+        previous: { amount: 62150, count: 1, tax: 0 },
+        revenue: [1130000, 565000],
+        tipRefund: [11300, 5650],
+        inconsistent: 0,
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(10); // (124300 - 11300) / 1130000
+      expect(result.previous_return_rate).toBe(10); // (62150 - 5650) / 565000
+      // The money cards stay what was actually returned.
+      expect(result.total_refunds).toBe(124300);
+
+      const inconsistentSql = prisma.$queryRaw.mock.calls.find((c) =>
+        sqlText(c[0]).includes('ABS('),
+      )![0] as Prisma.Sql;
+      expect(inconsistentSql.sql).toContain('BETWEEN 0 AND COALESCE(o.tip_amount, 0)');
+      const tipCalls = prisma.$queryRaw.mock.calls.filter((c) =>
+        sqlText(c[0]).includes('AS tip_refund'),
+      );
+      expect(tipCalls).toHaveLength(2);
+      for (const c of tipCalls) {
+        expect(sqlText(c[0])).toContain('o.store_id =');
+        expect(sqlText(c[0])).toContain('t.residue <= t.tip');
+        expect(c.slice(1)).toContain(1);
+      }
     });
 
     it('emits a zero-filled daily series in the store local calendar', async () => {
@@ -2218,7 +2426,10 @@ describe('FinancialAnalyticsService', () => {
       );
       const topProducts = calls.find((q) => q.text.includes('refund_items'));
       expect(topProducts).toBeDefined();
-      expect(calls).toHaveLength(5);
+      // QUI-1293: + the two tip-returned queries (current, previous).
+      // QUI-1311: + the two refunded-then-cancelled sales queries.
+      // QUI-1311: + the two never-booked refund queries.
+      expect(calls).toHaveLength(11);
       for (const q of calls) {
         expect(q.text).toContain('o.store_id = ');
         expect(q.values).toContain(42);

@@ -236,7 +236,7 @@ const ENTER_DELAY_MS = 60;
 
       .tracking-step.is-current .tracking-dot {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: var(--color-surface);
       }
 

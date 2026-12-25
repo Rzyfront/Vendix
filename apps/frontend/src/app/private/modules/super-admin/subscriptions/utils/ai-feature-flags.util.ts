@@ -70,9 +70,8 @@ export function defaultAIFeatureFlags(): Required<AIFeatureFlags> {
     },
     realtime_voice: {
       enabled: false,
-      // Two hours a month: the same budget the trial plan carries, so a plan
-      // switched on here starts comparable to what trial usage already shows.
-      monthly_voice_seconds_cap: 7200,
+      // QUI-1297: 30 min/mes por defecto (nivel Esencial), compartido entre Vex, Vexi y cocina.
+      monthly_voice_seconds_cap: 1800,
       degradation: 'block',
       period: 'monthly',
     },
@@ -184,16 +183,12 @@ export function formatFeatureCap(config: AIFeatureConfigLike): string {
 }
 
 /**
- * Seconds are what the gate meters, but nobody reads a plan in seconds. Shown as
- * hours once the budget crosses an hour, with the raw seconds kept for the
- * small values where rounding to "0 h" would read as no budget at all.
+ * Seconds are what the gate meters; plans always display voice caps in minutes
+ * (QUI-1297), keeping seconds only below one minute.
  */
 export function formatVoiceSeconds(seconds: number): string {
   if (seconds < 60) return `${seconds} s de voz/mes`;
-  if (seconds < 3600) return `${Math.round(seconds / 60)} min de voz/mes`;
-  const hours = seconds / 3600;
-  const label = Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
-  return `${label} h de voz/mes`;
+  return `${Math.round(seconds / 60).toLocaleString('es-CO')} min de voz/mes`;
 }
 
 type AIFeatureConfigLike =

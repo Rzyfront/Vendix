@@ -26,7 +26,7 @@ import {
   StatsComponent,
   ButtonComponent,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   BadgeComponent,
   EmptyStateComponent,
   ToggleComponent,
@@ -45,7 +45,7 @@ import {
     StatsComponent,
     ButtonComponent,
     IconComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     BadgeComponent,
     EmptyStateComponent,
     ToggleComponent,
@@ -141,32 +141,33 @@ import {
 
       <!-- Content Card -->
       <app-card [responsive]="true" [padding]="false">
-        <!-- Sticky search header -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex items-center gap-3">
-              <h2
-                class="text-[13px] font-bold text-gray-600 md:text-lg md:font-semibold md:text-text-primary"
-              >
-                Métodos de Envío ({{ filtered_methods().length }})
-              </h2>
-            </div>
-            <div class="flex items-center gap-2">
-              @if (shipping_methods().length > 0) {
-                <app-inputsearch
-                  placeholder="Buscar método..."
-                  (searchChange)="onSearchChange($event)"
-                />
-              }
-              <app-button (clicked)="openMethodsModal()">
-                <app-icon slot="icon" name="plus" [size]="16" />
-                Agregar Método
-              </app-button>
-            </div>
+        @if (shipping_methods().length > 0) {
+          <app-list-search-bar
+            label="Métodos de envío"
+            [total]="filtered_methods().length"
+            itemsName="métodos de envío"
+            placeholder="Buscar método..."
+            (searchChange)="onSearchChange($event)"
+            [showOptions]="false"
+          >
+            <app-button
+              class="shrink-0"
+              [iconOnlyMobile]="true"
+              ariaLabel="Agregar método"
+              (clicked)="openMethodsModal()"
+            >
+              <app-icon slot="icon" name="plus" [size]="16" />
+              Agregar Método
+            </app-button>
+          </app-list-search-bar>
+        } @else {
+          <div class="flex justify-end px-2 py-1.5 md:border-b md:border-border md:px-6 md:py-4">
+            <app-button (clicked)="openMethodsModal()">
+              <app-icon slot="icon" name="plus" [size]="16" />
+              Agregar Método
+            </app-button>
           </div>
-        </div>
+        }
 
         <!-- Method Cards List -->
         <div class="px-2 pb-2 pt-2 md:p-4">

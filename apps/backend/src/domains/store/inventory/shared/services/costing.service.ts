@@ -1,3 +1,5 @@
+import { lockStockLevel } from '../helpers/stock-lock.helper';
+import { costLayerUnits } from '../helpers/cost-layer-units.helper';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, product_state_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -505,6 +507,16 @@ export class CostingService {
     const prisma = tx || this.prisma;
     const organizationId = this.getOrganizationId();
 
+    // QUI-1365 — el promedio parte del saldo: dos entradas a la vez no pueden
+    // calcularlo desde el mismo número.
+    if (tx) {
+      await lockStockLevel(tx, {
+        product_id: params.product_id,
+        product_variant_id: params.variant_id,
+        location_id: params.location_id,
+      });
+    }
+
     // Get current stock level for existing cost/quantity. Carga las relaciones
     // products/product_variants para el fallback de costo (mismo join, sin
     // query extra).
@@ -591,7 +603,10 @@ export class CostingService {
         product_variant_id: params.variant_id || null,
         location_id: params.location_id,
         purchase_order_id: params.purchase_order_id || null,
-        quantity_remaining: params.quantity_received,
+        quantity_remaining: costLayerUnits(
+          existingQty + params.quantity_received,
+          params.quantity_received,
+        ),
         unit_cost: new Prisma.Decimal(params.unit_cost),
         received_at: new Date(),
         batch_number: params.batch_number || null,
@@ -873,6 +888,10 @@ export class CostingService {
   /**
    * Weighted average formula:
    * new_cost = ((existing_qty * existing_cost) + (received_qty * received_cost)) / (existing_qty + received_qty)
+   *
+   * QUI-1365 (R50): a negative balance has no units to average, so it counts as
+   * zero and the new cost is the received one. Weighing it would divide by zero
+   * (−4 + 4) or give a negative or inflated cost (−3 at 100 + 4 at 50 = −100).
    */
   private calculateWeightedAverage(
     existingQty: number,
@@ -880,10 +899,11 @@ export class CostingService {
     receivedQty: number,
     receivedCost: number,
   ): number {
-    const totalQty = existingQty + receivedQty;
+    const weighedQty = Math.max(0, existingQty);
+    const totalQty = weighedQty + receivedQty;
     if (totalQty <= 0) return receivedCost;
 
-    const totalValue = existingQty * existingCost + receivedQty * receivedCost;
+    const totalValue = weighedQty * existingCost + receivedQty * receivedCost;
     return totalValue / totalQty;
   }
 

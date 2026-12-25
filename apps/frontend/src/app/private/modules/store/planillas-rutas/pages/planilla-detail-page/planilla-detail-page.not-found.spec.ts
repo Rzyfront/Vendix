@@ -79,6 +79,38 @@ describe('PlanillaDetailPageComponent ruta no encontrada (QUI-1058)', () => {
   const actionButton = (): HTMLButtonElement =>
     fixture.nativeElement.querySelector('app-empty-state .empty-state-actions button');
 
+  it('datáfono pendiente: la parada dice «Por cobrar con datáfono» y, al pagarse, «Prepagado»', async () => {
+    const stop = (id: number, extra: object) => ({
+      id,
+      stop_sequence: id,
+      status: 'pending',
+      is_prepaid: true,
+      pending_amount: 0,
+      card_due_amount: 0,
+      dispatch_note: { grand_total: 120000 },
+      ...extra,
+    });
+    service.getOne.and.returnValue(
+      of({
+        id: 1,
+        status: 'draft',
+        stops: [
+          stop(1, { card_due_amount: 120000 }),
+          stop(2, {}),
+          stop(3, { is_prepaid: false, pending_amount: 120000 }),
+          stop(4, { card_due_amount: 120000, status: 'rejected' }),
+        ],
+      } as any),
+    );
+    await render();
+
+    const page = fixture.componentInstance;
+    const labels = page.stopRows().map((row) => page.collectionStateLabel(row._collectionState));
+    expect(labels).toEqual(['POR COBRAR CON DATÁFONO', 'PREPAGADO', 'PENDIENTE COD', '—']);
+    expect(page.cardDueTotal()).toBe(120000);
+    expect(fixture.nativeElement.textContent).toContain('Por cobrar con datáfono');
+  });
+
   it('404 (inexistente o de otra tienda) muestra «Ruta no encontrada» y vuelve a Rutas', async () => {
     service.getOne.and.returnValue(httpError(404, 'Ruta no encontrada'));
     await render();

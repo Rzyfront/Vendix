@@ -66,7 +66,7 @@ import { LearningPathDetailComponent } from './learning-path-detail.component';
       background: var(--color-surface); transition: border-color .15s; min-height: 3rem; }
     .lps-card:hover, .lps-card:focus-visible { border-color: var(--color-primary); }
     .lps-icon { flex: none; width: 2.5rem; height: 2.5rem; border-radius: var(--radius-md);
-      display: grid; place-items: center; background: var(--color-background); color: var(--color-primary); }
+      display: grid; place-items: center; background: var(--color-background); color: var(--vx-primary-text, var(--color-primary)); }
     .lps-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .25rem; }
     .lps-name { font-size: .9375rem; font-weight: 600; color: var(--color-text-primary); }
     .lps-summary { font-size: .8125rem; color: var(--color-text-secondary); }

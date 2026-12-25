@@ -52,7 +52,7 @@ export const AI_CAPS_BY_LINE: Record<PlanLineId, AiCaps> = {
     chat_daily: 20,
     rag_docs: 200,
     queue_jobs: 100,
-    voice_seconds: 1_440,
+    voice_seconds: 1_800,
     degradation: 'block',
   },
   emprendedor: {
@@ -61,7 +61,7 @@ export const AI_CAPS_BY_LINE: Record<PlanLineId, AiCaps> = {
     chat_daily: 100,
     rag_docs: 1_000,
     queue_jobs: 500,
-    voice_seconds: 7_200,
+    voice_seconds: 1_800,
     degradation: 'warn',
   },
   empresarial: {
@@ -70,7 +70,7 @@ export const AI_CAPS_BY_LINE: Record<PlanLineId, AiCaps> = {
     chat_daily: 200,
     rag_docs: 2_000,
     queue_jobs: 1_000,
-    voice_seconds: 14_400,
+    voice_seconds: 9_000,
     degradation: 'warn',
   },
   ia_business: {
@@ -79,7 +79,7 @@ export const AI_CAPS_BY_LINE: Record<PlanLineId, AiCaps> = {
     chat_daily: 2_000,
     rag_docs: 20_000,
     queue_jobs: 10_000,
-    voice_seconds: 144_000,
+    voice_seconds: 18_000,
     degradation: 'warn',
   },
 };

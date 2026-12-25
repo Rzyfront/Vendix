@@ -1,3 +1,4 @@
+import { ErrorCodes } from '@common/errors/error-codes';
 import type { ErrorCodeEntry } from '@common/errors/error-codes';
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
 
@@ -25,10 +26,12 @@ import { VendixHttpException } from '@common/errors/vendix-http.exception';
  *    tienda del producto (tarifas de la tienda + globales): con dos, el
  *    resolver sumaría ambas.
  *
- * ICA: `tax_type_enum` lo modela como impuesto con esquema DIAN 03 y cuenta
- * 2412 en el asiento de factura (skill vendix-tax-typing, pasos 6-7), así que
- * se mantiene asignable (máximo una categoría) para no romper tiendas que ya
- * lo usan. Hoy no existen IBUA/ICUI/impuesto a bolsas en el enum; cuando se
+ * ICA (C3, Parte C): ya NO es un impuesto de venta (no se cobra en el precio;
+ * sus tarifas viven en Retenciones y declaraciones). Una asignación NUEVA de
+ * una categoría `ica` se rechaza con `TAX_ICA_NOT_SALES_TAX_001`; si el
+ * producto YA la tenía (`existingTaxCategoryIds`, los IDs actuales del
+ * producto) se acepta, para que editar no falle y el precio no cambie. Hoy
+ * no existen IBUA/ICUI/impuesto a bolsas en el enum; cuando se
  * agreguen, conviven con IVA/INC por la regla 3 sin cambiar este archivo.
  */
 
@@ -47,6 +50,7 @@ export const WITHHOLDING_TAX_TYPES = ['withholding', 'reteiva', 'reteica'];
 
 export type ProductTaxComboReason =
   | 'withholding_not_assignable'
+  | 'ica_not_assignable'
   | 'duplicate_tax_type'
   | 'iva_inc_exclusive'
   | 'multiple_rates';
@@ -56,6 +60,17 @@ export interface ProductTaxComboCategory {
   name?: string | null;
   tax_type?: string | null;
   tax_rates?: Array<{ store_id?: number | null }>;
+}
+
+export interface ProductTaxComboOptions {
+  storeId?: number | null;
+  checkRates?: boolean;
+  /**
+   * C3: IDs de categorías que el producto YA tiene asignadas. Una categoría
+   * `ica` solo se acepta si está aquí. Sin la opción (create, OC nueva) toda
+   * categoría `ica` es una asignación nueva.
+   */
+  existingTaxCategoryIds?: Iterable<number> | null;
 }
 
 export interface ProductTaxComboViolation {
@@ -99,8 +114,18 @@ function applicableRateCount(
 /** Puro: primera violación encontrada o `null`. */
 export function findProductTaxComboViolation(
   categories: ProductTaxComboCategory[],
-  options?: { storeId?: number | null; checkRates?: boolean },
+  options?: ProductTaxComboOptions,
 ): ProductTaxComboViolation | null {
+  const existing = new Set<number>(options?.existingTaxCategoryIds ?? []);
+  for (const cat of categories) {
+    if (effectiveTaxType(cat.tax_type) === 'ica' && !existing.has(cat.id)) {
+      return {
+        reason: 'ica_not_assignable',
+        message: `La categoría ${label(cat)} es de ICA: el ICA no se cobra en el precio y ya no se asigna a productos. Quítala de los impuestos del producto; consulta tu tarifa en Retenciones y declaraciones → Tarifas ICA.`,
+        tax_category_ids: [cat.id],
+      };
+    }
+  }
   for (const cat of categories) {
     const type = effectiveTaxType(cat.tax_type);
     if (WITHHOLDING_TAX_TYPES.includes(type)) {
@@ -160,10 +185,17 @@ export function findProductTaxComboViolation(
 /** Lanza 400 PROD_TAX_COMBO_001 con el motivo en español. */
 export function assertProductTaxComboValid(
   categories: ProductTaxComboCategory[],
-  options?: { storeId?: number | null; checkRates?: boolean },
+  options?: ProductTaxComboOptions,
 ): void {
   const violation = findProductTaxComboViolation(categories, options);
   if (!violation) return;
+  if (violation.reason === 'ica_not_assignable') {
+    throw new VendixHttpException(
+      ErrorCodes.TAX_ICA_NOT_SALES_TAX_001,
+      violation.message,
+      { reason: violation.reason, tax_category_ids: violation.tax_category_ids },
+    );
+  }
   throw new VendixHttpException(PROD_TAX_COMBO_001, violation.message, {
     reason: violation.reason,
     tax_category_ids: violation.tax_category_ids,

@@ -38,7 +38,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AccountMapping } from '../../interfaces/superadmin-fiscal.interface';
 import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
-import { mappingPlanName, mappingStatusLine } from '../../../../store/accounting/components/shared/accounting-finder';
+import { mappingPlanName, mappingStatusLine, suspenseConsequence } from '../../../../store/accounting/components/shared/accounting-finder';
 
 const PREFIX_OPTIONS: SelectorOption[] = [
   { value: '', label: 'Todos los prefijos' },
@@ -255,10 +255,14 @@ const STATUS_TONE_COLORS: Record<string, string> = {
             [allowedPrefixes]="selectedMapping()?.allowed_prefixes ?? noPrefixes"
             placeholder="Busca por código o nombre…"
           />
-          <p class="text-xs text-text-secondary mt-1.5">
-            Cuenta actual: {{ selectedAccountCode() }} —
-            {{ selectedPlanName() }}
-          </p>
+          @if (selectedAccountProblem(); as problem) {
+            <p class="text-xs text-error mt-1.5" role="alert">{{ problem }}</p>
+          } @else {
+            <p class="text-xs text-text-secondary mt-1.5">
+              Cuenta actual: {{ selectedAccountCode() }} —
+              {{ selectedPlanName() }}
+            </p>
+          }
         </div>
       </form>
 
@@ -337,15 +341,37 @@ export class AccountMappingsComponent {
     }),
   );
 
+  /**
+   * QUI-1233: en estas filas el motor no usa la cuenta configurada sino la
+   * transitoria del plan, así que «Cuenta actual» nombra esa.
+   */
+  private readonly selectedUsesSuspense = computed(() => {
+    const status = this.selectedMapping()?.account_status;
+    return status === 'meaning_mismatch' || status === 'missing';
+  });
+
   /** r14 H7: the account's name in the plan when it exists, else the catalog's. */
   readonly selectedPlanName = computed(() => {
     const m = this.selectedMapping();
-    return m ? m.effective_account_name || mappingPlanName(m) : '';
+    if (!m) return '';
+    if (this.selectedUsesSuspense()) {
+      return m.suspense_account_name || 'Partidas por Clasificar';
+    }
+    return m.effective_account_name || mappingPlanName(m);
   });
 
   readonly selectedAccountCode = computed(() => {
     const m = this.selectedMapping();
-    return m ? m.effective_account_code || m.account_code : '';
+    if (!m) return '';
+    if (this.selectedUsesSuspense()) return m.suspense_account_code ?? '';
+    return m.effective_account_code || m.account_code;
+  });
+
+  /** Aviso en rojo cuando no hay una transitoria concreta que mostrar. */
+  readonly selectedAccountProblem = computed(() => {
+    const m = this.selectedMapping();
+    if (!m || !this.selectedUsesSuspense() || m.suspense_account_code) return null;
+    return `Este concepto no tiene una cuenta válida. ${suspenseConsequence({ ...m, source: undefined })}`;
   });
 
   readonly overrideSubtitle = computed(() => {

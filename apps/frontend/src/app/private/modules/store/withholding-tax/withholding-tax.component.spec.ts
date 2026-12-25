@@ -10,7 +10,7 @@ import { WithholdingTaxService } from './services/withholding-tax.service';
 describe('WithholdingTaxComponent (store shell) — RQ5.3 / RQ5.4', () => {
   const service = jasmine.createSpyObj<WithholdingTaxService>(
     'WithholdingTaxService',
-    ['getStats', 'getUvtValues', 'createUvtValue'],
+    ['getStats', 'getUvtValues', 'createUvtValue', 'inheritUvtValue'],
   );
 
   const setup = async () => {
@@ -65,6 +65,34 @@ describe('WithholdingTaxComponent (store shell) — RQ5.3 / RQ5.4', () => {
       `Aún no está disponible el valor de la UVT ${new Date().getFullYear()} en Vendix.`,
     );
     expect(text).toContain('Registrar UVT');
+  });
+
+  it('QUI-1207: con la UVT del año anterior lo avisa y muestra el año y el valor usados', async () => {
+    const year = new Date().getFullYear();
+    service.getStats.and.returnValue(
+      of({
+        data: {
+          active_concepts: 1,
+          current_uvt_value: 52374,
+          current_uvt_year: year - 1,
+          current_uvt_is_fallback: true,
+        },
+      }),
+    );
+    const fixture = await setup();
+    const text: string = fixture.nativeElement.textContent.replace(/\s+/g, ' ');
+    expect(text).toContain(`Falta la UVT ${year}`);
+    expect(text).toContain(`se calculan con la de ${year - 1} (52374)`);
+  });
+
+  it('QUI-1207: «Usar la oficial» quita el valor propio del año y recarga', async () => {
+    service.getStats.and.returnValue(of({ data: { current_uvt_value: 60000 } }));
+    service.inheritUvtValue.and.returnValue(of({}));
+    const fixture = await setup();
+    service.getStats.calls.reset();
+    fixture.componentInstance.onInheritUvt(2026);
+    expect(service.inheritUvtValue).toHaveBeenCalledOnceWith(2026);
+    expect(service.getStats).toHaveBeenCalledTimes(1);
   });
 
   it('shows an error state (not zeros) when stats fail to load', async () => {

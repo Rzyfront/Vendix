@@ -214,4 +214,48 @@ describe('OpportunityDetailModalComponent — pending tasks of the customer', ()
     await settle();
     expect(host().textContent).toContain('Sin tareas pendientes');
   });
+  it('shows the stale alert, the own probability mark and the new fields', async () => {
+    await setup();
+    fixture.componentRef.setInput('opportunity', {
+      ...opportunity(),
+      is_stale: true,
+      days_in_stage: 12,
+      own_probability: 35,
+      probability: 35,
+      weighted_amount: 350,
+      person_type: 'juridica',
+      source: 'whatsapp',
+      pending_tasks: 2,
+      next_task: { id: 9, title: 'Llamar al gerente', due_at: null },
+      assignees: [{ id: 3, first_name: 'Ana', last_name: 'Gil' }],
+      products: [{ id: 1, name: 'Uniforme', sku: null }],
+    });
+    await settle();
+
+    expect(host().querySelector('[data-testid="stale-alert"]')?.textContent).toContain('12');
+    const text = host().textContent ?? '';
+    expect(text).toContain('propia');
+    expect(text).toContain('Persona jurídica');
+    expect(text).toContain('WhatsApp');
+    expect(host().querySelector('[data-testid="next-task"]')?.textContent).toContain('Llamar al gerente');
+    expect(host().querySelector('[data-testid="assignees"]')?.textContent).toContain('Ana Gil');
+    expect(host().querySelector('[data-testid="products"]')?.textContent).toContain('Uniforme');
+  });
+
+  it('does not show the stale alert for a healthy opportunity', async () => {
+    await setup();
+    expect(host().querySelector('[data-testid="stale-alert"]')).toBeNull();
+  });
+
+  it('binds the attachments section to the opportunity and forwards its changes', async () => {
+    await setup();
+    const emitted = jasmine.createSpy('changed');
+    fixture.componentInstance.changed.subscribe(emitted);
+    const section = host().querySelector('app-crm-opportunity-attachments') as any;
+    expect(section).not.toBeNull();
+    expect(section.opportunityId).toBe(50);
+    expect(emitted).not.toHaveBeenCalled();
+    section.dispatchEvent(new CustomEvent('changed'));
+    expect(emitted).toHaveBeenCalledTimes(1);
+  });
 });

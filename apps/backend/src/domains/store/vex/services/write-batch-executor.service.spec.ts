@@ -520,10 +520,9 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       expect(h.activity.recordApplied).toHaveBeenCalledWith(
         expect.objectContaining({ tool: 'tool2', agent_key: 'vex' }),
       );
-      expect(h.activity.recordAppliedNarration).toHaveBeenCalledWith({
-        conversationId: 9,
-        summary: 'Se aplicó hasta el paso 2, el resto se omitió.',
-      });
+      // QUI-1295: Vex's continuation narrates the outcome; no standalone
+      // «Se aplicaron…» assistant row is written here to avoid a double message.
+      expect(h.activity.recordAppliedNarration).not.toHaveBeenCalled();
     });
 
     it('consumes the vex_agent quota exactly once (1 unit, per-batch request id), no per-step quota', async () => {

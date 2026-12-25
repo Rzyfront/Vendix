@@ -1,9 +1,10 @@
 import {
   accountCodeNameLabel,
-  DEFAULT_ACCOUNT_BLOCKED_MESSAGE,
+  defaultAccountBlockedTextFor,
   defaultAccountLabel,
   defaultAccountProblemFor,
   inheritedHintFor,
+  revenueChannelNoticeFor,
   withholdingMappingKeyFor,
 } from './account-mapping-defaults.util';
 
@@ -36,7 +37,7 @@ describe('account-mapping-defaults.util', () => {
   });
 
   describe('R4 — una cuenta por defecto que el motor no usa no se muestra como default', () => {
-    const blocking = ['meaning_mismatch', 'missing', 'not_postable', 'inactive'];
+    const blocking = ['meaning_mismatch', 'missing', 'not_postable', 'inactive'] as const;
 
     for (const status of blocking) {
       it(`con estado ${status} no hay cuenta heredada y sí aviso`, () => {
@@ -45,13 +46,13 @@ describe('account-mapping-defaults.util', () => {
         ];
         expect(inheritedHintFor(blockedRows, 'expense.approved.expense')).toBeNull();
         expect(defaultAccountProblemFor(blockedRows, 'expense.approved.expense')).toBe(
-          DEFAULT_ACCOUNT_BLOCKED_MESSAGE,
+          'La cuenta por defecto no sirve: los asientos irán a Partidas por clasificar. Corrígela en Mapeos.',
         );
       });
     }
 
     it('con estado equivalent u ok sigue mostrando la cuenta y no hay aviso', () => {
-      for (const status of ['equivalent', 'ok']) {
+      for (const status of ['equivalent', 'ok'] as const) {
         const okRows = [
           { mapping_key: 'k', account_code: '519595', effective_account_code: '519595', effective_account_name: 'Otros', account_status: status },
         ];
@@ -61,10 +62,68 @@ describe('account-mapping-defaults.util', () => {
     });
 
     it('el rótulo de lista avisa en vez de nombrar la cuenta', () => {
-      expect(defaultAccountLabel(null, true)).toBe('Por defecto: no sirve, va a Partidas por clasificar');
-      expect(DEFAULT_ACCOUNT_BLOCKED_MESSAGE).toBe(
-        'La cuenta por defecto no sirve: los asientos irán a Partidas por clasificar. Corrígela en Mapeos.',
+      const blockedRows = [{ mapping_key: 'k', account_status: 'missing' as const }];
+      expect(defaultAccountLabel(null, defaultAccountBlockedTextFor(blockedRows, 'k'))).toBe(
+        'Por defecto: no sirve, va a Partidas por clasificar',
       );
+      expect(defaultAccountBlockedTextFor([{ mapping_key: 'k', account_status: 'ok' }], 'k')).toBeNull();
+    });
+
+    it('QUI-1248: nombra la transitoria del plan de la tienda', () => {
+      const named = [
+        { mapping_key: 'k', account_status: 'missing' as const, suspense_account_code: '289505', suspense_account_name: 'Cuentas en revisión' },
+      ];
+      expect(defaultAccountProblemFor(named, 'k')).toContain('irán a Cuentas en revisión.');
+      expect(defaultAccountBlockedTextFor(named, 'k')).toBe('no sirve, va a Cuentas en revisión');
+    });
+
+    it('QUI-1248: si el plan no tiene transitoria, dice que quedan pendientes', () => {
+      const pending = [
+        { mapping_key: 'k', account_status: 'missing' as const, suspense_account_code: null, suspense_account_name: null },
+      ];
+      expect(defaultAccountProblemFor(pending, 'k')).toContain('quedarán pendientes en Contabilidad');
+      expect(defaultAccountBlockedTextFor(pending, 'k')).toBe('no sirve, queda pendiente');
+    });
+  });
+
+  describe('QUI-1234 — ingreso por defecto por canal de venta', () => {
+    const channel = (mapping_key: string, account_code: string, extra = {}) => ({
+      mapping_key, account_code, plan_account_name: `Cuenta ${account_code}`, ...extra,
+    });
+    const same = [
+      channel('invoice.validated.revenue', '413505'),
+      channel('payment.received.revenue', '413505'),
+      channel('credit_sale.created.revenue', '413505'),
+      channel('layaway.completed.revenue', '413505'),
+    ];
+
+    it('sin diferencias, o sin filas, no hay aviso', () => {
+      expect(revenueChannelNoticeFor(same)).toBeNull();
+      expect(revenueChannelNoticeFor([])).toBeNull();
+      expect(revenueChannelNoticeFor(null)).toBeNull();
+    });
+
+    it('si un canal usa otra cuenta, dice la de cada canal', () => {
+      const rows = same.map((r) => r.mapping_key === 'payment.received.revenue' ? channel(r.mapping_key, '413510') : r);
+      expect(revenueChannelNoticeFor(rows)).toBe(
+        'Si la dejas vacía, la cuenta cambia según el canal: facturas (413505 · Cuenta 413505); ventas sin factura (413510 · Cuenta 413510); ventas a crédito (413505 · Cuenta 413505); plan separé (413505 · Cuenta 413505). Puedes igualarlas en Mapeos.',
+      );
+    });
+
+    it('compara la cuenta efectiva, no la guardada', () => {
+      const rows = same.map((r) => r.mapping_key === 'payment.received.revenue'
+        ? channel(r.mapping_key, '4135', { account_status: 'equivalent', effective_account_code: '413505' }) : r);
+      expect(revenueChannelNoticeFor(rows)).toBeNull();
+    });
+
+    it('avisa del canal cuya cuenta no sirve', () => {
+      const rows = same.map((r) => r.mapping_key === 'layaway.completed.revenue'
+        ? channel(r.mapping_key, '413505', { account_status: 'inactive', suspense_account_name: 'Partidas por Clasificar' }) : r);
+      expect(revenueChannelNoticeFor(rows)).toContain('plan separé (no sirve, va a Partidas por Clasificar)');
+    });
+
+    it('la billetera no cuenta: solo se usa en ajustes manuales de saldo', () => {
+      expect(revenueChannelNoticeFor([...same, channel('wallet.debit.revenue', '429595')])).toBeNull();
     });
   });
 

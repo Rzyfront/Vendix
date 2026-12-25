@@ -2,6 +2,8 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   AiPoolLimits,
   aiPoolLimitsFromPlan,
+  voiceMonthlyMinutesFromPlan,
+  voiceMonthlySecondsFromPlan,
 } from '../../store/subscriptions/types/ai-pool';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
@@ -17,6 +19,7 @@ const PUBLIC_AI_FEATURE_KEYS = [
   'tool_agents',
   'rag_embeddings',
   'async_queue',
+  'realtime_voice',
 ] as const;
 
 /**
@@ -77,6 +80,8 @@ export interface PublicPlanDto {
   plan_group_code: string | null;
   /** cuotas-ia-planes: AI tier badge and token caps (+ approx. messages). */
   ai_pool: AiPoolLimits;
+  /** QUI-1297: monthly voice minutes included in the plan (`0` = not included, `null` = unlimited). */
+  voice_monthly_minutes: number | null;
 }
 
 const FEATURE_HUMAN_LABELS: Record<string, string> = {
@@ -206,32 +211,62 @@ export class PublicPlansService {
         plan_group_code: true,
         ai_tier: true,
         ai_monthly_tokens: true,
+        ai_entitlements: {
+          where: { capability_key: 'voice_readout' },
+          select: {
+            capability_key: true,
+            enabled: true,
+            cap_value: true,
+          },
+        },
       },
       orderBy: [{ sort_order: 'asc' }, { base_price: 'asc' }],
     });
 
-    return plans.map((plan) => ({
-      id: plan.id,
-      code: plan.code,
-      name: plan.name,
-      description: plan.description,
-      plan_type: plan.plan_type,
-      billing_cycle: plan.billing_cycle,
-      base_price: Number(plan.base_price),
-      currency: plan.currency,
-      is_popular: plan.is_popular,
-      is_ai_plan: plan.is_ai_plan,
-      is_api_plan: plan.is_api_plan === true,
-      is_promotional: plan.is_promotional,
-      sort_order: plan.sort_order,
-      features: parseFeatureMatrix(plan.feature_matrix),
-      ai_features: pickPublicFeatures(
+    return plans.map((plan) => {
+      const aiFeatures = pickPublicFeatures(
         plan.ai_feature_flags as Record<string, unknown> | null,
-      ),
-      details_md: plan.details_md,
-      plan_group_code: plan.plan_group_code,
-      ai_pool: aiPoolLimitsFromPlan(plan),
-    }));
+      );
+      const voiceSeconds = voiceMonthlySecondsFromPlan(plan);
+      const hasVoiceDeclaration =
+        aiFeatures['realtime_voice'] !== undefined ||
+        (plan.ai_entitlements ?? []).some(
+          (r) => r.capability_key === 'voice_readout' && r.enabled,
+        );
+      if (hasVoiceDeclaration && voiceSeconds !== null && voiceSeconds > 0) {
+        const existingRt =
+          aiFeatures['realtime_voice'] &&
+          typeof aiFeatures['realtime_voice'] === 'object'
+            ? (aiFeatures['realtime_voice'] as Record<string, unknown>)
+            : {};
+        aiFeatures['realtime_voice'] = {
+          ...existingRt,
+          enabled: true,
+          monthly_voice_seconds_cap: voiceSeconds,
+        };
+      }
+      return {
+        id: plan.id,
+        code: plan.code,
+        name: plan.name,
+        description: plan.description,
+        plan_type: plan.plan_type,
+        billing_cycle: plan.billing_cycle,
+        base_price: Number(plan.base_price),
+        currency: plan.currency,
+        is_popular: plan.is_popular,
+        is_ai_plan: plan.is_ai_plan,
+        is_api_plan: plan.is_api_plan === true,
+        is_promotional: plan.is_promotional,
+        sort_order: plan.sort_order,
+        features: parseFeatureMatrix(plan.feature_matrix),
+        ai_features: aiFeatures,
+        details_md: plan.details_md,
+        plan_group_code: plan.plan_group_code,
+        ai_pool: aiPoolLimitsFromPlan(plan),
+        voice_monthly_minutes: voiceMonthlyMinutesFromPlan(plan),
+      };
+    });
   }
 
   /**

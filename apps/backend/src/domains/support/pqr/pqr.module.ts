@@ -20,10 +20,12 @@ import { TemplateFlowsModule } from '../../store/template-flows/template-flows.m
  * - `PqrEmailService` as an event listener (no controller) that sends the
  *   admin-vendix notification on `pqr.created` and requester notifications
  *   on `pqr.response_sent` / `pqr.status_changed`.
- * - `PqrNotificationsListener` for in-app (bell) notifications: store PQRs
- *   go to the owning store's admins; PQRs without store go to the
- *   super-admin platform feed through `PlatformNotificationsModule`
- *   (QUI-658; that module depends only on Prisma/Response, so no cycle).
+ * - `PqrNotificationsListener` for in-app (bell) notifications: storefront
+ *   customer PQRs go to the owning store's admins; platform PQRs (no store)
+ *   and store-panel PQRs (`source_channel === 'store_panel'`) directed to
+ *   Vendix go to the super-admin platform feed through
+ *   `PlatformNotificationsModule` (QUI-658 / QUI-1271). On `store_panel`
+ *   replies, notifications route to the opposite side of the actor.
  */
 @Module({
   imports: [

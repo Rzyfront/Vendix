@@ -1,0 +1,5 @@
+{
+  "plugins": [
+    ["../../../../../../../apps/frontend/scripts/postcss-ui-scale.cjs", {}]
+  ]
+}

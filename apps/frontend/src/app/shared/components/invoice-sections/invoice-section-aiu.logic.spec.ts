@@ -59,7 +59,7 @@ describe('invoice-section-aiu.logic · sugerencia de tributos', () => {
       expect(out).toEqual([]);
     });
 
-    it('deriva IVA al 19,00 % de «Responsable de IVA»', () => {
+    it('deriva IVA al 19,00 % de «Responsable del impuesto sobre las ventas (IVA)»', () => {
       const out = aiuTaxSuggestions({
         responsibilities: ['O-48'],
         rules: [],
@@ -69,7 +69,7 @@ describe('invoice-section-aiu.logic · sugerencia de tributos', () => {
       expect(out[0].rate).toBe('19.00');
       expect(out[0].tax_label).toBe('IVA (01)');
       expect(aiuTaxSuggestionOrigin(out[0])).toBe(
-        'Sugerido por «Responsable de IVA» (O-48) en las responsabilidades fiscales del cliente.',
+        'Sugerido por «Responsable del impuesto sobre las ventas (IVA)» (O-48) en las responsabilidades fiscales del cliente.',
       );
     });
 

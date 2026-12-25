@@ -72,6 +72,28 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     });
   });
 
+  it('QUI-1207: un documento de 2025 se calcula y se guarda con el año 2025', async () => {
+    const lines = [{ concept_id: 1, amount: 25_000 }];
+    const { service, withholdingFlow } = build(
+      jest.fn().mockResolvedValue({
+        lines,
+        uvt_value_used: 49799,
+        counterparty_type: null,
+      }),
+    );
+    const viejo = { ...invoice, issue_date: new Date('2025-12-31T00:00:00Z') };
+
+    const batches = await service.resolveWithholdingBatches(viejo, true);
+    await service.persistWithholdingBatches(viejo, batches);
+
+    expect(withholdingFlow.resolvePracticed).toHaveBeenCalledWith(
+      expect.objectContaining({ year: 2025 }),
+    );
+    expect(withholdingFlow.persistWithholdingLines).toHaveBeenCalledWith(
+      expect.objectContaining({ year: 2025, uvt_value_used: 49799 }),
+    );
+  });
+
   it('otro error de retención sigue degradando a vacío sin pendiente', async () => {
     const { service, lateWithholding } = build(
       jest.fn().mockRejectedValue(new Error('boom')),

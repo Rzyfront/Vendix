@@ -91,7 +91,7 @@ export class ManualRefundDeliveryService {
           },
         });
         const refundSelect = {
-          id: true, amount: true, withholding_reversed: true, subtotal_refund: true, tax_refund: true, shipping_refund: true, notes: true,
+          id: true, amount: true, withholding_reversed: true, subtotal_refund: true, tax_refund: true, shipping_refund: true, notes: true, gateway_response: true,
           refund_items: { select: { tax_amount: true, order_items: {
             select: { order_item_taxes: { select: { tax_type: true, tax_amount: true } } },
           } } },
@@ -110,6 +110,12 @@ export class ManualRefundDeliveryService {
           throw new Error(`Refund #${payload.refund_id} prior snapshot is incomplete`);
         }
         const fiscal = buildManualRefundFiscalPayload(order, refund, prior);
+        if (fiscal.amount <= 0) {
+          // QUI-1311 — nada de lo devuelto se había asentado: no hay qué reversar.
+          await tx.accounting_entry_failures.update({ where: { id: failureId },
+            data: { resolved_at: new Date(), error_message: 'DELIVERED: refunded money was never booked' } });
+          return;
+        }
         // QUI-576 (regla A) — `refunds.amount` es el valor documental; el
         // dinero que salió es `amount − withholding_reversed` y la retención
         // sufrida se reversa contra la 1355xx (mismas líneas por concepto que

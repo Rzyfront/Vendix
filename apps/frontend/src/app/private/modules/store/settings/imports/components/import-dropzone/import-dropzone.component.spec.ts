@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { ImportDropzoneComponent, importFormatsLine } from './import-dropzone.component';
-import { IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
 
 describe('ImportDropzone (u5-01, §14.4)', () => {
   const setup = () => {
@@ -25,11 +25,23 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     expect(button.contains(input)).toBeFalse();
   });
 
-  it('la línea de formatos sale de IMPORT_LIMITS', () => {
+  it('la línea de formatos sale del alcance encendido, sin PDF ni fotos', () => {
     expect(importFormatsLine(false)).toBe(
-      `Excel, CSV, PDF, fotos, JSON o texto · hasta ${IMPORT_LIMITS.maxFilesPerRun} archivos`,
+      `Excel, CSV o texto con columnas · hasta ${IMPORT_LIMITS.maxFilesPerRun} archivos`,
     );
-    expect(importFormatsLine(true)).toBe('Excel, CSV, PDF o fotos');
+    expect(importFormatsLine(true)).toBe('Excel o CSV');
+  });
+
+  it('al encender formatos y texto libre en otra fase, la línea los nombra sola', () => {
+    const scope = { formats: [...IMPORT_ENABLED_SCOPE.formats, 'pdf', 'jpg'], free_text: true };
+    expect(importFormatsLine(false, scope)).toBe(
+      `Excel, CSV, PDF, fotos o texto · hasta ${IMPORT_LIMITS.maxFilesPerRun} archivos`,
+    );
+  });
+
+  it('el selector de archivos solo ofrece los formatos encendidos', () => {
+    const { el } = setup();
+    expect(el.querySelector('input[type="file"]')!.getAttribute('accept')).toBe('.xlsx,.xls,.csv,.tsv,.txt');
   });
 
   it('Ctrl+V de una captura la agrega', () => {

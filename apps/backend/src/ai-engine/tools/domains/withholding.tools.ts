@@ -7,7 +7,7 @@ import {
   ToolPreview,
 } from '../interfaces/tool.interface';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
-import { isWithholdingTaxType } from '../../../domains/store/taxes/utils/sales-tax-type.util';
+import { isNonSalesTaxType } from '../../../domains/store/taxes/utils/sales-tax-type.util';
 import { WithholdingTaxService } from '../../../domains/store/withholding-tax/withholding-tax.service';
 import {
   SufferedOperationItem,
@@ -197,18 +197,32 @@ function isTaxFiscalType(value: unknown): value is TaxFiscalType {
 }
 
 /**
- * A5 (impuestos-venta): «Impuestos de venta» only takes IVA, INC and ICA.
- * Withholdings are configured in Contabilidad → Retenciones y declaraciones
+ * A5 (impuestos-venta) + C3 (Parte C): «Impuestos de venta» only takes IVA and
+ * INC. ICA is not charged in the price (rates live in Retenciones y
+ * declaraciones → Tarifas ICA). Withholdings are configured in Contabilidad → Retenciones y declaraciones
  * (`withholding_concepts`); `TaxesService` rejects them too, this guard only
  * gives Vex the same clear message before a proposal is built.
  */
 const SALES_TAX_FISCAL_TYPES = [
   TaxFiscalType.IVA,
   TaxFiscalType.INC,
-  TaxFiscalType.ICA,
 ];
 const WITHHOLDING_NOT_SALES_TAX_MESSAGE =
   ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001.devMessage;
+const ICA_NOT_SALES_TAX_MESSAGE =
+  ErrorCodes.TAX_ICA_NOT_SALES_TAX_001.devMessage;
+const ICA_NOT_SALES_TAX_HINT =
+  'Tarifas ICA en Retenciones y declaraciones: el ICA no es una categoría de impuesto de venta.';
+function nonSalesTaxMessage(taxType: unknown): string {
+  return taxType === 'ica'
+    ? ICA_NOT_SALES_TAX_MESSAGE
+    : WITHHOLDING_NOT_SALES_TAX_MESSAGE;
+}
+function nonSalesTaxHint(taxType: unknown): string {
+  return taxType === 'ica'
+    ? ICA_NOT_SALES_TAX_HINT
+    : WITHHOLDING_NOT_SALES_TAX_HINT;
+}
 const WITHHOLDING_NOT_SALES_TAX_HINT =
   'Las retenciones se manejan con conceptos de retención en Contabilidad → Retenciones y declaraciones, no como categoría de impuesto de venta.';
 
@@ -1475,7 +1489,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Crea una categoría de «Impuestos de venta» con su tarifa. El tax_type es OBLIGATORIO (iva, inc o ica): nunca se asume IVA por defecto, porque una categoría INC mal tipada se declararía como un IVA del 8 % que no existe. La tasa (rate) va en porcentaje 0-100. Lee primero list_tax_categories (F-47). Requiere name, type, rate y tax_type. Las retenciones (retefuente, reteIVA, reteICA) NO son categorías de impuesto: se configuran en Contabilidad → Retenciones y declaraciones.',
+        'Crea una categoría de «Impuestos de venta» con su tarifa. El tax_type es OBLIGATORIO (iva o inc): nunca se asume IVA por defecto, porque una categoría INC mal tipada se declararía como un IVA del 8 % que no existe. La tasa (rate) va en porcentaje 0-100. Lee primero list_tax_categories (F-47). Requiere name, type, rate y tax_type. Las retenciones (retefuente, reteIVA, reteICA) y el ICA NO son categorías de impuesto de venta: se configuran en Contabilidad → Retenciones y declaraciones.',
       parameters: {
         type: 'object',
         properties: {
@@ -1498,7 +1512,7 @@ export function createWithholdingTools(
             type: 'string',
             enum: [...SALES_TAX_FISCAL_TYPES],
             description:
-              'Clasificación fiscal OBLIGATORIA: a qué impuesto de venta pertenece. Solo acepta iva, inc o ica; las retenciones (retefuente, reteIVA, reteICA) se configuran en Contabilidad → Retenciones y declaraciones.',
+              'Clasificación fiscal OBLIGATORIA: a qué impuesto de venta pertenece. Solo acepta iva o inc; las retenciones (retefuente, reteIVA, reteICA) y el ICA se configuran en Contabilidad → Retenciones y declaraciones.',
           },
           description: {
             type: 'string',
@@ -1529,12 +1543,12 @@ export function createWithholdingTools(
         // Defense in depth: the registry validates args against the schema
         // enum before preview/handler run, so this branch is only reached by
         // direct callers (e.g. specs) that bypass AIToolRegistry.
-        if (isWithholdingTaxType(args.tax_type)) {
+        if (isNonSalesTaxType(args.tax_type)) {
           return {
             status: 'error',
             target: 'Crear categoría de impuesto',
             changes: [],
-            message: WITHHOLDING_NOT_SALES_TAX_MESSAGE,
+            message: nonSalesTaxMessage(args.tax_type),
           };
         }
         if (!isTaxFiscalType(args.tax_type)) {
@@ -1543,7 +1557,7 @@ export function createWithholdingTools(
             target: 'Crear categoría de impuesto',
             changes: [],
             message:
-              'tax_type es obligatorio (iva, inc o ica): nunca se asume IVA. Indica a qué impuesto pertenece la categoría.',
+              'tax_type es obligatorio (iva o inc): nunca se asume IVA. Indica a qué impuesto pertenece la categoría.',
           };
         }
         if (!isTaxCalcType(args.type)) {
@@ -1605,15 +1619,15 @@ export function createWithholdingTools(
         // Defense in depth: the registry validates args against the schema
         // enum before preview/handler run, so this branch is only reached by
         // direct callers (e.g. specs) that bypass AIToolRegistry.
-        if (isWithholdingTaxType(args.tax_type)) {
+        if (isNonSalesTaxType(args.tax_type)) {
           return writeToolError(
-            WITHHOLDING_NOT_SALES_TAX_MESSAGE,
-            WITHHOLDING_NOT_SALES_TAX_HINT,
+            nonSalesTaxMessage(args.tax_type),
+            nonSalesTaxHint(args.tax_type),
           );
         }
         if (!isTaxFiscalType(args.tax_type)) {
           return writeToolError(
-            'tax_type es obligatorio: iva, inc o ica.',
+            'tax_type es obligatorio: iva o inc.',
             'Indica a qué impuesto pertenece la categoría; nunca se asume IVA.',
           );
         }
@@ -1673,7 +1687,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Actualiza una categoría de «Impuestos de venta» existente (nombre, descripción, método, tasa en porcentaje 0-100 o clasificación fiscal iva/inc/ica; nunca a retención). Solo viajan los campos enviados; cambiar el tax_type re-rutea el impuesto a otra cuenta PUC y otra declaración. Lee primero list_tax_categories (F-47). Requiere category_id.',
+        'Actualiza una categoría de «Impuestos de venta» existente (nombre, descripción, método, tasa en porcentaje 0-100 o clasificación fiscal iva/inc; nunca a retención ni ICA). Solo viajan los campos enviados; cambiar el tax_type re-rutea el impuesto a otra cuenta PUC y otra declaración. Lee primero list_tax_categories (F-47). Requiere category_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -1696,7 +1710,7 @@ export function createWithholdingTools(
             type: 'string',
             enum: [...SALES_TAX_FISCAL_TYPES],
             description:
-              'Nueva clasificación fiscal de venta (re-rutea PUC y declaración). Solo acepta iva, inc o ica; las retenciones (retefuente, reteIVA, reteICA) se configuran en Contabilidad → Retenciones y declaraciones.',
+              'Nueva clasificación fiscal de venta (re-rutea PUC y declaración). Solo acepta iva o inc; las retenciones (retefuente, reteIVA, reteICA) y el ICA se configuran en Contabilidad → Retenciones y declaraciones.',
           },
           is_inclusive: { type: 'boolean' },
           is_compound: { type: 'boolean' },
@@ -1721,12 +1735,12 @@ export function createWithholdingTools(
         // Defense in depth: the registry validates args against the schema
         // enum before preview/handler run, so this branch is only reached by
         // direct callers (e.g. specs) that bypass AIToolRegistry.
-        if (isWithholdingTaxType(args.tax_type)) {
+        if (isNonSalesTaxType(args.tax_type)) {
           return {
             status: 'error',
             target: 'Actualizar categoría de impuesto',
             changes: [],
-            message: WITHHOLDING_NOT_SALES_TAX_MESSAGE,
+            message: nonSalesTaxMessage(args.tax_type),
           };
         }
         if (args.tax_type !== undefined && args.tax_type !== null && !isTaxFiscalType(args.tax_type)) {
@@ -1734,7 +1748,7 @@ export function createWithholdingTools(
             status: 'error',
             target: 'Actualizar categoría de impuesto',
             changes: [],
-            message: 'tax_type inválido: usa iva, inc o ica.',
+            message: 'tax_type inválido: usa iva o inc.',
           };
         }
         if (args.type !== undefined && args.type !== null && !isTaxCalcType(args.type)) {
@@ -1834,15 +1848,15 @@ export function createWithholdingTools(
         // Defense in depth: the registry validates args against the schema
         // enum before preview/handler run, so this branch is only reached by
         // direct callers (e.g. specs) that bypass AIToolRegistry.
-        if (isWithholdingTaxType(args.tax_type)) {
+        if (isNonSalesTaxType(args.tax_type)) {
           return writeToolError(
-            WITHHOLDING_NOT_SALES_TAX_MESSAGE,
-            WITHHOLDING_NOT_SALES_TAX_HINT,
+            nonSalesTaxMessage(args.tax_type),
+            nonSalesTaxHint(args.tax_type),
           );
         }
         if (args.tax_type !== undefined && args.tax_type !== null && !isTaxFiscalType(args.tax_type)) {
           return writeToolError(
-            'tax_type inválido: usa iva, inc o ica.',
+            'tax_type inválido: usa iva o inc.',
             'Revisa la clasificación fiscal a asignar.',
           );
         }

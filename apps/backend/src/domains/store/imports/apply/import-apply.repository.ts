@@ -12,7 +12,7 @@ import {
   type NeedsInputReason,
   type StageProgress,
 } from '../contracts/imports-contract';
-import { importUndoUntil } from '../contracts/import-decisions';
+import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
 import {
   importScopedExecuteRaw,
   importScopedQueryRaw,
@@ -21,13 +21,19 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { clearRowOutcomes, settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
+import { derivedIssues } from '../match/import-existing.core';
+import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
+import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import { importDraftExpiry } from '../runs/import-run-draft-life';
+import { IMPORT_STOCK_NOT_LOADED, STOCK_QUANTITY_FIELD } from './import-apply.types';
 import type {
   ImportApplyCursor,
   ImportApplyRowEffect,
   ImportApplyRowError,
+  ImportStockNotLoaded,
 } from './import-apply.types';
 
 /**
@@ -69,6 +75,8 @@ export interface ImportApplyTableRow {
   atomicity: 'page' | 'table' | null;
   apply_order: number | null;
   cursor: ImportApplyCursor;
+  /** Page a best-effort writer started and never committed (§13.4). */
+  page_mark: ImportPageMark | null;
   /** Movements chosen for columns of the table (`column_map[].movement`). */
   column_movements: MovementKind[];
   /** `column_map` as stored (headers feed the mapping cache, u2-02). */
@@ -85,7 +93,8 @@ export interface ImportApplyItemInput {
   movement: MovementKind | null;
   group_key: string | null;
   undo_mode: 'exact' | 'best_effort';
-  normalized_row: { row_ref: string; data: Record<string, unknown> };
+  /** Rows of the file behind the record (several for a category or brand). */
+  normalized_row: { row_ref: string; data: Record<string, unknown> }[];
   before: Record<string, unknown> | null;
   after: Record<string, unknown> | null;
   after_hash: string | null;
@@ -110,6 +119,15 @@ export const IMPORT_APPLY_IGNORED_TABLE_STATUSES: readonly string[] = [
   'unsupported',
 ];
 
+/** Whole groups of a table, ready to be written together. */
+export interface ImportApplyGroupPage {
+  rows: ImportStagingRow[];
+  /** `apply_cursor.last_row_id` once the page commits. */
+  last_row_id: string;
+  /** No group is left after this page. */
+  last: boolean;
+}
+
 const store = (storeId: number): ImportTenantScope => ({ store_id: storeId });
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -131,6 +149,28 @@ export function readApplyCursor(value: unknown): ImportApplyCursor {
     pages_seen: Number.isSafeInteger(v.pages_seen) ? Number(v.pages_seen) : 0,
   } as ImportApplyCursor;
 }
+
+type StagingRecord = Prisma.import_staging_rowsGetPayload<{}>;
+
+const toStagingRow = (r: StagingRecord): ImportMatchRow => ({
+  id: Number(r.id),
+  table_id: String(r.table_id),
+  row_ref: r.row_ref,
+  row_number: r.row_number,
+  data: (record(r.data) ?? {}) as Record<string, unknown>,
+  action: r.action as ImportStagingRow['action'],
+  status: r.status as ImportStagingRow['status'],
+  existing_id: r.existing_id,
+  matched_by: r.matched_by,
+  issues: Array.isArray(r.errors) ? (r.errors as unknown as ImportStagingRow['issues']) : [],
+  group_key: r.group_key,
+  match_key: r.match_key,
+  raw: record(r.raw),
+  edited: r.edited,
+  row_version: r.row_version,
+  extraction_confidence:
+    r.extraction_confidence === null ? null : Number(r.extraction_confidence),
+});
 
 function columnMovements(columnMap: unknown): MovementKind[] {
   if (!Array.isArray(columnMap)) return [];
@@ -169,6 +209,22 @@ export interface ImportRunMoveTo {
   needs_input_reason?: NeedsInputReason | null;
   failure_code?: ImportRunFailureCode | null;
   error_detail?: Record<string, unknown> | null;
+}
+
+/** Moves that end a load with its count, and the ones that end it as if it had not started. */
+const LOAD_ENDS: readonly ImportRunStatus[] = ['completed', 'partial', 'failed'];
+const LOAD_DROPS: readonly ImportRunStatus[] = ['ready', 'cancelled', 'expired'];
+
+/**
+ * Budget of the move with its count: a hidden sheet has no row cap and gets a
+ * result per row (about 10 to 14 s per million, also right after the
+ * migration, when the table has no statistics). Under `heartbeatStaleMs`.
+ * Every caller of `casMove` that ends a load uses it.
+ */
+export const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
+
+interface TransactionStarter {
+  $transaction<R>(fn: (tx: ImportApplyDb) => Promise<R>, options: { maxWait?: number; timeout?: number }): Promise<R>;
 }
 
 @Injectable()
@@ -238,6 +294,7 @@ export class ImportApplyRepository {
         atomicity: true,
         apply_order: true,
         apply_cursor: true,
+        page_mark: true,
         column_map: true,
         decided_by: true,
       },
@@ -255,6 +312,7 @@ export class ImportApplyRepository {
         atomicity: t.atomicity === 'table' || t.atomicity === 'page' ? t.atomicity : null,
         apply_order: t.apply_order,
         cursor: readApplyCursor(t.apply_cursor),
+        page_mark: readPageMark(t.page_mark),
         column_movements: columnMovements(t.column_map),
         column_map: t.column_map,
       }));
@@ -295,24 +353,174 @@ export class ImportApplyRepository {
       orderBy: { id: 'asc' },
       take: limit,
     });
-    return rows.map((r) => ({
-      id: Number(r.id),
-      table_id: String(r.table_id),
-      row_ref: r.row_ref,
-      row_number: r.row_number,
-      data: (record(r.data) ?? {}) as Record<string, unknown>,
-      action: r.action as ImportStagingRow['action'],
-      status: r.status as ImportStagingRow['status'],
-      existing_id: r.existing_id,
-      issues: Array.isArray(r.errors) ? (r.errors as unknown as ImportStagingRow['issues']) : [],
-      group_key: r.group_key,
-      match_key: r.match_key,
-      raw: record(r.raw),
-      edited: r.edited,
-      row_version: r.row_version,
-      extraction_confidence:
-        r.extraction_confidence === null ? null : Number(r.extraction_confidence),
+    return rows.map(toStagingRow);
+  }
+
+  /**
+   * Next page of WHOLE groups (`group_key`) after `afterRowId`, or `null` at
+   * the end: as many groups as fit in `limit` rows, and at least one. Groups
+   * go by the id of their first row — any status, so a row that turns into an
+   * error never moves its group — and a group whose rows are apart in the
+   * sheet still comes in one page.
+   */
+  async pageGroups(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    afterRowId: string | null,
+    limit: number,
+  ): Promise<ImportApplyGroupPage | null> {
+    const scope = store(storeId);
+    const taken: { id: bigint; group_key: string | null }[] = [];
+    let size = 0;
+    let last = false;
+    let after = BigInt(afterRowId ?? 0);
+    let take = limit + 1;
+    // Reads ahead by id and looks up only the groups of those rows. One query
+    // that finds every head of the table turns quadratic while Postgres has no
+    // statistics of the run, and a recent run has none.
+    walk: for (;;) {
+      const ahead = await db.import_staging_rows.findMany({
+        where: tenantWhere(scope, { run_id: runId, table_id: tableId, id: { gt: after } }),
+        select: { id: true, group_key: true, excluded: true, status: true },
+        orderBy: { id: 'asc' },
+        take,
+      });
+      const groups = await this.groupSizes(
+        db,
+        storeId,
+        runId,
+        tableId,
+        ahead.flatMap((row) => (row.group_key === null ? [] : [row.group_key])),
+      );
+      for (const row of ahead) {
+        const group = row.group_key === null ? undefined : groups.get(row.group_key);
+        if (group && group.first_id !== row.id) continue;
+        const n = group ? group.loadable : Number(!row.excluded && LOADABLE_ROW_STATUSES.includes(row.status));
+        if (n === 0) continue;
+        if (taken.length > 0 && size + n > limit) break walk;
+        taken.push(row);
+        size += n;
+      }
+      if (ahead.length < take) {
+        last = true;
+        break;
+      }
+      after = ahead[ahead.length - 1].id;
+      take = Math.min(take * 2, IMPORT_LIMITS.validatePageSize);
+    }
+    if (taken.length === 0) return null;
+    const keys = taken.flatMap((h) => (h.group_key === null ? [] : [h.group_key]));
+    const rows = await db.import_staging_rows.findMany({
+      where: tenantWhere(scope, {
+        run_id: runId,
+        table_id: tableId,
+        excluded: false,
+        status: { in: LOADABLE_ROW_STATUSES },
+        OR: [{ id: { in: taken.map((h) => h.id) } }, { group_key: { in: keys } }],
+      }),
+      orderBy: { id: 'asc' },
+    });
+    return {
+      rows: rows.map(toStagingRow),
+      last_row_id: taken[taken.length - 1].id.toString(),
+      last,
+    };
+  }
+
+  /** First row (any status) and loadable rows of each group of a table. */
+  private async groupSizes(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    keys: readonly string[],
+  ): Promise<Map<string, { first_id: bigint; loadable: number }>> {
+    if (keys.length === 0) return new Map();
+    const found = await importScopedQueryRaw<{ group_key: string; first_id: string; loadable: number }[]>(
+      db,
+      importScopedSql`SELECT r."group_key", MIN(r."id")::text AS first_id,
+          (COUNT(*) FILTER (WHERE r."excluded" = false AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[])))::int AS loadable
+        FROM "import_staging_rows" r
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${tableId} AND ${tenantSql(store(storeId), 'r')}
+          AND r."group_key" = ANY(${[...new Set(keys)]}::text[])
+        GROUP BY r."group_key"`,
+    );
+    return new Map(found.map((g) => [g.group_key, { first_id: BigInt(g.first_id), loadable: g.loadable }]));
+  }
+
+  /** Every row of a table that is not excluded, errors too, by ascending id. */
+  async tableRows(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    pageSize: number,
+  ): Promise<ImportStagingRow[]> {
+    const out: ImportStagingRow[] = [];
+    for (;;) {
+      const last = out[out.length - 1];
+      const rows = await db.import_staging_rows.findMany({
+        where: tenantWhere(store(storeId), {
+          run_id: runId,
+          table_id: tableId,
+          excluded: false,
+          ...(last ? { id: { gt: BigInt(last.id) } } : {}),
+        }),
+        orderBy: { id: 'asc' },
+        take: pageSize,
+      });
+      out.push(...rows.map(toStagingRow));
+      if (rows.length < pageSize) return out;
+    }
+  }
+
+  /**
+   * Rows that repeat a record that appeared after the preview (§18.4.1): they
+   * stay as «Ya existe» or «Posible repetido» and are not written. The notice
+   * of a derived key stays, as in the preview.
+   */
+  async markExistingRows(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    rows: readonly { row: ImportMatchRow; verdict: Extract<ImportExistingVerdict, { kind: 'skip' }> }[],
+  ): Promise<void> {
+    if (rows.length === 0) return;
+    const values = rows.map(({ row, verdict }) => ({
+      id: row.id,
+      matched_by: verdict.matched_by,
+      existing_id: verdict.existing_id,
+      errors: [...derivedIssues(row.issues), verdict.issue],
     }));
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "action" = 'skip', "status" = 'warning', "matched_by" = v.matched_by,
+            "existing_id" = v.existing_id, "errors" = v.errors, "updated_at" = now()
+        FROM jsonb_to_recordset(${jsonb(values)}) AS v(id bigint, matched_by text, existing_id int, errors jsonb)
+        WHERE s."id" = v.id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+    );
+  }
+
+  /** Stores the group of each row (`group_key`). */
+  async saveGroupKeys(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    entries: readonly { row_id: number; group_key: string }[],
+  ): Promise<void> {
+    if (entries.length === 0) return;
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s SET "group_key" = v.group_key
+        FROM unnest(${entries.map((e) => BigInt(e.row_id))}::bigint[], ${entries.map((e) => e.group_key)}::text[])
+          AS v(row_id, group_key)
+        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND s."table_id" = ${tableId}
+          AND ${tenantSql(store(storeId), 's')}`,
+    );
   }
 
   /** Loadable rows still ahead of the cursor of each table (progress total). */
@@ -334,8 +542,9 @@ export class ImportApplyRepository {
   }
 
   /**
-   * Loadable rows a previous job already passed (`id <= apply_cursor`), so a
-   * resumed or chained load shows its progress over the whole run.
+   * Loadable rows a previous job already passed (their group starts at or
+   * before `apply_cursor`), so a resumed or chained load shows its progress
+   * over the whole run.
    */
   async countPassed(
     db: ImportApplyDb,
@@ -346,17 +555,25 @@ export class ImportApplyRepository {
     let passed = 0;
     for (const t of tables) {
       if (!t.last_row_id) continue;
-      passed += await db.import_staging_rows.count({
-        where: tenantWhere(store(storeId), {
-          run_id: runId,
-          table_id: t.id,
-          excluded: false,
-          status: { in: LOADABLE_ROW_STATUSES },
-          id: { lte: BigInt(t.last_row_id) },
-        }),
-      });
+      const last = BigInt(t.last_row_id);
+      const [found] = await importScopedQueryRaw<{ n: number }[]>(
+        db,
+        importScopedSql`SELECT COUNT(*)::int AS n FROM "import_staging_rows" r
+          WHERE r."run_id" = ${runId} AND r."table_id" = ${t.id} AND ${tenantSql(store(storeId), 'r')}
+            AND r."excluded" = false AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[])
+            AND ${this.passedRows(storeId, runId, t.id, last)}`,
+      );
+      passed += found?.n ?? 0;
     }
     return passed;
+  }
+
+  /** `r` is of a group that starts at or before `last`: a page already wrote or left it out. */
+  private passedRows(storeId: number, runId: number, tableId: bigint, last: bigint): Prisma.Sql {
+    return Prisma.sql`(r."id" <= ${last} OR COALESCE(r."group_key" IN (
+      SELECT p."group_key" FROM "import_staging_rows" p
+      WHERE p."run_id" = ${runId} AND p."table_id" = ${tableId} AND ${tenantSql(store(storeId), 'p')}
+        AND p."id" <= ${last} AND p."group_key" IS NOT NULL), false))`;
   }
 
   /** Of `storeIds`, those of the run's organization (an organization run never leaves it). */
@@ -434,7 +651,7 @@ export class ImportApplyRepository {
     const conflict = mergeable
       ? Prisma.sql`("run_id", "entity", "entity_id") WHERE "action" IN ('created', 'updated')`
       : Prisma.sql`("run_id", "entity", "entity_id", "action")`;
-    const normalized = [item.normalized_row];
+    const normalized = item.normalized_row;
     // A `price_set` on an entity that already has its created/updated item
     // in this run merges into it (§4.2 rule 4): no second item.
     if (item.action === 'price_set' && item.entity_id !== null) {
@@ -551,12 +768,49 @@ export class ImportApplyRepository {
     }
   }
 
-  /** Marks every loadable row of a table with one error (a table that cannot load). */
+  /**
+   * Notice on rows whose record was saved without its stock (§18.1). The
+   * status stays: the row is loaded, and retrying it would create the record
+   * again.
+   */
+  async addStockNotices(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    notices: readonly ImportStockNotLoaded[],
+  ): Promise<void> {
+    if (notices.length === 0) return;
+    const issues = notices.map(({ reason, message }) =>
+      JSON.stringify([
+        {
+          code: IMPORT_STOCK_NOT_LOADED,
+          reason,
+          message: `Se guardó el producto, pero no su inventario: ${message}`,
+          severity: 'warning',
+          stage: 'apply',
+          field: STOCK_QUANTITY_FIELD,
+        },
+      ]),
+    );
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = COALESCE(s."errors", '[]'::jsonb) || v.issue::jsonb
+        FROM unnest(${notices.map((n) => BigInt(n.row_id))}::bigint[], ${issues}::text[]) AS v(row_id, issue)
+        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+    );
+  }
+
+  /**
+   * Marks the loadable rows of a table that are still ahead of its cursor with
+   * one error (a table that cannot load). The rows of its committed pages are
+   * already in the store: they keep their result and are never retried.
+   */
   async markTableRowsError(
     db: ImportApplyDb,
     storeId: number,
     runId: number,
-    tableId: bigint,
+    table: { id: bigint; last_row_id: string | null },
     error: ImportApplyRowError,
   ): Promise<number> {
     const issue = {
@@ -568,10 +822,11 @@ export class ImportApplyRepository {
     };
     return importScopedExecuteRaw(
       db,
-      importScopedSql`UPDATE "import_staging_rows"
-        SET "status" = 'error', "errors" = COALESCE("errors", '[]'::jsonb) || ${jsonb([issue])}
-        WHERE "run_id" = ${runId} AND "table_id" = ${tableId} AND "excluded" = false
-          AND "status" IN ('valid', 'warning') AND ${tenantSql(store(storeId))}`,
+      importScopedSql`UPDATE "import_staging_rows" AS r
+        SET "status" = 'error', "errors" = COALESCE(r."errors", '[]'::jsonb) || ${jsonb([issue])}
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${table.id} AND r."excluded" = false
+          AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[]) AND ${tenantSql(store(storeId), 'r')}
+          ${table.last_row_id ? Prisma.sql`AND NOT ${this.passedRows(storeId, runId, table.id, BigInt(table.last_row_id))}` : Prisma.empty}`,
     );
   }
 
@@ -580,13 +835,16 @@ export class ImportApplyRepository {
     storeId: number,
     runId: number,
     tableId: bigint,
-    data: { status?: string; cursor?: ImportApplyCursor },
+    data: { status?: string; cursor?: ImportApplyCursor; page_mark?: ImportPageMark | null },
   ): Promise<void> {
     await db.import_tables.updateMany({
       where: tenantWhere(store(storeId), { id: tableId, run_id: runId }),
       data: {
         ...(data.status ? { status: data.status } : {}),
         ...(data.cursor ? { apply_cursor: data.cursor as unknown as Prisma.InputJsonValue } : {}),
+        ...(data.page_mark !== undefined
+          ? { page_mark: (data.page_mark ?? Prisma.DbNull) as unknown as Prisma.InputJsonValue }
+          : {}),
       },
     });
   }
@@ -611,13 +869,37 @@ export class ImportApplyRepository {
     );
   }
 
-  /** Σ `apply_cursor.pages_done` of the run (the guard's `pages_done`, §13.2). */
+  /**
+   * Pages of the run that count as applied (the guard's `pages_done`, §13.2):
+   * Σ `apply_cursor.pages_done`, plus each page a best-effort writer started
+   * and did not commit (`page_mark`: it may have left records), plus one when
+   * the run only created its categories or brands (their items).
+   */
   async pagesDone(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
-    const tables = await db.import_tables.findMany({
-      where: tenantWhere(store(storeId), { run_id: runId }),
-      select: { apply_cursor: true },
+    const where = tenantWhere(store(storeId), { run_id: runId });
+    const tables = await db.import_tables.findMany({ where, select: { apply_cursor: true, page_mark: true } });
+    const pages = tables.reduce(
+      (sum, t) => sum + readApplyCursor(t.apply_cursor).pages_done + Number(readPageMark(t.page_mark) !== null),
+      0,
+    );
+    if (pages > 0) return pages;
+    return Number((await db.import_run_items.findFirst({ where, select: { id: true } })) !== null);
+  }
+
+  /** Some row failed while loading, or a table did: the run did not just find everything there. */
+  async hasLoadErrors(db: ImportApplyDb, storeId: number, runId: number): Promise<boolean> {
+    const failed = await db.import_tables.findFirst({
+      where: tenantWhere(store(storeId), { run_id: runId, status: 'failed' }),
+      select: { id: true },
     });
-    return tables.reduce((sum, t) => sum + readApplyCursor(t.apply_cursor).pages_done, 0);
+    if (failed) return true;
+    const [row] = await importScopedQueryRaw<{ id: string }[]>(
+      db,
+      importScopedSql`SELECT "id"::text AS id FROM "import_staging_rows"
+        WHERE "run_id" = ${runId} AND ${tenantSql(store(storeId))} AND "status" = 'error'
+          AND "errors" @> '[{"stage": "apply", "severity": "error"}]'::jsonb LIMIT 1`,
+    );
+    return row !== undefined;
   }
 
   /** `queued → applying` by THIS job only (entrance barrier, §3.2). */
@@ -711,7 +993,13 @@ export class ImportApplyRepository {
     to: ImportRunMoveTo,
     now: Date,
   ): Promise<boolean> {
-    const move = await this.casMove(db, run, from, to, now);
+    // The count of the rows is written with the move (§18.1). `db` may
+    // already be a transaction (a spec, a caller that opened one).
+    const inTx = (fn: (tx: ImportApplyDb) => Promise<ImportRunMove | null>): Promise<ImportRunMove | null> =>
+      '$transaction' in db && typeof db.$transaction === 'function'
+        ? (db as unknown as TransactionStarter).$transaction(fn, LOAD_END_TX)
+        : fn(db);
+    const move = await inTx((tx) => this.casMove(tx, run, from, to, now));
     if (!move) return false;
     await this.afterMove(move);
     return true;
@@ -721,7 +1009,10 @@ export class ImportApplyRepository {
    * The compare-and-set of `moveRun` WITHOUT its post-move hooks: for a
    * caller that moves inside its own transaction (the reconciler holds the
    * run row) and fires `afterMove` once it committed — the hooks read and
-   * lock the row from another connection.
+   * lock the row from another connection. `db` must be a transaction: the
+   * result of every row and `import_runs.tally` are written with the move
+   * that ends the load, and a load that goes back or is discarded with
+   * nothing written leaves none (§18.1, §18.2).
    */
   async casMove(
     db: ImportApplyDb,
@@ -764,6 +1055,8 @@ export class ImportApplyRepository {
       },
     });
     if (moved.count === 0) return null;
+    if (LOAD_ENDS.includes(to.status)) await settleRowOutcomes(db, run);
+    else if (LOAD_DROPS.includes(to.status)) await clearRowOutcomes(db, run);
     return {
       run_id: run.id,
       store_id: run.store_id,

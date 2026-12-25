@@ -1,3 +1,4 @@
+import { WorkflowVendixActionName } from '@common/workflows/contract';
 import { resolveHttpActionMap } from '../../secrets/workflow-http-map';
 
 type HttpMap = Parameters<typeof resolveHttpActionMap>[0];
@@ -37,22 +38,26 @@ function bodyEncoder(map: Record<string, unknown>): Encoder | null {
 
 /**
  * Resolves the `{{fields.*}}` / `{{instance.*}}` tokens of a
- * `vendix.http.request` map encoding each value for the place it lands in:
+ * `vendix.http.request` (or `vendix.webhook.send`) map encoding each value for the place it lands in:
  * URL component in `url`, JSON string content in a JSON `body` (form encoding
  * in a form body). A value with quotes, line breaks, `&` or `#` (a public form
  * answer, a webhook field) can neither break the request nor add keys to the
  * JSON. Headers keep the plain value (their resolver already strips line
  * breaks) and `{{secrets.*}}` stays in place for the call.
  */
-export function resolveHttpRequestMap(map: HttpMap, ctx: HttpMapContext): ResolvedHttpMap {
-  const plain = resolveHttpActionMap(map, ctx);
+export function resolveHttpRequestMap(
+  map: HttpMap,
+  ctx: HttpMapContext,
+  action: WorkflowVendixActionName = 'vendix.http.request',
+): ResolvedHttpMap {
+  const plain = resolveHttpActionMap(map, ctx, action);
   const raw = map as Record<string, unknown>;
   const encoded = (encode: Encoder) =>
     resolveHttpActionMap(map, {
       ...ctx,
       fields: encodeStrings(ctx.fields, encode),
       instance: encodeStrings(ctx.instance, encode),
-    }) as Record<string, unknown>;
+    }, action) as Record<string, unknown>;
   const out = { ...plain } as Record<string, unknown>;
   if (typeof raw.url === 'string') out.url = encoded(encodeURIComponent).url;
   const forBody = typeof raw.body === 'string' ? bodyEncoder(raw) : null;

@@ -1092,10 +1092,13 @@ export class EmployeesBulkService {
               }
             }
 
-            let provisionedNow: Pick<
+            type ProvisionedNow = Pick<
               RowAccessWrites,
               'storeUserCreated' | 'userRoleRowIdsAdded' | 'defaultsChanged'
-            > | null = null;
+            >;
+            // `as`: it is assigned inside the transaction callback, which TS
+            // does not follow (it would narrow it to `null` below).
+            let provisionedNow = null as ProvisionedNow | null;
             await this.prisma.withoutScope().$transaction(async (tx) => {
               // Receipt mode: lock the user row first, so another provisioning
               // of the same user (which also writes `users`) cannot commit

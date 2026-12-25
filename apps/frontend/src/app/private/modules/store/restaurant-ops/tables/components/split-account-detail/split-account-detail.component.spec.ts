@@ -1,6 +1,10 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { SplitAccountDetailComponent } from './split-account-detail.component';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { PaymentReceiptService } from '../../../../payment-center/services/payment-receipt.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import type { SplitFinancialAccount, SplitResultMode } from '../../interfaces';
 import type { SplitPrimaryAction } from './split-account-view.util';
@@ -38,14 +42,16 @@ const base = (o: Partial<SplitFinancialAccount> = {}): SplitFinancialAccount => 
 describe('SplitAccountDetailComponent', () => {
   let fixture: ComponentFixture<SplitAccountDetailComponent>;
   const text = (): string =>
-    (document.body.textContent ?? '').replace(/\s+/g, ' ');
+    (document.querySelector('[role="dialog"]')?.textContent ?? '').replace(/\s+/g, ' ');
 
-  const create = (account: SplitFinancialAccount, mode: SplitResultMode | null, canInvoice = true) => {
+  const create = (account: SplitFinancialAccount, mode: SplitResultMode | null, canInvoice = true, canConfirm = true) => {
     fixture = TestBed.createComponent(SplitAccountDetailComponent);
     fixture.componentRef.setInput('account', account);
     fixture.componentRef.setInput('mode', mode);
+    fixture.componentRef.setInput('orderId', 30);
     fixture.componentRef.setInput('currency', 'COP');
     fixture.componentRef.setInput('canPay', true);
+    fixture.componentRef.setInput('canConfirm', canConfirm);
     fixture.componentRef.setInput('canInvoice', canInvoice);
     fixture.componentRef.setInput('electronicInvoicingLive', true);
     fixture.componentRef.setInput('isOpen', true);
@@ -58,6 +64,10 @@ describe('SplitAccountDetailComponent', () => {
       imports: [SplitAccountDetailComponent],
       providers: [
         provideZonelessChangeDetection(),
+        { provide: AuthFacade, useValue: { userRoles: () => [], userPermissions: () => ['store:orders:update'] } },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'warning', 'error']) },
+        { provide: PaymentReceiptService, useValue: jasmine.createSpyObj('PaymentReceiptService', ['upload', 'getLink']) },
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: number) => `$${Math.round(v)}` },
@@ -77,11 +87,12 @@ describe('SplitAccountDetailComponent', () => {
   it('items mode lists the products with variant, quantity, tax and total', () => {
     create(base(), 'items');
     expect(text()).toContain('Qué incluye');
-    expect(text()).toContain('Pizza · Grande');
+    expect(text()).toMatch(/2×\s*Pizza\s*Variante: Grande/);
+    expect(text()).toContain('Precio $1000 · Impuesto $380');
     expect(text()).toContain('Soda');
     expect(text()).not.toContain('Participación por producto');
     expect(text()).not.toContain('Monto asignado');
-    expect(document.querySelector('[data-testid="items-table"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="items-list"]')).not.toBeNull();
   });
 
   it('equal/custom mode shows the assigned amount, breakdown and share per product', () => {
@@ -94,7 +105,7 @@ describe('SplitAccountDetailComponent', () => {
     expect(text()).toContain('Participación por producto');
     expect(text()).toContain('50 %');
     expect(text()).toContain('25 %');
-    expect(document.querySelector('[data-testid="items-table"]')).toBeNull();
+    expect(document.querySelector('[data-testid="items-list"]')).toBeNull();
   });
 
   it('shows why the invoice is not available yet when the account is unpaid', () => {
@@ -123,6 +134,28 @@ describe('SplitAccountDetailComponent', () => {
     detail.actionRequested.subscribe((a) => (emitted = a));
     detail.runAction();
     expect(emitted!.kind).toBe('confirm');
+  });
+
+  it('QUI-1351: el mesero ve el pago de esa cuenta y su comprobante, sin poder confirmarlo', () => {
+    const detail = create(
+      base({
+        payment_state: 'pending',
+        reserved_amount: '3670.00',
+        available_to_pay: '0.00',
+        payments: [
+          { id: 8, amount: '3670.00', state: 'pending', payment_method_name: 'Nequi', created_at: '2026-10-03T15:30:00Z', can_confirm: true, next_action: null, has_receipt: true, receipt_uploaded_at: '2026-10-03T15:40:00Z', receipt_uploaded_by: 'Cliente' },
+        ],
+      }),
+      'items',
+      true,
+      false,
+    );
+    expect(text()).toContain('Lo confirma caja');
+    expect(text()).toContain('Subido por Cliente · 03/10/2026 10:40');
+    let emitted: SplitPrimaryAction | null = null;
+    detail.actionRequested.subscribe((a) => (emitted = a));
+    detail.runAction();
+    expect((emitted as SplitPrimaryAction | null)?.kind).not.toBe('confirm');
   });
 
   it('shows the invoice number, DIAN status and a view button when invoiced', () => {

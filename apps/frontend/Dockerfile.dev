@@ -16,4 +16,6 @@ COPY apps/frontend/ ./
 # TS2307 porque `../backend` no existiría en la imagen.
 COPY apps/backend/src/common/money-kernel/ /backend/src/common/money-kernel/
 EXPOSE 4200
-CMD ["npx", "ng", "serve", "--host", "0.0.0.0", "--poll", "5000", "--no-hmr"]
+# El enlace va en el arranque (el volumen tapa /app): postcss.config.json resuelve
+# su plugin como <raíz>/apps/frontend/scripts y aquí la raíz es /app.
+CMD ["sh", "-c", "mkdir -p apps/frontend && ln -sfn /app/scripts apps/frontend/scripts && exec npx ng serve --host 0.0.0.0 --poll 5000 --no-hmr"]

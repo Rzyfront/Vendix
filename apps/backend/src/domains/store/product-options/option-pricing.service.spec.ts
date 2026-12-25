@@ -107,7 +107,6 @@ describe('OptionPricingService.resolve', () => {
   describe('QUI-1005: «Permitir adiciones en la tienda en línea»', () => {
     it('con el flag activo la tienda en línea vende adiciones igual que hoy', async () => {
       const result = await build(true, [frutas, cubierta], true).resolve(1, 5, [11, 22], 1, {
-        scheduled: true,
         channel: 'ecommerce',
       });
       expect(result.unit_price_delta.toFixed(2)).toBe('11000.00');
@@ -117,18 +116,17 @@ describe('OptionPricingService.resolve', () => {
     it('con el flag apagado rechaza las adiciones que llegan por la tienda en línea (4xx claro)', async () => {
       const service = build(true, [frutas], false);
       const error = await service
-        .resolve(1, 5, [11], 1, { scheduled: true, channel: 'ecommerce' })
+        .resolve(1, 5, [11], 1, { channel: 'ecommerce' })
         .catch((e: unknown) => e);
       expect(error).toMatchObject({ errorCode: 'OPT_ONLINE_DISABLED' });
       expect((error as { getStatus: () => number }).getStatus()).toBe(400);
       await expect(
-        service.resolve(1, 5, [11], 1, { scheduled: false, restaurant: true, channel: 'ecommerce' }),
+        service.resolve(1, 5, [11], 1, { channel: 'ecommerce' }),
       ).rejects.toMatchObject({ errorCode: 'OPT_ONLINE_DISABLED' });
     });
 
     it('con el flag apagado el producto se vende solo aunque tenga un grupo obligatorio', async () => {
       const result = await build(true, [cubierta], false).resolve(1, 5, [], 1, {
-        scheduled: true,
         channel: 'ecommerce',
       });
       expect(result.unit_price_delta.toNumber()).toBe(0);
@@ -142,56 +140,75 @@ describe('OptionPricingService.resolve', () => {
         applicableForProduct: jest.fn().mockResolvedValue([frutas]),
       };
       const service = new OptionPricingService(productOptions as unknown as ProductOptionsService);
-      const result = await service.resolve(1, 5, [11], 1, { scheduled: true });
+      const result = await service.resolve(1, 5, [11], 1);
       expect(result.snapshots.map((x) => x.option_id)).toEqual([11]);
       expect(productOptions.isAllowedOnline).not.toHaveBeenCalled();
     });
   });
 
   it('sin ids y sin grupos deja la línea como hoy', async () => {
-    const result = await build(true, []).resolve(1, 5, undefined, 1, { scheduled: true });
+    const result = await build(true, []).resolve(1, 5, undefined, 1);
     expect(result.unit_price_delta.toNumber()).toBe(0);
     expect(result.snapshots).toEqual([]);
   });
 
   it('con el ajuste apagado ignora la línea sin ids y rechaza ids enviados', async () => {
     const service = build(false, [cubierta]);
-    expect((await service.resolve(1, 5, undefined, 1, { scheduled: true })).snapshots).toEqual([]);
-    await expect(service.resolve(1, 5, [21], 1, { scheduled: true })).rejects.toThrow();
+    expect((await service.resolve(1, 5, undefined, 1)).snapshots).toEqual([]);
+    await expect(service.resolve(1, 5, [21], 1)).rejects.toThrow();
   });
 
-  it('fuera de restaurante, una venta sin pedido programado rechaza adiciones (compuerta de T4 sin cambios)', async () => {
-    await expect(build(true, [frutas]).resolve(1, 5, [11], 1, { scheduled: false })).rejects.toMatchObject({
-      errorCode: 'OPT_REQUIRES_SCHEDULE',
-    });
-    await expect(
-      build(true, [frutas]).resolve(1, 5, [11], 1, { scheduled: false, restaurant: false }),
-    ).rejects.toMatchObject({ errorCode: 'OPT_REQUIRES_SCHEDULE' });
+  it('QUI-1277: pizza de 45.000 con dos ingredientes de 5.000 queda en 55.000, y un tercero se rechaza', async () => {
+    const ingredientes: Group = {
+      ...frutas,
+      name: 'Ingredientes',
+      options: [option(11, 'Champiñones', 5000), option(12, 'Tocineta', 5000), option(13, 'Maíz', 5000)],
+    };
+    const service = build(true, [ingredientes]);
+    const two = await service.resolve(1, 5, [11, 12], 1);
+    expect(two.unit_price_delta.add(45000).toNumber()).toBe(55000);
+    await expect(service.resolve(1, 5, [11, 12, 13], 1)).rejects.toThrow('Puedes elegir máximo 2 en Ingredientes');
+    await expect(service.resolve(1, 5, [11, 12, 13], 1, { channel: 'ecommerce' })).rejects.toThrow(
+      'Puedes elegir máximo 2 en Ingredientes',
+    );
   });
 
-  it('QUI-999 B1: en restaurante una venta para ya (sin pedido programado) acepta adiciones', async () => {
-    const result = await build(true, [frutas]).resolve(1, 5, [11], 2, { scheduled: false, restaurant: true });
-    expect(result.snapshots.map((x) => x.option_id)).toEqual([11]);
-    expect(result.unit_price_delta.toNumber()).toBe(5000);
+  it('QUI-1277: el grupo obligatorio se exige igual en la tienda en línea', async () => {
+    await expect(build(true, [cubierta]).resolve(1, 5, [], 1, { channel: 'ecommerce' })).rejects.toThrow(
+      'Elige 1 opción en Cubierta',
+    );
   });
 
-  it('en una venta sin pedido programado y sin ids vende el producto solo, aun con grupo obligatorio', async () => {
-    const result = await build(true, [cubierta]).resolve(1, 5, [], 1, { scheduled: false });
+  it('con grupo obligatorio y el campo vacío (cliente con selector) rechaza la venta', async () => {
+    await expect(build(true, [cubierta]).resolve(1, 5, [], 1)).rejects.toThrow('Elige 1 opción en Cubierta');
+  });
+
+  it('sin el campo (app móvil, Vexi, escáner) el grupo obligatorio no bloquea: se vende sin adiciones', async () => {
+    const service = build(true, [cubierta]);
+    const result = await service.resolve(1, 5, undefined, 1);
     expect(result.unit_price_delta.toNumber()).toBe(0);
     expect(result.snapshots).toEqual([]);
   });
 
-  it('un borrador sin agendamiento guarda las adiciones elegidas (se agenda al cobrarlo)', async () => {
-    const result = await build(true, [frutas]).resolve(1, 5, [11], 1, { scheduled: false, draft: true });
-    expect(result.snapshots.map((x) => x.option_id)).toEqual([11]);
+  it('QUI-1277 (despliegue): sin el campo la línea queda igual que con la lista vacía, sin adiciones ni recargo', async () => {
+    // La caja y el QR ya no mandan `option_ids` vacío (un backend anterior lo
+    // rechazaba): la ausencia tiene que valer lo mismo que «sin adiciones».
+    for (const groups of [[], [frutas, velas]]) {
+      for (const channel of [undefined, 'ecommerce' as const]) {
+        const service = build(true, groups);
+        const absent = await service.resolve(1, 5, undefined, 2, { channel });
+        const empty = await service.resolve(1, 5, [], 2, { channel });
+        expect(absent.unit_price_delta.toNumber()).toBe(0);
+        expect(absent.snapshots).toEqual([]);
+        expect(absent.unit_price_delta.toNumber()).toBe(empty.unit_price_delta.toNumber());
+        expect(absent.snapshots).toEqual(empty.snapshots);
+      }
+    }
   });
 
-  it('un borrador sin agendamiento y sin ids no exige el grupo obligatorio, igual que hoy', async () => {
-    const result = await build(true, [cubierta]).resolve(1, 5, [], 1, { scheduled: false, draft: true });
-    expect(result.snapshots).toEqual([]);
-  });
-
-  it('con grupo obligatorio y sin ids rechaza la venta', async () => {
-    await expect(build(true, [cubierta]).resolve(1, 5, [], 1, { scheduled: true })).rejects.toThrow('Elige 1 opción en Cubierta');
+  it('un pedido programado sin el campo sigue exigiendo el grupo obligatorio, como antes', async () => {
+    await expect(build(true, [cubierta]).resolve(1, 5, undefined, 1, { scheduled: true })).rejects.toThrow(
+      'Elige 1 opción en Cubierta',
+    );
   });
 });

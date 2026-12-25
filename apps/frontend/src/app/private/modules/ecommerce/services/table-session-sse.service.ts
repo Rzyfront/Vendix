@@ -8,7 +8,7 @@ import {
   untracked,
 } from '@angular/core';
 import { environment } from '../../../../../environments/environment';
-import { TableContextService } from './table-context.service';
+import { TableBill, TableContextService } from './table-context.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 
 /**
@@ -162,8 +162,15 @@ export class TableSessionSseService {
     // itself changes.
     effect(() => {
       const token = this.tableContext.tableToken();
+      // Recarga sin confirmar: se conecta cuando el servidor diga que la cuenta
+      // sigue siendo de este comensal.
+      if (token && this.tableContext.resuming()) return;
       untracked(() => {
-        if (token) {
+        // Recarga con la cuenta ya cerrada o movida: el token apunta a una mesa
+        // que ya no es de este comensal, no hay nada que escuchar.
+        const ended =
+          this.tableContext.sessionClosed() || this.tableContext.sessionMoved();
+        if (token && !ended) {
           this.connect(token);
         } else {
           this.disconnect();
@@ -291,7 +298,7 @@ export class TableSessionSseService {
         // so the "Mi cuenta" modal reflects new items without a manual
         // refetch. `guest_count` is also seedable from the snapshot.
         if (parsed.bill) {
-          this.tableContext.bill.set(parsed.bill as never);
+          this.tableContext.applyBill(parsed.bill as TableBill);
         }
         const guestCount = (parsed as { guest_count?: unknown }).guest_count;
         if (typeof guestCount === 'number') {
@@ -443,6 +450,13 @@ export class TableSessionSseService {
         return;
       }
 
+      case 'session_paid': {
+        this.tableContext.applySessionPaid();
+        // La cuenta se vuelve a leer: trae lo pagado y el saldo exactos.
+        this.billLastUpdated.set(Date.now());
+        return;
+      }
+
       case 'session_closed': {
         // The table session was settled/closed (POS cash/card, diner
         // self-checkout, or explicit close). Backend contract carries the
@@ -487,7 +501,7 @@ export class TableSessionSseService {
   private handleSessionClosed(): void {
     // Mark closed — the banner reads `sessionClosed()` to show the farewell.
     // Deliberately NO `getMyBill()` refetch: the closed bill is final.
-    this.tableContext.sessionClosed.set(true);
+    this.tableContext.applySessionClosed();
     // Stop this stream cleanly; the session is over, so we neither keep the
     // source open nor schedule a reconnect (which would re-snapshot a dead
     // session in a tight backoff loop).

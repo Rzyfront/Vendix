@@ -38,59 +38,37 @@
   <!-- Main Content Card -->
   <app-card [padding]="false" overflow="hidden">
     <!-- Table Header (Compact & Symmetric) -->
-    <div
-      class="p-2 md:px-6 md:py-4 border-b border-[var(--color-border)] flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between"
+    <app-list-search-bar
+      offset="none"
+      label="Monedas"
+      placeholder="Buscar monedas..."
+      (searchChange)="onSearchChange($event)"
+      [showOptions]="false"
     >
-      <!-- LeftSide (Title & Help) -->
-      <div class="flex-1 min-w-0">
-        <h3 class="text-lg font-semibold text-text-primary">
-          Listado de Monedas
-        </h3>
-        <p class="hidden sm:block text-xs text-text-secondary mt-0.5">
-          Gestiona las divisas disponibles en el sistema (ISO 4217)
-        </p>
+      <!-- Selector (No Label, size="sm") -->
+      <div class="w-32 md:w-48">
+        <app-selector
+          placeholder="Filtrar por estado"
+          [options]="stateOptions"
+          [formControl]="$any(filterForm.get('state'))"
+          size="sm"
+          variant="outline"
+        ></app-selector>
       </div>
 
-      <!-- RightSide (Controls) -->
-      <div
-        class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-      >
-        <!-- Search -->
-        <div class="w-full sm:w-60">
-          <app-inputsearch
-            placeholder="Buscar monedas..."
-            [debounceTime]="300"
-            (searchChange)="onSearchChange($event)"
-            size="sm"
-            fullWidth="true"
-          ></app-inputsearch>
-        </div>
-
-        <!-- Selector (No Label, size="sm") -->
-        <div class="w-full sm:w-48">
-          <app-selector
-            placeholder="Filtrar por estado"
-            [options]="stateOptions"
-            [formControl]="$any(filterForm.get('state'))"
-            size="sm"
-            variant="outline"
-          ></app-selector>
-        </div>
-
-        <!-- Actions -->
-        <div class="flex gap-2 items-center sm:ml-auto">
-          <app-button
-            variant="primary"
-            size="sm"
-            iconName="plus"
-            (clicked)="openCreateModal()"
-          >
-            <span class="hidden sm:inline">Nueva Moneda</span>
-            <span class="sm:hidden">Nuevo</span>
-          </app-button>
-        </div>
+      <!-- Actions -->
+      <div class="flex gap-2 items-center">
+        <app-button
+          variant="primary"
+          size="sm"
+          iconName="plus"
+          (clicked)="openCreateModal()"
+        >
+          <span class="hidden sm:inline">Nueva Moneda</span>
+          <span class="sm:hidden">Nuevo</span>
+        </app-button>
       </div>
-    </div>
+    </app-list-search-bar>
 
     <!-- Table Container -->
     <div class="relative min-h-[400px] p-2 md:p-4">

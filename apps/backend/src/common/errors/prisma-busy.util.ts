@@ -22,3 +22,22 @@ export function isPrismaBusyError(
     PRISMA_BUSY_CODES.has(error.code)
   );
 }
+
+/** PostgreSQL: `lock_timeout` (55P03) and `statement_timeout` (57014). */
+const POSTGRES_TIMEOUT_CODES: ReadonlySet<string> = new Set(['55P03', '57014']);
+
+/**
+ * A statement cut by a limit the caller set with `SET LOCAL`. Prisma reports it
+ * as P2010 (raw SQL) or P2039 (models) and keeps PostgreSQL's code in `meta`.
+ */
+export function isPostgresTimeoutError(
+  error: unknown,
+): error is Prisma.PrismaClientKnownRequestError {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  const meta = error.meta as
+    | { driverAdapterError?: { cause?: { originalCode?: string } } }
+    | undefined;
+  return POSTGRES_TIMEOUT_CODES.has(
+    meta?.driverAdapterError?.cause?.originalCode ?? '',
+  );
+}

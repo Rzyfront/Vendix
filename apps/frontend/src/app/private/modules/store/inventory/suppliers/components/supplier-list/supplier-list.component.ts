@@ -1,15 +1,13 @@
 import { Component, computed, input, output, signal } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 
 // Shared Components
 import {
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -30,9 +28,7 @@ import {
   selector: 'app-supplier-list',
   standalone: true,
   imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

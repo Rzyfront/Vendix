@@ -424,11 +424,13 @@ describeTwoStores(
               row_number: 1,
               action: 'update',
               existing_id: existing,
+              issues: [],
               data: { name: 'Cancha 1 techada', capacity: 4 },
             },
             {
               row_number: 2,
               action: 'create',
+              issues: [],
               data: { name: 'Cancha 2', capacity: 2 },
             },
           ],

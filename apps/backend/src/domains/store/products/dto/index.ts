@@ -867,6 +867,15 @@ export class CreateProductDto {
   @Type(() => Number)
   kds_id?: number | null;
 
+  /**
+   * QUI-1278 — «Entrega por KDS» de un producto que no se prepara. null =
+   * según la tienda (por defecto), true = Sí, false = No. Regla en
+   * `kitchen-fire/kds-delivery.util.ts`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  kds_delivery?: boolean | null;
+
   // Consultation-specific fields
   @IsOptional()
   @IsBoolean()
@@ -1536,6 +1545,15 @@ export class UpdateProductDto {
   @Type(() => Number)
   kds_id?: number | null;
 
+  /**
+   * QUI-1278 — «Entrega por KDS» de un producto que no se prepara. null =
+   * según la tienda (por defecto), true = Sí, false = No. Regla en
+   * `kitchen-fire/kds-delivery.util.ts`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  kds_delivery?: boolean | null;
+
   // Consultation-specific fields
   @IsOptional()
   @IsBoolean()
@@ -1708,6 +1726,34 @@ export class ProductQueryDto {
   @Min(1)
   category_id?: number;
 
+  /**
+   * QUI-1364 — varias categorías a la vez (`?category_ids=1,2` o repetido):
+   * productos que estén en CUALQUIERA de ellas. Con `without_category=true`
+   * suma además los que no tienen categoría (unión, no intersección).
+   * Vacío → sin filtro, igual que `ids`.
+   */
+  @IsOptional()
+  @Transform(({ obj }) => {
+    if (obj?.category_ids === undefined || obj?.category_ids === null) {
+      return undefined;
+    }
+    const parsed = (
+      Array.isArray(obj.category_ids)
+        ? obj.category_ids
+        : String(obj.category_ids).split(',')
+    )
+      .map((raw: unknown) => String(raw).trim())
+      .filter((raw: string) => raw !== '')
+      .map((raw: string) => Number(raw));
+    return parsed.length === 0 ? undefined : parsed;
+  })
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Type(() => Number)
+  category_ids?: number[];
+
   // B.1 (F-043, ADR-09): empty→undefined + `@Min(1)` paridad catálogo.
   // Conversión dentro del transform (`@Type` no corre con `@Transform`).
   @IsOptional()
@@ -1724,6 +1770,7 @@ export class ProductQueryDto {
   /**
    * Filtra a productos sin ninguna categoría asignada (`product_categories`
    * vacío). Solo `true` activa el filtro; `'false'`/ausente no lo aplican.
+   * Junto a `category_ids` se unen (esas categorías O sin categoría).
    */
   @IsOptional()
   @QueryBoolean()

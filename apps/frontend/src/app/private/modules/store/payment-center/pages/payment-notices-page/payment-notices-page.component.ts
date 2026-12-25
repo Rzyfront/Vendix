@@ -5,7 +5,7 @@ import { Router } from '@angular/router';
 import {
   CardComponent,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -73,7 +73,7 @@ export function noticeFiltersFromValues(values: FilterValues): Pick<NoticeFilter
     ResponsiveDataViewComponent,
     PaginationComponent,
     OptionsDropdownComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     EmptyStateComponent,
     NoticeLinkModalComponent,
   ],

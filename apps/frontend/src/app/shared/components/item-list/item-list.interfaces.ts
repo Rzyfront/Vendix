@@ -24,8 +24,12 @@ export interface ItemListDetailField {
   key: string;
   /** Label to display above the value */
   label: string;
+  /** Optional per-item visibility; omitted = always shown (same idea as `TableAction.show`). */
+  show?: (item: any) => boolean;
   /** Optional transform function to format the value */
   transform?: (value: any, item?: any) => string;
+  /** Optional extra classes for the value, per item (same idea as `TableColumn.cellClass`). */
+  valueClass?: (value: any, item?: any) => string;
   /** Optional display value for null/undefined (and empty strings); omitted preserves legacy fallbacks. */
   defaultValue?: string;
   /** Optional icon name to show next to the label */

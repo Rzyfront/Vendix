@@ -20,6 +20,8 @@ import type {
   WorkflowMailboxOutcome,
   WorkflowMailboxReceiver,
 } from './workflow-mailbox.types';
+import { WorkflowCommandResult } from '../engine/workflow-engine.types';
+import { isRepeatedEntry } from '../engine/workflow-entry-claims';
 
 const SYSTEM = { type: 'system' as const, id: null };
 
@@ -111,18 +113,25 @@ export class WorkflowMailboxReceiverService implements WorkflowMailboxReceiver {
 
     const raw = await delivery.openRaw();
     const mail = await this.mime.parse(raw, delivery.signal);
-    const result = await this.engine.startExternal({
-      definitionId: box.definition_id,
-      kind: 'email',
-      context: {
-        subject: mail.subject,
-        from: mail.sender,
-        from_name: displayNameOf(delivery.from_header),
-        text: mail.text.slice(0, MAILBOX_TEXT_MAX),
-      },
-      idempotencyKey: `${box.id}:${delivery.ses_message_id}`,
-      started: { mailbox_id: box.id },
-    });
+    let result: WorkflowCommandResult;
+    try {
+      result = await this.engine.startExternal({
+        definitionId: box.definition_id,
+        kind: 'email',
+        context: {
+          subject: mail.subject,
+          from: mail.sender,
+          from_name: displayNameOf(delivery.from_header),
+          text: mail.text.slice(0, MAILBOX_TEXT_MAX),
+        },
+        idempotencyKey: `${box.id}:${delivery.ses_message_id}`,
+        started: { mailbox_id: box.id },
+      });
+    } catch (e) {
+      // QUI-1258: the same sender and subject already started a request.
+      if (isRepeatedEntry(e)) return reject('ENTRY_REPEATED');
+      throw e;
+    }
 
     // The request exists from here on: record it before anything else can fail.
     await this.record(box, delivery, {

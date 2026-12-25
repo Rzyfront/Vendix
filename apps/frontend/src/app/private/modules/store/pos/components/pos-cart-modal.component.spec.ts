@@ -138,3 +138,61 @@ describe('PosCartModalComponent · editar precio (QUI-1158 pulido)', () => {
     expect(message).not.toContain('Http failure response');
   });
 });
+
+describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
+  let component: PosCartModalComponent;
+  let printTicket: jasmine.Spy;
+  let toastError: jasmine.Spy;
+  let toastWarning: jasmine.Spy;
+  let state: { items: unknown[]; linkedOrderId: number | null };
+
+  beforeEach(() => {
+    state = { items: [{ id: 'l1' }], linkedOrderId: null };
+    printTicket = jasmine.createSpy('printTicket').and.resolveTo();
+    toastError = jasmine.createSpy('error');
+    toastWarning = jasmine.createSpy('warning');
+    TestBed.configureTestingModule({
+      imports: [PosCartModalComponent],
+      providers: [
+        { provide: PosCartService, useValue: loose({ getCurrentState: () => state }) },
+        { provide: ToastService, useValue: loose({ error: toastError, warning: toastWarning }) },
+        { provide: DialogService, useValue: loose({}) },
+        {
+          provide: CurrencyFormatService,
+          useValue: loose({ loadCurrency: () => Promise.resolve(), format: (v: number) => `$${v}` }),
+        },
+        {
+          provide: AuthFacade,
+          useValue: loose({ userPermissions: signal<string[]>([]), userRoles: signal<string[]>([]) }),
+        },
+        { provide: PriceTierCacheService, useValue: loose({}) },
+        { provide: PosSaleUnitService, useValue: loose({}) },
+        { provide: PosPreCuentaPrintService, useValue: { printTicket } },
+        { provide: PosApiService, useValue: loose({}) },
+        { provide: PosScaleService, useValue: loose({}) },
+      ],
+    });
+    TestBed.overrideComponent(PosCartModalComponent, { set: { template: '' } });
+    component = TestBed.createComponent(PosCartModalComponent).componentInstance;
+  });
+
+  it('imprime el ticket del carrito actual (mismo servicio que el carrito lateral)', async () => {
+    await component.printTicket();
+    expect(printTicket).toHaveBeenCalledOnceWith(state as never);
+    expect(component.ticketPrinting()).toBeFalse();
+  });
+
+  it('carrito vacío: avisa y no imprime', async () => {
+    state.items = [];
+    await component.printTicket();
+    expect(printTicket).not.toHaveBeenCalled();
+    expect(toastWarning).toHaveBeenCalledOnceWith('Tu carrito está vacío');
+  });
+
+  it('si la impresión falla avisa y libera el botón', async () => {
+    printTicket.and.rejectWith(new Error('sin impresora'));
+    await component.printTicket();
+    expect(toastError).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
+    expect(component.ticketPrinting()).toBeFalse();
+  });
+});

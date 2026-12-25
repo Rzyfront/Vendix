@@ -11,6 +11,7 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 
 import { environment } from '../../../../../environments/environment';
+import { invalidatesAccountMappings } from '../../../utils/account-mapping-cache';
 import { FiscalActivationWizardService } from '../../../../core/services/fiscal-activation-wizard.service';
 import { FiscalWizardStepId } from '../../../../core/models/fiscal-status.model';
 import { FiscalWizardStepHost } from '../wizard-step.contract';
@@ -173,10 +174,12 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
       } else {
         try {
           const res: any = await firstValueFrom(
-            this.http.post(`${this.baseUrl()}/seed-default${storeQuery}`, {
-              force: false,
-              ...this.service.storeContext(),
-            }),
+            this.http
+              .post(`${this.baseUrl()}/seed-default${storeQuery}`, {
+                force: false,
+                ...this.service.storeContext(),
+              })
+              .pipe(invalidatesAccountMappings()),
           );
           const payload = res?.data ?? res;
           count =

@@ -237,10 +237,32 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(db.import_runs.updateMany).not.toHaveBeenCalled();
   });
 
+  it('campana de una parcial: hasta cuándo se puede continuar, en la hora de la tienda y sin prometer deshacer', async () => {
+    // 1 January in UTC is still 31 December in Bogotá.
+    const { service, dispatcher } = build({ completed_at: new Date('2026-12-25T02:00:00Z'), undo_until: new Date('2027-01-01T02:00:00Z') });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe('Se cargó una parte. Puedes continuar hasta el 31/12/2026.');
+  });
+
+  it('campana de «Guardar archivo»: dice que quedó guardado, no «0 registros»', async () => {
+    const { service, dispatcher } = build({ context: { confirm: { mode: 'save_only' } }, counters: {} });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe('Tu archivo quedó guardado. No había filas para cargar.');
+  });
+
   it('textos del fin de la carga por estado', () => {
     const c = { created: 3, updated: 0, errors: 0 };
     expect(importCompletedText(5, 'completed', c).body).toBe('Se cargaron 3 registros.');
-    expect(importCompletedText(5, 'partial', c).body).toMatch(/^La carga quedó a medias/);
+    expect(importCompletedText(5, 'completed', { created: 0, updated: 0, errors: 0 }, undefined, true).body).toBe(
+      'Tu archivo quedó guardado. No había filas para cargar.',
+    );
+    // With «Deshacer» on (O2) it offers both; without it, it never promises to undo.
+    expect(importCompletedText(5, 'partial', c, { undo: true, until: '31/12/2026' }).body).toBe(
+      'La carga quedó a medias: se cargaron 3 registros. Puedes continuar o deshacer lo cargado.',
+    );
+    expect(importCompletedText(5, 'partial', c, { undo: false, until: '31/12/2026' }).body).toBe('Se cargó una parte. Puedes continuar hasta el 31/12/2026.');
     expect(importCompletedText(5, 'cancelled', c).body).toBe('Descartaste la carga antes de escribir datos.');
     expect(importCompletedText(5, 'failed', c).body).toBe('La carga no pudo escribir ningún dato.');
   });

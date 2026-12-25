@@ -197,7 +197,7 @@ function emptyDraft(): CrmQuickReplyInput {
         } @else {
           <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cerrar</app-button>
           <app-button variant="primary" size="md" (clicked)="startNew()">
-            <app-icon name="plus" [size]="14"></app-icon>
+            <app-icon name="plus" [size]="14" slot="icon"></app-icon>
             Nueva respuesta
           </app-button>
         }

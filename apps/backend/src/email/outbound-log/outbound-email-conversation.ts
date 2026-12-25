@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
-import { normalizeEmail } from '../../common/utils/email.util';
+import { findOnlyStoreCustomer } from '../../messaging/contacts/contact-customer-resolver';
 import { maskEmail } from './outbound-email-address';
 
 const logger = new Logger('OutboundEmailConversation');
@@ -106,28 +106,19 @@ async function lateCustomerLookup(
 }
 
 /**
- * Customer of the store whose account email is `address`, or `null`. Only
- * users with the `customer` role and a membership in that store: staff and
- * other stores' customers never match.
- *
- * r2 H6: `users.email` is stored lower-cased (backfill
- * 20260707232555_backfill_user_store_invariants and `normalizeEmail` on
- * create), so the lookup is an exact match on the normalized address and
- * uses `users_email_idx`; a case-insensitive filter would scan `users`.
+ * Customer of the store whose account email is `address`, or `null` when
+ * nobody or more than one customer matches. The rule (customer role,
+ * membership in that store, not archived, any case) is the shared one of the
+ * inbox (QUI-1256): `findStoreCustomersByContact`.
  */
 export async function findStoreCustomerIdByEmail(
   prisma: GlobalPrismaService,
   storeId: number,
   address: string,
 ): Promise<number | null> {
-  const user = await prisma.users.findFirst({
-    where: {
-      email: normalizeEmail(address),
-      store_users: { some: { store_id: storeId } },
-      user_roles: { some: { roles: { name: 'customer' } } },
-    },
-    select: { id: true },
-    orderBy: { id: 'asc' },
+  const match = await findOnlyStoreCustomer(prisma, storeId, {
+    kind: 'email',
+    value: address,
   });
-  return user?.id ?? null;
+  return match.customer_id;
 }

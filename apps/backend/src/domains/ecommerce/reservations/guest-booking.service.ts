@@ -102,6 +102,8 @@ export class GuestBookingService {
         where: { id: resolved.customer_id },
         data: { phone: phone.replace(/\s+/g, '') },
       });
+      // QUI-1256: `customer.created` left before the phone was saved.
+      this.customersService.announceContactChange(storeId, resolved.customer_id);
     }
     return resolved.customer_id;
   }

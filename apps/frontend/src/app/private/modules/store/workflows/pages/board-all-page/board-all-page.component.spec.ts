@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -12,6 +12,8 @@ import {
 } from '../../interfaces/workflow-board.interfaces';
 import { WorkflowBoardApiService } from '../../services/workflow-board-api.service';
 import { WorkflowLiveService } from '../../services/workflow-live.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { HOME_PANEL_ID } from '../../../dashboard/home-panels/home-panel-memory.service';
 import { BoardAllPageComponent } from './board-all-page.component';
 
 const card = (over: Partial<BoardAllCard> = {}): BoardAllCard => ({
@@ -70,6 +72,8 @@ describe('BoardAllPageComponent', () => {
         provideHttpClientTesting(),
         provideRouter([]),
         { provide: WorkflowBoardApiService, useValue: api },
+        { provide: HOME_PANEL_ID, useValue: 'workflows_board' },
+        { provide: AuthFacade, useValue: { userStore: signal({ id: 5 }), userId: signal(1) } },
         { provide: WorkflowLiveService, useValue: { changes: () => live.asObservable() } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
       ],
@@ -128,5 +132,33 @@ describe('BoardAllPageComponent', () => {
     api.getBoard.and.returnValue(NEVER);
     await render();
     expect(text()).toContain('Cargando...');
+  });
+
+  it('keeps its filters when the Panel Principal is left and reopened', async () => {
+    await render();
+    fixture.componentInstance.onDefinition('1');
+    fixture.componentInstance.onOverdue(true);
+    await render();
+    fixture.destroy();
+    api.getBoard.calls.reset();
+    fixture = TestBed.createComponent(BoardAllPageComponent);
+    await render();
+    expect(api.getBoard.calls.allArgs()).toEqual([[{ definition_id: 1, overdue: true }]]);
+    expect(fixture.componentInstance.definition()).toBe('1');
+  });
+
+  it('vuelve a «Todos» si el flujo o la sede recordados ya no están entre las opciones', async () => {
+    await render();
+    fixture.componentInstance.onDefinition('1');
+    fixture.componentInstance.onLocation('1');
+    await render();
+    fixture.destroy();
+    api.getBoard.calls.reset();
+    api.getFilters.and.returnValue(of({ definitions: [], roles: [{ id: 2, name: 'manager' }], locations: [] }));
+    fixture = TestBed.createComponent(BoardAllPageComponent);
+    await render();
+    expect(fixture.componentInstance.definition()).toBe('all');
+    expect(fixture.componentInstance.location()).toBe('all');
+    expect(api.getBoard.calls.mostRecent().args).toEqual([{}]);
   });
 });

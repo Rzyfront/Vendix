@@ -7,7 +7,7 @@ import {
 describe('kitchen-table-note.util (QUI-898: la nota informal de la mesa llega a cocina)', () => {
   it('lee solo la nota de la última sesión de la orden', () => {
     expect(LATEST_TABLE_SESSION_NOTE_SELECT).toEqual({
-      select: { informal_notes: true },
+      select: { informal_notes: true, closed_at: true },
       orderBy: { opened_at: 'desc' },
       take: 1,
     });
@@ -24,17 +24,31 @@ describe('kitchen-table-note.util (QUI-898: la nota informal de la mesa llega a 
   it('aplana order.table_sessions a order.table_note en un ticket y en una lista', () => {
     const one: any = {
       id: 1,
-      order: { notes: 'Alergia', table_sessions: [{ informal_notes: ' Cumpleaños ' }] },
+      order: { notes: 'Alergia', table_sessions: [{ informal_notes: ' Cumpleaños ', closed_at: null }] },
     };
     projectTicketTableNotes(one);
-    expect(one.order).toEqual({ notes: 'Alergia', table_note: 'Cumpleaños' });
+    expect(one.order).toEqual({ notes: 'Alergia', table_note: 'Cumpleaños', served_in_place: true });
 
     const list: any[] = [
       { id: 2, order: { table_sessions: [] } },
-      { id: 3, order: { table_sessions: [{ informal_notes: 'Ventana' }] } },
+      { id: 3, order: { table_sessions: [{ informal_notes: 'Ventana', closed_at: new Date() }] } },
     ];
     projectTicketTableNotes(list);
-    expect(list.map((t) => t.order)).toEqual([{ table_note: null }, { table_note: 'Ventana' }]);
+    expect(list.map((t) => t.order)).toEqual([
+      { table_note: null, served_in_place: false },
+      { table_note: 'Ventana', served_in_place: false },
+    ]);
+  });
+
+  it('QUI-1366: una atención de estación activa también la entrega el mesero; cerrada, no', () => {
+    const at = (status: string): any => ({
+      order: { table_sessions: [], service_session: { status } },
+    });
+    const active = at('open');
+    const closed = at('closed');
+    projectTicketTableNotes([active, closed]);
+    expect(active.order.served_in_place).toBe(true);
+    expect(closed.order.served_in_place).toBe(false);
   });
 
   it('no toca tickets sin orden ni órdenes leídas sin la relación', () => {

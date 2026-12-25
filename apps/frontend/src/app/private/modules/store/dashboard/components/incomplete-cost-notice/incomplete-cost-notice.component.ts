@@ -10,9 +10,9 @@ export const INCOMPLETE_COST_TITLE = 'Ganancia sobreestimada';
  * profit shown is overestimated. Built on `app-dismissible-banner` so it
  * keeps the 60px resting cap on phones (full text behind "Ver más").
  *
- * The data is important but not a legal obligation: the X hides it only for
- * this browser session and there is no "don't show again". The version is
- * the notice text, so new coverage numbers show it again.
+ * QUI-1286: the X opens the shared close modal. "Remind me later" uses the
+ * notice text as version (new numbers show it again once the snooze ends);
+ * "No volver a mostrar" uses a stable version, so it is definitive.
  */
 @Component({
   selector: 'app-incomplete-cost-notice',
@@ -27,8 +27,7 @@ export const INCOMPLETE_COST_TITLE = 'Ganancia sobreestimada';
       icon="alert-triangle"
       tone="warning"
       role="status"
-      snooze="session"
-      [allowForever]="false"
+      foreverVersion=""
       closeLabel="Ocultar aviso de ganancia sobreestimada"
     />
   `,

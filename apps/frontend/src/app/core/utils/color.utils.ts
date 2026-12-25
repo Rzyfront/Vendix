@@ -219,4 +219,17 @@ export class ColorUtils {
         const darkRatio = this.contrastRatio(bgHex, dark);
         return whiteRatio >= darkRatio ? white : dark;
     }
+
+    /**
+     * Devuelve el color tal cual si ya alcanza `min` contra TODOS los fondos; si
+     * no, lo acerca a `anchor` (el texto del modo activo) en pasos pequeños y se
+     * queda con el primero que cumple: el tono más parecido al original que se lee.
+     */
+    static ensureContrast(hex: string, backgrounds: string[], min: number, anchor: string): string {
+        for (let weight = 0; weight < 1; weight += 0.05) {
+            const candidate = weight === 0 ? hex : this.mixColors(hex, anchor, weight);
+            if (backgrounds.every((bg) => this.contrastRatio(candidate, bg) >= min)) return candidate;
+        }
+        return anchor;
+    }
 }

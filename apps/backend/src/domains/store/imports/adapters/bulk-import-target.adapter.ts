@@ -884,16 +884,16 @@ export class BulkImportTargetAdapter
     if (!Array.isArray(itemOrItems)) return this.revertOne(itemOrItems);
     const items = itemOrItems;
     if (ctx?.tx) {
-      return this.revertItems(items, ctx.tx as unknown as ScopedClient);
+      return this.revertItemsInTx(items, ctx.tx as unknown as ScopedClient);
     }
     return this.prisma.$transaction(
-      (tx: ScopedClient) => this.revertItems(items, tx),
+      (tx: ScopedClient) => this.revertItemsInTx(items, tx),
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
   }
 
   /** v2 items inside `tx`; the target model always filtered by store. */
-  private async revertItems(
+  private async revertItemsInTx(
     items: ImportRunItemV2[],
     tx: ScopedClient,
   ): Promise<RevertOutcomeV2[]> {
@@ -1262,7 +1262,7 @@ export class BulkImportTargetAdapter
   }
 
   /** Client of the capture: the runner's `tx` with the run store, or scoped. */
-  private applyClient(ctx?: ApplyCtx): ScopedClient {
+  protected applyClient(ctx?: ApplyCtx): ScopedClient {
     if (!ctx?.tx) return this.scopedClient();
     return this.tenantClient(ctx.tx as unknown as ScopedClient, {
       store_id: ctx.snapshot.store_id,

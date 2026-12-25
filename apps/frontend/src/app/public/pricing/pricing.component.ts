@@ -4,6 +4,8 @@ import { Router, RouterLink } from '@angular/router';
 import { CommonModule, DOCUMENT } from '@angular/common';
 import { PublicPlansService, PublicPlan } from './services/public-plans.service';
 import { PricingCardComponent } from '../../shared/components';
+import { IconComponent } from '../../shared/components/icon/icon.component';
+import { vendixDemoUrl } from '../vendix-whatsapp';
 import {
   PricingCardPlan,
   PricingCardSelectEvent,
@@ -108,7 +110,7 @@ export function buildPricingJsonLd(
 @Component({
   selector: 'app-pricing',
   standalone: true,
-  imports: [CommonModule, RouterLink, PricingCardComponent, PlanComparisonTableComponent],
+  imports: [CommonModule, RouterLink, IconComponent, PricingCardComponent, PlanComparisonTableComponent],
   templateUrl: './pricing.component.html',
   styleUrls: ['./pricing.component.scss'],
 })
@@ -126,6 +128,7 @@ export class PricingComponent {
 
   private readonly document = inject(DOCUMENT);
   readonly validFromLabel = PRICING_VALID_FROM_LABEL;
+  readonly demoUrl = vendixDemoUrl();
   private readonly removeJsonLd = inject(DestroyRef).onDestroy(() =>
     this.document.getElementById(PRICING_JSON_LD_ID)?.remove(),
   );

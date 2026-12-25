@@ -35,6 +35,9 @@ import { kitchenMutationErrorText } from '../../../../../../restaurant-ops/kds/u
 import { announceFireResult, buildFireOrderItemsPayload } from '../../../../../../restaurant-ops/kds/utils/kitchen-fire.util';
 import {
   LineServicePhase,
+  awaitingStationLabel,
+  awaitingStationText,
+  awaitsStation,
   canDeliverLine,
   deliverHintFor,
   lineServicePhase,
@@ -285,8 +288,22 @@ export class SessionItemsPanelComponent {
     });
   }
 
+  /** QUI-1366 — la barra (u otra estación) aún no lo marca listo en su pantalla. */
+  awaitsStation(item: StationServiceLine): boolean {
+    return awaitsStation({
+      isDeliveryOnly: item.kitchen_ticket_items?.[0]?.is_delivery_only,
+      kitchenStatus: this.kitchenStatus(item),
+      physicalKitchen: this.kitchenTicketPrint.isPhysicalKitchen(),
+    });
+  }
+
+  stationNameOf(item: StationServiceLine): string | null {
+    return item.kitchen_ticket_items?.[0]?.kitchen_ticket?.kds?.name ?? null;
+  }
+
   phaseLabel(item: StationServiceLine): string {
     const phase = this.phase(item);
+    if (this.awaitsStation(item)) return awaitingStationLabel(this.stationNameOf(item));
     if (phase === 'in_kitchen' && this.kitchenStatus(item) === 'in_preparation') return 'En preparación';
     if (phase === 'to_deliver' && this.needsKitchen(item)) return 'Listo para entregar';
     return PHASE_LABEL[phase];
@@ -314,6 +331,7 @@ export class SessionItemsPanelComponent {
   }
 
   deliverHint(item: StationServiceLine): string {
+    if (this.awaitsStation(item)) return awaitingStationText(this.stationNameOf(item));
     return deliverHintFor(this.kitchenStatus(item));
   }
 

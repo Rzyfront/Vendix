@@ -51,14 +51,12 @@ const catalog = (): CascadeTargetSpec[] => [
   BANK_SPEC,
 ];
 
-/** `IMPORT_DEFERRED_KINDS` without the key the parent removes on integration. */
-const AFTER_U3_14 = Object.fromEntries(
-  Object.entries(IMPORT_DEFERRED_KINDS).filter(([key]) => key !== 'bank_statement'),
-) as Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>;
+/** Bank statements and the modules they resemble already open (O5). */
+const AFTER_U3_14: Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>> = {};
 
 const BEFORE_U3_14: Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>> = {
   ...AFTER_U3_14,
-  bank_statement: { label_key: 'imports.deferred.bank_statement', route: '/admin/accounting/bank-reconciliation', unit: 'u3-14' },
+  bank_statement: { label_key: 'imports.deferred.bank_statement', route: '/admin/accounting/bank-reconciliation', phase: 'O5' },
 };
 
 const normalizer = new TableNormalizer({ today: '2026-12-13' });

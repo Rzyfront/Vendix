@@ -262,6 +262,8 @@ export const registerCustomer = createAction(
     phone?: string;
     document_type?: string;
     document_number?: string;
+    contact_consent?: boolean;
+    smart_ads_consent?: boolean;
   }>(),
 );
 
@@ -338,6 +340,15 @@ export const markPanelUiSeen = createAction(
 export const markPanelUiSeenSuccess = createAction(
   '[Auth] Mark Panel UI Seen Success',
   props<{ config: any }>(),
+);
+
+/**
+ * QUI-1286 · Decisiones sobre banners informativos ya guardadas en la cuenta
+ * (`user_settings.config.banner_dismissals`, llave `<scope>:<bannerId>`).
+ */
+export const bannerDismissalsSynced = createAction(
+  '[Auth] Banner Dismissals Synced',
+  props<{ banner_dismissals: Record<string, unknown> }>(),
 );
 
 export const markPanelUiSeenFailure = createAction(

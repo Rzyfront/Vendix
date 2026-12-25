@@ -38,6 +38,7 @@ import {
   ImportApprovalRequiredError,
   InventoryAdjustmentsImportTarget,
   InventoryRevertRollbackError,
+  STOCK_OF_EXISTING_MESSAGE,
   type InventoryApplyRowResult,
 } from './inventory-adjustments.import-target';
 
@@ -138,7 +139,7 @@ describe('InventoryAdjustmentsImportTarget · contract', () => {
 
   it('stock is high impact (D13), exact undo, page atomicity, after products', () => {
     for (const movement of target.movements) {
-      expect(target.impact(movement)).toBe('high');
+      expect((target as { impact(m: string): string }).impact(movement)).toBe('high');
     }
     expect(target.movements).toEqual(['initial_stock', 'stock_count', 'stock_adjustment']);
     expect(target.undo).toBe('exact');
@@ -183,7 +184,18 @@ interface World {
   load(
     movement: MovementKind,
     rows: Record<string, unknown>[],
-    options?: { appliedAt?: Date; statuses?: ImportStagingRow['status'][] },
+    options?: {
+      appliedAt?: Date;
+      statuses?: ImportStagingRow['status'][];
+      /** Action the preview left on the rows (default: `create`). */
+      action?: ImportStagingRow['action'];
+      /** Target of the table the rows come from (default: stock). */
+      target?: string;
+      /** `ctx.options.movement`, as the runner hands it over. */
+      handed?: MovementKind | null;
+      /** The products were in the store before the run (default: it created them). */
+      existing?: boolean;
+    },
   ): Promise<{ results: InventoryApplyRowResult[]; items: ImportRunItem[] }>;
   revert(items: ImportRunItem[], revertPublicId?: string): ReturnType<InventoryAdjustmentsImportTarget['revert']>;
   newRevert(): Promise<string>;
@@ -227,6 +239,7 @@ async function world(
   const costing = new CostingService(prisma, prisma, operatingScope as never);
   const emitter = new EventEmitter2();
   jest.spyOn(emitter, 'emit');
+  jest.spyOn(emitter, 'emitAsync');
   const stockLevels = new StockLevelManager(
     prisma,
     new InventoryTransactionsService(prisma),
@@ -268,6 +281,14 @@ async function world(
   const all = <T>(sql: Prisma.Sql) => tx.$queryRaw<T[]>(sql);
   const one = async <T>(sql: Prisma.Sql) => (await all<T>(sql))[0];
   let revertPublicId: string | null = null;
+  /** The Products table of the run created them: their items, as the runner leaves them. */
+  const createdByRun = async (skus: string[]): Promise<void> => {
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, entity, entity_id, action)
+      SELECT ${run.id}, ${store.store_id}, ${store.organization_id}, ${run.table_id}, 'products', p.id, 'created'
+      FROM products p WHERE p.store_id = ${store.store_id} AND p.sku = ANY(${skus}::text[])
+        AND NOT EXISTS (SELECT 1 FROM import_run_items i WHERE i.run_id = ${run.id} AND i.entity = 'products' AND i.entity_id = p.id)`);
+  };
 
   const w: World = {
     h,
@@ -313,16 +334,17 @@ async function world(
       })) as number,
     load: async (movement, rows, opts = {}) => {
       await tx.$executeRaw(
-        Prisma.sql`UPDATE import_tables SET movement = ${movement}, target_key = 'inventory_adjustments'
+        Prisma.sql`UPDATE import_tables SET movement = ${movement}, target_key = ${opts.target ?? 'inventory_adjustments'}
           WHERE id = ${run.table_id} AND store_id = ${store.store_id}`,
       );
+      if (!opts.existing) await createdByRun(rows.map((data) => String(data.sku ?? '')));
       const staging: ImportStagingRow[] = rows.map((data, i) => ({
         id: 1000 + seq * 10 + i,
         table_id: String(run.table_id),
         row_ref: `1:s1:${i + 2}`,
         row_number: i + 2,
         data,
-        action: 'create',
+        action: opts.action ?? 'create',
         status: opts.statuses?.[i] ?? 'valid',
         issues:
           opts.statuses?.[i] === 'error'
@@ -343,6 +365,7 @@ async function world(
             permissions: [],
             request_id: `import-${run.public_id}`,
           },
+          ...('handed' in opts ? { options: { movement: opts.handed } } : {}),
         }),
       );
       // Persist items and effects as the runner (u2-05) does.
@@ -481,7 +504,84 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         ]),
       );
       // Nothing announced before the commit.
-      expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+      expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+    });
+  });
+
+  it('initial_stock of a product that already existed, at zero or with stock: 0 adjustments, preview and load say stock_of_existing', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [zero, full, untracked] = [`Z-${uid()}`, `F-${uid()}`, `U-${uid()}`];
+      const ids = [await w.product({ sku: zero }), await w.product({ sku: full }), await w.product({ sku: untracked, track_inventory: false })];
+      await w.stock(ids[1], 7, 10);
+      const data = [
+        { sku: zero, quantity: 5, unit_cost: 9 },
+        { sku: ` ${full.toLowerCase()} `, quantity: 7 },
+        { sku: untracked, quantity: 'no es un número' },
+      ];
+      const staging = data.map((values, i) => ({
+        id: i + 1, table_id: String(w.run.table_id), row_ref: `1:s1:${i + 2}`, row_number: i + 2,
+        data: values, action: 'create', status: 'valid', issues: [],
+      })) as unknown as ImportStagingRow[];
+      const preview = await w.as(() =>
+        w.target.validateRows(staging, { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'initial_stock' }),
+      );
+      expect(preview.map((v) => [v.action, v.status, v.existing_id, v.issues.map((x) => x.code)])).toEqual(
+        ids.map((id) => ['skip', 'warning', id, ['stock_of_existing']]),
+      );
+      expect(preview[0].issues[0].message).toBe(STOCK_OF_EXISTING_MESSAGE);
+
+      const { results } = await w.load('initial_stock', data, { existing: true });
+      expect(results.map((r) => [r.status, r.existing?.existing_id])).toEqual(ids.map((id) => ['skipped', id]));
+      const written = await w.one<{ n: number }>(
+        Prisma.sql`SELECT count(*)::int AS n FROM inventory_adjustments WHERE product_id = ANY(${ids}::int[])`,
+      );
+      expect(written.n).toBe(0);
+      expect(num((await stockOf(w, ids[1])).quantity_on_hand)).toBe(7);
+    });
+  });
+
+  it('initial_stock of a product another run created is not of this one: nothing is written', async () => {
+    await withTwoStores(async (h) => {
+      const before = await world(h);
+      const sku = `SKU-${uid()}`;
+      const productId = await before.product({ sku });
+      await before.load('initial_stock', [{ sku, quantity: 4 }]);
+      const w = await world(h);
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 9 }], { existing: true });
+      expect(results).toEqual([expect.objectContaining({ status: 'skipped', existing: expect.objectContaining({ existing_id: productId }) })]);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(4);
+    });
+  });
+
+  it('a row the preview left out: a count is compared again with the stock of now, an initial stock stays out', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [counted, initial] = [`SKU-${uid()}`, `SKU-${uid()}`];
+      const productId = await w.product({ sku: counted });
+      const other = await w.product({ sku: initial });
+      await w.stock(productId, 4, 10);
+      // It was 6 in the preview, equal to the count, and two were sold since.
+      expect((await w.load('stock_count', [{ sku: counted, quantity: 6 }], { action: 'skip' })).results).toEqual([
+        expect.objectContaining({ status: 'created', movement: 'stock_count' }),
+      ]);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(6);
+      expect((await w.load('initial_stock', [{ sku: initial, quantity: 6 }], { action: 'skip' })).results).toEqual([{ row_id: expect.anything(), status: 'skipped' }]);
+      expect(num((await w.one<{ n: number }>(Prisma.sql`SELECT COUNT(*)::int AS n FROM inventory_adjustments WHERE product_id = ${other}`)).n)).toBe(0);
+    });
+  });
+
+  it('stock the run already gave to its product: the same quantity adds nothing, another one is an error and never a count', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      const productId = await w.product({ sku });
+      await w.load('initial_stock', [{ sku, quantity: 4 }]);
+      expect((await w.load('initial_stock', [{ sku, quantity: 4 }])).results).toEqual([{ row_id: expect.anything(), status: 'skipped' }]);
+      expect((await w.load('initial_stock', [{ sku, quantity: 9 }])).results).toEqual([
+        expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'stock_already_loaded' }) }),
+      ]);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(4);
     });
   });
 
@@ -512,7 +612,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       };
       await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 1 });
       await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 0 });
-      const adjusted = (w.emitter.emit as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
+      const adjusted = (w.emitter.emitAsync as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
       expect(adjusted).toHaveLength(1);
       // Same cost_amount, quantity_change, type and store as the original emission.
       expect(adjusted[0][1]).toEqual({
@@ -547,7 +647,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         Prisma.sql`UPDATE import_run_effects SET ref_status = 'emit_pending' WHERE item_id = ${items[0].id} AND kind = 'accounting_entry'`,
       );
       await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 1 });
-      const adjusted = (w.emitter.emit as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
+      const adjusted = (w.emitter.emitAsync as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
       expect(adjusted).toHaveLength(2);
       // Byte-identical payload: the listener books `source_type = inventory.adjusted`
       // with `source_id = adjustment_id`, and auto-entry dedups on that pair.
@@ -582,7 +682,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
           user_id: w.store.user_id,
         }),
       );
-      expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+      expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
     });
   });
 
@@ -627,6 +727,34 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         ['error', 'negative_stock'],
       ]);
       expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(2);
+    });
+  });
+
+  it('rows a Products table derives use the movement the runner hands over, never the one of that table', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [derivedSku, ownSku] = [`SKU-${uid()}`, `SKU-${uid()}`];
+      const derivedId = await w.product({ sku: derivedSku });
+      const ownId = await w.product({ sku: ownSku });
+      await w.stock(ownId, 5, 10);
+      const initial = await w.load('create' as MovementKind, [{ sku: derivedSku, quantity: 7 }], {
+        target: 'products',
+        handed: 'initial_stock',
+      });
+      expect(initial.results).toEqual([expect.objectContaining({ status: 'created', movement: 'initial_stock' })]);
+      expect(num((await stockOf(w, derivedId)).quantity_on_hand)).toBe(7);
+
+      // Fail closed without it, even when the products table carries one of stock.
+      for (const handed of [undefined, null, 'create' as MovementKind]) {
+        const closed = await w.load('stock_count', [{ sku: ownSku, quantity: 9 }], { target: 'products', handed });
+        expect(closed.results[0].error?.code).toBe('invalid_movement');
+      }
+      expect(num((await stockOf(w, ownId)).quantity_on_hand)).toBe(5);
+
+      // A stock table keeps reading its own, whatever the context says.
+      const own = await w.load('stock_count', [{ sku: ownSku, quantity: 3 }], { handed: 'stock_adjustment' });
+      expect(own.results).toEqual([expect.objectContaining({ status: 'created', movement: 'stock_count' })]);
+      expect(num((await stockOf(w, ownId)).quantity_on_hand)).toBe(3);
     });
   });
 
@@ -682,7 +810,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
           user_id: w.store.user_id,
         }),
       );
-      (w.emitter.emit as jest.Mock).mockClear();
+      (w.emitter.emitAsync as jest.Mock).mockClear();
       const revertId = await w.newRevert();
       const [outcome] = await w.revert(items, revertId);
 
@@ -726,7 +854,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       // The run's layer went down by the loaded quantity.
       expect((await layersOf(w, productId)).map((l) => num(l.quantity_remaining))).toEqual([0]);
       // No accounting event for the compensation (no 5295 line).
-      expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+      expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
       // Effects compensated; a second undo is already_reverted.
       const effects = await effectsOf(w, items[0].id);
       expect(effects.filter((e) => e.kind !== 'accounting_entry').every((e) => e.compensated_by_ref_id === outcome.compensation?.ref_id)).toBe(true);
@@ -1396,23 +1524,23 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       });
     });
 
-    it('initial_stock over existing stock 12 is written as count_variance without fallback and passes the gate', async () => {
+    it('initial_stock over a product of the store asks for no approval and writes nothing (§18.4.2)', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
-        const gateInput = await governed(w);
+        await governed(w);
         const sku = `SKU-${uid()}`;
         const productId = await w.product({ sku });
         await w.stock(productId, 12, 10);
-        const error = await ask(w, [stagingRow(w, { sku, quantity: 20 })], 'initial_stock');
-        expect(error).toEqual(expect.objectContaining({ status: 'pending', required: 1 }));
-        await decide(w, (await gatesOf(w, productId))[0].id, 'approved');
-        const { results } = await w.load('initial_stock', [{ sku, quantity: 20 }]);
+        expect(await ask(w, [stagingRow(w, { sku, quantity: 20 })], 'initial_stock')).toEqual(expect.objectContaining({ required: 0 }));
+        expect(await gatesOf(w, productId)).toHaveLength(0);
+        const { results } = await w.load('initial_stock', [{ sku, quantity: 20 }], { existing: true });
         expect(results).toEqual([
-          expect.objectContaining({ status: 'created', movement: 'stock_count', adjustment_type: 'count_variance' }),
+          expect.objectContaining({
+            status: 'skipped',
+            existing: { matched_by: 'sku', existing_id: productId, issue: expect.objectContaining({ code: 'stock_of_existing' }) },
+          }),
         ]);
-        expect(results[0].warnings?.[0]).toMatch(/diferencia de conteo/);
-        expect(gateInput.mock.calls[0][0]).toEqual(expect.objectContaining({ type: 'count_variance' }));
-        expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(20);
+        expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(12);
       });
     });
 
@@ -1450,11 +1578,11 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         expect(request.mock.calls[0][1]).toEqual({ retry_by_requester: true });
 
         await decide(w, (await gatesOf(w, productId))[0].id, 'approved');
-        (w.emitter.emit as jest.Mock).mockClear();
+        (w.emitter.emitAsync as jest.Mock).mockClear();
         const [outcome] = await w.revert(items, revertId);
         expect(outcome.status).toBe('reverted');
         expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(0);
-        expect(w.emitter.emit).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+        expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
       });
     });
   });

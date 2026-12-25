@@ -366,3 +366,133 @@ describe('PqrEmailService — bandeja (QUI-1198)', () => {
     });
   });
 });
+
+// QUI-1271: the store's team wrote to Vendix from its panel, so Vendix answers.
+describe('PqrEmailService — solicitud del panel de tienda dirigida a Vendix (QUI-1271)', () => {
+  const VENDIX = 'admin@vendix.online';
+  const REQUESTER = 'equipo@tienda.co';
+  const VENDIX_SENDER = { name: 'Equipo Vendix', email: VENDIX };
+
+  function build(source_channel = 'store_panel') {
+    const email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
+    const prisma = {
+      stores: {
+        findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Uno', organization_id: 3 }),
+      },
+      users: { findFirst: jest.fn().mockResolvedValue({ email: 'dueno@tienda.co' }) },
+      support_tickets: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 31,
+          title: 'Cobro doble',
+          store_id: 7,
+          organization_id: 3,
+          source_channel,
+          requester_email: REQUESTER,
+          requester_first_name: 'Ana',
+          requester_last_name: null,
+        }),
+      },
+    };
+    const customerFlows = {
+      send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }),
+    };
+    // The store switched its «Nueva PQR» email off: Vendix still gets it.
+    const flowPolicy = { resolveFlow: jest.fn().mockResolvedValue({ email_enabled: false }) };
+    const service = new PqrEmailService(
+      email as never,
+      prisma as never,
+      customerFlows as never,
+      flowPolicy as never,
+    );
+    return { service, email, customerFlows, flowPolicy };
+  }
+
+  const response = (actor: 'store' | 'platform', comment_content = 'Ya lo revisamos') => ({
+    ticket_id: 31,
+    ticket_number: 'PQR-31',
+    description: '',
+    comment_content,
+    author_name: 'Laura Ruiz',
+    actor,
+    requester_email: REQUESTER,
+    requester_name: 'Ana',
+  });
+
+  it('aviso inicial al buzón de Vendix y acuse firmado por Vendix', async () => {
+    const { service, email, customerFlows, flowPolicy } = build();
+    await service.handlePqrCreated({
+      ticket: {
+        id: 31,
+        ticket_number: 'PQR-31',
+        title: 'Cobro doble',
+        description: 'Me cobraron dos veces',
+        category: 'CLAIM',
+        organization_id: 3,
+        store_id: 7,
+        source_channel: 'store_panel',
+      },
+      contact: { name: 'Ana', email: REQUESTER, pqr_type: 'CLAIM' },
+      ip: '1.1.1.1',
+    });
+    const [notice, ack] = email.sendEmail.mock.calls;
+    expect(notice[0]).toBe(VENDIX);
+    expect(notice[1]).toContain('Tienda Uno');
+    expect(ack[0]).toBe(REQUESTER);
+    expect(ack[3]).toContain('— Equipo Vendix');
+    expect(ack[3]).not.toContain('Tienda Uno');
+    expect(ack[4]).toEqual(VENDIX_SENDER);
+    expect(ack[5]).toEqual({ outbound_log: null });
+    expect(customerFlows.send).not.toHaveBeenCalled();
+    expect(flowPolicy.resolveFlow).not.toHaveBeenCalled();
+  });
+
+  it('respuesta y cierre de Vendix: firma y Reply-To de Vendix, sin plantilla de la tienda', async () => {
+    const { service, email, customerFlows } = build();
+    await service.handlePqrResponseSent(response('platform'));
+    await service.handlePqrStatusChanged({
+      ticket_id: 31,
+      ticket_number: 'PQR-31',
+      description: '',
+      old_status: 'OPEN' as never,
+      new_status: 'CLOSED' as never,
+    });
+    expect(email.sendEmail).toHaveBeenCalledTimes(2);
+    for (const [to, , , text, sender, log] of email.sendEmail.mock.calls) {
+      expect(to).toBe(REQUESTER);
+      expect(text).toContain('— Equipo Vendix');
+      expect(sender).toEqual(VENDIX_SENDER);
+      expect(log).toEqual({ outbound_log: null });
+    }
+    expect(customerFlows.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['store_panel', 'platform'],
+    ['store_panel', 'store'],
+    ['storefront', 'store'],
+  ] as const)('cierre sin resumen (%s, %s): no sale un correo de respuesta vacío', async (channel, actor) => {
+    const { service, email, customerFlows } = build(channel);
+    await service.handlePqrResponseSent(response(actor, '  '));
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    expect(customerFlows.send).not.toHaveBeenCalled();
+  });
+
+  it('réplica de la tienda: va a Vendix y no vuelve al solicitante', async () => {
+    const { service, email } = build();
+    await service.handlePqrResponseSent(response('store', 'Adjunto más datos'));
+    expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    const [to, , , text, sender] = email.sendEmail.mock.calls[0];
+    expect(to).toBe(VENDIX);
+    expect(text).toContain('Adjunto más datos');
+    expect(sender.email).toBe(REQUESTER);
+  });
+
+  it('la de un cliente final la sigue firmando la tienda', async () => {
+    const { service, email } = build('storefront');
+    await service.handlePqrResponseSent(response('store'));
+    const [to, , , text, sender] = email.sendEmail.mock.calls[0];
+    expect(to).toBe(REQUESTER);
+    expect(text).toContain('— Equipo de Tienda Uno');
+    expect(sender).toEqual({ name: 'Tienda Uno', email: 'dueno@tienda.co' });
+  });
+});

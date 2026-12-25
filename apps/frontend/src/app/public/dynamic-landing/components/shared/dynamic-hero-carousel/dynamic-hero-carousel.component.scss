@@ -101,7 +101,7 @@
   display: inline-block;
   padding: 1rem 2.5rem;
   background: var(--color-primary);
-  color: white;
+  color: var(--color-text-on-primary);
   text-decoration: none;
   border-radius: var(--radius-lg);
   font-weight: 600;
@@ -113,6 +113,7 @@
 
   &:hover {
     background: var(--color-secondary);
+    color: var(--color-text-on-secondary);
     transform: translateY(-2px);
     box-shadow: var(--shadow-xl);
   }

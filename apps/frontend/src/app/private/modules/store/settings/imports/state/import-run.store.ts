@@ -3,7 +3,13 @@ import { Router } from '@angular/router';
 import { Subscription, firstValueFrom } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import { IMPORT_LIMITS } from '../../../../../../shared/constants/import-decisions';
+import {
+  IMPORT_LIMITS,
+  IMPORT_SCOPE_REJECTIONS,
+  importFormatEnabled,
+  importFormatOffMessage,
+  importMovementEnabled,
+} from '../../../../../../shared/constants/import-decisions';
 import {
   type ImportFormatClass,
   type ImportProgressEvent,
@@ -12,10 +18,12 @@ import {
   type ImportTargetKey,
   type MovementKind,
   isImportMovementKind,
+  importTargetEnabled,
   isImportTargetKey,
 } from '../../../../../../shared/constants/imports-contract';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { IMPORT_FILE_ERROR_COPY, IMPORT_UPLOAD_COPY, IMPORT_COMMON_COPY } from '../constants/copy/common';
+import { IMPORT_REVIEW_COPY } from '../constants/copy/review';
 import { IMPORTS_BASE_ROUTE, isValidImportReturn } from '../constants/import-return';
 import { ImportRunApi, importFileExtension } from '../services/import-run.api';
 import { ImportProgressSse } from '../services/import-progress.sse';
@@ -77,6 +85,14 @@ const maxBytesOf = (format: ImportFormatClass): number => {
 
 const megabytes = (bytes: number): string => `${Math.round(bytes / (1024 * 1024))} MB`;
 
+/** What the server says when the scope refuses a file (format off, text without columns); else the generic text. */
+const uploadErrorText = (error: unknown): string => {
+  const { details, devMessage } = parseApiError(error);
+  const reason: unknown = details?.reason;
+  const refused = IMPORT_SCOPE_REJECTIONS.some((rejection) => rejection === reason);
+  return refused && devMessage ? devMessage : IMPORT_UPLOAD_COPY.uploadFailed;
+};
+
 /** A source with something the person must see before analyzing (§14.4). */
 export const importSourceHasNotice = (source: ImportSourceView): boolean =>
   !!source.error || !!source.duplicate_of || !!source.row_limit;
@@ -90,7 +106,7 @@ export const IMPORT_SSE_FAILURES_BEFORE_NOTICE = 3;
 /**
  * State of the import open in this tab (ODD §14.11): the server view, the
  * files being uploaded, progress over SSE with polling as backup and the
- * shared actions (analyze, split, discard, remove the hint). Provided by the
+ * shared actions (analyze, discard, remove the hint). Provided by the
  * imports shell, so it survives the `new` → `:public_id` replace and the
  * screens only read signals.
  */
@@ -107,7 +123,7 @@ export class ImportRunStore {
   private readonly progressSig = signal<ImportProgressEvent | null>(null);
   private readonly connectionLostSig = signal(false);
   private readonly autoStartingSig = signal(false);
-  private readonly busySig = signal<'create' | 'analyze' | 'split' | 'discard' | 'hint' | null>(null);
+  private readonly busySig = signal<'create' | 'analyze' | 'discard' | 'hint' | null>(null);
   private readonly entrySig = signal<{
     context: ImportTargetKey | null;
     movement: MovementKind | null;
@@ -130,6 +146,8 @@ export class ImportRunStore {
   readonly busy = this.busySig.asReadonly();
   /** The batch just stored and is about to start the analysis on its own (no primary meanwhile). */
   readonly autoStarting = this.autoStartingSig.asReadonly();
+  /** «¿Descartar esta importación?», asked from the shell or by whoever leaves it without files. */
+  readonly discardOpen = signal(false);
   /** Valid `return` of this visit (survives the replace to `:public_id`). */
   readonly returnTo = computed(() => this.entrySig().returnTo);
 
@@ -142,9 +160,13 @@ export class ImportRunStore {
 
   readonly uploading = computed(() => this.filesSig().some((file) => file.status === 'uploading'));
   readonly sourcesWithNotice = computed(() => (this.viewSig()?.sources ?? []).filter(importSourceHasNotice));
-  /** A source over 50.000 rows not split yet: the UI never analyzes it (D6). */
+  /** A source over one of the row caps: the UI never analyzes it (D6). */
   readonly rowLimitPending = computed(() => (this.viewSig()?.sources ?? []).some((source) => !!source.row_limit));
 
+  /** Changes when the import on screen is another one: what was asked before no longer applies. */
+  private visit = 0;
+  private headingFocus = false;
+  private readonly removing = new Set<number>();
   private creating: Promise<ImportRunView | null> | null = null;
   private nextFileId = 1;
   private pastedCount = 0;
@@ -166,11 +188,11 @@ export class ImportRunStore {
     });
   }
 
-  /** Reads the entry query params; invalid values are ignored. */
+  /** Reads the entry query params; invalid values and modules or movements still off are ignored. */
   setEntry(params: ImportEntryParams): void {
     this.entrySig.set({
-      context: isImportTargetKey(params.context) ? params.context : null,
-      movement: isImportMovementKind(params.movement) ? params.movement : null,
+      context: isImportTargetKey(params.context) && importTargetEnabled(params.context) ? params.context : null,
+      movement: isImportMovementKind(params.movement) && importMovementEnabled(params.movement) ? params.movement : null,
       returnTo: isValidImportReturn(params.return) ? params.return : null,
       from: typeof params.from === 'string' && params.from.length <= 40 ? params.from : null,
       conversation:
@@ -182,6 +204,8 @@ export class ImportRunStore {
 
   /** Back to an empty «Subir» (route `new`). */
   reset(): void {
+    this.visit += 1;
+    this.discardOpen.set(false);
     this.stopWatching();
     this.uploads.forEach((upload) => upload.unsubscribe());
     this.uploads.clear();
@@ -204,21 +228,33 @@ export class ImportRunStore {
     }
     this.reset();
     this.loadStateSig.set('loading');
+    const visit = this.visit;
     try {
-      this.setView(await firstValueFrom(this.api.get(publicId)));
+      const view = await firstValueFrom(this.api.get(publicId));
+      if (visit !== this.visit) return;
+      this.setView(view);
       this.loadStateSig.set('ready');
     } catch (error) {
+      if (visit !== this.visit) return;
       const status = (error as { status?: number })?.status;
       this.loadStateSig.set(status === 404 || status === 403 ? 'not_found' : 'error');
     }
   }
 
-  /** Re-reads the server view; a failure keeps the last one on screen. `true` when the server answered. */
+  /**
+   * Re-reads the server view; a failure keeps the last one on screen. `true`
+   * when the server answered. An answer of an import that is no longer open
+   * (discarded or left meanwhile), or older than what is on screen, is ignored.
+   */
   async refresh(): Promise<boolean> {
     const current = this.viewSig();
     if (!current) return false;
+    const visit = this.visit;
     try {
-      this.setView(await firstValueFrom(this.api.get(current.public_id)));
+      const view = await firstValueFrom(this.api.get(current.public_id));
+      const open = this.viewSig();
+      if (visit !== this.visit || !open || view.revision < open.revision) return true;
+      this.setView(view);
       this.loadStateSig.set('ready');
       return true;
     } catch {
@@ -266,7 +302,6 @@ export class ImportRunStore {
 
   /** «Pegar texto» → a `.txt` file of the import. */
   addText(text: string): Promise<void> {
-    // Over `freeTextMaxChars` the analysis warns and offers to split (§12.1).
     if (text.trim().length === 0) return Promise.resolve();
     this.pastedCount += 1;
     const file = new File([text], IMPORT_UPLOAD_COPY.pastedFileName(this.pastedCount), {
@@ -288,15 +323,28 @@ export class ImportRunStore {
     this.filesSig.update((list) => list.filter((file) => file.id !== fileId));
   }
 
+  /** Revision an edit of the preview left: the next one is sent with it, before the view is read again. */
+  adoptRevision(publicId: string, revision: number): void {
+    const view = this.viewSig();
+    if (view?.public_id === publicId && revision > view.revision) this.viewSig.set({ ...view, revision });
+  }
+
   /**
-   * «Quitar» / «Quitar archivo» of a stored file. When it is the only file of
-   * the import, the draft is discarded and «Subir» starts empty again, keeping
-   * the «Desde: <módulo>» hint and the `return`.
+   * «Quitar» / «Quitar archivo» of a stored file, with the revision on
+   * screen. When it is the only file of a draft nobody analyzed, the draft is
+   * discarded and «Subir» starts empty again, keeping the «Desde: <módulo>»
+   * hint and the `return`; already analyzed, it asks to discard the import.
    */
   async removeSource(sourceId: number): Promise<void> {
     const view = this.viewSig();
     if (!view) return;
     const others = view.sources.filter((source) => source.source_id !== sourceId);
+    if (others.length === 0 && view.status !== 'uploaded') {
+      this.discardOpen.set(true);
+      return;
+    }
+    if (this.removing.has(sourceId)) return;
+    this.removing.add(sourceId);
     try {
       if (others.length === 0 && view.status === 'uploaded') {
         // Read before `goToNew` resets the view: on `:public_id` the hint lives only there.
@@ -305,11 +353,21 @@ export class ImportRunStore {
         await this.goToNew(context);
         return;
       }
-      await firstValueFrom(this.api.removeSource(view.public_id, sourceId));
+      await firstValueFrom(this.api.removeSource(view.public_id, sourceId, view.revision));
       this.filesSig.update((list) => list.filter((file) => file.source_id !== sourceId));
       await this.refresh();
-    } catch {
-      this.toast.error(IMPORT_UPLOAD_COPY.removeError);
+    } catch (error) {
+      const { errorCode, devMessage } = parseApiError(error);
+      if (errorCode === 'IMPORT_RUN_REVISION_CONFLICT') {
+        await this.refresh();
+        this.toast.info(IMPORT_REVIEW_COPY.removeAfterChanges);
+      } else {
+        // A 409 says why this file cannot leave now; the rest is a failure.
+        const refused = (error as { status?: number })?.status === 409 && !!devMessage;
+        this.toast.error(refused ? devMessage : IMPORT_UPLOAD_COPY.removeError);
+      }
+    } finally {
+      this.removing.delete(sourceId);
     }
   }
 
@@ -343,31 +401,16 @@ export class ImportRunStore {
     }
   }
 
-  /** «Dividir en 2 importaciones» (§12.1): 202 and the analysis starts by itself. */
-  async split(): Promise<void> {
-    const view = this.viewSig();
-    if (!view || this.busySig()) return;
-    this.busySig.set('split');
-    try {
-      await firstValueFrom(this.api.split(view.public_id));
-      this.patchView({ status: 'analyzing', needs_input_reason: null });
-      this.filesSig.set([]);
-      void this.refresh();
-    } catch (error) {
-      if (parseApiError(error).errorCode === 'IMPORT_RUN_ROW_LIMIT') await this.refresh();
-      else this.toast.error(IMPORT_UPLOAD_COPY.splitError);
-    } finally {
-      this.busySig.set(null);
-    }
-  }
-
   /** «Descartar» confirmed: `cancel` and the closure «Descartaste esta importación». */
   async discard(): Promise<boolean> {
     const view = this.viewSig();
     if (!view || this.busySig()) return false;
     this.busySig.set('discard');
     try {
-      this.setView(await firstValueFrom(this.api.cancel(view.public_id)));
+      const cancelled = await firstValueFrom(this.api.cancel(view.public_id));
+      // Whatever was being read still says it is alive.
+      this.visit += 1;
+      this.setView(cancelled);
       this.uploads.forEach((upload) => upload.unsubscribe());
       this.uploads.clear();
       this.filesSig.set([]);
@@ -411,12 +454,21 @@ export class ImportRunStore {
   async goToNew(context: ImportTargetKey | null = this.contextHint()): Promise<void> {
     const entry = this.entrySig();
     this.reset();
+    // «Subir» is painted by another component: it takes the focus this one loses.
+    this.headingFocus = true;
     await this.router.navigate([IMPORTS_BASE_ROUTE, 'new'], {
       queryParams: {
         context: context ?? undefined,
         return: entry.returnTo ?? undefined,
       },
     });
+  }
+
+  /** `true` once, for the screen that opens after `goToNew`. */
+  takeHeadingFocus(): boolean {
+    const wanted = this.headingFocus;
+    this.headingFocus = false;
+    return wanted;
   }
 
   // ─── Internals ───────────────────────────────────────────────────────────
@@ -444,9 +496,9 @@ export class ImportRunStore {
 
     for (const file of files) {
       const format = importFormatOf(file.name);
-      const accepted_ext = IMPORT_LIMITS.acceptedExtensions.includes(importFileExtension(file.name));
+      const extension = importFileExtension(file.name);
       let error: string | null = null;
-      if (!format || !accepted_ext) error = IMPORT_FILE_ERROR_COPY.format;
+      if (!format || !importFormatEnabled(extension)) error = importFormatOffMessage(extension);
       else if (file.size === 0) error = IMPORT_FILE_ERROR_COPY.empty;
       else if (file.size > maxBytesOf(format)) error = IMPORT_FILE_ERROR_COPY.tooBig(megabytes(maxBytesOf(format)));
       else if (count >= IMPORT_LIMITS.maxFilesPerRun)
@@ -523,9 +575,9 @@ export class ImportRunStore {
               source_id: progress.source_id,
             });
         },
-        error: () => {
+        error: (error: unknown) => {
           this.uploads.delete(fileId);
-          update({ status: 'failed', error: IMPORT_UPLOAD_COPY.uploadFailed });
+          update({ status: 'failed', error: uploadErrorText(error) });
           resolve(false);
         },
         complete: () => {

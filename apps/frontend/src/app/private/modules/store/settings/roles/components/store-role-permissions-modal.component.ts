@@ -43,7 +43,11 @@ const MODULE_LABELS: Record<string, { label: string; icon: string }> = {
   customers: { label: 'Clientes', icon: 'users' },
   domains: { label: 'Dominios', icon: 'globe' },
   ecommerce: { label: 'E-commerce', icon: 'shopping-bag' },
+  // C4 fila 30 (Parte C) — grupos que se veían como clave en crudo.
+  exogenous: { label: 'Reporte anual a la DIAN (exógena)', icon: 'file-text' },
   expenses: { label: 'Gastos', icon: 'receipt' },
+  fiscal: { label: 'Operación fiscal', icon: 'landmark' },
+  ica: { label: 'Industria y comercio (ICA)', icon: 'percent' },
   inventory: { label: 'Inventario', icon: 'package' },
   invoicing: { label: 'Facturación', icon: 'file-text' },
   notifications: { label: 'Notificaciones', icon: 'bell' },
@@ -59,6 +63,7 @@ const MODULE_LABELS: Record<string, { label: string; icon: string }> = {
   taxes: { label: 'Impuestos de venta', icon: 'percent' },
   transfers: { label: 'Transferencias', icon: 'arrow-left-right' },
   users: { label: 'Usuarios', icon: 'user-cog' },
+  withholding: { label: 'Retenciones', icon: 'percent' },
   general: { label: 'General', icon: 'layout-grid' }};
 
 const ACTION_LABELS: Record<string, string> = {

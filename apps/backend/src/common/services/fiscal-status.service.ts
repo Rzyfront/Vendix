@@ -5,6 +5,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../errors';
 import {
+  resolveCiiu,
   tryResolveTenantFiscalIdentity,
   type MissingFiscalField,
 } from '@common/helpers/fiscal-identity.helper';
@@ -25,7 +26,10 @@ import {
   normalizeFiscalStatusBlock,
 } from '../interfaces/fiscal-status.interface';
 import { FiscalScopeService } from './fiscal-scope.service';
-import { deriveBalanceGroupRows } from './data/default-account-mappings.data';
+import {
+  deriveBalanceGroupRows,
+  mappingKeysForOrganization,
+} from './data/default-account-mappings.data';
 import { mappingCoverage } from '../../domains/store/accounting/account-mappings/account-mapping-plan';
 import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-type.util';
 import { isNoSalesTaxesApplicable } from './sales-tax-templates.util';
@@ -479,7 +483,7 @@ export class FiscalStatusService {
   }> {
     const organization = await client.organizations.findUnique({
       where: { id: organization_id },
-      select: { id: true, legal_name: true, tax_id: true },
+      select: { id: true, legal_name: true, tax_id: true, ciiu_code: true },
     });
     if (!organization) {
       // No organization row ⇒ the strict resolver would throw on `legal_name`,
@@ -513,8 +517,24 @@ export class FiscalStatusService {
 
     const fiscal_regime =
       typeof fiscalData?.tax_regime === 'string' ? fiscalData.tax_regime : null;
-    const ciiu =
-      typeof fiscalData?.ciiu === 'string' ? fiscalData.ciiu : null;
+    // C7d (r1 H6): el CIIU del dueño fiscal con la regla única (`resolveCiiu`):
+    // JSON `ciiu` > `ciiu_code` > columna > legado `ica.ciiu_code`.
+    const ciiuColumn =
+      fiscal_scope === 'ORGANIZATION'
+        ? organization.ciiu_code
+        : store_id
+          ? (
+              await client.stores.findUnique({
+                where: { id: store_id },
+                select: { ciiu_code: true },
+              })
+            )?.ciiu_code
+          : null;
+    const ciiu = resolveCiiu({
+      fiscal_data: fiscalData,
+      ciiu_code: ciiuColumn,
+      ica_ciiu_code: settings.ica?.ciiu_code,
+    });
     const tax_responsibilities =
       Array.isArray(fiscalData?.tax_responsibilities) &&
       fiscalData.tax_responsibilities.every(
@@ -955,6 +975,7 @@ export class FiscalStatusService {
       where: { id: organization_id },
       select: { is_platform: true },
     });
+    const is_platform = organization?.is_platform === true;
     // Balance groups (receivables, payables): members take the canonical
     // key's row exactly as `AccountMappingService.getMappingRow` does.
     const { suspense_keys } = await mappingCoverage(
@@ -974,13 +995,17 @@ export class FiscalStatusService {
             : [],
         ),
       ),
-      organization?.is_platform === true,
+      is_platform,
     );
+    // QUI-1236: the counters use the same keys the coverage requires, so rows
+    // of hidden or platform-only keys never add to them.
+    const counted_keys = new Set(mappingKeysForOrganization(is_platform));
+    const mapped_keys = mappings
+      .map((mapping) => mapping.mapping_key)
+      .filter((key) => counted_keys.has(key));
     return {
-      total: mappings.length,
-      mapped_keys: mappings.map(
-        (mapping: { mapping_key: string }) => mapping.mapping_key,
-      ),
+      total: mapped_keys.length,
+      mapped_keys,
       suspense_keys,
       complete: accounting_entity_id != null && suspense_keys.length === 0,
     };

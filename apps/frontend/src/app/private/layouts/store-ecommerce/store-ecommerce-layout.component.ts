@@ -7,8 +7,10 @@ import {
   PLATFORM_ID,
   effect,
   computed,
+  untracked,
 } from '@angular/core';
 import { CatalogService } from '../../modules/ecommerce/services/catalog.service';
+import { WhatsappDirectCheckoutComponent } from '../../modules/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
 import { canonicalStoreLinkUrl } from './store-footer-links';
 import { StoreSeoService } from '../../modules/ecommerce/services/store-seo';
 import { isPlatformBrowser, ViewportScroller } from '@angular/common';
@@ -28,16 +30,21 @@ import {
   OrderLineItemComponent,
   cartItemToLineView,
 } from '../../modules/ecommerce/components/order-line-item/order-line-item.component';
-import { CartMiniBarComponent } from '../../modules/ecommerce/components/cart-mini-bar/cart-mini-bar.component';
+import { CartBarComponent } from '../../modules/ecommerce/components/cart-bar/cart-bar.component';
+import { BottomBarClearanceDirective } from '../../modules/ecommerce/components/store-bottom-bar/bottom-bar-clearance.directive';
 import { CartPromotionsComponent } from '../../modules/ecommerce/components/cart-promotions/cart-promotions.component';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
+import { StoreScrollMemoryService } from '../../modules/ecommerce/services/store-scroll-memory.service';
 import {
   TableContextService,
   PaymentMethodView,
   PaymentTablePendingView,
 } from '../../modules/ecommerce/services/table-context.service';
 import { SearchAutocompleteComponent } from '../../modules/ecommerce/components/search-autocomplete';
+import { QuickFiltersBarComponent } from '../../modules/ecommerce/components/quick-filters-bar';
+import { quickFiltersEnabled } from '../../modules/ecommerce/utils/quick-filters.util';
+import { TableReceiptUploadComponent } from '../../modules/ecommerce/components/table-receipt-upload/table-receipt-upload.component';
 import { TableWelcomeWizardComponent } from '../../modules/ecommerce/components/table-welcome-wizard/table-welcome-wizard.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthModalComponent } from './components/auth-modal/auth-modal.component';
@@ -52,7 +59,11 @@ import { TableSessionSseService } from '../../modules/ecommerce/services/table-s
 import { parseApiError } from '../../../core/utils/parse-api-error';
 import { CurrencyPipe, CurrencyFormatService } from '../../../shared/pipes/currency';
 import { WompiCheckoutService } from '../../../core/services/wompi-checkout.service';
-import { allowsOnlineProductOptions } from '../../modules/ecommerce/utils/online-product-options.util';
+import {
+  allowsOnlineProductOptions,
+  sellsOnlineProductOptions,
+} from '../../modules/ecommerce/utils/online-product-options.util';
+import { EcommerceProductOptionsService } from '../../modules/ecommerce/services/ecommerce-product-options.service';
 
 // Footer types (matching backend interfaces)
 interface FooterStoreInfo {
@@ -115,12 +126,21 @@ interface FooterSettings {
     ModalComponent,
     CurrencyPipe,
     CartPromotionsComponent,
-    CartMiniBarComponent,
+    CartBarComponent,
+    WhatsappDirectCheckoutComponent,
+    BottomBarClearanceDirective,
     OrderLineItemComponent,
     // Appointment redesign phase 2 — in-app notifications bell for the
     // customer (reagenda aprobada/rechazada, etc.). Auth-gated in template.
     NotificationsDropdownComponent,
+    // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
+    QuickFiltersBarComponent,
+    // QUI-1351 — comprobante del pago de mesa.
+    TableReceiptUploadComponent,
   ],
+  // «Atrás» (y «Agregar a la orden» del detalle) vuelve a la misma altura de
+  // la pantalla anterior.
+  providers: [StoreScrollMemoryService],
   templateUrl: './store-ecommerce-layout.component.html',
   styleUrls: ['./store-ecommerce-layout.component.scss'],
 })
@@ -137,6 +157,8 @@ export class StoreEcommerceLayoutComponent {
 
   /** H6.6 — hotel stores show the "Reservar habitación" entry. */
   readonly is_hotel = signal(false);
+  /** QUI-1292 — «Activar filtros rápidos». Apagado: la barra no se monta. */
+  readonly quick_filters_enabled = signal(false);
 
   // Footer settings
   readonly footer_settings = signal<FooterSettings | null>(null);
@@ -179,6 +201,7 @@ export class StoreEcommerceLayoutComponent {
   private toast_service = inject(ToastService);
   private router = inject(Router);
   private viewport_scroller = inject(ViewportScroller);
+  private scroll_memory = inject(StoreScrollMemoryService);
   private destroy_ref = inject(DestroyRef);
   private store_seo = inject(StoreSeoService);
   private platform_id = inject(PLATFORM_ID);
@@ -200,6 +223,7 @@ export class StoreEcommerceLayoutComponent {
     map((user) => (user ? `${user.first_name} ${user.last_name}`.trim() : '')),
   );
   readonly user_name = toSignal(this.user_name$, { initialValue: '' });
+  private readonly product_options = inject(EcommerceProductOptionsService);
   cart_badge$ = this.cart_service.cart$.pipe(
     map((cart) => {
       const count = cart?.item_count || 0;
@@ -222,10 +246,15 @@ export class StoreEcommerceLayoutComponent {
     return this.cart_service.getMaxQuantityPerItem() ?? null;
   }
 
-  // Barra mini de carrito (móvil): URL actual alimentada por NavigationEnd.
+  // Barra única del carrito (móvil, QUI-1227 decisión 11A): URL actual
+  // alimentada por NavigationEnd. `/cart` ya NO se excluye: la página del
+  // carrito usa esta misma barra en vez de un pie propio. QUI-1319: el detalle
+  // de producto tampoco; su caja de compra pegada abajo se apoya encima de la
+  // barra (`--store-bottom-bar-height`) en vez de quedar tapada. En el detalle
+  // la barra sale siempre (carrito vacío y escritorio incluidos), para que se
+  // sepa dónde ir a pagar.
   readonly current_url = signal(this.router.url);
   private static readonly MINI_BAR_EXCLUDED_PATHS = [
-    '/cart',
     '/checkout',
     '/book',
     '/pedido',
@@ -234,16 +263,40 @@ export class StoreEcommerceLayoutComponent {
     '/fila',
     '/preconsulta',
   ];
+  private static readonly PRODUCT_DETAIL_PATH = /^\/(products|productos|catalog)\/[^/]+$/;
+  private readonly current_path = computed<string>(
+    () => this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/',
+  );
+  /** Detalle de producto de la tienda (`/products|productos|catalog/<slug>`). */
+  readonly is_product_detail = computed<boolean>(() =>
+    StoreEcommerceLayoutComponent.PRODUCT_DETAIL_PATH.test(this.current_path()),
+  );
   readonly show_cart_mini_bar = computed<boolean>(() => {
-    if ((this.cart()?.item_count ?? 0) < 2) return false;
+    // La mesa por QR usa su propia barra (sin duplicar agregados).
     if (this.table_context.isActive()) return false;
-    const path = this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/';
-    // El detalle de producto ya trae su propia barra sticky de compra.
-    if (path.startsWith('/products/')) return false;
+    const empty = (this.cart()?.item_count ?? 0) < 1;
+    // Detalle de producto: la barra del pedido sale SIEMPRE, también con el
+    // carrito vacío y en escritorio, para que se sepa dónde ir a pagar. Salvo
+    // un servicio con reserva con el carrito vacío: ahí se agenda, no se pide.
+    // Mientras el producto carga (`null`) la barra vacía espera, para no
+    // aparecer y desaparecer al abrir un servicio.
+    if (this.is_product_detail()) {
+      return !empty || this.store_ui_service.product_detail_bookable() === false;
+    }
+    // Desde el primer producto (QUI-1227).
+    if (empty) return false;
+    const path = this.current_path();
     return !StoreEcommerceLayoutComponent.MINI_BAR_EXCLUDED_PATHS.some(
       (excluded) => path === excluded || path.startsWith(excluded + '/'),
     );
   });
+  /** En escritorio la barra solo se muestra en el detalle de producto. */
+  readonly cart_bar_on_desktop = computed<boolean>(
+    () => this.show_cart_mini_bar() && this.is_product_detail(),
+  );
+
+  /** Alto de la barra fija inferior; reserva ese espacio bajo el pie. */
+  readonly bottom_bar_height = this.store_ui_service.bottom_bar_height;
 
   // Wishlist badge observable
   wishlist_badge$ = this.wishlist_service.wishlist$.pipe(
@@ -338,18 +391,32 @@ export class StoreEcommerceLayoutComponent {
   private join_toast_last_event_id = '';
 
   constructor() {
+    // QUI-1277: hasta saber si la tienda ofrece adiciones, «Agregar» abre la ficha.
+    this.product_options.markPending();
     this.catalog_service
       .getPublicConfig()
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
         next: (response) => {
           this.is_hotel.set((response.data?.industries ?? []).includes('hospitality'));
+          this.quick_filters_enabled.set(quickFiltersEnabled(response.data));
           // QUI-1005: sin adiciones en la tienda en línea, el carrito las olvida.
           if (!allowsOnlineProductOptions(response.data)) {
             this.cart_service.discardOptions();
           }
+          if (sellsOnlineProductOptions(response.data)) {
+            this.product_options
+              .loadProductIds()
+              .pipe(takeUntilDestroyed(this.destroy_ref))
+              .subscribe();
+          } else {
+            this.product_options.markNotOffered();
+          }
         },
-        error: () => this.is_hotel.set(false),
+        error: () => {
+          this.is_hotel.set(false);
+          this.quick_filters_enabled.set(false);
+        },
       });
 
     // Restore body scroll if the actions sheet is torn down mid-open.
@@ -446,42 +513,43 @@ export class StoreEcommerceLayoutComponent {
       )
       .subscribe((event) => {
         this.current_url.set(event.urlAfterRedirects);
-        if (this.shouldScrollToTopOnNavigation(event.urlAfterRedirects)) {
+        const path_changed = this.shouldScrollToTopOnNavigation(
+          event.urlAfterRedirects,
+        );
+        // Atrás/adelante a una pantalla ya visitada: vuelve a su altura.
+        const restored = this.scroll_memory.restoreOnNavigationEnd(
+          event.urlAfterRedirects,
+        );
+        if (path_changed && !restored) {
           this.scrollToTop();
         }
       });
 
-    // QR-por-mesa: hydrate persisted table context, then check ?mesa= token.
-    // Router is NOT configured with withComponentInputBinding (see
-    // reference_route_input_binding memory), so we read query params via
-    // URLSearchParams on window.location.search with is_browser guard.
-    if (this.is_browser) {
-      this.table_context_service.hydrate();
-      const params = new URLSearchParams(window.location.search);
-      const mesaToken = params.get('mesa');
-      // A fresh `?mesa=` token must OVERRIDE a stale hydrated context (a diner
-      // scanning a NEW table's QR). Guarding on `!isActive()` would keep the
-      // old table because hydrate() already made it active. Re-resolve only
-      // when the scanned token differs from the current one (idempotent).
-      if (mesaToken && mesaToken !== this.table_context_service.tableToken()) {
-        this.table_context_service
-          .resolve(mesaToken)
-          .pipe(takeUntilDestroyed(this.destroy_ref))
-          .subscribe({
-            next: () => {
-              // Resolve succeeded. If the diner already had items in their
-              // ecommerce cart before scanning the QR, prompt them to fold
-              // those items into the shared bill (plan D6: no silent data
-              // loss). Guarded by token so a fresh scan doesn't re-trigger.
-              this.maybePromptMoveCart(mesaToken);
-            },
-            error: () => {
-              // Invalid/expired token — clear any stale context.
-              this.table_context_service.clear();
-            },
-          });
+    // QR-por-mesa: el modo mesa lo decide solo la dirección (`?mesa=`). Emite
+    // únicamente cuando empieza una visita nueva (no al recargar).
+    this.table_context_service
+      .enterFromUrl()
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe(() => {
+        // If the diner already had items in their ecommerce cart before
+        // scanning the QR, prompt them to fold those items into the shared
+        // bill (plan D6: no silent data loss).
+        const token = this.table_context_service.tableToken();
+        if (token) this.maybePromptMoveCart(token);
+      });
+
+    // El link (o una recarga) puede abrirse sobre una página que en la mesa no
+    // existe: `mesaCartGuard` corre antes de que la mesa esté activa.
+    effect(() => {
+      if (
+        this.table_context_service.isActive() &&
+        ['/cart', '/checkout'].includes(this.current_path())
+      ) {
+        void untracked(() =>
+          this.router.navigate(['/cartas'], { replaceUrl: true }),
+        );
       }
-    }
+    });
 
     // D6 — "Otro comensal se unió a la mesa" toast, debounced 3s.
     // The signal updates on every `comensal_joined` or `comensal_left` event
@@ -515,6 +583,8 @@ export class StoreEcommerceLayoutComponent {
     effect(() => {
       if (!this.is_browser) return;
       if (!this.table_context_service.isOpenTab()) return;
+      if (this.table_context_service.sessionClosed()) return;
+      if (this.table_context_service.resuming()) return;
       const token = this.table_context_service.tableToken();
       if (!token) return;
       const tick = this.table_sse_service.billLastUpdated() ?? 0;
@@ -676,17 +746,60 @@ export class StoreEcommerceLayoutComponent {
     this.router.navigate(['/cart']);
   }
 
+  private checkoutSettings() {
+    return this.domain_service.getCurrentDomainConfig()?.customConfig?.ecommerce
+      ?.checkout;
+  }
+
+  /** La tienda exige cuenta para comprar. */
+  cart_bar_requires_registration(): boolean {
+    return !!this.checkoutSettings()?.require_registration;
+  }
+
+  /**
+   * «Finalizar por WhatsApp» en la barra del carrito: solo con el checkout por
+   * WhatsApp activo Y un número configurado (sin número WhatsApp no se abre).
+   */
+  cart_bar_whatsapp_enabled(): boolean {
+    const checkout = this.checkoutSettings();
+    return !!checkout?.whatsapp_checkout && !!checkout.whatsapp_number?.trim();
+  }
+
+  /** QUI-1227 · 13A: impuestos en el detalle del carrito (oculto por defecto). */
+  cart_bar_show_taxes(): boolean {
+    return this.checkoutSettings()?.show_tax_breakdown === true;
+  }
+
   /** Replica `proceedToCheckout` del carrito: login si hace falta, si no checkout. */
   onMiniBarCheckout(): void {
-    const requires_registration =
-      !!this.domain_service.getCurrentDomainConfig()?.customConfig?.ecommerce
-        ?.checkout?.require_registration;
-    if (!this.is_authenticated() && requires_registration) {
+    if (!this.is_authenticated() && this.cart_bar_requires_registration()) {
       this.store_ui_service.openLoginModal();
     } else {
       this.router.navigate(['/checkout']);
     }
   }
+
+  /**
+   * Botón de WhatsApp de la barra del carrito: pedido DIRECTO, igual que el
+   * de la página del carrito (crea la orden, copia el pedido y abre el chat).
+   * Lo atiende el `app-whatsapp-direct-checkout` registrado en
+   * `StoreUiService`: el de este layout o, en `/cart`, el de la página (r4 n2:
+   * un solo pedido directo y un solo modal de datos montados a la vez).
+   */
+  onCartBarWhatsapp(): void {
+    this.store_ui_service.startWhatsappDirect();
+  }
+
+  /**
+   * En `/cart` la página monta su propio pedido directo (también la usa el
+   * layout de reservas, que no tiene este): el layout no monta el suyo.
+   */
+  readonly on_cart_page = computed(
+    () => this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') === '/cart',
+  );
+
+  /** Pedido por WhatsApp en curso: la barra muestra carga y no repite (r4 n1). */
+  readonly cart_bar_whatsapp_busy = this.store_ui_service.whatsappDirectBusy;
 
   private previous_path: string | null = null;
 
@@ -789,6 +902,7 @@ export class StoreEcommerceLayoutComponent {
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        item.options?.option_ids,
       )
     );
   }
@@ -813,6 +927,7 @@ export class StoreEcommerceLayoutComponent {
         newQuantity,
         item.product_variant_id || undefined,
         item.price_tier?.id,
+        item.options?.option_ids,
       );
     }
   }
@@ -828,6 +943,7 @@ export class StoreEcommerceLayoutComponent {
         item.product_id,
         item.product_variant_id || undefined,
         item.price_tier?.id,
+        item.options?.option_ids,
       );
     }
   }
@@ -1003,10 +1119,16 @@ export class StoreEcommerceLayoutComponent {
       return;
     }
     // Build a single addOrder call — backend accepts an array of items.
-    const tableOrderItems = items.map((item: any) => ({
+    const tableOrderItems = (items as CartItem[]).map((item) => ({
       product_id: item.product_id,
       quantity: item.quantity,
       product_variant_id: item.product_variant_id || undefined,
+      // QUI-1277 — solo viaja con adiciones: sin ellas la línea va sin el
+      // campo y un backend que aún no lo conoce (ventana de despliegue) la
+      // acepta.
+      ...(item.options?.option_ids?.length
+        ? { option_ids: item.options.option_ids }
+        : {}),
     }));
     try {
       await firstValueFrom(
@@ -1049,9 +1171,29 @@ export class StoreEcommerceLayoutComponent {
           this.toast_service.error(parseApiError(err).userMessage);
         },
       });
+    // Al abrir se muestra lo que falta de verdad, aunque se haya perdido un aviso.
+    this.choosing_other_method.set(false);
+    this.table_context_service
+      .getMyBill()
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe({ error: () => {} });
     this.show_payment_modal.set(true);
     this.closeActionsSheet();
   }
+
+  /**
+   * QUI-1351 — el comensal se equivocó de método: vuelve a ver la lista. Solo
+   * mientras lo confirma una persona y no haya enviado un comprobante.
+   */
+  readonly choosing_other_method = signal(false);
+  readonly can_choose_other_method = computed(() => {
+    const pending = this.table_context_service.paymentPending();
+    return (
+      !!pending &&
+      this.table_context_service.manualPaymentPending() &&
+      !this.table_context_service.receiptSentFor().has(pending.payment_id)
+    );
+  });
 
   closePaymentModal(): void {
     this.show_payment_modal.set(false);
@@ -1094,7 +1236,8 @@ export class StoreEcommerceLayoutComponent {
   payWithManualMethod(method: PaymentMethodView): void {
     const token = this.table_context_service.tableToken();
     if (!token) return;
-    const amount = this.table_context_service.bill()?.grand_total;
+    // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
+    const amount = this.table_bill_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,
@@ -1103,13 +1246,14 @@ export class StoreEcommerceLayoutComponent {
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
         next: (result) => {
+          this.choosing_other_method.set(false);
           this.payment_attempt.set({
             kind: 'cash',
             pending: this.table_context_service.paymentPending(),
           });
           if (result.state === 'pending') {
             this.toast_service.success(
-              'Pago enviado, esperando confirmación del mesero',
+              'Pago enviado. Caja lo confirmará en un momento.',
             );
           }
         },
@@ -1122,7 +1266,8 @@ export class StoreEcommerceLayoutComponent {
   payWithWompi(method: PaymentMethodView): void {
     const token = this.table_context_service.tableToken();
     if (!token) return;
-    const amount = this.table_context_service.bill()?.grand_total;
+    // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
+    const amount = this.table_bill_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,
@@ -1137,6 +1282,7 @@ export class StoreEcommerceLayoutComponent {
             );
             return;
           }
+          this.choosing_other_method.set(false);
           this.payment_attempt.set({
             kind: 'wompi',
             pending: this.table_context_service.paymentPending(),

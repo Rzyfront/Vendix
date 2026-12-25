@@ -269,11 +269,13 @@ export class CheckoutController {
   }
 
   /**
-   * LEGACY — se conserva por compatibilidad con clientes que crean la orden
-   * directa por WhatsApp sin pasar por el checkout. El storefront ya NO lo
-   * usa: "Finalizar por WhatsApp" recorre `POST /ecommerce/checkout` con
-   * `channel='whatsapp'` (mismo núcleo, mismo cálculo; ver
-   * CP-tienda-checkout-whatsapp ADR-1). No añadirle nuevas capacidades.
+   * Pedido DIRECTO por WhatsApp, sin método de pago (se acuerda en el chat).
+   * Lo usa el storefront en el botón de WhatsApp del carrito, de su barra y
+   * en «Continuar por WhatsApp» del checkout. Acepta la dirección guardada
+   * elegida (`shipping_address_id`) o una nueva en línea; el servidor
+   * recalcula precios, cupón y envío (por distancia, hasta esa dirección).
+   * Pedidos con adiciones, reservas o franja programada NO pasan por aquí:
+   * siguen `POST /ecommerce/checkout` con `channel='whatsapp'`.
    */
   @OptionalAuth()
   @Post('whatsapp')

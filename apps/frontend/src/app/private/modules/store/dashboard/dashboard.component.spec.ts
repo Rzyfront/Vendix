@@ -7,6 +7,7 @@ import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { AnalyticsService, ProfitLossSummary } from '../analytics/services/analytics.service';
+import { HOME_PANEL_ID } from './home-panels/home-panel-memory.service';
 import { DashboardComponent } from './dashboard.component';
 import { StoreDashboardService } from './services/store-dashboard.service';
 
@@ -36,7 +37,8 @@ describe('DashboardComponent — inverted range (QUI-1018)', () => {
       imports: [DashboardComponent],
       providers: [
         provideRouter([]),
-        { provide: AuthFacade, useValue: { userStore$: of({ id: STORE_ID }) } },
+        { provide: AuthFacade, useValue: { userStore$: of({ id: STORE_ID }), userStore: () => ({ id: STORE_ID }), userId: () => 1 } },
+        { provide: HOME_PANEL_ID, useValue: 'summary' },
         {
           provide: AnalyticsService,
           useValue: {
@@ -136,6 +138,28 @@ describe('DashboardComponent — inverted range (QUI-1018)', () => {
     const cmp = boot();
 
     expect(cmp.selectedPreset()).toBe('today');
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('keeps the chosen period when coming back, without pinning it', () => {
+    const cmp = boot();
+    pickRange(cmp, '2026-11-01', '2026-11-30');
+    fixture.destroy();
+    getSummary.calls.reset();
+
+    expect(boot().dateRange()).toEqual(
+      jasmine.objectContaining({ preset: 'custom', start_date: '2026-11-01', end_date: '2026-11-30' }),
+    );
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it('an inverted range is not brought back: it opens on the default period', () => {
+    pickRange(boot(), '2026-11-30', '2026-11-01');
+    fixture.destroy();
+    getSummary.calls.reset();
+    toastError.calls.reset();
+
+    expect(boot().selectedPreset()).toBe('today');
     expect(toastError).not.toHaveBeenCalled();
   });
 });

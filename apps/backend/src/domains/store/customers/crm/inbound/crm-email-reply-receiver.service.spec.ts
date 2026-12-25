@@ -104,8 +104,8 @@ function setup(
     },
     store_users: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     users: {
-      findFirst: jest.fn(async ({ where }: Row) =>
-        where.email === 'nuevo-cliente@correo.co' && where.store_users.some.store_id === STORE_A ? { id: 55 } : null,
+      findMany: jest.fn(async ({ where }: Row) =>
+        where.email === 'nuevo-cliente@correo.co' && where.store_users.some.store_id === STORE_A ? [{ id: 55 }] : [],
       ),
       // r7 H1: staff of the organization that owns the mailbox's store.
       count: jest.fn(async ({ where }: Row) =>
@@ -265,6 +265,48 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
     expect(h.conversations.at(-1)).toMatchObject({ contact_address: 'invitado@correo.co', customer_id: null });
   });
 
+  describe('QUI-1256: an existing conversation without a customer', () => {
+    const waiting = (extra: Row = {}): Row => ({
+      id: 300, store_id: STORE_A, channel: 'email', contact_address: 'nuevo-cliente@correo.co', customer_id: null, assigned_user_id: null, status: 'open', closed_at: null, unread_count: 0, last_message_at: null, last_inbound_at: null, ...extra,
+    });
+
+    it('is linked when its sender is a customer now', async () => {
+      const h = setup({ sender: 'Nuevo-Cliente@Correo.co', thread_message_ids: [] });
+      h.conversations.push(waiting());
+      await h.service.receive(delivery());
+      expect(h.conversations.at(-1)).toMatchObject({ id: 300, customer_id: 55, unread_count: 1 });
+    });
+
+    it('stays as it is when a person chose its customer', async () => {
+      const h = setup({ sender: 'nuevo-cliente@correo.co', thread_message_ids: [] });
+      h.conversations.push(waiting({ customer_id: 99 }));
+      await h.service.receive(delivery());
+      expect(h.conversations.at(-1)).toMatchObject({ id: 300, customer_id: 99 });
+    });
+
+    it('is not linked by an unverified sender, nor when two customers share the email', async () => {
+      const unverified = setup({ sender: 'nuevo-cliente@correo.co', thread_message_ids: [] });
+      unverified.conversations.push(waiting());
+      await unverified.service.receive(
+        delivery({ facts: { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'PASS', dmarc_status: 'GRAY' } }),
+      );
+      expect(unverified.conversations.at(-1)).toMatchObject({ id: 300, customer_id: null });
+
+      const shared = setup({ sender: 'nuevo-cliente@correo.co', thread_message_ids: [] });
+      shared.conversations.push(waiting());
+      shared.prisma.users.findMany.mockResolvedValue([{ id: 55 }, { id: 56 }]);
+      await shared.service.receive(delivery());
+      expect(shared.conversations.at(-1)).toMatchObject({ id: 300, customer_id: null });
+    });
+
+    it('keeps the reply when the lookup fails', async () => {
+      const h = setup({ sender: 'nuevo-cliente@correo.co', thread_message_ids: [] });
+      h.conversations.push(waiting());
+      h.prisma.users.findMany.mockRejectedValue(new Error('db down'));
+      await expect(h.service.receive(delivery())).resolves.toMatchObject({ status: 'accepted', conversation_id: 300 });
+    });
+  });
+
   it('another store token never crosses: an id of store B email does not match from store A mailbox', async () => {
     const h = setup({ thread_message_ids: ['factura-b@vendix.online'] });
     await expect(h.service.receive(delivery())).resolves.toMatchObject({ conversation_id: 100 });
@@ -346,7 +388,7 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
     );
     expect(outcome).toMatchObject({ status: 'accepted' });
     expect(h.conversations.at(-1)).toMatchObject({ contact_address: 'nuevo-cliente@correo.co', customer_id: null, status: 'open' });
-    expect(h.prisma.users.findFirst).not.toHaveBeenCalled();
+    expect(h.prisma.users.findMany).not.toHaveBeenCalled();
     expect(h.messages.at(-1)).toMatchObject({ sender_verified: false });
     expect(h.prisma.store_users.updateMany).not.toHaveBeenCalled();
   });

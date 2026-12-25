@@ -1,4 +1,4 @@
-import { Component, effect, inject, input, model, output, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import type * as XLSX from 'xlsx';
 import {
@@ -17,17 +17,26 @@ import {
   SegmentMembersImportResult,
 } from '../shared/crm-segments.interface';
 import { IMPORT_IDENTIFIERS_MAX, identifiersFromRows, rowsFromText } from './segment-members.utils';
+import { SegmentAddCustomersModalComponent } from './segment-add-customers-modal.component';
 
 const PAGE_SIZE = 25;
 
 /**
- * Customers of a segment. On a manual segment the owner removes customers and
- * imports a file (emails, document numbers or phones) to add them in bulk.
+ * Customers of a segment. On a manual segment the owner removes customers,
+ * picks several from a search (QUI-1289) or imports a file (emails, document
+ * numbers or phones) to add them in bulk.
  */
 @Component({
   selector: 'app-crm-segment-members-modal',
   standalone: true,
-  imports: [ButtonComponent, CurrencyPipe, IconComponent, ModalComponent, SpinnerComponent],
+  imports: [
+    ButtonComponent,
+    CurrencyPipe,
+    IconComponent,
+    ModalComponent,
+    SegmentAddCustomersModalComponent,
+    SpinnerComponent,
+  ],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -43,7 +52,17 @@ const PAGE_SIZE = 25;
     >
       @if (isOpen()) {
         <div class="flex flex-col gap-4">
-          @if (canManage() && segment() && !segment()!.is_dynamic) {
+          @if (canAddByHand()) {
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border p-3">
+              <div class="min-w-0">
+                <p class="text-sm font-medium text-text-primary">Buscar y elegir clientes</p>
+                <p class="text-xs text-text-secondary">Busca por nombre, documento, correo o teléfono y marca varios.</p>
+              </div>
+              <app-button variant="primary" size="sm" (clicked)="addOpen.set(true)">
+                <app-icon name="user-plus" [size]="14" slot="icon"></app-icon>
+                Agregar clientes
+              </app-button>
+            </div>
             <div class="flex flex-col gap-2 rounded-2xl border border-border p-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="min-w-0">
@@ -87,14 +106,26 @@ const PAGE_SIZE = 25;
             </div>
           }
 
+          @if (canManage() && segment()?.is_dynamic) {
+            <p class="text-xs text-text-secondary" data-testid="dynamic-add-note">
+              Este segmento se arma solo con sus reglas, por eso aquí no se eligen clientes a mano. Para elegirlos
+              uno a uno, crea un segmento manual.
+            </p>
+          }
+
           @if (error()) {
             <p class="text-sm text-error">{{ error() }}</p>
           } @else if (loading() && !customers().length) {
             <div class="flex justify-center py-8"><app-spinner></app-spinner></div>
           } @else if (!customers().length) {
             <p class="py-6 text-center text-sm text-text-secondary">
-              Este segmento aún no tiene clientes. Agrégalos desde la lista de clientes («Agregar a
-              segmento»), desde su ficha, importando un archivo o pidiéndoselo a Vex.
+              @if (canAddByHand()) {
+                Este segmento aún no tiene clientes. Agrégalos con «Agregar clientes», desde la lista de
+                clientes («Agregar a segmento»), desde su ficha, importando un archivo o pidiéndoselo a Vex.
+              } @else {
+                Este segmento aún no tiene clientes. Agrégalos desde la lista de clientes («Agregar a
+                segmento»), desde su ficha, importando un archivo o pidiéndoselo a Vex.
+              }
             </p>
           } @else {
             <p class="text-sm text-text-secondary">
@@ -140,6 +171,14 @@ const PAGE_SIZE = 25;
         <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cerrar</app-button>
       </div>
     </app-modal>
+
+    <!-- After the members modal in the DOM: the later sibling modal stacks on top. -->
+    <app-crm-segment-add-customers-modal
+      [isOpen]="addOpen()"
+      (isOpenChange)="addOpen.set($event)"
+      [segment]="segment()"
+      (added)="onAdded($event)"
+    ></app-crm-segment-add-customers-modal>
   `,
 })
 export class SegmentMembersModalComponent {
@@ -161,6 +200,12 @@ export class SegmentMembersModalComponent {
   protected readonly removing = signal<number | null>(null);
   protected readonly importing = signal(false);
   protected readonly importResult = signal<SegmentMembersImportResult | null>(null);
+  protected readonly addOpen = signal(false);
+  /** Picking customers by hand only applies to manual segments (`is_dynamic: false`). */
+  protected readonly canAddByHand = computed(() => {
+    const segment = this.segment();
+    return this.canManage() && !!segment && !segment.is_dynamic;
+  });
   private request = 0;
 
   constructor() {
@@ -194,6 +239,11 @@ export class SegmentMembersModalComponent {
     } finally {
       if (request === this.request) this.loading.set(false);
     }
+  }
+
+  async onAdded(added: number): Promise<void> {
+    if (added) this.changed.emit();
+    await this.load(true);
   }
 
   async remove(customer: SegmentCustomer): Promise<void> {
