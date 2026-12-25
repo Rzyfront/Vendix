@@ -2,10 +2,29 @@
 const MAX_REPLY = 3800;
 const HIDDEN = '[oculto]';
 
+/** Un código de producto se dicta con todos sus dígitos: no es un dato personal. */
+const PRODUCT_CODE =
+  /(?:c[óo]digo(?: de barras| del? producto)?|sku|ean|referencia|ref\.?)(?: es)?\s*[:#]?\s*$/i;
+/** Plata que el modelo escribió sin «$». */
+const AMOUNT_BEFORE =
+  /(?:vend(?:iste|ieron|imos|ido)|ventas?|total(?:es)?|ingresos?|recaudaste|ganaste|impuestos|monto|valor|precio|costo|saldo)(?: (?:hoy|ayer|en total|un total de|por|de|es|son|fue|fueron))*\s*:?\s*$/i;
+const AMOUNT_AFTER = /^\s*(?:pesos|cop)\b/i;
+
+function hideNumber(match: string, offset: number, text: string): string {
+  const before = text.slice(Math.max(0, offset - 60), offset);
+  return PRODUCT_CODE.test(before) ? match : HIDDEN;
+}
+
+function hideLongNumber(match: string, offset: number, text: string): string {
+  const before = text.slice(Math.max(0, offset - 60), offset);
+  const amount = AMOUNT_BEFORE.test(before) || AMOUNT_AFTER.test(text.slice(offset + match.length));
+  return amount ? match : hideNumber(match, offset, text);
+}
+
 /**
  * Última barrera antes de que una respuesta de la IA salga por WhatsApp: nada
- * de correos, celulares, identificaciones, tarjetas, cuentas ni enlaces, aunque
- * el modelo los incluya. La plata se escribe con «$», así que no se confunde.
+ * de correos, teléfonos, identificaciones, tarjetas, cuentas ni enlaces, aunque
+ * el modelo los incluya. La plata y los códigos de producto sí pasan.
  */
 export function safeReply(text: string): string {
   const clean = text
@@ -14,15 +33,22 @@ export function safeReply(text: string): string {
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, HIDDEN)
     // Tarjeta en grupos.
     .replace(/(?<![\d$.,])\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}(?!\d)/g, HIDDEN)
-    // Celular de Colombia, con o sin indicativo.
-    .replace(/(?<![\w$.,]|\$ )(?:\+?57[ -]?)?3\d{2}[ -]?\d{3}[ -]?\d{2}[ -]?\d{2}(?![\d.,]\d|\d)/g, HIDDEN)
-    // «NIT 900.123.456-7», «cédula 1.020.304.567».
+    // Celular o fijo de Colombia, con o sin indicativo: «(300) 123 4567», «601 234 5678».
     .replace(
-      /\b(nit|rut|c\.?\s?c\.?|c[ée]dula|documento|identificaci[óo]n|pasaporte|cuenta)(\s*(?:n[úu]mero|no\.?|n[.°º]+|:|es|de ahorros|corriente))*\s*:?\s*\d[\d.\- ]{4,}\d/gi,
-      `$1 ${HIDDEN}`,
+      /(?<![\w$.,]|\$ )(?:\+?57[ .-]?)?\(?(?:3\d{2}|60[1-8])\)?[ .-]{0,3}\d{3}[ .-]?\d{2}[ .-]?\d{2}(?![\d.,]\d|\d)/g,
+      hideNumber,
+    )
+    // «NIT 900.123.456-7», «cédula del cliente: 1020304».
+    .replace(
+      /\b(nit|c[ée]dula|identificaci[óo]n|pasaporte)\b([^\d\n$]{0,40})\d[\d.\- ]{4,}\d/gi,
+      `$1$2${HIDDEN}`,
+    )
+    .replace(
+      /\b(rut|c\.?\s?c\.?|documento|cuenta)((?:\s*(?:n[úu]mero|no\.?|n[.°º]+|:|es|del? (?:cliente|titular|proveedor|identidad)|de ahorros|corriente)){0,4})\s*:?\s*\d[\d.\- ]{4,}\d/gi,
+      `$1$2 ${HIDDEN}`,
     )
     // Cualquier otro número largo sin separadores y sin «$».
-    .replace(/(?<![\w$.,-]|\$ )\d{8,}(?:-\d)?(?![\w])/g, HIDDEN)
+    .replace(/(?<![\w$.,-]|\$ )\d{8,}(?:-\d)?(?![\w])/g, hideLongNumber)
     // Formato de WhatsApp.
     .replace(/^#{1,6}\s+(.+)$/gm, '*$1*')
     .replace(/\*\*(.+?)\*\*/g, '*$1*')

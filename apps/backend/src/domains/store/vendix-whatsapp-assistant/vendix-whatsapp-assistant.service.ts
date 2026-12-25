@@ -70,17 +70,18 @@ export class VendixWhatsappAssistantService {
   ) {}
 
   async handle(job: VendixWhatsappAssistantJob): Promise<void> {
-    const link = await this.prisma.platform_whatsapp_links.findFirst({
-      where: { id: job.link_id, status: 'active' },
-    });
-    // Se desconectó mientras el mensaje esperaba.
-    if (!link?.user_id) return;
-    const stores = await this.access.storesFor(link.user_id);
-    if (stores.length === 0) return;
-
+    let user_id: number | undefined;
     let reply: Reply;
     try {
-      reply = await this.reply(job, link, link.user_id, stores);
+      const link = await this.prisma.platform_whatsapp_links.findFirst({
+        where: { id: job.link_id, status: 'active' },
+      });
+      // Se desconectó mientras el mensaje esperaba.
+      if (!link?.user_id) return;
+      user_id = link.user_id;
+      const stores = await this.access.storesFor(user_id);
+      if (stores.length === 0) return;
+      reply = await this.reply(job, link, user_id, stores);
     } catch (error) {
       // El texto de la persona no va al registro.
       this.logger.error(`Question ${job.message_id} failed: ${(error as Error).message}`);
@@ -93,8 +94,8 @@ export class VendixWhatsappAssistantService {
     await this.sender.reply({
       reference: `reply:${job.message_id}`.slice(0, 191),
       to: job.to,
-      link_id: link.id,
-      user_id: link.user_id,
+      link_id: job.link_id,
+      user_id,
       ...reply,
     });
   }
@@ -123,6 +124,7 @@ export class VendixWhatsappAssistantService {
       : stores.length === 1
         ? stores[0]
         : undefined;
+    if (command?.kind === 'help') return help(stores, store);
     if (!store) {
       return pickStore(
         stores,
@@ -171,18 +173,7 @@ export class VendixWhatsappAssistantService {
       case 'ask':
         return this.askVex(command.question, store);
       case 'help':
-        return {
-          kind: 'ask_help',
-          body: [
-            `Consultas *${store.name}*. Pregúntame por tu negocio, por ejemplo «¿cuánto vendí hoy?».`,
-            ...(stores.length > 1 ? ['TIENDA: cambiar de tienda.'] : []),
-            'SOPORTE: hablar con una persona.',
-            'BAJA: no recibir avisos.',
-            'DESVINCULAR: desconectar este celular.',
-          ].join('\n'),
-          interactive: buttons(MENU_BUTTON, SUPPORT_BUTTON),
-          store_id: store.id,
-        };
+        return help(stores, store);
       default:
         return menu(store, stores, context);
     }
@@ -214,6 +205,7 @@ export class VendixWhatsappAssistantService {
     try {
       const { reply, out_of_scope } = await this.chat.askReadOnly({
         question,
+        title: 'Consulta por WhatsApp',
         surface: VEX_WHATSAPP_CONVERSATION_SURFACE,
         tools: consultTools(this.tools),
         channel_rules: CHANNEL_RULES,
@@ -278,6 +270,22 @@ function support(): Reply {
   return {
     kind: 'ask_support',
     body: `Escríbele a una persona de soporte de Vendix: ${VENDIX_SUPPORT_WHATSAPP_URL}`,
+  };
+}
+
+/** También sin tienda elegida: quien pide ayuda siempre llega a una persona. */
+function help(stores: AssistantStore[], store?: AssistantStore): Reply {
+  return {
+    kind: 'ask_help',
+    body: [
+      `${store ? `Consultas *${store.name}*. ` : ''}Pregúntame por tu negocio, por ejemplo «¿cuánto vendí hoy?».`,
+      ...(stores.length > 1 || !store ? ['TIENDA: elegir la tienda.'] : []),
+      'SOPORTE: hablar con una persona.',
+      'BAJA: no recibir avisos.',
+      'DESVINCULAR: desconectar este celular.',
+    ].join('\n'),
+    interactive: buttons(MENU_BUTTON, SUPPORT_BUTTON),
+    store_id: store?.id,
   };
 }
 

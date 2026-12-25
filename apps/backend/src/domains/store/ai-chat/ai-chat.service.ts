@@ -794,6 +794,8 @@ export class AIChatService {
    */
   async askReadOnly(input: {
     question: string;
+    /** Título del hilo en el Historial de la tienda. */
+    title: string;
     surface: string;
     tools: string[];
     /** Reglas del canal, pegadas a la pregunta. */
@@ -821,7 +823,8 @@ export class AIChatService {
     const { id } =
       recent ??
       (await this.createConversation(
-        { title: input.question.slice(0, 80), agent_key: VEX_AGENT_KEY },
+        // El Historial lo ven otras personas de la tienda: el título no dice qué se preguntó.
+        { title: input.title, agent_key: VEX_AGENT_KEY },
         { surface: input.surface },
       ));
     let conversation = await this.getConversation(id);
@@ -859,7 +862,7 @@ export class AIChatService {
           ...this.buildContextWindow(conversation),
           { role: 'system', content: input.channel_rules },
         ],
-        variables: await this.buildVexVariables(id),
+        variables: await this.readOnlyVariables(id),
       });
       reply = result.degenerate ? '' : result.content.trim();
       tokens_used = result.total_tokens;
@@ -892,6 +895,14 @@ export class AIChatService {
       user_id: conversation.user_id,
     });
     return { reply, out_of_scope: guardCut !== null };
+  }
+
+  /** Sin permiso de analíticas, el resumen de ventas tampoco llega al modelo. */
+  private async readOnlyVariables(conversation_id: number): Promise<Record<string, string>> {
+    const variables = await this.buildVexVariables(conversation_id);
+    return RequestContextService.getContext()?.permissions?.includes('store:analytics:read')
+      ? variables
+      : { ...variables, business_metrics: '' };
   }
 
   /** Vex disponible para la persona del contexto y con cupo de IA. */

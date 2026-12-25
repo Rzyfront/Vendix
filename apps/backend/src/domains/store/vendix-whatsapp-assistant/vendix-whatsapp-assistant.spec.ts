@@ -20,6 +20,7 @@ function build(options: {
   const { stores = [NORTE], active_store_id = null, permissions = ALL, linked = true } = options;
   const updateMany = jest.fn();
   const reply = jest.fn();
+  const storesFor = jest.fn(async () => stores);
   const seen: unknown[] = [];
   const askReadOnly = jest.fn(async (_input: { tools: string[]; question: string }) => {
     seen.push(RequestContextService.asyncLocalStorage.getStore()?.store_id);
@@ -38,7 +39,7 @@ function build(options: {
       },
     } as never,
     {
-      storesFor: async () => stores,
+      storesFor,
       context: async (user_id: number, store_id: number) => ({
         user_id,
         store_id,
@@ -64,7 +65,7 @@ function build(options: {
     say: (text: string) => send({ type: 'text', text }),
     tap: (id: string) => send({ type: 'choice', id }),
     audio: () => send({ type: 'audio', media_id: '1' }),
-    updateMany, reply, askReadOnly, assertReadOnlyAccess, answer, downloadAudio, transcribe, canUseAIFeature, seen,
+    updateMany, reply, storesFor, askReadOnly, assertReadOnlyAccess, answer, downloadAudio, transcribe, canUseAIFeature, seen,
   };
 }
 
@@ -120,6 +121,11 @@ describe('lo que nunca sale por WhatsApp', () => {
     ['NIT', 'NIT 900123456-7', '900123456'],
     ['cuenta', 'Cuenta de ahorros 123-456789-01', '456789'],
     ['tarjeta', 'Pagó con 4111 1111 1111 1111', '1111'],
+    ['celular con paréntesis', 'Llama al (300) 123 4567', '4567'],
+    ['celular con puntos', 'Llama al 300.123.4567', '4567'],
+    ['fijo', 'Llama al 601 234 5678', '5678'],
+    ['cédula con texto en medio', 'cédula del cliente: 1020304', '1020304'],
+    ['documento del cliente', 'Documento del cliente: 1020304', '1020304'],
     ['enlace', 'Mira https://vendix.com/r/abc', 'https'],
   ])('oculta %s', (_what, text, secret) => expect(safeReply(text)).not.toContain(secret));
 
@@ -127,6 +133,16 @@ describe('lo que nunca sale por WhatsApp', () => {
     const text = 'Vendiste $12.500.000 el 2026-12-24 en 35 ventas; el pedido WA20261224001 vale $ 300.123.456.';
     expect(safeReply(text)).toBe(text);
   });
+
+  it.each([
+    'Código 7701234567890',
+    'Código de barras: 7701234567890',
+    'SKU 12345678901',
+    'Referencia 99887766',
+    'Vendiste 12500000',
+    'El total es 12500000',
+    'Fueron 12500000 pesos',
+  ])('deja pasar «%s»', (text) => expect(safeReply(text)).toBe(text));
 
   it('usa el formato de WhatsApp y recorta', () => {
     expect(safeReply('## Ventas\n**$10**')).toBe('*Ventas*\n*$10*');
@@ -219,6 +235,26 @@ describe('VendixWhatsappAssistantService', () => {
     expect(t.seen).toEqual([2]);
     expect(t.askReadOnly.mock.calls[0][0].tools).toEqual([...CONSULT_TOOL_NAMES]);
     expect(sent).toMatchObject({ kind: 'ask:vex', body: '*Tienda Sur*\nVendiste *$10.000* ayer.' });
+  });
+
+  it('AYUDA responde aunque falte elegir la tienda o la haya perdido', async () => {
+    for (const options of [{ stores: [NORTE, SUR] }, { stores: [NORTE], active_store_id: 2 }]) {
+      const sent = await build(options).say('AYUDA');
+      expect(sent.body).toContain('SOPORTE: hablar con una persona.');
+      expect(sent.interactive.buttons).toContainEqual({ id: CHOICE.support, title: 'Hablar con soporte' });
+    }
+  });
+
+  it('si falla la lectura de sus tiendas, le pide intentar de nuevo', async () => {
+    const t = build();
+    t.storesFor.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+    expect((await t.say('¿Cuánto vendí hoy?')).body).toBe('No pude responder ahora. Intenta de nuevo en un momento.');
+  });
+
+  it('la pregunta no queda como título en el Historial de la tienda', async () => {
+    const t = build();
+    await t.say('¿Cuánto vendí ayer?');
+    expect(t.askReadOnly.mock.calls[0][0]).toMatchObject({ title: 'Consulta por WhatsApp' });
   });
 
   it('un tema ajeno se rechaza y ofrece una persona de soporte', async () => {

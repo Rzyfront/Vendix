@@ -2,9 +2,18 @@ import { RequestContextService } from '../../../common/context/request-context.s
 import { AIChatService } from './ai-chat.service';
 
 /** QUI-1380: Vex por WhatsApp solo consulta y gasta el cupo de la tienda. */
-const context = { store_id: 5, organization_id: 2, user_id: 9, is_super_admin: false, is_owner: true, roles: ['owner'] };
+const context = {
+  store_id: 5,
+  organization_id: 2,
+  user_id: 9,
+  is_super_admin: false,
+  is_owner: true,
+  roles: ['owner'],
+  permissions: ['store:analytics:read'],
+};
 const ASK = {
   question: '¿Cuánto vendí ayer?',
+  title: 'Consulta por WhatsApp',
   surface: 'whatsapp',
   tools: ['get_sales_report'],
   channel_rules: 'reglas',
@@ -37,9 +46,9 @@ function build(cut: object | null = null, recent: object | null = { id: 11 }) {
       plan_approval: {},
       block_sink: {},
     }),
-    buildVexVariables: jest.fn().mockResolvedValue({}),
+    buildVexVariables: jest.fn().mockResolvedValue({ business_metrics: 'Ingresos: $9', store_memory: 'm' }),
   });
-  return { service, runAgent, rows, ask: (over = {}) => RequestContextService.run(context as never, () => service.askReadOnly({ ...ASK, ...over })) };
+  return { service, runAgent, rows, ask: (over = {}, permissions = context.permissions) => RequestContextService.run({ ...context, permissions } as never, () => service.askReadOnly({ ...ASK, ...over })) };
 }
 
 describe('AIChatService.askReadOnly', () => {
@@ -54,6 +63,14 @@ describe('AIChatService.askReadOnly', () => {
       ['user', ASK.question, undefined],
       ['assistant', 'Vendiste $1', 0.01],
     ]);
+  });
+
+  it('sin permiso de analíticas el modelo no recibe el resumen de ventas', async () => {
+    const t = build();
+    await t.ask();
+    expect(t.runAgent.mock.calls[0][0].variables).toEqual({ business_metrics: 'Ingresos: $9', store_memory: 'm' });
+    await t.ask({}, ['store:orders:read']);
+    expect(t.runAgent.mock.calls[1][0].variables).toEqual({ business_metrics: '', store_memory: 'm' });
   });
 
   it('una lista vacía no abre todas las herramientas', async () => {
@@ -82,7 +99,7 @@ describe('AIChatService.askReadOnly', () => {
     const t = build(null, null);
     await t.ask();
     expect(t.service.createConversation).toHaveBeenCalledWith(
-      { title: ASK.question, agent_key: 'vex' },
+      { title: 'Consulta por WhatsApp', agent_key: 'vex' },
       { surface: 'whatsapp' },
     );
   });
