@@ -55,6 +55,26 @@ describe('WhatsappTemplatesGraphClient', () => {
     expect(init.headers).toMatchObject({ Authorization: 'OAuth secret-token', file_offset: '0' });
   });
 
+  it('uploads a message file to the number and returns only its id', async () => {
+    fetchMock.mockReturnValueOnce(respond({ id: '987' }));
+    const id = await new WhatsappTemplatesGraphClient().uploadMessageMedia(CREDS, 'phone-1', {
+      buffer: Buffer.from('pdf-bytes'),
+      mimetype: 'application/pdf',
+      filename: 'cierre.pdf',
+    });
+    expect(id).toBe('987');
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe('https://graph.facebook.com/v23.0/phone-1/media');
+    expect(init.headers).toEqual({ Authorization: 'Bearer secret-token' });
+    const file = init.body.get('file') as File;
+    expect([init.body.get('messaging_product'), file.name, file.type, await file.text()]).toEqual([
+      'whatsapp',
+      'cierre.pdf',
+      'application/pdf',
+      'pdf-bytes',
+    ]);
+  });
+
   it('fails clearly when Meta does not open the upload session', async () => {
     fetchMock.mockReturnValueOnce(respond({ error: { message: 'Invalid app' } }, 400));
     await expect(

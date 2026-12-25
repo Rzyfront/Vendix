@@ -3,6 +3,7 @@ import { ResponseModule } from '../../../../common/responses/response.module';
 import { PrismaModule } from '../../../../prisma/prisma.module';
 import { EmailModule } from '../../../../email/email.module';
 import { MessagingModule } from '../../../../messaging/messaging.module';
+import { VendixWhatsappModule } from '../../../../vendix-whatsapp/vendix-whatsapp.module';
 import { NotificationFlowsModule } from '../flows/notification-flows.module';
 import { NotificationRecipientsService } from '../notification-recipients.service';
 import { NoticeDeliveriesJob } from './notice-deliveries.job';
@@ -16,6 +17,7 @@ import { NoticeSenderService } from './notice-sender.service';
 import { NoticeTargetsService } from './notice-targets.service';
 import { NOTICE_WHATSAPP_CHANNEL } from './notice-whatsapp.channel';
 import { StoreWhatsappNoticeChannel } from './store-whatsapp-notice.channel';
+import { VendixWhatsappNoticeChannel } from './vendix-whatsapp-notice.channel';
 
 /**
  * QUI-1379 · Avisos a destinatarios elegidos por la tienda. Aparte de
@@ -23,13 +25,14 @@ import { StoreWhatsappNoticeChannel } from './store-whatsapp-notice.channel';
  * arrastrar la campana, los recordatorios ni la facturación.
  */
 @Module({
-  imports: [ResponseModule, PrismaModule, EmailModule, MessagingModule, NotificationFlowsModule],
+  imports: [ResponseModule, PrismaModule, EmailModule, MessagingModule, NotificationFlowsModule, VendixWhatsappModule],
   controllers: [NoticeRecipientsController, NoticePublicController],
   providers: [
     NotificationRecipientsService,
     NoticeProviderRegistry,
     NoticeLinksService,
     NoticeTargetsService,
+    VendixWhatsappNoticeChannel,
     NoticeSenderService,
     NoticeDeliveriesService,
     NoticeRecipientsService,

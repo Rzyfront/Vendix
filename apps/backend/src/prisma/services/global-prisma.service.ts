@@ -419,6 +419,40 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.notification_deliveries;
   }
 
+  // QUI-1380: WhatsApp propio de Vendix. Sin scope: cada lectura de una
+  // tienda filtra `store_id` de forma explícita.
+  get platform_whatsapp_links() {
+    return this.baseClient.platform_whatsapp_links;
+  }
+
+  get platform_whatsapp_link_codes() {
+    return this.baseClient.platform_whatsapp_link_codes;
+  }
+
+  get platform_whatsapp_consents() {
+    return this.baseClient.platform_whatsapp_consents;
+  }
+
+  get platform_whatsapp_messages() {
+    return this.baseClient.platform_whatsapp_messages;
+  }
+
+  get platform_whatsapp_preferences() {
+    return this.baseClient.platform_whatsapp_preferences;
+  }
+
+  get platform_whatsapp_store_settings() {
+    return this.baseClient.platform_whatsapp_store_settings;
+  }
+
+  get platform_whatsapp_usage() {
+    return this.baseClient.platform_whatsapp_usage;
+  }
+
+  get platform_whatsapp_templates() {
+    return this.baseClient.platform_whatsapp_templates;
+  }
+
   // QUI-1124: el recordatorio de rutas pendientes corre sin contexto y
   // filtra siempre por `store_id` explícito.
   get dispatch_routes() {

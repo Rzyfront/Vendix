@@ -39,6 +39,13 @@ import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 // `forwardRef`, porque no hay dependencia mutua que resolver — si algún día
 // `InvoiceDeliveryModule` necesitara notificaciones, eso sería el ciclo real y
 // debe resolverse ahí, no ocultarse aquí.
+import { VendixWhatsappModule } from '../../../vendix-whatsapp/vendix-whatsapp.module';
+import { VendixWhatsappController } from './vendix-whatsapp/vendix-whatsapp.controller';
+import { VendixWhatsappOutboxService } from './vendix-whatsapp/vendix-whatsapp-outbox.service';
+import { VendixWhatsappEligibilityService } from './vendix-whatsapp/vendix-whatsapp-eligibility.service';
+import { VendixWhatsappContentService } from './vendix-whatsapp/vendix-whatsapp-content.service';
+import { VendixWhatsappDeliveriesJob } from './vendix-whatsapp/vendix-whatsapp-deliveries.job';
+import { VendixWhatsappPreferencesService } from './vendix-whatsapp/vendix-whatsapp-preferences.service';
 import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.module';
 
 @Module({
@@ -54,6 +61,8 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     NotificationFlowsModule,
     // QUI-1196: plantilla de correo que la tienda asigna a un flujo (S6.4).
     TemplateFlowsModule,
+    // QUI-1380: canal de WhatsApp propio de Vendix.
+    VendixWhatsappModule,
     forwardRef(() => AppointmentQueueModule),
   ],
   controllers: [
@@ -61,6 +70,7 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     NotificationSoundsCatalogController,
     // QUI-1196: Configuración → Notificaciones por flujo (S7.1).
     NotificationFlowsController,
+    VendixWhatsappController,
   ],
   providers: [
     NotificationsService,
@@ -86,6 +96,12 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     // QUI-1196: «Requiere atención» cuando el WhatsApp de un flujo deja de servir.
     NotificationFlowAttentionListener,
     NotificationFlowsService,
+    // QUI-1380: avisos por el WhatsApp de Vendix (cron solo en el worker).
+    VendixWhatsappOutboxService,
+    VendixWhatsappEligibilityService,
+    VendixWhatsappContentService,
+    VendixWhatsappPreferencesService,
+    VendixWhatsappDeliveriesJob,
   ],
   exports: [
     NotificationsService,

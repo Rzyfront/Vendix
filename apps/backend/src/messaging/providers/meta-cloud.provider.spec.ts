@@ -162,6 +162,25 @@ describe('MetaCloudMessagingProvider', () => {
     });
   });
 
+  it('adjunta un archivo ya subido a Meta por su id, sin enlace (QUI-1380)', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.D' }] }));
+    await createProvider().send(
+      message({
+        body: undefined,
+        template: {
+          name: 'cierre',
+          language: 'es',
+          variables: [],
+          header_media: { type: 'document', url: '', media_id: '987', filename: 'cierre.pdf' },
+        },
+      }),
+      channel,
+    );
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body).template.components).toEqual([
+      { type: 'header', parameters: [{ type: 'document', document: { id: '987', filename: 'cierre.pdf' } }] },
+    ]);
+  });
+
   it('QUI-1132 · P2-3 · arma el carrusel con archivo, variables y botones de cada tarjeta', async () => {
     fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.C' }] }));
 
@@ -208,6 +227,30 @@ describe('MetaCloudMessagingProvider', () => {
             { type: 'button', sub_type: 'url', index: '1', parameters: [{ type: 'text', text: `p/${card_index}` }] },
           ],
         })),
+      },
+    ]);
+  });
+
+  it('sends the payload of a quick reply button of a template (QUI-1380)', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.1' }] }));
+    await createProvider().send(
+      message({
+        body: undefined,
+        template: {
+          name: 'aviso',
+          language: 'es',
+          variables: [],
+          buttons: [{ index: 0, sub_type: 'quick_reply', value: 'BAJA' }],
+        },
+      }),
+      channel,
+    );
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body).template.components).toEqual([
+      {
+        type: 'button',
+        sub_type: 'quick_reply',
+        index: '0',
+        parameters: [{ type: 'payload', payload: 'BAJA' }],
       },
     ]);
   });

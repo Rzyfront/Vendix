@@ -19,6 +19,8 @@ import {
   computeMetaWhatsappSignupGate,
   resolveMetaWhatsappPlatformConfig,
 } from './meta-whatsapp-platform-config.resolver';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { vendixWhatsappPhoneNumberId } from '../../../../vendix-whatsapp/config/vendix-whatsapp-config';
 import { buildWhatsappDisconnectData } from './whatsapp-channel-disconnect';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
@@ -152,6 +154,10 @@ export class MetaWhatsappEmbeddedSignupService {
     const accessToken = tokenResponse.access_token;
 
     const ids = await this.resolveSignupIds(dto, accessToken, platformConfig);
+    // QUI-1380: el número de Vendix nunca se conecta como canal de una tienda.
+    if (ids.phone_number_id === (await vendixWhatsappPhoneNumberId(this.globalPrisma))) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_NUMBER_RESERVED);
+    }
     const encryptedToken = this.encryption.encrypt(accessToken);
     const token_expires_at = tokenResponse.expires_in
       ? new Date(Date.now() + tokenResponse.expires_in * 1000)

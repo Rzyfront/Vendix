@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { notification_type_enum, notifications, Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -20,6 +20,7 @@ import {
   NotificationFlowPolicyService,
   liveSoundPayload,
 } from './flows/notification-flow-policy.service';
+import { VendixWhatsappOutboxService } from './vendix-whatsapp/vendix-whatsapp-outbox.service';
 import { NotificationQueryDto, UpdateSubscriptionDto } from './dto';
 
 /**
@@ -47,6 +48,8 @@ export class NotificationsService {
     private readonly dispatcher: NotificationDispatcher,
     private readonly flow_policy: NotificationFlowPolicyService,
     private readonly recipients: NotificationRecipientsService,
+    // QUI-1380: optional so the hub works the same without the Vendix channel.
+    @Optional() private readonly vendix_whatsapp?: VendixWhatsappOutboxService,
   ) {}
 
   private getContext() {
@@ -199,6 +202,8 @@ export class NotificationsService {
       if (broadcast_email && !options.dedupe_key) {
         await this.dispatcher.queueBroadcastEmail({ ...email, notification });
       }
+      // Last and on its own: it never throws nor holds the bell and the e-mail.
+      void this.vendix_whatsapp?.enqueue({ store_id, type, data, flow_key: flow.flow_key });
       return notification;
     } catch (error) {
       // Log but don't throw - notifications should never break the main flow
