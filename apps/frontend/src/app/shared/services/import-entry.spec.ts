@@ -10,10 +10,10 @@ describe('injectImportEntry (u5-08)', () => {
   let restore: () => void = () => undefined;
   afterEach(() => restore());
 
-  function entry(target: ImportTargetKey, permissions: readonly string[]) {
+  function entry(target: ImportTargetKey, permissions: readonly string[], own?: string) {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({ providers: importEntryProviders(permissions) });
-    return TestBed.runInInjectionContext(() => injectImportEntry(target));
+    return TestBed.runInInjectionContext(() => injectImportEntry(target, own));
   }
 
   const LOAD: ReadonlyArray<[ImportTargetKey, readonly string[]]> = [
@@ -22,6 +22,12 @@ describe('injectImportEntry (u5-08)', () => {
     ['inventory_adjustments', ['store:inventory:adjustments:create']],
     ['employees', ['store:payroll:employees:bulk:upload']],
     ['memberships', ['store:memberships:create', 'store:customers:create']],
+    ['bank_statement', ['store:accounting:bank_reconciliation:create']],
+    ['expenses', ['store:expenses:create']],
+    ['serial_numbers', ['store:inventory:serial_numbers:create']],
+    ['rooms', ['store:lodging:inventory:write']],
+    ['org_inventory_adjustments', ['organization:inventory:adjustments:create']],
+    ['crm_segment_members', ['store:crm_segments:manage']],
   ];
 
   for (const [target, load] of LOAD) {
@@ -35,6 +41,16 @@ describe('injectImportEntry (u5-08)', () => {
       }
     });
   }
+
+  it('POP y Remisiones comparten destino, pero cada lista pide su propio permiso (u5-19)', () => {
+    restore = launchTargets(['document_lines']);
+    const buy = 'store:orders:purchase_orders:create';
+    const dispatch = 'store:dispatch_notes:create';
+    expect(entry('document_lines', [IMPORTS_USE, buy], buy).visible()).toBeTrue();
+    expect(entry('document_lines', [IMPORTS_USE, dispatch], buy).visible()).toBeFalse();
+    expect(entry('document_lines', [IMPORTS_USE, dispatch], dispatch).visible()).toBeTrue();
+    expect(entry('document_lines', [IMPORTS_USE, buy], dispatch).visible()).toBeFalse();
+  });
 
   it('en B1 solo Productos y Clientes lo muestran, aunque la persona pueda con todo', () => {
     const all = [IMPORTS_USE, ...LOAD.flatMap(([, load]) => load)];

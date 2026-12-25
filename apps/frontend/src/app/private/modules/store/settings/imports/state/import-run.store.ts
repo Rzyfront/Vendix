@@ -538,6 +538,7 @@ export class ImportRunStore {
             ? {
                 module: entry.context,
                 ...(entry.movement ? { movement: entry.movement } : {}),
+                ...(entry.context === 'org_inventory_adjustments' ? { scope: 'organization' as const } : {}),
               }
             : null,
         ),

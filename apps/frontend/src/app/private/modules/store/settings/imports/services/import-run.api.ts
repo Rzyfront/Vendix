@@ -22,6 +22,8 @@ interface ApiEnvelope<T> {
 export interface ImportCreateContext {
   module: ImportTargetKey;
   movement?: MovementKind;
+  /** Only the adjustments of the organization (SP33): they write in warehouses of every store. */
+  scope?: 'organization';
 }
 
 /** Progress of one file upload: `percent` 0..100, then `done` with its source. */
