@@ -289,7 +289,7 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
-import { orderNetTotal } from '../../utils/order-net-total.util';
+import { orderNetTotal, orderSoldTotal, refundedOutOfTotal } from '../../utils/order-net-total.util';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
@@ -1422,6 +1422,9 @@ export function orderEventLabel(
     const base = `Listo en ${typeof station === 'string' && station ? station : 'barra'}`;
     return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
+  if (evt.event_type === 'credit_debt_reduced') {
+    return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
+  }
   if (evt.event_type === 'balance_adjusted') {
     if (evt.payload?.['reason'] === 'partial_delivery_credit_note') {
       return `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
@@ -1890,6 +1893,14 @@ export class OrderDetailsPageComponent {
       .reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
     return Math.round(sum * 100) / 100;
   });
+
+  /** Lo devuelto que ya salió del total guardado (productos devueltos sin entregar). */
+  readonly refundedOutOfTotal = computed(() => refundedOutOfTotal(this.orderRefunds()));
+
+  /** Total antes de devolver: Total − Reembolsado = Neto. No cambia lo guardado. */
+  readonly soldTotal = computed(() =>
+    orderSoldTotal(Number(this.order()?.grand_total) || 0, this.orderRefunds()),
+  );
 
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {

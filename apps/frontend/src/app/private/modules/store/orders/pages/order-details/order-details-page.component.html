@@ -3421,7 +3421,7 @@
                 </app-tooltip>
                 <div class="flex justify-between items-center text-sm">
                   <span class="text-text-secondary">Importe original</span>
-                  <span class="font-semibold text-gray-900">{{ orderData.grand_total || 0 | currency }}</span>
+                  <span class="font-semibold text-gray-900">{{ soldTotal() | currency }}</span>
                 </div>
                 @if (totalRefunded() > 0) {
                   <div class="flex justify-between items-center text-sm">
@@ -3590,6 +3590,13 @@
                   }}</span>
                 </div>
               }
+              <!-- Productos devueltos sin entregar: ya no están en las líneas de arriba. -->
+              @if (refundedOutOfTotal() > 0) {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Ya devuelto</span>
+                  <span class="font-semibold text-gray-900">{{ refundedOutOfTotal() | currency }}</span>
+                </div>
+              }
               <div
                 class="pt-3 mt-1 border-t border-border flex justify-between items-center"
               >
@@ -3597,7 +3604,7 @@
                 <span
                   class="text-xl sm:text-2xl font-black text-primary-600 font-mono tracking-tighter"
                 >
-                  {{ orderData.grand_total || 0 | currency }}
+                  {{ soldTotal() | currency }}
                 </span>
               </div>
               <!-- QUI-576 / M1 — venta a un cliente agente retenedor: el Total
@@ -3647,7 +3654,7 @@
                 </div>
               }
               <!-- CP-REFUND-FLOW-REDESIGN paso 8 — filas derivadas: lo
-                   facturado (`grand_total`) intacto arriba; Reembolsado y Neto
+                   vendido (`soldTotal`) arriba; Reembolsado y Neto
                    derivados de refunds `completed`. -->
               @if (totalRefunded() > 0) {
                 <div class="flex justify-between items-center text-sm">

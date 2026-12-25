@@ -243,6 +243,17 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     });
   });
 
+  it('«Total de la orden» incluye lo devuelto que ya había salido de él, y suma con lo reembolsado', async () => {
+    // Un producto de 23.800 devuelto sin entregar: el total guardado quedó en 45.000.
+    await answering('o\\.order_number', [sale(4, { grand_total: '45000', refunded_out: '23800' })], async () => {
+      const { data } = await service.getList({ ...period, view: 'refunds' } as never);
+      expect(data[0]).toMatchObject({ order_total: 68800 });
+    });
+    const sql = queries.find((q) => /AS refunded_out/.test(q.text))!.text.replace(/\s+/g, ' ');
+    expect(sql).toContain("r.state = 'completed'");
+    expect(sql).toContain('roi.cancelled_at IS NOT NULL');
+  });
+
   it('una orden cancelada suma su total, y sin historia dice «Sin registro»', async () => {
     const { data } = await service.getList({ ...period, view: 'sales' } as never);
     const order = (data as any[]).find((s) => s.order_id === 2);

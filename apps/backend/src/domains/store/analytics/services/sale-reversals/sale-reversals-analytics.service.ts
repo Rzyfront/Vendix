@@ -210,6 +210,7 @@ interface SaleRow {
   created_at: Date;
   state: string;
   grand_total: Money;
+  refunded_out: Money;
   customer_name: string | null;
   seller_id: number | null;
   seller_name: string | null;
@@ -722,6 +723,12 @@ export class SaleReversalsAnalyticsService {
           : q.order_id === r.order_id && sameCancellation(q.queued_at, r.at),
       );
     const due = (list: typeof queued) => list.reduce((total, q) => total + num(q.amount), 0);
+    // A Cartera collection in cash that waits for an open session is not missing.
+    for (const row of refunds) {
+      if (row.refund_unrecorded > 0) {
+        row.refund_unrecorded = Math.max(0, round2(row.refund_unrecorded - due(queuedOf(row))));
+      }
+    }
     for (const { refund_id, recorded } of outside) {
       const row = refunds.find((r) => r.refund_id === refund_id);
       if (!row) continue;
@@ -1584,6 +1591,14 @@ export class SaleReversalsAnalyticsService {
     const [orders, salePayments, collections, closings, givenBack] = await Promise.all([
       this.read<SaleRow>(Prisma.sql`
         SELECT o.id, o.order_number, o.created_at, o.state::text AS state, o.grand_total,
+          -- What refunds already took out of the total (\`refundedOnCancelledLines\`).
+          (SELECT COALESCE(SUM(COALESCE(r.order_discount_amount, 0) + COALESCE((
+              SELECT SUM(ri.refund_amount) FROM refund_items ri
+              JOIN order_items roi ON roi.id = ri.order_item_id
+              WHERE ri.refund_id = r.id AND roi.cancelled_at IS NOT NULL
+            ), 0)), 0)
+            FROM refunds r
+            WHERE r.order_id = o.id AND r.state = 'completed') AS refunded_out,
           COALESCE(${fullName('c')}, o.customer_alias, o.contact_name) AS customer_name,
           su.id AS seller_id, ${fullName('su')} AS seller_name, t.name AS table_name
         FROM orders o
@@ -1664,6 +1679,7 @@ export class SaleReversalsAnalyticsService {
           created_at: o.created_at,
           state: o.state,
           grand_total: round2(num(o.grand_total)),
+          sold_total: round2(num(o.grand_total) + num(o.refunded_out)),
           customer_name: o.customer_name,
           seller: o.seller_id
             ? { id: o.seller_id, name: o.seller_name ?? `Usuario #${o.seller_id}` }
@@ -1946,7 +1962,7 @@ function saleFields(orderId: number, sale: SaleContext | undefined) {
     order_number: sale?.order_number ?? String(orderId),
     sold_at: sale?.created_at ?? null,
     order_state: sale?.state ?? null,
-    order_total: sale?.grand_total ?? 0,
+    order_total: sale?.sold_total ?? 0,
     customer_name: sale?.customer_name ?? null,
     table_name: sale?.table_name ?? null,
     seller_name: sale?.seller.name ?? UNKNOWN_PERSON.name,

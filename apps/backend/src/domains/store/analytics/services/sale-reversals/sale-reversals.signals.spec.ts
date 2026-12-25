@@ -49,6 +49,7 @@ const sales = (partial: Partial<SaleContext> = {}) =>
         created_at: t('10:00'),
         state: 'finished',
         grand_total: 5000,
+        sold_total: 5000,
         customer_name: null,
         seller: ana,
         collector: ana,

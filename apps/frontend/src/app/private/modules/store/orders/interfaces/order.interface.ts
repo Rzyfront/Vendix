@@ -1513,6 +1513,8 @@ export type OrderEventType =
   | 'refund_discounted'
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
   | 'balance_adjusted'
+  // Venta a crédito: el producto cancelado dejó de deberse.
+  | 'credit_debt_reduced'
   | 'customer_changed'
   // QUI-1284 — vendedor corregido: payload {from_user_id, from_label, to_user_id, to_label}.
   | 'seller_changed'
