@@ -613,6 +613,11 @@ export class AccountsPayableService {
     source_id: number; // purchase_order_id
     reception_id: number;
     gross_reception_share: number; // gross amount contributed by THIS reception
+    /**
+     * Solo en la recepción que cierra la orden: lo que se debe por toda ella.
+     * Esa recepción aporta el resto contra lo ya enlazado, haya o no asientos.
+     */
+    order_payable_total?: number;
     document_number?: string;
     currency?: string;
     due_date?: Date;
@@ -621,7 +626,6 @@ export class AccountsPayableService {
   }) {
     const due_date =
       data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-    const contribution = Math.max(Number(data.gross_reception_share), 0);
 
     return this.prisma.$transaction(async (tx) => {
       // QUI-714 — bloqueo de la orden ANTES de leer nada: un pago de la OC que
@@ -647,6 +651,8 @@ export class AccountsPayableService {
           source_id: data.source_id,
         },
       });
+
+      const contribution = await this.receptionContribution(tx, data, ap?.id);
 
       let result_ap: { id: number; original_amount: any; balance: any };
       if (!ap) {
@@ -754,20 +760,26 @@ export class AccountsPayableService {
           });
         }
       } else {
-        // 3. Increment gross / balance, but NEVER below `paid_amount` (a
-        // partial payment has already shrunk the balance; a subsequent
-        // reception cannot underflow that).
-        const newOriginal = Number(ap.original_amount) + contribution;
-        const projectedBalance = Number(ap.balance) + contribution;
-        const newBalance = Math.max(projectedBalance, 0);
+        // 3. Increment gross / balance. Si ya se había pagado más de lo recibido
+        // (la orden se pagó completa antes de la última recepción), ese
+        // excedente cubre primero lo que entra ahora: el saldo estaba en 0 y
+        // sumarle la recepción cobraría otra vez algo ya pagado.
+        const cents = (n: number) => Math.round(n * 100) / 100;
+        const paid = Number(ap.paid_amount);
+        const prepaid = Math.max(paid - Number(ap.original_amount), 0);
+        const newBalance = Math.max(
+          cents(Number(ap.balance) + contribution - prepaid),
+          0,
+        );
+        let status = Number(ap.balance) <= 0 ? 'open' : ap.status;
+        if (ap.status === 'written_off') status = ap.status;
+        else if (newBalance <= 0 && paid > 0) status = 'paid';
         result_ap = await tx.accounts_payable.update({
           where: { id: ap.id },
           data: {
-            original_amount: newOriginal,
+            original_amount: cents(Number(ap.original_amount) + contribution),
             balance: newBalance,
-            // status moves back to open/partial if it had been marked paid by a
-            // prior interim balance, but typically it's still open/partial here.
-            status: Number(ap.balance) <= 0 ? 'open' : ap.status,
+            status,
           },
         });
       }
@@ -783,6 +795,52 @@ export class AccountsPayableService {
 
       return result_ap;
     });
+  }
+
+  /**
+   * Cuánto suma esta recepción a la deuda de la orden. Corre con la orden
+   * bloqueada, así que lo enlazado no cambia mientras se calcula.
+   *
+   * La que cierra la orden completa el total; si la de una recepción anterior
+   * llega DESPUÉS (los avisos no garantizan orden), ya está incluida y suma 0.
+   */
+  private async receptionContribution(
+    tx: any,
+    data: {
+      source_id: number;
+      reception_id: number;
+      gross_reception_share: number;
+      order_payable_total?: number;
+    },
+    ap_id?: number,
+  ): Promise<number> {
+    if (data.order_payable_total != null) {
+      const linked = ap_id
+        ? await tx.ap_reception_links.aggregate({
+            where: { accounts_payable_id: ap_id },
+            _sum: { gross_amount: true },
+          })
+        : null;
+      const remaining =
+        Number(data.order_payable_total) -
+        Number(linked?._sum.gross_amount ?? 0);
+      return Math.max(Math.round(remaining * 100) / 100, 0);
+    }
+
+    if (ap_id) {
+      const closing = await tx.purchase_order_receptions.findFirst({
+        where: {
+          purchase_order_id: data.source_id,
+          purchase_order: { status: 'received' },
+        },
+        orderBy: { id: 'desc' },
+        select: { id: true, ap_reception_link: { select: { id: true } } },
+      });
+      if (closing?.ap_reception_link && closing.id !== data.reception_id) {
+        return 0;
+      }
+    }
+    return Math.max(Number(data.gross_reception_share), 0);
   }
 
   // ════════════════════════════════════════════════════════════════

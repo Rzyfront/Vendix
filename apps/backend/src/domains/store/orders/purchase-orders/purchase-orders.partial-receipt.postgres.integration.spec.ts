@@ -1,0 +1,559 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { VatResponsibilityService } from '@common/helpers/vat-responsibility.helper';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  assertDisposableDatabase,
+  describeDestructiveE2E,
+} from '../../../../testing/destructive-e2e.guard';
+import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
+import { ApEventsListener } from '../../accounts-payable/listeners/ap-events.listener';
+import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
+import { CostingService } from '../../inventory/shared/services/costing.service';
+import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
+import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
+import { PurchaseOrdersService } from './purchase-orders.service';
+
+/**
+ * Recibir una compra en partes: la cuenta por pagar suma lo comprado una sola
+ * vez, haya o no contabilidad, y los asientos no cambian. Compra, inventario,
+ * cuenta por pagar y pagos son los servicios reales contra Postgres; de la
+ * contabilidad solo se guarda la fila del asiento, que es lo que la recepción lee.
+ */
+type Booking = 'on' | 'off' | 'first-fails' | 'first-late';
+type Line = { qty: number; price: number; tax?: number };
+type Step = { receive: number[] } | { pay: number };
+type Purchase = {
+  lines: Line[];
+  vat?: 'O-48' | 'O-49';
+  discount?: number;
+  freight?: number;
+  freightMode?: 'prorate' | 'expense';
+};
+
+const MESAS_Y_ARROZ: Line[] = [
+  { qty: 20, price: 50_000, tax: 19 },
+  { qty: 100, price: 60, tax: 19 },
+];
+const TOTAL = 1_197_140;
+
+describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
+  jest.setTimeout(60_000);
+  const prisma = new StorePrismaService();
+  const globalPrisma = new GlobalPrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  let sequence = 0;
+  let organizationId: number;
+  let userId: number;
+  let storeId: number;
+  let locationId: number;
+  let supplierId: number;
+  let entityId: number;
+  let periodId: number;
+
+  let vat: 'O-48' | 'O-49';
+  let events: Array<[string, any]>;
+
+  const scope = new OperatingScopeService(prisma);
+  const stock = new StockLevelManager(
+    prisma,
+    new InventoryTransactionsService(prisma),
+    { emit: jest.fn() } as any,
+    scope,
+    new CostingService(prisma, globalPrisma, scope),
+    new CostingMethodResolverService(globalPrisma),
+  );
+  const emitter = {
+    emit: (name: string, payload: any) => events.push([name, payload]),
+  } as any;
+  const payables = new AccountsPayableService(prisma, emitter);
+  const listener = new ApEventsListener(payables);
+  const purchases = new PurchaseOrdersService(
+    prisma,
+    stock,
+    new CostingService(prisma, globalPrisma, scope),
+    new CostingMethodResolverService(globalPrisma),
+    {} as any,
+    { isSerialized: async () => false } as any,
+    { log: async () => undefined, logCustom: async () => undefined } as any,
+    {} as any,
+    {
+      getFiscalData: async () => ({ tax_responsibilities: [vat] }),
+    } as any,
+    {
+      resolveAccountingEntityForFiscal: async () => ({ id: entityId }),
+    } as any,
+    emitter,
+    payables,
+    new VatResponsibilityService(),
+    { reserve: async () => ({ id: 1 }) } as any,
+    {
+      applyOnPaymentInTx: async () => ({
+        withholding_amount: 0,
+        lines: [],
+        late_withholding_ids: [],
+      }),
+    } as any,
+  );
+
+  const asStaff = <T>(fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      {
+        store_id: storeId,
+        organization_id: organizationId,
+        user_id: userId,
+        is_super_admin: false,
+        is_owner: true,
+        permissions: [],
+      } as never,
+      fn,
+    );
+
+  /** Guarda el asiento que produciría cada evento, con la misma llave y total. */
+  async function book([name, e]: [string, any]) {
+    const byName: Record<string, [string, number, number] | undefined> = {
+      'purchase_order.received': [
+        name,
+        e.reception_id,
+        Number(e.total_amount) + Number(e.shipping_expense_amount ?? 0),
+      ],
+      'purchase.vat_recognized': ['purchase_vat', e.reception_id, e.iva_amount],
+      'purchase_order.advance_reclass': [name, e.reception_id, e.amount],
+      'purchase_order.payment': e.is_advance
+        ? ['purchase_order.advance_payment', e.payment_id, e.amount]
+        : undefined,
+    };
+    const entry = byName[name];
+    if (!entry || entry[2] <= 0) return;
+    sequence += 1;
+    await db.accounting_entries.create({
+      data: {
+        organization_id: organizationId,
+        store_id: storeId,
+        accounting_entity_id: entityId,
+        entry_number: `PR-${run}-${sequence}`,
+        status: 'posted',
+        fiscal_period_id: periodId,
+        entry_date: new Date(),
+        source_type: entry[0],
+        source_id: entry[1],
+        total_debit: entry[2],
+        total_credit: entry[2],
+      },
+    });
+  }
+
+  const deliver = (e: any) => asStaff(() => listener.handlePurchaseOrderReceived(e));
+  const received = () =>
+    events.filter(([name]) => name === 'purchase_order.received').map(([, e]) => e);
+
+  async function order(purchase: Purchase) {
+    vat = purchase.vat ?? 'O-48';
+    events = [];
+    const items: any[] = [];
+    for (const line of purchase.lines) {
+      sequence += 1;
+      const product = await db.products.create({
+        data: {
+          store_id: storeId,
+          name: `Producto ${sequence}`,
+          slug: `partes-${run}-${sequence}`,
+          base_price: line.price * 2,
+          track_inventory: true,
+        },
+      });
+      items.push({
+        product_id: product.id,
+        quantity: line.qty,
+        unit_price: line.price,
+        tax_rate: line.tax ?? 0,
+      });
+    }
+    const created: any = await asStaff(() =>
+      purchases.create({
+        supplier_id: supplierId,
+        location_id: locationId,
+        items,
+        discount_amount: purchase.discount,
+        shipping_cost: purchase.freight,
+        shipping_cost_allocation: purchase.freightMode,
+        prices_include_tax: false,
+      } as any),
+    );
+    await db.purchase_orders.update({
+      where: { id: created.id },
+      data: { status: 'approved' },
+    });
+    events = [];
+    return db.purchase_orders.findUniqueOrThrow({
+      where: { id: created.id },
+      include: { purchase_order_items: { orderBy: { id: 'asc' } } },
+    });
+  }
+  type Order = Awaited<ReturnType<typeof order>>;
+
+  const receive = (po: Order, quantities: number[]) =>
+    asStaff(() =>
+      purchases.receive(po.id, {
+        items: quantities
+          .map((quantity_received, i) => ({
+            id: po.purchase_order_items[i].id,
+            quantity_received,
+          }))
+          .filter((i) => i.quantity_received > 0),
+      } as any),
+    );
+
+  const pay = (po: Order, amount: number) =>
+    asStaff(() =>
+      purchases.registerPayment(po.id, {
+        amount,
+        payment_date: new Date().toISOString(),
+        payment_method: 'transfer',
+      } as any),
+    );
+
+  async function payable(po: Order) {
+    const rows = await db.accounts_payable.findMany({
+      where: { source_type: 'purchase_order', source_id: po.id },
+    });
+    expect(rows).toHaveLength(1);
+    const [ap] = rows;
+    return {
+      debt: Number(ap.original_amount),
+      balance: Number(ap.balance),
+      status: ap.status,
+    };
+  }
+
+  async function snapshot(po: Order) {
+    const levels = await db.stock_levels.findMany({
+      where: {
+        product_id: { in: po.purchase_order_items.map((i) => i.product_id!) },
+      },
+    });
+    const { payment_status, status } = await db.purchase_orders.findUniqueOrThrow({
+      where: { id: po.id },
+    });
+    return {
+      units: levels.reduce((s, l) => s + Number(l.quantity_on_hand), 0),
+      ...(await payable(po)),
+      order: `${status}/${payment_status}`,
+    };
+  }
+
+  /** Lo que se manda a contabilizar, evento por evento. */
+  const entries = () =>
+    events.flatMap(([name, e]): Array<[string, number]> => {
+      if (name === 'purchase_order.received') {
+        return [
+          ['inventario', e.total_amount],
+          ...(e.shipping_expense_amount
+            ? [['flete', e.shipping_expense_amount] as [string, number]]
+            : []),
+        ];
+      }
+      if (name === 'purchase.vat_recognized') return [['iva', e.iva_amount]];
+      if (name === 'purchase_order.advance_reclass') return [['anticipo', e.amount]];
+      return [];
+    });
+
+  async function play(purchase: Purchase, steps: Step[], booking: Booking = 'on') {
+    const po = await order(purchase);
+    let late: Array<[string, any]> = [];
+    let reception = 0;
+    for (const step of steps) {
+      const from = events.length;
+      if ('pay' in step) await pay(po, step.pay);
+      else {
+        reception += 1;
+        await receive(po, step.receive);
+      }
+      const fresh = events.slice(from);
+      for (const [name, e] of fresh) {
+        if (name === 'purchase_order.received') await deliver(e);
+      }
+      if (booking === 'off') continue;
+      const first = 'receive' in step && reception === 1;
+      if (first && booking === 'first-fails') continue;
+      if (first && booking === 'first-late') {
+        late = fresh;
+        continue;
+      }
+      for (const event of [...fresh, ...late]) await book(event);
+      late = [];
+    }
+    return { po, ...(await snapshot(po)) };
+  }
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const org = await db.organizations.create({
+      data: {
+        name: `Partes ${run}`,
+        slug: `partes-${run}`,
+        email: `partes-${run}@example.com`,
+        tax_id: `PR${run}`,
+        state: 'active',
+      },
+    });
+    organizationId = org.id;
+    const user = await db.users.create({
+      data: {
+        username: `partes-${run}`,
+        email: `partes-u-${run}@example.com`,
+        password: 'x',
+        first_name: 'Ana',
+        last_name: 'Prueba',
+        organization_id: organizationId,
+      },
+    });
+    userId = user.id;
+    const store = await db.stores.create({
+      data: {
+        name: `Partes ${run}`,
+        slug: `partes-${run}`,
+        organization_id: organizationId,
+        store_settings: { create: { settings: {} } },
+      },
+    });
+    storeId = store.id;
+    const location = await db.inventory_locations.create({
+      data: {
+        organization_id: organizationId,
+        store_id: storeId,
+        name: 'Principal',
+        code: `PR-${run}`,
+        is_default: true,
+      },
+    });
+    locationId = location.id;
+    const supplier = await db.suppliers.create({
+      data: {
+        organization_id: organizationId,
+        store_id: storeId,
+        name: 'Proveedor',
+        code: `PR-${run}`,
+      },
+    });
+    supplierId = supplier.id;
+    const entity = await db.accounting_entities.create({
+      data: {
+        organization_id: organizationId,
+        store_id: storeId,
+        scope: 'STORE',
+        name: 'Tienda',
+      },
+    });
+    entityId = entity.id;
+    const period = await db.fiscal_periods.create({
+      data: {
+        organization_id: organizationId,
+        accounting_entity_id: entityId,
+        name: 'Periodo',
+        start_date: new Date('2020-01-01'),
+        end_date: new Date('2040-01-01'),
+      },
+    });
+    periodId = period.id;
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+    await globalPrisma.$disconnect();
+  });
+
+  const ONE: Step[] = [{ receive: [20, 100] }];
+  const TWO: Step[] = [{ receive: [12, 100] }, { receive: [8, 0] }];
+  const THREE: Step[] = [
+    { receive: [7, 30] },
+    { receive: [7, 30] },
+    { receive: [6, 40] },
+  ];
+
+  describe.each(['on', 'off', 'first-fails', 'first-late'] as Booking[])(
+    'contabilidad de compras: %s',
+    (booking) => {
+      it.each([
+        ['una parte', ONE],
+        ['dos partes', TWO],
+        ['tres partes', THREE],
+      ])('%s: se debe lo comprado, una sola vez', async (_name, steps) => {
+        const { po, ...state } = await play({ lines: MESAS_Y_ARROZ }, steps, booking);
+        expect(Number(po.total_amount)).toBe(TOTAL);
+        expect(state).toEqual({
+          units: 120,
+          debt: TOTAL,
+          balance: TOTAL,
+          status: 'open',
+          order: 'received/unpaid',
+        });
+      });
+    },
+  );
+
+  describe('impuestos, flete, descuento y redondeo', () => {
+    const cases: Array<[string, Purchase, Step[], Array<[string, number]>]> = [
+      [
+        'IVA descontable',
+        { lines: MESAS_Y_ARROZ },
+        TWO,
+        [['inventario', 606_000], ['inventario', 400_000], ['iva', 191_140]],
+      ],
+      [
+        'IVA llevado al costo',
+        { lines: MESAS_Y_ARROZ, vat: 'O-49' },
+        TWO,
+        [['inventario', 721_140], ['inventario', 476_000]],
+      ],
+      [
+        'flete repartido en el costo',
+        { lines: MESAS_Y_ARROZ, freight: 100_600, freightMode: 'prorate' },
+        TWO,
+        [['inventario', 666_600], ['inventario', 440_000], ['iva', 191_140]],
+      ],
+      [
+        'flete como gasto',
+        { lines: MESAS_Y_ARROZ, freight: 100_000, freightMode: 'expense' },
+        TWO,
+        [
+          ['inventario', 606_000],
+          ['inventario', 400_000],
+          ['flete', 100_000],
+          ['iva', 191_140],
+        ],
+      ],
+      [
+        'descuento de la orden',
+        { lines: [{ qty: 10, price: 1_000, tax: 19 }], discount: 1_000 },
+        [{ receive: [4] }, { receive: [6] }],
+        [['inventario', 3_600], ['inventario', 5_400], ['iva', 1_710]],
+      ],
+    ];
+
+    it.each(cases)('%s: la deuda es el total y los asientos no cambian', async (_n, purchase, steps, expected) => {
+      const on = await play(purchase, steps, 'on');
+      expect(on.debt).toBe(Number(on.po.total_amount));
+      expect(entries()).toEqual(expected);
+
+      const off = await play(purchase, steps, 'off');
+      expect(off.debt).toBe(Number(off.po.total_amount));
+    });
+
+    it.each(['O-48', 'O-49'] as const)(
+      'centavos que no dividen exacto (%s): pagar el total cierra la cuenta en $0',
+      async (code) => {
+        const { po, ...state } = await play(
+          {
+            lines: [
+              { qty: 3, price: 33.33, tax: 19 },
+              { qty: 7, price: 14.29, tax: 5 },
+            ],
+            vat: code,
+            discount: 10,
+          },
+          [{ receive: [1, 2] }, { receive: [1, 2] }, { receive: [1, 3] }],
+          'off',
+        );
+        const total = Number(po.total_amount);
+        expect(state.debt).toBe(total);
+        await pay(po, total);
+        expect(await snapshot(po)).toMatchObject({
+          balance: 0,
+          status: 'paid',
+          order: 'received/paid',
+        });
+      },
+    );
+  });
+
+  describe('pagos desde la orden', () => {
+    const settled = { debt: TOTAL, balance: 0, status: 'paid', order: 'received/paid' };
+
+    describe.each(['on', 'off'] as Booking[])('contabilidad %s', (booking) => {
+      it('pagar todo después de la última parte', async () => {
+        expect(
+          await play({ lines: MESAS_Y_ARROZ }, [...TWO, { pay: TOTAL }], booking),
+        ).toMatchObject(settled);
+      });
+
+      it('pagar todo entre una parte y la otra', async () => {
+        expect(
+          await play({ lines: MESAS_Y_ARROZ }, [TWO[0], { pay: TOTAL }, TWO[1]], booking),
+        ).toMatchObject(settled);
+      });
+
+      it('pagar todo antes de recibir', async () => {
+        expect(
+          await play({ lines: MESAS_Y_ARROZ }, [{ pay: TOTAL }, ...TWO], booking),
+        ).toMatchObject(settled);
+      });
+
+      it('un abono mayor que lo recibido deja debiendo solo la diferencia', async () => {
+        const { po, ...state } = await play(
+          { lines: MESAS_Y_ARROZ },
+          [TWO[0], { pay: 700_000 }, TWO[1]],
+          booking,
+        );
+        expect(state).toMatchObject({
+          debt: TOTAL,
+          balance: TOTAL - 700_000,
+          order: 'received/partial',
+        });
+        await pay(po, TOTAL - 700_000);
+        expect(await snapshot(po)).toMatchObject(settled);
+      });
+    });
+  });
+
+  describe('avisos y clics repetidos', () => {
+    it('el aviso de la primera parte llega después del de la última: no suma otra vez', async () => {
+      const po = await order({ lines: MESAS_Y_ARROZ });
+      await receive(po, [12, 100]);
+      await receive(po, [8, 0]);
+      const [first, last] = received();
+      await deliver(last);
+      await deliver(first);
+      expect(await payable(po)).toMatchObject({ debt: TOTAL, balance: TOTAL });
+    });
+
+    it('el mismo aviso repetido no suma otra vez', async () => {
+      const po = await order({ lines: MESAS_Y_ARROZ });
+      await receive(po, [12, 100]);
+      await receive(po, [8, 0]);
+      for (const e of [...received(), ...received()]) await deliver(e);
+      expect(await payable(po)).toMatchObject({ debt: TOTAL, balance: TOTAL });
+    });
+
+    it('doble clic en «Recibir todo»: entra una vez y la segunda se rechaza', async () => {
+      const po = await order({ lines: MESAS_Y_ARROZ });
+      const clicks = await Promise.allSettled([
+        receive(po, [20, 100]),
+        receive(po, [20, 100]),
+      ]);
+      expect(clicks.map((c) => c.status).sort()).toEqual(['fulfilled', 'rejected']);
+      for (const e of received()) await deliver(e);
+      expect(await snapshot(po)).toMatchObject({ units: 120, debt: TOTAL });
+    });
+
+    it('dos personas reciben a la vez lo que faltaba: una de las dos cierra la orden', async () => {
+      const po = await order({ lines: MESAS_Y_ARROZ });
+      await Promise.all([receive(po, [20, 0]), receive(po, [0, 100])]);
+      for (const e of received()) await deliver(e);
+      expect(await snapshot(po)).toMatchObject({
+        units: 120,
+        debt: TOTAL,
+        order: 'received/unpaid',
+      });
+    });
+
+    it('recibir de más se rechaza y no mueve la deuda; lo faltante no se cobra', async () => {
+      const { po, ...state } = await play({ lines: MESAS_Y_ARROZ }, [TWO[0]], 'off');
+      await expect(receive(po, [9, 0])).rejects.toThrow('solo quedan 8');
+      expect(state).toMatchObject({ units: 112, debt: 606_000 });
+      expect(await snapshot(po)).toEqual(state);
+    });
+  });
+});

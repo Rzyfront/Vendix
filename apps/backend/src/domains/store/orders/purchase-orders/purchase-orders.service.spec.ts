@@ -125,6 +125,7 @@ describe('PurchaseOrdersService.receive()', () => {
     // Mocked tx object that the $transaction callback receives — it carries
     // every Prisma model the receive() flow touches.
     const buildTxMock = () => ({
+      $executeRaw: jest.fn().mockResolvedValue(0),
       purchase_order_receptions: { create: jest.fn().mockResolvedValue({ id: 1 }) },
       purchase_order_reception_items: { create: jest.fn().mockResolvedValue({}) },
       purchase_order_items: {
@@ -556,6 +557,7 @@ describe('PurchaseOrdersService.receive()', () => {
                 order_number: 'PO-20260706-216',
               }),
             },
+            $executeRaw: jest.fn().mockResolvedValue(0),
             purchase_order_receptions: { create: jest.fn() },
             purchase_order_reception_items: { create: jest.fn() },
           }),
@@ -2073,6 +2075,7 @@ describe('PurchaseOrdersService.receive()', () => {
       };
 
       const buildTxMock = () => ({
+        $executeRaw: jest.fn().mockResolvedValue(0),
         purchase_order_receptions: {
           create: jest.fn().mockResolvedValue({ id: receptionId }),
         },
@@ -2355,6 +2358,7 @@ describe('PurchaseOrdersService.receive()', () => {
         };
 
         const buildTxMock = () => ({
+          $executeRaw: jest.fn().mockResolvedValue(0),
           purchase_order_receptions: {
             create: jest.fn().mockResolvedValue({ id: receptionId }),
           },

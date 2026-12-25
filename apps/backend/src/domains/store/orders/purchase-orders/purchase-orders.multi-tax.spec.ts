@@ -340,6 +340,7 @@ describe('PurchaseOrdersService — multi-impuesto de compra (QUI-855)', () => {
 
     function mockReceiveTx(sealed: { itemUpdates: any[] }) {
       return {
+        $executeRaw: jest.fn().mockResolvedValue(0),
         purchase_order_receptions: { create: jest.fn().mockResolvedValue({ id: 1 }) },
         purchase_order_reception_items: { create: jest.fn().mockResolvedValue({}) },
         purchase_order_items: {

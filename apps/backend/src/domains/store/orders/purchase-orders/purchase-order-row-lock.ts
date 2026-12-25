@@ -23,3 +23,22 @@ export async function lockPurchaseOrderRow(
     WHERE id = ${purchaseOrderId}
     FOR NO KEY UPDATE`;
 }
+
+/** Clave de los candados de recepción: `pg_advisory_xact_lock(KEY, orden)`. */
+const PURCHASE_ORDER_RECEIPT_LOCK_KEY = 1_357_001;
+
+/**
+ * Dos recepciones de la misma orden van una detrás de otra: la segunda (doble
+ * clic, reintento, otra persona) espera y vuelve a leer lo pendiente. Sin esto
+ * ambas leían lo mismo, entraba mercancía de más y ninguna se sabía la última.
+ *
+ * No usa `lockPurchaseOrderRow` a propósito: una recepción grande tarda, y con
+ * la fila bloqueada esperarían hasta fallar los pagos y la cuenta por
+ * pagar de la recepción anterior.
+ */
+export async function lockPurchaseOrderReceipt(
+  tx: Prisma.TransactionClient,
+  purchaseOrderId: number,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PURCHASE_ORDER_RECEIPT_LOCK_KEY}::integer, ${purchaseOrderId}::integer)`;
+}

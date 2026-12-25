@@ -28,7 +28,10 @@ import { loadBulkPurchaseContext } from './purchase-order-bulk-context';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
 import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
-import { lockPurchaseOrderRow } from './purchase-order-row-lock';
+import {
+  lockPurchaseOrderReceipt,
+  lockPurchaseOrderRow,
+} from './purchase-order-row-lock';
 import {
   DRAFT_EDIT_MAX_LINES,
   DraftEditInput,
@@ -6374,9 +6377,43 @@ export class PurchaseOrdersService {
     }
   }
 
+  /**
+   * Lo que se le debe al proveedor por la orden ya recibida completa. Es el
+   * total de la orden, que es contra lo que se paga; `computed` (líneas +
+   * impuestos + flete) solo difiere en centavos por el redondeo del costo
+   * unitario. Si la diferencia es mayor (órdenes viejas con el total guardado
+   * sin impuesto) no es redondeo y se conserva lo calculado.
+   */
+  private static resolveOrderPayableTotal(
+    computed: number,
+    order: {
+      total_amount?: unknown;
+      purchase_order_items: Array<{ quantity_ordered: number }>;
+    },
+  ): number {
+    const orderTotal = Number(order.total_amount ?? 0);
+    // `unit_cost` guarda 4 decimales: medio diezmilésimo por unidad, más los
+    // centavos de sellar el impuesto recepción por recepción.
+    const tolerance =
+      1 +
+      order.purchase_order_items.reduce(
+        (sum, i) => sum + i.quantity_ordered * 0.00005,
+        0,
+      );
+    const payable =
+      orderTotal > 0 && Math.abs(orderTotal - computed) <= tolerance
+        ? orderTotal
+        : computed;
+    return Math.round(payable * 100) / 100;
+  }
+
   async receive(id: number, dto: ReceivePurchaseOrderDto) {
     const result = await this.prisma.$transaction(
       async (tx) => {
+        await lockPurchaseOrderReceipt(
+          tx as unknown as Prisma.TransactionClient,
+          id,
+        );
         // Create reception record
         const user_id = RequestContextService.getUserId();
 
@@ -7400,6 +7437,25 @@ export class PurchaseOrdersService {
           Math.round((subledger_gross_share + freight_expense_amount) * 100) /
           100;
       }
+      // La deuda y el asiento restan cosas distintas al cerrar la orden: el
+      // asiento, lo ya CONTABILIZADO (`batch_amount`); la deuda, lo ya cargado
+      // en la cuenta por pagar. Con las compras sin contabilizar, o el asiento
+      // anterior fallido o demorado, la resta contable volvía a sumar todo. Por
+      // eso la última recepción manda el total de la orden y
+      // `upsertPayableForReception` calcula el resto contra sus vínculos.
+      const order_payable_total = result.all_items_received
+        ? PurchaseOrdersService.resolveOrderPayableTotal(
+            emit_total +
+              freight_expense_amount +
+              (result.vat_responsible
+                ? result.updated_po.purchase_order_items.reduce(
+                    (sum, i) => sum + Number(i.deductible_tax_amount ?? 0),
+                    0,
+                  )
+                : 0),
+            result.updated_po,
+          )
+        : undefined;
       this.eventEmitter.emit('purchase_order.received', {
         purchase_order_id: result.updated_po.id,
         order_number: result.updated_po.order_number,
@@ -7414,6 +7470,9 @@ export class PurchaseOrdersService {
         // gross_amount y crea 1 sola CxP por OC (incrementa original/balance en
         // cada recepción, idempotente por ap_reception_links.reception_id @unique).
         gross_reception_share: subledger_gross_share,
+        // Solo en la recepción que cierra la orden: lo que se debe por TODA la
+        // compra. Cuando viene, manda sobre `gross_reception_share`.
+        order_payable_total,
         // GL de recepción (DR 1435 / CR 2205): SIEMPRE neto del batch para O-48
         // (el IVA va por el complemento vat_recognized) y bruto para O-49.
         // Alias legacy para listeners que aún lean `total_amount`.
@@ -8429,9 +8488,14 @@ export class PurchaseOrdersService {
             },
           });
           if (apRow) {
-            const newPaid = Number(apRow.paid_amount) + Number(dto.amount);
+            // Al centavo: un residuo de coma flotante dejaba la cuenta abierta
+            // con saldo $0.
+            const newPaid =
+              Math.round(
+                (Number(apRow.paid_amount) + Number(dto.amount)) * 100,
+              ) / 100;
             const newBalance = Math.max(
-              Number(apRow.original_amount) - newPaid,
+              Math.round((Number(apRow.original_amount) - newPaid) * 100) / 100,
               0,
             );
             const newStatus =
