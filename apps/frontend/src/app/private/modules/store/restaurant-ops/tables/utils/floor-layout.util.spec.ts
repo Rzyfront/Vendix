@@ -199,7 +199,9 @@ describe('alignTables (QUI-1387)', () => {
         const result = alignTables(moving, fixed);
         if (!result) continue;
         aligned++;
-        expectClear([...result, ...fixed]);
+        // Entre las fijas puede haber poco espacio: esas no se tocan.
+        expectClear(result);
+        expect(result.some((t) => fixed.some((f) => invadesSpace(t, f)))).toBeFalse();
         expect(alignTables(result, fixed)).toEqual(result);
         result.forEach((t, i) => {
           expect(Math.abs(t.x - moving[i].x)).toBeLessThan(STEP_X / 2);
