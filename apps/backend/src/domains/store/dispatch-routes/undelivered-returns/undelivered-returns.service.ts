@@ -143,7 +143,11 @@ export class UndeliveredReturnsService {
       where: { route_id: query.route_id, result: 'partial' },
       select: { dispatch_note: { select: { order_id: true } } },
     });
-    return [...new Set(stops.flatMap((stop) => stop.dispatch_note?.order_id ?? []))];
+    return [
+      ...new Set<number>(
+        stops.flatMap((stop: (typeof stops)[number]) => stop.dispatch_note?.order_id ?? []),
+      ),
+    ];
   }
 
   private async applyMissedNotes(rows: readonly UndeliveredReturn[]): Promise<boolean> {

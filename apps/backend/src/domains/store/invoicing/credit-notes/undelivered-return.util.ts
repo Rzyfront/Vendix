@@ -654,11 +654,12 @@ export async function returnNoteOfRefund(
     list
       .filter((row) => row.order_item_id === id)
       .reduce((total, row) => total + Number(row.quantity), 0);
-  let note: { id: number; invoice_number: string; status: string } | null = null;
+  type LinkedNote = { id: number; invoice_number: string; status: string };
+  let note: LinkedNote | null = null;
   let whole = true;
   for (const line_id of new Set(rows.map((row) => row.order_item_id))) {
     let noted = 0;
-    let holder: typeof note = null;
+    let holder: LinkedNote | null = null;
     for (const stop of stops) {
       for (const item of stop.return_dispatch_note?.dispatch_note_items ?? []) {
         if (orderLineOf(item, lines) !== line_id) continue;
@@ -670,5 +671,5 @@ export async function returnNoteOfRefund(
     if (free > 0) note ??= holder;
     if (free < sum(rows, line_id)) whole = false;
   }
-  return note ? { ...note, whole } : null;
+  return note ? { ...(note as LinkedNote), whole } : null;
 }
