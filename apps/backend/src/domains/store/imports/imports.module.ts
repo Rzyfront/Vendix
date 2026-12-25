@@ -50,6 +50,9 @@ import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-a
 import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
 import { ImportCleanupModule } from './cleanup/import-cleanup.module';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
+import { ImportSplitController } from './split/import-split.controller';
+import { ImportSplitStage } from './split/import-split.rules';
+import { ImportSplitService } from './split/import-split.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { ImportDuplicateFileCheck } from './ingest/duplicate-file.check';
 import { ImportIngestService } from './ingest/import-ingest.service';
@@ -171,6 +174,7 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     ImportsController,
     ImportReportsController,
     ImportAiController,
+    ImportSplitController,
     ImportSourceArchiveController,
     ImportRowOutcomesController,
     ImportRevertsController,
@@ -223,6 +227,8 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     ImportHistoryService,
     ImportDuplicateFileCheck,
     InventoryAdjustmentsImportTargetsRegistrar,
+    ImportSplitService,
+    { provide: ImportSplitStage, useExisting: ImportSplitService },
   ],
   exports: [
     ImportTargetRegistry,

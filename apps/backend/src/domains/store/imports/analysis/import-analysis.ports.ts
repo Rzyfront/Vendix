@@ -42,6 +42,8 @@ export abstract class ImportStagingWriterPort {
   ): Promise<number>;
   /** `checkpoint` runs between pages and throws once the run was cancelled or timed out. */
   abstract prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void>;
+  /** Once per file with tables of a document, after the last one was prepared. */
+  abstract checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void>;
   abstract reconcileCorrectedTable(
     run: StagingRunRecord,
     oldTableId: bigint,

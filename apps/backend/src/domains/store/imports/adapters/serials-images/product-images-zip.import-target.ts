@@ -427,7 +427,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
   }
 
   describeExisting(): Promise<Map<number, never>> {
-    return Promise.resolve(new Map());
+    return Promise.resolve(new Map<number, never>());
   }
 
   // ── Load ──────────────────────────────────────────────────────────────────

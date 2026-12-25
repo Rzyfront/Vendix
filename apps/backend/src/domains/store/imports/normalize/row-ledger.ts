@@ -19,6 +19,11 @@ export interface ImportRowLedger {
   last_row: number | null;
   /** Consecutive rows with the same reason, in file order. */
   discarded: { from: number; to: number; reason: ImportRowDiscardReason }[];
+  /**
+   * Rows between the first and the last one that count in the other part of
+   * «Dividir en 2» (u2-10), never here. Only in a divided import.
+   */
+  other_part?: { from: number; to: number }[];
 }
 
 /** The rows of a table that reached the analysis. */

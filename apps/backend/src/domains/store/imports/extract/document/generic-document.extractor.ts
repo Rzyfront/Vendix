@@ -71,6 +71,13 @@ import { toImportRunContext } from '../../runs/import-run.view';
 import { DOCX_MIME, DocxExtractor } from '../tabular/docx.extractor';
 import { IMPORT_FREE_TEXT_HEADER } from '../tabular/tabular-limits';
 import {
+  IMPORT_AI_LOW_ROW_CONFIDENCE,
+  IMPORT_AI_ROW_DOUBTS,
+  IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE,
+  documentNumbers,
+  documentTablePage,
+} from './document-extraction.validator';
+import {
   HeicUnsupportedError,
   PdfPageRangePreparer,
   preparePhotoPage,
@@ -78,6 +85,14 @@ import {
   type PageObjectsTarget,
   type PreparedReadPage,
 } from './page-range.preparer';
+
+export {
+  IMPORT_AI_LOW_ROW_CONFIDENCE,
+  IMPORT_AI_ROW_DOUBTS,
+  IMPORT_AI_TRUNCATED_PAGE_REASON,
+  IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE,
+  IMPORT_AI_UNRECOVERED_VALUE_REASON,
+} from './document-extraction.validator';
 
 /**
  * Generic document reader of the universal importer (u4-02, §7.2 E1r–E3u,
@@ -136,7 +151,8 @@ export interface GenericExtractTable {
 
 export interface GenericExtractResult {
   document_kind: ImportDocumentKind;
-  document_header?: { key: string; value: string | null }[];
+  /** `page`: the one the pair was printed on (a batch may bring two invoices). */
+  document_header?: { key: string; value: string | null; page?: number }[];
   tables: GenericExtractTable[];
   warnings?: string[];
 }
@@ -155,7 +171,7 @@ export const GENERIC_DOCUMENT_SCHEMA: ExtractionSchema = {
           type: 'object',
           additionalProperties: false,
           required: ['key', 'value'],
-          properties: { key: { type: 'string' }, value: { type: ['string', 'null'] } },
+          properties: { key: { type: 'string' }, value: { type: ['string', 'null'] }, page: { type: 'integer', minimum: 1 } },
         },
       },
       tables: {
@@ -210,25 +226,6 @@ export const freeTextBatchTokens = (chars: number): number =>
 export const IMPORT_AI_PROVIDER_BREAKER = 2;
 /** One retry of a rate-limited batch after 30 s (§7.2 «Límite de llamadas»). */
 export const IMPORT_AI_RATE_LIMIT_RETRY_MS = 30_000;
-
-/** Row confidence of a doubtful row (uncertain cells). */
-export const IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE = 0.5;
-/** Row confidence of a row from a cut page or with a marker not restored. */
-export const IMPORT_AI_LOW_ROW_CONFIDENCE = 0.3;
-/** Why the rows of a page still cut after splitting are doubtful (§7.2). */
-export const IMPORT_AI_TRUNCATED_PAGE_REASON =
-  'La página tiene más filas de las que se pudieron leer';
-/** Why a row with an invented or deformed D8 marker is doubtful (§7.2 E3u). */
-export const IMPORT_AI_UNRECOVERED_VALUE_REASON = 'El valor no se pudo recuperar';
-
-/**
- * Doubt of a staged row (`raw.doubt`, kept across revalidations and shown as
- * a warning of the row; the view offers «Escribir a mano» for a cut page).
- */
-export const IMPORT_AI_ROW_DOUBTS = {
-  truncated_page: { code: 'ai_truncated_page', message: IMPORT_AI_TRUNCATED_PAGE_REASON },
-  unrecovered_value: { code: 'ai_unrecovered_value', message: IMPORT_AI_UNRECOVERED_VALUE_REASON },
-} as const;
 
 /**
  * A D8 marker (or a piece of one) the batch dictionary could not restore. It
@@ -522,6 +519,27 @@ export class StateImportAiReadPause extends ImportAiReadPause {
   }
 }
 
+/** A printed pair of the document, with the row of the page it came from. */
+type HeaderPairs = { key: string; value: string; row_ref: string }[];
+
+/**
+ * `document_header` with the pairs a later part of the document brings: the
+ * total is at the foot, so it often comes in the second half of a cut answer.
+ * What was read or assigned before stays; `null` when nothing is new.
+ */
+function mergeDocumentHeader(stored: unknown, pairs: HeaderPairs): unknown {
+  const box = isRecord(stored) ? stored : null;
+  const list = box && !Array.isArray(box.detected) && Array.isArray(box.fields) ? 'fields' : 'detected';
+  const read: unknown = box ? box[list] : stored;
+  const before = (Array.isArray(read) ? read : []).filter(isRecord);
+  const fresh = pairs.filter((pair) => !before.some((b) => b.key === pair.key && (b.value === pair.value || !pair.value)));
+  if (!fresh.length) return null;
+  // A label read without its value takes the one that came later.
+  const kept = before.filter((b) => b.value || !fresh.some((pair) => pair.key === b.key));
+  const merged = [...kept, ...fresh];
+  return box ? { ...box, [list]: merged } : merged;
+}
+
 // ─── State of one source during the job ─────────────────────────────────────
 
 interface SourceRow {
@@ -564,6 +582,8 @@ interface SourceState {
    * removed as soon as a batch of the source is saved.
    */
   staleFailure: boolean;
+  /** Data of a page without tables whose lines come on the next ones (a cover page). */
+  carriedHeader?: HeaderPairs;
 }
 
 /** One unit of work: pages of a PDF, strips of a photo or a text chunk. */
@@ -676,6 +696,9 @@ interface ReadRow {
   cells: string[];
   confidence: number | null;
   doubt?: StagingRowDoubt;
+  /** Columns of the table the model was not sure of / could not put back (u4-03). */
+  uncertain: number[];
+  unrecovered: number[];
 }
 
 /** Next attempt of a batch: one more than any attempt seen for it. */
@@ -920,6 +943,8 @@ export class GenericDocumentExtractor extends ImportAiLaneReader {
 }
 
 type Deps = GenericDocumentExtractor['deps'];
+/** The scoped client, or a transaction: that one has no scope, so every `where` names the store. */
+type ImportDb = Pick<Prisma.TransactionClient, 'import_tables' | 'import_sources' | 'import_staging_rows' | 'import_decisions'>;
 
 /** One reading job of one run: the whole state lives here, in memory. */
 class ReadJob {
@@ -1537,6 +1562,11 @@ class ReadJob {
             : 'el texto nativo de cada página y, solo si hace falta, su imagen'
         }). En cada tabla, "page" es el número de su página.`,
       );
+      if (item.pages.length > 1) {
+        lines.push(
+          'En cada dato de "document_header", agrega "page" con el número de la página donde está impreso. Si hay varias facturas, repite los datos de cada una.',
+        );
+      }
     }
     const hint = this.fieldHint();
     if (hint) lines.push(hint);
@@ -1662,7 +1692,7 @@ class ReadJob {
     // Phase 2: rows (a retry after a crash here deletes them first).
     /** Rows already staged per page, across all its tables (row_ref is per page). */
     const pageRows = new Map<number, number>();
-    let headerDone = false;
+    const headerFor = await this.placeHeaders(item, data, masker, planned);
     for (const { table, page, target, headers, order, base } of planned) {
       if (!pageRows.has(page)) pageRows.set(page, await this.stagedRowsOfPage(source.row.id, page));
       const pageBase = pageRows.get(page) as number;
@@ -1675,8 +1705,7 @@ class ReadJob {
         row_in_page: pageBase + i + 1,
       }));
       pageRows.set(page, pageBase + rows.length);
-      await this.setTableMeta(target.id, headers, !headerDone ? this.headerOf(data, masker, source.row.id, page) : null);
-      headerDone = true;
+      await this.setTableMeta(target.id, headers, headerFor.get(target.table_key) ?? null);
       if (rows.length) {
         await this.d.staging.writeRows(
           staging,
@@ -1694,17 +1723,21 @@ class ReadJob {
     truncated: boolean,
     order: number[] | null,
   ): ReadRow[] {
-    const uncertain = new Set((table.uncertain_cells ?? []).map(([r]) => r));
+    const uncertain = new Map<number, number[]>();
+    for (const [r, c] of table.uncertain_cells ?? []) uncertain.set(r, [...(uncertain.get(r) ?? []), c]);
+    /** Positions of the answer → columns of the table. */
+    const placed = (cells: readonly number[]): number[] =>
+      [...new Set(cells.map((c) => (order ? order.indexOf(c) : c)))].filter((c) => c >= 0).sort((a, b) => a - b);
     return (table.rows ?? []).map((cells, i) => {
-      let unresolved = false;
-      const restored = (Array.isArray(cells) ? cells : []).map((cell) => {
+      const unrecovered: number[] = [];
+      const restored = (Array.isArray(cells) ? cells : []).map((cell, c) => {
         const r = this.restoreText(cell, masker);
-        if (r.unresolved) unresolved = true;
+        if (r.unresolved) unrecovered.push(c);
         return r.value;
       });
       const doubt = truncated
         ? IMPORT_AI_ROW_DOUBTS.truncated_page
-        : unresolved
+        : unrecovered.length
           ? IMPORT_AI_ROW_DOUBTS.unrecovered_value
           : null;
       return {
@@ -1712,12 +1745,14 @@ class ReadJob {
         // another order).
         cells: order ? order.map((j) => restored[j] ?? '') : restored,
         confidence:
-          truncated || unresolved
+          truncated || unrecovered.length
             ? IMPORT_AI_LOW_ROW_CONFIDENCE
             : uncertain.has(i)
               ? IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE
               : null,
         ...(doubt ? { doubt: { ...doubt } } : {}),
+        uncertain: placed(uncertain.get(i) ?? []),
+        unrecovered: placed(unrecovered),
       };
     });
   }
@@ -1799,27 +1834,95 @@ class ReadJob {
     return total;
   }
 
-  /** `document_header` restored, with the row of the page it came from. */
-  protected headerOf(
+  /**
+   * `document_header` restored and put with the lines it is about: each pair
+   * goes to the first table of its page (of the batch, when the model does not
+   * say the page). A page with only the totals goes to the last table read
+   * before it; one before any table, to the next one.
+   */
+  private async placeHeaders(
+    item: WorkItem,
     data: GenericExtractResult,
     masker: ValueMasker,
-    sourceId: number,
-    page: number,
-  ): { key: string; value: string; row_ref: string }[] | null {
-    const header = (data.document_header ?? []).filter((h) => h && h.key);
-    if (!header.length) return null;
-    return header.map((h) => ({
-      key: this.restoreText(h.key, masker).value,
-      value: this.restoreText(h.value, masker).value,
-      row_ref: importDocumentRowRef(sourceId, page, 1),
-    }));
+    planned: readonly { page: number; target: PageTable }[],
+  ): Promise<Map<string, HeaderPairs>> {
+    const source = item.source;
+    const placed = new Map<string, HeaderPairs>();
+    const put = (key: string, pairs: HeaderPairs) => placed.set(key, [...(placed.get(key) ?? []), ...pairs]);
+    const byPage = this.headersByPage(item, data, masker, planned[0]?.page ?? item.pages[0]);
+    const carried = source.carriedHeader;
+    if (carried && planned.length) {
+      source.carriedHeader = undefined;
+      const [next] = documentNumbers(byPage.get(planned[0].page));
+      const last = documentNumbers(carried).pop();
+      // The lines of another invoice: the carried one had none.
+      if (!next || !last || next === last) put(planned[0].target.table_key, carried);
+    }
+    for (const [page, pairs] of [...byPage].sort(([a], [b]) => a - b)) {
+      const own = planned.find((p) => p.page === page) ?? [...planned].reverse().find((p) => p.page < page && !this.otherInvoice([placed.get(p.target.table_key)], pairs));
+      if (own) {
+        put(own.target.table_key, pairs);
+        continue;
+      }
+      if (await this.attachHeader(source, page, pairs)) continue;
+      const next = planned.find((p) => p.page > page);
+      if (!next) source.carriedHeader = [...(source.carriedHeader ?? []), ...pairs];
+      else if (!this.otherInvoice([pairs], byPage.get(next.page) ?? [])) put(next.target.table_key, pairs);
+    }
+    return placed;
+  }
+
+  /** `document_header` restored, by page; `fallback` when the model does not say it. */
+  protected headersByPage(
+    item: WorkItem,
+    data: GenericExtractResult,
+    masker: ValueMasker,
+    fallback: number,
+  ): Map<number, HeaderPairs> {
+    const source = item.source;
+    const byPage = new Map<number, HeaderPairs>();
+    for (const h of (data.document_header ?? []).filter((pair) => pair && pair.key)) {
+      const said = item.mode !== 'free_text' && source.kind === 'pdf' && h.page !== undefined && item.pages.includes(h.page);
+      const page = said ? (h.page as number) : fallback;
+      const pair = {
+        key: this.restoreText(h.key, masker).value,
+        value: this.restoreText(h.value, masker).value,
+        row_ref: importDocumentRowRef(source.row.id, page, 1),
+      };
+      byPage.set(page, [...(byPage.get(page) ?? []), pair]);
+    }
+    return byPage;
+  }
+
+  /** Whether `pairs` name another invoice than the last one of `headers`. */
+  private otherInvoice(headers: readonly unknown[], pairs: HeaderPairs): boolean {
+    const last = headers.flatMap((header) => documentNumbers(header)).pop();
+    const [mine] = documentNumbers(pairs);
+    return !!last && !!mine && last !== mine;
+  }
+
+  /** The header of a page without tables, to the last table read before it; `false` when there is none of its invoice. */
+  protected async attachHeader(source: SourceState, page: number, pairs: HeaderPairs): Promise<boolean> {
+    const tables = ((await this.d.prisma.import_tables.findMany({
+      where: { run_id: this.runRow.id, source_id: source.row.id, is_manual: false },
+      orderBy: { id: 'asc' },
+      select: { id: true, table_key: true, document_header: true, decided_by: true },
+    })) as { id: bigint; table_key: string; document_header: unknown; decided_by: unknown }[])
+      .filter((t) => !isStagingTableReplaced(t))
+      .map((t) => ({ ...t, page: documentTablePage({ table_key: t.table_key, is_manual: false }) }))
+      .filter((t): t is typeof t & { page: number } => t.page !== null && t.page <= page)
+      .sort((a, b) => a.page - b.page);
+    const last = tables[tables.length - 1];
+    if (!last || this.otherInvoice(tables.map((t) => t.document_header), pairs)) return false;
+    await this.setTableMeta(last.id, null, pairs);
+    return true;
   }
 
   /** Column names of a new table (never overwrites a mapping) and its header. */
   private async setTableMeta(
     tableId: bigint,
-    headers: string[],
-    documentHeader: { key: string; value: string; row_ref: string }[] | null,
+    headers: string[] | null,
+    documentHeader: HeaderPairs | null,
     extra: Record<string, unknown> = {},
   ): Promise<void> {
     const current = (await this.d.prisma.import_tables.findFirst({
@@ -1827,14 +1930,13 @@ class ReadJob {
       select: { column_map: true, document_header: true },
     })) as { column_map: unknown; document_header: unknown } | null;
     const data: Record<string, unknown> = { ...extra };
-    if (!Array.isArray(current?.column_map) || current!.column_map.length === 0) {
+    if (headers && (!Array.isArray(current?.column_map) || current!.column_map.length === 0)) {
       data.column_map = json(
         headers.map((header, i) => ({ column_index: i, header, field: null, decided_by: 'llm' })),
       );
     }
-    if (documentHeader && current?.document_header == null) {
-      data.document_header = json(documentHeader);
-    }
+    const merged = documentHeader ? mergeDocumentHeader(current?.document_header, documentHeader) : null;
+    if (merged) data.document_header = json(merged);
     if (!Object.keys(data).length) return;
     await this.saveTable(tableId, data);
   }
@@ -1846,11 +1948,12 @@ class ReadJob {
    * those data back, because the `purged` mark keeps the retention from
    * looking at it again (§4.4).
    */
-  protected async saveTable(tableId: bigint, data: Record<string, unknown>): Promise<void> {
-    const updated = await this.d.prisma.import_tables.updateMany({
+  protected async saveTable(tableId: bigint, data: Record<string, unknown>, db: ImportDb = this.d.prisma): Promise<void> {
+    const updated = await db.import_tables.updateMany({
       where: {
         id: tableId,
         run_id: this.runRow.id,
+        store_id: this.runRow.store_id,
         run: { is: { status: 'analyzing', revision: this.runRow.revision } },
       },
       data,
@@ -2047,11 +2150,12 @@ class ReadJob {
   }
 
   /** The job is the only writer of its sources while the run is `analyzing`. */
-  protected async persist(source: SourceState): Promise<void> {
-    const updated = await this.d.prisma.import_sources.updateMany({
+  protected async persist(source: SourceState, db: ImportDb = this.d.prisma): Promise<void> {
+    const updated = await db.import_sources.updateMany({
       where: {
         id: source.row.id,
         run_id: this.runRow.id,
+        store_id: this.runRow.store_id,
         run: { is: { status: 'analyzing', revision: this.runRow.revision } },
       },
       data: {
@@ -2210,6 +2314,7 @@ class ReadJob {
    * observed in this run («Leímos 18 de 40 páginas»).
    */
   private async stopForNewConsent(): Promise<never> {
+    await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     const estimate = this.pendingEstimate();
     const work: ImportAiWork[] = this.sources
       .filter((s) => !s.failedSource && s.pending.length)
@@ -2270,6 +2375,8 @@ class ReadJob {
 
   private async pause(reason: ImportAiPauseReason, resetsAt: string | null): Promise<never> {
     await this.persistAll();
+    // What was read before the pause can be reviewed already.
+    await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     await this.d.pauser.pause(
       { id: this.runRow.id, revision: this.runRow.revision },
       reason,
@@ -2803,6 +2910,17 @@ class RereadJob extends ReadJob {
     return out;
   }
 
+  /** The data of the document each part said about this page, joined. */
+  private headerOfPage(page: number, answers: RereadAnswer[]): HeaderPairs | null {
+    let joined: unknown = null;
+    for (const { item, data, masker } of answers) {
+      const first = (data.tables ?? []).find((t) => (t.headers ?? []).length || (t.rows ?? []).length);
+      const pairs = this.headersByPage(item, data, masker, first ? this.pageOf(item, first) : item.pages[0]).get(page);
+      if (pairs) joined = mergeDocumentHeader(joined, pairs) ?? joined;
+    }
+    return joined as HeaderPairs | null;
+  }
+
   /**
    * Puts the new answer of a page in the place of its rows. The new tables
    * are written whole BEFORE the old rows leave, so an error halfway leaves
@@ -2827,8 +2945,7 @@ class RereadJob extends ReadJob {
         })) as { table_key: string }[]
       ).map((t) => t.table_key),
     );
-    const header =
-      mine.map((a) => this.headerOf(a.data, a.masker, source.row.id, page)).find((h) => h !== null) ?? null;
+    const header = this.headerOfPage(page, mine);
     const matched = matchRereadTables(
       old.map(({ table }) => ({
         headers: readColumnMap(table.column_map)
@@ -2957,7 +3074,7 @@ class RereadJob extends ReadJob {
   }
 
   /** The new data of the document, with what the person assigned by hand in the old one. */
-  private mergedHeader(fresh: { key: string; value: string; row_ref: string }[] | null, old: unknown): unknown {
+  private mergedHeader(fresh: HeaderPairs | null, old: unknown): unknown {
     const assigned = isRecord(old) && isRecord(old.assigned) ? old.assigned : {};
     if (!fresh || !Object.keys(assigned).length) return fresh ?? old;
     const kept = Object.entries(assigned).filter(

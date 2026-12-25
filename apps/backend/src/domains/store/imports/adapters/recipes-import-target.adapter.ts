@@ -4,6 +4,7 @@ import type {
   ApplyCtx,
   ImportValidateScope,
   RevertCtx,
+  RowGroup,
 } from '../contracts/import-target-handler.types';
 import {
   IMPORT_TARGET_MOVEMENTS,
@@ -441,6 +442,35 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
             ? 'update'
             : 'create',
       });
+    });
+  }
+
+  /**
+   * One group per recipe, so neither a page nor «Dividir» (§12.1) leaves part
+   * of its ingredients out. As the writer: the final product by SKU, else by
+   * name, and its variant. A line with only the name goes with the SKU another
+   * line of the sheet gives that name. Lines with an error stay in their
+   * recipe, but never head it: they do not drag the others.
+   */
+  async previewTree(rows: ImportStagingRow[]): Promise<readonly RowGroup[]> {
+    const skuOf = new Map<string, string>();
+    for (const { data } of rows) {
+      const sku = keyValue(data.recipe_product_sku);
+      const name = keyValue(data.recipe_product_name);
+      if (sku && name && !skuOf.has(name)) skuOf.set(name, sku);
+    }
+    const recipes = new Map<string, ImportStagingRow[]>();
+    for (const row of rows) {
+      const name = keyValue(row.data.recipe_product_name);
+      const sku = keyValue(row.data.recipe_product_sku) ?? (name ? skuOf.get(name) : undefined);
+      const key = sku || name ? JSON.stringify([sku ? 'sku' : 'name', sku ?? name, keyValue(row.data.variant_sku)]) : `row:${row.id}`;
+      const lines = recipes.get(key);
+      if (lines) lines.push(row);
+      else recipes.set(key, [row]);
+    }
+    return [...recipes.values()].map((lines) => {
+      const head = lines.find((row) => row.status !== 'error') ?? lines[0];
+      return { head_row_id: head.id, group_key: head.row_ref, row_ids: lines.map((row) => row.id) };
     });
   }
 

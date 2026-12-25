@@ -352,11 +352,11 @@ export class ImportRunLifecycleService {
     });
     const source = await this.createSource(run, {
       ...this.storedFields(stored),
-      content_fingerprint: await this.duplicates?.fingerprint({
+      ...(await this.duplicates?.received({
         buffer: file.buffer,
         file_name: file.originalname,
         mime: file.mimetype,
-      }),
+      })),
       mime: file.mimetype,
       file_name: file.originalname,
       storage_status: 'stored',
@@ -374,12 +374,12 @@ export class ImportRunLifecycleService {
     );
     const source = await this.createSource(run, {
       ...this.storedFields(copied),
-      content_fingerprint: await this.duplicates?.storedFingerprint({
+      ...(await this.duplicates?.stored({
         s3_key: copied.s3_key,
         size_bytes: copied.size_bytes,
         file_name: copied.original_name,
         mime: copied.mime,
-      }),
+      })),
       mime: copied.mime,
       file_name: copied.original_name,
       storage_status: 'stored',
@@ -470,6 +470,7 @@ export class ImportRunLifecycleService {
       s3_version_id?: string | null;
       sha256: string;
       content_fingerprint?: string | null;
+      row_count_estimate?: number | null;
       size_bytes: number;
       mime: string;
       file_name: string;
@@ -487,6 +488,7 @@ export class ImportRunLifecycleService {
         s3_version_id: input.s3_version_id ?? null,
         sha256: input.sha256,
         content_fingerprint: input.content_fingerprint ?? null,
+        row_count_estimate: input.row_count_estimate ?? null,
         size_bytes: BigInt(input.size_bytes),
         mime: input.mime,
         file_name: importSourceFileName(input.file_name),

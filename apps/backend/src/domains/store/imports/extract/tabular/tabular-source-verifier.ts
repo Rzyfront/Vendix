@@ -6,6 +6,7 @@ import {
   normalizeUploadFileName,
   sha256Hex,
 } from '../../../bulk-uploads/bulk-file-fingerprint.util';
+import { IMPORT_SPLIT_MAX_ROWS } from '../../contracts/import-decisions';
 import type { ImportSourceMeta } from '../../contracts/import-target-handler.types';
 import type {
   ImportFormatClass,
@@ -67,6 +68,19 @@ export interface VerifyImportSourceInput {
 export interface VerifyImportSourceOptions {
   signal?: AbortSignal;
   semaphore?: ImportParseSemaphore;
+}
+
+/**
+ * Rows to keep of a file read while its run is still `uploaded` (§12.1 point
+ * 1). `null` when nothing counted them, or when the read stopped at its cap
+ * below what two parts hold: that number is not a count, and only the analysis
+ * says what is wrong with the file.
+ */
+export function countedImportRows(
+  read: Pick<ImportSourceVerification, 'row_count_estimate' | 'row_count_lower_bound'>,
+): number | null {
+  const rows = read.row_count_estimate;
+  return rows !== null && read.row_count_lower_bound && rows <= IMPORT_SPLIT_MAX_ROWS ? null : rows;
 }
 
 /** Classes whose rows are counted now; the rest are known after reading. */
