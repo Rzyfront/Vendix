@@ -1,5 +1,6 @@
 import {
   Component,
+  computed,
   effect,
   inject,
   signal,
@@ -37,7 +38,9 @@ import {
   CardComponent,
 } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 @Component({
   selector: 'app-expenses-list',
@@ -48,6 +51,7 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
     PaginationComponent,
     EmptyStateComponent,
     CardComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './expenses-list.component.html',
 })
@@ -63,6 +67,8 @@ export class ExpensesListComponent {
 
   private store = inject(Store);
   private currencyService = inject(CurrencyFormatService);
+  /** «Importar» (importador); «Escanear Factura» sigue igual (D4, D11). */
+  protected readonly importEntry = injectImportEntry('expenses');
 
   // Signals from store for current filter values
   readonly search = toSignal(this.store.select(selectSearch), {
@@ -132,7 +138,7 @@ export class ExpensesListComponent {
   ];
 
   // Dropdown actions
-  dropdownActions: DropdownAction[] = [
+  readonly dropdownActions = computed<DropdownAction[]>(() => [
     { label: 'Categorías', icon: 'folder', action: 'categories' },
     {
       label: 'Escanear Factura',
@@ -146,7 +152,8 @@ export class ExpensesListComponent {
       action: 'create',
       variant: 'primary',
     },
-  ];
+    ...(this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
+  ]);
 
   // Table actions
   tableActions: TableAction[] = [
@@ -273,6 +280,9 @@ export class ExpensesListComponent {
         break;
       case 'scan':
         this.scan.emit(undefined);
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
     }
   }

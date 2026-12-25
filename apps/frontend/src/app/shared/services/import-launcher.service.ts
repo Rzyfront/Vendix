@@ -12,6 +12,8 @@ export interface ImportLaunchOptions {
   /** Module the «Importar» button belongs to (the «Desde: …» hint). */
   target: ImportTargetKey;
   movement?: MovementKind;
+  /** Opened from the organization panel (SP33): its list is not a screen of this store, so there is no way back to it. */
+  fromOrganization?: boolean;
 }
 
 /**
@@ -33,7 +35,7 @@ export class ImportLauncher {
   /** Resolves `false` without navigating when the module does not launch the importer yet. */
   open(options: ImportLaunchOptions): Promise<boolean> {
     if (!this.canOpen(options.target)) return Promise.resolve(false);
-    const returnTo = buildImportReturn(this.router.parseUrl(this.router.url));
+    const returnTo = options.fromOrganization ? null : buildImportReturn(this.router.parseUrl(this.router.url));
     return this.router.navigate([IMPORTS_BASE_ROUTE, 'new'], {
       queryParams: {
         context: options.target,
