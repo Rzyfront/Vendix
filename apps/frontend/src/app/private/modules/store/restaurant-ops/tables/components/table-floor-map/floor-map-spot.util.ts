@@ -38,7 +38,7 @@ export function searchListRoom(
 ): number {
   const room = area.bottom - panel.listTop - FOCUS_GAP;
   if (!hasFocus || fitsBeside(area.width, panel.right)) return Math.max(LIST_MIN_HEIGHT, room);
-  const readable = FLOOR_CARD.height * FLOOR_DETAIL.readableZoom + FOCUS_GAP;
+  const readable = FLOOR_CARD.height * FLOOR_DETAIL.tightZoom + FOCUS_GAP;
   if (room - readable < LIST_MIN_HEIGHT) return 0;
   return Math.max(LIST_MIN_HEIGHT, room - FLOOR_CARD.height - FOCUS_GAP);
 }

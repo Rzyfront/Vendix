@@ -1,5 +1,5 @@
 import { focusFloorPart, type FloorDirection, type FloorPoint, type FloorStep, wholeFloorZoom } from './floor-map-focus.util';
-import { FLOOR_CARD, FLOOR_FIT, FLOOR_FOCUS } from './floor-map-motion.util';
+import { FLOOR_CARD, FLOOR_DRAW_SCALE, FLOOR_FIT, FLOOR_FOCUS } from './floor-map-motion.util';
 import type { FloorView } from './floor-map-travel.util';
 
 describe('floor-map-focus.util (QUI-1391)', () => {
@@ -9,14 +9,14 @@ describe('floor-map-focus.util (QUI-1391)', () => {
   const middleY = middleYOf(size.height);
   const DIRECTIONS: FloorDirection[] = ['up', 'down', 'left', 'right'];
 
+  /** Los salones de prueba se escriben para una mesa de 216 × 172 y crecen con ella. */
+  const GROWTH = FLOOR_DRAW_SCALE / 1.44;
+  const at = (x: number, y: number): FloorPoint => ({ x: x * GROWTH, y: y * GROWTH });
   const grid = (cols: number, rows: number, x0 = 0, y0 = 0): FloorPoint[] =>
-    Array.from({ length: cols * rows }, (_, i) => ({
-      x: x0 + 108 + (i % cols) * 250,
-      y: y0 + 86 + Math.floor(i / cols) * 202,
-    }));
+    Array.from({ length: cols * rows }, (_, i) => at(x0 + 108 + (i % cols) * 250, y0 + 86 + Math.floor(i / cols) * 202));
   const whole = (tables: FloorPoint[]): FloorView => {
     const zoom = wholeFloorZoom(tables, size);
-    const mid = (at: number[]) => (Math.min(...at) + Math.max(...at)) / 2;
+    const mid = (values: number[]) => (Math.min(...values) + Math.max(...values)) / 2;
     return {
       x: size.width / 2 - mid(tables.map((t) => t.x)) * zoom,
       y: middleY - mid(tables.map((t) => t.y)) * zoom,
@@ -33,7 +33,11 @@ describe('floor-map-focus.util (QUI-1391)', () => {
       const h = (FLOOR_CARD.height / 2) * v.zoom - 1;
       return x - w >= 0 && x + w <= screen.width && y - h >= 0 && y + h <= screen.height;
     });
-  const center = (v: FloorView) => ({ x: (size.width / 2 - v.x) / v.zoom, y: (middleY - v.y) / v.zoom });
+  /** Centro de la vista, en las medidas en que se escriben los salones. */
+  const center = (v: FloorView, screen = size) => ({
+    x: (screen.width / 2 - v.x) / v.zoom / GROWTH,
+    y: (middleYOf(screen.height) - v.y) / v.zoom / GROWTH,
+  });
 
   const ROOMS: Record<string, FloorPoint[]> = {
     'una mesa': grid(1, 1),
@@ -45,8 +49,8 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     'dos por dos': grid(2, 2),
     'en L': [...grid(3, 6), ...grid(6, 2, 750, 808)],
     'dos grupos lejanos': [...grid(3, 2), ...grid(2, 2, 5000, 4000)],
-    'en escalera': Array.from({ length: 12 }, (_, i) => ({ x: 108 + i * 90, y: 86 + i * 70 })),
-    'fila algo torcida': Array.from({ length: 6 }, (_, i) => ({ x: 108 + i * 250, y: 86 + (i % 3) * 12 })),
+    'en escalera': Array.from({ length: 12 }, (_, i) => at(108 + i * 90, 86 + i * 70)),
+    'fila algo torcida': Array.from({ length: 6 }, (_, i) => at(108 + i * 250, 86 + (i % 3) * 12)),
   };
 
   for (const [name, tables] of Object.entries(ROOMS)) {
@@ -122,7 +126,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     const tables = grid(7, 4).filter((_, i) => ![9, 10, 17, 18].includes(i));
     // «Encuadrar» en ese recuadro: el centro del salón en el centro de la vista.
     const zoom = wholeFloorZoom(tables, wide);
-    const start = { x: wide.width / 2 - (108 + 3 * 250) * zoom, y: middleYOf(wide.height) - (86 + 1.5 * 202) * zoom, zoom };
+    const start = { x: wide.width / 2 - (108 + 3 * 250) * GROWTH * zoom, y: middleYOf(wide.height) - (86 + 1.5 * 202) * GROWTH * zoom, zoom };
     for (const [go, back] of [['right', 'left'], ['left', 'right']] as const) {
       const there = focusFloorPart(tables, start, wide, go)!;
       const again = focusFloorPart(tables, there, wide, back)!;
@@ -137,7 +141,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     // Cuatro mesas arriba y una sola abajo a la izquierda.
     const tables = grid(4, 2).slice(0, 5);
     const zoom = wholeFloorZoom(tables, small);
-    const start = { x: small.width / 2 - (108 + 1.5 * 250) * zoom, y: middleYOf(small.height) - (86 + 101) * zoom, zoom };
+    const start = { x: small.width / 2 - (108 + 1.5 * 250) * GROWTH * zoom, y: middleYOf(small.height) - (86 + 101) * GROWTH * zoom, zoom };
     const walk = (...keys: FloorDirection[]): FloorView[] => {
       let previous: FloorStep | null = null;
       return keys.map((direction) => {
@@ -176,7 +180,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
       'muy torcido': [
         [111, 115], [383, 97], [607, 105], [884, 81], [1112, 73], [99, 264], [385, 292],
         [584, 288], [1108, 311], [606, 512], [831, 461], [136, 664], [609, 669], [836, 697],
-      ].map(([x, y]) => ({ x, y })),
+      ].map(([x, y]) => at(x, y)),
     };
     const SCREENS = [[360, 420], [560, 360], [700, 400], [1100, 560], [1500, 700]].map(([width, height]) => ({ width, height }));
     const OPPOSITE: Record<FloorDirection, FloorDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' };
@@ -184,7 +188,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     /** Recorre las flechas como el plano: cada una sabe cuál fue la anterior. */
     const walk = (tables: FloorPoint[], screen: typeof size, keys: FloorDirection[]): FloorView[] => {
       const zoom = wholeFloorZoom(tables, screen);
-      const mid = (at: number[]) => (Math.min(...at) + Math.max(...at)) / 2;
+      const mid = (values: number[]) => (Math.min(...values) + Math.max(...values)) / 2;
       const views: FloorView[] = [
         { x: screen.width / 2 - mid(tables.map((t) => t.x)) * zoom, y: middleYOf(screen.height) - mid(tables.map((t) => t.y)) * zoom, zoom },
       ];
@@ -205,11 +209,11 @@ describe('floor-map-focus.util (QUI-1391)', () => {
             for (const before of [null, ...DIRECTIONS.filter((d) => d !== key)]) {
               const axis = key === 'up' || key === 'down' ? 'y' : 'x';
               const sign = key === 'down' || key === 'right' ? 1 : -1;
-              const at = (v: FloorView) => ((axis === 'x' ? screen.width / 2 : middleYOf(screen.height)) - v[axis]) / v.zoom;
+              const middle = (v: FloorView) => center(v, screen)[axis];
               const views = walk(tables, screen, [...(before ? [before] : []), ...Array<FloorDirection>(14).fill(key)]);
               const context = `${screen.width}x${screen.height}, ${before ?? 'plano completo'}, ${key}`;
               for (let i = before ? 2 : 1; i < views.length; i++) {
-                expect((at(views[i]) - at(views[i - 1])) * sign).withContext(`${context}, ${i}`).toBeGreaterThan(-1.5);
+                expect((middle(views[i]) - middle(views[i - 1])) * sign).withContext(`${context}, ${i}`).toBeGreaterThan(-1.5);
                 expect(views[i].zoom).withContext(`${context}, ${i}`).toBeGreaterThanOrEqual(views[i - 1].zoom);
               }
               expect(views[views.length - 1]).withContext(context).toEqual(views[views.length - 2]);
@@ -267,8 +271,8 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     it('3x3 sin la mesa 6: → repetida va a una mesa de la derecha y no al hueco', () => {
       const screen = { width: 700, height: 400 };
       const last = walk(GAPS['3x3 sin la mesa 6'], screen, Array<FloorDirection>(6).fill('right')).pop()!;
-      expect((screen.width / 2 - last.x) / last.zoom).toBeCloseTo(608, 3);
-      const y = (middleYOf(screen.height) - last.y) / last.zoom;
+      const { x, y } = center(last, screen);
+      expect(x).toBeCloseTo(608, 3);
       expect(Math.min(Math.abs(y - 86), Math.abs(y - 490))).toBeLessThan(1);
     });
   });
@@ -315,7 +319,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
   });
 
   it('parte por las mesas y no por el espacio vacío, sin separar una fila torcida', () => {
-    const far = [...grid(4, 3), { x: 400, y: 9000 }];
+    const far = [...grid(4, 3), at(400, 9000)];
     expect(visible(far, press(far, whole(far), 'down'))).toEqual([far[12]]);
     expect(visible(far, press(far, whole(far), 'up')).length).toBe(12);
     const row = ROOMS['fila algo torcida'];
@@ -326,7 +330,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     const wide = { width: 1500, height: 700 };
     const framed = (tables: FloorPoint[], screen: typeof size): FloorView => {
       const zoom = wholeFloorZoom(tables, screen);
-      const mid = (at: number[]) => (Math.min(...at) + Math.max(...at)) / 2;
+      const mid = (values: number[]) => (Math.min(...values) + Math.max(...values)) / 2;
       return { x: screen.width / 2 - mid(tables.map((t) => t.x)) * zoom, y: middleYOf(screen.height) - mid(tables.map((t) => t.y)) * zoom, zoom };
     };
     const edges = (tables: FloorPoint[], axis: 'x' | 'y') => {
@@ -403,10 +407,10 @@ describe('floor-map-focus.util (QUI-1391)', () => {
 
   it('con el mapa entre filas, la flecha va a la mesa que se ve de ese lado aunque esté algo cortada', () => {
     const screen = { width: 700, height: 400 };
-    const tables = [{ x: 118, y: 78 }, { x: 610, y: 86 }, { x: 847, y: 76 }];
-    const to = focusFloorPart(tables, { x: 177, y: 78, zoom: 1 }, screen, 'left')!;
-    expect((screen.width / 2 - to.x) / to.zoom).toBeCloseTo(118, 3);
-    expect((middleYOf(screen.height) - to.y) / to.zoom).toBeCloseTo(78, 3);
+    const tables = [at(118, 78), at(610, 86), at(847, 76)];
+    const to = focusFloorPart(tables, { x: 177, y: 78, zoom: 1 / GROWTH }, screen, 'left')!;
+    expect(center(to, screen).x).toBeCloseTo(118, 3);
+    expect(center(to, screen).y).toBeCloseTo(78, 3);
   });
 
   it('sin mesas no hay nada que enfocar', () => {

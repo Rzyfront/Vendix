@@ -9,8 +9,8 @@ describe('floor-map-spot.util (QUI-1390)', () => {
     const phone = focusSpot({ width: 360, top: 0, bottom: 560 }, { right: 350, bottom: 200 });
     expect(phone).toEqual({ x: 180, y: 380, zoom: 1 });
     // Pantalla media con una lista larga: al lado.
-    const beside = focusSpot({ width: 640, top: 0, bottom: 420 }, { right: 336, bottom: 400 });
-    expect(beside.x).toBe(488);
+    const beside = focusSpot({ width: 680, top: 0, bottom: 420 }, { right: 336, bottom: 400 });
+    expect(beside.x).toBe(508);
   });
 
   it('con el teclado abierto la mesa cabe entera, con 1 o con muchas filas en la lista', () => {
@@ -23,8 +23,8 @@ describe('floor-map-spot.util (QUI-1390)', () => {
         const name = `${bottom} px, lista de ${listHeight}`;
         expect(y - half).withContext(name).toBeGreaterThanOrEqual(panelBottom + 5.9);
         expect(y + half).withContext(name).toBeLessThanOrEqual(bottom - 5.9);
-        // Desde 180 px se sigue leyendo casi como al abrir el plano.
-        if (bottom >= 180) expect(zoom).withContext(name).toBeGreaterThanOrEqual(0.59);
+        // Desde 180 px la mesa se ve al menos del tamaño de siempre: 101 px de alto.
+        if (bottom >= 180) expect(half * 2).withContext(name).toBeGreaterThanOrEqual(101);
       }
     }
   });
@@ -37,7 +37,7 @@ describe('floor-map-spot.util (QUI-1390)', () => {
     const room = searchListRoom(area, { right: 350, listTop: 58 }, true);
     const spot = focusSpot(area, { right: 350, bottom: 58 + room });
     const half = (FLOOR_CARD.height * spot.zoom) / 2;
-    expect(spot.zoom).toBeGreaterThanOrEqual(0.6);
+    expect(half * 2).toBeGreaterThanOrEqual(103);
     expect(spot.y - half).toBeGreaterThanOrEqual(58 + room);
     expect(spot.y + half).toBeLessThanOrEqual(area.bottom);
     // Sin mesa enfocada, la lista usa todo el alto visible.

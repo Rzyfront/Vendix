@@ -505,6 +505,7 @@
 **/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts
 **/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-focus.util.spec.ts
+**/restaurant-ops/tables/components/table-floor-map/floor-map-label.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-spot.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-travel.util.spec.ts
