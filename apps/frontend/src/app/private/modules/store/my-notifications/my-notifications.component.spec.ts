@@ -201,6 +201,7 @@ describe('MyNotificationsComponent', () => {
       store: { available: true, enabled: true, chat: false },
       link: null,
       pending: null,
+      waiting: null,
       consent: { version: 'v1', text: 'Autorizo a Vendix' },
       notices: [],
     };
