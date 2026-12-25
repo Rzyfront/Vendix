@@ -349,6 +349,15 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     expect(await account(store, '110599')).toMatchObject({ is_active: true, accepts_entries: true });
   });
 
+  it('un grupo nuevo con su única subcuenta inactiva recibe movimientos, y el deshacer lo desactiva', async () => {
+    const store = await createStore([...BASE]);
+    const job = await load(store, [{ code: '1110', name: 'Bancos' }, { code: '111005', name: 'Nacionales', is_active: 'No' }]);
+    expect(await outcomesOf(job)).toEqual(['created', 'created']);
+    expect(await account(store, '1110')).toMatchObject({ is_active: true, accepts_entries: true });
+    await undo(store, job);
+    expect(await account(store, '1110')).toMatchObject({ is_active: false });
+  });
+
   it('«Sembrar y seguir» siembra el PUC antes de la tabla y el archivo lo completa', async () => {
     const store = await createStore([]);
     const job = await load(store, [{ code: '11200599', name: 'Mi cuenta de ahorros' }], {
@@ -503,7 +512,7 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     const job = await createRun(store, [{ code: '11050501', name: 'Caja menor' }], { puc_leaf_mapped: 'create' });
     await db().import_decisions.updateMany({ where: { run_id: job.run_id }, data: { suggested: { value: null, column: null, details: { accounts: ['110510'] } } } });
     await inStore(store, () => runner.execute(job, JOB));
-    expect((await rowsOf(job))[0].errors).toEqual([expect.objectContaining({ message: '110505 está en Mapeo de cuentas: elige en la tarjeta si se crean sus auxiliares.' })]);
+    expect((await rowsOf(job))[0].errors).toEqual([expect.objectContaining({ message: '110505 cambió después de que confirmaste: reintenta estas filas y elige de nuevo en su tarjeta.' })]);
     expect(await account(store, '11050501')).toBeNull();
     expect(await account(store, '110505')).toMatchObject({ accepts_entries: true });
   });

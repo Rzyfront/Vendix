@@ -901,6 +901,76 @@ describe('planChartImport · confirmación escrita, códigos y avisos', () => {
   });
 });
 
+describe('planChartImport · revisión del 24-dic: hojas, tarjetas y avisos', () => {
+  const issuesOf = (out: ReturnType<typeof plan>, r: ImportStagingRow) => out.rows.get(r.id)?.issues.map((i) => i.code);
+  const load = (rows: ImportStagingRow[], accounts: Acc[], decisions: Record<string, string>, outside: ImportStagingRow[] = [], confirmed = {}) =>
+    planChartImport({ rows, outside, plan: planOf(accounts), empty_plan: false, decisions, confirmed });
+
+  it('un grupo nuevo con todas sus subcuentas inactivas es una hoja: recibe movimientos', () => {
+    const group = row({ code: '1110', name: 'Bancos', accepts_entries: 'Sí' });
+    const born = plan([group, row({ code: '111005', name: 'Nacionales', is_active: 'No' })], BASE);
+    expect(born.creates.map((a) => [a.code, a.leaf])).toEqual([['1110', true], ['111005', true]]);
+    expect(issuesOf(born, group)).toEqual([]);
+    const already = plan([row({ code: '1110', name: 'Bancos' })], [...BASE, acc('111005', { is_active: false })]);
+    expect(already.creates.map((a) => [a.code, a.leaf])).toEqual([['1110', true]]);
+    const active = plan([row({ code: '1110', name: 'Bancos' }), row({ code: '111005', name: 'Nacionales' })], BASE);
+    expect(active.creates.map((a) => [a.code, a.leaf])).toEqual([['1110', false], ['111005', true]]);
+  });
+
+  it.each(['omit', 'create'])('«Recibe movimientos = Sí» en una hoja mapeada con auxiliares, respuesta «%s»: carga su nombre', (answer) => {
+    const leaf = row({ code: '110505', name: 'Caja principal', accepts_entries: 'Sí' });
+    const child = row({ code: '11050501', name: 'Caja menor' });
+    const accounts = BASE.map((a) => (a.code === '110505' ? { ...a, mapped: ['Caja general'] } : a));
+    const out = plan([leaf, child], accounts, { puc_leaf_mapped: answer });
+    expect(out.updates).toEqual([expect.objectContaining({ code: '110505', set: { name: 'Caja principal' } })]);
+    expect(out.rows.get(child.id)?.action).toBe(answer === 'omit' ? 'skip' : 'create');
+  });
+
+  it('«Sí» en una hoja libre: error si sus auxiliares se crean, no si la tarjeta de intermedias los omite', () => {
+    const leaf = row({ code: '110505', name: 'Caja principal', accepts_entries: 'Sí' });
+    const far = row({ code: '1105050101', name: 'Caja menor norte' });
+    expect(issuesOf(plan([leaf, far], BASE, { puc_intermediate: 'create' }), leaf)).toEqual(['group_account']);
+    expect(plan([leaf, far], BASE, { puc_intermediate: 'omit' }).rows.get(leaf.id)?.action).toBe('update');
+  });
+
+  it('un ancestro que desactivó un deshacer no vuelve si su propia fila tiene error', () => {
+    const accounts = [...BASE, acc('1110', { is_active: false, undone_by_import: true })];
+    const bad = row({ code: '1110', name: '' });
+    const child = row({ code: '111005', name: 'Nacionales' });
+    const preview = plan([bad, child], accounts);
+    expect([preview.reactivations, preview.creates]).toEqual([[], []]);
+    expect(issuesOf(preview, child)).toContain('parent_error');
+    expect(load([child], accounts, {}, [{ ...bad, status: 'error' }]).reactivations).toEqual([]);
+  });
+
+  it('«No cargar las tablas contables» se respeta en la carga aunque ya haya un plan', () => {
+    const r = row({ code: '110599', name: 'Otra caja' });
+    const out = load([r], BASE, { puc_seed: 'exclude' });
+    expect(out.rows.get(r.id)?.action).toBe('skip');
+    expect(out.creates).toEqual([]);
+    // En Revisar la tarjeta se retira y las filas se ven otra vez.
+    expect(plan([r], BASE, { puc_seed: 'exclude' }).rows.get(r.id)?.action).toBe('create');
+  });
+
+  it('renombrar una cuenta con movimientos cuyo código significa otra cosa en el 2650 avisa', () => {
+    const r = row({ code: '236520', name: 'Comisiones' });
+    const accounts = (has_lines: boolean) => [acc('2'), acc('23'), acc('2365'), acc('236520', { name: 'Retención compras', has_lines })];
+    expect(issuesOf(plan([r], accounts(true)), r)).toEqual(['clash_rename']);
+    expect(issuesOf(plan([r], accounts(false)), r)).toEqual([]);
+  });
+
+  it('la plantilla contradice al padre y el nombre es otro → aviso; con el mismo nombre, no', () => {
+    const accounts = [acc('6', { account_type: 'expense' }), acc('62', { account_type: 'expense' })];
+    const other = row({ code: '6215', name: 'De materiales indirectos' });
+    const out = plan([other], accounts);
+    expect(out.creates[0]).toMatchObject({ code: '6215', nature: 'credit' });
+    const notice = out.rows.get(other.id)?.issues[0];
+    expect(notice).toMatchObject({ code: 'nature_from_template', severity: 'warning' });
+    const same = row({ code: '6215', name: /«(.+?)»/.exec(notice?.message ?? '')?.[1] });
+    expect(issuesOf(plan([same], accounts), same)).toEqual([]);
+  });
+});
+
 describe('ChartOfAccountsImportTarget · vista previa con siembra lee los mapeos (revisión 3, M1)', () => {
   const build = (getMappings: jest.Mock) => {
     const db = {
@@ -945,6 +1015,14 @@ describe('ChartOfAccountsImportTarget · vista previa con siembra lee los mapeos
       build(getMappings).decisionCards({ table_id: 'x', decisions: { puc_seed: 'seed' } }, rows),
     );
     expect(cards.map((c) => c.kind)).toEqual(['puc_seed', 'puc_leaf_mapped']);
+  });
+
+  it('en la carga, si el lector de mapeos falla la tabla se detiene: «Omitir» no se extiende a hojas que nadie revisó', async () => {
+    const target = build(jest.fn().mockRejectedValue(new Error('down')));
+    const evaluate = (confirmed?: object) =>
+      (target as any).evaluate((target as any).prisma.withoutScope(), rows, [], { puc_seed: 'seed', puc_leaf_mapped: 'omit' }, { organization_id: 1, store_id: 70, accounting_entity_id: null }, confirmed);
+    await expect(evaluate({})).rejects.toThrow('down');
+    await expect(evaluate()).resolves.toBeDefined();
   });
 
   it('sin elegir la siembra no lee mapeos (solo la tarjeta puc_seed)', async () => {

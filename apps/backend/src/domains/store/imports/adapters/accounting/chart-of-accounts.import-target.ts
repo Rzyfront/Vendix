@@ -283,6 +283,8 @@ interface NewAccount extends TypeNature {
   waits: Set<string>;
   /** «Activa = No» in the file and no active subaccount: created inactive. */
   inactive: boolean;
+  /** No active subaccount once this loads: it receives entries. */
+  leaf?: boolean;
 }
 
 interface RowOutcome {
@@ -735,6 +737,9 @@ function leafMessage(kind: LeafCardKind, codes: string[], labels: string[]): str
     : `${which} ${mapped} ${creates}: los asientos automáticos de esas llaves seguirán cayendo en esas cuentas y no en sus auxiliares, y si dejan de aceptar movimientos Mapeo de cuentas las marcará como no imputables`;
 }
 
+const excludedTables = (): ImportRowIssue =>
+  issue(undefined, 'excluded_by_decision', 'No se cargan las tablas contables (decisión de la tarjeta).', 'warning');
+
 /**
  * Decides every row of the table against the plan (§6.2). Pure: `apply`
  * writes what it returns, `validate` shows it.
@@ -808,6 +813,16 @@ export function planChartImport(input: PlanInput): ChartPlan {
   }
   for (const code of seen.keys()) erroredCodes.delete(code);
 
+  // The load honours «No cargar las tablas contables» also when someone
+  // created the plan after the review (`confirmed` only comes in the load; the
+  // preview withdraws the card and shows the rows again).
+  if (input.confirmed && !input.empty_plan && decisions.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude) {
+    for (const p of valid) {
+      set(p.row.id, { action: 'skip', issues: [excludedTables()], existing_id: null, data: { code: p.code } });
+    }
+    return out;
+  }
+
   // 2. Inherited organization plan and no plan of the entity: fail closed
   //    with the real reason (never «no tienes plan» nor a seed that refuses).
   if (input.empty_plan && input.inherited_plan && valid.length > 0) {
@@ -844,7 +859,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
           action: choice === CHART_DECISION_VALUES.puc_seed.exclude ? 'skip' : 'create',
           issues: [
             choice === CHART_DECISION_VALUES.puc_seed.exclude
-              ? issue(undefined, 'excluded_by_decision', 'No se cargan las tablas contables (decisión de la tarjeta).', 'warning')
+              ? excludedTables()
               : issue(undefined, 'decision_required', 'Tu contabilidad no tiene plan de cuentas: elige en la tarjeta si se siembra el PUC colombiano.', 'warning'),
           ],
           existing_id: null,
@@ -1044,6 +1059,14 @@ export function planChartImport(input: PlanInput): ChartPlan {
           issue('nature', 'nature_overridden', `${acc.code} viene como ${NATURE_LABEL[against]} y ${reference} es ${NATURE_LABEL[resolved.nature]}: se usa ${NATURE_LABEL[resolved.nature]}.`, 'warning'),
         );
       }
+      // The template goes by code (§6.2): under another name it may be another
+      // account, and its balance would show with the opposite sign.
+      if (t && parentTn && parentTn.nature !== resolved.nature && !p.explicit_nature && plain(acc.name) !== plain(t.name)) {
+        warn(
+          acc.row_id,
+          issue('nature', 'nature_from_template', `${acc.code} es «${t.name}» en el PUC de Vendix, de naturaleza ${NATURE_LABEL[resolved.nature]}, y su padre ${acc.parent_code} es ${NATURE_LABEL[parentTn.nature]}: se usa ${NATURE_LABEL[resolved.nature]}. Revisa que sea la misma cuenta.`, 'warning'),
+        );
+      }
       if (p.explicit_type && p.explicit_type !== resolved.account_type) {
         warn(
           acc.row_id,
@@ -1071,17 +1094,27 @@ export function planChartImport(input: PlanInput): ChartPlan {
   //    longest code to the shortest: a group account, or one the file
   //    deactivates, depends on what really happens to its subaccounts, not on
   //    what the file asks for them.
-  /** Codes with a subaccount in the plan, or in a row of the file without error (every prefix of a code). */
-  const grouping = new Set<string>();
   /** First subaccount that stays active after this file, by the code above it. */
   const activeChild = new Map<string, string>();
   /** First subaccount the file deactivates that still waits on a card, by the code above it. */
   const waitingChild = new Map<string, string>();
-  const childrenOf = (code: string): boolean => grouping.has(code);
   const activeChildOf = (code: string): string | null => activeChild.get(code) ?? null;
   const conflicts: string[] = [];
   const inactiveByPerson: string[] = [];
   const nameOf = new Map(valid.map((p) => [p.code as string, p.name as string]));
+  const leafKind = (a: PlanAccount): LeafCardKind | null =>
+    !a.accepts_entries ? null : a.has_lines ? 'puc_leaf_with_entries' : a.mapped.length > 0 ? 'puc_leaf_mapped' : null;
+  /** A new account that the answer to a card leaves out, with its branch. */
+  const leftOut = (code: string): boolean => {
+    let up: string | null = code;
+    for (let acc = newByCode.get(code); acc; acc = up ? (newByCode.get(up) ?? intermediates.get(up)) : undefined) {
+      if (acc.row_id === null && decisions.puc_intermediate === WAIT_ANSWERS.puc_intermediate.omit) return true;
+      up = acc.parent_code;
+    }
+    const leaf = up ? effective.get(up) : undefined;
+    const kind = leaf ? leafKind(leaf) : null;
+    return !!kind && decisions[kind] === WAIT_ANSWERS[kind].omit;
+  };
   /** Decides the row of an account the plan already has. */
   const decideExisting = (p: ParsedRow, existing: PlanAccount): void => {
     const code = existing.code;
@@ -1135,8 +1168,9 @@ export function planChartImport(input: PlanInput): ChartPlan {
       issues.push(issue(undefined, 'kept_existing', `Se mantiene ${diffs.map((d) => d.replace(/ \(.*\)$/, '')).join(', ')} de Vendix; solo se actualizan el nombre y el estado.`, 'warning'));
     }
 
-    // An inactive subaccount (what an undo leaves) does not make it a group.
-    if (p.accepts_entries === true && activeChildOf(code)) {
+    // An inactive subaccount (what an undo leaves) does not make it a group,
+    // nor a card of leaves: with either answer the account stays postable.
+    if (p.accepts_entries === true && activeChildOf(code) && !leafKind(existing)) {
       set(p.row.id, {
         action: 'error',
         issues: [issue('accepts_entries', 'group_account', `La cuenta ${code} tiene subcuentas: no puede recibir movimientos.`)],
@@ -1169,6 +1203,16 @@ export function planChartImport(input: PlanInput): ChartPlan {
       change.name = p.name as string;
       // Same notice as the manual edit (S13): the mapped concepts follow the
       // account, now with the new name.
+      if (existing.has_lines && DECRETO_2650_CLASH_CODES.includes(code) && plain(existing.name) !== plain(p.name as string)) {
+        issues.push(
+          issue(
+            'name',
+            'clash_rename',
+            `${code} ya tiene movimientos como «${existing.name}»: con el nombre «${p.name}» esos saldos se verán en ese concepto. Si es otra cuenta, usa otro código.`,
+            'warning',
+          ),
+        );
+      }
       if (existing.mapped.length > 0) {
         issues.push(
           issue(
@@ -1282,17 +1326,16 @@ export function planChartImport(input: PlanInput): ChartPlan {
       }
     } else if (p) {
       const fresh = newByCode.get(code);
-      if (fresh && p.accepts_entries === true && childrenOf(code) && !errored.has(code)) {
+      if (fresh && p.accepts_entries === true && activeChildOf(code) && !errored.has(code)) {
         rowErrors.set(p.row.id, issue('accepts_entries', 'group_account', `La cuenta ${code} tiene subcuentas: no puede recibir movimientos.`));
         errored.add(code);
       }
       if (!fresh || errored.has(code)) continue;
       fresh.inactive = p.is_active === false && !activeChildOf(code);
-      active = p.is_active !== false;
+      active = p.is_active !== false && !leftOut(code);
     }
     for (let len = 1; len < code.length; len++) {
       const prefix = code.slice(0, len);
-      grouping.add(prefix);
       if (active && !activeChild.has(prefix)) activeChild.set(prefix, code);
       if (waiting && !waitingChild.has(prefix)) waitingChild.set(prefix, code);
     }
@@ -1317,8 +1360,6 @@ export function planChartImport(input: PlanInput): ChartPlan {
   //    whole branch with it.
   const reactivateChoice = decisions.reactivate_inactive;
   const conflicting = new Set(conflicts);
-  const leafKind = (a: PlanAccount): LeafCardKind | null =>
-    !a.accepts_entries ? null : a.has_lines ? 'puc_leaf_with_entries' : a.mapped.length > 0 ? 'puc_leaf_mapped' : null;
   const isFreeLeaf = (a: PlanAccount): boolean => a.accepts_entries && leafKind(a) === null;
   /** Cards (`kind:code`) an activation waits on and free leaves it turns into groups. */
   interface Activation {
@@ -1366,16 +1407,27 @@ export function planChartImport(input: PlanInput): ChartPlan {
       effective.get(code)?.mapped.forEach((label) => leaves[kind].labels.add(label));
     }
   };
+  /** The leaf of a typed confirmation that did not list it (the load only). */
+  const unseen = (wait: string): boolean => {
+    const { kind, code } = waitOf(wait);
+    const listed = kind === 'puc_leaf_with_entries' || kind === 'puc_leaf_mapped' ? input.confirmed?.[kind] : undefined;
+    return !!listed && !listed.has(code);
+  };
+  const waitMessage = (wait: string, message = pendingMessage(wait)): string => {
+    const { kind, code } = waitOf(wait);
+    return unseen(wait) && decisions[kind] === WAIT_ANSWERS[kind].proceed
+      ? `${code} cambió después de que confirmaste: reintenta estas filas y elige de nuevo en su tarjeta.`
+      : message;
+  };
   /** What the answers say of a set of waits: leave it out, or the first card still open. */
   const answerTo = (waits: Iterable<string>): { omit: boolean; pending: string | null } => {
     let omit = false;
     let pending: string | null = null;
     for (const w of waits) {
-      const { kind, code } = waitOf(w);
+      const { kind } = waitOf(w);
       const choice = decisions[kind];
-      const listed = kind === 'puc_leaf_with_entries' || kind === 'puc_leaf_mapped' ? input.confirmed?.[kind] : undefined;
       if (choice === WAIT_ANSWERS[kind].omit) omit = true;
-      else if (choice !== WAIT_ANSWERS[kind].proceed || (listed && !listed.has(code))) pending = pending ?? w;
+      else if (choice !== WAIT_ANSWERS[kind].proceed || unseen(w)) pending = pending ?? w;
     }
     return { omit, pending };
   };
@@ -1429,7 +1481,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
         issue(
           undefined,
           'decision_required',
-          kind === 'puc_existing_conflict' ? pendingMessage(pending) : `${code} ya recibe movimientos: elige en la tarjeta si se reactiva ${u.code}.`,
+          kind === 'puc_existing_conflict' ? pendingMessage(pending) : waitMessage(pending, `${code} ya recibe movimientos: elige en la tarjeta si se reactiva ${u.code}.`),
           'warning',
         ),
       );
@@ -1495,14 +1547,14 @@ export function planChartImport(input: PlanInput): ChartPlan {
     const p = fileByCode.get(acc.code) as ParsedRow;
     const issues = [...p.issues, ...(rowWarnings.get(acc.row_id) ?? [])];
     issues.push(...groupIssues(groupsOf.get(acc.code) ?? []));
-    if (p.accepts_entries === false && !childrenOf(acc.code)) {
+    if (p.accepts_entries === false && !activeChildOf(acc.code)) {
       issues.push(issue('accepts_entries', 'leaf_accepts_entries', `${acc.code} no tiene subcuentas: se crea recibiendo movimientos.`, 'warning'));
     }
     if (p.is_active === false && !acc.inactive) {
       issues.push(issue('is_active', 'created_active', `${acc.code} tiene subcuentas activas (${activeChildOf(acc.code)}): se crea activa.`, 'warning'));
     }
     if (pending) {
-      issues.push(issue(undefined, 'decision_required', pendingMessage(pending), 'warning'));
+      issues.push(issue(undefined, 'decision_required', waitMessage(pending), 'warning'));
     } else {
       out.creates.push(acc);
     }
@@ -1545,6 +1597,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
   const heldRows = new Set<number>();
   for (const a of activating) {
     let keptInactive: string | null = null;
+    let failed: string | null = null;
     const byUndo: PlanAccount[] = [];
     const byPerson: PlanAccount[] = [];
     const visited = new Set<string>();
@@ -1557,7 +1610,19 @@ export function planChartImport(input: PlanInput): ChartPlan {
         keptInactive = up;
         break;
       }
+      // Its row does not load: nothing brings it back behind that error.
+      const own = fileByCode.get(up);
+      if (erroredCodes.has(up) || (own && out.rows.get(own.row.id)?.action === 'error')) {
+        failed = up;
+        break;
+      }
       (anc.undone_by_import ? byUndo : byPerson).push(anc);
+    }
+    if (failed) {
+      heldRows.add(a.row_id);
+      const outcome = out.rows.get(a.row_id) as RowOutcome;
+      out.rows.set(a.row_id, { ...outcome, action: 'error', issues: [...outcome.issues, parentError(a.code, failed)] });
+      continue;
     }
     if (keptInactive) {
       heldRows.add(a.row_id);
@@ -1671,6 +1736,8 @@ export function planChartImport(input: PlanInput): ChartPlan {
   for (const [code, active] of states) {
     if (active) for (let len = 1; len < code.length; len++) groups.add(code.slice(0, len));
   }
+  // The writer counts every subaccount: a new one with only inactive ones is a leaf too.
+  for (const a of out.creates) a.leaf = !groups.has(a.code);
   for (const u of out.updates) {
     if (u.set.is_active !== true || effective.get(u.code)?.accepts_entries || groups.has(u.code)) continue;
     u.set.accepts_entries = true;
@@ -1863,6 +1930,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     organization_id: number,
     store_id: number,
     accounting_entity_id: number | null,
+    loading: boolean,
   ): Promise<Map<string, PlanAccount>> {
     const plan = new Map<string, PlanAccount>();
     if (accounting_entity_id === null) return plan;
@@ -1918,6 +1986,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       organization_id,
       store_id,
       accounts.filter((a) => a.accepts_entries).map((a) => a.code),
+      loading,
     );
     for (const a of accounts) {
       plan.set(a.code, {
@@ -1942,12 +2011,15 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
    * Mapping concepts by account code, read ONLY through
    * `AccountMappingService.getMappings` (CONTRATO-CONTABLE). Fail closed:
    * when the reader fails, every postable code of `postable` counts as mapped,
-   * so no leaf becomes a group account silently.
+   * so no leaf becomes a group account silently. The load has the answers of
+   * the cards already: «Omitir» would reach leaves nobody was asked about, so
+   * there the failure stops the table.
    */
   private async mappedCodes(
     organization_id: number,
     store_id: number,
     postable: string[],
+    loading: boolean,
   ): Promise<Map<string, string[]>> {
     const mapped = new Map<string, string[]>();
     try {
@@ -1958,6 +2030,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
         }
       }
     } catch (error) {
+      if (loading) throw error;
       this.logger.warn(`chart import: mappings unreadable (${(error as Error).message}); treating leaves as mapped`);
       for (const code of postable) mapped.set(code, ['Mapeo de cuentas']);
     }
@@ -1974,10 +2047,11 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     store_id: number,
     planSize: number,
     decisions: Partial<Record<ImportDecisionKind, string>>,
+    loading: boolean,
   ): Promise<Map<string, string[]> | undefined> {
     if (planSize > 0 || decisions.puc_seed !== CHART_DECISION_VALUES.puc_seed.seed) return undefined;
     const postable = [...pucTemplate().values()].filter((t) => t.accepts_entries).map((t) => t.code);
-    return this.mappedCodes(organization_id, store_id, postable);
+    return this.mappedCodes(organization_id, store_id, postable, loading);
   }
 
   /** Every non-excluded staging row of the table (context of a subset). */
@@ -2019,7 +2093,9 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     confirmed?: ConfirmedLeaves,
   ): Promise<ChartPlan> {
     const { organization_id, store_id } = tenant;
-    const plan = await this.loadPlan(db, organization_id, store_id, tenant.accounting_entity_id);
+    // Only the load brings what each typed confirmation listed.
+    const loading = confirmed !== undefined;
+    const plan = await this.loadPlan(db, organization_id, store_id, tenant.accounting_entity_id, loading);
     const inherited = new Set(
       (await db.chart_of_accounts.findMany({ where: { organization_id, accounting_entity_id: null }, select: { code: true } })).map((a) => a.code),
     );
@@ -2030,7 +2106,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       empty_plan: plan.size === 0,
       inherited_plan: plan.size === 0 && inherited.size > 0,
       inherited_codes: inherited,
-      template_mapped: await this.templateMapped(organization_id, store_id, plan.size, decisions),
+      template_mapped: await this.templateMapped(organization_id, store_id, plan.size, decisions, loading),
       decisions,
       confirmed,
     });
@@ -2288,7 +2364,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
 
   /**
    * Writes the table in `ctx.tx` (one transaction per table, D9). Order:
-   * leaves that become group accounts (and the B-option toggle), the new
+   * inactive ancestors that come back, leaves that become group accounts (and the B-option toggle), the new
    * accounts through `importAccountsForEntity`, the updates of existing
    * accounts. A `P2002` becomes {@link ChartCodeConflictError}.
    */
@@ -2399,6 +2475,13 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       await tx.chart_of_accounts.updateMany({
         where: { id: { in: inactive }, organization_id, accounting_entity_id },
         data: { is_active: false },
+      });
+    }
+    const leaves = plan.creates.filter((a) => a.leaf).map((a) => created.get(a.code) as number);
+    if (leaves.length > 0) {
+      await tx.chart_of_accounts.updateMany({
+        where: { id: { in: leaves }, organization_id, accounting_entity_id, accepts_entries: false },
+        data: { accepts_entries: true },
       });
     }
     for (const k of plan.keep_postable) {
