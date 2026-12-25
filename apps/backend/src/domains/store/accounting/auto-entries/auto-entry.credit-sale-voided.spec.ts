@@ -287,7 +287,7 @@ describe('Cancelar un producto de una venta a crédito', () => {
 
   it('el aviso llega por el evento y respeta el flujo contable apagado', async () => {
     const service = { onCreditSaleReduced: jest.fn() };
-    const listener = new AccountingEventsListener(service as any, {} as any, {} as any);
+    const listener = new AccountingEventsListener(service as any, {} as any, {} as any, {} as any, {} as any);
     const flow = jest.spyOn(listener as any, 'isFlowEnabled').mockResolvedValue(true);
     await listener.handleCreditSaleReduced({ order_id: ORDER, organization_id: ORG, store_id: STORE });
     expect(service.onCreditSaleReduced).toHaveBeenCalledTimes(1);

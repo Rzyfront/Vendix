@@ -11886,7 +11886,7 @@ export class OrderFlowService {
       },
       select: { order_item_id: true, created_at: true, payload: true },
     });
-    const owed = stillOwedCancellations(lines, events);
+    const owed = stillOwedCancellations<SoldLine>(lines, events);
     const sold = [
       ...linesInCreditSale<SoldLine>(owed.lines, receivables),
       ...partialUnitsInCreditSale(owed.lines, owed.events, receivables),
