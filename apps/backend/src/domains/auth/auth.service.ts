@@ -85,6 +85,7 @@ import {
   ConcurrentSessionsService,
   SESSION_CLOSED_BY_OWNER_REASON,
   SESSION_CLOSED_FROM_SECURITY_REASON,
+  describeDevice,
   SESSION_LIMIT_REASON,
   SessionsDb,
   STORE_ADMIN_APP_TYPE,
@@ -4862,7 +4863,11 @@ export class AuthService {
     });
   }
 
-  async getUserSessions(user_id: number) {
+  /**
+   * Dispositivos con sesión abierta de la propia persona («Mi perfil ›
+   * Seguridad»). `session_key` es la llave de la sesión que pregunta.
+   */
+  async getUserSessions(user_id: number, session_key?: string | null) {
     const sessions = await this.prismaService.refresh_tokens.findMany({
       where: {
         user_id: user_id,
@@ -4877,6 +4882,7 @@ export class AuthService {
         user_agent: true,
         last_used: true,
         created_at: true,
+        session_key: true,
       },
     });
 
@@ -4884,10 +4890,11 @@ export class AuthService {
     return sessions.map((session) => ({
       id: session.id,
       device: this.parseDeviceInfo(session.user_agent || ''),
+      deviceName: describeDevice(session.user_agent),
       ipAddress: session.ip_address,
       lastUsed: session.last_used,
       created_at: session.created_at,
-      isCurrentSession: false, // TODO: Implementar lógica para identificar sesión actual
+      isCurrentSession: !!session_key && session.session_key === session_key,
     }));
   }
 
@@ -4907,10 +4914,15 @@ export class AuthService {
       );
     }
 
-    // Revocar la sesión
+    // Con motivo, el dispositivo cerrado sale en su siguiente petición en vez
+    // de seguir adentro hasta que venza su token (QUI-1228).
     await this.prismaService.refresh_tokens.update({
       where: { id: session_id },
-      data: { revoked: true },
+      data: {
+        revoked: true,
+        revoked_at: new Date(),
+        revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
+      },
     });
 
     // Registrar auditoría
