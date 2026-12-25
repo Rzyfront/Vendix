@@ -21,6 +21,9 @@ class SettingsStub {
   readonly closeRequested = output<void>();
 }
 
+@Component({ selector: 'app-my-profile-start-menu', standalone: true, template: 'INICIO Y MENÚ' })
+class StartMenuStub {}
+
 describe('QUI-1214 · vista «Mi perfil» con pestañas', () => {
   let fixture: ComponentFixture<MyProfileModalComponent>;
   const requestedSection = signal<string | null>('perfil');
@@ -42,7 +45,7 @@ describe('QUI-1214 · vista «Mi perfil» con pestañas', () => {
     })
       .overrideComponent(MyProfileModalComponent, {
         set: {
-          imports: [ModalComponent, ScrollableTabsComponent, ProfileStub, NotificationsStub, SettingsStub],
+          imports: [ModalComponent, ScrollableTabsComponent, ProfileStub, NotificationsStub, SettingsStub, StartMenuStub],
         },
       })
       .compileComponents();
@@ -85,6 +88,7 @@ describe('QUI-1214 · vista «Mi perfil» con pestañas', () => {
     requestedSection.set('preferencias');
     const host = await render();
     expect(panel(host).textContent).toContain('PREFERENCIAS');
+    expect(panel(host).textContent).toContain('INICIO Y MENÚ');
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Preferencias');
 
     requestedSection.set('notificaciones');

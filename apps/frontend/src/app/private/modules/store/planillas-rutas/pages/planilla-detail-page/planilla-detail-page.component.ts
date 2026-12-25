@@ -70,6 +70,7 @@ import {
   stopCardTerminalDue,
 } from '../../utils/card-terminal-due.util';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { UndeliveredReturnsComponent } from '../../../dispatch-notes/components/undelivered-returns/undelivered-returns.component';
 
 /** Recaudo (collection) status surfaced per stop on the detail page. */
 type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_card' | 'none';
@@ -98,6 +99,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
     StopDetailModalComponent,
     AddNotesModalComponent,
     EmptyStateComponent,
+    UndeliveredReturnsComponent,
   ],
   template: `
     <div class="w-full">
@@ -309,6 +311,11 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
                 {{ settlementCashLabel() }}
               </p>
             </app-card>
+          }
+
+          <!-- QUI-1383: órdenes facturadas que se entregaron a medias. -->
+          @if (r.status === 'closed') {
+            <app-undelivered-returns [routeId]="+r.id" [refreshKey]="r" />
           }
 
           <!-- Stops (standard responsive data-display container) -->

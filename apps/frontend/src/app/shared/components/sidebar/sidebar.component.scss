@@ -259,6 +259,29 @@
   transform: rotate(90deg);
 }
 
+/* Favoritos de la persona, antes del menú (QUI-1395) */
+.menu-favorites {
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.4rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.menu-favorites-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.2rem 0.66rem;
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.sidebar.collapsed:not(.sidebar-mobile) .menu-favorites-title {
+  justify-content: center;
+  gap: 0;
+}
+
 /* Submenu with visual hierarchy */
 .submenu {
   list-style: none;

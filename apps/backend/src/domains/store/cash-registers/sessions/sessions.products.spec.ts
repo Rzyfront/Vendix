@@ -143,7 +143,9 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
 
   it('con cierre ciego, una caja abierta no muestra productos (misma compuerta del cierre)', async () => {
     prismaMock.cash_register_sessions.findFirst.mockResolvedValue({ ...closedSession, status: 'open' });
-    settings.getSettings.mockResolvedValue({ pos: { cash_register: { blind_close: true } } });
+    prismaMock.store_settings.findUnique.mockResolvedValue({
+      settings: { pos: { cash_register: { blind_close: true } } },
+    });
     await expect(service.getSessionProducts(SESSION_ID)).rejects.toMatchObject({
       errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
     });
@@ -232,7 +234,9 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
 
     it('en cierre a ciegas, con la caja abierta, ni siquiera se calcula', async () => {
       prismaMock.cash_register_sessions.findFirst.mockResolvedValue({ ...closedSession, status: 'open' });
-      settings.getSettings.mockResolvedValue({ pos: { cash_register: { blind_close: true } } });
+      prismaMock.store_settings.findUnique.mockResolvedValue({
+      settings: { pos: { cash_register: { blind_close: true } } },
+    });
       const closeBlock = jest.fn();
       await expect(withReversals(closeBlock).getCloseReport(SESSION_ID)).rejects.toMatchObject({
         errorCode: 'CASH_SESSION_BLIND_CLOSE_001',

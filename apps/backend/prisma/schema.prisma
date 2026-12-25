@@ -110,6 +110,7 @@ model users {
   refresh_tokens             refresh_tokens[]
   refunds                    refunds[]
   refundsResolvedBy          refunds[]                    @relation("refunds_resolved_by")
+  dispatch_return_resolutions dispatch_return_resolutions[] @relation("dispatch_return_resolutions_decided_by")
   reviews                    reviews[]
   order_reviews              order_reviews[]            @relation("order_reviews_customer")
   // Review system
@@ -2515,6 +2516,7 @@ model product_categories {
   products    products   @relation(fields: [product_id], references: [id], onUpdate: NoAction)
 
   @@id([product_id, category_id])
+  @@index([category_id])
 }
 
 model product_images {
@@ -2528,6 +2530,7 @@ model product_images {
   products                     products?                      @relation(fields: [product_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   product_variants             product_variants[]
   marketing_ad_creative_images marketing_ad_creative_images[]
+  @@index([product_id])
 }
 
 model product_tax_assignments {
@@ -4616,6 +4619,8 @@ model tax_rates {
   purchase_order_item_taxes purchase_order_item_taxes[]
   // Copias congeladas del impuesto del envío en órdenes (FK RESTRICT).
   orders_shipping_tax orders[]           @relation("orders_shipping_tax_rate")
+
+  @@index([tax_category_id])
 }
 
 model api_keys {
@@ -9701,6 +9706,8 @@ model invoices {
   invoice_items            invoice_items[]
   credit_note_refund_items credit_note_refund_items[]
   refund_answers           credit_note_refund_answers[]
+  /// QUI-1383 — devolución de ruta que esta nota crédito corrige.
+  return_resolution        dispatch_return_resolutions?
   invoice_taxes            invoice_taxes[]
   withholding_calculations withholding_calculations[]
   invoice_retry_queue      invoice_retry_queue[]
@@ -11985,6 +11992,9 @@ model cash_register_sessions {
   closing_notes           String?
   summary                 Json?
   ai_summary              String?                           @db.Text
+  /// QUI-1396: huella de los datos con que se generó `ai_summary`. Interna: el
+  /// cliente de Prisma la omite por defecto (`BasePrismaService`).
+  ai_summary_fingerprint  String?                           @db.VarChar(64)
   created_at              DateTime?                         @default(now()) @db.Timestamp(6)
   updated_at              DateTime?                         @default(now()) @db.Timestamp(6)
 
@@ -13745,6 +13755,7 @@ model dispatch_notes {
   return_orders        return_orders[]        @relation("return_orders_related_dispatch")
   dispatch_route_stops dispatch_route_stops[]
   dispatch_route_stops_as_return dispatch_route_stops[] @relation("dispatch_route_stops_return_note")
+  return_resolution    dispatch_return_resolutions?
   stock_transfers_dispatch stock_transfers[]  @relation("stock_transfers_dispatch_note")
   stock_transfers_receipt  stock_transfers[]  @relation("stock_transfers_receipt_note")
 
@@ -13760,6 +13771,25 @@ model dispatch_notes {
   @@index([related_dispatch_id])
   @@index([from_location_id])
   @@index([to_location_id])
+}
+
+/// QUI-1383 — qué se hizo con lo que volvió de una entrega parcial cuya orden ya
+/// estaba facturada. Sin fila, la decisión sigue pendiente.
+model dispatch_return_resolutions {
+  id                      Int       @id @default(autoincrement())
+  return_dispatch_note_id Int       @unique
+  /// `credit_note` | `replacement` (se repone después).
+  decision                String    @db.VarChar(20)
+  credit_note_id          Int?      @unique
+  /// Venta a crédito: cuánto bajó la deuda al aceptarse la nota. NULL = aún no.
+  debt_applied_amount     Decimal?  @db.Decimal(12, 2)
+  decided_by_user_id      Int?
+  created_at              DateTime? @default(now()) @db.Timestamp(6)
+  updated_at              DateTime? @default(now()) @db.Timestamp(6)
+
+  return_dispatch_note dispatch_notes @relation(fields: [return_dispatch_note_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  credit_note          invoices?      @relation(fields: [credit_note_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  decided_by           users?         @relation("dispatch_return_resolutions_decided_by", fields: [decided_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 }
 
 model dispatch_note_items {
@@ -15383,6 +15413,7 @@ model subscription_invoices {
 
   @@index([state, due_at])
   @@index([store_id])
+  @@index([store_subscription_id, state])
   @@index([partner_organization_id, state])
   @@index([from_plan_id])
   @@index([to_plan_id])
@@ -16305,6 +16336,7 @@ model table_sessions {
   @@index([store_id, order_id])
   @@index([store_id, closed_at])
   @@index([store_id, paid_at])
+  @@index([order_id])
 }
 
 /// A fire order routed to the kitchen (KDS — kitchen display system).

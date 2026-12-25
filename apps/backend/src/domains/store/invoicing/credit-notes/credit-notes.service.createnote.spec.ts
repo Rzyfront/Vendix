@@ -49,6 +49,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       invoice_items: ['createMany', 'findMany'],
       invoice_taxes: ['createMany'],
       dian_document_events: ['findFirst'],
+      dispatch_route_stops: ['findMany'],
       products: ['findMany'],
       product_variants: ['findMany'],
       store_settings: ['findFirst'],
@@ -100,6 +101,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     prisma.store_settings.findFirst.mockResolvedValue(null);
     prisma.tax_rates.findMany.mockResolvedValue([]);
     prisma.dian_document_events.findFirst.mockResolvedValue(null);
+    prisma.dispatch_route_stops.findMany.mockResolvedValue([]);
     prisma.products.findMany.mockImplementation(async ({ where }: any) =>
       ((where?.id?.in ?? []) as number[]).map((id) => ({ id })),
     );
@@ -453,7 +455,10 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
         h.prisma.order_items.findMany.mockResolvedValue([
           { id: 11, product_id: 5, product_variant_id: null, product_name: 'Camisa', quantity: 10 },
         ]);
-        Object.assign(h.prisma, { credit_note_refund_items: { createMany: jest.fn() } });
+        Object.assign(h.prisma, {
+          credit_note_refund_items: { createMany: jest.fn() },
+          dispatch_route_stops: { findMany: jest.fn(async () => []) },
+        });
         const guided = () => h.service.createCreditNote({
           related_invoice_id: PARENT_ID, refund_id: 31, reason: 'Devolución',
         } as unknown as CreateCreditNoteDto);

@@ -23,7 +23,7 @@ import type { Worksheet, Cell } from 'exceljs';
 import {
   DEFAULT_STORE_TIMEZONE,
   localCivil,
-} from '@common/utils/store-timezone.util';
+} from '../utils/civil-time.util';
 import {
   ReportColumn,
   ReportColumnAlign,
@@ -31,6 +31,7 @@ import {
   ReportSheet,
   ReportWorkbookInput,
 } from './report-column.types';
+import { buildInWorker } from './report-worker';
 
 /** Per-type default Excel number formats. */
 const DEFAULT_NUM_FMT: Record<
@@ -394,11 +395,62 @@ export class ReportBuilder {
   }
 }
 
+/** From here on a workbook is worth its own thread (starting one takes ~0.1 s). */
+const WORKER_MIN_CELLS = 10_000;
+
+/**
+ * Only what {@link applyTypedCell} would read, as values that can cross to
+ * another thread: a `Decimal` loses its methods on the way, so numbers and
+ * texts are resolved here with the same rules, and resolving twice is a no-op.
+ */
+export function toTransferable(input: ReportWorkbookInput): ReportWorkbookInput {
+  const pick = (
+    columns: ReportColumn[],
+    row: Record<string, unknown>,
+  ): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const { key, type } of columns) {
+      const value = row[key];
+      if (type === 'number' || type === 'currency' || type === 'percent') {
+        out[key] = coerceNumber(value);
+      } else if (
+        value === null ||
+        value === undefined ||
+        type === 'date' ||
+        type === 'datetime' ||
+        type === 'date-only'
+      ) {
+        out[key] = value;
+      } else {
+        out[key] = String(value);
+      }
+    }
+    return out;
+  };
+  return {
+    sheets: input.sheets.map((sheet) => ({
+      ...sheet,
+      rows: (sheet.rows ?? []).map((row) => pick(sheet.columns ?? [], row)),
+      totals: sheet.totals && pick(sheet.columns ?? [], sheet.totals),
+    })),
+  };
+}
+
 /**
  * Convenience one-shot: builds an xlsx buffer without managing an instance.
+ * Large workbooks are built off the server thread (QUI-1396).
  */
-export function buildReportBuffer(
+export async function buildReportBuffer(
   input: ReportWorkbookInput,
 ): Promise<Buffer> {
-  return new ReportBuilder().build(input);
+  const cells = (input.sheets ?? []).reduce(
+    (sum, sheet) =>
+      sum + (sheet.rows ?? []).length * (sheet.columns ?? []).length,
+    0,
+  );
+  const built =
+    cells >= WORKER_MIN_CELLS
+      ? await buildInWorker(toTransferable(input))
+      : null;
+  return built ?? new ReportBuilder().build(input);
 }

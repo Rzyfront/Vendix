@@ -19,6 +19,14 @@ import type { PromotionQuoteItemInput } from './dto/promotion-quote.interface';
 const roundMoney = (value: number): number =>
   Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 
+/**
+ * QUI-1396 — ¿la línea ya guarda este valor? Un NULL no cuenta como 0: el
+ * contrato pide escribir el número explícito. Las líneas que no cambian no se
+ * reescriben: cada escritura es un viaje a la base con la orden bloqueada.
+ */
+const alreadyStored = (stored: unknown, next: number): boolean =>
+  stored != null && Number(stored) === next;
+
 /** Multiplicador de precio de una línea (1 si es pesable). */
 export function lineMultiplier(item: any): number {
   return Number(item.weight || 0) > 0
@@ -187,7 +195,9 @@ export async function retaxOpenOrderLines(
           item.tax_amount_item = data.tax_amount_item;
         }
       }
-      await tx.order_items.update({ where: { id: item.id }, data });
+      if (!alreadyStored(item.discount_amount, 0)) {
+        await tx.order_items.update({ where: { id: item.id }, data });
+      }
     }
     const tax_amount = roundMoney(
       allItems.reduce((sum, item) => {
@@ -251,15 +261,21 @@ export async function retaxOpenOrderLines(
 
     if (i < existingItems.length) {
       // Ítem YA persistido: requiere escritura explícita dentro de `tx`.
-      await tx.order_items.update({
-        where: { id: item.id },
-        data: {
-          tax_amount_item: newTaxAmountItem,
-          discount_amount: lineResult.baseDiscount,
-        },
-      });
+      if (
+        !alreadyStored(item.tax_amount_item, newTaxAmountItem) ||
+        !alreadyStored(item.discount_amount, lineResult.baseDiscount)
+      ) {
+        await tx.order_items.update({
+          where: { id: item.id },
+          data: {
+            tax_amount_item: newTaxAmountItem,
+            discount_amount: lineResult.baseDiscount,
+          },
+        });
+      }
       for (let k = 0; k < rows.length; k++) {
         if (lineResult.taxes[k] === undefined) continue;
+        if (alreadyStored(rows[k].tax_amount, lineResult.taxes[k].amount)) continue;
         await tx.order_item_taxes.update({
           where: { id: rows[k].id },
           data: { tax_amount: lineResult.taxes[k].amount },

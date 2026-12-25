@@ -355,6 +355,45 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     });
   });
 
+  it.each([
+    ['lo que respondió la persona', 0, 0],
+    ['sin respuesta, primero las que volvieron', undefined, 2],
+  ])('QUI-1383: a crédito, el dinero se calcula con %s', async (_name, answer, expected) => {
+    const item = { sales_order_item_id: 11, product_id: 3, dispatched_quantity: 2 };
+    const sold = {
+      id: 1, store_id: 10, state: 'delivered', payment_form: '2', payments: [], refunds: [],
+      stores: { id: 10, organization_id: 1 },
+      order_items: [{ id: 11, quantity: 5, product_id: 3 }],
+      dispatch_notes: [{ dispatch_route_stops: [{
+        partial_collection_mode: 'full', settled_at: new Date('2026-12-05T15:00:00Z'),
+        return_dispatch_note: { id: 50, status: 'received', dispatch_note_items: [item] },
+      }] }],
+    };
+    // Como la base: solo vuelven los campos que pide la consulta.
+    mockPrisma.orders.findFirst.mockImplementation(async ({ select }: any) =>
+      Object.fromEntries(Object.entries(sold).filter(([key]) => !select || key in select)),
+    );
+    mockPrisma.service_deposits.findMany.mockResolvedValue([]);
+    mockPrisma.refunds.findMany.mockResolvedValue([]);
+    const db = mockPrisma as Record<string, unknown>;
+    db.dispatch_notes = { findMany: jest.fn().mockResolvedValue([]) };
+    db.orders = { ...mockPrisma.orders, findMany: jest.fn().mockResolvedValue([]) };
+    const line = { order_item_id: 11, quantity: 2, inventory_action: 'no_return' };
+    mockCalculationService.calculate.mockResolvedValue({ items: [line], total_refund: 0 });
+
+    const preview = await service.previewRefund(1, {
+      items: [{ ...line, route_returned_quantity: answer }], include_shipping: false,
+    } as any);
+
+    expect(mockCalculationService.calculate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [expect.objectContaining({ route_returned_quantity: expected })],
+        is_route_answer_pending: true,
+      }),
+    );
+    expect(preview.items[0].route_return).toEqual({ min: 0, max: 2 });
+  });
+
   describe('refund_method in event payload', () => {
     it('emits refund_method so AutoEntryService can route the credit-side PUC', async () => {
       // Setup: order exists, calculation returns a valid result, transaction
