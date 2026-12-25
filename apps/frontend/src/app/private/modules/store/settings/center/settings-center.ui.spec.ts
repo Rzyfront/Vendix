@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router, type Routes, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
-import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../../../../../shared/components/dialog/dialog.service';
 import { StickyHeaderComponent } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { SettingsCenterShellComponent } from './components/settings-center-shell.component';
@@ -308,6 +308,7 @@ describe('Configuración · plantilla', () => {
       page.value.set('nuevo');
       dialog.confirmChoice.and.resolveTo('dismiss');
       expect(await leave()).toBe('/admin/configuracion/negocio');
+      expect(dialog.confirmChoice).toHaveBeenCalledOnceWith(jasmine.anything(), UNSAVED_CHANGES_DIALOG);
       expect(page.value()).toBe('nuevo');
     });
 

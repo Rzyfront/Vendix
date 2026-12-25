@@ -7,6 +7,7 @@ import { ActivatedRoute, provideRouter } from '@angular/router';
 import { type Observable, Subject, of, throwError } from 'rxjs';
 
 import { PRINT_FORMAT_LABELS, type StoreSettings } from '../../../../../core/models/store-settings.interface';
+import { AccessGateService } from '../../../../../core/services/access-gate.service';
 import { EnvironmentContextService } from '../../../../../core/services/environment-context.service';
 import { EnvironmentSwitchService } from '../../../../../core/services/environment-switch.service';
 import { GlobalFacade } from '../../../../../core/store/global.facade';
@@ -494,6 +495,41 @@ describe('Configuración · editores de General', () => {
     expect(store.value<Record<string, boolean>>('panel_ui.STORE_ADMIN')).toEqual(
       jasmine.objectContaining({ ecommerce: false, settings: false }),
     );
+  });
+
+  it('«Así se verá el menú» ofrece Documentos y Flujos solo con la industria Administración, como el menú', async () => {
+    server = writePath(server, 'panel_ui.STORE_ADMIN', { flows_inbox: false }) as Record<string, unknown>;
+    const { fixture, store, el } = await open(ModulesEditor);
+    const preview = () => [...el.querySelectorAll('.preview li')].map((item) => item.textContent!.trim());
+    const card = (key: string) => el.querySelector<HTMLElement>(`[data-testid="panel-card-${key}"]`)!;
+    expect(preview()).toContain('Punto de Venta');
+    for (const [key, label] of [['documents', 'Documentos'], ['flows', 'Flujos']]) {
+      expect(preview()).not.toContain(label);
+      expect(card(key).textContent).toContain('Industria');
+      expect(card(key).querySelector<HTMLButtonElement>('app-toggle button')!.disabled).toBeTrue();
+    }
+
+    // Lo que la industria cierra conserva lo que tenía guardado.
+    expect(store.dirty()).toBeFalse();
+    card('pos').querySelector<HTMLButtonElement>('app-toggle button')!.click();
+    await settle(fixture);
+    expect(store.value<Record<string, boolean>>('panel_ui.STORE_ADMIN')).toEqual({ flows_inbox: false, pos: false });
+
+    store.set('general.industries', ['retail', 'administration']);
+    await settle(fixture);
+    expect(preview()).toEqual(jasmine.arrayContaining(['Documentos', 'Flujos']));
+  });
+
+  it('la vista previa sigue el modo del control de acceso, como el menú', async () => {
+    const { fixture, el } = await open(ModulesEditor);
+    const preview = () => [...el.querySelectorAll('.preview li')].map((item) => item.textContent!.trim());
+    const before = preview();
+    TestBed.inject(AccessGateService).mode.set('enforce');
+    await settle(fixture);
+    expect(preview()).toEqual(before);
+    const editor = fixture.debugElement.query(By.directive(PanelUiModulesEditorComponent))
+      .componentInstance as PanelUiModulesEditorComponent;
+    expect(editor.hiddenByIndustry()).toContain('restaurant_ops_recipes');
   });
 
   it('con cocina física, «Comandas» se ve apagada y conserva lo guardado (QUI-1392)', async () => {

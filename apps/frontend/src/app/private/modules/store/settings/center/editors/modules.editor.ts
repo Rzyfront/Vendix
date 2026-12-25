@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { PanelOrderService } from '../../../../../../core/services/panel-order.service';
 import {
   type PanelListOrder,
@@ -23,7 +24,7 @@ import { PanelUiModulesEditorComponent } from '../../../../../../shared/componen
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import {
   type StoreIndustry,
-  getModulesHiddenByIndustries,
+  getModulesClosedByIndustries,
 } from '../../../../../../shared/constants/industry-modules.constant';
 import { OWNER_KEPT_ENTRIES, type PanelOrder } from '../../../../../../shared/constants/panel-order';
 import {
@@ -94,12 +95,17 @@ export class ModulesEditor {
   private readonly panelOrder = inject(PanelOrderService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+  private readonly accessGate = inject(AccessGateService);
 
   protected readonly value = computed(() => this.store.value<Modules>(MODULES, {}));
   protected readonly appsEnabled = computed(() => this.store.value<boolean>('apps.enabled', false));
+  /** Same rule as the menu, so the preview offers what the store will really have. */
   protected readonly hiddenByIndustry = computed(() => {
     const industries = this.store.value<StoreIndustry[]>('general.industries', []);
-    return getModulesHiddenByIndustries(industries.length ? industries : ['retail']);
+    return getModulesClosedByIndustries(
+      industries.length ? industries : ['retail'],
+      this.accessGate.mode() === 'enforce',
+    );
   });
 
   /** As the menu does: the saved type or, without it, the one of the session. */
