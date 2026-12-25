@@ -3134,6 +3134,7 @@ export class PurchaseOrdersService {
       await this.auditInTx(callerTx, 'PO_CREATED', result.id, {
         order_number: result.order_number,
         items_count: createPurchaseOrderDto.items?.length ?? 0,
+        ...(await this.callerTxFiscalContext(result.id)),
         shipping_cost: txResult.freight.total,
         shipping_cost_allocation_requested: txResult.freight.requested,
         shipping_cost_allocation_applied: txResult.freight.applied,
@@ -3178,19 +3179,10 @@ export class PurchaseOrdersService {
         result.organization_id ?? undefined,
         auditStoreId,
       );
-      let costingMethodLabel: string | undefined;
-      try {
-        costingMethodLabel = toPublicCostingMethod(
-          await this.costingMethodResolver.resolveCostingMethod(
-            result.organization_id,
-            auditStoreId,
-          ),
-        );
-      } catch {
-        // El método de costeo es contexto de la auditoría, no su razón de ser:
-        // no poder resolverlo no puede impedir que la fila se escriba.
-        costingMethodLabel = undefined;
-      }
+      const costingMethodLabel = await this.auditCostingMethod(
+        result.organization_id,
+        auditStoreId,
+      );
 
       await this.auditService.log({
         userId: user_id ?? 0,
@@ -3248,6 +3240,49 @@ export class PurchaseOrdersService {
     }
 
     return result;
+  }
+
+  /**
+   * El método de costeo es contexto de la auditoría, no su razón de ser: no
+   * poder resolverlo no puede impedir que la fila se escriba.
+   */
+  private async auditCostingMethod(organization_id: number, store_id?: number) {
+    try {
+      return toPublicCostingMethod(
+        await this.costingMethodResolver.resolveCostingMethod(
+          organization_id,
+          store_id,
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * C.11 con `{ tx }`: la misma decisión fiscal que sella el camino normal. Son
+   * lecturas de configuración por la conexión del servicio; si fallan, la orden
+   * y su auditoría se escriben igual.
+   */
+  private async callerTxFiscalContext(
+    purchase_order_id: number,
+  ): Promise<Record<string, unknown>> {
+    const { store_id, organization_id } = this.callerTxTenant();
+    try {
+      const vatOutcome = await this.resolveVatResponsibility(
+        organization_id,
+        store_id,
+      );
+      return {
+        costing_method: await this.auditCostingMethod(organization_id, store_id),
+        fiscal_explanation: this.buildFiscalExplanation(vatOutcome),
+      };
+    } catch (error) {
+      this.logger.error(
+        `Failed to read the fiscal context of PO #${purchase_order_id}: ${(error as Error).message}`,
+      );
+      return {};
+    }
   }
 
   /** `work` en la transacción del llamador, o en una propia si no la hay. */
@@ -3388,7 +3423,11 @@ export class PurchaseOrdersService {
         action,
         resource: 'purchase_orders',
         resource_id: id,
-        metadata: { purchase_order_id: id, ...metadata } as Prisma.InputJsonValue,
+        request_id: RequestContextService.getRequestId()?.slice(0, 100) ?? null, // VarChar(100)
+        // Sin valores `undefined`, como los deja `AuditService.log`.
+        metadata: JSON.parse(
+          JSON.stringify({ purchase_order_id: id, ...metadata }),
+        ) as Prisma.InputJsonValue,
       },
     });
   }

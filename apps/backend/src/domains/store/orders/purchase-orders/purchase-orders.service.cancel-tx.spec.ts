@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
+import { VatResponsibilityService } from '@common/helpers/vat-responsibility.helper';
 import { PurchaseOrdersService } from './purchase-orders.service';
 
 /**
@@ -216,6 +217,26 @@ describe('PurchaseOrdersService.create · con { tx }', () => {
       organization_id: ORG,
       is_active: true,
     });
+  });
+
+  it('la auditoría sella la decisión fiscal y el método de costeo, como sin tx (C.11)', async () => {
+    const tx = txOf();
+    const service = build(forbidden('prisma'), forbidden('audit'), forbidden('events'));
+    Object.assign(service, {
+      settingsService: { getFiscalData: jest.fn(async () => ({})) },
+      vatService: new VatResponsibilityService(),
+      costingMethodResolver: { resolveCostingMethod: jest.fn(async () => 'weighted_average') },
+    });
+    await inStore(() => service.create(dto as never, { tx: tx as never }));
+    const { metadata } = tx.audit_logs.create.mock.calls[0][0].data;
+    expect(metadata.costing_method).toEqual(expect.any(String));
+    expect(metadata.fiscal_explanation).toEqual(expect.objectContaining({ treatment: expect.any(String) }));
+  });
+
+  it('si no se puede leer el contexto fiscal, la orden y su auditoría se escriben igual', async () => {
+    const tx = txOf();
+    await expect(create(tx)).resolves.toBe(created);
+    expect(tx.audit_logs.create.mock.calls[0][0].data.metadata).not.toHaveProperty('fiscal_explanation');
   });
 
   it.each([
