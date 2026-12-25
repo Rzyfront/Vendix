@@ -14,6 +14,36 @@ import {
  * they receive and never add or remove an entry.
  */
 
+const MENU_MODULES: readonly string[] = RECOMMENDED_PANEL_ORDER.map((node) => node.key);
+
+/**
+ * T99 · Which module opens first when neither the person nor the store sorted
+ * the menu. It is not the order of the menu: a waiter still starts in Mesas
+ * although Restaurante is further down. Every module of the menu is here.
+ */
+export const LANDING_MODULES: readonly string[] = [
+  'dashboard',
+  'pos',
+  'orders',
+  'restaurant_ops',
+  'manufacturing',
+  'memberships',
+  'hospitality',
+  'products',
+  'customers',
+  'inventory',
+  'dispatch',
+  'ecommerce',
+  'marketing',
+  'finance',
+  'reports',
+  'analytics',
+  'documents',
+  'flows',
+  'help',
+  'settings',
+];
+
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -47,9 +77,10 @@ export function savedPanelOrder(container: unknown): Partial<PanelOrder> | null 
 /**
  * Complete order: the person's, then the store's, then the recommended one.
  * Decided list by list, so whoever only sorted the modules keeps following the
- * store inside each one.
+ * store inside each one. `modules` is the order nobody saved: the menu's, or
+ * `LANDING_MODULES` for the first screen.
  */
-export function resolvePanelOrder(user: unknown, store: unknown): PanelOrder {
+export function resolvePanelOrder(user: unknown, store: unknown, modules = MENU_MODULES): PanelOrder {
   const sources = [asRecord(user), asRecord(store)];
   const resolve = (recommended: readonly string[], read: (source: Record<string, unknown>) => unknown) => {
     for (const source of sources) {
@@ -64,7 +95,7 @@ export function resolvePanelOrder(user: unknown, store: unknown): PanelOrder {
     if (children) submodules[key] = resolve(children, (source) => asRecord(source['submodules'])?.[key]);
   }
   return {
-    modules: resolve(RECOMMENDED_PANEL_ORDER.map((node) => node.key), (source) => source['modules']),
+    modules: resolve(modules, (source) => source['modules']),
     submodules,
   };
 }
