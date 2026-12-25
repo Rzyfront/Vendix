@@ -452,4 +452,59 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     expect(new Set(later.map((o) => o.reason))).toEqual(new Set(['used_downstream']));
     expect(await account(store, '110505')).toMatchObject({ is_active: true });
   });
+
+  const postOpening = async (store: SpecStore, debit: string, credit: string) => {
+    const period = await db().fiscal_periods.create({
+      data: {
+        organization_id: store.organization_id, accounting_entity_id: store.entity, name: 'Enero 2026',
+        start_date: new Date('2026-01-01'), end_date: new Date('2026-01-31'), status: 'open',
+      },
+    });
+    const [d, c] = [await account(store, debit), await account(store, credit)];
+    const [entry] = await inStore(store, () =>
+      module.get(JournalEntriesService).importEntries([
+        {
+          reference: 'Saldo inicial', entry_date: '2026-01-01', fiscal_period_id: period.id, description: 'Saldo inicial',
+          lines: [{ account_id: d!.id, debit_amount: 1000, credit_amount: 0 }, { account_id: c!.id, debit_amount: 0, credit_amount: 1000 }],
+        },
+      ] as never),
+    );
+    return entry;
+  };
+
+  it('importar con auxiliar → deshacer → subir el archivo corregido sin él: la cuenta recibe el saldo inicial', async () => {
+    const store = await createStore([...BASE, ['3', 'Patrimonio'], ['31', 'Capital'], ['3105', 'Suscrito'], ['310505', 'Autorizado']]);
+    const first = await load(store, [{ code: '110599', name: 'Caja sede' }, { code: '11059901', name: 'Caja sede norte' }]);
+    expect(await account(store, '110599')).toMatchObject({ accepts_entries: false });
+    await undo(store, first);
+    const undone = await planOf(store);
+
+    const second = await load(store, [{ code: '110599', name: 'Caja sede' }]);
+    expect(await outcomesOf(second)).toEqual(['updated']);
+    expect(await account(store, '110599')).toMatchObject({ is_active: true, accepts_entries: true });
+    // Sin movimientos, deshacer otra vez deja el plan como estaba.
+    await undo(store, second);
+    expect(await planOf(store)).toEqual(undone);
+
+    await load(store, [{ code: '110599', name: 'Caja sede' }]);
+    expect(await postOpening(store, '110599', '310505')).toMatchObject({ line_count: 2 });
+  });
+
+  it('«Mantener la de mi archivo» crea la correctora y sus subcuentas en crédito', async () => {
+    const store = await createStore([['1', 'Activo'], ['15', 'Propiedades']]);
+    const job = await load(store, [{ code: '1599', name: 'Provisiones', nature: 'Crédito' }, { code: '159905', name: 'Provisión propiedades' }], { puc_nature_conflict: 'keep_file' });
+    expect(await outcomesOf(job)).toEqual(['created', 'created']);
+    expect(await account(store, '1599')).toMatchObject({ nature: 'credit', account_type: 'asset' });
+    expect(await account(store, '159905')).toMatchObject({ nature: 'credit' });
+  });
+
+  it('la confirmación escrita no cubre una hoja que su tarjeta no listó: la tabla no carga y lo dice', async () => {
+    const store = await createStore([...BASE]);
+    const job = await createRun(store, [{ code: '11050501', name: 'Caja menor' }], { puc_leaf_mapped: 'create' });
+    await db().import_decisions.updateMany({ where: { run_id: job.run_id }, data: { suggested: { value: null, column: null, details: { accounts: ['110510'] } } } });
+    await inStore(store, () => runner.execute(job, JOB));
+    expect((await rowsOf(job))[0].errors).toEqual([expect.objectContaining({ message: '110505 está en Mapeo de cuentas: elige en la tarjeta si se crean sus auxiliares.' })]);
+    expect(await account(store, '11050501')).toBeNull();
+    expect(await account(store, '110505')).toMatchObject({ accepts_entries: true });
+  });
 });

@@ -179,7 +179,7 @@ describe('planChartImport · jerarquía, tipo y naturaleza (§6.2)', () => {
 
   it('naturaleza del archivo contraria al padre → aviso y se usa la del padre', () => {
     const r = row({ code: '159240', name: 'Muebles', nature: 'Débito' });
-    const out = plan([r], BASE);
+    const out = plan([r], BASE, { puc_nature_conflict: CHART_DECISION_VALUES.puc_nature_conflict.use_parent });
     expect(out.creates.find((c) => c.code === '159240')?.nature).toBe('credit');
     expect(out.rows.get(r.id)?.issues).toEqual([
       expect.objectContaining({
@@ -746,6 +746,158 @@ describe('planChartImport · una rama con dos niveles bajo la hoja', () => {
     const target = new ChartOfAccountsImportTarget({} as never, {} as never, {} as never, {} as never, {} as never);
     expect(target.matchKeyOf({ code: '1105.10' })).toBe(target.matchKeyOf({ code: '110510' }));
     expect(target.matchKeyOf({ code: 'x' })).toBeNull();
+  });
+});
+
+describe('planChartImport · lo que de verdad pasa con cada subcuenta', () => {
+  const group = { accepts_entries: false, is_active: false, undone_by_import: true };
+
+  it('una agrupación que vuelve tras un deshacer sin sus auxiliares recibe movimientos otra vez', () => {
+    const accounts = [...BASE, acc('110599', { ...group, name: 'Caja sede' }), acc('11059901', { is_active: false, undone_by_import: true })];
+    for (const accepts_entries of [undefined, 'Sí', 'No']) {
+      const r = row({ code: '110599', name: 'Caja sede', accepts_entries });
+      const out = plan([r], accounts);
+      expect(out.updates.map((u) => u.set)).toEqual([{ is_active: true, accepts_entries: true }]);
+      expect(out.rows.get(r.id)?.issues.map((i) => i.code)).toEqual(['reactivate', 'leaf_again']);
+    }
+    // Con su auxiliar en el archivo sigue siendo agrupación.
+    const both = plan([row({ code: '110599', name: 'Caja sede' }), row({ code: '11059901', name: 'Cuenta 11059901' })], accounts);
+    expect(both.updates.map((u) => [u.code, u.set])).toEqual([
+      ['110599', { is_active: true }],
+      ['11059901', { is_active: true }],
+    ]);
+  });
+
+  it('una cuenta activa sin subcuentas que no recibe movimientos: el aviso no dice que las tiene', () => {
+    const r = row({ code: '1399', name: 'Provisiones (CR)', accepts_entries: 'Sí' });
+    const out = plan([r], BASE);
+    expect(out.updates).toEqual([]);
+    expect(out.rows.get(r.id)?.issues[0].message).toBe(
+      'Se mantiene «No recibe movimientos» en 1399: el importador no lo cambia en una cuenta activa; hazlo en tu plan de cuentas.',
+    );
+  });
+
+  it('desactivar una rama: si la subcuenta se omite, falla o espera una tarjeta, su padre no se desactiva', () => {
+    const parent = row({ code: '1105', name: 'Cuenta 1105', is_active: 'No' });
+    const child = row({ code: '110505', name: 'Caja general', is_active: 'No', nature: 'crédito' });
+    const omitted = plan([parent, child], BASE, { puc_existing_conflict: 'omit' });
+    expect(omitted.updates).toEqual([]);
+    expect(omitted.rows.get(child.id)?.action).toBe('skip');
+    expect(omitted.rows.get(parent.id)).toMatchObject({ action: 'error', issues: [expect.objectContaining({ code: 'cannot_deactivate' })] });
+
+    const waiting = plan([parent, child], BASE);
+    expect(waiting.updates).toEqual([]);
+    expect(waiting.rows.get(parent.id)).toMatchObject({ action: 'update', issues: [expect.objectContaining({ code: 'decision_required' })] });
+
+    const kept = plan([parent, child], BASE, { puc_existing_conflict: 'keep_existing' });
+    expect(kept.updates.map((u) => [u.code, u.set.is_active])).toEqual([['1105', false], ['110505', false]]);
+  });
+
+  it('desactivar una rama con un auxiliar usado: la vista previa dice lo mismo que la carga', () => {
+    const accounts = BASE.map((x) => (x.code === '110505' ? { ...x, has_lines: true } : x));
+    const top = row({ code: '11', name: 'Cuenta 11', is_active: 'No' });
+    const parent = row({ code: '1105', name: 'Cuenta 1105', is_active: 'No' });
+    const child = row({ code: '110505', name: 'Caja general', is_active: 'No' });
+    const other = row({ code: '139910', name: 'Deudores varios' });
+    const preview = plan([top, parent, child, other], accounts);
+    expect([top, parent, child, other].map((r) => preview.rows.get(r.id)?.action)).toEqual(['error', 'error', 'error', 'create']);
+    // La carga no recibe las filas con error: el resto entra igual.
+    const failed = [top, parent, child].map((r) => ({ ...r, status: 'error' as const }));
+    const loaded = planChartImport({ rows: [other], outside: failed, plan: planOf(accounts), empty_plan: false, decisions: {} });
+    expect(loaded.rows.get(other.id)?.action).toBe('create');
+    expect(loaded.updates).toEqual([]);
+  });
+
+  it('con la siembra elegida, desactivar una cuenta de la plantilla y su padre se permite ya en la vista previa', () => {
+    const parent = row({ code: '1499', name: 'Provisiones (CR)', is_active: 'No' });
+    const child = row({ code: '149905', name: 'Provisión para Obsolescencia', is_active: 'No' });
+    const out = planChartImport({ rows: [parent, child], outside: [], plan: new Map(), empty_plan: true, decisions: { puc_seed: 'seed' } });
+    expect([parent, child].map((r) => out.rows.get(r.id)?.action)).toEqual(['update', 'update']);
+  });
+
+  it('una subcuenta con error no cuenta como hija de una cuenta que recibe movimientos', () => {
+    const parent = row({ code: '110510', name: 'Caja menor', accepts_entries: 'Sí' });
+    const broken = row({ code: '11051001', name: 'Sede', parent_code: '13' });
+    const out = plan([parent, broken], BASE);
+    expect(out.rows.get(broken.id)?.action).toBe('error');
+    expect(out.rows.get(parent.id)).toMatchObject({ action: 'create', issues: [] });
+    expect(out.creates.map((a) => a.code)).toEqual(['110510']);
+  });
+});
+
+describe('planChartImport · naturaleza del archivo frente a la del padre (§6.2)', () => {
+  const file = () => [
+    row({ code: '1599', name: 'Provisiones', nature: 'Crédito' }),
+    row({ code: '159905', name: 'Provisión propiedades', nature: 'Crédito' }),
+    row({ code: '159910', name: 'Provisión equipos' }),
+  ];
+  const natures = (out: ReturnType<typeof plan>) => out.creates.map((a) => [a.code, a.nature]);
+
+  it('pregunta en una tarjeta y la rama espera la respuesta', () => {
+    const rows = file();
+    const out = plan(rows, BASE);
+    expect(out.creates).toEqual([]);
+    expect(out.cards).toEqual([
+      expect.objectContaining({
+        kind: 'puc_nature_conflict',
+        impact: 'high',
+        message: '2 cuentas vienen con una naturaleza distinta a la de su cuenta padre: 1599 Provisiones, 159905 Provisión propiedades',
+      }),
+    ]);
+    for (const r of rows) expect(out.rows.get(r.id)?.issues.map((i) => i.code)).toContain('decision_required');
+  });
+
+  it('«Mantener la de mi archivo»: la correctora queda en crédito y sus subcuentas la heredan', () => {
+    const rows = file();
+    const out = plan(rows, BASE, { puc_nature_conflict: 'keep_file' });
+    expect(natures(out)).toEqual([['1599', 'credit'], ['159905', 'credit'], ['159910', 'credit']]);
+    expect(out.rows.get(rows[0].id)?.issues).toEqual([
+      expect.objectContaining({ code: 'nature_from_file', message: '1599 viene como crédito y su padre 15 es débito: se usa crédito, como en tu archivo.' }),
+    ]);
+    // La tarjeta sigue (con su respuesta) mientras haya una diferencia.
+    expect(out.cards.map((c) => c.kind)).toEqual(['puc_nature_conflict']);
+  });
+
+  it('«Usar la de la cuenta padre»: toda la rama en débito, con aviso', () => {
+    expect(natures(plan(file(), BASE, { puc_nature_conflict: 'use_parent' }))).toEqual([['1599', 'debit'], ['159905', 'debit'], ['159910', 'debit']]);
+  });
+});
+
+describe('planChartImport · confirmación escrita, códigos y avisos', () => {
+  it('en la carga, la opción B no cubre una hoja que la tarjeta no mostró', () => {
+    const accounts = [...BASE, acc('110510', { mapped: ['Caja menor'] })].map((x) => (x.code === '110505' ? { ...x, mapped: ['Caja general'] } : x));
+    const seen = row({ code: '11050501', name: 'A' });
+    const unseen = row({ code: '11051001', name: 'B' });
+    const out = planChartImport({
+      rows: [seen, unseen], outside: [], plan: planOf(accounts), empty_plan: false,
+      decisions: { puc_leaf_mapped: 'create' }, confirmed: { puc_leaf_mapped: new Set(['110505']) },
+    });
+    expect(out.creates.map((a) => a.code)).toEqual(['11050501']);
+    expect(out.rows.get(unseen.id)?.issues.map((i) => i.code)).toContain('decision_required');
+  });
+
+  it('la tarjeta con confirmación escrita lista todas sus cuentas, también pasadas 50', () => {
+    const leaves = Array.from({ length: 60 }, (_, i) => acc(`1106${10 + i}`, { mapped: ['Caja'] }));
+    const out = plan(leaves.map((l) => row({ code: `${l.code}01`, name: 'Aux' })), [...BASE, acc('1106'), ...leaves]);
+    expect((out.cards.find((c) => c.kind === 'puc_leaf_mapped')?.details.accounts as string[]).length).toBe(60);
+  });
+
+  it('los ceros decimales de una hoja no son parte del código', () => {
+    expect(['110505.0', '110505.00', '1105.0', '1105.05', '1.105.05'].map(normalizeChartCode)).toEqual(['110505', '110505', '1105', '110505', '110505']);
+    const r = row({ code: '110505.0', name: 'Caja general' });
+    expect(plan([r], BASE).rows.get(r.id)).toMatchObject({ data: { code: '110505' }, issues: [expect.objectContaining({ code: 'decimal_code', severity: 'warning' })] });
+  });
+
+  it('las cuentas de orden se cuentan en un solo mensaje', () => {
+    const r = row({ code: '8105', name: 'Bienes' });
+    const out = plan([r, row({ code: '9105', name: 'Contra' })], BASE);
+    expect(out.rows.get(r.id)?.issues[0].message).toBe('Se excluyeron 2 cuentas de orden (clases 8 y 9): Vendix aún no las maneja.');
+  });
+
+  it('renombrar una cuenta mapeada cuyo código significa otra cosa en el 2650 no promete que el mapeo siga', () => {
+    const r = row({ code: '236520', name: 'Comisiones' });
+    const out = plan([r], [acc('2'), acc('23'), acc('2365'), acc('236520', { name: 'Retención compras', mapped: ['Retención'] })]);
+    expect(out.rows.get(r.id)?.issues.find((i) => i.code === 'mapping_notice')?.message).toContain('«Partidas por clasificar»');
   });
 });
 
@@ -1433,6 +1585,7 @@ describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reale
       ]);
       await decide(w, run, 'puc_intermediate', 'create');
       const stored = rows.map((r, i) => ({ ...r, data: seen[i].data as Record<string, unknown> }));
+      await decide(w, run, 'puc_nature_conflict', CHART_DECISION_VALUES.puc_nature_conflict.use_parent);
       const results = await w.target.applyPage(stored, ctxOf(w, run));
       expect(results.map((r) => r.status)).toEqual(['created', 'created']);
       expect(await account(w, '111005')).toMatchObject({ parent_id: (await account(w, '1110'))!.id });
@@ -1507,6 +1660,30 @@ describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reale
       const mine = outcomes[items.findIndex((i) => i.entity_id === again[0].entity_id)];
       expect(mine).toMatchObject({ status: 'blocked', reason: 'used_downstream', ref: expect.objectContaining({ ref_table: 'bank_accounts' }) });
       expect(await account(w, '11050501')).toMatchObject({ is_active: true });
+    });
+  });
+
+  it('deshacer una desactivación bajo un padre que alguien cambió: no queda activa bajo un padre inactivo', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const run = await h.createRun(w.store);
+      const file = [dbRow(run, 1, { code: '1105', name: 'Caja y bancos', is_active: 'No' }), dbRow(run, 2, { code: '110505', name: 'Caja general', is_active: 'No' })];
+      const items = await recordItems(w, run, await w.target.applyPage(file, ctxOf(w, run)));
+      expect(await account(w, '110505')).toMatchObject({ is_active: false });
+      const rename = (name: string) => h.tx.chart_of_accounts.update({ where: { id: w.ids.get('1105') as number }, data: { name } });
+      await rename('Otro nombre');
+      const outcomes = await w.target.revert(items, [], await revertCtx(w, run));
+      expect(outcomes.map((o) => [o.status, o.reason])).toEqual([
+        ['blocked', 'changed_after_import'],
+        ['blocked', 'changed_after_import'],
+      ]);
+      expect(await account(w, '110505')).toMatchObject({ is_active: false });
+
+      // Sin cambios de por medio vuelven las dos, el padre primero.
+      await rename('Caja y bancos');
+      const back = await w.target.revert(items, [], await revertCtx(w, run));
+      expect(back.map((o) => o.status)).toEqual(['reverted', 'reverted']);
+      expect([(await account(w, '1105'))?.is_active, (await account(w, '110505'))?.is_active]).toEqual([true, true]);
     });
   });
 

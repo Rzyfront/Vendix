@@ -122,6 +122,7 @@ export const CHART_DECISION_VALUES = {
   puc_seed: { seed: 'seed', exclude: 'exclude' },
   puc_intermediate: { create: 'create', omit: 'omit' },
   puc_existing_conflict: { keep_existing: 'keep_existing', omit: 'omit' },
+  puc_nature_conflict: { use_parent: 'use_parent', keep_file: 'keep_file' },
   puc_leaf_with_entries: { omit: 'omit', create: 'create' },
   puc_leaf_mapped: { omit: 'omit', create: 'create' },
   // The values the staging already uses for this kind (§14.5).
@@ -133,6 +134,7 @@ export const CHART_DECISION_KINDS = [
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',
+  'puc_nature_conflict',
   'puc_leaf_with_entries',
   'puc_leaf_mapped',
   'reactivate_inactive',
@@ -362,6 +364,12 @@ function plain(value: string): string {
     .trim();
 }
 
+/**
+ * `110505.0`, `110505.00`: a CSV that exported the codes as decimals. No level
+ * of the PUC is `0` nor `00`, so those zeros are never part of the code.
+ */
+const DECIMAL_ZEROS = /^(\d+)\.0{1,2}$/;
+
 /** `1.105.05`, `1105-05`, `1105 05` → `110505`; `null` when it is not a code. */
 export function normalizeChartCode(value: unknown): string | null {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
@@ -369,7 +377,7 @@ export function normalizeChartCode(value: unknown): string | null {
   }
   const raw = text(value);
   if (!raw || !/^[\d\s.\-_/]+$/.test(raw)) return null;
-  const digits = raw.replace(/\D/g, '');
+  const digits = (DECIMAL_ZEROS.exec(raw)?.[1] ?? raw).replace(/\D/g, '');
   return digits.length >= 1 && digits.length <= 20 ? digits : null;
 }
 
@@ -481,7 +489,14 @@ interface PlanInput {
   /** Codes of the organization's rows without accounting entity (inherited plan). */
   inherited_codes?: ReadonlySet<string>;
   decisions: Partial<Record<ImportDecisionKind, string>>;
+  /**
+   * Leaves each typed confirmation listed (the load only): option B never
+   * covers one that got lines or a mapping after the person confirmed.
+   */
+  confirmed?: ConfirmedLeaves;
 }
+
+type ConfirmedLeaves = Partial<Record<LeafCardKind, ReadonlySet<string>>>;
 
 /** The `duplicate` card of the staging left this row out: another row of the file has its code. */
 const DUPLICATE_LEFT_OUT = 'duplicate_in_file';
@@ -520,6 +535,15 @@ function parseRow(row: ImportStagingRow): ParsedRow {
         'code',
         'numeric_code',
         `El código llegó como número decimal (${rawCode}) y se lee como ${code}: si en tu archivo terminaba en cero, guarda la columna como texto y vuelve a cargarlo.`,
+        'warning',
+      ),
+    );
+  } else if (DECIMAL_ZEROS.test(text(rawCode) ?? '')) {
+    issues.push(
+      issue(
+        'code',
+        'decimal_code',
+        `El código «${text(rawCode)}» se lee como ${code}: los ceros después del punto son decimales de la hoja, no parte de la cuenta.`,
         'warning',
       ),
     );
@@ -596,6 +620,19 @@ function cardOptions(kind: ChartDecisionKind): ImportDecisionOption[] {
         },
         { value: CHART_DECISION_VALUES.puc_existing_conflict.omit, label: 'Omitir esas filas' },
       ];
+    case 'puc_nature_conflict':
+      return [
+        {
+          value: CHART_DECISION_VALUES.puc_nature_conflict.use_parent,
+          label: 'Usar la de la cuenta padre',
+          description: 'La cuenta suma en su grupo.',
+        },
+        {
+          value: CHART_DECISION_VALUES.puc_nature_conflict.keep_file,
+          label: 'Mantener la de mi archivo',
+          description: 'Para las cuentas que restan de su grupo, como provisiones o depreciaciones.',
+        },
+      ];
     case 'puc_leaf_with_entries':
     case 'puc_leaf_mapped':
       return [
@@ -618,7 +655,10 @@ function cardOptions(kind: ChartDecisionKind): ImportDecisionOption[] {
   }
 }
 
-/** Accounts a card lists by code; its message has the total. */
+/**
+ * Accounts a card lists by code; its message has the total. A card with a
+ * typed confirmation lists them all: the answer covers only what it showed.
+ */
 const CARD_ACCOUNTS_MAX = 50;
 
 function card(
@@ -634,7 +674,7 @@ function card(
     options: cardOptions(kind),
     details: {
       ...details,
-      ...(accounts ? { count: accounts.length, accounts: accounts.slice(0, CARD_ACCOUNTS_MAX) } : {}),
+      ...(accounts ? { count: accounts.length, accounts: typed ? accounts : accounts.slice(0, CARD_ACCOUNTS_MAX) } : {}),
       // The contract carries the flag per card; only option B needs it.
       ...(typed ? { typed_confirmation_for: [CHART_DECISION_VALUES.puc_leaf_mapped.create] } : {}),
     },
@@ -647,14 +687,16 @@ const listCodes = (codes: string[], names: Map<string, string>, max = 3): string
 };
 
 type LeafCardKind = 'puc_leaf_with_entries' | 'puc_leaf_mapped';
-type WaitKind = LeafCardKind | 'puc_intermediate' | 'puc_existing_conflict';
+type WaitKind = LeafCardKind | 'puc_intermediate' | 'puc_existing_conflict' | 'puc_nature_conflict';
 
 /** What each card a new or reactivated account may wait on answers. */
-const WAIT_ANSWERS: Readonly<Record<WaitKind, { proceed: string; omit: string }>> = {
+const WAIT_ANSWERS: Readonly<Record<WaitKind, { proceed: string; omit: string | null }>> = {
   puc_intermediate: { proceed: CHART_DECISION_VALUES.puc_intermediate.create, omit: CHART_DECISION_VALUES.puc_intermediate.omit },
   puc_leaf_with_entries: { proceed: CHART_DECISION_VALUES.puc_leaf_with_entries.create, omit: CHART_DECISION_VALUES.puc_leaf_with_entries.omit },
   puc_leaf_mapped: { proceed: CHART_DECISION_VALUES.puc_leaf_mapped.create, omit: CHART_DECISION_VALUES.puc_leaf_mapped.omit },
   puc_existing_conflict: { proceed: CHART_DECISION_VALUES.puc_existing_conflict.keep_existing, omit: CHART_DECISION_VALUES.puc_existing_conflict.omit },
+  // Both answers load the account: it only waits while the card is open.
+  puc_nature_conflict: { proceed: CHART_DECISION_VALUES.puc_nature_conflict.keep_file, omit: null },
 };
 
 /** A wait is `kind` or `kind:code` of the account its card is about. */
@@ -674,6 +716,8 @@ function pendingMessage(wait: string): string {
       return `${code} está en Mapeo de cuentas: elige en la tarjeta si se crean sus auxiliares.`;
     case 'puc_existing_conflict':
       return `La cuenta ${code} ya existe con otro tipo, naturaleza o padre: elige en la tarjeta.`;
+    case 'puc_nature_conflict':
+      return `La naturaleza de ${code} no es la de su cuenta padre: elige en la tarjeta cuál se usa.`;
   }
 }
 
@@ -720,6 +764,9 @@ export function planChartImport(input: PlanInput): ChartPlan {
     if (code) (r.status === 'error' ? erroredCodes : outsideCodes).add(code);
   }
 
+  const memorandum = parsed.filter((p) => p.memorandum && p.name && !leftOutAsDuplicate(p.row)).length;
+  const memorandumMessage = `${memorandum === 1 ? 'Se excluyó 1 cuenta' : `Se excluyeron ${memorandum} cuentas`} de orden (clases 8 y 9): Vendix aún no las maneja.`;
+
   // 1. Row-level errors, memorandum classes, duplicates.
   const seen = new Map<string, number>();
   const valid: ParsedRow[] = [];
@@ -739,7 +786,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
         action: 'skip',
         issues: [
           ...p.issues,
-          issue('code', 'memorandum_excluded', 'Cuenta de orden (clase 8 o 9): Vendix aún no las maneja; se excluye.', 'warning'),
+          issue('code', 'memorandum_excluded', memorandumMessage, 'warning'),
         ],
         existing_id: null,
         data: { code: p.code },
@@ -839,197 +886,8 @@ export function planChartImport(input: PlanInput): ChartPlan {
     }
     return null;
   };
-  /** Codes with a subaccount in the plan or the file (every prefix of a code). */
-  const grouping = new Set<string>();
-  /** First subaccount that stays active after this file, by the code above it. */
-  const activeChild = new Map<string, string>();
-  for (const other of universe) {
-    const fromFile = fileByCode.get(other);
-    const active = fromFile ? fromFile.is_active !== false : !!effective.get(other)?.is_active;
-    for (let len = 1; len < other.length; len++) {
-      const prefix = other.slice(0, len);
-      grouping.add(prefix);
-      if (active && !activeChild.has(prefix)) activeChild.set(prefix, other);
-    }
-  }
-  const childrenOf = (code: string): boolean => grouping.has(code);
-  const activeChildOf = (code: string): string | null => activeChild.get(code) ?? null;
 
-  // 3. Existing accounts of the file.
-  const conflicts: string[] = [];
-  const inactiveByPerson: string[] = [];
-  const nameOf = new Map<string, string>();
-  for (const p of valid) {
-    const code = p.code as string;
-    nameOf.set(code, p.name as string);
-    const existing = effective.get(code);
-    if (!existing) continue;
-    const issues: ImportRowIssue[] = [...p.issues];
-    const diffs: string[] = [];
-    if (p.explicit_type && p.explicit_type !== existing.account_type) {
-      diffs.push(`su tipo (${TYPE_LABEL[existing.account_type]} → ${TYPE_LABEL[p.explicit_type]})`);
-    }
-    if (p.explicit_nature && p.explicit_nature !== existing.nature) {
-      diffs.push(`su naturaleza (${NATURE_LABEL[existing.nature]} → ${NATURE_LABEL[p.explicit_nature]})`);
-    }
-    if (p.declared_parent && p.declared_parent !== existing.parent_code) {
-      diffs.push(`su cuenta padre (${existing.parent_code ?? 'ninguna'} → ${p.declared_parent})`);
-    }
-    if (diffs.length > 0 && existing.has_lines) {
-      set(p.row.id, {
-        action: 'error',
-        issues: [
-          issue(
-            p.explicit_nature && p.explicit_nature !== existing.nature ? 'nature' : 'code',
-            'account_has_entries',
-            `La cuenta ${code} tiene movimientos: no se puede cambiar ${diffs.join(', ')}.`,
-          ),
-        ],
-        existing_id: existing.id,
-        data: { code },
-      });
-      continue;
-    }
-    if (diffs.length > 0) {
-      conflicts.push(code);
-      const choice = decisions.puc_existing_conflict;
-      if (choice === CHART_DECISION_VALUES.puc_existing_conflict.omit) {
-        set(p.row.id, {
-          action: 'skip',
-          issues: [...issues, issue(undefined, 'excluded_by_decision', `Se omite: la cuenta ${code} ya existe con otro tipo, naturaleza o padre.`, 'warning')],
-          existing_id: existing.id,
-          data: { code },
-        });
-        continue;
-      }
-      if (choice !== CHART_DECISION_VALUES.puc_existing_conflict.keep_existing) {
-        set(p.row.id, {
-          action: 'update',
-          issues: [...issues, issue(undefined, 'decision_required', `La cuenta ${code} ya existe con ${diffs.join(', ')} distinto: elige en la tarjeta.`, 'warning')],
-          existing_id: existing.id,
-          data: { code },
-        });
-        continue;
-      }
-      issues.push(issue(undefined, 'kept_existing', `Se mantiene ${diffs.map((d) => d.replace(/ \(.*\)$/, '')).join(', ')} de Vendix; solo se actualizan el nombre y el estado.`, 'warning'));
-    }
-
-    // An inactive subaccount (what an undo leaves) does not make it a group.
-    if (p.accepts_entries === true && activeChildOf(code)) {
-      set(p.row.id, {
-        action: 'error',
-        issues: [issue('accepts_entries', 'group_account', `La cuenta ${code} tiene subcuentas: no puede recibir movimientos.`)],
-        existing_id: existing.id,
-        data: { code },
-      });
-      continue;
-    }
-
-    // Vendix decides «recibe movimientos» from the hierarchy (only leaves);
-    // the file column never changes it on an existing account: say so.
-    // (With subaccounts in the plan or the file, «No recibe» is what happens.)
-    if (p.accepts_entries !== null && p.accepts_entries !== existing.accepts_entries && !activeChildOf(code)) {
-      issues.push(
-        issue(
-          'accepts_entries',
-          'accepts_entries_kept',
-          `Se mantiene «${existing.accepts_entries ? 'Recibe movimientos' : 'No recibe movimientos'}» en ${code}: en Vendix solo las cuentas sin subcuentas reciben movimientos.`,
-          'warning',
-        ),
-      );
-    }
-
-    const change: ExistingUpdate['set'] = {};
-    if (existing.name !== p.name) {
-      change.name = p.name as string;
-      // Same notice as the manual edit (S13): the mapped concepts follow the
-      // account, now with the new name.
-      if (existing.mapped.length > 0) {
-        issues.push(
-          issue(
-            'name',
-            'mapping_notice',
-            `${code} está en Mapeo de cuentas (${[...new Set(existing.mapped)].join(', ')}): esos conceptos seguirán usando esta cuenta con el nombre nuevo.`,
-            'warning',
-          ),
-        );
-      }
-    }
-    if (p.is_active === false && existing.is_active) {
-      if (existing.has_lines || existing.mapped.length > 0) {
-        set(p.row.id, {
-          action: 'error',
-          issues: [issue('is_active', 'cannot_deactivate', `${code} tiene saldo o está en Mapeo de cuentas: no se puede desactivar.`)],
-          existing_id: existing.id,
-          data: { code },
-        });
-        continue;
-      }
-      if (existing.bank_linked) {
-        set(p.row.id, {
-          action: 'error',
-          issues: [issue('is_active', 'cannot_deactivate', `${code} es la cuenta contable de una de tus cuentas bancarias: no se puede desactivar.`)],
-          existing_id: existing.id,
-          data: { code },
-        });
-        continue;
-      }
-      const child = activeChildOf(code);
-      if (child) {
-        set(p.row.id, {
-          action: 'error',
-          issues: [issue('is_active', 'cannot_deactivate', `${code} tiene subcuentas activas (${child}): desactívalas primero o no desactives ${code}.`)],
-          existing_id: existing.id,
-          data: { code },
-        });
-        continue;
-      }
-      change.is_active = false;
-    } else if (p.is_active !== false && !existing.is_active) {
-      if (existing.undone_by_import) {
-        change.is_active = true;
-        issues.push(issue('is_active', 'reactivate', 'Se reactivará.', 'warning'));
-      } else {
-        inactiveByPerson.push(code);
-        const choice = decisions.reactivate_inactive;
-        if (choice === CHART_DECISION_VALUES.reactivate_inactive.omit) {
-          set(p.row.id, {
-            action: 'skip',
-            issues: [...issues, issue(undefined, 'excluded_by_decision', `Se omite: la cuenta ${code} está inactiva.`, 'warning')],
-            existing_id: existing.id,
-            data: { code },
-          });
-          continue;
-        }
-        if (choice !== CHART_DECISION_VALUES.reactivate_inactive.reactivate) {
-          set(p.row.id, {
-            action: 'update',
-            issues: [...issues, issue('is_active', 'decision_required', `La cuenta ${code} está inactiva: Reactivar · Omitir la fila.`, 'warning')],
-            existing_id: existing.id,
-            data: { code },
-          });
-          continue;
-        }
-        change.is_active = true;
-      }
-    }
-
-    if (Object.keys(change).length === 0) {
-      set(p.row.id, {
-        action: 'skip',
-        issues,
-        existing_id: existing.id,
-        data: { code },
-      });
-      continue;
-    }
-    if (existing.id !== null) {
-      out.updates.push({ row_id: p.row.id, account_id: existing.id, code, set: change });
-    }
-    set(p.row.id, { action: 'update', issues, existing_id: existing.id, data: { code, ...change } });
-  }
-
-  // 4. New accounts: parent, intermediates, type and nature (top-down).
+  // 3. New accounts: parent, intermediates, type and nature (top-down).
   const newRows = valid.filter((p) => !effective.has(p.code as string));
   const newByCode = new Map<string, NewAccount>();
   const intermediates = new Map<string, NewAccount>();
@@ -1123,11 +981,13 @@ export function planChartImport(input: PlanInput): ChartPlan {
       nature: 'debit',
       row_id: p.row.id,
       waits: new Set(),
-      inactive: p.is_active === false && !activeChildOf(code),
+      // Step 4 says it, once it is known what stays active below.
+      inactive: false,
     });
   }
 
   // Type and nature by precedence, parents before children.
+  const natureConflicts = new Set<string>();
   const allNew = [...intermediates.values(), ...newByCode.values()].sort(
     (a, b) => a.code.length - b.code.length || a.code.localeCompare(b.code),
   );
@@ -1157,37 +1017,293 @@ export function planChartImport(input: PlanInput): ChartPlan {
       resolved = classTypeNature(acc.code) ?? { account_type: 'asset', nature: 'debit' };
       source = 'class';
     }
+    // The parent wins by default (§6.2); the person may keep what the file says.
+    const against = p?.explicit_nature && p.explicit_nature !== resolved.nature ? p.explicit_nature : null;
+    const natureChoice = decisions.puc_nature_conflict;
+    const keepsFile = natureChoice === CHART_DECISION_VALUES.puc_nature_conflict.keep_file;
+    if (acc.row_id !== null && against && source === 'parent') {
+      natureConflicts.add(acc.code);
+      const says = `${acc.code} viene como ${NATURE_LABEL[against]} y su padre ${acc.parent_code} es ${NATURE_LABEL[resolved.nature]}`;
+      if (keepsFile) {
+        resolved = { ...resolved, nature: against };
+        warn(acc.row_id, issue('nature', 'nature_from_file', `${says}: se usa ${NATURE_LABEL[against]}, como en tu archivo.`, 'warning'));
+      } else if (natureChoice === CHART_DECISION_VALUES.puc_nature_conflict.use_parent) {
+        warn(acc.row_id, issue('nature', 'nature_overridden', `${says}: se usa ${NATURE_LABEL[resolved.nature]}.`, 'warning'));
+      } else {
+        acc.waits.add(`puc_nature_conflict:${acc.code}`);
+        warn(acc.row_id, issue('nature', 'nature_overridden', `${says}.`, 'warning'));
+      }
+    }
     acc.account_type = resolved.account_type;
     acc.nature = resolved.nature;
     if (p && acc.row_id !== null && (source === 'template' || source === 'parent')) {
-      const against = source === 'template' ? 'en el PUC' : `su padre ${acc.parent_code}`;
-      if (p.explicit_nature && p.explicit_nature !== resolved.nature) {
+      const reference = source === 'template' ? 'en el PUC' : `su padre ${acc.parent_code}`;
+      if (against && source === 'template') {
         warn(
           acc.row_id,
-          issue('nature', 'nature_overridden', `${acc.code} viene como ${NATURE_LABEL[p.explicit_nature]} y ${against} es ${NATURE_LABEL[resolved.nature]}: se usa ${NATURE_LABEL[resolved.nature]}.`, 'warning'),
+          issue('nature', 'nature_overridden', `${acc.code} viene como ${NATURE_LABEL[against]} y ${reference} es ${NATURE_LABEL[resolved.nature]}: se usa ${NATURE_LABEL[resolved.nature]}.`, 'warning'),
         );
       }
       if (p.explicit_type && p.explicit_type !== resolved.account_type) {
         warn(
           acc.row_id,
-          issue('account_type', 'type_overridden', `${acc.code} viene como ${TYPE_LABEL[p.explicit_type]} y ${against} es ${TYPE_LABEL[resolved.account_type]}: se usa ${TYPE_LABEL[resolved.account_type]}.`, 'warning'),
+          issue('account_type', 'type_overridden', `${acc.code} viene como ${TYPE_LABEL[p.explicit_type]} y ${reference} es ${TYPE_LABEL[resolved.account_type]}: se usa ${TYPE_LABEL[resolved.account_type]}.`, 'warning'),
         );
       }
-    }
-    if (p && acc.row_id !== null && p.accepts_entries === true && childrenOf(acc.code)) {
-      rowErrors.set(acc.row_id, issue('accepts_entries', 'group_account', `La cuenta ${acc.code} tiene subcuentas: no puede recibir movimientos.`));
     }
   }
 
   // An error in a parent row propagates to its new descendants.
-  const errored = new Set(newRows.filter((p) => rowErrors.has(p.row.id)).map((p) => p.code as string));
-  for (const acc of allNew) {
-    if (errored.has(acc.code) || !acc.parent_code || !errored.has(acc.parent_code)) continue;
-    errored.add(acc.code);
-    if (acc.row_id !== null) {
-      rowErrors.set(acc.row_id, issue('parent_code', 'parent_error', `La cuenta padre ${acc.parent_code} de ${acc.code} tiene un error en el archivo.`));
+  const errored = new Set<string>();
+  const propagateErrors = (): void => {
+    for (const p of newRows) if (rowErrors.has(p.row.id)) errored.add(p.code as string);
+    for (const acc of allNew) {
+      if (errored.has(acc.code) || !acc.parent_code || !errored.has(acc.parent_code)) continue;
+      errored.add(acc.code);
+      if (acc.row_id !== null) {
+        rowErrors.set(acc.row_id, issue('parent_code', 'parent_error', `La cuenta padre ${acc.parent_code} de ${acc.code} tiene un error en el archivo.`));
+      }
+    }
+  };
+  propagateErrors();
+
+  // 4. What each account of the plan and the file is once this loads, from the
+  //    longest code to the shortest: a group account, or one the file
+  //    deactivates, depends on what really happens to its subaccounts, not on
+  //    what the file asks for them.
+  /** Codes with a subaccount in the plan, or in a row of the file without error (every prefix of a code). */
+  const grouping = new Set<string>();
+  /** First subaccount that stays active after this file, by the code above it. */
+  const activeChild = new Map<string, string>();
+  /** First subaccount the file deactivates that still waits on a card, by the code above it. */
+  const waitingChild = new Map<string, string>();
+  const childrenOf = (code: string): boolean => grouping.has(code);
+  const activeChildOf = (code: string): string | null => activeChild.get(code) ?? null;
+  const conflicts: string[] = [];
+  const inactiveByPerson: string[] = [];
+  const nameOf = new Map(valid.map((p) => [p.code as string, p.name as string]));
+  /** Decides the row of an account the plan already has. */
+  const decideExisting = (p: ParsedRow, existing: PlanAccount): void => {
+    const code = existing.code;
+    const issues: ImportRowIssue[] = [...p.issues];
+    const diffs: string[] = [];
+    if (p.explicit_type && p.explicit_type !== existing.account_type) {
+      diffs.push(`su tipo (${TYPE_LABEL[existing.account_type]} → ${TYPE_LABEL[p.explicit_type]})`);
+    }
+    if (p.explicit_nature && p.explicit_nature !== existing.nature) {
+      diffs.push(`su naturaleza (${NATURE_LABEL[existing.nature]} → ${NATURE_LABEL[p.explicit_nature]})`);
+    }
+    if (p.declared_parent && p.declared_parent !== existing.parent_code) {
+      diffs.push(`su cuenta padre (${existing.parent_code ?? 'ninguna'} → ${p.declared_parent})`);
+    }
+    if (diffs.length > 0 && existing.has_lines) {
+      set(p.row.id, {
+        action: 'error',
+        issues: [
+          issue(
+            p.explicit_nature && p.explicit_nature !== existing.nature ? 'nature' : 'code',
+            'account_has_entries',
+            `La cuenta ${code} tiene movimientos: no se puede cambiar ${diffs.join(', ')}.`,
+          ),
+        ],
+        existing_id: existing.id,
+        data: { code },
+      });
+      return;
+    }
+    if (diffs.length > 0) {
+      conflicts.push(code);
+      const choice = decisions.puc_existing_conflict;
+      if (choice === CHART_DECISION_VALUES.puc_existing_conflict.omit) {
+        set(p.row.id, {
+          action: 'skip',
+          issues: [...issues, issue(undefined, 'excluded_by_decision', `Se omite: la cuenta ${code} ya existe con otro tipo, naturaleza o padre.`, 'warning')],
+          existing_id: existing.id,
+          data: { code },
+        });
+        return;
+      }
+      if (choice !== CHART_DECISION_VALUES.puc_existing_conflict.keep_existing) {
+        set(p.row.id, {
+          action: 'update',
+          issues: [...issues, issue(undefined, 'decision_required', `La cuenta ${code} ya existe con ${diffs.join(', ')} distinto: elige en la tarjeta.`, 'warning')],
+          existing_id: existing.id,
+          data: { code },
+        });
+        return;
+      }
+      issues.push(issue(undefined, 'kept_existing', `Se mantiene ${diffs.map((d) => d.replace(/ \(.*\)$/, '')).join(', ')} de Vendix; solo se actualizan el nombre y el estado.`, 'warning'));
+    }
+
+    // An inactive subaccount (what an undo leaves) does not make it a group.
+    if (p.accepts_entries === true && activeChildOf(code)) {
+      set(p.row.id, {
+        action: 'error',
+        issues: [issue('accepts_entries', 'group_account', `La cuenta ${code} tiene subcuentas: no puede recibir movimientos.`)],
+        existing_id: existing.id,
+        data: { code },
+      });
+      return;
+    }
+
+    // Vendix decides «recibe movimientos» from the hierarchy (only leaves);
+    // the file column never changes it on an existing account: say so.
+    // (With subaccounts in the plan or the file, «No recibe» is what happens.)
+    // One that comes back as a leaf does receive them (step 8).
+    const returnsAsLeaf = p.accepts_entries === true && !existing.is_active && p.is_active !== false;
+    if (p.accepts_entries !== null && p.accepts_entries !== existing.accepts_entries && !activeChildOf(code) && !returnsAsLeaf) {
+      issues.push(
+        issue(
+          'accepts_entries',
+          'accepts_entries_kept',
+          existing.accepts_entries
+            ? `Se mantiene «Recibe movimientos» en ${code}: en Vendix solo las cuentas sin subcuentas reciben movimientos.`
+            : `Se mantiene «No recibe movimientos» en ${code}: el importador no lo cambia en una cuenta activa; hazlo en tu plan de cuentas.`,
+          'warning',
+        ),
+      );
+    }
+
+    const change: ExistingUpdate['set'] = {};
+    if (existing.name !== p.name) {
+      change.name = p.name as string;
+      // Same notice as the manual edit (S13): the mapped concepts follow the
+      // account, now with the new name.
+      if (existing.mapped.length > 0) {
+        issues.push(
+          issue(
+            'name',
+            'mapping_notice',
+            `${code} está en Mapeo de cuentas (${[...new Set(existing.mapped)].join(', ')}): ${
+              DECRETO_2650_CLASH_CODES.includes(code)
+                ? 'con otro nombre puede dejar de servir para esos conceptos y sus asientos irían a «Partidas por clasificar». Revisa Mapeo de cuentas después de cargar.'
+                : 'esos conceptos seguirán usando esta cuenta con el nombre nuevo.'
+            }`,
+            'warning',
+          ),
+        );
+      }
+    }
+    if (p.is_active === false && existing.is_active) {
+      if (existing.has_lines || existing.mapped.length > 0) {
+        set(p.row.id, {
+          action: 'error',
+          issues: [issue('is_active', 'cannot_deactivate', `${code} tiene saldo o está en Mapeo de cuentas: no se puede desactivar.`)],
+          existing_id: existing.id,
+          data: { code },
+        });
+        return;
+      }
+      if (existing.bank_linked) {
+        set(p.row.id, {
+          action: 'error',
+          issues: [issue('is_active', 'cannot_deactivate', `${code} es la cuenta contable de una de tus cuentas bancarias: no se puede desactivar.`)],
+          existing_id: existing.id,
+          data: { code },
+        });
+        return;
+      }
+      const child = activeChildOf(code);
+      if (child) {
+        set(p.row.id, {
+          action: 'error',
+          issues: [issue('is_active', 'cannot_deactivate', `${code} tiene subcuentas activas (${child}): desactívalas primero o no desactives ${code}.`)],
+          existing_id: existing.id,
+          data: { code },
+        });
+        return;
+      }
+      const waiting = waitingChild.get(code);
+      if (waiting) {
+        set(p.row.id, {
+          action: 'update',
+          issues: [...issues, issue('is_active', 'decision_required', `${code} solo se desactiva si también se desactiva ${waiting}, que espera una tarjeta.`, 'warning')],
+          existing_id: existing.id,
+          data: { code },
+        });
+        return;
+      }
+      change.is_active = false;
+    } else if (p.is_active !== false && !existing.is_active) {
+      if (existing.undone_by_import) {
+        change.is_active = true;
+        issues.push(issue('is_active', 'reactivate', 'Se reactivará.', 'warning'));
+      } else {
+        inactiveByPerson.push(code);
+        const choice = decisions.reactivate_inactive;
+        if (choice === CHART_DECISION_VALUES.reactivate_inactive.omit) {
+          set(p.row.id, {
+            action: 'skip',
+            issues: [...issues, issue(undefined, 'excluded_by_decision', `Se omite: la cuenta ${code} está inactiva.`, 'warning')],
+            existing_id: existing.id,
+            data: { code },
+          });
+          return;
+        }
+        if (choice !== CHART_DECISION_VALUES.reactivate_inactive.reactivate) {
+          set(p.row.id, {
+            action: 'update',
+            issues: [...issues, issue('is_active', 'decision_required', `La cuenta ${code} está inactiva: Reactivar · Omitir la fila.`, 'warning')],
+            existing_id: existing.id,
+            data: { code },
+          });
+          return;
+        }
+        change.is_active = true;
+      }
+    }
+
+    if (Object.keys(change).length === 0) {
+      set(p.row.id, {
+        action: 'skip',
+        issues,
+        existing_id: existing.id,
+        data: { code },
+      });
+      return;
+    }
+    if (existing.id !== null) {
+      out.updates.push({ row_id: p.row.id, account_id: existing.id, code, set: change });
+    }
+    set(p.row.id, { action: 'update', issues, existing_id: existing.id, data: { code, ...change } });
+  };
+  for (const code of [...universe].sort((a, b) => b.length - a.length || a.localeCompare(b))) {
+    const p = fileByCode.get(code);
+    const existing = effective.get(code);
+    let active = !!existing?.is_active;
+    let waiting = false;
+    if (p && existing) {
+      decideExisting(p, existing);
+      const outcome = out.rows.get(p.row.id) as RowOutcome;
+      if (typeof outcome.data.is_active === 'boolean') active = outcome.data.is_active;
+      if (outcome.issues.some((i) => i.code === 'decision_required')) {
+        waiting = p.is_active === false && existing.is_active;
+        active = p.is_active !== false;
+      }
+    } else if (p) {
+      const fresh = newByCode.get(code);
+      if (fresh && p.accepts_entries === true && childrenOf(code) && !errored.has(code)) {
+        rowErrors.set(p.row.id, issue('accepts_entries', 'group_account', `La cuenta ${code} tiene subcuentas: no puede recibir movimientos.`));
+        errored.add(code);
+      }
+      if (!fresh || errored.has(code)) continue;
+      fresh.inactive = p.is_active === false && !activeChildOf(code);
+      active = p.is_active !== false;
+    }
+    for (let len = 1; len < code.length; len++) {
+      const prefix = code.slice(0, len);
+      grouping.add(prefix);
+      if (active && !activeChild.has(prefix)) activeChild.set(prefix, code);
+      if (waiting && !waitingChild.has(prefix)) waitingChild.set(prefix, code);
     }
   }
+  // Back to the order of the file: it is how the cards and the items read.
+  const rowNumber = (code: string): number => fileByCode.get(code)?.row.row_number ?? 0;
+  const byFile = (a: string, b: string): number => rowNumber(a) - rowNumber(b);
+  out.updates.sort((a, b) => byFile(a.code, b.code));
+  conflicts.sort(byFile);
+  inactiveByPerson.sort(byFile);
+  propagateErrors();
   for (const p of newRows) {
     const rowId = p.row.id;
     const err = rowErrors.get(rowId);
@@ -1255,10 +1371,11 @@ export function planChartImport(input: PlanInput): ChartPlan {
     let omit = false;
     let pending: string | null = null;
     for (const w of waits) {
-      const { kind } = waitOf(w);
+      const { kind, code } = waitOf(w);
       const choice = decisions[kind];
+      const listed = kind === 'puc_leaf_with_entries' || kind === 'puc_leaf_mapped' ? input.confirmed?.[kind] : undefined;
       if (choice === WAIT_ANSWERS[kind].omit) omit = true;
-      else if (choice !== WAIT_ANSWERS[kind].proceed) pending = pending ?? w;
+      else if (choice !== WAIT_ANSWERS[kind].proceed || (listed && !listed.has(code))) pending = pending ?? w;
     }
     return { omit, pending };
   };
@@ -1351,6 +1468,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
     );
   }
   const omitted = new Set<string>();
+  const natureCodes: string[] = [];
   for (const acc of allNew) {
     if (errored.has(acc.code)) continue;
     const answer = answerTo(acc.waits);
@@ -1369,6 +1487,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
       }
       continue;
     }
+    if (natureConflicts.has(acc.code)) natureCodes.push(acc.code);
     if (acc.row_id === null) {
       if (!pending) out.creates.push(acc);
       continue;
@@ -1393,6 +1512,18 @@ export function planChartImport(input: PlanInput): ChartPlan {
       existing_id: null,
       data: { code: acc.code, account_type: acc.account_type, nature: acc.nature, parent_code: acc.parent_code },
     });
+  }
+
+  if (natureCodes.length > 0) {
+    out.cards.push(
+      card(
+        'puc_nature_conflict',
+        natureCodes.length === 1
+          ? `La cuenta ${listCodes(natureCodes, nameOf)} viene con una naturaleza distinta a la de su cuenta padre`
+          : `${natureCodes.length} cuentas vienen con una naturaleza distinta a la de su cuenta padre: ${listCodes(natureCodes, nameOf)}`,
+        { accounts: natureCodes.map((code) => ({ code, name: nameOf.get(code), nature: fileByCode.get(code)?.explicit_nature })) },
+      ),
+    );
   }
 
   // 7. Inactive ancestors of what this table activates: an account created or
@@ -1525,6 +1656,28 @@ export function planChartImport(input: PlanInput): ChartPlan {
     kept.add(parent.code);
     out.keep_postable.push({ account_id: parent.id, code: parent.code });
   }
+
+  // 8. An account that comes back without active subaccounts is a leaf, also
+  //    when it was a group account before the undo: it receives entries again.
+  const states = new Map<string, boolean>([...effective.values()].map((a) => [a.code, a.is_active]));
+  for (const u of out.updates) if (typeof u.set.is_active === 'boolean') states.set(u.code, u.set.is_active);
+  for (const r of out.reactivations) states.set(r.code, true);
+  for (const a of out.creates) states.set(a.code, !a.inactive);
+  // A row that waits on a card may still end up active.
+  for (const [code, p] of fileByCode) {
+    if (p.is_active !== false && out.rows.get(p.row.id)?.issues.some((i) => i.code === 'decision_required')) states.set(code, true);
+  }
+  const groups = new Set<string>();
+  for (const [code, active] of states) {
+    if (active) for (let len = 1; len < code.length; len++) groups.add(code.slice(0, len));
+  }
+  for (const u of out.updates) {
+    if (u.set.is_active !== true || effective.get(u.code)?.accepts_entries || groups.has(u.code)) continue;
+    u.set.accepts_entries = true;
+    const outcome = out.rows.get(u.row_id) as RowOutcome;
+    outcome.data = { ...outcome.data, accepts_entries: true };
+    outcome.issues.push(issue('accepts_entries', 'leaf_again', `${u.code} vuelve sin subcuentas activas: recibirá movimientos.`, 'warning'));
+  }
   return out;
 }
 
@@ -1614,6 +1767,10 @@ const deactivates = (item: ImportRunItem): boolean =>
 /** `updated` items whose undo makes the account postable again. */
 const restoresPostable = (item: ImportRunItem): boolean =>
   item.action === 'updated' && snap(item.before).accepts_entries === true;
+
+/** `updated` items whose undo makes active again an account the file deactivated. */
+const activates = (item: ImportRunItem): boolean =>
+  item.action === 'updated' && snap(item.before).is_active === true && snap(item.after).is_active === false;
 
 /** Hash of a captured `after`, as the undo recomputes it. */
 const hashOf = (after: Record<string, unknown>): string => computeImportAfterHash(after, Object.keys(after));
@@ -1859,6 +2016,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     outside: ImportStagingRow[],
     decisions: Partial<Record<ImportDecisionKind, string>>,
     tenant: { organization_id: number; store_id: number; accounting_entity_id: number | null },
+    confirmed?: ConfirmedLeaves,
   ): Promise<ChartPlan> {
     const { organization_id, store_id } = tenant;
     const plan = await this.loadPlan(db, organization_id, store_id, tenant.accounting_entity_id);
@@ -1874,6 +2032,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       inherited_codes: inherited,
       template_mapped: await this.templateMapped(organization_id, store_id, plan.size, decisions),
       decisions,
+      confirmed,
     });
   }
 
@@ -2028,32 +2187,36 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
 
   // ── Load ───────────────────────────────────────────────────────────────────
 
+  /** Answers of each table, and the leaves each typed confirmation listed. */
   private async decisionsOf(
     tx: Db,
     run_id: number,
     store_id: number,
     table_ids: string[],
-  ): Promise<Map<string, Partial<Record<ImportDecisionKind, string>>>> {
-    const found = await rows<{ kind: string; chosen: unknown; table_id: string | null }>(
+  ): Promise<Map<string, { answers: Partial<Record<ImportDecisionKind, string>>; confirmed: ConfirmedLeaves }>> {
+    const found = await rows<{ kind: string; chosen: unknown; suggested: unknown; table_id: string | null }>(
       tx,
-      importScopedSql`SELECT d."kind", d."chosen", d."table_id"::text AS table_id
+      importScopedSql`SELECT d."kind", d."chosen", d."suggested", d."table_id"::text AS table_id
         FROM "import_decisions" d
         WHERE d."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'd')}
           AND d."status" = 'resolved'
           AND (d."table_id" IS NULL OR d."table_id"::text = ANY(${table_ids}::text[]))`,
     );
-    const byTable = new Map<string, Partial<Record<ImportDecisionKind, string>>>();
+    const byTable = new Map<string, { answers: Partial<Record<ImportDecisionKind, string>>; confirmed: ConfirmedLeaves }>();
     for (const tableId of table_ids) {
-      const decided: Partial<Record<ImportDecisionKind, string>> = {};
-      for (const d of found.filter((x) => x.table_id === null)) {
+      const answers: Partial<Record<ImportDecisionKind, string>> = {};
+      const confirmed: ConfirmedLeaves = {};
+      // The answer of the table wins over the one of the run.
+      for (const d of [...found.filter((x) => x.table_id === null), ...found.filter((x) => x.table_id === tableId)]) {
         const v = chosenValue(d.chosen);
-        if (v !== null) decided[d.kind as ImportDecisionKind] = v;
+        if (v === null) continue;
+        answers[d.kind as ImportDecisionKind] = v;
+        const listed = snap(snap(d.suggested).details).accounts;
+        if ((d.kind === 'puc_leaf_with_entries' || d.kind === 'puc_leaf_mapped') && Array.isArray(listed)) {
+          confirmed[d.kind] = new Set(listed.map(String));
+        }
       }
-      for (const d of found.filter((x) => x.table_id === tableId)) {
-        const v = chosenValue(d.chosen);
-        if (v !== null) decided[d.kind as ImportDecisionKind] = v;
-      }
-      byTable.set(tableId, decided);
+      byTable.set(tableId, { answers, confirmed });
     }
     return byTable;
   }
@@ -2162,15 +2325,11 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     const results: ImportApplyRowResult[] = [];
     for (const tableId of tableIds) {
       const tableRows = live.filter((r) => String(r.table_id) === tableId);
-      const decided = decisions.get(tableId) ?? {};
+      const { answers: decided, confirmed } = decisions.get(tableId) ?? { answers: {}, confirmed: {} };
       const ids = new Set(tableRows.map((r) => r.id));
       // Rows with an error, which the runner does not load.
       const outside = (await this.tableRows(tx, store_id, tableId)).filter((r) => !ids.has(r.id));
-      const plan = await this.evaluate(tx, tableRows, outside, decided, {
-        organization_id,
-        store_id,
-        accounting_entity_id,
-      });
+      const plan = await this.evaluate(tx, tableRows, outside, decided, { organization_id, store_id, accounting_entity_id }, confirmed);
       if (plan.rows.size > 0 && plan.cards.some((c) => c.kind === 'puc_seed') && decided.puc_seed === CHART_DECISION_VALUES.puc_seed.seed) {
         // The seed was chosen but the pre-step did not run: never load a
         // custom plan over an empty one by accident.
@@ -2264,7 +2423,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       });
     }
 
-    // 3. Existing accounts: name and is_active only.
+    // 3. Existing accounts: name, is_active and, for a leaf that comes back, accepts_entries.
     const items = new ChartItems();
     const updated = new Map<number, number>();
     for (const u of plan.updates) {
@@ -2517,6 +2676,8 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
    * inactive (`created`, a reactivation) go first, children before parents: a
    * child that stays alive keeps its parent active and keeps the leaf
    * it turned into a group account. A rename alone is never held by a child.
+   * Accounts the file deactivated come back last, parents before children, and
+   * only under an active parent.
    */
   async revert(
     items: ImportRunItem[],
@@ -2564,11 +2725,10 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     const blocks = new Map<number, LaterActivity>();
     for (const b of await this.laterActivity(items, ctx)) if (!blocks.has(b.item_id)) blocks.set(b.item_id, b);
     const sorted = [...pending].sort((a, b) => {
-      const ra = deactivates(a) ? 0 : 1;
-      const rb = deactivates(b) ? 0 : 1;
+      const rank = (i: ImportRunItem): number => (deactivates(i) ? 0 : activates(i) ? 2 : 1);
       const la = codeOf.get(a.entity_id ?? -1)?.length ?? 0;
       const lb = codeOf.get(b.entity_id ?? -1)?.length ?? 0;
-      return ra - rb || lb - la;
+      return rank(a) - rank(b) || (activates(a) ? la - lb : lb - la);
     });
     const aliveCodes: string[] = [];
     for (const item of sorted) {
@@ -2610,6 +2770,18 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       if (item.action !== 'updated' || !item.before) {
         outcomes.set(item.id, this.blocked(item, item.before ? 'not_found' : 'changed_after_import'));
         continue;
+      }
+      if (activates(item)) {
+        // Parents came first: one that stays inactive (someone changed it
+        // after the load) keeps its subaccount inactive too.
+        const above = await ctx.tx.chart_of_accounts.findFirst({
+          where: { id: item.entity_id, organization_id },
+          select: { parent: { select: { id: true, is_active: true } } },
+        });
+        if (above?.parent && !above.parent.is_active) {
+          outcomes.set(item.id, this.blocked(item, 'changed_after_import', { ref_table: 'chart_of_accounts', ref_id: above.parent.id }));
+          continue;
+        }
       }
       const restore: Partial<Record<ChartUndoField, string | boolean>> = {};
       for (const f of CHART_UNDO_FIELDS) {
