@@ -702,7 +702,7 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       const product = await addProduct(shop);
       const sale = await sell(shop, [{ product_id: product }]);
       const result = await decide(sale, [line(sale.items[0], 'partial_refund', 'restock')], {
-        partial: { amount: 400, refund_method: 'cash', order_effect: 'discount' },
+        partial: { amount: 400, refund_method: 'cash', order_effect: 'discount', expected_paid: 1000 },
       });
       expect(result.refunds.map((row) => [Number(row.amount), row.state])).toEqual([[400, 'completed']]);
       expect(await onHand(shop, product)).toBe(10);
@@ -746,6 +746,12 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(order.order_items[0]).toMatchObject({ quantity: 1, cancelled_at: null });
       const after = await as(shop, () => returns.getOptions(sale.id));
       expect(after.lines[0]).toMatchObject({ available: 1 });
+      await as(shop, () =>
+        commit.commitOrderDelivery(sale.id, {
+          movementType: 'sale', blockOnInsufficient: true, consumeSerials: true, reason: 'Entrega',
+        }),
+      );
+      expect(await onHand(shop, product)).toBe(9);
     });
 
     it('lo que ya volvió con una remisión: sale el dinero y no entra otra vez', async () => {
@@ -846,7 +852,7 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       await decide(sale, [line(sale.items[0], 'replace', 'write_off', { replace_later: true })]);
       const part = () =>
         decide(sale, [line(sale.items[1], 'partial_refund', 'no_return')], {
-          partial: { amount: 400, refund_method: 'cash', order_effect: 'discount' },
+          partial: { amount: 400, refund_method: 'cash', order_effect: 'discount', expected_paid: 2000 },
         });
       expect(await codeOf(part())).toBe('REF_VALIDATE_001');
       const options = await as(shop, () => returnedMoney.getOptions(sale.id));
