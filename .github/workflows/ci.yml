@@ -539,7 +539,8 @@ jobs:
           npx jest --ci --runInBand --config jest.isolated.config.js --roots ../test/agentic --runTestsByPath
           test/agentic/d2-execution.spec.ts
       # Bloqueos, triggers, carreras y cuentas que solo la base real muestra. Una
-      # por una y cada una en su proceso: comparten la misma base.
+      # por una, cada una en su proceso y con una copia limpia de la base: sin
+      # eso, el resultado dependía de qué pruebas hubieran corrido antes.
       - name: Jest — contra Postgres (.github/ci-specs/backend-workflows-postgres.txt)
         if: ${{ !cancelled() && steps.esquema.outcome == 'success' }}
         working-directory: apps/backend
@@ -548,9 +549,12 @@ jobs:
           set -euo pipefail
           node ../../scripts/ci/specs.cjs lista backend-workflows-postgres > "$RUNNER_TEMP/specs.txt"
           mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          admin() { psql -h localhost -U vendix -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
+          admin -c 'CREATE DATABASE vendix_limpia TEMPLATE vendix_test'
           failed=()
           for spec in "${specs[@]}"; do
             echo "::group::$spec"
+            admin -c 'DROP DATABASE vendix_test WITH (FORCE)' -c 'CREATE DATABASE vendix_test TEMPLATE vendix_limpia'
             npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath "$spec" || failed+=("$spec")
             echo '::endgroup::'
           done
