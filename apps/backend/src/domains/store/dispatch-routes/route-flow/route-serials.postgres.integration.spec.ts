@@ -146,6 +146,8 @@ describeDestructiveE2E('Números de serie en la ruta contra Postgres real', () =
     note?: 'draft' | 'confirmed';
     /** La orden ya se llevó sus seriales al venderse. */
     sold_with_order?: boolean;
+    /** La misma remisión trae el producto en dos líneas iguales de 3. */
+    twin_line?: boolean;
   }) {
     sequence += 1;
     const tag = `s${run}-${sequence}`;
@@ -207,7 +209,13 @@ describeDestructiveE2E('Números de serie en la ruta contra Postgres real', () =
               driver_user_id: user_id,
             },
           });
-    const stops: { stop_id: number; note_id: number; line_id: number; order_id: number }[] = [];
+    const stops: {
+      stop_id: number;
+      note_id: number;
+      line_id: number;
+      twin_line_id: number;
+      order_id: number;
+    }[] = [];
     for (const [index, kind] of options.lines.entries()) {
       const item = products[kind];
       const order = await db.orders.create({
@@ -279,6 +287,42 @@ describeDestructiveE2E('Números de serie en la ruta contra Postgres real', () =
         },
         include: { dispatch_note_items: true },
       });
+      let twin_line_id = 0;
+      if (options.twin_line) {
+        await as(w0, () =>
+          stock.reserveStock(item.id, undefined, location.id, 3, 'order', order.id, user_id, false),
+        );
+        const twin_item = await db.order_items.create({
+          data: {
+            order_id: order.id,
+            product_id: item.id,
+            product_name: item.name,
+            quantity: 3,
+            unit_price: 1000,
+            total_price: 3000,
+          },
+        });
+        twin_line_id = (
+          await db.dispatch_note_items.create({
+            data: {
+              dispatch_note_id: note.id,
+              product_id: item.id,
+              location_id: location.id,
+              ordered_quantity: 3,
+              dispatched_quantity: 3,
+              unit_price: 1000,
+              total_price: 3000,
+              sales_order_item_id: twin_item.id,
+            },
+          })
+        ).id;
+        const totals = { subtotal_amount: 6000, grand_total: 6000 };
+        await db.orders.update({
+          where: { id: order.id },
+          data: { ...totals, remaining_balance: 6000 },
+        });
+        await db.dispatch_notes.update({ where: { id: note.id }, data: totals });
+      }
       const stop = route
         ? await db.dispatch_route_stops.create({
             data: { route_id: route.id, dispatch_note_id: note.id, stop_sequence: index + 1 },
@@ -288,6 +332,7 @@ describeDestructiveE2E('Números de serie en la ruta contra Postgres real', () =
         stop_id: stop?.id ?? 0,
         note_id: note.id,
         line_id: note.dispatch_note_items[0].id,
+        twin_line_id,
         order_id: order.id,
       });
     }
@@ -598,6 +643,40 @@ describeDestructiveE2E('Números de serie en la ruta contra Postgres real', () =
       },
     );
 
+    const twins = [
+      ['normal', 'primera'],
+      ['normal', 'segunda'],
+      ['rápido', 'primera'],
+      ['rápido', 'segunda'],
+    ];
+    it.each(twins)(
+      'cierre %s con el mismo producto en dos líneas: vuelve 1 de la %s y no pide nada más',
+      async (mode, which) => {
+        const w = await world({ lines: ['serial'], route: 'draft', twin_line: true });
+        const { line_id, twin_line_id } = w.stops[0];
+        await dispatch(w, [
+          pick(w, 0, 0),
+          { dispatch_note_item_id: twin_line_id, serial_ids: w.pool.slice(3, 6) },
+        ]);
+        const second = which === 'segunda';
+        const back = {
+          dispatch_note_item_id: second ? twin_line_id : line_id,
+          serial_number_ids: [w.pool[second ? 4 : 1]],
+        };
+        if (mode === 'normal') {
+          await settle(w, 0, { ...oneBack(w, 0, back), collected_amount: 5000 });
+          await close(w, 5000);
+        } else {
+          await quickClose(w, [{ items: [{ ...back, undelivered_quantity: 1 }] }]);
+        }
+        expect(await routeStatus(w)).toBe('closed');
+        const list = await statuses(w);
+        expect(count(list, 'sold')).toBe(5);
+        expect(list[second ? 4 : 1]).toBe('in_stock');
+        await expectMatch(w, 5);
+      },
+    );
+
     it('rechazada: sus números siguen apartados y no se venden', async () => {
       const w = await world({ lines: ['serial'], route: 'draft' });
       await dispatch(w, [pick(w, 0, 0)]);
@@ -637,6 +716,40 @@ describeDestructiveE2E('Números de serie en la ruta contra Postgres real', () =
       await close(w, 2000, [pick(w, 0, 0, 2)]);
       expect(count(await statuses(w), 'sold')).toBe(2);
       await expectMatch(w, 8);
+    });
+
+    it('mismo producto en dos líneas: pide 5 de las 6 que salieron, no más', async () => {
+      const w = await world({ lines: ['serial'], route: 'dispatched', twin_line: true });
+      await settle(w, 0, {
+        ...oneBack(w, 0, { dispatch_note_item_id: w.stops[0].twin_line_id }),
+        collected_amount: 5000,
+      });
+      const lines = (await failure(close(w, 5000)))?.getResponse().details.serial_lines;
+      const units = lines.map((l: any) => l.dispatched_quantity);
+      expect(units.reduce((a: number, b: number) => a + b, 0)).toBe(5);
+      let from = 0;
+      await close(
+        w,
+        5000,
+        lines.map((l: any) => ({
+          dispatch_note_item_id: l.dispatch_note_item_id,
+          serial_ids: w.pool.slice(from, (from += l.dispatched_quantity)),
+        })),
+      );
+      expect(count(await statuses(w), 'sold')).toBe(5);
+      await expectMatch(w, 5);
+    });
+
+    it('dos toques al cerrar con números la cierran una sola vez', async () => {
+      const w = await world({ lines: ['serial'], route: 'dispatched' });
+      await settle(w, 0);
+      const results = await Promise.allSettled([
+        close(w, 3000, [pick(w, 0, 0)]),
+        close(w, 3000, [pick(w, 0, 3)]),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(count(await statuses(w), 'sold')).toBe(3);
+      await expectMatch(w, 7);
     });
 
     it('parcial con un desechado: también pide cuál se dañó', async () => {

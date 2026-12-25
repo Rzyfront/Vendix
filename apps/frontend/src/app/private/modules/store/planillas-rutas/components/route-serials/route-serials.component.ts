@@ -35,6 +35,7 @@ interface MissingSerialLine {
         [items]="lines()"
         hint="Elige los números que salieron con cada remisión. Los demás siguen en bodega."
         (confirmed)="retry?.($event)"
+        (cancelled)="cancel?.()"
       ></app-dispatch-note-serials-modal>
     }
   `,
@@ -43,14 +44,16 @@ export class RouteSerialsComponent {
   readonly open = signal(false);
   readonly lines = signal<DispatchNoteSerialLine[]>([]);
   protected retry?: Retry;
+  protected cancel?: () => void;
 
   /** `false`: the error is about something else and the caller shows it. */
-  ask(error: unknown, retry: Retry): boolean {
+  ask(error: unknown, retry: Retry, cancel?: () => void): boolean {
     const missing = (
       parseApiError(error).details as { serial_lines?: MissingSerialLine[] } | null
     )?.serial_lines;
     if (!missing?.length) return false;
     this.retry = retry;
+    this.cancel = cancel;
     this.lines.set(
       missing.map((line) => ({
         ...line,

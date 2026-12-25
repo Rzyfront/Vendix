@@ -83,12 +83,14 @@ describe('RouteSerialsComponent', () => {
     expect(fixture.componentInstance.ask(wrapped, retry)).toBeTrue();
   });
 
-  it('cancelar no repite nada', async () => {
-    fixture.componentInstance.ask(missing, retry);
+  it('cancelar no repite nada y avisa a quien preguntó', async () => {
+    const cancel = jasmine.createSpy('cancel');
+    fixture.componentInstance.ask(missing, retry, cancel);
     await paint();
     press('Cancelar');
     await paint();
     expect(retry).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.open()).toBeFalse();
   });
 });

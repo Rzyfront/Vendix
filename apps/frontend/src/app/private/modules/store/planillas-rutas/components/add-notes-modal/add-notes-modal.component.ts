@@ -696,13 +696,7 @@ export class AddNotesModalComponent {
             this.fetchNotesPage(lastPage);
             return;
           }
-          if (notes.length > 0) {
-            this.knownNotes.update((prev) => {
-              const next = new Map(prev);
-              for (const n of notes) next.set(n.id, n);
-              return next;
-            });
-          }
+          this.rememberNotes(notes);
           this.availableNotes.set(notes);
           this.notesTotal.set(total);
           this.notesPage.set(page);
@@ -724,6 +718,15 @@ export class AddNotesModalComponent {
           this.loadingNotes.set(false);
         },
       });
+  }
+
+  private rememberNotes(notes: AvailableNote[]): void {
+    if (notes.length === 0) return;
+    this.knownNotes.update((prev) => {
+      const next = new Map(prev);
+      for (const n of notes) next.set(n.id, n);
+      return next;
+    });
   }
 
   /**
@@ -945,9 +948,41 @@ export class AddNotesModalComponent {
         },
         error: (e) => {
           this.submitting.set(false);
-          if (this.serials()?.ask(e, (s) => this.addCreated(ids, s))) return;
+          const asked = this.serials()?.ask(
+            e,
+            (s) => this.addCreated(ids, s),
+            () => this.keepCreated(ids),
+          );
+          if (asked) return;
           this.toast.error(e?.message || 'No se pudieron agregar las remisiones a la ruta');
+          this.keepCreated(ids);
         },
       });
+  }
+
+  /**
+   * Las remisiones ya existen pero no entraron a la ruta: quedan elegidas en
+   * «Remisiones existentes», para no volver a crearlas sobre las mismas órdenes.
+   */
+  private keepCreated(ids: number[]): void {
+    this.selectedOrderIds.set([]);
+    this.ordersPicker.reload();
+    this.selectedIds.set(ids);
+    this.noteSearch.set('');
+    this.setMode('notes');
+    this.loadAvailableNotes();
+    // Pueden ser más que una página: se piden por id para mostrarlas elegidas.
+    this.service
+      .listAvailableDispatchNotes({ ids, page: 1, limit: ids.length })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.rememberNotes((res?.data ?? []) as AvailableNote[]),
+        error: () => undefined, // La lista de arriba ya muestra su propio error.
+      });
+    this.toast.info(
+      ids.length === 1
+        ? 'La remisión se creó, pero no entró a la ruta. Quedó elegida en «Remisiones existentes».'
+        : `Las ${ids.length} remisiones se crearon, pero no entraron a la ruta. Quedaron elegidas en «Remisiones existentes».`,
+    );
   }
 }

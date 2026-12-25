@@ -146,8 +146,7 @@ export async function findMissingSerialLines(
       target: serial_status_enum,
       suffix = '',
     ) => {
-      const quantity = units - (linked.get(item.id) ?? 0);
-      if (!needsSerial(item) || covered(item) || !(quantity > 0)) return;
+      if (!needsSerial(item) || !(units > 0)) return;
       const variant = item.product_variant?.name;
       const name = item.product?.name ?? `Producto #${item.product_id}`;
       missing.push({
@@ -158,28 +157,49 @@ export async function findMissingSerialLines(
         product_variant_id: item.product_variant_id ?? null,
         product_name: `${variant ? `${name} · ${variant}` : name}${suffix}`,
         location_id: item.location_id ?? note.dispatch_location_id ?? null,
-        dispatched_quantity: quantity,
+        dispatched_quantity: units,
         target,
       });
     };
     const back = returned.filter(
       (item) => item.dispatch_note_id === stop.return_dispatch_note?.id,
     );
-    const lines = note.dispatch_note_items ?? [];
-    const units_back = returnedUnitsByLine(lines, back);
+    // Lines sold with the order stay out of the count, and so do their returns.
+    const lines = (note.dispatch_note_items ?? []).filter((item) => !covered(item));
+    const units_back = returnedUnitsByLine(
+      lines,
+      back.filter((item) => !covered(item)),
+    );
+    // The return does not say which of two equal lines it came from, so a line
+    // may look short while its twin has serials to spare: they are counted
+    // together, per product and variant.
+    const twin = (item: SerialNoteItem) =>
+      `${item.product_id}:${item.product_variant_id ?? ''}`;
+    const without_serial = (item: SerialNoteItem) =>
+      Number(item.dispatched_quantity) -
+      (units_back.get(item.id) ?? 0) -
+      (linked.get(item.id) ?? 0);
+    const spare = new Map<string, number>();
     for (const item of lines) {
+      const extra = Math.max(-without_serial(item), 0);
+      spare.set(twin(item), (spare.get(twin(item)) ?? 0) + extra);
+    }
+    for (const item of lines) {
+      const short = Math.max(without_serial(item), 0);
+      const used = Math.min(short, spare.get(twin(item)) ?? 0);
+      spare.set(twin(item), (spare.get(twin(item)) ?? 0) - used);
       add(
         item,
-        Number(item.dispatched_quantity) - (units_back.get(item.id) ?? 0),
+        short - used,
         leaving ? serial_status_enum.reserved : serial_status_enum.sold,
       );
     }
     // Discarded units left the stock too, but nobody bought them.
     for (const item of back) {
-      if (item.return_disposition !== 'discard') continue;
+      if (item.return_disposition !== 'discard' || covered(item)) continue;
       add(
         item,
-        Number(item.dispatched_quantity),
+        Number(item.dispatched_quantity) - (linked.get(item.id) ?? 0),
         serial_status_enum.damaged,
         ' (desechado)',
       );
