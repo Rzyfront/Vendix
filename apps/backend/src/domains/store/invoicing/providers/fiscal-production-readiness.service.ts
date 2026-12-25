@@ -1095,7 +1095,7 @@ export class FiscalProductionReadinessService {
   }
 
   /** Entidad del emisor con lo que decide su identidad fiscal. */
-  private loadIssuerEntity(params: ResolveConfigParams) {
+  private async loadIssuerEntity(params: ResolveConfigParams) {
     return this.prisma.withoutScope().accounting_entities.findFirst({
       where: {
         id: params.accounting_entity_id,
