@@ -3820,6 +3820,51 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
       expect(scopeOf(both, { ...row, promotion_id: 4 })).toEqual({ product_ids: [1] });
       expect(scopeOf(both, { ...row, promotion_id: 5 })).toEqual({ product_ids: [2] });
     });
+
+    it('orden guardada con promoción de categoría vigente: el IVA es el de la orden', () => {
+      // Los productos de la orden no traen categorías.
+      const items = [soap, cookie].map((item) => ({
+        ...item, product: { ...item.product, category_ids: undefined },
+      }));
+      const categoryPromo = {
+        ...cookiePromo, scope: 'category', promotion_products: [], promotion_categories: [{ category_id: 2 }],
+      };
+      const saved = { promotion_id: 5, discount_amount: '1000', promotions: { scope: 'category' } };
+      const order = {
+        order_promotions: [saved],
+        order_items: [{ product_id: 1, discount_amount: '0' }, { product_id: 2, discount_amount: '1000' }],
+      };
+      service.setActivePromotions([categoryPromo]);
+      const discounts = (service as any).mapOrderPromotionsToDiscounts(order);
+      expect((service as any).calculateSummary(items, discounts)).toEqual(jasmine.objectContaining({
+        discountAmount: 1000, taxAmount: 5700, total: 39700,
+      }));
+
+      // Junto a una de producto, a la de categoría le quedan los demás.
+      service.setActivePromotions([
+        { ...cookiePromo, id: 4, promotion_products: [{ product_id: 1 }] },
+        categoryPromo,
+      ]);
+      const both = {
+        order_promotions: [{ promotion_id: 4, promotions: { scope: 'product' } }, saved],
+        order_items: [{ product_id: 1, discount_amount: '3000' }, { product_id: 2, discount_amount: '1000' }],
+      };
+      expect((service as any).savedPromotionScope(both, saved)).toEqual({ product_ids: [2] });
+    });
+
+    it('escala «Por producto»: «te faltan» cuenta cada producto aparte', () => {
+      spyOn(service as any, 'formatTierBenefit').and.returnValue('-10%');
+      service.cartState.set({ ...service.getCurrentState(), items: [{ ...soap, quantity: 1 }, cookie] });
+      const scaled = {
+        ...cookiePromo, rule_type: 'quantity_tiered',
+        promotion_products: [{ product_id: 1 }, { product_id: 2 }],
+        promotion_quantity_tiers: [{ id: 1, min_quantity: 3, max_quantity: null, type: 'percentage', value: 10 }],
+      };
+      const missing = (promo: unknown) =>
+        service.getPromotionTierProgress([promo]).map((p) => p.remaining_quantity);
+      expect(missing(scaled)).toEqual([1]);
+      expect(missing({ ...scaled, quantity_grouping: 'per_product' })).toEqual([2]);
+    });
   });
 
   it('59.000 / 18.500 / 10.000 IVA incluido con cupón 10%: el total es bruto − descuento = 78.750,00 (igual al cierre a centavo del backend)', () => {

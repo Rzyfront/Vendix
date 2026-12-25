@@ -1674,18 +1674,23 @@ export class PosCartService {
     const hasCoupon =
       order?.coupon_id != null || !!order?.coupon_code || (order?.coupon_uses?.length ?? 0) > 0;
     if ((scope !== 'product' && scope !== 'category') || hasCoupon) return undefined;
-    // Con varias promociones, la vigente dice cuáles de esos son los suyos.
-    const promo = this.activePromotions.find((p) => Number(p.id) === Number(row.promotion_id));
-    const live = promo ? promotionLineScope(promo) : undefined;
+    // Con varias promociones, la vigente dice cuáles de esos son los suyos. Los
+    // productos de la orden no traen categorías: a la de categoría le quedan los
+    // que no son de otra promoción de producto.
+    const liveProductIds = (saved: any): number[] | undefined => {
+      const promo = this.activePromotions.find((p) => Number(p.id) === Number(saved.promotion_id));
+      return promo ? promotionLineScope(promo)?.product_ids : undefined;
+    };
+    const mine = liveProductIds(row);
+    const others = (order?.order_promotions ?? [])
+      .filter((other: any) => Number(other.promotion_id) !== Number(row.promotion_id))
+      .flatMap((other: any) => liveProductIds(other) ?? []);
     const productIds = (order?.order_items ?? [])
       .filter((item: any) => item.product_id != null && Number(item.discount_amount ?? 0) > 0)
       .map((item: any) => Number(item.product_id));
-    const own = productIds.filter((id: number) => live?.product_ids?.includes(id) ?? true);
     if (productIds.length === 0) return undefined;
-    return {
-      product_ids: own.length > 0 ? own : productIds,
-      ...(live?.category_ids ? { category_ids: live.category_ids } : {}),
-    };
+    const own = productIds.filter((id: number) => mine?.includes(id) ?? !others.includes(id));
+    return { product_ids: own.length > 0 ? own : productIds };
   }
 
   /**
@@ -3248,21 +3253,27 @@ export class PosCartService {
       if (sortedTiers.length === 0) continue;
 
       const applicableItems = this.getPromotionApplicableItems(promo, items);
-      const scopedQty = applicableItems.reduce(
-        (sum, item) => sum + this.getEffectiveItemQuantity(item),
-        0,
-      );
-      // Only nudge when the customer already has in-scope items in the cart.
-      if (scopedQty <= 0) continue;
+      // «Por producto»: cada producto cuenta aparte, igual que `matchedTiers`.
+      const quantities = new Map<number, number>();
+      for (const item of applicableItems) {
+        const key = promo.quantity_grouping === 'per_product' ? Number(item.product.id) : 0;
+        quantities.set(key, (quantities.get(key) ?? 0) + this.getEffectiveItemQuantity(item));
+      }
 
       // Next tier = first tier whose threshold is still ABOVE the current qty.
-      const nextTier = sortedTiers.find(
-        (t: any) => Number(t.min_quantity) > scopedQty,
-      );
+      // Only in-scope items already in the cart count; the closest one wins.
+      let nextTier: any;
+      let remaining = Infinity;
+      for (const quantity of quantities.values()) {
+        if (quantity <= 0) continue;
+        const tier = sortedTiers.find((t: any) => Number(t.min_quantity) > quantity);
+        const missing = tier ? Number(tier.min_quantity) - quantity : Infinity;
+        if (missing < remaining) {
+          nextTier = tier;
+          remaining = missing;
+        }
+      }
       if (!nextTier) continue;
-
-      const remaining = Number(nextTier.min_quantity) - scopedQty;
-      if (!Number.isFinite(remaining) || remaining <= 0) continue;
 
       const benefit = this.formatTierBenefit(nextTier);
       if (!benefit) continue;
