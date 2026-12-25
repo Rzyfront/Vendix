@@ -6,9 +6,11 @@ import {
 } from '@money-kernel/dian-money';
 import type { SelectorOption } from '../../../../../shared/components';
 import type {
+  VendorSupportClosedDeclaration,
   VendorSupportDocument,
   VendorSupportFiscalOutcome,
 } from '../../subscriptions/interfaces/fiscal-billing.interface';
+import { formatDateOnly } from './platform-invoicing.constants';
 
 export const COLOMBIA = 'CO';
 export const NIT = '31';
@@ -112,6 +114,29 @@ export const FISCAL_OUTCOME_COLORS: Record<string, string> = {
   rejected: 'var(--color-error)',
   failed: 'var(--color-error)',
   cancelled: 'var(--color-text-secondary)',
+};
+
+/** Mismos nombres que Retenciones y declaraciones. */
+const DECLARATION_LABELS: Record<string, string> = {
+  vat: 'IVA',
+  withholding: 'Retención en la fuente',
+  reteiva: 'Retención de IVA',
+  reteica: 'Retención de ICA',
+  income_tax_precierre: 'Pre-cierre de renta',
+};
+
+/** Aviso al anular una compra ya declarada; vacío si no lo está. */
+export const closedDeclarationsWarning = (
+  declarations: VendorSupportClosedDeclaration[] | undefined,
+): string => {
+  if (!declarations?.length) return '';
+  const names = new Set(
+    declarations.map(
+      (item) =>
+        `${DECLARATION_LABELS[item.declaration_type] ?? 'Declaración'} del ${formatDateOnly(item.period_start)} al ${formatDateOnly(item.period_end)}`,
+    ),
+  );
+  return ` Atención: esta compra ya entró en una declaración aprobada o presentada (${[...names].join('; ')}). Anularla no cambia esa declaración: revisa con tu contador si hay que corregirla.`;
 };
 
 /** Por qué el servidor no envió el documento. */

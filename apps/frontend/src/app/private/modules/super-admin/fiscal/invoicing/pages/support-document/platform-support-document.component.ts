@@ -53,6 +53,7 @@ import {
   FISCAL_OUTCOME_COLORS,
   FISCAL_OUTCOME_LABELS,
   SKIPPED_SEND_LABELS,
+  closedDeclarationsWarning,
 } from '../../vendor-support-document.constants';
 import {
   VendorSupportDetailAction,
@@ -509,7 +510,7 @@ export class PlatformSupportDocumentComponent {
     }
   }
 
-  private confirmed(
+  private async confirmed(
     action: VendorSupportDetailAction,
     doc: VendorSupportDocument,
   ): Promise<boolean> {
@@ -522,9 +523,13 @@ export class PlatformSupportDocumentComponent {
       });
     }
     if (action === 'void') {
+      // Se lee de nuevo: la declaración pudo aprobarse con la lista ya abierta.
+      const current = await firstValueFrom(
+        this.fiscal.getVendorSupportDocument(doc.id),
+      );
       return this.dialog.confirm({
         title: 'Anular documento soporte',
-        message: `Se anulará la compra ${doc.invoice_number} de ${doc.vendor_name} y se ${doc.status === 'paid' ? 'reversarán su compra y su pago en la contabilidad' : 'reversará su asiento contable'}.`,
+        message: `Se anulará la compra ${doc.invoice_number} de ${doc.vendor_name} y se ${current.status === 'paid' ? 'reversarán su compra y su pago en la contabilidad' : 'reversará su asiento contable'}.${closedDeclarationsWarning(current.closed_declarations)}`,
         confirmText: 'Anular',
         confirmVariant: 'danger',
       });
@@ -542,7 +547,7 @@ export class PlatformSupportDocumentComponent {
         );
       }
     }
-    return Promise.resolve(true);
+    return true;
   }
 
   /** Lo que la DIAN acepta en producción ya no se puede anular aquí. */
