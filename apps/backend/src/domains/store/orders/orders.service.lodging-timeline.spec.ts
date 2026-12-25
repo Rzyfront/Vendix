@@ -38,8 +38,6 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
             method: 'wompi_link',
             created_at: new Date('2026-11-29T10:00:00Z'),
           },
-        ],
-        deposit_movements: [
           {
             id: 12,
             kind: 'applied',
@@ -55,7 +53,9 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
   };
 
   const build = (orderEvents: unknown[], auditLogs: unknown[] = []) => {
+    const findOrder = jest.fn().mockResolvedValue(lodgingOrder);
     const prisma: any = {
+      orders: { findFirst: findOrder },
       audit_logs: { findMany: jest.fn().mockResolvedValue(auditLogs) },
       order_events: { create: jest.fn() },
     };
@@ -72,10 +72,7 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
       {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       orderHistoryService as any,
     );
-    const findOne = jest
-      .spyOn(service, 'findOne')
-      .mockResolvedValue(lodgingOrder as any);
-    return { prisma, orderHistoryService, service, findOne };
+    return { prisma, orderHistoryService, service, findOrder };
   };
 
   it('legacy:false — deposit steps join order_events ascending, never persisted', async () => {
@@ -164,7 +161,7 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
 
   it('legacy:false — a null created_at sorts as 0 instead of NaN', async () => {
     mockRequestContext({ store_id: 1, organization_id: 5, user_id: 3 });
-    const { service, findOne } = build([
+    const { service, findOrder } = build([
       {
         id: 1,
         event_type: 'state_changed',
@@ -179,7 +176,7 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
         created_at: new Date('2026-11-29T00:00:00Z'),
       },
     ]);
-    findOne.mockResolvedValue({
+    findOrder.mockResolvedValue({
       id: ORDER_ID,
       lodging_folio: {
         reservation: {
@@ -187,7 +184,6 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
           deposits: [
             { id: 20, kind: 'received', status: 'completed', amount: '1000.00', method: 'cash', created_at: null },
           ],
-          deposit_movements: [],
         },
       },
     } as any);
@@ -213,8 +209,8 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
   it('an order without lodging folio keeps its audit_logs untouched', async () => {
     mockRequestContext({ store_id: 1, organization_id: 5, user_id: 3 });
     const logs = [{ id: 5, action: 'CREATE', created_at: new Date() }];
-    const { service, findOne } = build([], logs);
-    findOne.mockResolvedValue({ id: ORDER_ID, lodging_folio: null } as any);
+    const { service, findOrder } = build([], logs);
+    findOrder.mockResolvedValue({ id: ORDER_ID, lodging_folio: null } as any);
 
     const result = await service.getTimeline(ORDER_ID);
 
