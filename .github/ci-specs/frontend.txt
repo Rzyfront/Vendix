@@ -640,6 +640,7 @@
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
 **/store/integrations/connectors/*.spec.ts
+**/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
 **/store/inventory/movements/movements.date-range.spec.ts
 **/store/inventory/pop/**/*.spec.ts
