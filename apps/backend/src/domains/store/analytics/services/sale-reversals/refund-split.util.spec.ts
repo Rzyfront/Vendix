@@ -71,6 +71,12 @@ describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios',
     expect(
       splitRefund({ ...leg, payment_method: 'Efectivo', payment_is_cash: true }, credit, []),
     ).toMatchObject({ other: 0, cash: 40000, unrecorded: 40000, paid_by: ['Efectivo'] });
+    // Its cash left a cash register: the report does not ask for it again.
+    expect(
+      splitRefund({ ...leg, payment_method: 'Efectivo', payment_is_cash: true }, credit, [
+        payout({ payment_id: null, amount: 40000 }),
+      ]),
+    ).toMatchObject({ other: 0, cash: 40000, unrecorded: 0, paid_by: ['Efectivo'] });
     // Closed by hand later: what left the cash register rules.
     expect(splitRefund(leg, credit, [payout({ payment_id: null, amount: 40000 })]).other).toBe(0);
   });
