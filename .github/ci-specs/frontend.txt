@@ -35,6 +35,7 @@
 **/core/services/browser-speech.service.spec.ts
 **/core/services/environment-switch.service.spec.ts
 **/core/services/fiscal-activation-wizard.service.spec.ts
+**/core/services/menu-compact.service.spec.ts
 **/core/services/menu-filter.service.spec.ts
 **/core/services/organization-store-fiscal-status.service.spec.ts
 **/core/services/panel-message-readout.service.spec.ts
@@ -44,6 +45,7 @@
 **/core/services/plan-intent-redirect.service.spec.ts
 **/core/services/plan-paywall.service.spec.ts
 **/core/services/route-manager.service.title.spec.ts
+**/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
 **/core/services/theme.service.readable-tones.spec.ts
 **/core/services/ui-scale.mobile.spec.ts
@@ -65,6 +67,7 @@
 **/core/utils/marketing-surface.util.spec.ts
 **/core/utils/panel-order.util.spec.ts
 **/core/utils/signup-attribution.spec.ts
+**/core/utils/start-menu.util.spec.ts
 **/core/utils/store-scoped-cache.spec.ts
 **/core/utils/vendix-document-title.util.spec.ts
 **/credit-invoice-modal/credit-invoice-modal.component.spec.ts
@@ -232,7 +235,9 @@
 **/memberships/access/components/access-settings-forms.spec.ts
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
+**/my-profile/my-profile-modal.component.spec.ts
 **/my-profile/my-profile-sections.spec.ts
+**/my-profile/my-profile-start-menu.component.spec.ts
 **/orders/bulk/orders-bulk-confirm-modal.component.spec.ts
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
@@ -569,6 +574,7 @@
 **/shared/components/scrollable-tabs/scrollable-tabs.component.spec.ts
 **/shared/components/selector/selector.escape.spec.ts
 **/shared/components/selector/selector.remote-search.spec.ts
+**/shared/components/sidebar/sidebar.favorites.spec.ts
 **/shared/components/sticky-header/sticky-header.component.spec.ts
 **/shared/components/store-activity-charts/*.spec.ts
 **/shared/components/store-user-multi-select/store-user-multi-select.component.spec.ts

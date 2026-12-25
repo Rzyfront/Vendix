@@ -28,6 +28,7 @@ src/domains/auth/accountant-role.spec.ts
 src/domains/auth/attendance-permissions.spec.ts
 src/domains/auth/auth.controller.session-limit.spec.ts
 src/domains/auth/auth.service.spec.ts
+src/domains/auth/auth.service.start-menu.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts

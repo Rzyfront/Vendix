@@ -9,6 +9,7 @@ import { ProfileModalComponent } from '../profile-modal/profile-modal.component'
 import { SettingsModalComponent } from '../settings-modal/settings-modal.component';
 import { MyNotificationsComponent } from '../../../private/modules/store/my-notifications/my-notifications.component';
 import { MyAttendanceComponent } from '../../../private/modules/store/attendance/components/my-attendance.component';
+import { MyProfileStartMenuComponent } from './my-profile-start-menu.component';
 import { UserUiService } from '../../services/user-ui.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import {
@@ -35,6 +36,7 @@ import {
     SettingsModalComponent,
     MyNotificationsComponent,
     MyAttendanceComponent,
+    MyProfileStartMenuComponent,
   ],
   template: `
     <app-modal
@@ -89,6 +91,7 @@ import {
             }
           }
           @case ('preferencias') {
+            <app-my-profile-start-menu class="mb-6 block"></app-my-profile-start-menu>
             <app-settings-modal
               (closeRequested)="close()"
             ></app-settings-modal>

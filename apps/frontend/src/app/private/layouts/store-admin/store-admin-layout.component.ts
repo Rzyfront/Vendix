@@ -23,6 +23,9 @@ import {
 import { HeaderComponent } from '../../../shared/components/header/header.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { MenuCompactService } from '../../../core/services/menu-compact.service';
+import { StartMenuService } from '../../../core/services/start-menu.service';
+import { favoriteScreens } from '../../../core/utils/start-menu.util';
 import { ConfigFacade } from '../../../core/store/config';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
@@ -95,6 +98,7 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
       <app-sidebar
         #sidebarRef
         [menuItems]="filteredMenuItems()"
+        [favorites]="favoriteItems()"
         [title]="storeName() || 'Cargando...'"
         [logoUrl]="storeLogo()"
         subtitle="Administrador de Tienda"
@@ -103,7 +107,8 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         [collapsed]="sidebarCollapsed()"
         [showFooter]="true"
         [shimmer]="sidebarShimmer()"
-        (expandSidebar)="toggleSidebar()"
+        (expandSidebar)="menuCompact.expandForNow()"
+        (itemChosen)="menuCompact.restore()"
         (sectionsRequested)="settingsSectionsOpen.set(true)"
       >
         <!-- Footer Content -->
@@ -357,7 +362,9 @@ export class StoreAdminLayoutComponent {
   );
 
   // --- UI state signals ---
-  readonly sidebarCollapsed = signal(false);
+  /** QUI-1395: amplio o compacto, recordado en este equipo. */
+  protected readonly menuCompact = inject(MenuCompactService);
+  readonly sidebarCollapsed = this.menuCompact.collapsed;
   readonly sidebarReady = signal(false);
   readonly sidebarShimmer = signal(false);
   readonly settingsSectionsOpen = signal(false);
@@ -575,6 +582,14 @@ export class StoreAdminLayoutComponent {
     { initialValue: [] as MenuItem[] },
   );
 
+  /** QUI-1395: sale del menú ya filtrado, nunca muestra algo que la persona no ve. */
+  private readonly startMenu = inject(StartMenuService);
+  readonly favoriteItems = computed(() =>
+    favoriteScreens(this.filteredMenuItems(), this.startMenu.preference().favorites).map(
+      (screen) => screen.item,
+    ),
+  );
+
   breadcrumb = {
     parent: 'Tienda',
     current: 'Panel Principal',
@@ -754,7 +769,7 @@ export class StoreAdminLayoutComponent {
     if (this.sidebarRef?.isMobile()) {
       this.sidebarRef.toggleSidebarState();
     } else {
-      this.sidebarCollapsed.update((v) => !v);
+      this.menuCompact.toggle();
     }
   }
 
