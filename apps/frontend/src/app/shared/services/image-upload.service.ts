@@ -12,6 +12,7 @@ import { type ImageUse, uploadCompressed } from '../utils/compress-image';
 const COMPRESSED_ENTITIES: Readonly<Record<string, ImageUse>> = {
   products: 'photo',
   categories: 'photo',
+  marketing_ads: 'photo',
   brands: 'logo',
   logos: 'logo',
   organization_logos: 'logo',

@@ -168,6 +168,21 @@ describe('PanelHistoryService (QUI-1374)', () => {
     tab.remove();
   });
 
+  it('módulo con pestañas → pestaña → formulario → guardar → un solo «Atrás» sale del módulo', async () => {
+    const tab = document.createElement('button');
+    tab.setAttribute('role', 'tab');
+    document.body.append(tab);
+    await open('/admin/dashboard');
+    await open('/admin/facturacion');
+    tab.click();
+    await open('/admin/facturacion/perfiles');
+    await open('/admin/facturacion/perfiles/new');
+    saveSomething();
+    await open('/admin/facturacion/perfiles');
+    expect(await back()).toBe('/admin/dashboard');
+    tab.remove();
+  });
+
   it('lista → detalle → editar → guardar → «Atrás» vuelve a la lista', async () => {
     await open('/admin/productos');
     await open('/admin/productos/3');

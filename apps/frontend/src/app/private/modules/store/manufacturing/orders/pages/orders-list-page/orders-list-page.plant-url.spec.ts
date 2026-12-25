@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
+import { Router } from '@angular/router';
 import { of } from 'rxjs';
 import { OrdersListPageComponent } from './orders-list-page.component';
 import {
@@ -14,39 +14,35 @@ import { ToastService } from '../../../../../../../shared/components/index';
 /**
  * QUI-1065 — el filtro por planta de la lista de órdenes de producción vive en
  * `?plant_id=`: sobrevive a recargas y enlaces compartidos, y al quitarlo el
- * enlace queda limpio. Los demás filtros no tocan la URL.
+ * enlace queda limpio. Los demás filtros también viajan ahí.
  */
 describe('OrdersListPageComponent filtro por planta en la URL (QUI-1065)', () => {
   let component: OrdersListPageComponent;
   let orders: jasmine.SpyObj<ManufacturingOrdersService>;
   let plants: jasmine.SpyObj<ManufacturingPlantsService>;
-  let router: jasmine.SpyObj<Router>;
-  let route: { snapshot: { queryParamMap: ReturnType<typeof convertToParamMap> } };
+  let router: { navigate: jasmine.Spy; routerState: { snapshot: { root: { queryParams: Record<string, string> } } } };
 
   const plant = (id: number) => ({ id, name: `Planta ${id}`, is_active: true });
   const lastQuery = () => orders.listPaginated.calls.mostRecent().args[0] ?? {};
 
+  const sentParams = () => router.navigate.calls.mostRecent().args[1].queryParams;
+  const clean = { search: null, status: null, product_id: null, plant_id: null, due_start: null, due_end: null, page: null };
+
   const setup = (query: Record<string, string>, plantIds: number[]) => {
-    route = { snapshot: { queryParamMap: convertToParamMap(query) } };
+    router.routerState.snapshot.root.queryParams = query;
     plants.list.and.returnValue(of(plantIds.map(plant) as any));
-    TestBed.overrideProvider(ActivatedRoute, { useValue: route });
     component = TestBed.createComponent(OrdersListPageComponent).componentInstance;
     component.ngOnInit();
   };
 
   beforeEach(async () => {
     orders = jasmine.createSpyObj('ManufacturingOrdersService', ['listPaginated']);
-    orders.listPaginated.and.returnValue(of({ data: [], meta: { pagination: { total: 0 } } } as any));
+    orders.listPaginated.and.returnValue(of({ data: [], meta: { total: 0 } } as any));
     plants = jasmine.createSpyObj('ManufacturingPlantsService', ['list']);
-    router = jasmine.createSpyObj('Router', ['navigate']);
-    // La navegación de prueba actualiza el snapshot como lo haría el Router.
-    router.navigate.and.callFake((_cmds: unknown, extras: any) => {
-      const next: Record<string, string> = {};
-      const plantId = extras?.queryParams?.plant_id;
-      if (plantId != null) next['plant_id'] = String(plantId);
-      route.snapshot.queryParamMap = convertToParamMap(next);
-      return Promise.resolve(true);
-    });
+    router = {
+      navigate: jasmine.createSpy('navigate').and.resolveTo(true),
+      routerState: { snapshot: { root: { queryParams: {} } } },
+    };
 
     await TestBed.configureTestingModule({
       imports: [OrdersListPageComponent],
@@ -58,7 +54,6 @@ describe('OrdersListPageComponent filtro por planta en la URL (QUI-1065)', () =>
         { provide: ProductionSseService, useValue: { listen: () => {} } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['error', 'success']) },
         { provide: Router, useValue: router },
-        { provide: ActivatedRoute, useValue: {} },
       ],
     })
       .overrideComponent(OrdersListPageComponent, { set: { template: '', imports: [] } })
@@ -82,8 +77,7 @@ describe('OrdersListPageComponent filtro por planta en la URL (QUI-1065)', () =>
 
     expect(lastQuery().plant_id).toBe(8);
     expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({
-      relativeTo: route as any,
-      queryParams: { plant_id: 8 },
+      queryParams: { ...clean, plant_id: '8' },
       queryParamsHandling: 'merge',
       replaceUrl: true,
     }));
@@ -93,23 +87,25 @@ describe('OrdersListPageComponent filtro por planta en la URL (QUI-1065)', () =>
     setup({ plant_id: '7' }, [7, 8]);
 
     component.onFilterChange({ plant_id: '' });
-    expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({ queryParams: { plant_id: null } }));
+    expect(router.navigate).toHaveBeenCalledTimes(1);
+    expect(sentParams()).toEqual(clean);
     expect(lastQuery().plant_id).toBeUndefined();
 
     component.onFilterChange({ plant_id: '7' });
     router.navigate.calls.reset();
     component.clearFilters();
-    expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({ queryParams: { plant_id: null } }));
+    expect(router.navigate).toHaveBeenCalledTimes(1);
+    expect(sentParams()).toEqual(clean);
     expect(lastQuery().plant_id).toBeUndefined();
   });
 
-  it('los demás filtros no tocan el enlace', () => {
+  it('los demás filtros también quedan en el enlace', () => {
     setup({}, [7, 8]);
 
     component.onFilterChange({ status: 'draft' });
 
     expect(lastQuery().status).toBe('draft');
-    expect(router.navigate).not.toHaveBeenCalled();
+    expect(sentParams()).toEqual({ ...clean, status: 'draft' });
   });
 
   it('una planta del enlace que no es de la tienda se ignora y se ven todas', () => {
@@ -118,7 +114,8 @@ describe('OrdersListPageComponent filtro por planta en la URL (QUI-1065)', () =>
     expect(component.plantFilter()).toBeNull();
     expect(component.filterValues['plant_id']).toBeUndefined();
     expect(lastQuery().plant_id).toBeUndefined();
-    expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({ queryParams: { plant_id: null } }));
+    expect(router.navigate).toHaveBeenCalledTimes(1);
+    expect(sentParams()).toEqual(clean);
   });
 
   it('con una sola planta (el filtro no se muestra) el enlace no deja la lista filtrada', () => {

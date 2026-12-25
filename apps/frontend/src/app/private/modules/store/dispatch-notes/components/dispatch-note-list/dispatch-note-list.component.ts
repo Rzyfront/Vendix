@@ -56,7 +56,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import {
   ListUrlConfig,
-  ListUrlStateService,
+  ListUrlStateService, lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
@@ -501,13 +501,18 @@ export class DispatchNoteListComponent {
         next: (response: any) => {
           const notes = response.data || response;
           const arr = Array.isArray(notes) ? notes : [];
-          this.dispatch_notes.set(arr);
-          this.total_items.set(
+          const total =
             response.meta?.pagination?.total ??
             response.meta?.total ??
             response.pagination?.total ??
-            arr.length
-          );
+            arr.length;
+          const last = lastPageIfEmptied(arr.length, total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
+          this.dispatch_notes.set(arr);
+          this.total_items.set(total);
           this.loading.set(false);
         },
         error: (error: any) => {

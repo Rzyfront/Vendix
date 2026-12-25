@@ -50,6 +50,7 @@ import {
   ProductProfileRecipe,
 } from '../../../../../../../shared/components/product-profile/index';
 import { ReplaceRecipeItemDto } from '../../../../restaurant-ops/recipes/interfaces';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 interface FormulaFormShape {
   product_id: FormControl<number | null>;
@@ -112,6 +113,7 @@ export class FormulaFormPageComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -400,7 +402,7 @@ export class FormulaFormPageComponent implements OnInit {
             typeof error === 'string' ? error : 'No se pudo cargar la fórmula',
           );
           this.isLoadingFormula.set(false);
-          this.router.navigate([LIST_ROUTE]);
+          this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
         },
       });
   }
@@ -476,10 +478,10 @@ export class FormulaFormPageComponent implements OnInit {
           confirmVariant: 'danger',
         })
         .then((confirmed: boolean) => {
-          if (confirmed) this.router.navigate([LIST_ROUTE]);
+          if (confirmed) this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
         });
     } else {
-      this.router.navigate([LIST_ROUTE]);
+      this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
     }
   }
 
@@ -558,7 +560,7 @@ export class FormulaFormPageComponent implements OnInit {
           this.toastService.success(
             wasEdit ? 'Fórmula actualizada correctamente' : 'Fórmula creada correctamente',
           );
-          this.router.navigate([LIST_ROUTE]);
+          this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
         },
         error: (err: unknown) => {
           this.isSubmitting.set(false);

@@ -40,6 +40,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlDate,
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
@@ -403,6 +404,11 @@ export class PurchaseOrderListComponent {
       .subscribe({
         next: (response: any) => {
           const orders = response.data || response;
+          const last = lastPageIfEmptied(Array.isArray(orders) ? orders.length : 0, response.meta?.pagination?.total ?? response.meta?.total, this.filters.page, this.filters.limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           // QUI-711: campo derivado por fila (el TableComponent no pasa la fila al colorFn).
           const parsedOrders: PurchaseOrder[] = (Array.isArray(orders) ? orders : []).map(
             (order: any) => ({

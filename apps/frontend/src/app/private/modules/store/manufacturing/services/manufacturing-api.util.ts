@@ -11,13 +11,12 @@ export interface PaginatedApiResponse<T> {
   success: boolean;
   data: T[];
   message?: string;
+  /** Plano, como lo entrega `ResponseService.paginated`. */
   meta: {
-    pagination: {
-      total: number;
-      page: number;
-      limit: number;
-      pages?: number;
-    };
+    total: number;
+    page: number;
+    limit: number;
+    totalPages?: number;
   };
 }
 
