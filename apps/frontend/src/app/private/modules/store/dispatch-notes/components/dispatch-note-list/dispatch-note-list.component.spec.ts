@@ -143,6 +143,18 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
       expect(toastError().calls.allArgs()).toEqual([[message], [message]]);
     });
 
+    it('Anular una devolución con nota crédito dice por qué no se puede', async () => {
+      const reason = 'Estos productos están en la nota crédito NC-5. Anula primero la nota para anular la devolución.';
+      service.void.and.returnValue(
+        throwError(() => ({
+          status: 409,
+          error: { error_code: 'DISPATCH_NOTE_VOID_RETURN_CREDITED', message: reason },
+        })),
+      );
+      await list().voidDispatchNote(note);
+      expect(toastError()).toHaveBeenCalledOnceWith(reason);
+    });
+
     it('otro error conserva el aviso de siempre', async () => {
       service.receive.and.returnValue(throwError(() => ({ status: 500 })));
       await list().receiveDispatchNote(note);

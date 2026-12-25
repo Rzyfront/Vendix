@@ -2,7 +2,10 @@ import type { Prisma } from '@prisma/client';
 import {
   OPEN_RETURN_NOTE_WHERE,
   REFUND_NOTES_SELECT,
+  manualUnitsByLine,
+  takeUnits,
 } from '../../invoicing/credit-notes/undelivered-return.util';
+import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
 import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util';
 import {
   ORDER_ROUTE_RETURNS,
@@ -113,16 +116,25 @@ export interface RefundOfOrder {
 }
 
 export interface RefundableReturn {
+  /** La devolución; en negativo, la parte que lleva una nota hecha a mano (`manualPartId`). */
   id: number;
   settled_at: Date | null;
   /** Nota viva que descuenta estas unidades. */
   note_id: number | null;
+  /**
+   * Nota hecha a mano que las lleva. Un reembolso por el que la persona ya
+   * respondió en ella nunca es de estas unidades: esa parte se contó aparte.
+   */
+  manual_note_id?: number;
   /** Valor de la nota, hecha o propuesta; `null` = no se sabe. */
   total: number | null;
   /** Lo que la nota ya bajó de la deuda: eso no se devuelve en dinero. */
   debt_applied: number | null;
   items: ReadonlyArray<{ order_item_id: number | null; quantity: number }>;
 }
+
+/** Las partes de una devolución con nota a mano comparten lista con las devoluciones. */
+export const manualPartId = (manual_note_row_id: number): number => -manual_note_row_id;
 
 interface OpenReturn {
   row: RefundableReturn;
@@ -144,7 +156,7 @@ function openReturns(
   returns: readonly RefundableReturn[],
 ): OpenReturn[] {
   const rank = (row: RefundableReturn) =>
-    row.debt_applied != null ? 0 : row.note_id != null ? 1 : 2;
+    row.debt_applied != null ? 0 : (row.note_id ?? row.manual_note_id) != null ? 1 : 2;
   const open: OpenReturn[] = [...returns]
     .sort((a, b) => rank(a) - rank(b))
     .map((row) => ({
@@ -174,6 +186,7 @@ function openReturns(
         : !!row.settled_at &&
           !!refund.created_at &&
           refund.created_at > row.settled_at &&
+          !answers.some((answer) => answer.credit_note_id === row.manual_note_id) &&
           !(row.note_id != null && denied.includes(row.note_id)),
     );
     const has_other_note = documented.length > 0 && own.length === 0;
@@ -227,6 +240,19 @@ export function refundsByReturn(
         amount: refunded / 100,
         is_whole: items.length > 0 && items.every((item) => item.quantity <= 0),
       },
+    ]),
+  );
+}
+
+/** De cada devolución, las unidades por producto que ningún reembolso cubre (en su orden). */
+export function unitsNotRefunded(
+  refunds: readonly RefundOfOrder[],
+  returns: readonly RefundableReturn[],
+): Map<number, number[]> {
+  return new Map(
+    openReturns(refunds, returns).map(({ row, items }) => [
+      row.id,
+      items.map((item) => item.quantity),
     ]),
   );
 }
@@ -306,7 +332,8 @@ export async function loadReturnRefunds(
     .flatMap((note) => note.dispatch_route_stops)
     .filter((stop) => ['confirmed', 'received'].includes(stop.return_dispatch_note?.status ?? ''));
   if (!order || stops.length === 0) return { returns: [], refunds: [] };
-  const [refunds, noted] = await Promise.all([
+  const return_ids = stops.map((stop) => stop.return_dispatch_note!.id);
+  const [refunds, noted, manual] = await Promise.all([
     db.refunds.findMany({
       where: { order_id: input.order_id, state: { notIn: [...VOID_REFUND_STATES] } },
       orderBy: { id: 'asc' },
@@ -315,7 +342,7 @@ export async function loadReturnRefunds(
     db.dispatch_route_stops.findMany({
       where: {
         route: { store_id: input.store_id },
-        return_dispatch_note_id: { in: stops.map((stop) => stop.return_dispatch_note!.id) },
+        return_dispatch_note_id: { in: return_ids },
         return_dispatch_note: {
           return_resolution: { is: { credit_note: { is: OPEN_RETURN_NOTE_WHERE } } },
         },
@@ -335,27 +362,74 @@ export async function loadReturnRefunds(
         },
       },
     }),
+    db.dispatch_route_stops.findMany({
+      where: {
+        route: { store_id: input.store_id },
+        return_dispatch_note_id: { in: return_ids },
+        return_dispatch_note: {
+          return_manual_notes: { some: { credit_note: { is: OPEN_RETURN_NOTE_WHERE } } },
+        },
+      },
+      select: {
+        return_dispatch_note_id: true,
+        return_dispatch_note: {
+          select: {
+            return_manual_notes: {
+              where: { credit_note: { is: OPEN_RETURN_NOTE_WHERE } },
+              orderBy: { id: 'asc' },
+              select: {
+                id: true,
+                items: true,
+                amount: true,
+                debt_applied_amount: true,
+                credit_note_id: true,
+              },
+            },
+          },
+        },
+      },
+    }),
   ]);
   const paid_ids = paidReturnIds(order);
   return {
     refunds,
-    returns: stops.map((stop) => {
+    returns: stops.flatMap((stop) => {
       const note = stop.return_dispatch_note!;
+      const is_unpaid =
+        stop.partial_collection_mode === 'delivered_only' && !paid_ids.has(note.id);
+      const parts = (
+        manual.find((row) => row.return_dispatch_note_id === note.id)?.return_dispatch_note
+          ?.return_manual_notes ?? []
+      ).map((row) => ({
+        id: manualPartId(row.id),
+        settled_at: stop.settled_at,
+        is_unpaid,
+        note_id: null,
+        manual_note_id: row.credit_note_id!,
+        total: Number(row.amount),
+        debt_applied: row.debt_applied_amount == null ? null : Number(row.debt_applied_amount),
+        items: readManualItems(row.items),
+      }));
+      const by_manual = manualUnitsByLine(parts.flatMap((part) => part.items));
       const resolution = noted.find((row) => row.return_dispatch_note_id === note.id)
         ?.return_dispatch_note?.return_resolution;
-      return {
+      const rest = {
         id: note.id,
         settled_at: stop.settled_at,
-        is_unpaid: stop.partial_collection_mode === 'delivered_only' && !paid_ids.has(note.id),
+        is_unpaid,
         note_id: resolution?.credit_note_id ?? null,
         total: resolution?.credit_note ? Number(resolution.credit_note.total_amount) : null,
         debt_applied:
           resolution?.debt_applied_amount == null ? null : Number(resolution.debt_applied_amount),
-        items: note.dispatch_note_items.map((item) => ({
-          order_item_id: orderLineOf(item, order.order_items),
-          quantity: Number(item.dispatched_quantity),
-        })),
+        items: note.dispatch_note_items.map((item) => {
+          const order_item_id = orderLineOf(item, order.order_items);
+          return {
+            order_item_id,
+            quantity: takeUnits(by_manual, order_item_id, Number(item.dispatched_quantity)),
+          };
+        }),
       };
+      return [...parts, rest];
     }),
   };
 }

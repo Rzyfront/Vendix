@@ -1167,6 +1167,8 @@ export interface CreateCreditNoteDto {
   refund_answers?: NoteRefundAnswer[];
   /** QUI-1383: devolución de ruta que la nota corrige; las líneas las pone el servidor. */
   return_dispatch_note_id?: number;
+  /** Ya hay una nota por estas unidades de una entrega parcial y la persona dijo que son otras. */
+  confirm_repeated_units?: boolean;
 }
 
 /** `GET :id/refund-options`: un reembolso que la venta ya tiene (QUI-1370). */
