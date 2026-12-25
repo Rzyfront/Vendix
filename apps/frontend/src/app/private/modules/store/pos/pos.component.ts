@@ -165,6 +165,7 @@ import { CreateLayawayRequest } from '../layaway/interfaces/layaway.interface';
 import {
   PosCashRegisterService,
   CashRegisterSession,
+  cashDifferenceWord,
 } from './services/pos-cash-register.service';
 import { PosQueueService } from './services/pos-queue.service';
 import { PosSessionOpenModalComponent } from './components/pos-session-open-modal.component';
@@ -4740,6 +4741,7 @@ export class PosComponent {
         // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
         kitchenExpected: this.hasUnfiredPreparedItems(),
         isShippingSale: true,
+        isPickupSale: shippingData.deliveryType === 'pickup',
         items:
           shippingData.order?.items ||
           cs?.items.map((item) => ({
@@ -4787,7 +4789,11 @@ export class PosComponent {
       });
 
       this.showOrderConfirmation.set(true);
-      this.toastService.success('Orden con envío creada correctamente');
+      this.toastService.success(
+        shippingData.deliveryType === 'pickup'
+          ? 'Pedido para recoger creado correctamente'
+          : 'Orden con envío creada correctamente',
+      );
       this.clearCartAfterCompletedSale();
       this.productRefreshCounter.update((v) => v + 1);
 
@@ -5893,10 +5899,10 @@ export class PosComponent {
     this.showAISummaryModal.set(true);
 
     const diff = Number(session.difference || 0);
-    const diffStr =
-      diff >= 0 ? `+$${diff.toFixed(2)}` : `-$${Math.abs(diff).toFixed(2)}`;
+    const word = cashDifferenceWord(diff);
+    const diffStr = `${word === 'sobra' ? '+' : ''}${this.currencyService.format(diff)}`;
     this.toastService.info(
-      `Caja cerrada. Diferencia: ${diffStr}`,
+      `Caja cerrada. Diferencia: ${diffStr}${word ? ` (${word})` : ''}`,
       'Cierre de Caja',
       6000,
     );

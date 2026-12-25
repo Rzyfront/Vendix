@@ -954,6 +954,16 @@ export class PosTicketService {
               : ''
           }
           ${
+            (ticketData.shipping ?? 0) > 0
+              ? `
+          <tr>
+            <td style="text-align: left; padding: 2px;">Envío:</td>
+            <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.shipping ?? 0)}</td>
+          </tr>
+          `
+              : ''
+          }
+          ${
             showTaxes
               ? `
           <tr>

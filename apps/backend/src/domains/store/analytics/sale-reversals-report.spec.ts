@@ -297,6 +297,8 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     const sql = queries.find((q) => /FROM payments p/.test(q.text))!.text.replace(/\s+/g, ' ');
     expect(sql).toContain("p.state = 'cancelled' AND ( (o.state = 'cancelled' AND p.paid_at IS NOT NULL)");
     expect(sql).toContain('r.payment_id = p.id');
+    // A POS payment has no paid_at: its sale in the cash register proves it came in.
+    expect(sql).toMatch(/OR \(o\.state = 'cancelled' AND EXISTS \( SELECT 1 FROM cash_register_movements sold/);
   });
 
   it('un consumo cargado a la habitación es una venta, no una cancelación', async () => {
@@ -1100,13 +1102,13 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
 
     it('cobro anulado en un turno y orden cancelada en otro: en el segundo nunca entró', async () => {
       // Order 2 (26.600), cancelled at 18:00.
-      const never = async (voided_at: string | null) => {
+      const never = async (voided_at: string | null, again: object[] = []) => {
         const paid = {
           id: 1, order_id: 2, paid_at: at('12:00'), collector_id: 7, collector_name: 'Ana Ruiz',
           method: 'Efectivo', amount: '26600', is_cash: true, voided_at,
         };
         let result = 0;
-        await answering('FROM payments p', [paid], () =>
+        await answering('FROM payments p', [paid, ...again.map((p) => ({ ...paid, id: 2, voided_at: null, ...p }))], () =>
           answering('s\\.opened_by', [window], () =>
             answering('AS origin', [link(2, 77)], async () => {
               const { rows, sales } = await service.forCashSession(window as never);
@@ -1120,6 +1122,9 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
       // Voided in this shift: its money did come in and go out here.
       expect(await never(at('17:30').toISOString())).toBe(0);
       expect(await never(null)).toBe(0);
+      // Voided earlier and 10.000 collected in this one: only those came in.
+      const again = [{ paid_at: at('17:40'), amount: '10000' }];
+      expect(await never(at('12:30').toISOString(), again)).toBe(16600);
     });
 
     it('una cancelación que ninguna caja puede reclamar se cuenta aparte', async () => {

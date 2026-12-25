@@ -34,7 +34,6 @@ import { SubscriptionBannerComponent } from '../../../shared/components/subscrip
 import { FiscalObligationBannerComponent } from '../../../shared/components/fiscal-obligation-banner/fiscal-obligation-banner.component';
 import { ResolutionMissingBannerComponent } from '../../../shared/components/resolution-missing-banner/resolution-missing-banner.component';
 import { PaywallOutletComponent } from '../../../shared/components/ai-paywall-modal/paywall-outlet.component';
-import { AttendanceChipComponent } from '../../modules/store/attendance/components/attendance-chip.component';
 import { AttendanceHostComponent } from '../../modules/store/attendance/components/attendance-host.component';
 import { VexFloatingAvatarComponent } from '../../../shared/components/vex-floating-avatar/vex-floating-avatar.component';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
@@ -85,7 +84,6 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     ArrivalBannerComponent,
     PrintIssuesNoticeComponent,
     VexFloatingAvatarComponent,
-    AttendanceChipComponent,
     AttendanceHostComponent,
     PullToRefreshDirective,
     SettingsSectionsModalComponent,
@@ -220,13 +218,7 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         "
       >
         <!-- Header -->
-        <app-header (toggleSidebar)="toggleSidebar()">
-          @if (attendanceEnabled()) {
-            @defer (on idle) {
-              <app-attendance-chip />
-            }
-          }
-        </app-header>
+        <app-header (toggleSidebar)="toggleSidebar()" />
 
         <app-subscription-banner />
         <app-fiscal-obligation-banner />
@@ -289,7 +281,8 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
       <app-settings-sections-modal [(isOpen)]="settingsSectionsOpen" />
     }
 
-    <!-- QUI-1375: marcar asistencia. Apagada en la tienda, ni se descarga. -->
+    <!-- QUI-1375: marcar asistencia, sola al llegar o desde el menú de la foto.
+         Apagada en la tienda, ni se descarga. -->
     @if (attendanceEnabled() && currentStoreId(); as storeId) {
       @defer (on idle) {
         <app-attendance-host [storeId]="storeId" />
