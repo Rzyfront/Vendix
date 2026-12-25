@@ -328,6 +328,10 @@ const TRANSACTIONAL: Record<string, string> = {
     ACCOUNTING_DOC,
   'domains/store/accounting/journal-entries/journal-entries.controller.ts#JournalEntriesController.update':
     ACCOUNTING_DOC,
+  'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.closeRoute':
+    ROUTE_DOC,
+  'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.dispatchRoute':
+    ROUTE_DOC,
   'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.reorderStops':
     ROUTE_DOC,
   'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.settleStop':
@@ -353,6 +357,10 @@ const TRANSACTIONAL: Record<string, string> = {
   'domains/store/dispatch-routes/dispatch-routes.controller.ts#DispatchRoutesController.create':
     ROUTE_DOC,
   'domains/store/dispatch-routes/dispatch-routes.controller.ts#DispatchRoutesController.update':
+    ROUTE_DOC,
+  'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.close':
+    ROUTE_DOC,
+  'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.dispatch':
     ROUTE_DOC,
   'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.previewQuickClose':
     ROUTE_DOC,

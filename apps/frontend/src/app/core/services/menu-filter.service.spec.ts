@@ -2378,6 +2378,21 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     );
   });
 
+  it('Usuarios abre a un administrador salvo que a él o a la tienda se la apaguen; al dueño, siempre', () => {
+    const opens = () => service.canOpenFiscalRoute('/admin/settings/users', 'store');
+    setUserPanel(allowed);
+    expect(opens()).toBeTrue();
+    setUserPanel({ ...allowed, settings_users: false });
+    expect(opens()).toBeFalse();
+    setUserPanel(settingsBlocked);
+    expect(opens()).toBeFalse();
+    setUserPanel(allowed);
+    setStorePanel({ settings: false });
+    expect(opens()).toBeFalse();
+    owner = true;
+    expect(opens()).toBeTrue();
+  });
+
   it('Configuración apagada para toda la tienda: el usuario tampoco la ve', async () => {
     setUserPanel(allowed);
     setStorePanel({ settings: false });

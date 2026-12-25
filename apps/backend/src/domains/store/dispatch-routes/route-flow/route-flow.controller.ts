@@ -29,6 +29,7 @@ import {
   ReorderStopsDto,
   SettleStopDto,
   VoidDispatchRouteDto,
+  RouteSerialsDto,
 } from '../dto';
 import {
   ConfirmRouteSheetDto,
@@ -95,8 +96,15 @@ export class RouteFlowController {
   @Post(':id/dispatch')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:dispatch_routes:dispatch')
-  async dispatch(@Param('id', ParseIntPipe) id: number) {
-    const result = await this.routeFlowService.dispatch(id);
+  async dispatch(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto?: RouteSerialsDto,
+  ) {
+    const result = await this.routeFlowService.dispatch(
+      id,
+      undefined,
+      dto?.item_serials,
+    );
     return this.responseService.success(result, 'Ruta despachada');
   }
 

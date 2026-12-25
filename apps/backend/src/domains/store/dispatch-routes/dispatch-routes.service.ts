@@ -451,6 +451,8 @@ export class DispatchRoutesService {
         store_id: true,
         // dispatch_number + order_id feed both the eligibility error detail and
         // the `dispatch_note.confirmed` auto-confirm payload (no extra query).
+        dispatch_location_id: true,
+        dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
         dispatch_number: true,
         status: true,
         sales_order_id: true,
@@ -603,7 +605,7 @@ export class DispatchRoutesService {
               include: DISPATCH_ROUTE_INCLUDE,
             });
             const confirmedPayloads =
-              await this.routeFlow.confirmDraftNotesInTx(
+              await this.routeFlow.confirmPlannedNotesInTx(
                 tx,
                 existing_notes,
                 user_id,
@@ -911,7 +913,11 @@ export class DispatchRoutesService {
    * route totals are recomputed over the COMPLETE set (existing + new) using
    * the same pure calculators as create() so is_prepaid semantics stay aligned.
    */
-  async addStops(id: number, dto: AddStopsDto) {
+  async addStops(
+    id: number,
+    dto: AddStopsDto,
+    opts?: { requireSerials?: boolean },
+  ) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
 
@@ -963,6 +969,8 @@ export class DispatchRoutesService {
         store_id: true,
         // dispatch_number + order_id feed the eligibility error detail and the
         // `dispatch_note.confirmed` auto-confirm payload (no extra query).
+        dispatch_location_id: true,
+        dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
         dispatch_number: true,
         status: true,
         sales_order_id: true,
@@ -1080,11 +1088,16 @@ export class DispatchRoutesService {
             data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
           });
         }
-        const confirmedPayloads = await this.routeFlow.confirmDraftNotesInTx(
+        const confirmedPayloads = await this.routeFlow.confirmPlannedNotesInTx(
           tx,
           new_notes,
           user_id,
           store_id,
+          // On the road there is no later dispatch to ask for the serials. Who
+          // cannot answer (pool claim, bulk) leaves them for the close.
+          route.status !== 'draft' && (opts?.requireSerials || dto.item_serials)
+            ? { item_serials: dto.item_serials }
+            : undefined,
         );
         return { updated, confirmedPayloads };
       },
