@@ -6,7 +6,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { ActivatedRoute, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
-import { LIVE_RELOAD_WINDOW_MS } from '../../account/table-account-actions.base';
+import { ACCOUNT_CHANGED_WHILE_CHARGING, LIVE_RELOAD_WINDOW_MS } from '../../account/table-account-actions.base';
 import { TableSessionPageComponent } from './table-session-page.component';
 import { TablesService, InformalNotesConflictError } from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
@@ -33,6 +33,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
   let settings: ReturnType<typeof signal<unknown>>;
   let sseEvent: ReturnType<typeof signal<unknown>>;
   let orders: jasmine.SpyObj<StoreOrdersService>;
+  /** Avisos recibidos y el último que cambió los productos de la orden 30. */
+  let received: number;
+  let itemsSeq: ReturnType<typeof signal<number>>;
 
   const item = (id: number, isTakeaway: boolean): TableSessionOrderItem => ({
     id,
@@ -82,6 +85,8 @@ describe('TableSessionPageComponent waiter delivery', () => {
     api.getFinancialSplit.and.returnValue(of(null));
     settings = signal<unknown>(null);
     sseEvent = signal<unknown>(null);
+    received = 0;
+    itemsSeq = signal(0);
     floorTables = signal<Table[]>([]);
     Object.defineProperty(api, 'floorTables', { value: floorTables });
     api.getFloorMap.and.returnValue(of([]));
@@ -101,7 +106,10 @@ describe('TableSessionPageComponent waiter delivery', () => {
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: kitchen },
         { provide: KdsSseService, useValue: kdsSse },
-        { provide: AdminTablesSseService, useValue: { lastEvent: sseEvent, connect: () => {}, disconnect: () => {} } },
+        { provide: AdminTablesSseService, useValue: {
+          lastEvent: sseEvent, connect: () => {}, disconnect: () => {},
+          currentSeq: () => received, accountChangeSeq: (orderId: number) => (orderId === 30 ? itemsSeq() : 0),
+        } },
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => permissions(), userRoles: () => [] } },
         { provide: ToastService, useValue: toast },
@@ -1935,6 +1943,115 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.canPrintTicket()).toBeFalse();
       component.session.set(session([]));
       expect(component.canPrintTicket()).toBeFalse();
+    });
+  });
+
+  // M4 — la cuenta abierta en dos equipos: lo que agrega uno lo ve el otro.
+  describe('productos cambiados en otro equipo (M4)', () => {
+    const account = (total: number, ids = [1]): TableSession => {
+      const base = session(ids.map((id) => item(id, false)));
+      return { ...base, order: { ...base.order!, grand_total: String(total), subtotal_amount: String(total), balance_due: total } };
+    };
+    const notice = () => { itemsSeq.set(++received); TestBed.tick(); };
+    const settle = () => { jasmine.clock().tick(LIVE_RELOAD_WINDOW_MS); TestBed.tick(); };
+
+    beforeEach(() => {
+      jasmine.clock().install();
+      settings.set({ restaurant: { enable_table_checkout: true } });
+      Object.assign(kdsSse, { connect: () => {} });
+      Object.assign(api, { listPayments: () => of([]) });
+      api.getSession.and.returnValue(of(account(6000)));
+      TestBed.tick();
+      settle();
+      api.getSession.calls.reset();
+    });
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('pasa sola de $6.000 a $10.000, con una sola lectura por ráfaga y sin avisos en pantalla', () => {
+      expect(component.amountToCharge()).toBe(6000);
+      api.getSession.and.returnValue(of(account(10000, [1, 2])));
+      notice(); notice(); notice();
+      settle();
+      settle();
+      expect(api.getSession).toHaveBeenCalledOnceWith(7);
+      expect(component.amountToCharge()).toBe(10000);
+      expect(component.items().length).toBe(2);
+      expect(component.isLoading()).toBeFalse();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it('con el cobro abierto la ventana sigue, el total es el nuevo y se avisa una vez', () => {
+      component.openPay();
+      api.getSession.and.returnValue(of(account(10000, [1, 2])));
+      notice();
+      settle();
+      expect(component.isPayOpen()).toBeTrue();
+      expect(component.amountToCharge()).toBe(10000);
+      expect(toast.warning).toHaveBeenCalledOnceWith(ACCOUNT_CHANGED_WHILE_CHARGING);
+      // Un cambio que no mueve el total no interrumpe.
+      notice();
+      settle();
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('no cierra lo que el mesero tiene abierto ni borra la nota sin guardar', () => {
+      component.isAddItemsOpen.set(true);
+      component.isSplitOpen.set(true);
+      component.isInformalNotesOpen.set(true);
+      component.informalNotesDraft.set('Sin cebolla');
+      api.getSession.and.returnValue(of(account(10000, [1, 2])));
+      notice();
+      settle();
+      expect(component.amountToCharge()).toBe(10000);
+      expect(component.isAddItemsOpen()).toBeTrue();
+      expect(component.isSplitOpen()).toBeTrue();
+      expect(component.isInformalNotesOpen()).toBeTrue();
+      expect(component.informalNotesDraft()).toBe('Sin cebolla');
+    });
+
+    it('una lectura pedida antes de agregar aquí no quita lo agregado: se vuelve a leer', () => {
+      const old = new Subject<TableSession>();
+      api.getSession.and.returnValue(old);
+      notice();
+      settle();
+      api.addItems.and.returnValue(of(account(15000, [1, 2, 3])));
+      component.onAddItems([{ product_id: 3, quantity: 1 } as TableSessionAddItem]);
+      api.getSession.and.returnValue(of(account(19000, [1, 2, 3, 4])));
+      old.next(account(10000, [1, 2]));
+      expect(component.amountToCharge()).toBe(15000);
+      settle();
+      expect(api.getSession).toHaveBeenCalledTimes(2);
+      expect(component.amountToCharge()).toBe(19000);
+    });
+
+    it('dos lecturas que llegan al revés: queda la más nueva', () => {
+      const first = new Subject<TableSession>();
+      const second = new Subject<TableSession>();
+      api.getSession.and.returnValues(first, second);
+      notice();
+      settle();
+      notice();
+      settle();
+      second.next(account(12000, [1, 2, 3]));
+      first.next(account(10000, [1, 2]));
+      settle();
+      expect(component.amountToCharge()).toBe(12000);
+    });
+
+    it('una mesa ya cerrada no se relee', () => {
+      component.session.set({ ...account(6000), closed_at: '2026-12-25T12:00:00Z' });
+      TestBed.tick();
+      notice();
+      settle();
+      expect(api.getSession).not.toHaveBeenCalled();
+    });
+
+    it('dos toques seguidos en «Agregar a la mesa» agregan una sola vez', () => {
+      api.addItems.and.returnValue(new Subject<TableSession>());
+      const line = [{ product_id: 3, quantity: 1 } as TableSessionAddItem];
+      component.onAddItems(line);
+      component.onAddItems(line);
+      expect(api.addItems).toHaveBeenCalledTimes(1);
     });
   });
 });

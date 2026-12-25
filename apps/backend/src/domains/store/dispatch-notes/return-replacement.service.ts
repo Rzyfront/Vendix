@@ -28,7 +28,6 @@ import {
   loadReturnRefunds,
   unitsNotRefunded,
 } from '../dispatch-routes/undelivered-returns/undelivered-return-money.util';
-import { replacedReturnIds } from '../dispatch-routes/utils/route-returned-units.util';
 import type { OrdersService } from '../orders/orders.service';
 import type { CreateOrderDto } from '../orders/dto/create-order.dto';
 
@@ -548,15 +547,9 @@ export class ReturnReplacementService {
     if (!store_id) return NOTHING_SETTLED;
     const { returns, refunds } = await loadReturnRefunds(client, { store_id, order_id });
     if (!returns.some((row) => row.id === return_id)) return NOTHING_SETTLED;
-    const replaced = await replacedReturnIds(
-      client,
-      store_id,
-      // Las partes con nota a mano (id negativo) no se reponen: ya están descontadas.
-      returns.map((row) => row.id).filter((id) => id > 0 && id !== return_id),
-    );
     const open = unitsNotRefunded(
       refunds,
-      returns.filter((row) => !row.is_unpaid && !replaced.has(row.id)),
+      returns.filter((row) => !row.is_unpaid),
     );
     const row = (
       await loadUndeliveredReturns(
