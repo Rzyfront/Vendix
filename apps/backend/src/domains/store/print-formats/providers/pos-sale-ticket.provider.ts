@@ -53,6 +53,7 @@ import {
 } from '../../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import { mapUserAddress } from '../lib/customer-address';
+import { printedVariantAttributes } from '../lib/printed-variant-attributes';
 import { creditUnappliedAmount, fromCents, toCents } from '../../payments/utils/credit-payment-legs.util';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
 import {
@@ -454,6 +455,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // imprimía «TOTAL: $10.000,00» y justo debajo «Recibido: $10.000»: el
       // mismo peso escrito de dos maneras, que se lee como dos cifras
       // distintas. El formato lo manda el DOCUMENTO, no el origen del dato.
+      if (model.document.amount_paid !== undefined) {
+        model.document.amount_paid_formatted = formatFiscalMoney(
+          model.document.amount_paid,
+        );
+      }
       if (model.document.amount_received !== undefined) {
         model.document.amount_received_formatted = formatFiscalMoney(
           model.document.amount_received,
@@ -1097,6 +1103,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         seller_name: 'Ana Ruiz',
         pos_terminal: 'Caja 01',
         payment_method: 'Efectivo',
+        amount_paid: 87500,
+        amount_paid_formatted: '$87.500',
         amount_received: 100000,
         amount_received_formatted: '$100.000',
         change_due: 12500,
@@ -1347,6 +1355,17 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
   }
 
   /**
+   * Lo pagado: suma de los mismos cobros que nombra `resolvePaymentBreakdown`.
+   * En un crédito con abono es el abono; en efectivo, sin contar el vuelto.
+   */
+  private resolveAmountPaid(payments: any[]): number {
+    const cents = (payments || [])
+      .filter((p) => p?.state === 'succeeded' && this.resolvePaymentLegLabel(p))
+      .reduce((sum, p) => sum + toCents(Number(p.amount || 0)), 0);
+    return fromCents(cents);
+  }
+
+  /**
    * Etiqueta de UN pago: la misma cascada de tres niveles del contrato
    * compartido (`order-payment-means.contract.ts`: alias de la tienda, nombre
    * canónico del sistema, clave técnica). Vive acá duplicada a propósito: el
@@ -1429,7 +1448,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // CP-POLLO-ARABE-727 ADR-7: la variante del recibo POS viaja por
       // `StandardPrintItem.variant_attributes` (column `order_items.variant_attributes`,
       // snapshot al crear la línea), no por un campo nuevo del modelo.
-      variant_attributes: it.variant_attributes || undefined,
+      variant_attributes: printedVariantAttributes(it.variant_attributes),
       quantity: Number(it.quantity || 1),
       quantity_formatted: formatTicketLineQuantity(it),
       unit_price: gross_unit_price,
@@ -1505,6 +1524,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // `undefined` se propaga tal cual: la fila no se emite. Un tiquete que dice
     // «Efectivo» por defecto afirma una entrada de caja que nadie hizo.
     const paymentMethod = this.resolvePaymentBreakdown(order.payments);
+    const amountPaid = this.resolveAmountPaid(order.payments);
     const sellerName = resolvePrintSellerName(order as any);
     const cashierNames = resolvePrintCashierNames(
       order as any,
@@ -1623,7 +1643,13 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // `Number(doc.amount_received) > 0`). Escribir la clave con
         // `undefined` es equivalente para él, pero deja el campo visible en el
         // JSON del editor de formatos como si el dato existiera vacío.
-        ...(paymentMethod ? { payment_method: paymentMethod } : {}),
+        ...(paymentMethod
+          ? {
+              payment_method: paymentMethod,
+              amount_paid: amountPaid,
+              amount_paid_formatted: this.formatOrderMoney(amountPaid),
+            }
+          : {}),
         ...(amount_received !== undefined
           ? {
               amount_received,
