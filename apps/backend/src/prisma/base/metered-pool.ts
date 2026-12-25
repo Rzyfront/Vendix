@@ -144,7 +144,13 @@ export class MeteredPool extends Pool {
   }
 
   private meterClient(client: PoolClient): void {
-    const query = client.query.bind(client) as unknown as AnyFn;
+    // Se busca en cada llamada: la conexión dura minutos y quien observe o
+    // reemplace el `query` de `pg` después de abrirla debe seguir viéndola.
+    const query: AnyFn = (...args) =>
+      (Object.getPrototypeOf(client) as { query: AnyFn }).query.apply(
+        client,
+        args,
+      );
     client.query = ((...args: unknown[]) => {
       const timing = this.owners.get(client);
       if (!timing || typeof args[args.length - 1] === 'function') {

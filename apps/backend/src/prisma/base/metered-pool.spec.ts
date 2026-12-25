@@ -127,6 +127,15 @@ describe('MeteredPool (QUI-1396)', () => {
     expect(timing.db.ms).toBe(closed);
   });
 
+  it('una conexión ya abierta respeta a quien observe `pg` después', async () => {
+    const pool = make({ max: 1 });
+    await pool.query('abre');
+    const spy = jest.spyOn(FakeClient.prototype, 'query');
+    await pool.query('después');
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
   it('publica cuántas conexiones hay abiertas, libres y en espera', async () => {
     const pool = make({ max: 1 });
     const pending = [pool.query('a'), pool.query('b')];
