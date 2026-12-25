@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { EmailAttachment } from '../../../../email/interfaces/email.interface';
+import type { VendixWhatsappTemplateKey } from '../../../../vendix-whatsapp/templates/vendix-whatsapp-templates';
 import type { NoticeWhatsappTemplate } from './notice-whatsapp.channel';
 
 /** Lo que recibe un destinatario, armado por el dueño del aviso con datos reales. */
@@ -34,6 +35,14 @@ export interface ExternalNoticeProvider {
   /** Qué se recibe, para la confirmación: «el resumen de cada cierre de caja». */
   readonly what: string;
   readonly whatsapp_template: NoticeWhatsappTemplate;
+  /** Salida por el WhatsApp de Vendix (QUI-1380); sin ella, el aviso no la ofrece. */
+  readonly vendix_whatsapp?: {
+    template: VendixWhatsappTemplateKey;
+    /** Lo que la persona debe poder ver para recibirlo. */
+    permission: string;
+    /** Pantalla de «Ver detalle», con sesión. */
+    path: string;
+  };
 
   /** Filtros válidos para la tienda; lanza si nombran algo de otra. */
   normalizeFilters(store_id: number, raw: unknown): Promise<NoticeFilters>;

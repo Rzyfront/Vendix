@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { notification_type_enum, notifications, Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { NotificationsSseService } from './notifications-sse.service';
@@ -19,6 +19,7 @@ import {
   offersNoSound,
 } from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
+import { VendixWhatsappOutboxService } from './vendix-whatsapp/vendix-whatsapp-outbox.service';
 
 /** How long the whole-staff list of a broadcast e-mail is reused. */
 export const BROADCAST_TARGETS_TTL_MS = 10_000;
@@ -157,6 +158,8 @@ export class NotificationDispatcher {
     private readonly recipients: NotificationRecipientsService,
     private readonly email_service: NotificationEmailService,
     private readonly flow_policy: NotificationFlowPolicyService,
+    // QUI-1380: optional so the dispatcher works the same without the Vendix channel.
+    @Optional() private readonly vendix_whatsapp?: VendixWhatsappOutboxService,
   ) {}
 
   async notify(input: NotifyInput): Promise<NotifyRecipientResult[]> {
@@ -259,6 +262,14 @@ export class NotificationDispatcher {
           )),
         );
       }
+      // Staff only (checked again by the outbox); never throws nor delays the rest.
+      void this.vendix_whatsapp?.enqueue({
+        store_id: input.store_id,
+        type,
+        data: input.data,
+        flow_key: flow.flow_key,
+        user_ids: delivered.filter((r) => r.status === 'delivered').map((r) => r.user_id),
+      });
       return [...skipped, ...delivered];
     } catch (error) {
       this.logger.error(

@@ -162,12 +162,12 @@ import {
   DecidedBatchRecord,
   PENDING_BATCH_CONTINUATION_WINDOW_MS,
   PendingBatchContinuation,
+  appliedReadBackNote,
   buildBatchContextNote,
   buildBatchContinuationGoal,
   findUnnarratedDecidedBatch,
   isDecidedBatchStatus,
 } from './batch-continuation.util';
-import { buildAppliedResultNote } from './applied-result-note.util';
 import {
   FIRST_TURN_GREETING_SYSTEM_NOTE,
   buildFirstTurnGreeting,
@@ -2271,11 +2271,10 @@ export class AIChatService {
             continuationBatch
               ? buildBatchContinuationGoal(continuationBatch)
               : intent.continuation
-                ? this.continuationGoal(
-                    intent.continuation,
-                    agentKey,
-                    conversation,
-                  )
+                ? CONTINUATION_GOALS[intent.continuation] +
+                  (intent.continuation === 'approved'
+                    ? appliedReadBackNote(conversation.messages)
+                    : '')
                 : intent.content,
             agentKey,
             conversationId,
@@ -4339,18 +4338,6 @@ export class AIChatService {
     }
 
     return messages;
-  }
-
-  /** Tras aprobar en Vex, el objetivo lleva lo que quedó guardado. */
-  private continuationGoal(
-    continuation: keyof typeof CONTINUATION_GOALS,
-    agentKey: string | null | undefined,
-    conversation: ConversationWithMessages,
-  ): string {
-    const goal = CONTINUATION_GOALS[continuation];
-    if (continuation !== 'approved' || agentKey !== VEX_AGENT_KEY) return goal;
-    const note = buildAppliedResultNote(conversation.messages);
-    return note ? `${goal}\n\n${note}` : goal;
   }
 
   /**

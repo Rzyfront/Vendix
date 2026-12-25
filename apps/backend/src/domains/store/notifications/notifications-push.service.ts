@@ -201,6 +201,15 @@ export class NotificationsPushService implements OnModuleInit {
     });
   }
 
+  /** Relectura de Vex: ¿quedó guardado este endpoint? No expone las llaves. */
+  async hasSubscription(store_id: number, user_id: number, endpoint: string) {
+    const found = await this.global_prisma.push_subscriptions.findFirst({
+      where: { store_id, user_id, endpoint },
+      select: { id: true },
+    });
+    return found !== null;
+  }
+
   /**
    * Remove a specific push subscription by endpoint.
    */

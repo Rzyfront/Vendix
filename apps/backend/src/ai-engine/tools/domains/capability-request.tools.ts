@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import { RegisteredTool, ToolExecutionContext, ToolPreview } from '../interfaces/tool.interface';
 import {
   CapabilityCorpusEntry,
@@ -374,6 +375,20 @@ export function createCapabilityRequestTools(
               ticket_number: result.ticket_number,
               votes: result.votes,
             },
+            ...(await readBack(
+              () =>
+                deps.tickets.findCapabilityRequest(
+                  resolved.key,
+                  resolved.organizationId,
+                  resolved.storeId,
+                ),
+              (fresh) => ({
+                registrada: fresh.already_voted,
+                ticket: fresh.ticket_number,
+                votos: fresh.votes,
+              }),
+              'la pantalla de Soporte',
+            )),
           });
         } catch (error) {
           return JSON.stringify({

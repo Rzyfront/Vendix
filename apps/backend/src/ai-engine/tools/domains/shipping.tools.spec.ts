@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import {
   createShippingTools,
   ShippingToolDeps,
@@ -562,7 +563,7 @@ describe('shipping.tools · D-8 quote_shipping', () => {
           origin_latitude: 4.710989,
         }),
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen: 'Método "Moto mensajería": método actualizado.',
         method_id: 11,
       });
@@ -652,6 +653,24 @@ describe('shipping.tools · D-8 quote_shipping', () => {
       expect(preview.message).toMatch(/solo puede ir al final/);
     });
 
+    it('update-rate con zone_id mueve la tarifa y lo muestra antes de confirmar', async () => {
+      const updateStoreRate = jest.fn().mockResolvedValue({ id: 55 });
+      const tool = getTool(
+        buildTools({ zonesService: { updateStoreRate } }),
+        'manage_shipping_rates',
+      );
+      const args = { action: 'update-rate', rate_id: 55, zone_id: 4 };
+      const preview = await tool.preview!(args, CONTEXT as any);
+      expect(preview.changes).toEqual([
+        { field: 'zone_id', label: 'Zona', from: null, to: '#4' },
+      ]);
+      await tool.handler!(args, CONTEXT);
+      expect(updateStoreRate).toHaveBeenCalledWith(
+        55,
+        expect.objectContaining({ shipping_zone_id: 4 }),
+      );
+    });
+
     it('(b) happy create-rate: preview muestra la escala y delega (snapshot)', async () => {
       const createStoreRate = jest.fn().mockResolvedValue({ id: 77 });
       const tools = buildTools({
@@ -682,7 +701,7 @@ describe('shipping.tools · D-8 quote_shipping', () => {
           base_cost: 5000,
         }),
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen: 'Tarifa #77 creada en la zona #3 (base 5000).',
         rate_id: 77,
       });

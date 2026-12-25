@@ -5,7 +5,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StoreContextRunner } from '../../../../common/context/store-context-runner.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { NotificationFlowPolicyService } from '../flows/notification-flow-policy.service';
-import { visibleNoticeAddress } from './notice-address';
+import { maskNoticeAddress, visibleNoticeAddress } from './notice-address';
 import type { NoticeLinkPayload } from './notice-links.service';
 import {
   NoticeProviderRegistry,
@@ -15,7 +15,7 @@ import {
   type NoticePayload,
 } from './notice-provider.registry';
 import { NoticeSenderService } from './notice-sender.service';
-import { NoticeTargetsService } from './notice-targets.service';
+import { NoticeTargetsService, isUserAddress } from './notice-targets.service';
 
 export type ClaimedNoticeDelivery = Pick<
   notice_recipient_deliveries,
@@ -25,6 +25,8 @@ export type ClaimedNoticeDelivery = Pick<
 export type NoticeDeliveryOutcome =
   | { status: 'sent'; provider_message_id?: string }
   | { status: 'skipped'; reason: string }
+  /** Horario sin mensajes de la persona: no gasta un intento. */
+  | { status: 'wait'; until: Date }
   | { status: 'error'; reason: string; retryable: boolean };
 
 /** Estado de un envío como lo ve la tienda. */
@@ -194,7 +196,7 @@ export class NoticeDeliveriesService {
     if (recipients.length === 0) return 0;
 
     const [targets, previous] = await Promise.all([
-      this.targets.resolve(store_id, recipients, provider.adminsOnly(payload)),
+      this.targets.resolve(store_id, recipients, provider.adminsOnly(payload), provider.vendix_whatsapp?.permission),
       manual
         ? this.prisma.notice_recipient_deliveries.groupBy({
             by: ['channel', 'address'],
@@ -256,9 +258,15 @@ export class NoticeDeliveriesService {
     if (!recipient) return { status: 'skipped', reason: 'Ya no está en la lista de destinatarios.' };
 
     const target = (
-      await this.targets.resolve(row.store_id, [recipient], provider.adminsOnly(asObject(row.payload)))
+      await this.targets.resolve(
+        row.store_id,
+        [recipient],
+        provider.adminsOnly(asObject(row.payload)),
+        provider.vendix_whatsapp?.permission,
+      )
     ).get(recipient.id)!;
     if (target.blocked) return { status: 'skipped', reason: target.blocked };
+    if (target.wait_until) return { status: 'wait', until: target.wait_until };
 
     const key = `${row.flow_key}|${row.store_id}|${row.source_id}`;
     let pending = contents.get(key);
@@ -275,6 +283,7 @@ export class NoticeDeliveriesService {
         recipient_id: recipient.id,
         channel: row.channel,
         address: target.address,
+        vendix: target.vendix,
       },
       await pending,
       { kind: 'detail', store_id: row.store_id, id: row.id },
@@ -310,14 +319,18 @@ export class NoticeDeliveriesService {
       where: { store_id, flow_key, source_id },
       orderBy: { id: 'desc' },
       take: 100,
-      include: { recipient: { select: { name: true, user: { select: { first_name: true, last_name: true } } } } },
+      include: { recipient: { select: { name: true, address: true, user: { select: { first_name: true, last_name: true } } } } },
     });
     return rows.map((row) => ({
       id: row.id,
       recipient_id: row.recipient_id,
       name: recipientName(row.recipient),
       channel: row.channel,
-      address: visibleNoticeAddress(row.channel, row.address),
+      // El celular que conectó una persona es suyo: ni quien administra lo ve completo.
+      address:
+        row.channel === 'whatsapp' && row.recipient && isUserAddress(row.recipient.address)
+          ? maskNoticeAddress('whatsapp', isUserAddress(row.address) ? '' : row.address)
+          : visibleNoticeAddress(row.channel, row.address),
       state: deliveryState(row),
       error: row.error,
       manual: row.requested_by_user_id !== null,

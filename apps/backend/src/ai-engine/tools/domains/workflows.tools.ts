@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import {
   OPS_BY_FIELD_TYPE,
   STAGE_OUTCOMES,
@@ -1346,6 +1347,16 @@ export function createWorkflowsTools(
           edit_url: `/admin/workflows/${created.id}/edit`,
           warnings: slimIssues(plan.warnings),
           note: 'Quedó como borrador. Para publicarlo, la persona debe abrir el editor y pulsar Publicar.',
+          ...(await readBack(
+            () => deps.definitions.get(created.id),
+            (fresh: any) => ({
+              id: fresh.id,
+              nombre: fresh.name,
+              estado: fresh.status,
+              tiene_borrador: fresh.has_draft,
+            }),
+            'workflows_list',
+          )),
         });
       }),
     },
@@ -1672,6 +1683,20 @@ export function createWorkflowsTools(
           draft_updated_at: saved.draft_updated_at,
           edit_url: `/admin/workflows/${def.id}/edit`,
           message: `Borrador de «${def.name}» actualizado. Sigue sin publicarse: para publicarlo usa workflows_publish_definition.`,
+          ...(await readBack(
+            () => deps.definitions.getDraft(def.id),
+            (fresh: any) => {
+              const stages: any[] = fresh.definition?.stages ?? [];
+              return {
+                id: fresh.id,
+                nombre: fresh.definition?.name ?? null,
+                guardado: fresh.draft_updated_at,
+                total_etapas: stages.length,
+                etapas: stages.slice(0, 30).map((s) => s.name ?? s.key),
+              };
+            },
+            'workflows_validate_definition',
+          )),
         });
       }),
     },
@@ -1748,6 +1773,17 @@ export function createWorkflowsTools(
           message: res.unchanged
             ? `«${def.name}» ya estaba publicado con este contenido (versión ${version}); no se creó una versión nueva.`
             : `«${def.name}» publicado como versión ${version}. Ya se pueden iniciar solicitudes.`,
+          ...(await readBack(
+            () => deps.definitions.get(def.id),
+            (fresh: any) => ({
+              id: fresh.id,
+              nombre: fresh.name,
+              estado: fresh.status,
+              version_publicada: fresh.published_version?.version ?? null,
+              cambios_sin_publicar: fresh.has_unpublished_changes,
+            }),
+            'workflows_list',
+          )),
         });
       }),
     },
@@ -1827,6 +1863,16 @@ export function createWorkflowsTools(
           status: res.instance.status,
           url: INSTANCE_URL(res.instance.id),
           message: `Solicitud ${res.instance.reference} creada en «${def.name}». Puedes verla en ${INSTANCE_URL(res.instance.id)}.`,
+          ...(await readBack(
+            () => deps.instances.get(res.instance.id),
+            (fresh: any) => ({
+              referencia: fresh.reference,
+              titulo: fresh.title ?? null,
+              estado: fresh.status,
+              etapa: fresh.current_stage_key ?? null,
+            }),
+            'workflows_explain_instance',
+          )),
         });
       }),
     },
@@ -1939,6 +1985,15 @@ export function createWorkflowsTools(
           idempotencyKey: `vex-task-${task.id}-${outcome}-${expectedRowVersion}`,
         });
         const after = await loadDetail(res.instance.id);
+        const saved = await readBack(
+          async () => after,
+          (fresh) => ({
+            referencia: fresh.reference,
+            estado: fresh.status,
+            etapa: fresh.stage?.name ?? null,
+          }),
+          'workflows_explain_instance',
+        );
         const where = after?.stage
           ? `Ahora está en «${after.stage.name}».`
           : res.instance.status === 'active'
@@ -1954,6 +2009,7 @@ export function createWorkflowsTools(
           status: res.instance.status,
           url: INSTANCE_URL(res.instance.id),
           message: `Tarea de ${res.instance.reference} atendida: ${OUTCOME_LABEL(outcome)}. ${where}`,
+          ...saved,
         });
       }),
     },

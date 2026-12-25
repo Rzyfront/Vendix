@@ -12,6 +12,7 @@ import {
 } from './write-batch-executor.service';
 import { toolPreviewHash } from '../../../../ai-engine/tools/ai-tool-registry';
 import { writeBatchArgsHash } from './write-batch.service';
+import { buildBatchContinuationGoal } from '../../ai-chat/batch-continuation.util';
 
 describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () => {
   const USER = 11;
@@ -67,6 +68,8 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       auditThrows?: boolean;
       /** The handler (registry `executeTool`) throws this for the tool. */
       toolErrors?: Record<string, Error>;
+      /** What the handler of the tool answers (default `{"summary":"Listo"}`). */
+      toolOutputs?: Record<string, unknown>;
       /**
        * From this 1-based write after the claim on, `updateMany` matches no
        * row (`count: 0`): the batch left `executing` under the executor (e.g.
@@ -123,7 +126,7 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     const executeTool = jest.fn(async (tool: string) => {
       const error = opts.toolErrors?.[tool];
       if (error) throw error;
-      return '{"summary":"Listo"}';
+      return JSON.stringify(opts.toolOutputs?.[tool] ?? { summary: 'Listo' });
     });
     const registry = {
       canonicalName: (n: string) => n,
@@ -351,18 +354,32 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     });
   });
 
-  it('a step saved but not read back says so on the card (QUI-1371)', async () => {
-    const h = build({ steps: [mkStep(1), mkStep(2), mkStep(3)] });
-    h.executeTool
-      .mockResolvedValueOnce('{"verificado":false,"nota":"No lo repitas"}')
-      .mockResolvedValueOnce('{"verificado":true,"quedo":{}}')
-      .mockResolvedValueOnce('{"verificado":false,"summary":"Propio"}');
-    await approve(h);
-    expect(finalWrite(h).data.steps.map((s: any) => s.result_summary)).toEqual([
-      'Paso 1: se envió, pero no se pudo confirmar. Revísalo antes de repetirlo.',
-      'Paso 2: aplicado.',
-      'Propio',
-    ]);
+  it('QUI-1371: a write that could not be read back says so on the card and to the model', async () => {
+    const nota = 'No lo repitas: compruébalo con list_crm_tags.';
+    const h = build({
+      steps: [mkStep(1), mkStep(2), mkStep(3), mkStep(4)],
+      toolOutputs: {
+        tool1: { summary: 'Etiqueta "VIP" creada.', verificado: false, nota },
+        tool2: { verificado: false, nota },
+        tool3: { summary: 'x'.repeat(190), verificado: false, nota },
+        tool4: { summary: 'Precio cambiado.', verificado: true, quedo: { precio: 777 } },
+      },
+    });
+    await approve(h, ['s1', 's2', 's3', 's4']);
+    const { data } = finalWrite(h);
+    const lines = data.steps.map((s: any) => s.result_summary);
+    expect(lines[0]).toBe(
+      'Sin confirmar, no lo repitas antes de revisarlo: Etiqueta "VIP" creada.',
+    );
+    expect(lines[1]).toBe('Sin confirmar, no lo repitas antes de revisarlo: Paso 2');
+    expect(lines[2]).toMatch(/^Sin confirmar/);
+    expect(lines[2].length).toBeLessThanOrEqual(200);
+    expect(lines[3]).toBe('Precio cambiado.');
+
+    const goal = buildBatchContinuationGoal({ ...data, id: 'b1', goal: 'Etiquetas' });
+    expect(goal).toContain(nota);
+    expect(goal).toContain('guardado: {"precio":777}');
+    expect(goal).toContain('no pudiste confirmarlo');
   });
 
   it('step 3 fails: partially_applied, message "Se aplicó hasta el paso 2, el resto se omitió."', async () => {

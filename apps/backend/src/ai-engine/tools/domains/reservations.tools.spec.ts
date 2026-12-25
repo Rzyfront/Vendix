@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { BadRequestException } from '@nestjs/common';
 import { booking_status_enum, order_channel_enum } from '@prisma/client';
 import {
@@ -1367,7 +1368,7 @@ describe('reservations.tools · contrato T4', () => {
         request_id: 5,
       });
 
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         decision: {
           request_id: 5,
           resultado: 'approved',

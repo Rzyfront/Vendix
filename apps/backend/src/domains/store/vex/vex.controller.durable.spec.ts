@@ -108,29 +108,27 @@ describe('Vex durable objective aliases', () => {
 
   it.each([
     [
-      'sin poder releer: avisa que quedó sin confirmar',
-      { verificado: false, nota: 'No lo repitas.' },
-      expect.stringContaining('no pude confirmar cómo quedó'),
+      { summary: 'Etiqueta "VIP" creada.' },
+      'Sin confirmar, no lo repitas antes de revisarlo: Etiqueta "VIP" creada.',
     ],
     [
-      'la línea propia de la herramienta manda',
-      { verificado: false, summary: 'Orden 7: sin confirmar.' },
-      'Orden 7: sin confirmar.',
+      {},
+      'El cambio se envió, pero quedó sin confirmar. No lo repitas: revísalo antes.',
     ],
-    ['confirmado y sin nada que advertir: no inventa un «listo»', { verificado: true, quedo: {} }, null],
-  ])('tarjeta individual aplicada, %s (QUI-1371)', async (_name, output, summary) => {
+  ])('QUI-1371: tells an applied write that could not be read back (%j)', async (answer, summary) => {
     const c = fixture();
     c.planState.applyDurableEffect.mockResolvedValue({
-      output: JSON.stringify(output),
+      output: JSON.stringify({ ...answer, verificado: false, nota: 'No lo repitas.' }),
       result: { status: 'ok', effect_status: 'applied' },
     });
-    const answer = await c.applyPlanStep({
+    const result = await c.applyPlanStep({
       conversation_id: 1,
       plan_id: 'plan',
       step_id: 's1',
       plan_token: 'approved-token',
     });
-    expect(answer.summary).toEqual(summary);
+    expect(result.step_status).toBe('applied');
+    expect(result.summary).toBe(summary);
     expect(c.activity.recordAppliedNarration).toHaveBeenCalledWith({
       conversationId: 1,
       summary,

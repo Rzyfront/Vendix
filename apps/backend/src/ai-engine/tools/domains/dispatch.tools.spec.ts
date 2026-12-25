@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import {
   createDispatchTools,
   DispatchToolDeps,
@@ -1186,7 +1187,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         dispatch_note_id: 101,
         stop_sequence: 1,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen:
           'Planilla PLN2601010009 creada en borrador con 2 parada(s). Despáchala con transition_route_stop(dispatch).',
         route_id: 10,
@@ -1468,7 +1469,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
 
       const answer = JSON.parse(await tool.handler!(args, CONTEXT));
       expect(create).toHaveBeenCalled();
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen: 'Vehículo placa ABC123 dado de alta (#4).',
         vehicle_id: 4,
       });

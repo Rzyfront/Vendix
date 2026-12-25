@@ -21,6 +21,11 @@ import { createReceivablesPayablesTools } from './receivables-payables.tools';
 import { createReceivablesVexTools } from './receivables-vex.tools';
 import { createReservationsTools } from './reservations.tools';
 import { createOrderWriteTools } from './writes.tools';
+import type { ReadBackCase } from '../../../testing/write-readback-cases/case';
+import { CATALOG_CASES } from '../../../testing/write-readback-cases/catalog.cases';
+import { CRM_CASES } from '../../../testing/write-readback-cases/crm.cases';
+import { OPS_CASES } from '../../../testing/write-readback-cases/ops.cases';
+import { STOCK_CASES } from '../../../testing/write-readback-cases/stock.cases';
 import { createReturnTools } from './returns.tools';
 import { createWithholdingTools } from './withholding.tools';
 import { createYearEndCloseVexTools } from './year-end-close-vex.tools';
@@ -34,16 +39,7 @@ import { createYearEndCloseVexTools } from './year-end-close-vex.tools';
  */
 const CONTEXT = { organization_id: 3, store_id: 7, user_id: 11, roles: [] };
 
-interface Case {
-  name: string;
-  args: Record<string, unknown>;
-  /** `read` responde primero lo previo a escribir y después lo que quedó. */
-  build: (read: jest.Mock) => RegisteredTool[];
-  before: unknown[];
-  saved: unknown;
-  /** Dato que solo está en lo guardado. */
-  truth: string;
-}
+type Case = ReadBackCase;
 
 const PO = { id: 5, order_number: 'OC-5', status: 'draft', total_amount: 1, purchase_order_items: [] };
 const ROUTE = { id: 9, route_number: 'PLN-9', status: 'in_transit', stops: [] };
@@ -537,6 +533,10 @@ const CASES: Case[] = [
     saved: { ...INVOICE, total_amount: 777 },
     truth: '777',
   },
+  ...CATALOG_CASES,
+  ...STOCK_CASES,
+  ...CRM_CASES,
+  ...OPS_CASES,
   // ─── Devoluciones, cartera, cocina, contabilidad, fiscal y nómina (QUI-1371) ───
   ...(
     [
@@ -1146,13 +1146,13 @@ describe('las escrituras responden lo que quedó guardado', () => {
     return JSON.parse(await tool.handler!(args, CONTEXT as any));
   };
 
-  it.each(CASES.map((c) => [`${c.name} ${c.args.action ?? ''}`.trim(), c] as const))('%s', async (_name, c) => {
+  it.each(CASES.map((c) => [`${c.name} ${c.label ?? c.args.action ?? ''}`.trim(), c] as const))('%s', async (_name, c) => {
     const answer = await run(c, (read) => read.mockResolvedValue(c.saved));
     expect(answer.verificado).toBe(true);
     expect(JSON.stringify(answer.quedo)).toContain(c.truth);
   });
 
-  it.each(CASES.map((c) => [`${c.name} ${c.args.action ?? ''}`.trim(), c] as const))(
+  it.each(CASES.map((c) => [`${c.name} ${c.label ?? c.args.action ?? ''}`.trim(), c] as const))(
     '%s: si no puede releer lo dice, y no responde un error que invite a repetir',
     async (_name, c) => {
       const answer = await run(c, (read) => read.mockRejectedValue(new Error('timeout')));

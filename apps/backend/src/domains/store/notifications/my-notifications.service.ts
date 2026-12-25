@@ -209,6 +209,16 @@ export class MyNotificationsService {
   }
 
   /**
+   * QUI-1380: the store sends this flow and this person is among those who
+   * get it. A flow without bell nor e-mail counts as switched off.
+   */
+  async receivesFlow(store_id: number, user_id: number, flow_key: string): Promise<boolean> {
+    const flow = await this.flow_policy.resolveFlow(store_id, flow_key);
+    if (!flow.enabled || !(flow.in_app || flow.email_enabled)) return false;
+    return !flow.recipients || this.isRecipient(store_id, user_id, flow.recipients);
+  }
+
+  /**
    * Same rule as the send: chosen people and roles, or the administrators if they
    * resolve to nobody, or the whole store if it has no administrators.
    */

@@ -2,6 +2,7 @@ import { AIChatService } from './ai-chat.service';
 import { VexiStreamIntentService } from '../vexi/vexi-stream-intent.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
+  appliedReadBackNote,
   buildBatchContextNote,
   buildBatchContinuationGoal,
   findUnnarratedDecidedBatch,
@@ -268,6 +269,30 @@ async function drain(gen: AsyncGenerator<any>): Promise<any[]> {
 }
 
 describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', () => {
+  describe('appliedReadBackNote (QUI-1371)', () => {
+    const row = (name: string, readback?: string) => ({
+      role: 'tool',
+      tool_calls: [{ name, ...(readback && { readback }) }],
+    });
+
+    it('carries what the single writes read back since the last message of the person', () => {
+      const note = appliedReadBackNote([
+        row('viejo', 'guardado: {"precio":1}'),
+        { role: 'user' },
+        { role: 'assistant' },
+        row('update_product', 'guardado: {"precio":777}'),
+        row('create_crm_tag', 'sin confirmar. No lo repitas.'),
+      ]);
+      expect(note).toContain('update_product: aplicado [guardado: {"precio":777}]');
+      expect(note).toContain('create_crm_tag: aplicado [sin confirmar. No lo repitas.]');
+      expect(note).not.toContain('viejo');
+    });
+
+    it('is empty when nothing was read back', () => {
+      expect(appliedReadBackNote([{ role: 'user' }, row('x')])).toBe('');
+    });
+  });
+
   describe('buildBatchContinuationGoal', () => {
     it('approved batch includes real applied step results and forbids auto-approving next writes', () => {
       const goal = buildBatchContinuationGoal(makeBatch());
@@ -436,72 +461,31 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
       });
     });
 
-    describe('tarjeta individual aprobada (QUI-1371)', () => {
-      const applied = (result: object) => ({
-        id: 12,
-        role: 'tool',
-        content: '',
-        created_at: new Date(),
-        metadata: null,
-        tool_calls: [
-          { name: 'pay_order', arguments: {}, result: JSON.stringify(result) },
+    it('QUI-1371: after a single approved write, the goal carries that it could not be read back', async () => {
+      const h = buildHarness({
+        batch: null,
+        messages: [
+          { id: 1, role: 'user', content: 'crea la etiqueta', created_at: new Date() },
+          {
+            id: 2,
+            role: 'tool',
+            content: '',
+            created_at: new Date(),
+            tool_calls: [
+              { name: 'create_crm_tag', readback: 'sin confirmar. No lo repitas.' },
+            ],
+          },
         ],
       });
-      const proposal = (id: number) => ({
-        id,
-        role: 'assistant',
-        content: 'Revisa la tarjeta.',
-        created_at: new Date(),
-        metadata: { pending_confirmation: { tool: 'pay_order' } },
-        tool_calls: null,
-      });
-      const acknowledgement = {
-        id: 13,
-        role: 'assistant',
-        content: 'El cambio se envió, pero no pude confirmar cómo quedó.',
-        created_at: new Date(),
-        metadata: null,
-        tool_calls: null,
-      };
-      const goalFor = async (messages: any[]) => {
-        const h = buildHarness({ batch: null, messages });
-        return h.runInCtx(async () => {
-          const streamId = await h.service.createStreamIntent(445, {
-            continuation: 'approved',
-            skip_user_message: true,
-          });
-          await drain(h.service.sendMessageStream(445, streamId));
-          return h.runAgentStream.mock.calls[0][0].goal as string;
+      await h.runInCtx(async () => {
+        const streamId = await h.service.createStreamIntent(445, {
+          continuation: 'approved',
+          skip_user_message: true,
         });
-      };
-
-      it('Vex recibe los valores guardados', async () => {
-        const goal = await goalFor([
-          proposal(11),
-          applied({ verificado: true, quedo: { saldo_pendiente: 0, pagado: 59500 } }),
-        ]);
-        expect(goal).toContain('"pagado":59500');
-        expect(goal).not.toContain('NO se pudo confirmar');
-      });
-
-      it('si no se pudo releer, Vex recibe que quedó sin confirmar, no solo «ya quedó aplicado»', async () => {
-        const goal = await goalFor([
-          proposal(11),
-          applied({ verificado: false, nota: 'Compruébalo con get_order.' }),
-          acknowledgement,
-        ]);
-        expect(goal).toContain('Compruébalo con get_order.');
-        expect(goal).toContain('NO se pudo confirmar');
-      });
-
-      it('no arrastra lo aplicado en un turno anterior', async () => {
-        const goal = await goalFor([
-          proposal(10),
-          applied({ verificado: false, nota: 'Vieja.' }),
-          acknowledgement,
-          proposal(14),
-        ]);
-        expect(goal).not.toContain('Vieja.');
+        await drain(h.service.sendMessageStream(445, streamId));
+        expect(h.runAgentStream.mock.calls[0][0].goal).toContain(
+          'create_crm_tag: aplicado [sin confirmar. No lo repitas.]',
+        );
       });
     });
 

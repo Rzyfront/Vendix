@@ -8,6 +8,11 @@ import {
   AIToolRegistry,
   toolPreviewHash,
 } from '../../../../ai-engine/tools/ai-tool-registry';
+import {
+  isUnconfirmedWrite,
+  readBackLine,
+  withUnconfirmedNotice,
+} from '../../../../ai-engine/tools/applied-output';
 import type { ToolExecutionContext } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { readInOrder } from '../../../../ai-engine/tools/parallel-reads';
 import { USER_NOTICES } from '../../../../ai-engine/agent-execution.contract';
@@ -54,6 +59,8 @@ export const BATCH_STEP_MESSAGES = {
     'Los datos cambiaron mientras esto esperaba y no se aplicó nada. Pídele a Vex que lo proponga de nuevo.',
 } as const;
 
+/** Longest step line the card shows. */
+const STEP_SUMMARY_MAX = 200;
 /** Longest reason shown when a tool applied nothing (up to 100 set aside). */
 const NOT_APPLIED_REASON_MAX = 600;
 
@@ -231,6 +238,7 @@ export class WriteBatchExecutorService {
         if (outcome.outcome === 'applied') {
           step.status = 'applied';
           step.result_summary = outcome.summary;
+          step.result_readback = readBackLine(outcome.output);
           outputs.set(step.step_id, outcome.output);
         } else {
           step.status = outcome.outcome;
@@ -566,29 +574,29 @@ export class WriteBatchExecutorService {
   }
 
   /**
-   * The tool's own `summary` line when short and textual; else the label, which
-   * says so when the tool could not read back what it saved.
+   * The tool's own `summary` line when short and textual; else the label.
+   * A write the tool could not read back says so, never a plain «aplicado».
    */
   private humanSummary(output: string, label: string): string {
+    const own = this.ownSummary(output);
+    if (!isUnconfirmedWrite(output)) return own ?? `${label}: aplicado.`;
+    return withUnconfirmedNotice(output, own ?? label, STEP_SUMMARY_MAX)!;
+  }
+
+  private ownSummary(output: string): string | null {
     try {
-      const parsed = JSON.parse(output) as {
-        summary?: unknown;
-        verificado?: unknown;
-      } | null;
+      const parsed = JSON.parse(output) as { summary?: unknown };
       if (
         typeof parsed?.summary === 'string' &&
         parsed.summary.trim() &&
-        parsed.summary.length <= 200
+        parsed.summary.length <= STEP_SUMMARY_MAX
       ) {
         return parsed.summary.trim();
-      }
-      if (parsed?.verificado === false) {
-        return `${label}: se envió, pero no se pudo confirmar. Revísalo antes de repetirlo.`;
       }
     } catch {
       /* not JSON: fall through to the label */
     }
-    return `${label}: aplicado.`;
+    return null;
   }
 
   // ── persistence ───────────────────────────────────────────────────────

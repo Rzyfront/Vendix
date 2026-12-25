@@ -151,6 +151,26 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
     });
   });
 
+  it('no conecta el número propio de Vendix a una tienda (QUI-1380)', async () => {
+    const create = jest.fn();
+    const { service } = createService({
+      create,
+      findFirst: jest.fn().mockResolvedValue(null),
+      platformFindUnique: jest.fn(({ where }: any) =>
+        Promise.resolve(
+          where.key === 'vendix_whatsapp:channel' ? { value: { phone_number_id: 'phone-1' } } : null,
+        ),
+      ),
+    });
+    const fetchMock = mockGraph({ 'oauth/access_token': tokenOk });
+
+    await expect(run(() => service.completeEmbeddedSignup(fullDto))).rejects.toMatchObject({
+      errorCode: 'VENDIX_WHATSAPP_NUMBER_RESERVED',
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(registerCall(fetchMock)).toBeUndefined();
+  });
+
   it('registers the number with a random 6 digit PIN stored encrypted', async () => {
     const create = jest.fn();
     const findFirst = jest.fn().mockResolvedValue(null);

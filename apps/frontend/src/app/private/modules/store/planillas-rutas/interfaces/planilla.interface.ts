@@ -392,6 +392,105 @@ export interface RouteCloseOptions {
   }>;
 }
 
+// ============================================================================
+// Quick close (QUI-1376)
+// ============================================================================
+
+/** `release`: not delivered, free for another route. `reject`: back to stock. */
+export type QuickCloseAction = 'deliver' | 'release' | 'reject';
+export type QuickCloseMethod = 'cash' | 'transfer' | 'card';
+
+export interface QuickCloseWithholding {
+  retefuente?: number;
+  reteiva?: number;
+  reteica?: number;
+}
+
+export interface QuickCloseStopDto {
+  stop_id: number;
+  action: QuickCloseAction;
+  payment_method?: QuickCloseMethod;
+  items?: Array<{ dispatch_note_item_id: number; undelivered_quantity: number }>;
+  withholding_breakdown?: QuickCloseWithholding;
+  /** Installments credit only: what the customer paid. */
+  collected_amount?: number;
+}
+
+export interface QuickCloseItemRow {
+  id: number;
+  name: string;
+  sku: string | null;
+  dispatched_quantity: number;
+  undelivered_quantity: number;
+  delivered_quantity: number;
+  total: number;
+  undelivered_amount: number;
+}
+
+export interface QuickCloseRow {
+  stop_id: number;
+  stop_sequence: number;
+  /** `registered`: settled before with the detailed close; read-only. */
+  source: 'registered' | 'quick';
+  action: QuickCloseAction;
+  dispatch_note_id: number;
+  dispatch_number: string;
+  order_number: string | null;
+  customer_name: string;
+  grand_total: number;
+  delivered_amount: number;
+  undelivered_amount: number;
+  already_paid: number;
+  collected_amount: number;
+  max_collected: number;
+  withholding_amount: number;
+  payment_method: string;
+  is_prepaid: boolean;
+  is_installments: boolean;
+  needs_withholding: boolean;
+  card_due_amount: number;
+  refund_due: number;
+  /** Credit sale: value that came back and the debt still includes. */
+  credit_undiscounted: number;
+  /** Value that came back and the pending datáfono payment still includes. */
+  card_undiscounted: number;
+  items: QuickCloseItemRow[];
+  error: string | null;
+}
+
+export interface QuickCloseSummary {
+  stops_count: number;
+  delivered_count: number;
+  removed_count: number;
+  items_delivered: number;
+  items_returned: number;
+  delivered_amount: number;
+  already_paid: number;
+  withholding_total: number;
+  refund_due_total: number;
+  expected_total: number;
+  expected_cash: number;
+  by_method: Array<{ method: string; amount: number; stops: number }>;
+  errors_count: number;
+}
+
+/** `POST /store/dispatch-routes/:id/quick-close/preview` → `data`. */
+export interface QuickClosePreview {
+  route: { id: number; route_number: string; status: DispatchRouteStatus };
+  stops: QuickCloseRow[];
+  summary: QuickCloseSummary;
+  /** What the user confirms; any later change makes it stale. */
+  token: string;
+}
+
+export interface QuickCloseDto {
+  stops: QuickCloseStopDto[];
+  preview_token: string;
+  received_total: number;
+  difference_reason?: string;
+  cash_register_session_id?: number;
+}
+
 export interface VoidDispatchRouteDto {
   reason: string;
   /** Optional free-form notes (mirrors CloseDispatchRouteDto.notes). */

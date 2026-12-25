@@ -35,6 +35,10 @@ import {
 } from '../subscriptions/guards/ai-access.guard';
 import { AIFeatureKey } from '../subscriptions/types/access.types';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import {
+  APPLIED_SUMMARY_MAX,
+  withUnconfirmedNotice,
+} from '../../../ai-engine/tools/applied-output';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { UploadAttachmentDto } from '../vexi/dto/ui-result.dto';
 import { VexiAttachmentsService } from '../vexi/vexi-attachments.service';
@@ -69,7 +73,6 @@ import { WriteBatchExecutorService } from './services/write-batch-executor.servi
 import { WriteBatchCompensationService } from './services/write-batch-compensation.service';
 import { ApproveWriteBatchDto } from './dto/write-batch.dto';
 import { PlaybookService } from '../../../ai-engine/playbooks/playbook.service';
-import { appliedSummary } from '../../../ai-engine/tools/domains/read-back';
 
 /**
  * Vex's surface: whole-plan approval, plan-token applies, UI blocks, the
@@ -432,7 +435,11 @@ export class VexController {
       output,
       agent_key: 'vex',
     });
-    const summary = appliedSummary(output);
+    const summary = withUnconfirmedNotice(
+      output,
+      this.applySummary(output),
+      APPLIED_SUMMARY_MAX,
+    );
     await this.activity.recordAppliedNarration({
       conversationId,
       summary,
@@ -892,5 +899,22 @@ export class VexController {
       arguments: args,
       confirmation_token: token,
     } as any);
+  }
+
+  /**
+   * The human sentence inside a tool's applied output — same extraction as
+   * `VexiController.applySummary`, so spoken and shown acknowledgements stay
+   * one string by construction.
+   */
+  private applySummary(output: string): string | null {
+    try {
+      const parsed = JSON.parse(output) as { summary?: unknown };
+      return typeof parsed?.summary === 'string' && parsed.summary.trim()
+        ? parsed.summary.trim()
+        : null;
+    } catch {
+      const text = output?.trim();
+      return text && text.length <= 400 ? text : null;
+    }
   }
 }

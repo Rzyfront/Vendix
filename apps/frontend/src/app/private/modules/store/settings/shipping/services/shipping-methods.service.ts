@@ -13,6 +13,7 @@ import {
 } from '../interfaces/shipping-methods.interface';
 import {
   ShippingZone,
+  ShippingZoneWithRates,
   ShippingRate,
   ZoneStats,
   CreateZoneDto,
@@ -287,6 +288,26 @@ export class ShippingMethodsService {
   getStoreZones(): Observable<ShippingZone[]> {
     return this.http
       .get<any>(`${this.api_base_url}/shipping-zones`)
+      .pipe(
+        map((response) => response.data || response),
+        catchError(this.handleError)
+      );
+  }
+
+  /** Zonas de la tienda con las tarifas de todos los métodos, en una consulta. */
+  getStoreZonesWithRates(): Observable<ShippingZoneWithRates[]> {
+    return this.http
+      .get<any>(`${this.api_base_url}/shipping-zones/with-rates`)
+      .pipe(
+        map((response) => response.data || response),
+        catchError(this.handleError)
+      );
+  }
+
+  /** Copia una zona propia con sus tarifas; la copia nace apagada. */
+  duplicateZone(id: number): Observable<ShippingZone> {
+    return this.http
+      .post<any>(`${this.api_base_url}/shipping-zones/${id}/duplicate`, {})
       .pipe(
         map((response) => response.data || response),
         catchError(this.handleError)

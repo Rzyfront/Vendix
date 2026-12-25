@@ -6,6 +6,7 @@ import {
 import { QuotationsService } from '../../../domains/store/quotations/quotations.service';
 import { toolFailure } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * Familia quotations de Vex (paso 8 del plan vex-agent).
@@ -213,6 +214,24 @@ export function createQuotationTools(
     } catch {
       return null;
     }
+  }
+
+  function readSavedQuotation(id: number) {
+    return readBack(
+      () => deps.quotationsService.findOne(id),
+      (row) => {
+        const saved = row as unknown as Record<string, any>;
+        return {
+          quotation_id: saved.id,
+          numero: saved.quotation_number,
+          estado: saved.status,
+          total: saved.grand_total == null ? null : Number(saved.grand_total),
+          lineas: saved.quotation_items?.length ?? null,
+          orden_id: saved.converted_order_id ?? null,
+        };
+      },
+      'get_quotation',
+    );
   }
 
   return [
@@ -456,6 +475,7 @@ export function createQuotationTools(
           quotation_id: row.id,
           quotation_number: row.quotation_number ?? null,
           resultado: compactQuotation(row),
+          ...(await readSavedQuotation(row.id)),
         };
       }),
     },
@@ -541,6 +561,7 @@ export function createQuotationTools(
           resumen: `Cotización ${quotationLabel(row)} enviada.`,
           quotation_id: row.id ?? id,
           estado: row.status ?? 'sent',
+          ...(await readSavedQuotation(id)),
         };
       }),
     },
@@ -626,6 +647,7 @@ export function createQuotationTools(
           resumen: `Cotización ${quotationLabel(row)} aceptada.`,
           quotation_id: row.id ?? id,
           estado: row.status ?? 'accepted',
+          ...(await readSavedQuotation(id)),
         };
       }),
     },
@@ -719,6 +741,7 @@ export function createQuotationTools(
           resumen: `Cotización ${quotationLabel(quotation)} convertida en orden.`,
           quotation_id: id,
           resultado: compactQuotation(row),
+          ...(await readSavedQuotation(id)),
         };
       }),
     },

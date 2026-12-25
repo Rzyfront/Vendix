@@ -22,6 +22,11 @@ type RouteStopsClient = Prisma.TransactionClient | StorePrismaService;
 export async function refreshDispatchRouteTotals(
   prismaClient: RouteStopsClient,
   route_id: number,
+  /**
+   * Order balances to use instead of the stored ones. The quick close writes
+   * all its stops in one transaction, before the payments reach the orders.
+   */
+  orderBalances?: ReadonlyMap<number, number>,
 ): Promise<void> {
   const route = await prismaClient.dispatch_routes.findFirst({
     where: { id: route_id },
@@ -47,6 +52,7 @@ export async function refreshDispatchRouteTotals(
       dispatch_note: {
         select: {
           grand_total: true,
+          order_id: true,
           // Live payment signals so is_prepaid is DERIVED, not the frozen
           // persisted boolean (mirrors getRoute / withDerivedStopPrepaid).
           needs_collection: true,
@@ -56,6 +62,16 @@ export async function refreshDispatchRouteTotals(
       },
     },
   });
+
+  if (orderBalances) {
+    for (const { dispatch_note: note } of stops) {
+      const balance =
+        note?.order_id != null ? orderBalances.get(note.order_id) : undefined;
+      if (note?.order && balance !== undefined) {
+        note.order.remaining_balance = new Prisma.Decimal(balance);
+      }
+    }
+  }
 
   // Prisma returns Decimal columns — normalise to number so the pure helper
   // (which expects number | string | null) accepts them.

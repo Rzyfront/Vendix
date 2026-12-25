@@ -10,6 +10,7 @@ import type { PlanTaxBreakdown } from '../../../domains/store/membership-plans/u
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
 import { pesos } from './bulk-write.helpers';
+import { readBack } from './read-back';
 
 /**
  * Familia memberships de Vex (paso 8 del plan vex-agent).
@@ -433,6 +434,24 @@ export function createMembershipTools(
           resumen: `Membresía #${row.id ?? '?'} vendida (pending_payment).`,
           membership_id: row.id,
           resultado: projectMembership(row, false),
+          ...(await readBack(
+            () => deps.membershipsService.findOne(row.id),
+            (found) => {
+              const saved = projectMembership(
+                found as unknown as Record<string, any>,
+                false,
+              );
+              return {
+                membership_id: saved.id,
+                estado: saved.status,
+                cliente: saved.customer?.name ?? saved.customer_id,
+                plan: saved.plan?.name ?? saved.plan_id,
+                inicio: saved.period_start ?? null,
+                fin: saved.period_end ?? null,
+              };
+            },
+            'get_membership',
+          )),
         };
       }),
     },
@@ -533,6 +552,8 @@ export function createMembershipTools(
         if (typeof args?.device_id === 'string' && args.device_id.trim()) {
           dto.device_id = args.device_id.trim();
         }
+        // Margen por desfase de reloj entre la app y la base.
+        const since = Date.now() - 5_000;
         const result = await deps.membershipAccessService.validate(dto as any);
         const row = result as unknown as Record<string, any>;
         const granted =
@@ -550,6 +571,28 @@ export function createMembershipTools(
             warning: row.warning,
             re_entry_minutes: row.re_entry_minutes,
           },
+          // Sin socio identificado no hay bitácora que se pueda atribuir.
+          ...(row.customer_id
+            ? await readBack(
+                async () => {
+                  const { data } = await deps.membershipAccessService.listLogs({
+                    customer_id: row.customer_id,
+                    limit: 1,
+                  });
+                  // El servicio tolera que la bitácora falle: un registro viejo no cuenta.
+                  return data.find(
+                    (log) => new Date(log.access_at).getTime() >= since,
+                  );
+                },
+                (log) => ({
+                  resultado: log.result,
+                  motivo: log.reason ?? null,
+                  customer_id: log.customer_id,
+                  fecha: log.access_at,
+                }),
+                'la bitácora de accesos del panel',
+              )
+            : {}),
         };
       }),
     },

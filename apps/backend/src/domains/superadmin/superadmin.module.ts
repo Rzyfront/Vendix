@@ -33,6 +33,7 @@ import { SuperadminFiscalOperationsModule } from './fiscal-operations/superadmin
 import { SuperadminFiscalOnboardingModule } from './fiscal-onboarding/fiscal-onboarding.module';
 import { SuperadminInvoicingModule } from './invoicing/superadmin-invoicing.module';
 import { SuperadminTenantConfigModule } from './tenant-config/superadmin-tenant-config.module';
+import { VendixWhatsappAdminModule } from './vendix-whatsapp/vendix-whatsapp-admin.module';
 import { VideoLibraryAdminModule } from './video-library/video-library-admin.module';
 import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
 
@@ -65,6 +66,7 @@ import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
     SuperadminSubscriptionsModule,
     SuperadminSettingsSyncModule,
     SuperadminSocialSalesModule,
+    VendixWhatsappAdminModule,
     SuperadminMessagingPricesModule,
     NotificationSoundsModule,
     PlatformNotificationsModule,
