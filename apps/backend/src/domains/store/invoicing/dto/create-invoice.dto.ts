@@ -884,6 +884,27 @@ export class CreateInvoiceDto {
   withholdings?: InvoiceWithholdingInputDto[];
 
   /**
+   * QUI-1382 — solo documento soporte: retenciones que la tienda le practica al
+   * proveedor. El servidor pone base, tarifa vigente y valor. Lista vacía = sin
+   * retenciones; ausente = se calculan al enviar con la configuración fiscal.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  withholding_concept_ids?: number[];
+
+  /**
+   * QUI-1382 — solo documento soporte: cuenta de gasto o costo del asiento.
+   * Vacía usa la del mapeo contable.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  expense_account_code?: string;
+
+  /**
    * Forma de pago DIAN (`cbc:PaymentMeans/cbc:PaymentMeansCode` de nivel método):
    * '1' contado, '2' crédito. Cuando es '2' la DIAN espera una fecha de
    * vencimiento coherente en `due_date`.

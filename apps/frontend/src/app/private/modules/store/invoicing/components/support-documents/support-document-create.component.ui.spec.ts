@@ -62,7 +62,7 @@ describe('support document create modal UI source guards (static, not E2E)', () 
   it('cancels stale supplier requests on close and resets form state only at open transitions', () => {
     expect(component).toContain('let wasOpen = false;');
     expect(component).toContain('if (open === wasOpen) return;');
-    expect(component).toContain('if (open) {\n          this.reset();\n          this.loadSuppliers();\n        } else {\n          this.cancelSupplierLoad();\n          this.reset();');
+    expect(component).toContain('if (open) {\n          this.reset();\n          this.loadSuppliers();\n          this.openManual();\n        } else {\n          this.cancelSupplierLoad();\n          this.reset();');
     expect(component).toContain('private cancelSupplierLoad(): void');
     expect(component).toContain('this.supplierRequest?.unsubscribe()');
     expect(component).toContain('generation !== this.supplierRequestGeneration || !this.isOpen()');

@@ -155,6 +155,9 @@ function buildDb() {
   };
 
   const client = {
+    $queryRaw: jest.fn(async (_sql: TemplateStringsArray, org: number, invoice_id: number) =>
+      lates.filter((r) => r.organization_id === org && r.invoice_id === invoice_id),
+    ),
     late_withholdings,
     withholding_calculations,
     // Documento soporte: 31-dic 23:30 en Bogotá ya es 1-ene en UTC.
@@ -269,6 +272,56 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       await seedPending();
       resolvePracticed.mockRejectedValue(uvtMissing());
       expect(await quote(500_000)).toBe(0);
+    });
+  });
+
+  describe('nota de ajuste sobre el documento que la dejó pendiente (QUI-1382)', () => {
+    const adjust = (subtotal_amount: number, tax_amount: number) =>
+      service.adjustForSupportNote(db.client as any, {
+        organization_id: ORG,
+        related_invoice_id: 55,
+        invoice_number: 'NA1',
+        subtotal_amount,
+        tax_amount,
+      });
+
+    it('una nota parcial baja la base y el pago retiene sobre lo que queda', async () => {
+      await seedPending();
+      await expect(adjust(400_000, 76_000)).resolves.toBeNull();
+      expect(db.lates[0].status).toBe('pending');
+
+      await pay(100, 900, 500_000);
+      const { base, ivaAmount } = resolvePracticed.mock.calls[0][0];
+      expect([Number(base), Number(ivaAmount)]).toEqual([600_000, 114_000]);
+    });
+
+    it('una nota total la cierra: el pago ya no retiene', async () => {
+      await seedPending();
+      await adjust(1_000_000, 190_000);
+      expect(db.lates[0].status).toBe('not_applicable');
+      expect((await pay(100, 900, 1_190_000)).withholding_amount).toBe(0);
+    });
+
+    it('si un pago ya la descontó, la entrega para devolverla y no la cambia', async () => {
+      await seedPending();
+      await pay(100, 900, 1_190_000);
+      await expect(adjust(400_000, 76_000)).resolves.toEqual({
+        purchase_order_id: 100,
+        subtotal_amount: 1_000_000,
+        tax_amount: 190_000,
+      });
+      expect(db.lates[0]).toMatchObject({ status: 'applied', base_amount: 1_000_000 });
+    });
+
+    it('si la base bajó mientras se calculaba el pago, ese pago no la descuenta', async () => {
+      await seedPending();
+      resolvePracticed.mockImplementationOnce(async () => {
+        await adjust(400_000, 76_000);
+        return { lines: [LINE], uvt_value_used: 49_799, counterparty_type: 'juridica' };
+      });
+      expect((await pay(100, 900, 1_190_000)).withholding_amount).toBe(0);
+      expect(db.lates[0].status).toBe('pending');
+      expect(db.calculations).toHaveLength(0);
     });
   });
 
