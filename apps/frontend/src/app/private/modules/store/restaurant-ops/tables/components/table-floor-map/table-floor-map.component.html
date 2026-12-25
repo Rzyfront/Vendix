@@ -1,3 +1,43 @@
+@if (canAlign()) {
+  <div class="align-bar">
+    @if (isPreviewing()) {
+      <span class="align-status" role="status">Así quedarían las mesas</span>
+      <app-button variant="outline" size="md" (clicked)="cancelAlign()">
+        Cancelar
+      </app-button>
+      <app-button variant="primary" size="md" (clicked)="saveAlign()">
+        Guardar
+      </app-button>
+    } @else {
+      <app-selector
+        class="align-scope"
+        size="md"
+        ariaLabel="Mesas que se alinean"
+        [options]="scopeOptions()"
+        [ngModel]="scope()"
+        (ngModelChange)="setScope($event)"
+      />
+      <app-button
+        variant="outline"
+        size="md"
+        [disabled]="scopedCount() === 0"
+        (clicked)="previewAlign()"
+      >
+        <app-icon slot="icon" name="layout-grid" [size]="16"></app-icon>
+        Alinear mesas
+        @if (scope() === SCOPE_PICKED && scopedCount() > 0) {
+          ({{ scopedCount() }})
+        }
+      </app-button>
+      @if (canUndo()) {
+        <app-button variant="ghost" size="md" (clicked)="undoAlign()">
+          <app-icon slot="icon" name="undo-2" [size]="16"></app-icon>
+          Deshacer
+        </app-button>
+      }
+    }
+  </div>
+}
 <div class="floor-canvas-wrapper">
   <!-- Controles de zoom -->
   <div class="canvas-controls">
@@ -55,12 +95,41 @@
         [class.is-moving]="isMoving()"
         [attr.data-detail]="detail()"
       >
+        @if (dragVisual(); as drag) {
+          @if (drag.landing; as landing) {
+            <div
+              class="drop-spot"
+              [style.left.px]="landing.x * drawScale"
+              [style.top.px]="landing.y * drawScale"
+              [style.width.px]="cardSize.width"
+              [style.height.px]="cardSize.height"
+            ></div>
+          }
+          @if (drag.guides.vertical; as line) {
+            <div
+              class="guide guide--vertical"
+              [style.left.px]="line.at * drawScale"
+              [style.top.px]="line.from * drawScale"
+              [style.height.px]="(line.to - line.from) * drawScale"
+            ></div>
+          }
+          @if (drag.guides.horizontal; as line) {
+            <div
+              class="guide guide--horizontal"
+              [style.top.px]="line.at * drawScale + rowGuideOffset"
+              [style.left.px]="line.from * drawScale"
+              [style.width.px]="(line.to - line.from) * drawScale"
+            ></div>
+          }
+        }
         @for (cell of cells(); track trackByTableId($index, cell)) {
           <div
             class="table-cell"
             [attr.data-tone]="cell.tone"
             [class.is-calling]="cell.isCalling"
             [class.is-editable]="editable()"
+            [class.is-scoped]="isScoped(cell.table.id)"
+            [class.is-dragging]="dragVisual()?.id === cell.table.id"
             [style.left.px]="cell.x * drawScale"
             [style.top.px]="cell.y * drawScale"
             (pointerdown)="onTablePointerDown($event, cell)"
@@ -143,6 +212,22 @@
                 <span class="action">{{ cell.action }}</span>
               }
             </div>
+
+            <!-- QUI-1389 — acciones de la mesa: no arrastra el plano ni abre la cuenta. -->
+            @if (showsActions(cell)) {
+              <button
+                type="button"
+                class="cell-actions"
+                aria-haspopup="menu"
+                [class.is-open]="openActionsTableId() === cell.table.id"
+                [attr.aria-expanded]="openActionsTableId() === cell.table.id"
+                [attr.aria-label]="'Opciones de ' + cell.table.name"
+                (pointerdown)="onActionsPointerDown($event)"
+                (click)="openActions($event, cell)"
+              >
+                <app-icon name="more-horizontal" [size]="16"></app-icon>
+              </button>
+            }
           </div>
         }
       </div>
@@ -152,8 +237,12 @@
   @if (editable() && cells().length > 0) {
     <p class="canvas-hint">
       <app-icon name="maximize" [size]="12"></app-icon>
-      Arrastra una mesa para reposicionarla. Arrastra el fondo para mover la
-      vista; usa la rueda o pellizca para hacer zoom.
+      @if (isPicking()) {
+        Toca las mesas que quieres alinear.
+      } @else {
+        Arrastra una mesa para reposicionarla. Arrastra el fondo para mover la
+        vista; usa la rueda o pellizca para hacer zoom.
+      }
     </p>
   }
 </div>

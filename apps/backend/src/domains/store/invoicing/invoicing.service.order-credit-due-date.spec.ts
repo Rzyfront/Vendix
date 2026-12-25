@@ -205,4 +205,73 @@ describe('InvoicingService.createFromOrder — crédito: due_date y medio de pag
     expect(data).not.toHaveProperty('due_date');
     expect(prisma.accounts_receivable.findFirst).not.toHaveBeenCalled();
   });
+
+  describe('doble toque sobre la misma venta', () => {
+    it('con la venta bloqueada ve la factura que nació en medio y no crea otra', async () => {
+      prisma.invoices.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 88, invoice_number: 'FA1', status: 'validated' });
+
+      await expect(create({})).rejects.toMatchObject({
+        errorCode: 'INVOICING_CREATE_002',
+      });
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.invoices.findFirst.mock.invocationCallOrder[1],
+      );
+      expect(prisma.invoices.create).not.toHaveBeenCalled();
+    });
+
+    it('sin número todavía, el aviso no dice «null» ni pide anularla', async () => {
+      prisma.invoices.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 88, invoice_number: null, status: 'draft' });
+
+      const error = await create({}).catch((e: any) => e);
+
+      expect(error.errorCode).toBe('INVOICING_CREATE_002');
+      const text = JSON.stringify(error.getResponse().message ?? error.message);
+      expect(text).toContain('todavía sin número');
+      expect(text).not.toMatch(/null|Anúlala/);
+    });
+
+    it('los impuestos por línea se guardan en la misma transacción que la factura', async () => {
+      const tx = {
+        $queryRaw: jest.fn(),
+        invoices: { findFirst: jest.fn().mockResolvedValue(null), create: prisma.invoices.create },
+        invoice_items: { findMany: jest.fn().mockResolvedValue([{ id: 501 }]) },
+        invoice_taxes: { createMany: jest.fn().mockRejectedValue(new Error('db down')) },
+      };
+      let rolled_back = false;
+      prisma.$transaction.mockImplementation(async (fn: any) => {
+        try {
+          return await fn(tx);
+        } catch (error) {
+          rolled_back = true;
+          throw error;
+        }
+      });
+
+      await expect(create({})).rejects.toThrow('db down');
+
+      expect(rolled_back).toBe(true);
+      expect(tx.invoice_taxes.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        invoice_id: 7001,
+        invoice_item_id: 501,
+      });
+      expect(prisma.invoice_taxes.createMany).not.toHaveBeenCalled();
+    });
+
+    it('la revisión con la venta bloqueada sigue siendo de la misma tienda', async () => {
+      await create({});
+      expect(prisma.invoices.findFirst.mock.calls[1][0].where).toMatchObject({
+        store_id: 105,
+        financial_account_id: null,
+        invoice_type: 'sales_invoice',
+      });
+      expect(prisma.invoices.create).toHaveBeenCalledTimes(1);
+    });
+  });
 });

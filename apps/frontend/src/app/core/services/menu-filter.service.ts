@@ -43,6 +43,8 @@ import {
 } from './access-gate.service';
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
+import { orderMenuItems, resolvePanelOrder, savedPanelOrder } from '../utils/panel-order.util';
+import { registerStoreSwitchReset } from '../utils/store-scoped-cache';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { OrganizationStoreFiscalStatusService } from './organization-store-fiscal-status.service';
 import {
@@ -318,6 +320,23 @@ export class MenuFilterService {
 
   private gateRouteIndexCache: Record<string, string[]> | null = null;
   private orgRouteIndexCache: Record<string, string[]> | null = null;
+
+  /** QUI-1392: order of the panel for this person: theirs, the store's, the recommended one. */
+  readonly panelOrder = computed(
+    () =>
+      resolvePanelOrder(
+        savedPanelOrder(this.authFacade.userSettings?.()?.config),
+        savedPanelOrder(this.authFacade.storeSettings?.()),
+      ),
+    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  private readonly panelOrder$ = toObservable(this.panelOrder);
+
+  constructor() {
+    // QUI-1395: al cambiar de entorno no hay recarga y los guards de entrada
+    // corren antes de montar el panel nuevo: el menú registrado es del anterior.
+    registerStoreSwitchReset(() => (this.menuTree = null));
+  }
 
   /**
    * Emits whenever an authorization prefilter flips, so `filterMenuItems`
@@ -612,6 +631,7 @@ export class MenuFilterService {
       // imperatively inside `map`, or the menu would not re-emit when the PQR
       // count flips from zero.
       this.authorizationGates$,
+      this.panelOrder$,
     ]).pipe(
       map(
         ([
@@ -699,7 +719,7 @@ export class MenuFilterService {
               | undefined) ?? 'STORE';
           // DT-17: same default as AuthFacade.fiscalScope and the selectors.
           const fiscalScope: OrganizationFiscalScope = resolveFiscalScope(organization);
-          return this.filterItemsRecursive(
+          const visible = this.filterItemsRecursive(
             menuItems,
             effectiveModules,
             operatingScope,
@@ -708,6 +728,8 @@ export class MenuFilterService {
             fallbackModuleKeys,
             userPermissions ?? [],
           );
+          // QUI-1392: last step, so the order never shows or hides anything.
+          return orderMenuItems(visible, this.panelOrder());
         },
       ),
     );
@@ -1880,7 +1902,10 @@ export class MenuFilterService {
 
   /**
    * Árbol de menú actual (layout real si ya se montó, o el del sidebar en
-   * frío). Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect de
+   * frío), SIN el orden de la persona: `findItemByModuleKey` toma la primera
+   * entrada con la key y no debe cambiar de respuesta al ordenar el menú.
+   * Quien necesite el orden visible usa `orderMenuItems` con `panelOrder()`.
+   * Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect de
    * B.1, que corren antes de que el layout se monte — por eso el default es el
    * árbol del sidebar y no un array vacío.
    *
@@ -2250,8 +2275,9 @@ export class MenuFilterService {
   }
 
   /**
-   * Primera ruta navegable de un módulo activo, en el orden del árbol recibido
-   * (o del sidebar en frío si llega vacío). Es el terminal de la cadena de fallback: nunca devuelve `null`.
+   * Primera ruta navegable de un módulo activo, en el orden en que la persona
+   * ve su menú (QUI-1099 + QUI-1392), del árbol recibido o del sidebar en frío
+   * si llega vacío. Es el terminal de la cadena de fallback: nunca devuelve `null`.
    *
    * - Si hay un módulo activo → su primera ruta.
    * - Si NO hay módulos activos:
@@ -2276,7 +2302,7 @@ export class MenuFilterService {
     // árbol del sidebar en frío (QUI-1099; antes el catálogo), que pasa por
     // el mismo filtro. El terminal correcto (NO_ACCESS
     // para no-owner, TERMINAL para owner) sale sin condicional nuevo.
-    const tree = modules?.length ? modules : this.coldMenuTree();
+    const tree = orderMenuItems(modules?.length ? modules : this.coldMenuTree(), this.panelOrder());
     const route = this.firstVisibleRoute(tree);
     if (route) return route;
     if (this.authFacade.isOwner()) return PANEL_UI_TERMINAL_ROUTE;

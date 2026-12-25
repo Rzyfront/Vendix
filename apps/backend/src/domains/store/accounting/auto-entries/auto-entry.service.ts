@@ -2063,6 +2063,7 @@ export class AutoEntryService {
           total_amount: true,
           refund_id: true,
           refund_answers: { select: { refund_id: true, is_included: true } },
+          return_resolution: { select: { id: true } },
           related_invoice_id: true,
           accounting_status: true,
           invoice_taxes: {
@@ -2094,6 +2095,7 @@ export class AutoEntryService {
           refund_items: {
             select: {
               quantity: true,
+              route_returned_quantity: true,
               refund_amount: true,
               tax_amount: true,
               order_items: {
@@ -2266,6 +2268,7 @@ export class AutoEntryService {
               ? identity.ofRefundedItem(item.order_items)
               : { product_id: null, product_variant_id: null }),
             units: unitsOf(item.quantity),
+            route_units: item.route_returned_quantity ?? undefined,
             cents: toCents(item.refund_amount),
             // Old rows do not say their tax: the note does.
             components:
@@ -2332,11 +2335,16 @@ export class AutoEntryService {
         refund_answers: new Map(
           (row.refund_answers ?? []).map((answer) => [answer.refund_id, answer.is_included]),
         ),
+        is_route_return: !!row.return_resolution,
         lines: row.invoice_items.map((item) => {
           const line = identity.ofBilled(item);
           return {
             ...line,
             units: item.financial_source_line ? undefined : unitsOf(item.quantity),
+            unit_cents:
+              row.return_resolution && Number(item.quantity) > 0
+                ? Number(toCents(item.total_amount)) / Number(item.quantity)
+                : undefined,
             cents: toCents(item.total_amount),
             components: invoiceItemComponents(item, row.invoice_taxes, line),
           };

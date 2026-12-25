@@ -6,6 +6,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { ActivatedRoute, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
+import { LIVE_RELOAD_WINDOW_MS } from '../../account/table-account-actions.base';
 import { TableSessionPageComponent } from './table-session-page.component';
 import { TablesService, InformalNotesConflictError } from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
@@ -225,6 +226,66 @@ describe('TableSessionPageComponent waiter delivery', () => {
 
     expect(api.markItemDelivered).toHaveBeenCalledOnceWith(7, 102);
     expect(kitchen.markDelivered).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1396: respuesta inmediata sin adelantar existencias', () => {
+    it('un plato ya descontado en cocina se ve entregado al tocar y vuelve atrás si se rechaza', () => {
+      const dish = item(101, false);
+      const response = new Subject<TableSession>();
+      api.markItemDelivered.and.returnValue(response.asObservable());
+      component.session.set(session([dish]));
+
+      component.markDelivered(dish);
+      expect(component.isDelivered(dish)).toBeTrue();
+      expect(component.canDeliver(dish)).toBeFalse();
+
+      response.error('No se pudo entregar');
+      expect(component.isDelivered(dish)).toBeFalse();
+      expect(component.canDeliver(dish)).toBeTrue();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalled();
+    });
+
+    it('un producto que descuenta existencias al entregarse espera al servidor', () => {
+      const drink = { ...item(102, false), inventory_consumed_at_fire: false };
+      const response = new Subject<TableSession>();
+      api.markItemDelivered.and.returnValue(response.asObservable());
+      component.session.set(session([drink]));
+
+      component.markDelivered(drink);
+      expect(component.isDelivered(drink)).toBeFalse();
+      expect(component.deliveringItemId()).toBe(102);
+    });
+
+    it('varios avisos del mismo cobro piden los pagos dos veces como máximo y queda lo último', () => {
+      const calls: Subject<any[]>[] = [];
+      Object.assign(api, {
+        listPayments: jasmine.createSpy('listPayments').and.callFake(() => {
+          const call = new Subject<any[]>();
+          calls.push(call);
+          return call;
+        }),
+      });
+      for (let i = 0; i < 4; i++) component.loadPendingPayments(7, { silent: true });
+      expect(calls.length).toBe(1);
+
+      calls[0].next([]);
+      expect(calls.length).toBe(2);
+      calls[1].next([{ id: 1, state: 'pending' }]);
+      expect(calls.length).toBe(2);
+      expect(component.pendingPayments().length).toBe(1);
+    });
+
+    it('si la lectura de pagos falla, el siguiente aviso vuelve a pedirla', () => {
+      const listPayments = jasmine
+        .createSpy('listPayments')
+        .and.returnValues(throwError(() => 'sin red'), of([{ id: 1, state: 'pending' }]));
+      Object.assign(api, { listPayments });
+      component.loadPendingPayments(7, { silent: true });
+      component.loadPendingPayments(7, { silent: true });
+      expect(listPayments).toHaveBeenCalledTimes(2);
+      expect(component.pendingPayments().length).toBe(1);
+    });
   });
 
   it('offers prepared delivery only after kitchen marks the item ready, regardless of takeaway', () => {
@@ -1478,6 +1539,8 @@ describe('TableSessionPageComponent waiter delivery', () => {
     });
 
     it('otro equipo cobra y luego anula: la mesa abierta vuelve sola a «Cobrar»', () => {
+      // El segundo aviso llega pegado al primero: se lee al cerrar la ventana.
+      jasmine.clock().install();
       live();
       component.session.set(account(false, 20000));
       api.getSession.and.returnValue(of(account(true, 0)));
@@ -1490,6 +1553,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
       const voided = account(true, 20000);
       api.getSession.and.returnValue(of({ ...voided, order: { ...voided.order!, has_settled_payment: false } }));
       sseEvent.set({ type: 'order.list_updated', data: { order_id: 30, reason: 'payment' } });
+      TestBed.tick();
+      jasmine.clock().tick(LIVE_RELOAD_WINDOW_MS);
+      jasmine.clock().uninstall();
       TestBed.tick();
       expect(action('pay').disabled).toBeFalse();
       expect(component.showsAsPaid()).toBeFalse();

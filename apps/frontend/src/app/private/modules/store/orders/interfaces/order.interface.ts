@@ -398,7 +398,7 @@ export interface Order {
   /**
    * Release-854 follow-up: `sales_invoice` vigente de la orden, calculada
    * por el backend con el mismo filtro que la guarda de `update()`
-   * (`orders.service.ts`, helper `findActiveSalesInvoice`). `null` = sin
+   * (`orders.service.ts`, lectura única de facturas de `findOne`). `null` = sin
    * factura de venta vigente. Aditivo: `invoices[0]` sigue mostrando la
    * última factura de cualquier tipo para la tarjeta.
    */
@@ -1725,6 +1725,8 @@ export interface RefundCalculationResult {
   original_payment_block?: { code: string; message: string };
   /** QUI-1359 — Wompi ya anuló un pago de la venta: por otro medio hay que confirmarlo. */
   voided_payment?: { amount: number; code: string; message: string };
+  /** QUI-1383 — lo que la nota de una entrega parcial ya bajó de la deuda. */
+  debt_covered?: number;
 }
 
 export interface RefundTicketResponse {

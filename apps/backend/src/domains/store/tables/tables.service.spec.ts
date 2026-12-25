@@ -28,6 +28,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         create: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
+        count: jest.fn(),
         delete: jest.fn(),
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
@@ -43,6 +44,8 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
       $transaction: jest.fn((cb: any) => cb(prismaMock)),
+      // Líneas de las cuentas abiertas, ya sumadas por situación.
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
 
     jest
@@ -218,7 +221,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         id: 52, table_id: 4, order_id: 9003, opened_by: 1,
         opener: null, opened_at: new Date(), paid_at: null,
         closed_at: null, guest_count: null,
-        order: { ...order, state: 'draft', grand_total: 0, payments: [], order_items: [] },
+        order: { ...order, state: 'draft', grand_total: 0, payments: [] },
       }]);
 
       const map = await service.floorMap();
@@ -242,22 +245,27 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     // QUI-1326 — resumen de la cuenta para las tarjetas de «Ocupadas».
     describe('account summary', () => {
       const line = (patch: Record<string, unknown> = {}) => ({
+        session_id: 52,
         quantity: 1,
         item_type: 'physical',
         skip_kds: false,
         fulfillment_destination: null,
-        delivered_at: null,
-        kitchen_ticket_items: [],
+        delivered: false,
+        kitchen_status: null,
         ...patch,
       });
-      const summaryOf = async (order: Record<string, unknown>) => {
+      const summaryOf = async (
+        order: Record<string, unknown>,
+        lines: Array<Record<string, unknown>> = [],
+      ) => {
+        prismaMock.$queryRaw.mockResolvedValueOnce(lines);
         prismaMock.tables.findMany.mockResolvedValueOnce([{ id: 4, store_id: STORE_ID, name: 'Mesa 4', status: 'occupied' }]);
         prismaMock.table_sessions.findMany.mockResolvedValueOnce([{
           id: 52, table_id: 4, order_id: 9003, opened_by: 1, opener: null,
           opened_at: new Date(), paid_at: null, closed_at: null, guest_count: null,
           order: {
             customer_alias: null, users: null, state: 'draft', grand_total: '50000',
-            remaining_balance: '0', payment_form: null, payments: [], order_items: [],
+            remaining_balance: '0', payment_form: null, payments: [],
             ...order,
           },
         }]);
@@ -266,22 +274,24 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
       };
 
       it('counts units by phase, with the latest kitchen row winning', async () => {
-        const account = await summaryOf({
-          order_items: [
+        const account = await summaryOf({}, [
             line({ quantity: 2, item_type: 'prepared' }),
-            line({ quantity: 3, item_type: 'prepared', kitchen_ticket_items: [{ status: 'in_preparation' }] }),
-            line({ item_type: 'prepared', kitchen_ticket_items: [{ status: 'ready' }] }),
+            line({ quantity: 3, item_type: 'prepared', kitchen_status: 'in_preparation' }),
+            line({ item_type: 'prepared', kitchen_status: 'ready' }),
             line({ quantity: 4 }),
             line({ item_type: 'prepared', skip_kds: true }),
-            line({ delivered_at: new Date() }),
-          ],
-        });
+            line({ delivered: true }),
+            // De otra cuenta: no se mezcla.
+            line({ session_id: 53, quantity: 9 }),
+        ]);
         expect(account).toMatchObject({
           item_count: 12, to_fire_count: 2, in_kitchen_count: 3, to_deliver_count: 6,
         });
-        // Las líneas canceladas no llegan: se filtran en la consulta.
-        const include = prismaMock.table_sessions.findMany.mock.calls.at(-1)[0].include;
-        expect(include.order.select.order_items.where).toEqual({ cancelled_at: null });
+        // SQL directo: siempre lleva la tienda y deja fuera las canceladas.
+        const query = prismaMock.$queryRaw.mock.calls.at(-1)[0];
+        expect(query.values).toEqual([STORE_ID]);
+        expect(query.sql).toContain('ts.store_id = ');
+        expect(query.sql).toContain('oi.cancelled_at IS NULL');
       });
 
       it.each([
@@ -297,10 +307,22 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
 
       it('never sends money to the kitchen role (ADR-10)', async () => {
         context.roles = ['kitchen'];
-        const account = await summaryOf({ order_items: [line()] });
+        const account = await summaryOf({}, [line()]);
         expect(account.money).toBeNull();
         expect(account.item_count).toBe(1);
       });
+    });
+
+    it('QUI-1396: con ids lee solo esas mesas, sus cuentas y sus reservas', async () => {
+      prismaMock.tables.findMany.mockResolvedValueOnce([{ id: 4, store_id: STORE_ID, name: 'Mesa 4', status: 'available' }]);
+      prismaMock.table_sessions.findMany.mockResolvedValueOnce([]);
+      const map = await service.floorMap([4, 9]);
+      expect(map.map((t) => t.id)).toEqual([4]);
+      const only = { in: [4, 9] };
+      expect(prismaMock.tables.findMany.mock.calls[0][0].where).toEqual({ id: only });
+      expect(prismaMock.table_sessions.findMany.mock.calls[0][0].where).toEqual({ table_id: only, closed_at: null });
+      expect(prismaMock.bookings.findMany.mock.calls[0][0].where.table_id).toEqual(only);
+      expect(prismaMock.$queryRaw.mock.calls[0][0].values).toEqual([STORE_ID, [4, 9]]);
     });
 
     it('leaves the waiter empty for anonymous QR sessions without another query', async () => {
@@ -369,6 +391,60 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         VendixHttpException,
       );
       expect(prismaMock.tables.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1387 — «Alinear mesas» guarda todas las posiciones o ninguna.
+  describe('updatePositions', () => {
+    const positions = [
+      { id: 7, pos_x: 174, pos_y: 0 },
+      { id: 3, pos_x: 0, pos_y: 0 },
+    ];
+
+    beforeEach(() => {
+      prismaMock.tables.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    });
+
+    it('saves every position in one transaction, only for this store', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(2);
+      await expect(service.updatePositions({ positions })).resolves.toEqual({
+        count: 2,
+      });
+      expect(prismaMock.tables.count).toHaveBeenCalledWith({
+        where: { id: { in: [3, 7] }, store_id: STORE_ID },
+      });
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(
+        prismaMock.tables.updateMany.mock.calls.map(([args]: any) => args),
+      ).toEqual([
+        {
+          where: { id: 3, store_id: STORE_ID },
+          data: { pos_x: 0, pos_y: 0, updated_at: expect.any(Date) },
+        },
+        {
+          where: { id: 7, store_id: STORE_ID },
+          data: { pos_x: 174, pos_y: 0, updated_at: expect.any(Date) },
+        },
+      ]);
+    });
+
+    it('writes nothing when a table belongs to another store', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(1);
+      await expect(
+        service.updatePositions({ positions }),
+      ).rejects.toBeInstanceOf(VendixHttpException);
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      expect(prismaMock.tables.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('aborts the transaction when a table disappears while saving', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(2);
+      prismaMock.tables.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+      await expect(
+        service.updatePositions({ positions }),
+      ).rejects.toBeInstanceOf(VendixHttpException);
     });
   });
 

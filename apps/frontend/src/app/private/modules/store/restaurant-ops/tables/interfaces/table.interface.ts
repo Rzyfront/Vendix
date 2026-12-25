@@ -377,6 +377,13 @@ export interface CreateTableDto {
 
 export type UpdateTableDto = Partial<CreateTableDto>;
 
+/** QUI-1387 — lugar de una mesa en el plano. */
+export interface TablePosition {
+  id: number;
+  pos_x: number;
+  pos_y: number;
+}
+
 /** Upper bound of tables created in one batch (mirrors backend TABLE_BULK_MAX). */
 export const TABLE_BULK_MAX = 50;
 

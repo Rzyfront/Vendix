@@ -117,6 +117,22 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     expect(component.routeReturnOptions(fewer as never).map((o) => o.label)).toEqual(['No', 'Sí']);
   });
 
+  it('QUI-1383: a crédito la respuesta cambia el dinero; sin dinero no deja reembolsar', () => {
+    const component = open(1, { payment_form: '2' } as never);
+    component.toggleSelectAll();
+    const line = { order_item_id: 1, quantity: 2, route_return: { min: 0, max: 2 } };
+    component.preview.set({ items: [line], total_refund: 0, debt_covered: 100 } as never);
+    const load = spyOn(component, 'loadPreview');
+    component.setRouteReturn(1, '2');
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(component.canSubmit()).toBeFalse();
+
+    component.setRouteReturn(1, '0');
+    expect(load).toHaveBeenCalledTimes(2);
+    component.preview.set({ items: [line], total_refund: 100, subtotal_refund: 100 } as never);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
   it('envía reabastecer para todos los platos seleccionados de un reembolso múltiple', () => {
     const component = open(3);
     component.toggleSelectAll();

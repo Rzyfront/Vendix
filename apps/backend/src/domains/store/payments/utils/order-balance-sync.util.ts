@@ -210,6 +210,67 @@ export function assertWithinCreditBalance(
 }
 
 /**
+ * Abonos of a credit sale received from Cuentas por cobrar: they live only in
+ * `ar_payments`. One given back when the sale was cancelled is no longer paid.
+ */
+async function receivableAbonosCents(
+  client: Pick<Prisma.TransactionClient, 'ar_payments'>,
+  order: { id: number; store_id: number },
+): Promise<number> {
+  const abonos = await client.ar_payments.findMany({
+    where: {
+      payment_id: null,
+      accounts_receivable: {
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+        source_id: order.id,
+      },
+      OR: [
+        { refunds: { is: null } },
+        { refunds: { is: { state: { in: ['failed', 'cancelled'] } } } },
+      ],
+    },
+    select: { amount: true },
+  });
+  return abonos.reduce((sum, row) => sum + toCents(row.amount), 0);
+}
+
+/**
+ * QUI-1383 — everything the customer paid of a credit sale: its payments, the
+ * abonos from Cuentas por cobrar and the withholding of a route collection,
+ * which is only in the receivable (cash + withholding on one row).
+ */
+export async function creditPaidAmount(
+  client: Pick<Prisma.TransactionClient, 'ar_payments'>,
+  order: { id: number; store_id: number; payments: ReadonlyArray<SalePayment & { id: number }> },
+): Promise<number> {
+  const on_route = order.payments.filter(
+    (payment) =>
+      SETTLED_PAYMENT_STATES.has(payment.state) &&
+      (payment.gateway_response as { payment_type?: unknown } | null)?.payment_type ===
+        'dispatch_route',
+  );
+  const mirrors = on_route.length
+    ? await client.ar_payments.findMany({
+        where: {
+          payment_id: { in: on_route.map((payment) => payment.id) },
+          accounts_receivable: { store_id: order.store_id, source_id: order.id },
+        },
+        select: { payment_id: true, amount: true },
+      })
+    : [];
+  const withheld = on_route.reduce((sum, payment) => {
+    const settled = mirrors
+      .filter((row) => row.payment_id === payment.id)
+      .reduce((total, row) => total + toCents(row.amount), 0);
+    return sum + Math.max(settled - creditSettledCents([payment]), 0);
+  }, 0);
+  return fromCents(
+    creditSettledCents(order.payments) + withheld + (await receivableAbonosCents(client, order)),
+  );
+}
+
+/**
  * QUI-1343 — writes `orders.total_paid` / `remaining_balance` of a table check
  * from its settled payments. Adding onto the stored `total_paid` loses whatever
  * a previous payment did not write there (gateway payments, for example) and
@@ -261,25 +322,8 @@ export async function syncOrderBalanceFromPayments(
   let totalPaid = Math.max(getPaidTowardSale({ ...order, payments }).toNumber(), 0);
   let owed = Number(order.grand_total ?? 0);
   if (isCredit) {
-    const abonos = await tx.ar_payments.findMany({
-      where: {
-        payment_id: null,
-        accounts_receivable: {
-          store_id: order.store_id,
-          source_type: { in: ['credit_sale', 'order'] },
-          source_id: orderId,
-        },
-        // An abono given back when the sale was cancelled is no longer paid.
-        OR: [
-          { refunds: { is: null } },
-          { refunds: { is: { state: { in: ['failed', 'cancelled'] } } } },
-        ],
-      },
-      select: { amount: true },
-    });
     totalPaid = fromCents(
-      creditSettledCents(payments) +
-        abonos.reduce((sum, row) => sum + toCents(row.amount), 0),
+      creditSettledCents(payments) + (await receivableAbonosCents(tx, order)),
     );
     const { receivable } = await withCreditReceivable(tx, order);
     if (hasStoredBalance(order)) {

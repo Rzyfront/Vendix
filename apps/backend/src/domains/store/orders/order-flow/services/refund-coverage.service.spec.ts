@@ -101,6 +101,7 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
         ]),
       },
       refunds: { findMany: jest.fn().mockResolvedValue(refunds) },
+      dispatch_route_stops: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: {
         findFirst: jest.fn().mockResolvedValue(
           opts.fe === false
@@ -212,6 +213,29 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
       { id: 90, refund_id: null, refund_answers: [{ refund_id: 11 }] },
     ]);
     expect((await service.getCoverage(ORDER_ID)).pending_nc_refund_ids).toEqual([12]);
+  });
+
+  it('QUI-1383: el reembolso que ya cubre la nota de la entrega parcial no pide otra', async () => {
+    const { service, prisma } = harness({ itemQty: 5, refunds: [{ id: 11, qty: 2 }] });
+    const pending = async (dispatched_quantity: number) => {
+      prisma.refunds.findMany.mockImplementation(async ({ where }: any) =>
+        where?.id?.lt ? [] : refundsRead,
+      );
+      prisma.dispatch_route_stops.findMany.mockResolvedValue([
+        {
+          return_dispatch_note: {
+            dispatch_note_items: [
+              { sales_order_item_id: ORDER_ITEM_ID, product_id: 3, product_variant_id: null, dispatched_quantity },
+            ],
+            return_resolution: { credit_note: { id: 90, invoice_number: 'NC-1', status: 'draft' } },
+          },
+        },
+      ]);
+      return (await service.getCoverage(ORDER_ID)).pending_nc_refund_ids;
+    };
+    const refundsRead = await prisma.refunds.findMany();
+    expect(await pending(2)).toEqual([]);
+    expect(await pending(1)).toEqual([11]);
   });
 
   it('QUI-1359: sin confirmar por la pasarela no se pide su NC; al confirmarse, el aviso vuelve', async () => {

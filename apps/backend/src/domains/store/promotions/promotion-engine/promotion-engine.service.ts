@@ -54,7 +54,7 @@ interface PromotionQuantityTierRecord {
 }
 
 /** Internal helper: represents a promotion row resolved from DB with relations. */
-interface PromotionRecord {
+export interface PromotionRecord {
   id: number;
   name: string;
   code: string | null;
@@ -1737,6 +1737,69 @@ export class PromotionEngineService {
   }
 
   /**
+   * Promociones automáticas de producto o categoría que hoy se anuncian: ventana
+   * de fechas, día de la semana y cupo de usos en el reloj de la tienda.
+   *
+   * Un listado puede pedirlas ANTES de conocer su página (sin `product_ids`; con
+   * la `timezone` que ya leyó) y pasarlas luego a
+   * `findActiveAutoPromotionsForProducts`, que agrega los enlaces a producto.
+   */
+  async loadActiveAutoPromotions(
+    now: Date = new Date(),
+    timezone?: string,
+    product_ids?: number[],
+  ): Promise<PromotionRecord[]> {
+    const clock = timezone
+      ? buildPromotionClock(now, timezone)
+      : await this.getStoreClock(now);
+    const fetched = (await this.prisma.promotions.findMany({
+      where: {
+        state: { in: ['active', 'scheduled'] },
+        ...promotionDateWindowWhere(clock),
+        is_auto_apply: true,
+        scope: { in: ['product', 'category'] },
+      },
+      include: {
+        ...(product_ids && {
+          promotion_products: {
+            where: { product_id: { in: product_ids } },
+            select: { product_id: true },
+          },
+        }),
+        promotion_categories: { select: { category_id: true } },
+        promotion_quantity_tiers: true,
+      },
+      orderBy: [{ priority: 'asc' }, { id: 'asc' }],
+    })) as unknown as PromotionRecord[];
+    // Fuera de su día o con el cupo de usos agotado, la promoción no se cobra:
+    // tampoco se anuncia en la tarjeta del producto.
+    return fetched.filter(
+      (promo) =>
+        isPromotionActiveOnWeekday(promo, clock.weekday) &&
+        !(promo.usage_limit && promo.usage_count >= promo.usage_limit),
+    );
+  }
+
+  /** Agrega a cada promoción de producto sus enlaces con `product_ids`. */
+  private async attachPromotionProducts(
+    promotions: PromotionRecord[],
+    product_ids: number[],
+  ): Promise<PromotionRecord[]> {
+    const ids = promotions
+      .filter((promo) => promo.scope === 'product')
+      .map((promo) => promo.id);
+    if (ids.length === 0) return promotions;
+    const links = (await this.prisma.promotion_products.findMany({
+      where: { promotion_id: { in: ids }, product_id: { in: product_ids } },
+      select: { promotion_id: true, product_id: true },
+    })) as Array<{ promotion_id: number; product_id: number }>;
+    return promotions.map((promo) => ({
+      ...promo,
+      promotion_products: links.filter((link) => link.promotion_id === promo.id),
+    }));
+  }
+
+  /**
    * Batch-fetch the active auto-apply promotions (scope=product or
    * scope=category) for product listings. POS and catalog use this to render
    * the promotional price + badge on cards without re-running the full
@@ -1760,33 +1823,18 @@ export class PromotionEngineService {
   async findActiveAutoPromotionsForProducts(
     products: ActivePromotionProductInput[],
     now: Date = new Date(),
+    loaded?: PromotionRecord[],
   ): Promise<Map<number, ActiveProductPromotion>> {
     const result = new Map<number, ActiveProductPromotion>();
     if (!Array.isArray(products) || products.length === 0) return result;
 
-    const clock = await this.getStoreClock(now);
-    const fetched = (await this.prisma.promotions.findMany({
-      where: {
-        state: { in: ['active', 'scheduled'] },
-        ...promotionDateWindowWhere(clock),
-        is_auto_apply: true,
-        scope: { in: ['product', 'category'] },
-      },
-      include: {
-        promotion_products: { select: { product_id: true } },
-        promotion_categories: { select: { category_id: true } },
-        promotion_quantity_tiers: true,
-      },
-      orderBy: [{ priority: 'asc' }, { id: 'asc' }],
-    })) as unknown as PromotionRecord[];
-    // Fuera de su día o con el cupo de usos agotado, la promoción no se cobra:
-    // tampoco se anuncia en la tarjeta del producto.
-    const promotions = fetched.filter(
-      (promo) =>
-        isPromotionActiveOnWeekday(promo, clock.weekday) &&
-        !(promo.usage_limit && promo.usage_count >= promo.usage_limit),
-    );
-
+    // Solo los enlaces de ESTOS productos: una promoción puede cubrir miles.
+    const productIds = products
+      .map((product) => Number(product.product_id))
+      .filter((id) => Number.isFinite(id));
+    const promotions = loaded
+      ? await this.attachPromotionProducts(loaded, productIds)
+      : await this.loadActiveAutoPromotions(now, undefined, productIds);
     if (promotions.length === 0) return result;
 
     for (const input of products) {

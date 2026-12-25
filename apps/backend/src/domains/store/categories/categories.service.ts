@@ -502,23 +502,26 @@ export class CategoriesService {
 
     // Las categorías van por el cliente con scope de tienda. Las ventas salen
     // de SQL crudo (ver `loadCategorySales`), con la tienda explícita.
-    const [categories, sales] = await Promise.all([
+    // El conteo va aparte y atado a las categorías de la tienda: el `_count` de
+    // Prisma agrupa los productos de todas las tiendas (QUI-1396).
+    const [categories, counts, sales] = await Promise.all([
       this.prisma.categories.findMany({
         where: { state: { not: 'archived' } },
-        select: {
-          id: true,
-          name: true,
-          _count: {
-            select: {
-              product_categories: {
-                where: { products: { state: { not: 'archived' } } },
-              },
-            },
-          },
+        select: { id: true, name: true },
+      }),
+      this.prisma.withoutScope().product_categories.groupBy({
+        by: ['category_id'],
+        where: {
+          categories: { store_id },
+          products: { state: { not: 'archived' } },
         },
+        _count: { _all: true },
       }),
       this.loadCategorySales(store_id),
     ]);
+    const productCount = new Map(
+      counts.map((row) => [row.category_id, row._count._all]),
+    );
 
     const salesByCategory = new Map(
       sales.map(({ category_id, revenue, units }) => [
@@ -531,7 +534,7 @@ export class CategoriesService {
       .map((category) => ({
         id: category.id,
         name: category.name,
-        product_count: category._count?.product_categories ?? 0,
+        product_count: productCount.get(category.id) ?? 0,
         ...(salesByCategory.get(category.id) ?? { revenue: 0, units: 0 }),
       }))
       .filter((category) => category.product_count > 0)

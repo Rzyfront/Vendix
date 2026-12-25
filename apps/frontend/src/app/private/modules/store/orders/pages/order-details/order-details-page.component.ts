@@ -425,6 +425,7 @@ import {
   RepartosService,
   RepartosApiError,
 } from '../../../../store-delivery/services/repartos.service';
+import { UndeliveredReturnsComponent } from '../../../dispatch-notes/components/undelivered-returns/undelivered-returns.component';
 import { STATUS_LABELS as DISPATCH_NOTE_STATUS_LABELS } from '../../../dispatch-notes/constants/dispatch-note.constants';
 import {
   resolveFiscalAlert,
@@ -1415,6 +1416,9 @@ export function orderEventLabel(
     return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
   if (evt.event_type === 'balance_adjusted') {
+    if (evt.payload?.['reason'] === 'partial_delivery_credit_note') {
+      return `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+    }
     // QUI-1127: partial route delivery collected only the delivered value.
     const returnNumber = evt.payload?.['return_dispatch_number'];
     const base = `Saldo ajustado por entrega parcial: −${formatAmount(evt.amount)}`;
@@ -1572,6 +1576,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     SelectorComponent,
     ProductionOrderDetailModalComponent,
     BadgeComponent,
+    UndeliveredReturnsComponent,
     ScheduledFulfillmentNoticeComponent,
     ScheduleExistingOrderModalComponent,
     OrderCancelRetentionComponent,
@@ -4229,6 +4234,14 @@ export class OrderDetailsPageComponent {
     this.isLoading.set(true);
     this.error.set(null);
 
+    // QUI-1396 — estas tres solo necesitan el número de la orden: salen junto
+    // con ella en vez de esperar a que llegue.
+    this.loadRefunds();
+    // Paso 8 — cobertura refund↔NC por línea (badges, guardas, banner FE→NC)
+    this.loadRefundCoverage();
+    // Bug 4 — load dispatch notes (remisiones) for traceability.
+    this.loadDispatchNotes();
+
     forkJoin({
       order: this.ordersService.getOrderById(this.orderId),
       // El historial es secundario: si falla, la orden se muestra igual
@@ -4285,17 +4298,8 @@ export class OrderDetailsPageComponent {
             this.loadPaymentMethods();
           }
 
-          // Load refund history
-          this.loadRefunds();
-
-          // Paso 8 — cobertura refund↔NC por línea (badges, guardas, banner FE→NC)
-          this.loadRefundCoverage();
-
           // B.2 — NC/ND de la factura para las cards (GET :id/notes).
           this.loadInvoiceNotes();
-
-          // Bug 4 — load dispatch notes (remisiones) for traceability.
-          this.loadDispatchNotes();
         },
         error: (err) => {
           console.error('Error loading order data:', err);
@@ -6808,6 +6812,18 @@ export class OrderDetailsPageComponent {
           this.dispatchNotesError.set(true);
         },
       });
+  }
+
+  /**
+   * QUI-1383: la tarjeta lee lo pendiente y se oculta sola si no hay nada. No
+   * depende de las remisiones: quien solo factura no las puede leer.
+   */
+  readonly showsUndeliveredReturns = this.menuFilter.industryAllowsModule('orders_dispatch_routes');
+
+  onUndeliveredReturnChanged(): void {
+    this.refreshOrder();
+    this.loadInvoiceNotes();
+    this.loadDispatchNotes();
   }
 
   /** Human label for a dispatch-note status (reuses the shared constant). */

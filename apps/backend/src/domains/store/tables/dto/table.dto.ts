@@ -11,8 +11,9 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { PickType } from '@nestjs/swagger';
 
 export const TABLE_STATUS_VALUES = [
@@ -228,6 +229,41 @@ export class UpdateTableDto {
   waiter_user_ids?: number[];
 }
 
+/** Upper bound of tables repositioned in one request (QUI-1387). */
+export const TABLE_POSITIONS_MAX = 500;
+/** Keeps coordinates well inside the `Int` column. */
+const TABLE_POSITION_LIMIT = 1_000_000;
+
+export class TablePositionDto {
+  @IsInt()
+  @Min(1)
+  id!: number;
+
+  @IsInt()
+  @Min(-TABLE_POSITION_LIMIT)
+  @Max(TABLE_POSITION_LIMIT)
+  pos_x!: number;
+
+  @IsInt()
+  @Min(-TABLE_POSITION_LIMIT)
+  @Max(TABLE_POSITION_LIMIT)
+  pos_y!: number;
+}
+
+/**
+ * DTO to move several tables of the floor map at once (QUI-1387): either
+ * every position is saved or none is.
+ */
+export class UpdateTablePositionsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(TABLE_POSITIONS_MAX)
+  @ArrayUnique((position: TablePositionDto) => position?.id)
+  @ValidateNested({ each: true })
+  @Type(() => TablePositionDto)
+  positions!: TablePositionDto[];
+}
+
 /**
  * Query DTO for the tables list. Mirrors the standard store pagination shape.
  */
@@ -257,4 +293,21 @@ export class TableQueryDto {
   @IsString()
   @MaxLength(100)
   zone?: string;
+}
+
+/** Tope de mesas de una lectura parcial del plano; con más, se pide completo. */
+export const FLOOR_MAP_PARTIAL_MAX = 100;
+
+/** `GET /store/tables/floor-map?table_ids=3,8` — sin el filtro, todo el plano. */
+export class FloorMapQueryDto {
+  @IsOptional()
+  @Transform(({ value }) =>
+    (Array.isArray(value) ? value : String(value).split(',')).map(Number),
+  )
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(FLOOR_MAP_PARTIAL_MAX)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  table_ids?: number[];
 }

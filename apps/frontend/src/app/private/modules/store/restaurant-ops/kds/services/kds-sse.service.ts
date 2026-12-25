@@ -120,7 +120,9 @@ export class KdsSseService {
   /** Índice de todos los entregados y cancelados del día, por id. */
   readonly closed = signal<ReadonlyMap<number, KdsClosedTicketRef>>(new Map());
   readonly connectionState = signal<KdsConnectionState>('idle');
-  readonly lastEvent = signal<KdsEvent | null>(null);
+  /** `seq` numera los avisos: un salto indica que la señal se saltó alguno. */
+  readonly lastEvent = signal<(KdsEvent & { seq?: number }) | null>(null);
+  private eventSeq = 0;
   readonly lastError = signal<string | null>(null);
   readonly lastReconnect = signal<KdsReconnectAttempt | null>(null);
   /** Modo operativo (live o manual fallback). */
@@ -420,7 +422,10 @@ export class KdsSseService {
     }
     // Quienes escuchan `lastEvent` solo miran los `ticket.*`: no se retiene la
     // foto del día dos veces.
-    this.lastEvent.set(parsed.type === 'snapshot' ? { ...parsed, tickets: [], closed: [] } : parsed);
+    const seq = ++this.eventSeq;
+    this.lastEvent.set(
+      parsed.type === 'snapshot' ? { ...parsed, tickets: [], closed: [], seq } : { ...parsed, seq },
+    );
     this.applyEvent(parsed);
   }
 

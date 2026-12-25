@@ -294,7 +294,7 @@ export class FinancialAnalyticsService {
     // to COMPLETED_SALE_STATES — 'refunded' is excluded because the IVA on a
     // refunded order was already collected when the order was delivered; the
     // refund is recognized separately via `refunds.tax_refund` (defect 5).
-    const taxRows = await rawClient.$queryRaw<Array<{
+    const taxRowsRead = rawClient.$queryRaw<Array<{
       tax_type: string;
       tax_name: string;
       tax_rate: string | number;
@@ -379,7 +379,7 @@ export class FinancialAnalyticsService {
     // (exempt_revenue). The OLD code summed ALL `order_items.total_price`
     // regardless of whether the item had taxes, which dragged the effective
     // tax rate DOWN whenever the catalog contained any exempt product.
-    const revenueRows = await rawClient.$queryRaw<Array<{
+    const revenueRowsRead = rawClient.$queryRaw<Array<{
       taxable_revenue: string | number;
       exempt_revenue: string | number;
     }>>(Prisma.sql`
@@ -431,7 +431,7 @@ export class FinancialAnalyticsService {
     // risk including orphaned rows that actually belong to a DIFFERENT store,
     // which is worse than under-counting). Follow-up ticket: enforce FK
     // ON DELETE RESTRICT and treat orphans as a data-integrity error.
-    const orphanRows = await rawClient.$queryRaw<Array<{ orphan_count: bigint | number }>>(
+    const orphanRowsRead = rawClient.$queryRaw<Array<{ orphan_count: bigint | number }>>(
       Prisma.sql`
         SELECT COUNT(*) AS orphan_count
         FROM purchase_orders po
@@ -442,18 +442,7 @@ export class FinancialAnalyticsService {
           AND il.id IS NULL
       `,
     );
-    const orphanCount = Number(orphanRows[0]?.orphan_count ?? 0);
-    if (orphanCount > 0) {
-      this.logger.warn(
-        `getTaxSummary: ${orphanCount} purchase_order(s) in store_id=${storeId} ` +
-          `period ${startDate.toISOString()}..${endDate.toISOString()} reference a ` +
-          `deleted inventory_location. Their tax rows are EXCLUDED from the ` +
-          `aggregate (inner join), so the operational estimate may be incomplete. ` +
-          `See QUI-630 follow-up for the FK enforcement fix.`,
-      );
-    }
-
-    const purchaseTaxRows = await rawClient.$queryRaw<Array<{
+    const purchaseTaxRowsRead = rawClient.$queryRaw<Array<{
       tax_type: string;
       deductible_tax: string | number;
     }>>(Prisma.sql`
@@ -472,13 +461,10 @@ export class FinancialAnalyticsService {
       GROUP BY COALESCE(poi.tax_type::text, 'unclassified')
     `);
 
-    const taxableRevenue = Number(revenueRows[0]?.taxable_revenue ?? 0);
-    const exemptRevenue = Number(revenueRows[0]?.exempt_revenue ?? 0);
-
     // Tax refunds remain on the `refunds` table (cross-period subtraction is a
     // known limitation, see ticket defect 5 — handling refund-period match is
     // out of scope for this ticket).
-    const taxRefunds = await this.prisma.refunds.aggregate({
+    const taxRefundsRead = this.prisma.refunds.aggregate({
       where: {
         state: { in: ['completed', 'approved'] },
         created_at: { gte: startDate, lte: endDate },
@@ -487,14 +473,64 @@ export class FinancialAnalyticsService {
         tax_refund: true,
       },
     });
-    const totalTaxRefunded = this.round2(Number(taxRefunds._sum.tax_refund ?? 0));
     // `taxRows` already leaves cancelled lines out, so their refunded tax must
     // not be subtracted again from `net_tax`.
-    const cancelledLineRefunds = await this.aggregateCancelledLineRefunds(
+    const cancelledLineRefundsRead = this.aggregateCancelledLineRefunds(
       storeId,
       startDate,
       endDate,
     );
+
+    // Withholding role/type is sourced from its canonical ledger, not inferred
+    // from tax_type rows on sales or purchase items. This operational report
+    // uses captured created_at; the fiscal declaration owns the final legal
+    // period and eligibility rules.
+    const withholdingGroupsRead = this.prisma.withholding_calculations.groupBy({
+      by: ['role', 'withholding_type'],
+      where: {
+        organization_id: context.organization_id,
+        store_id: context.store_id,
+        accounting_entity_id: accountingEntityId,
+        created_at: { gte: startDate, lte: endDate },
+      },
+      _sum: { withholding_amount: true },
+    });
+
+    // QUI-1396: none of these reads needs another's result, so they go together
+    // instead of one after the other.
+    const [
+      taxRows,
+      revenueRows,
+      orphanRows,
+      purchaseTaxRows,
+      taxRefunds,
+      cancelledLineRefunds,
+      withholdingGroups,
+    ] = await Promise.all([
+      taxRowsRead,
+      revenueRowsRead,
+      orphanRowsRead,
+      purchaseTaxRowsRead,
+      taxRefundsRead,
+      cancelledLineRefundsRead,
+      withholdingGroupsRead,
+    ]);
+
+    const orphanCount = Number(orphanRows[0]?.orphan_count ?? 0);
+    if (orphanCount > 0) {
+      this.logger.warn(
+        `getTaxSummary: ${orphanCount} purchase_order(s) in store_id=${storeId} ` +
+          `period ${startDate.toISOString()}..${endDate.toISOString()} reference a ` +
+          `deleted inventory_location. Their tax rows are EXCLUDED from the ` +
+          `aggregate (inner join), so the operational estimate may be incomplete. ` +
+          `See QUI-630 follow-up for the FK enforcement fix.`,
+      );
+    }
+
+    const taxableRevenue = Number(revenueRows[0]?.taxable_revenue ?? 0);
+    const exemptRevenue = Number(revenueRows[0]?.exempt_revenue ?? 0);
+
+    const totalTaxRefunded = this.round2(Number(taxRefunds._sum.tax_refund ?? 0));
 
     // DATA-CELL-2: round each breakdown row FIRST, then derive the collected
     // total from the SUM of those rounded rows. Previously the total accumulated
@@ -530,20 +566,6 @@ export class FinancialAnalyticsService {
         .filter((r) => r.tax_type === 'iva')
         .reduce((sum, r) => sum + Number(r.deductible_tax ?? 0), 0),
     );
-    // Withholding role/type is sourced from its canonical ledger, not inferred
-    // from tax_type rows on sales or purchase items. This operational report
-    // uses captured created_at; the fiscal declaration owns the final legal
-    // period and eligibility rules.
-    const withholdingGroups = await this.prisma.withholding_calculations.groupBy({
-      by: ['role', 'withholding_type'],
-      where: {
-        organization_id: context.organization_id,
-        store_id: context.store_id,
-        accounting_entity_id: accountingEntityId,
-        created_at: { gte: startDate, lte: endDate },
-      },
-      _sum: { withholding_amount: true },
-    });
     const sumWithholdingRole = (role: 'practiced' | 'suffered') =>
       this.round2(
         withholdingGroups
@@ -810,16 +832,14 @@ export class FinancialAnalyticsService {
     const page = query.page || 1;
     const limit = query.limit || 20;
 
-    // Count total sessions
-    const totalCount = await this.prisma.cash_register_sessions.count({
-      where: {
-        opened_at: { gte: startDate, lte: endDate },
-      },
-    });
-
     // QUI-543: select the SAME payload as the XLSX export so the screen maps
     // through the shared canonical mapper (pantalla == archivo).
-    const [sessions, totals] = await Promise.all([
+    const [totalCount, sessions, totals] = await Promise.all([
+      this.prisma.cash_register_sessions.count({
+        where: {
+          opened_at: { gte: startDate, lte: endDate },
+        },
+      }),
       this.prisma.cash_register_sessions.findMany({
         where: {
           opened_at: { gte: startDate, lte: endDate },
@@ -1017,8 +1037,8 @@ export class FinancialAnalyticsService {
    * `parseDateRange(query, tz)`, so the day boundaries are the store's local
    * calendar days; these are INSTANT columns, so no naive-space conversion.
    *
-   * `startDate = null` removes the lower bound and yields the ACCUMULATED cash
-   * position up to `endDate` (used by the Balance sub-label).
+   * The ACCUMULATED cash position (Balance sub-label) has its own light read:
+   * {@link aggregateAccumulatedCashIncome}.
    *
    * Payment states come from {@link CASH_INCOME_PAYMENT_STATES} and deliberately
    * include `refunded` / `partially_refunded`: production already holds 218
@@ -1049,7 +1069,7 @@ export class FinancialAnalyticsService {
    */
   private async aggregateCashIncome(
     storeId: number,
-    startDate: Date | null,
+    startDate: Date,
     endDate: Date,
   ): Promise<{
     income: number;
@@ -1061,9 +1081,6 @@ export class FinancialAnalyticsService {
     const paymentStates = sqlStateList([...CASH_INCOME_PAYMENT_STATES]);
     const taxTypes = sqlStateList([...PASSTHROUGH_TAX_TYPES]);
     const refundStates = sqlStateList([...REFUND_CASH_OUT_STATES]);
-    const lowerBound = startDate
-      ? Prisma.sql`AND COALESCE(p.paid_at, p.created_at) >= ${startDate}`
-      : Prisma.empty;
 
     const rows = await (this.prisma.withoutScope() as any).$queryRaw<
       Array<{
@@ -1095,7 +1112,7 @@ export class FinancialAnalyticsService {
         ) sp
         WHERE o.store_id = ${storeId}
           AND p.state IN (${paymentStates})
-          ${lowerBound}
+          AND COALESCE(p.paid_at, p.created_at) >= ${startDate}
           AND COALESCE(p.paid_at, p.created_at) <= ${endDate}
         GROUP BY p.order_id
       ),
@@ -1199,69 +1216,88 @@ export class FinancialAnalyticsService {
    * no `refunds` row ({@link SURPLUS_RETURNED_ROWS_SQL}). It was never part of a
    * sale, so it adds to `amount` only: no tax, no freight.
    *
-   * `startDate = null` removes the lower bound (accumulated position).
+   * QUI-1396 — the three windows of the panel (current, previous and accumulated
+   * up to `endDate`) come out of ONE read: the accumulated one contains the
+   * other two, so reading them apart walked the same payments three times.
    */
-  private async aggregateRefundCashOut(
+  private async aggregateRefundCashOutWindows(
     storeId: number,
-    startDate: Date | null,
-    endDate: Date,
+    current: { startDate: Date; endDate: Date },
+    previous: { startDate: Date; endDate: Date },
   ): Promise<{
-    amount: number;
-    subtotal: number;
-    tax: number;
-    shipping: number;
-    count: number;
+    current: { amount: number; tax: number; count: number };
+    previous: { amount: number; tax: number };
+    accumulated: { amount: number };
   }> {
     const states = sqlStateList([...REFUND_CASH_OUT_STATES]);
-    const lowerBound = startDate
-      ? Prisma.sql`AND COALESCE(r.processed_at, r.requested_at, r.created_at) >= ${startDate}`
-      : Prisma.empty;
-    const surplusLowerBound = startDate
-      ? Prisma.sql`AND surplus.returned_at >= ${startDate}`
-      : Prisma.empty;
+    const inCurrent = Prisma.sql`FILTER (WHERE cash_out.at >= ${current.startDate} AND cash_out.at <= ${current.endDate})`;
+    const inPrevious = Prisma.sql`FILTER (WHERE cash_out.at >= ${previous.startDate} AND cash_out.at <= ${previous.endDate})`;
 
     const rows = await (this.prisma.withoutScope() as any).$queryRaw<
-      Array<{
-        amount: unknown;
-        subtotal_refund: unknown;
-        tax_refund: unknown;
-        shipping_refund: unknown;
-        refund_count: unknown;
-      }>
+      Array<Record<string, unknown>>
     >`
       SELECT
-        COALESCE(SUM(cash_out.amount), 0) AS amount,
-        COALESCE(SUM(cash_out.subtotal_refund), 0) AS subtotal_refund,
-        COALESCE(SUM(cash_out.tax_refund), 0) AS tax_refund,
-        COALESCE(SUM(cash_out.shipping_refund), 0) AS shipping_refund,
-        COUNT(*) AS refund_count
+        COALESCE(SUM(cash_out.amount) ${inCurrent}, 0) AS amount,
+        COALESCE(SUM(cash_out.tax_refund) ${inCurrent}, 0) AS tax_refund,
+        COUNT(*) ${inCurrent} AS refund_count,
+        COALESCE(SUM(cash_out.amount) ${inPrevious}, 0) AS previous_amount,
+        COALESCE(SUM(cash_out.tax_refund) ${inPrevious}, 0) AS previous_tax_refund,
+        COALESCE(SUM(cash_out.amount), 0) AS accumulated_amount
       FROM (
-        SELECT r.amount, r.subtotal_refund, r.tax_refund, r.shipping_refund
+        SELECT r.amount, r.tax_refund,
+          COALESCE(r.processed_at, r.requested_at, r.created_at) AS at
         FROM refunds r
         INNER JOIN orders o ON o.id = r.order_id
         WHERE o.store_id = ${storeId}
           AND r.state IN (${states})
-          ${lowerBound}
-          AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}
+          AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${current.endDate}
         UNION ALL
-        SELECT surplus.amount, 0, 0, 0
+        SELECT surplus.amount, 0, surplus.returned_at
         FROM payments p
         INNER JOIN orders o ON o.id = p.order_id
         CROSS JOIN LATERAL ${SURPLUS_RETURNED_ROWS_SQL} surplus
         WHERE o.store_id = ${storeId}
-          ${surplusLowerBound}
-          AND surplus.returned_at <= ${endDate}
+          AND surplus.returned_at <= ${current.endDate}
       ) cash_out
     `;
 
-    const row = rows[0];
+    const value = (key: string) => Number(rows[0]?.[key] ?? 0);
     return {
-      amount: Number(row?.amount ?? 0),
-      subtotal: Number(row?.subtotal_refund ?? 0),
-      tax: Number(row?.tax_refund ?? 0),
-      shipping: Number(row?.shipping_refund ?? 0),
-      count: Number(row?.refund_count ?? 0),
+      current: {
+        amount: value('amount'),
+        tax: value('tax_refund'),
+        count: value('refund_count'),
+      },
+      previous: {
+        amount: value('previous_amount'),
+        tax: value('previous_tax_refund'),
+      },
+      accumulated: { amount: value('accumulated_amount') },
     };
+  }
+
+  /**
+   * QUI-1396 — `income` of {@link aggregateCashIncome} with no lower bound, for
+   * the accumulated balance. That balance only uses the money that came in, so
+   * the tax and cost of every sale in the store's history are not computed.
+   * Same rows and same formula: `SUM(amount + withheld_amount)`.
+   */
+  private async aggregateAccumulatedCashIncome(
+    storeId: number,
+    endDate: Date,
+  ): Promise<number> {
+    const paymentStates = sqlStateList([...CASH_INCOME_PAYMENT_STATES]);
+    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<{ accumulated_income: unknown }>
+    >`
+      SELECT COALESCE(SUM(p.amount + p.withheld_amount), 0) AS accumulated_income
+      FROM payments p
+      INNER JOIN orders o ON o.id = p.order_id
+      WHERE o.store_id = ${storeId}
+        AND p.state IN (${paymentStates})
+        AND COALESCE(p.paid_at, p.created_at) <= ${endDate}
+    `;
+    return Number(rows[0]?.accumulated_income ?? 0);
   }
 
   /**
@@ -1624,6 +1660,10 @@ export class FinancialAnalyticsService {
       restockedCogs,
       cancelledLineRefunds,
       previousCancelledLineRefunds,
+      cashCurrent,
+      cashPrevious,
+      cashIncomeAccumulated,
+      refundCash,
     ] = await Promise.all([
       this.aggregateRevenueOrders(startDate, endDate),
       this.aggregateCogs(storeId, startDate, endDate),
@@ -1675,6 +1715,19 @@ export class FinancialAnalyticsService {
         previousStartDate,
         previousEndDate,
       ),
+      // QUI-1396: the cash reads over payments are the slow ones, so they start
+      // together with the accrual block instead of waiting for it. The quick
+      // cash reads stay below: all at once would take the whole pool (20).
+      this.aggregateCashIncome(storeId, startDate, endDate),
+      this.aggregateCashIncome(storeId, previousStartDate, previousEndDate),
+      // Accumulated position: same series, no lower bound, so the sub-label can
+      // never disagree with the daily figure by construction.
+      this.aggregateAccumulatedCashIncome(storeId, endDate),
+      this.aggregateRefundCashOutWindows(
+        storeId,
+        { startDate, endDate },
+        { startDate: previousStartDate, endDate: previousEndDate },
+      ),
     ]);
 
     // ── CASH BASIS ────────────────────────────────────────────────────────────
@@ -1684,30 +1737,16 @@ export class FinancialAnalyticsService {
     // basis. Every window below is the store's local calendar day
     // (`parseDateRange(query, tz)`) applied to INSTANT columns.
     const [
-      cashCurrent,
-      refundCashCurrent,
       pendingRefunds,
       expenseCashCurrent,
-      cashPrevious,
-      refundCashPrevious,
       expenseCashPrevious,
-      cashAccumulated,
-      refundCashAccumulated,
       expenseCashAccumulated,
       restockedCogsCash,
       previousRestockedCogsCash,
     ] = await Promise.all([
-      this.aggregateCashIncome(storeId, startDate, endDate),
-      this.aggregateRefundCashOut(storeId, startDate, endDate),
       this.aggregatePendingRefunds(storeId, startDate, endDate),
       this.aggregateExpenseCashOut(startDate, endDate),
-      this.aggregateCashIncome(storeId, previousStartDate, previousEndDate),
-      this.aggregateRefundCashOut(storeId, previousStartDate, previousEndDate),
       this.aggregateExpenseCashOut(previousStartDate, previousEndDate),
-      // Accumulated position: same series, no lower bound, so the sub-label can
-      // never disagree with the daily figure by construction.
-      this.aggregateCashIncome(storeId, null, endDate),
-      this.aggregateRefundCashOut(storeId, null, endDate),
       this.aggregateExpenseCashOut(null, endDate),
       this.aggregateRestockedCogs(storeId, startDate, endDate, 'cash'),
       this.aggregateRestockedCogs(
@@ -1717,6 +1756,12 @@ export class FinancialAnalyticsService {
         'cash',
       ),
     ]);
+
+    const {
+      current: refundCashCurrent,
+      previous: refundCashPrevious,
+      accumulated: refundCashAccumulated,
+    } = refundCash;
 
     // INGRESOS — every peso that came in during the day, GROSS. Includes
     // instalments collected today against older credit sales, and excludes
@@ -1746,7 +1791,7 @@ export class FinancialAnalyticsService {
     const cashBalance =
       cashIncome - refundCashCurrent.amount - expenseCashCurrent;
     const cashBalanceAccumulated =
-      cashAccumulated.income -
+      cashIncomeAccumulated -
       refundCashAccumulated.amount -
       expenseCashAccumulated;
 

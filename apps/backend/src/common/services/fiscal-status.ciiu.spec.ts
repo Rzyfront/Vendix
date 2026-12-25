@@ -31,12 +31,6 @@ describe('FiscalStatusService — precarga del CIIU con la regla única (r1 H6)'
       stores: {
         findUnique: jest.fn().mockResolvedValue({ ciiu_code: column }),
       },
-      organization_settings: {
-        findUnique: jest.fn().mockResolvedValue({ settings }),
-      },
-      store_settings: {
-        findUnique: jest.fn().mockResolvedValue({ settings }),
-      },
       dian_configurations: { findFirst: jest.fn().mockResolvedValue(null) },
       addresses: { findFirst: jest.fn().mockResolvedValue(null) },
     };
@@ -51,6 +45,7 @@ describe('FiscalStatusService — precarga del CIIU con la regla única (r1 H6)'
       1,
       scope === 'STORE' ? 2 : null,
       scope,
+      settings,
     );
     return result.prefill?.ciiu;
   };

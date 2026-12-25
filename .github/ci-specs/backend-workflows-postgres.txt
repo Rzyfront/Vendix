@@ -1,0 +1,25 @@
+# «Backend Workflows Postgres», segundo paso: pruebas contra la base real, una por una y cada una con la base limpia.
+# Solo *postgres.integration.spec.ts: usan la misma base y no pueden ir en paralelo.
+# Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/common/public-images/unsaved-images.postgres.integration.spec.ts
+src/common/services/operating-scope-migration.postgres.integration.spec.ts
+src/domains/auth/strategies/jwt.strategy.postgres.integration.spec.ts
+src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
+src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
+src/domains/store/attendance/attendance.postgres.integration.spec.ts
+src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
+src/domains/store/dispatch-routes/route-flow/detailed-close.postgres.integration.spec.ts
+src/domains/store/dispatch-routes/route-flow/quick-close.postgres.integration.spec.ts
+src/domains/store/dispatch-routes/undelivered-returns/undelivered-returns.postgres.integration.spec.ts
+src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
+src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
+src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
+src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
+src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
+src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+src/domains/store/tables/tables-order.postgres.integration.spec.ts
+src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
+src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
+src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts
+src/vendix-whatsapp/vendix-whatsapp.postgres.integration.spec.ts

@@ -65,6 +65,7 @@ describe('PromotionEngineService - quoteDiscounts', () => {
       findMany: jest.Mock;
     };
     products: { findMany: jest.Mock };
+    promotion_products?: { findMany: jest.Mock };
   };
 
   const REFERENCE_NOW = new Date('2026-06-01T12:00:00Z');
@@ -1335,6 +1336,39 @@ describe('PromotionEngineService - quoteDiscounts', () => {
       expect(map.get(11)!.max_discount_amount).toBeNull();
       expect(map.get(11)!.min_purchase_amount).toBeNull();
       expect(map.get(11)!.promotional_price).toBe(25000);
+    });
+  });
+
+  // QUI-1396: el listado pide las promociones mientras arma la página.
+  describe('promociones ya leídas (loadActiveAutoPromotions)', () => {
+    it('da lo mismo que leerlas adentro y solo busca los enlaces de esos productos', async () => {
+      const promo = buildPromotion({
+        id: 401,
+        scope: 'product',
+        type: 'percentage',
+        value: 10,
+        promotion_products: [{ product_id: 10 }],
+      });
+      const products = [
+        { product_id: 10, unit_price: 30000, category_ids: [] },
+        { product_id: 11, unit_price: 30000, category_ids: [] },
+      ];
+      prisma.promotions.findMany.mockResolvedValue([promo]);
+      const direct = await service.findActiveAutoPromotionsForProducts(products, REFERENCE_NOW);
+
+      prisma.promotions.findMany.mockResolvedValue([{ ...promo, promotion_products: undefined }]);
+      prisma.promotion_products = {
+        findMany: jest.fn().mockResolvedValue([{ promotion_id: 401, product_id: 10 }]),
+      };
+      const loaded = await service.loadActiveAutoPromotions(REFERENCE_NOW, 'America/Bogota');
+      const result = await service.findActiveAutoPromotionsForProducts(products, REFERENCE_NOW, loaded);
+
+      expect(direct.size).toBe(1);
+      expect(result).toEqual(direct);
+      expect(prisma.promotion_products!.findMany.mock.calls[0][0].where).toEqual({
+        promotion_id: { in: [401] },
+        product_id: { in: [10, 11] },
+      });
     });
   });
 

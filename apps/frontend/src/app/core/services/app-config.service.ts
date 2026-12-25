@@ -27,6 +27,7 @@ import { ThemeService } from './theme.service';
 import {
   getPanelSessionEnvironment,
   hasStoredAuthState,
+  hasStoredHomeScreen,
   isPanelAppType,
 } from '../utils/panel-session.util';
 import { takeDomainPreload } from '../utils/domain-preload.util';
@@ -177,10 +178,11 @@ export class AppConfigService {
   /**
    * Get the dashboard path for a given environment
    */
-  private getDashboardPathForEnvironment(env: AppType): string {
+  private getDashboardPathForEnvironment(env: AppType): string | (() => string) {
     switch (env) {
       case AppType.STORE_ADMIN:
-        return '/admin/dashboard';
+        // QUI-1395: `/admin` abre la pantalla de inicio elegida; sin elegir, como siempre.
+        return () => (hasStoredHomeScreen() ? '/admin' : '/admin/dashboard');
       case AppType.ORG_ADMIN:
         return '/admin/dashboard';
       case AppType.VENDIX_ADMIN:

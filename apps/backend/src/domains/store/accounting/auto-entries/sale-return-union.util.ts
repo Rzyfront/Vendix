@@ -20,6 +20,13 @@ export interface ReturnDocumentLine {
    * about. It only shares value with those the person said the note includes.
    */
   separate?: boolean;
+  /**
+   * Refunds only (QUI-1383): how many of `units` had come back with a delivery
+   * route; the customer had the rest. `undefined` = nobody said it.
+   */
+  route_units?: number;
+  /** Notes of a route return only: value of one unit. */
+  unit_cents?: number;
   cents: bigint;
   components?: ValueComponents;
 }
@@ -36,6 +43,8 @@ export interface ReturnDocument {
    * another return. A refund that is not here was never asked about.
    */
   refund_answers?: ReadonlyMap<number, boolean>;
+  /** Credit notes only: it documents what came back with a delivery route. */
+  is_route_return?: boolean;
   /** Empty = the document does not say which products came back. */
   lines: readonly ReturnDocumentLine[];
   /** Only read when the document has no lines. */
@@ -73,6 +82,8 @@ interface Pool {
   components: ValueComponents;
   /** See `ReturnDocumentLine.separate`. */
   separate?: boolean;
+  /** Its refund lines say how many units came back with the route. */
+  told_route?: boolean;
 }
 
 function drain(pool: Pool, cents: bigint, taken: ValueComponents): void {
@@ -87,8 +98,8 @@ function drain(pool: Pool, cents: bigint, taken: ValueComponents): void {
  * Takes the same value out of two documents. The one that runs out says what
  * the value is made of: all it had left is shared.
  */
-function share(a: Pool, b: Pool, shared: Pool): bigint {
-  const cents = min(a.cents, b.cents);
+function share(a: Pool, b: Pool, shared: Pool, limit = a.cents): bigint {
+  const cents = min(limit, min(a.cents, b.cents));
   if (cents <= 0n) return 0n;
   const source = [a.cents === cents ? a : b, a, b].find((pool) => pool.components.size);
   const taken = scaleComponents(source?.components ?? new Map(), cents);
@@ -120,17 +131,94 @@ function shareProducts(
   b: OpenDocument,
   shared: Pool,
   told = true,
+  is_route_note = false,
 ): void {
   for (const [key, line] of a.lines) {
     const other = b.lines.get(key);
     if (!other || (!told && (line.separate || other.separate))) continue;
+    // What came back with the route was already shared: the rest is another return.
+    if (!told && is_route_note && line.told_route) continue;
     share(line, other, shared);
   }
 }
 
 /**
+ * QUI-1383 — the note of a route return and the units of a refund that had come
+ * back with that route are the same return, also when the refund brings others
+ * the customer had. Shares that value and returns the documents without it.
+ */
+function shareRouteReturns(
+  notes: readonly ReturnDocument[],
+  refunds: readonly ReturnDocument[],
+  shared: Pool,
+): { notes: readonly ReturnDocument[]; refunds: readonly ReturnDocument[] } {
+  const by_route = (note: ReturnDocument) => !!note.is_route_return && note.refund_id == null;
+  if (
+    !notes.some(by_route) ||
+    !refunds.some((refund) => refund.lines.some((line) => line.route_units !== undefined))
+  ) {
+    return { notes, refunds };
+  }
+  const keyOf = productKeyResolver([...notes, ...refunds]);
+  const open = (doc: ReturnDocument) => {
+    const lines = doc.lines.filter((line) => line.cents > 0n);
+    const cents = proportional(doc.cents, lines.map((line) => line.cents));
+    return {
+      doc,
+      lines: lines.map((line, index) => ({
+        line,
+        pool: {
+          cents: cents[index],
+          components: scaleComponents(line.components ?? new Map(), cents[index]),
+        } as Pool,
+        /** Value of its route units not shared yet; known with the first note. */
+        route_left: undefined as bigint | undefined,
+      })),
+    };
+  };
+  const byId = (a: ReturnDocument, b: ReturnDocument) => a.id - b.id;
+  const open_notes = [...notes].sort(byId).map(open);
+  const open_refunds = [...refunds].sort(byId).map(open);
+  for (const refund of open_refunds) {
+    for (const target of refund.lines) {
+      const { units, route_units } = target.line;
+      if (units === undefined || route_units === undefined) continue;
+      for (const note of open_notes) {
+        if (!by_route(note.doc) || note.doc.refund_answers?.get(refund.doc.id) === false) continue;
+        for (const source of note.lines) {
+          if (keyOf(source.line) !== keyOf(target.line)) continue;
+          if (target.route_left === undefined) {
+            // The debt the note lowered is not given back, so the route units may be
+            // worth less in the refund: the ones the customer had keep their price.
+            const kept = Math.round((units - route_units) * (source.line.unit_cents ?? 0));
+            const value = target.pool.cents - BigInt(kept);
+            target.route_left = route_units > 0 && value > 0n ? value : 0n;
+          }
+          target.route_left -= share(target.pool, source.pool, shared, target.route_left);
+        }
+      }
+    }
+  }
+  const close = ({ doc, lines }: ReturnType<typeof open>): ReturnDocument =>
+    lines.length
+      ? {
+          ...doc,
+          cents: sum(lines.map(({ pool }) => pool.cents)),
+          lines: lines.map(({ line, pool }) => ({
+            ...line,
+            cents: pool.cents,
+            components: pool.components,
+          })),
+        }
+      : doc;
+  return { notes: open_notes.map(close), refunds: open_refunds.map(close) };
+}
+
+/**
  * Value that the credit notes and the refunds of a sale both take back:
  *
+ *  0. The note of a route return shares what its refunds say came back with the
+ *     route, and nothing else of them (QUI-1383).
  *  1. A note linked to a refund shares value with that refund only.
  *  2. A hand-made note shares the products it has in common with the refunds
  *     the person said it includes, and nothing with those said to be another
@@ -144,10 +232,11 @@ function shareProducts(
  *     that a sale is never reversed twice.
  */
 export function sharedReturnValue(
-  notes: readonly ReturnDocument[],
-  refunds: readonly ReturnDocument[],
+  all_notes: readonly ReturnDocument[],
+  all_refunds: readonly ReturnDocument[],
 ): Pool {
   const shared: Pool = { cents: 0n, components: new Map() };
+  const { notes, refunds } = shareRouteReturns(all_notes, all_refunds, shared);
   const open = (doc: ReturnDocument, keyOf: (line: ReturnDocumentLine) => string) => ({
     rest: {
       cents: doc.cents,
@@ -177,7 +266,12 @@ export function sharedReturnValue(
   const openAll = (docs: readonly ReturnDocument[]) =>
     [...docs]
       .sort((a, b) => a.id - b.id)
-      .map((doc) => ({ id: doc.id, answers: doc.refund_answers, open: open(doc, keyOf) }));
+      .map((doc) => ({
+        id: doc.id,
+        answers: doc.refund_answers,
+        by_route: !!doc.is_route_return,
+        open: open(doc, keyOf),
+      }));
   const open_notes = openAll(free_notes);
   const open_refunds = openAll(free_refunds);
   // What the person said goes first; then what nobody was asked about.
@@ -189,7 +283,7 @@ export function sharedReturnValue(
     ),
   );
   for (const { refund, note, told } of pairs) {
-    shareProducts(refund.open, note.open, shared, told);
+    shareProducts(refund.open, note.open, shared, told, note.by_route);
   }
   const rests = new Map(
     [...open_notes, ...open_refunds].map((doc) => [doc, remainder(doc.open)]),
@@ -539,6 +633,7 @@ function linesByProduct(
     const pool: Pool = result.get(key) ?? { cents: 0n, components: new Map() };
     pool.cents += cents[index];
     if (line.separate) pool.separate = true;
+    if (line.route_units !== undefined) pool.told_route = true;
     addComponents(
       pool.components,
       scaleComponents(line.components ?? new Map(), cents[index]),

@@ -33,6 +33,16 @@ export function hasStoredAuthState(): boolean {
   }
 }
 
+/** QUI-1395: la persona eligió con qué pantalla de la tienda abre Vendix. */
+export function hasStoredHomeScreen(): boolean {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('vendix_auth_state') ?? 'null');
+    return !!parsed?.user_settings?.config?.start_menu?.STORE_ADMIN?.home;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Entorno del último login. Tras un cierre de sesión reciente (< 30 s) lo
  * descarta y limpia la marca; repetir la llamada da el mismo resultado.

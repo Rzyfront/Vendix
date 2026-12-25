@@ -168,7 +168,7 @@
             }
             @if (canDeliverItem(item)) {
               <div class="mt-2">
-                <app-button class="w-full" variant="success" size="md" [fullWidth]="true" [customClasses]="deliveryButtonClasses" (clicked)="onDeliverItem(item)" [disabled]="isMutating()" data-testid="kds-detail-item-deliver">
+                <app-button class="w-full" variant="success" size="md" [fullWidth]="true" [customClasses]="deliveryButtonClasses" (clicked)="onDeliverItem(item)" [disabled]="isItemBusy(item)" data-testid="kds-detail-item-deliver">
                   <app-icon slot="icon" name="package-check" [size]="18" />
                   Entregar
                 </app-button>

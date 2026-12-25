@@ -1,7 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, defer, of, throwError } from 'rxjs';
-import { catchError, map, switchMap, tap } from 'rxjs/operators';
+import { catchError, finalize, map, shareReplay, switchMap, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import {
   parseApiError,
@@ -19,6 +19,7 @@ import {
   TableZoneOrder,
   CreateTableDto,
   UpdateTableDto,
+  TablePosition,
   TableQuery,
   OpenTableSessionDto,
   AddItemsToTableSessionDto,
@@ -102,6 +103,18 @@ interface PaginatedApiResponse<T> {
   };
 }
 
+/** Tope de mesas por lectura parcial del plano (mismo del backend). */
+export const FLOOR_MAP_PARTIAL_MAX = 100;
+
+/** Acercamiento y posición del plano, con el tamaño en que se veían. */
+export interface FloorViewSnapshot {
+  zoom: number;
+  panX: number;
+  panY: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Store-scoped HTTP service for the Tables + Table Sessions + Split
  * domain (Restaurant Suite — Fase E). One service for the three
@@ -118,12 +131,23 @@ export class TablesService {
    * Auto-refreshed whenever getFloorMap() resolves (manual load, polling fallback, or SSE push).
    */
   readonly floorTables = signal<Table[]>([]);
+  /** Lectura completa del plano en curso (para compartirla). */
+  private fullFloorRead: Observable<Table[]> | null = null;
+  private floorReadsInFlight = 0;
   /**
-   * Lecturas del plano: número de la última pedida y de la que está en
-   * `floorTables`. Dicen si el plano a la vista es anterior a un aviso en vivo.
+   * Cada lectura del plano lleva un número, en el orden en que salieron: la
+   * última pedida, la completa que está a la vista y la de cada mesa releída
+   * aparte. Dicen si lo que se ve es anterior a un aviso en vivo.
    */
   private floorReads = 0;
-  readonly shownFloorRead = signal(0);
+  private readonly shownFloorRead = signal(0);
+  private readonly shownRowReads = signal<ReadonlyMap<number, number>>(new Map());
+
+  /**
+   * QUI-1389 — dónde estaba el plano al salir a «Ver orden» o a revisar un pago.
+   * Lo usa una sola vez el siguiente plano que se monte.
+   */
+  floorViewToRestore: FloorViewSnapshot | null = null;
 
   // ─── Tables ────────────────────────────────────────────────────────
 
@@ -144,22 +168,102 @@ export class TablesService {
       .pipe(catchError(this.handleError));
   }
 
-  getFloorMap(): Observable<Table[]> {
+  /**
+   * Plano de mesas. Con `tableIds` (hasta `FLOOR_MAP_PARTIAL_MAX`) relee solo
+   * esas y las cambia en `floorTables`; las demás quedan como están. `shared`
+   * aprovecha una lectura completa ya en curso: solo para la carga inicial,
+   * nunca después de guardar un cambio.
+   */
+  getFloorMap(
+    tableIds?: readonly number[] | null,
+    { shared = false }: { shared?: boolean } = {},
+  ): Observable<Table[]> {
+    if (tableIds?.length) return this.readFloor(tableIds);
+    if (shared && this.fullFloorRead) return this.fullFloorRead;
+    const read: Observable<Table[]> = this.readFloor().pipe(
+      finalize(() => {
+        if (this.fullFloorRead === read) this.fullFloorRead = null;
+      }),
+      shareReplay({ bufferSize: 1, refCount: true }),
+    );
+    return defer(() => {
+      this.fullFloorRead = read;
+      return read;
+    });
+  }
+
+  /** ¿Hay una lectura del plano sin responder? */
+  isReadingFloor(): boolean {
+    return this.floorReadsInFlight > 0;
+  }
+
+  private readFloor(tableIds?: readonly number[]): Observable<Table[]> {
     return defer(() => {
       const read = ++this.floorReads;
-      return this.http.get<ApiResponse<Table[]>>(`${this.apiUrl}/store/tables/floor-map`).pipe(
-        map((res) => res.data ?? []),
-        tap((tables) => {
-          this.floorTables.set(tables);
-          this.shownFloorRead.set(read);
-        }),
-      );
-    }).pipe(catchError(this.handleError));
+      this.floorReadsInFlight += 1;
+      return this.http
+        .get<ApiResponse<Table[]>>(`${this.apiUrl}/store/tables/floor-map`, {
+          params: tableIds
+            ? new HttpParams().set('table_ids', tableIds.join(','))
+            : undefined,
+        })
+        .pipe(
+          map((res) => res.data ?? []),
+          tap((rows) =>
+            tableIds
+              ? this.applyFloorRows(tableIds, rows, read)
+              : this.applyFloor(rows, read),
+          ),
+          catchError(this.handleError),
+          finalize(() => (this.floorReadsInFlight -= 1)),
+        );
+    });
+  }
+
+  /**
+   * Las respuestas pueden llegar en desorden: una lectura que salió antes nunca
+   * pisa lo que ya trajo una que salió después.
+   */
+  private applyFloor(rows: Table[], read: number): void {
+    if (read < this.shownFloorRead()) return;
+    const rowReads = this.shownRowReads();
+    const current = new Map(this.floorTables().map((t) => [t.id, t]));
+    this.floorTables.set(
+      rows.flatMap((row) =>
+        (rowReads.get(row.id) ?? 0) > read ? (current.get(row.id) ?? []) : row,
+      ),
+    );
+    this.shownFloorRead.set(read);
+  }
+
+  private applyFloorRows(
+    tableIds: readonly number[],
+    rows: Table[],
+    read: number,
+  ): void {
+    if (read < this.shownFloorRead()) return;
+    const rowReads = new Map(this.shownRowReads());
+    const fresh = tableIds.filter((id) => (rowReads.get(id) ?? 0) < read);
+    for (const id of fresh) rowReads.set(id, read);
+    const asked = new Set(fresh);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    this.floorTables.update((tables) =>
+      // Pedida y sin respuesta: la mesa ya no existe.
+      tables.flatMap((t) => (asked.has(t.id) ? (byId.get(t.id) ?? []) : t)),
+    );
+    this.shownRowReads.set(rowReads);
   }
 
   /** Número de la última lectura del plano que se pidió. */
   lastFloorRead(): number {
     return this.floorReads;
+  }
+
+  /** Número de la lectura que trajo la cuenta tal como se ve en el plano. */
+  shownReadOfSession(sessionId: number): number {
+    const table = this.floorTables().find((t) => t.active_session?.id === sessionId);
+    const row = table ? (this.shownRowReads().get(table.id) ?? 0) : 0;
+    return Math.max(this.shownFloorRead(), row);
   }
 
   getById(id: number): Observable<Table> {
@@ -234,6 +338,19 @@ export class TablesService {
   update(id: number, dto: UpdateTableDto): Observable<Table> {
     return this.http
       .patch<ApiResponse<Table>>(`${this.apiUrl}/store/tables/${id}`, dto)
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1387 — guarda el lugar de varias mesas juntas: todas o ninguna. */
+  updatePositions(positions: TablePosition[]): Observable<{ count: number }> {
+    return this.http
+      .patch<ApiResponse<{ count: number }>>(
+        `${this.apiUrl}/store/tables/positions`,
+        { positions },
+      )
       .pipe(
         map((res) => res.data),
         catchError(this.handleError),

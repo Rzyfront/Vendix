@@ -87,6 +87,7 @@ import {
   resolveOrganizationTimezone,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import { startRead } from '../../../../common/utils/start-read.util';
 import { colombiaToday } from '../../../../common/services/official-fiscal-resolver';
 import { resolveInvoiceControl } from '../../../../common/helpers/invoice-control.helper';
 // `Strict`, no la tolerante: acá el valor viaja a la DIAN y un `EA` de relleno
@@ -2048,9 +2049,25 @@ export class InvoiceFlowService {
   }
 
   async validate(id: number) {
-    const target = await this.getInvoice(id);
+    // Solo para decidir el camino: el documento completo se lee dentro de cada
+    // pasada, con la orden ya bloqueada.
+    const target = await this.prisma.invoices.findFirst({
+      where: { id },
+      select: {
+        status: true,
+        order_id: true,
+        store_id: true,
+        invoice_type: true,
+        financial_account_id: true,
+      },
+    });
+    if (!target) throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
     this.validateTransition(target.status, 'validated');
-    if (!billsOrderLines(target)) return this.validateDraft(id, target);
+    if (!billsOrderLines(target)) {
+      const invoice = await this.getInvoice(id);
+      this.validateTransition(invoice.status, 'validated');
+      return this.validateDraft(id, invoice);
+    }
 
     // QUI-1261 — the refund locks the order row first, and so does this: the
     // second to arrive re-reads the state the first one left. A draft without a
@@ -2093,15 +2110,26 @@ export class InvoiceFlowService {
           await tx.$queryRaw`SELECT id FROM orders WHERE id = ${target.order_id} AND store_id = ${target.store_id} FOR UPDATE`;
           const invoice = await this.getInvoice(id);
           this.validateTransition(invoice.status, 'validated');
-          await this.assertDraftNumberable(id, invoice);
-          // Last gate before a consecutive is spent.
-          await assertDraftLinesStillSold(tx, {
-            id,
-            order_id: Number(invoice.order_id),
-            invoice_items: invoice.invoice_items,
-          });
+          // Ya numerado, esta pasada termina en la prevalidación: sus lecturas
+          // arrancan con las de las compuertas y se juzgan después de ellas.
+          const prevalidation = invoice.invoice_number
+            ? startRead(() => this.runFiscalDocumentPrevalidation(invoice))
+            : undefined;
+          // Las dos se esperan SIEMPRE antes de lanzar: la segunda lee por `tx`
+          // y no puede quedar en vuelo mientras la transacción se deshace.
+          const [gates, still_sold] = await Promise.allSettled([
+            this.assertDraftNumberable(id, invoice),
+            // Last gate before a consecutive is spent.
+            assertDraftLinesStillSold(tx, {
+              id,
+              order_id: Number(invoice.order_id),
+              invoice_items: invoice.invoice_items,
+            }),
+          ]);
+          if (gates.status === 'rejected') throw gates.reason;
+          if (still_sold.status === 'rejected') throw still_sold.reason;
           if (invoice.invoice_number) {
-            return this.markDraftValidated(id, invoice, tx);
+            return this.markDraftValidated(id, invoice, tx, prevalidation);
           }
           // The generator commits the consecutive on its own connection and
           // never writes `orders` nor `invoices`.
@@ -2161,6 +2189,16 @@ export class InvoiceFlowService {
     id: number,
     invoice: Awaited<ReturnType<InvoiceFlowService['getInvoice']>>,
   ): Promise<void> {
+    // Tres lecturas independientes: arrancan juntas y se juzgan en orden.
+    const order_paid = startRead(() => this.assertOrderPaidForEmission(invoice));
+    const period_open = startRead(() =>
+      this.assertFiscalPeriodOpen(
+        invoice.accounting_entity_id,
+        invoice.issue_date,
+        'validate',
+        Number(invoice.organization_id),
+      ),
+    );
     // QUI-680: `validate()` puede numerar un borrador sin número (más abajo),
     // y un consecutivo gastado no se devuelve. Un borrador creado antes de
     // bajar a un plan sin FE no puede gastarlo: el plan se juzga antes.
@@ -2172,13 +2210,8 @@ export class InvoiceFlowService {
       },
       { document: emissionDocumentFor(invoice.invoice_type) },
     );
-    await this.assertOrderPaidForEmission(invoice);
-    await this.assertFiscalPeriodOpen(
-      invoice.accounting_entity_id,
-      invoice.issue_date,
-      'validate',
-      Number(invoice.organization_id),
-    );
+    await order_paid;
+    await period_open;
 
     if (!invoice.invoice_items || invoice.invoice_items.length === 0) {
       throw new VendixHttpException(
@@ -2303,6 +2336,8 @@ export class InvoiceFlowService {
     id: number,
     invoice: Awaited<ReturnType<InvoiceFlowService['getInvoice']>>,
     order_tx?: Prisma.TransactionClient,
+    /** Prevalidación de ESTE mismo `invoice` ya arrancada por el llamador. */
+    prevalidation?: Promise<FiscalDocumentReport | null>,
   ) {
     // PREVALIDACIÓN FISCAL — la segunda mitad de la misma puerta.
     //
@@ -2315,7 +2350,7 @@ export class InvoiceFlowService {
     // Y va acá y no en `send()` porque después de `send()` el consecutivo ya se
     // gastó: el 14/08/2026 una ClTec de 38 caracteres hizo rechazar una factura
     // real y quemó un consecutivo autorizado que no se recupera.
-    await this.assertFiscalDocumentEmittable(invoice);
+    await this.assertFiscalDocumentEmittable(invoice, { prevalidation });
 
     const updated = invoice.invoice_type === 'credit_note' || invoice.invoice_type === 'debit_note'
       ? await this.creditNoteBalance.reserveValidation(id, INVOICE_INCLUDE)
@@ -2338,8 +2373,13 @@ export class InvoiceFlowService {
    * `validate()`, producido por el mismo validador: una segunda lista de
    * requisitos escrita aparte se desincroniza el primer día.
    */
-  async getEmitReadiness(id: number): Promise<EmitReadinessReport> {
-    const invoice = await this.getInvoice(id);
+  async getEmitReadiness(
+    id: number,
+    /** Lo que ACABA de devolver `validate(id)`, para no leerlo otra vez. */
+    just_validated?: Awaited<ReturnType<InvoiceFlowService['validate']>>,
+  ): Promise<EmitReadinessReport> {
+    const invoice =
+      just_validated?.id === id ? just_validated : await this.getInvoice(id);
     const customer_id: number | null =
       invoice.customer_id != null ? Number(invoice.customer_id) : null;
     // MISMA decoración y MISMO bloque del emisor que `validate-draft`: la
@@ -2348,15 +2388,27 @@ export class InvoiceFlowService {
       this.acquirerIdentity.validate(this.buildAcquirerIdentityInput(invoice)),
       customer_id,
     );
+    // Documento, emisor y saldo se leen a la vez y se juzgan en orden. El
+    // emisor solo se consulta si el tipo se emite a la DIAN, como siempre.
+    const issuer_readiness = this.resolveFiscalDocumentType(invoice)
+      ? startRead(() => this.collectIssuerReadiness(invoice))
+      : undefined;
+    const pending_balance = startRead(() =>
+      this.resolveUnpaidOrderBalance(invoice),
+    );
     const raw_fiscal_document =
       await this.runFiscalDocumentPrevalidation(invoice);
     const fiscal_document = raw_fiscal_document
       ? this.decorateFiscalDocumentReport(raw_fiscal_document)
       : null;
     const issuer = fiscal_document
-      ? await this.collectDraftIssuerFindings(invoice, fiscal_document)
+      ? await this.collectDraftIssuerFindings(
+          invoice,
+          fiscal_document,
+          issuer_readiness,
+        )
       : [];
-    const unpaid_balance = await this.resolveUnpaidOrderBalance(invoice);
+    const unpaid_balance = await pending_balance;
     const findings: EmitReadinessFinding[] = [
       ...identity.findings,
       ...(fiscal_document?.findings ?? []),
@@ -2619,6 +2671,19 @@ export class InvoiceFlowService {
     };
   }
 
+  private async collectIssuerReadiness(
+    invoice: any,
+  ): Promise<EmitReadinessFinding[]> {
+    if (!this.fiscalReadiness || !invoice.accounting_entity_id) return [];
+    return this.fiscalReadiness.collectIssuerReadiness({
+      organization_id: invoice.organization_id,
+      store_id: invoice.store_id ?? null,
+      accounting_entity_id: invoice.accounting_entity_id,
+      configuration_type: this.configurationType(invoice.invoice_type),
+      document_type: invoice.fiscal_document_type,
+    });
+  }
+
   /**
    * BLOQUE DEL EMISOR de `validate-draft`: lo que hoy sólo se descubría en
    * `send()`. Sólo base de datos y configuración local — nada de red.
@@ -2636,20 +2701,12 @@ export class InvoiceFlowService {
   private async collectDraftIssuerFindings(
     invoice: any,
     fiscal_document: { blockers: Array<{ category?: string }> },
+    /** Lectura del emisor ya arrancada por el llamador. */
+    issuer_readiness?: Promise<EmitReadinessFinding[]>,
   ): Promise<EmitReadinessFinding[]> {
-    const out: EmitReadinessFinding[] = [];
-
-    if (this.fiscalReadiness && invoice.accounting_entity_id) {
-      out.push(
-        ...(await this.fiscalReadiness.collectIssuerReadiness({
-          organization_id: invoice.organization_id,
-          store_id: invoice.store_id ?? null,
-          accounting_entity_id: invoice.accounting_entity_id,
-          configuration_type: this.configurationType(invoice.invoice_type),
-          document_type: invoice.fiscal_document_type,
-        })),
-      );
-    }
+    const out: EmitReadinessFinding[] = [
+      ...(await (issuer_readiness ?? this.collectIssuerReadiness(invoice))),
+    ];
 
     if (this.requiresInvoiceControl(invoice.invoice_type)) {
       const control = tryResolveInvoiceControl(
@@ -2775,22 +2832,26 @@ export class InvoiceFlowService {
     const document_type = this.resolveFiscalDocumentType(invoice);
     if (!document_type) return null;
 
+    // Tres lecturas independientes: zona horaria, unidades y ClTec.
+    const pending_unit_codes = startRead(() =>
+      this.resolveLineUnitCodes(invoice.invoice_items || []),
+    );
+    const pending_technical_key = startRead(() =>
+      revealed_technical_key !== undefined
+        ? revealed_technical_key
+        : this.revealResolutionTechnicalKey(invoice.id),
+    );
     const timezone = await this.resolveTimezone(invoice);
     // MISMO resolutor de unidades que `send()`. Si el prevalidador juzgara una
     // unidad distinta de la que se va a emitir, aprobaría documentos que la
     // DIAN rechaza y al revés.
-    const unit_code_by_item = await this.resolveLineUnitCodes(
-      invoice.invoice_items || [],
-    );
+    const unit_code_by_item = await pending_unit_codes;
     // La ClTec ya no viaja en `INVOICE_INCLUDE` (ver `RESOLUTION_PUBLIC_SELECT`).
     // El prevalidador la exige: su regla `technical_key` es la que atrapó la
     // clave de 38 caracteres antes de gastar el consecutivo, y sin cargarla acá
     // esa regla se apagaría en silencio contra un `undefined` — el peor de los
     // desenlaces, porque el documento pasaría la puerta y lo rechazaría la DIAN.
-    const technical_key =
-      revealed_technical_key !== undefined
-        ? revealed_technical_key
-        : await this.revealResolutionTechnicalKey(invoice.id);
+    const technical_key = await pending_technical_key;
 
     return this.fiscalDocument.validate(
       this.buildFiscalDocumentInput(
@@ -2898,12 +2959,12 @@ export class InvoiceFlowService {
        * orden que no podía ejecutar y el documento quedaba varado.
        */
       is_resend?: boolean;
+      /** Informe de este mismo documento ya en curso; sin él se corre acá. */
+      prevalidation?: Promise<FiscalDocumentReport | null>;
     },
   ): Promise<void> {
-    const report = await this.runFiscalDocumentPrevalidation(
-      invoice,
-      options?.signing_date,
-    );
+    const report = await (options?.prevalidation ??
+      this.runFiscalDocumentPrevalidation(invoice, options?.signing_date));
     if (!report) return;
 
     if (!report.emittable) {
@@ -4682,6 +4743,8 @@ export class InvoiceFlowService {
    */
   async send(id: number, options: { duplicate_reissues?: number } = {}) {
     const invoice = await this.getInvoice(id);
+    const is_support_document = this.isSupportDocumentType(invoice.invoice_type);
+
     await assertNoteOriginalHasNoAcceptedRadianEvent(this.prisma, {
       note_type: invoice.invoice_type,
       related_invoice_id: invoice.related_invoice_id,
@@ -4691,7 +4754,17 @@ export class InvoiceFlowService {
     });
     await this.assertInvoicingAreaActive(invoice);
     this.validateTransition(invoice.status, 'sent');
-    await this.assertOrderPaidForEmission(invoice);
+    // Pago y periodo se leen a la vez y se juzgan en el orden de siempre.
+    const order_paid = startRead(() => this.assertOrderPaidForEmission(invoice));
+    const period_open = startRead(() =>
+      this.assertFiscalPeriodOpen(
+        invoice.accounting_entity_id,
+        invoice.issue_date,
+        'send',
+        Number(invoice.organization_id),
+      ),
+    );
+    await order_paid;
 
     // REENVÍO DE UN RECHAZO — `rejected -> sent` es una transición LEGAL en
     // `VALID_TRANSITIONS`, pero legal no es lo mismo que revisada. Hasta acá
@@ -4720,24 +4793,41 @@ export class InvoiceFlowService {
       });
     }
 
-    await this.assertFiscalPeriodOpen(
-      invoice.accounting_entity_id,
-      invoice.issue_date,
-      'send',
-      Number(invoice.organization_id),
-    );
-    if (this.isSupportDocumentType(invoice.invoice_type)) {
+    await period_open;
+    if (is_support_document) {
       this.assertSupportDocumentReady(invoice);
     }
 
-    const timezone = await this.resolveTimezone(invoice);
+    // LECTURAS INDEPENDIENTES DEL ENVÍO. Con las compuertas ya pasadas arrancan
+    // juntas y se esperan abajo, en el punto y el orden donde cada una se juzga:
+    // el documento y el error que gana son los de siempre. Aquí no se escribe ni
+    // se transmite nada; la reserva del envío (`claimSubmission`) sigue siendo
+    // la que decide quién transmite.
+    const pending = {
+      timezone: startRead(() => this.resolveTimezone(invoice)),
+      unit_codes: startRead(() =>
+        this.resolveLineUnitCodes(invoice.invoice_items || []),
+      ),
+      withholding_batches: startRead(() =>
+        this.resolveWithholdingBatches(invoice, is_support_document),
+      ),
+      technical_key: startRead(() => this.revealResolutionTechnicalKey(id)),
+      provider: startRead(() =>
+        this.resolver.resolve({
+          configuration_type: this.configurationType(invoice.invoice_type),
+        }),
+      ),
+      dian_configuration_id: startRead(() =>
+        this.resolveTransmissionConfigId(invoice),
+      ),
+    };
+
+    const timezone = await pending.timezone;
 
     // Unidad real de cada línea: la DIAN valida que la cantidad y su unidad
     // digan lo mismo, y desde que una ferretería factura metros el `EA` fijo
     // declararía "3 unidades" donde se vendieron 3 metros.
-    const unitCodeByItem = await this.resolveLineUnitCodes(
-      invoice.invoice_items || [],
-    );
+    const unitCodeByItem = await pending.unit_codes;
 
     // PUERTA: ninguna línea con producto viaja con una unidad inventada. Se
     // corre en el primer punto posible del envío —antes de resolver AIU,
@@ -4750,8 +4840,6 @@ export class InvoiceFlowService {
     // del histórico y no cuesta ninguna lectura.
     const aiu = await this.resolveAiuEmissionContext(invoice);
 
-    const is_support_document = this.isSupportDocumentType(invoice.invoice_type);
-
     // RETENCIONES — se resuelven ANTES de transmitir porque el
     // `cac:WithholdingTaxTotal` del documento se construye con ellas, y las
     // MISMAS líneas se persisten después de la aceptación. Resolverlas dos veces
@@ -4761,10 +4849,7 @@ export class InvoiceFlowService {
     // NO restan de `cbc:PayableAmount` (Anexo 1.9 §11.9.1) — vale para los tres
     // roles, autorretención incluida. Restarlas rompe `base + impuestos = total`
     // y el documento se rechaza por descuadre aritmético.
-    const withholding_batches = await this.resolveWithholdingBatches(
-      invoice,
-      is_support_document,
-    );
+    const withholding_batches = await pending.withholding_batches;
     const withholding_lines = withholding_batches.flatMap(
       (batch) => batch.resolution.lines,
     );
@@ -4894,7 +4979,7 @@ export class InvoiceFlowService {
     // el literal es síncrono; y no se registra su valor en ningún log ni
     // `details`: quien la necesita diagnosticar mira su longitud, que es lo que
     // ya hace `dian-direct.provider.ts` al rechazar una clave mal formada.
-    const resolution_technical_key = await this.revealResolutionTechnicalKey(id);
+    const resolution_technical_key = await pending.technical_key;
 
     // Build provider data from invoice
     const provider_data: DianProviderInvoiceData = {
@@ -5066,9 +5151,7 @@ export class InvoiceFlowService {
     }
 
     // Resolve the correct provider for this store at runtime
-    const provider = await this.resolver.resolve({
-      configuration_type: this.configurationType(invoice.invoice_type),
-    });
+    const provider = await pending.provider;
     this.assertProviderSupports(provider, invoice.invoice_type);
 
     // sts:InvoiceControl — la autorización de numeración que respalda el
@@ -5097,7 +5180,7 @@ export class InvoiceFlowService {
         },
       );
     }
-    const dian_configuration_id = await this.resolveTransmissionConfigId(invoice);
+    const dian_configuration_id = await pending.dian_configuration_id;
     if (invoice.invoice_type === 'credit_note' || invoice.invoice_type === 'debit_note') {
       // Keep the parent lock/transaction wholly before fiscal-ledger writes and
       // provider I/O; timeout/retry evidence must retain the durable reservation.
