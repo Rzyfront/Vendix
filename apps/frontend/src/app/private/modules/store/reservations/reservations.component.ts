@@ -36,6 +36,7 @@ import {
   InputButtonsComponent,
 } from '../../../../shared/components';
 import type { InputButtonOption } from '../../../../shared/components';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 type ReservationView = 'calendar' | 'list';
 
@@ -86,7 +87,7 @@ export class ReservationsComponent {
 
   // Pagination
   page = signal(1);
-  limit = signal(10);
+  limit = signal(initialPageSize(10));
   totalItems = signal(0);
 
   // Filters

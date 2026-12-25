@@ -24,7 +24,7 @@ import {
   StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
-import { formatStoreDateTime, storeToday } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime, storeToday } from '../../../../../../shared/utils/date.util';
 import { ScheduleDetailModalComponent } from '../../components/schedule-detail-modal/schedule-detail-modal.component';
 import {
   AgendaViewMode,
@@ -809,7 +809,7 @@ export class AgendaPageComponent {
     return dayMonth(ymd);
   }
   timeOf(iso: string): string {
-    return formatStoreDateTime(iso, this.settings.timezone(), {
+    return formatPanelDateTime(iso, this.settings.timezone(), {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,

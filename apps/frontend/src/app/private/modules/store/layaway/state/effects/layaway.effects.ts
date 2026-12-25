@@ -7,6 +7,7 @@ import { LayawayApiService } from '../../services/layaway.service';
 import * as LayawayActions from '../actions/layaway.actions';
 import { selectLayawayState } from '../selectors/layaway.selectors';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Injectable()
 export class LayawayEffects {
@@ -22,7 +23,7 @@ export class LayawayEffects {
         this.layaway_service
           .getAll({
             page: state.page,
-            limit: state.limit,
+            limit: initialPageSize(state.limit),
             search: state.search || undefined,
             sort_by: state.sort_by,
             sort_order: state.sort_order,

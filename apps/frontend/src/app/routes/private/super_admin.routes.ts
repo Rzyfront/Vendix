@@ -108,6 +108,13 @@ export const superAdminRoutes: Routes = [
           ).then((c) => c.VendixWhatsappAdminComponent),
       },
       {
+        path: 'system/integrations/mcp',
+        loadComponent: () =>
+          import(
+            '../../private/modules/super-admin/integrations/mcp/mcp-admin.component'
+          ).then((c) => c.McpAdminComponent),
+      },
+      {
         path: 'system/integrations/messaging-prices',
         loadComponent: () =>
           import(

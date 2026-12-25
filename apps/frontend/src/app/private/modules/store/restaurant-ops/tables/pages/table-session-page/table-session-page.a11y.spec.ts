@@ -18,6 +18,7 @@ import { StoreSettingsFacade } from '../../../../../../../core/store/store-setti
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ButtonComponent, DialogService, IconComponent, ToastService } from '../../../../../../../shared/components';
 import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '../../interfaces';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * QUI-1053 — los botones de solo icono de la sesión de mesa deben tener nombre
@@ -111,7 +112,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     })
       .overrideComponent(TableSessionPageComponent, {
         set: {
-          imports: [CommonModule, CurrencyPipe, ButtonComponent, IconComponent, TableItemGroupsComponent, TableItemLineComponent],
+          imports: [CommonModule, CurrencyPipe, PanelDatePipe, ButtonComponent, IconComponent, TableItemGroupsComponent, TableItemLineComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })

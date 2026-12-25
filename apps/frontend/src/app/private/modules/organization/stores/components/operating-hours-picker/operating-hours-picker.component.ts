@@ -2,6 +2,7 @@ import { Component, input, output, signal, model, DestroyRef, inject, OnInit } f
 import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, FormGroup, FormControl } from '@angular/forms';
 import { IconComponent } from '../../../../../../shared/components/index';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 export interface DaySchedule {
   open: string;
@@ -37,23 +38,23 @@ const DAYS = [
   { key: 'sunday', label: 'Domingo' },
 ] as const;
 
-const TIME_OPTIONS = (() => {
+const buildTimeOptions = () => {
   const options: { value: string; label: string }[] = [];
   for (let h = 0; h < 24; h++) {
     for (let m = 0; m < 60; m += 30) {
       const hour = h.toString().padStart(2, '0');
       const min = m.toString().padStart(2, '0');
       const time = `${hour}:${min}`;
-      const label = new Date(`2024-01-01T${time}:00`).toLocaleTimeString('es-CO', {
+      const label = new Date(`2024-01-01T${time}:00`).toLocaleTimeString('es-CO', panelHour({
         hour: '2-digit',
         minute: '2-digit',
         hour12: true,
-      });
+      }));
       options.push({ value: time, label });
     }
   }
   return options;
-})();
+};
 
 @Component({
   selector: 'app-operating-hours-picker',
@@ -189,7 +190,7 @@ export class OperatingHoursPickerComponent implements OnInit {
   readonly disabled = input(false);
 
   readonly days = DAYS;
-  readonly timeOptions = TIME_OPTIONS;
+  readonly timeOptions = buildTimeOptions();
 
   schedule = signal<Partial<Record<string, DaySchedule>>>({});
 

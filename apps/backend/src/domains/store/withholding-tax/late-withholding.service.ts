@@ -168,6 +168,77 @@ export class LateWithholdingService {
   }
 
   /**
+   * QUI-1382 — una nota de ajuste aceptada sobre el documento que dejó la
+   * retención sin calcular. Si sigue abierta, baja su base (o la cierra si la
+   * nota devuelve toda la compra) y no hay nada que devolver: `null`. Si un
+   * pago ya la descontó, la devuelve para que la nota la reverse. Las que el
+   * contador ya resolvió no se tocan. `tx` es un cliente sin alcance.
+   */
+  async adjustForSupportNote(
+    tx: Prisma.TransactionClient,
+    note: {
+      organization_id: number;
+      related_invoice_id: number;
+      invoice_number: string | null;
+      subtotal_amount: Prisma.Decimal | number | string;
+      tax_amount: Prisma.Decimal | number | string;
+    },
+  ): Promise<{
+    purchase_order_id: number;
+    subtotal_amount: Prisma.Decimal;
+    tax_amount: Prisma.Decimal;
+  } | null> {
+    // Bloqueada: un pago simultáneo la descuenta antes o después, no a medias.
+    const [late] = await tx.$queryRaw<
+      Array<{
+        id: number;
+        purchase_order_id: number;
+        base_amount: Prisma.Decimal;
+        iva_amount: Prisma.Decimal;
+        status: string;
+      }>
+    >`
+      SELECT id, purchase_order_id, base_amount, iva_amount, status::text AS status
+      FROM late_withholdings
+      WHERE organization_id = ${note.organization_id}
+        AND invoice_id = ${note.related_invoice_id}
+      FOR UPDATE`;
+    if (!late) return null;
+    if (late.status === 'applied') {
+      return {
+        purchase_order_id: late.purchase_order_id,
+        subtotal_amount: late.base_amount,
+        tax_amount: late.iva_amount,
+      };
+    }
+    if (late.status !== 'pending' && late.status !== 'deferred') return null;
+
+    const left = (
+      amount: Prisma.Decimal,
+      returned: Prisma.Decimal | number | string,
+    ) =>
+      Prisma.Decimal.max(0, new Prisma.Decimal(amount).minus(returned ?? 0));
+    const base_amount = left(late.base_amount, note.subtotal_amount);
+    const iva_amount = left(late.iva_amount, note.tax_amount);
+    await tx.late_withholdings.update({
+      where: { id: late.id },
+      data: {
+        base_amount,
+        iva_amount,
+        ...(base_amount.isZero() && iva_amount.isZero()
+          ? {
+              status: 'not_applicable',
+              withholding_amount: new Prisma.Decimal(0),
+              resolution_note: `La nota de ajuste ${note.invoice_number ?? ''} devolvió toda la compra.`,
+              resolved_at: new Date(),
+            }
+          : {}),
+      },
+    });
+    return null;
+  }
+
+  /**
    * Corre DENTRO de la transacción del pago de una compra, después de crear la
    * fila del pago. Descuenta:
    *  - la retención `pending` de esa compra (el pago existe → aún tenía saldo);
@@ -211,7 +282,7 @@ export class LateWithholdingService {
       if (computed.amount <= 0) {
         // Con la UVT del año no hay retención (base bajo el mínimo, régimen…).
         if (
-          await this.tryClaimInOrganization(tx, late.id, late.status, {
+          await this.tryClaimInOrganization(tx, late, {
             status: 'not_applicable',
             withholding_amount: new Prisma.Decimal(0),
             resolution_note: AUTO_NOT_APPLICABLE_NOTE,
@@ -232,8 +303,7 @@ export class LateWithholdingService {
       // el estado y no la toma: nunca se descuenta dos veces.
       const claimed = await this.tryClaimInOrganization(
         tx,
-        late.id,
-        late.status,
+        late,
         {
           status: 'applied',
           withholding_amount: new Prisma.Decimal(computed.amount),
@@ -450,7 +520,7 @@ export class LateWithholdingService {
         throw new VendixHttpException(ErrorCodes.WHT_LATE_NOTHING_TO_WITHHOLD);
       }
       await this.prisma.$transaction(async (tx) => {
-        await this.claim(tx, late.id, late.status, {
+        await this.claim(tx, late, {
           status: 'absorbed',
           withholding_amount: new Prisma.Decimal(computed.amount),
           resolution_note: trimmed,
@@ -474,7 +544,7 @@ export class LateWithholdingService {
       absorbed = { amount: computed.amount, lines: computed.lines };
     } else {
       await this.prisma.$transaction(async (tx) => {
-        await this.claim(tx, late.id, late.status, {
+        await this.claim(tx, late, {
           status: action === 'defer' ? 'deferred' : 'not_applicable',
           resolution_note: trimmed,
           resolved_by_user_id: user_id,
@@ -553,11 +623,10 @@ export class LateWithholdingService {
    */
   private async claim(
     tx: Prisma.TransactionClient,
-    id: number,
-    expected_status: late_withholding_status_enum,
+    late: LateRow,
     data: Prisma.late_withholdingsUncheckedUpdateManyInput,
   ): Promise<void> {
-    if (!(await this.tryClaim(tx, id, expected_status, data))) {
+    if (!(await this.tryClaim(tx, late, data))) {
       throw new VendixHttpException(ErrorCodes.WHT_LATE_ALREADY_RESOLVED);
     }
   }
@@ -569,12 +638,11 @@ export class LateWithholdingService {
    */
   private tryClaimInOrganization(
     tx: Prisma.TransactionClient,
-    id: number,
-    expected_status: late_withholding_status_enum,
+    late: LateRow,
     data: Prisma.late_withholdingsUncheckedUpdateManyInput,
   ): Promise<boolean> {
     return LateWithholdingService.organizationWide(() =>
-      this.tryClaim(tx, id, expected_status, data),
+      this.tryClaim(tx, late, data),
     );
   }
 
@@ -637,12 +705,17 @@ export class LateWithholdingService {
 
   private async tryClaim(
     tx: Prisma.TransactionClient,
-    id: number,
-    expected_status: late_withholding_status_enum,
+    late: LateRow,
     data: Prisma.late_withholdingsUncheckedUpdateManyInput,
   ): Promise<boolean> {
     const { count } = await tx.late_withholdings.updateMany({
-      where: { id, status: expected_status },
+      // También la base: una nota de ajuste pudo bajarla después de leerla.
+      where: {
+        id: late.id,
+        status: late.status,
+        base_amount: late.base_amount,
+        iva_amount: late.iva_amount,
+      },
       data,
     });
     return count === 1;

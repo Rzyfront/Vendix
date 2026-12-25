@@ -71,6 +71,7 @@ import {
   FormGroup,
   Validators,
 } from '@angular/forms';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /** Label of an app the backend resolves by key (`is_system`). */
 export const SYSTEM_APP_LABEL = 'Del sistema';
@@ -135,7 +136,7 @@ export class AIEngineComponent implements OnInit {
   isTesting = signal<number | null>(null);
   showConfigModal = signal<boolean>(false);
   isSubmitting = signal<boolean>(false);
-  configPagination = { page: 1, limit: 10, total: 0, totalPages: 0 };
+  configPagination = { page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 };
 
   // --- App State ---
   apps = signal<AIEngineApp[]>([]);
@@ -145,7 +146,7 @@ export class AIEngineComponent implements OnInit {
   isTestingApp = signal<number | null>(null);
   showAppModal = signal<boolean>(false);
   isSubmittingApp = signal<boolean>(false);
-  appPagination = { page: 1, limit: 10, total: 0, totalPages: 0 };
+  appPagination = { page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 };
 
   // --- Tools State (F5: catálogo vivo, filtrado en cliente) ---
   tools = signal<AIToolCatalogEntry[]>([]);
@@ -203,7 +204,7 @@ export class AIEngineComponent implements OnInit {
   showAgentSheet = signal<boolean>(false);
   sheetAgentKey = signal<'vex' | 'vexi'>('vex');
   isSubmittingAgent = signal<boolean>(false);
-  agentPagination = { page: 1, limit: 10, total: 0, totalPages: 0 };
+  agentPagination = { page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 };
 
   // Config filters
   filterForm: FormGroup = this.fb.group({

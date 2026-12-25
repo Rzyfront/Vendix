@@ -130,6 +130,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
     '«Enviar prueba» of the flow (`test(flow_key)`): goes only to the person asking, by design even with the flow off',
+  'domains/store/notifications/notification-email.service.ts#sendReady#sendEmail':
+    'NotificationDeliveriesJob asks the flow (`email_enabled`) before sending an e-mail that waited for the quiet hours (QUI-1395)',
   'domains/store/notifications/notification-email.service.ts#send#sendEmail':
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':

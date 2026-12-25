@@ -41,6 +41,7 @@ import {
   PaginationComponent,
   CardComponent,
 } from '../../../../shared/components/index';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-support',
@@ -93,7 +94,7 @@ export class SupportComponent implements OnInit {
   readonly isLoading = signal(false);
   readonly isDeleting = signal(false);
   searchQuery = '';
-  pagination = { page: 1, limit: 10, total: 0, totalPages: 0 };
+  pagination = { page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 };
 
   // Modals
   readonly showAssignModal = signal(false);

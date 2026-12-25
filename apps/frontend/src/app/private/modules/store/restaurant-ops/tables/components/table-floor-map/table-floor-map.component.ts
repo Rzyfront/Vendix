@@ -77,6 +77,7 @@ import {
 } from './floor-map-motion.util';
 import { focusFloorPart, type FloorStep } from './floor-map-focus.util';
 import { FLOOR_ARROWS, floorOwnsKey } from './floor-map-keyboard.util';
+import { prefersReducedMotion } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** Lo que dice una cuenta sin cliente ni alias. */
 const NO_CUSTOMER = 'Consumidor final';
@@ -1604,7 +1605,7 @@ export class TableFloorMapComponent {
   }
 
   private prefersReducedMotion(): boolean {
-    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    return prefersReducedMotion();
   }
 
   // ----------------------------------------------------------------

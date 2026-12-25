@@ -864,3 +864,31 @@
     transform: none;
   }
 }
+
+// QUI-1395 · «Lista compacta» de la persona: menos aire dentro y entre
+// tarjetas. Los botones conservan su tamaño para el dedo.
+:host-context([data-list-density="compact"]) {
+  .item-list-cards {
+    gap: 6px;
+  }
+
+  .card-body {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .card-avatar,
+  .card-avatar.avatar-square {
+    width: 36px;
+    height: 36px;
+  }
+
+  .card-details-grid {
+    gap: 4px 8px;
+  }
+
+  .card-footer {
+    padding: 2px 10px 6px;
+    margin-top: 0;
+  }
+}

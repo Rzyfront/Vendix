@@ -19,10 +19,11 @@ import {
 } from '../../../../../../../shared/components';
 import type { BadgeVariant } from '../../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { CustomerSectionComponent, CustomerSectionEmptyComponent } from '../../../components/customer-section/customer-section.component';
 import { OrdersService } from '../../../../orders/services/orders.service';
 import type { Order, OrderChannel, OrderState } from '../../../../orders/interfaces/order.interface';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -122,7 +123,7 @@ export class ProfileOrdersTabComponent {
 
   readonly customerId = input.required<number>();
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly orders = signal<Order[]>([]);
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
@@ -202,6 +203,6 @@ export class ProfileOrdersTabComponent {
   }
 
   formatDate(value: string | null | undefined): string {
-    return value ? formatStoreDateTime(value, this.tz()) : '';
+    return value ? formatPanelDateTime(value, this.tz()) : '';
   }
 }

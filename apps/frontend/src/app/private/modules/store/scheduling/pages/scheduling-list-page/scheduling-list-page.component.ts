@@ -62,6 +62,7 @@ import {
   buildSchedulingFilters,
   schedulingConfigActions,
 } from '../../utils/scheduling-ui.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Órdenes → Programación (agenda-unificada F1). Una tabla con las reservas de
@@ -200,7 +201,7 @@ export class SchedulingListPageComponent {
   /** Montada como pestaña de Agenda: sin cabecera propia. */
   readonly embedded = input(false);
 
-  readonly limit = 20;
+  readonly limit = initialPageSize(20);
   readonly sources = signal<SchedulingSources | null>(null);
   readonly sourcesLoaded = signal(false);
   readonly rows = signal<SchedulingEvent[]>([]);

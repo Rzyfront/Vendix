@@ -36,6 +36,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency/currenc
 import { OrganizationOrdersService } from './services/organization-orders.service';
 
 import './orders-list.component.css';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-orders-list',
@@ -58,7 +59,7 @@ export class OrdersListComponent implements OnInit {
 
   readonly orders = signal<OrderListItem[]>([]);
   readonly isLoading = signal(false);
-  readonly filters = signal({ page: 1, limit: 25 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(25) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),

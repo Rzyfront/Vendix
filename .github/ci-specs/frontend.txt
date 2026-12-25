@@ -44,6 +44,7 @@
 **/core/services/panel-voice-test.service.spec.ts
 **/core/services/plan-intent-redirect.service.spec.ts
 **/core/services/plan-paywall.service.spec.ts
+**/core/services/reading-preferences.service.spec.ts
 **/core/services/route-manager.service.title.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
@@ -55,6 +56,7 @@
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
+**/core/store/notifications/notification-sound-choice.spec.ts
 **/core/store/notifications/notifications.effects.spec.ts
 **/core/store/vexi/vexi-voice.effects.spec.ts
 **/core/utils/ai-job-error.spec.ts
@@ -96,7 +98,9 @@
 **/customers/crm/inbox/inbox.component.spec.ts
 **/customers/crm/pipeline/opportunity-form-modal.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts
+**/customers/crm/segments/campaign-detail-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
+**/customers/crm/segments/segments.component.spec.ts
 **/customers/crm/sent-emails/sent-emails.component.spec.ts
 **/customers/crm/shared/crm-compact-header.component.spec.ts
 **/customers/crm/shared/crm-tags-manager-modal.component.spec.ts
@@ -196,6 +200,8 @@
 **/integrations/channels/embedded-signup-flow.spec.ts
 **/integrations/channels/messaging-channels/*.spec.ts
 **/integrations/channels/whatsapp-signup-bridge.spec.ts
+**/integrations/mcp/mcp-admin.component.spec.ts
+**/integrations/mcp/mcp-panel.component.spec.ts
 **/integrations/messaging-prices/messaging-prices.component.spec.ts
 **/integrations/messaging-prices/services/messaging-prices.service.spec.ts
 **/integrations/meta-whatsapp/meta-whatsapp-config.component.spec.ts
@@ -615,6 +621,7 @@
 **/shared/utils/free-service.util.spec.ts
 **/shared/utils/home-delivery-location.util.spec.ts
 **/shared/utils/option-pricing.util.spec.ts
+**/shared/utils/panel-reading.util.spec.ts
 **/shared/utils/plan-itinerary.util.spec.ts
 **/shared/utils/production-site.util.spec.ts
 **/shared/utils/role-label.util.spec.ts
@@ -655,6 +662,7 @@
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
 **/store/list-return-filters.spec.ts
+**/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
 **/store/my-notifications/my-whatsapp.component.spec.ts
 **/store/orders/components/order-complete-modal.component.spec.ts

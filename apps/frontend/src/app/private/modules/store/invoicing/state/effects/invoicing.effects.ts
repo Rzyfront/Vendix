@@ -22,6 +22,7 @@ import {
 } from '../../../../../../shared/components/dian/resolutions-in-use.util';
 import { dianEventLabel } from '../../utils/dian-events.util';
 import { DianDocumentEvent } from '../../interfaces/invoice.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * NINGUN FALLO DE FACTURACION PUEDE SER INVISIBLE.
@@ -144,7 +145,7 @@ export class InvoicingEffects {
       switchMap(([, state]) =>
         this.invoicingService.getInvoices({
           page: state.page,
-          limit: state.limit,
+          limit: initialPageSize(state.limit),
           search: state.search || undefined,
           sort_by: state.sortBy,
           sort_order: state.sortOrder,

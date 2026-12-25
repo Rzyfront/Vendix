@@ -32,6 +32,7 @@ import {
 import { OrgAdjustmentListComponent } from './components/adjustment-list.component';
 import { OrgAdjustmentFormModalComponent } from './components/adjustment-form-modal.component';
 import { OrgAdjustmentDetailModalComponent } from './components/adjustment-detail-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface AdjustmentStats {
   total: number;
@@ -181,7 +182,7 @@ export class OrgAdjustmentsComponent implements OnInit {
   readonly locationOptions = signal<SelectorOption[]>([]);
   readonly pagination = signal({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });

@@ -32,7 +32,7 @@ import {
   getDefaultStartDate,
   getDefaultEndDate,
   formatChartPeriod,
-  formatStoreDateTime,
+  formatPanelDateTime,
 } from '../../../../../../../shared/utils/date.util';
 import { truncateLabel, compactCountAxis } from '../../../../../../../shared/utils/chart-labels.util';
 import { AnalyticsCardComponent } from '../../../components/analytics-card/analytics-card.component';
@@ -113,7 +113,7 @@ export class InventoryOverviewComponent implements OnInit, OnDestroy {
   readonly snapshotLabel = computed(() => {
     const summary = this.summary();
     if (!summary?.as_of || !summary.timezone) return '';
-    return formatStoreDateTime(summary.as_of, summary.timezone, {
+    return formatPanelDateTime(summary.as_of, summary.timezone, {
       day: 'numeric',
       month: 'short',
       year: 'numeric',

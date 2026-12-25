@@ -27,6 +27,7 @@ import { timer } from 'rxjs';
 import { switchMap, filter } from 'rxjs/operators';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 @Component({
@@ -273,6 +274,8 @@ export class SuperAdminLayoutComponent {
       'Integraciones / Meta / WhatsApp',
     '/super-admin/system/integrations/vendix-whatsapp':
       'Integraciones / WhatsApp de Vendix',
+    '/super-admin/system/integrations/mcp':
+      'Integraciones / Inteligencia artificial (MCP)',
     '/super-admin/system/integrations/messaging-prices':
       'Integraciones / Precios de mensajería',
     '/super-admin/system/templates': 'Plantillas',
@@ -455,6 +458,11 @@ export class SuperAdminLayoutComponent {
             route: '/super-admin/system/integrations/vendix-whatsapp',
           },
           {
+            label: 'Integraciones · Inteligencia artificial (MCP)',
+            icon: 'circle',
+            route: '/super-admin/system/integrations/mcp',
+          },
+          {
             label: 'Integraciones · Precios de mensajería',
             icon: 'circle',
             route: '/super-admin/system/integrations/messaging-prices',
@@ -526,6 +534,7 @@ export class SuperAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    inject(ReadingPreferencesService).applyWhile(this.destroyRef);
     // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
     inject(PanelHistoryService).attach('super-admin', this.destroyRef);
 

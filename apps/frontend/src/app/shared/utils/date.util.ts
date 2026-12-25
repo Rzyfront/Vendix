@@ -1,3 +1,5 @@
+import { panelClock, panelHour } from './panel-reading.util';
+
 /**
  * Date utilities for consistent timezone handling across the frontend.
  *
@@ -244,6 +246,22 @@ export function formatStoreDateTime(
   }
   const p = getStoreCivilParts(date, tz);
   return `${pad2(p.day)}/${pad2(p.month)}/${p.year} ${pad2(p.hour)}:${pad2(p.minute)}`;
+}
+
+/**
+ * QUI-1395 · `formatStoreDateTime` para lo que se LEE en el panel: la hora sale
+ * de 12 o 24 según la persona. En documentos, tiquetes, archivos y páginas
+ * públicas se usa `formatStoreDateTime`.
+ */
+export function formatPanelDateTime(
+  value: string | Date,
+  tz: string,
+  options?: Intl.DateTimeFormatOptions,
+): string {
+  if (options) return formatStoreDateTime(value, tz, panelHour(options));
+  const text = formatStoreDateTime(value, tz);
+  const [day, clock] = text.split(' ');
+  return clock ? `${day} ${panelClock(clock)}` : text;
 }
 
 /**

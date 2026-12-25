@@ -55,6 +55,7 @@ import {
   parseSortValue,
   saveSortPreference,
 } from '../utils/purchase-order-sort.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — lo que se conserva al abrir una orden y volver. El orden ya se guarda aparte. */
 const LIST_URL: ListUrlConfig = {
@@ -98,7 +99,7 @@ export class PurchaseOrderListComponent {
   readonly totalItems = signal(0);
 
   // Pagination
-  filters = { page: 1, limit: 10 };
+  filters = { page: 1, limit: initialPageSize(10) };
 
   /**
    * CP-ID-VNDX-2026-08-18-PO-PROD — F2.S5: ordenamiento con enum cerrado.

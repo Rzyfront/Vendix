@@ -23,7 +23,7 @@ import {
   ToastService,
   ToggleComponent,
 } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { WorkflowDefinitionRow } from '../interfaces/workflow.interfaces';
 import { PublicLinkCreated, PublicLinkStatus } from '../interfaces/workflow-ops.interfaces';
 import {
@@ -241,7 +241,7 @@ export class WorkflowPublicLinkModalComponent {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   /**

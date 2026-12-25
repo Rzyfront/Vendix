@@ -69,8 +69,14 @@
     Enviarme una prueba
   </app-button>
 
+  <app-my-notice-rules #rules />
+
   <!-- Its steps and settings; before connecting, the card above is enough. -->
-  <app-my-whatsapp [class.hidden]="whatsapp()?.unconnected()" />
+  <app-my-whatsapp
+    [class.hidden]="whatsapp()?.unconnected()"
+    [quietOn]="rules.quietOn()"
+    (connectionChange)="rules.load()"
+  />
 
   @if (loading()) {
     <p class="text-sm text-text-secondary">

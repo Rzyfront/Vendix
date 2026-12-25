@@ -13,7 +13,7 @@ import {
 } from '../../../../../../../shared/components/index';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { DossierItemView } from '../../../interfaces/workflow.interfaces';
 import { isPlanLimit, toWorkflowError } from '../../../utils/workflow-errors.util';
 import {
@@ -258,7 +258,7 @@ export class RecordDetailPageComponent implements OnInit {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 
   sizeText(bytes: number | string): string {

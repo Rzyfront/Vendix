@@ -1,6 +1,6 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { BadgeComponent } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { TemplateVersionRow } from '../../interfaces/document-template.interfaces';
 
@@ -45,7 +45,7 @@ export class TemplateVersionsComponent {
   readonly rows = computed(() =>
     this.versions().map((v) => ({
       ...v,
-      date: formatStoreDateTime(v.published_at, this.settings.timezone()),
+      date: formatPanelDateTime(v.published_at, this.settings.timezone()),
       hash: v.body_hash.slice(0, 10),
     })),
   );

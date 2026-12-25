@@ -42,6 +42,7 @@ import {
   StoreActivityStats,
 } from './contracts/store-activity.contract';
 import { StoreActivityDetailModalComponent } from './components/store-activity-detail-modal.component';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 function defaultFrom(): string {
   const d = new Date();
@@ -92,7 +93,7 @@ export class StoreActivityPageComponent {
   readonly isLoading = signal(false);
   readonly isLoadingStats = signal(false);
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly searchTerm = signal('');
   /** Texto del filtro de organización; el backend solo acepta ID numérico
    * (`organization_id`), así que el query mapea dígitos o lo omite. */

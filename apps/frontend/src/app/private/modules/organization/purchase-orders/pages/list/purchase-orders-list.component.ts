@@ -28,6 +28,7 @@ import {
 } from '../../services/org-purchase-orders.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { ListUrlConfig, ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { panelDateFormat } from '../../../../../../shared/utils/panel-reading.util';
 
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -216,7 +217,7 @@ export class OrgPurchaseOrdersListComponent {
       label: 'Fecha',
       sortable: true,
       transform: (value) =>
-        value ? this.datePipe.transform(value, 'short') ?? '-' : '-',
+        value ? this.datePipe.transform(value, panelDateFormat('short')) ?? '-' : '-',
     },
     {
       key: 'supplier_name',

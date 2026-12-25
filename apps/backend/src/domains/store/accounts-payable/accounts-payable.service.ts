@@ -5,6 +5,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
@@ -187,6 +188,44 @@ export class AccountsPayableService {
   }
 
   // ─── REGISTER PAYMENT ──────────────────────────────────────
+  private assertPayable(
+    ap: { balance: unknown; status: string },
+    amount: number,
+  ): void {
+    const current_balance = Number(ap.balance);
+    if (amount > current_balance) {
+      throw new BadRequestException(
+        `El monto del pago ($${amount}) excede el saldo pendiente ($${current_balance})`,
+      );
+    }
+    if (ap.status === 'paid' || ap.status === 'written_off') {
+      throw new BadRequestException(
+        `No se puede registrar un pago en una cuenta con estado "${ap.status}"`,
+      );
+    }
+  }
+
+  /** Bloquea la cuenta hasta el fin de la transacción y devuelve sus valores vigentes. */
+  private async lockPayable(tx: Prisma.TransactionClient, ap_id: number) {
+    const [current] = await tx.$queryRaw<
+      Array<{
+        original_amount: Prisma.Decimal;
+        paid_amount: Prisma.Decimal;
+        balance: Prisma.Decimal;
+        status: string;
+        notes: string | null;
+      }>
+    >`
+      SELECT original_amount, paid_amount, balance, status, notes
+      FROM accounts_payable
+      WHERE id = ${ap_id}
+      FOR NO KEY UPDATE`;
+    if (!current) {
+      throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
+    }
+    return current;
+  }
+
   async registerPayment(
     ap_id: number,
     dto: RegisterApPaymentDto,
@@ -200,19 +239,7 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
     }
 
-    const current_balance = Number(ap.balance);
-
-    if (dto.amount > current_balance) {
-      throw new BadRequestException(
-        `El monto del pago ($${dto.amount}) excede el saldo pendiente ($${current_balance})`,
-      );
-    }
-
-    if (ap.status === 'paid' || ap.status === 'written_off') {
-      throw new BadRequestException(
-        `No se puede registrar un pago en una cuenta con estado "${ap.status}"`,
-      );
-    }
+    this.assertPayable(ap, dto.amount);
 
     // Flujos P1.3: a governed supplier payment is not registered until its
     // request is approved; then it runs once, as the requester, with this
@@ -244,6 +271,11 @@ export class AccountsPayableService {
       if (ap.source_type === 'purchase_order' && ap.source_id != null) {
         await lockPurchaseOrderRow(tx, ap.source_id);
       }
+      // QUI-1382 — el saldo se vuelve a leer con la fila bloqueada: una nota de
+      // ajuste u otro pago pudo bajarlo después de la primera lectura.
+      const current = await this.lockPayable(tx, ap_id);
+      this.assertPayable(current, dto.amount);
+
       // 1. Create ap_payment record
       const payment = await tx.ap_payments.create({
         data: {
@@ -259,8 +291,8 @@ export class AccountsPayableService {
       });
 
       // 2. Calculate new balance
-      const new_paid = Number(ap.paid_amount) + dto.amount;
-      const new_balance = Number(ap.original_amount) - new_paid;
+      const new_paid = Number(current.paid_amount) + dto.amount;
+      const new_balance = Number(current.original_amount) - new_paid;
       const new_status = new_balance <= 0 ? 'paid' : 'partial';
 
       // 3. Update AP
@@ -485,23 +517,29 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
     }
 
-    if (ap.status === 'paid') {
-      throw new BadRequestException(
-        'No se puede castigar una cuenta ya pagada',
-      );
-    }
-
-    if (ap.status === 'written_off') {
-      throw new BadRequestException('Esta cuenta ya fue castigada');
-    }
-
-    const updated = await this.prisma.accounts_payable.update({
-      where: { id: ap_id },
-      data: {
-        status: 'written_off',
-        notes:
-          `${ap.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
-      },
+    // QUI-1382 — el saldo se lee con la fila bloqueada: se castiga lo que de
+    // verdad queda, aunque entre un pago o una nota de ajuste al mismo tiempo.
+    const { updated, amount } = await this.prisma.$transaction(async (tx) => {
+      const current = await this.lockPayable(tx, ap_id);
+      if (current.status === 'paid') {
+        throw new BadRequestException(
+          'No se puede castigar una cuenta ya pagada',
+        );
+      }
+      if (current.status === 'written_off') {
+        throw new BadRequestException('Esta cuenta ya fue castigada');
+      }
+      return {
+        amount: Number(current.balance),
+        updated: await tx.accounts_payable.update({
+          where: { id: ap_id },
+          data: {
+            status: 'written_off',
+            notes:
+              `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
+          },
+        }),
+      };
     });
 
     // Emit event for accounting entry
@@ -510,7 +548,7 @@ export class AccountsPayableService {
       organization_id: ap.organization_id,
       store_id: ap.store_id,
       supplier_id: ap.supplier_id,
-      amount: Number(ap.balance),
+      amount,
       document_number: ap.document_number,
       user_id,
     });

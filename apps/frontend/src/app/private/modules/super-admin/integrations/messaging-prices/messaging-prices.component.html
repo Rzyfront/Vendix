@@ -138,7 +138,7 @@
     <div class="flex items-center justify-between gap-3 flex-wrap pt-2">
       <p class="text-xs text-text-secondary">
         @if (cfg.updated_at; as updatedAt) {
-          Última actualización: {{ updatedAt | date: 'medium' }}
+          Última actualización: {{ updatedAt | panelDate: 'medium' }}
           @if (cfg.updated_by_user_id; as uid) { por usuario #{{ uid }} }
         } @else {
           Sin cambios registrados.

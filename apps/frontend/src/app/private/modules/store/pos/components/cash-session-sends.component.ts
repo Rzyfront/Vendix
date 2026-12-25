@@ -1,6 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { DatePipe } from '@angular/common';
 import { finalize } from 'rxjs';
 
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -11,6 +10,7 @@ import {
   NOTICE_DELIVERY_LABEL,
   NoticeRecipientsService,
 } from '../../settings/general/services/notice-recipients.service';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * QUI-1379 · Who got this close and «Reenviar», in its detail. Shows nothing
@@ -20,7 +20,7 @@ import {
   selector: 'app-cash-session-sends',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DatePipe, BadgeComponent, ButtonComponent, IconComponent],
+  imports: [PanelDatePipe, BadgeComponent, ButtonComponent, IconComponent],
   template: `
     @if (data(); as d) {
       @if (d.enabled || d.sends.length) {
@@ -46,7 +46,7 @@ import {
               <div class="min-w-0 flex-1">
                 <p class="truncate text-text-primary">{{ send.name || send.address }}</p>
                 <p class="text-xs text-text-secondary">
-                  {{ send.at | date: 'short' }}@if (send.error) { · {{ send.error }} }
+                  {{ send.at | panelDate: 'short' }}@if (send.error) { · {{ send.error }} }
                 </p>
               </div>
               <app-badge [variant]="labels[send.state].variant" size="xs">{{ labels[send.state].label }}</app-badge>

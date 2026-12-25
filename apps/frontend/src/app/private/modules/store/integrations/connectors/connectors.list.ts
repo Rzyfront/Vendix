@@ -1,9 +1,10 @@
 import type { BadgeVariant } from '../../../../../shared/components';
 import type { WhatsappChannel } from '../channels/channels.interface';
 import { channelAlertMessage, needsRegistrationNotice } from '../channels/channels-coexistence';
+import { MCP_CONNECT_PERMISSION } from '../mcp/mcp.service';
 import type { ChannelState } from '../channels/messaging-channels/messaging-channels.utils';
 
-export type ConnectorId = 'whatsapp' | 'mensajes' | 'correo';
+export type ConnectorId = 'whatsapp' | 'mensajes' | 'correo' | 'ia';
 
 export interface ConnectorDef {
   readonly id: ConnectorId;
@@ -11,6 +12,8 @@ export interface ConnectorDef {
   readonly icon: string;
   /** Its setting in the Configuración catalog, so `?ajuste=` opens it. */
   readonly settingId: string;
+  /** Without it, the connection does not exist for the person. */
+  readonly permission?: string;
 }
 
 /** Query param with the open connection type: `/admin/integrations/connectors?tipo=correo`. */
@@ -24,6 +27,13 @@ export const CONNECTORS: readonly ConnectorDef[] = [
   { id: 'whatsapp', label: 'WhatsApp', icon: 'message-circle', settingId: 'canales' },
   { id: 'mensajes', label: 'Mensajes (SMS)', icon: 'smartphone', settingId: 'conector-mensajes' },
   { id: 'correo', label: 'Correo', icon: 'mail', settingId: 'conector-correo' },
+  {
+    id: 'ia',
+    label: 'Inteligencia artificial (MCP)',
+    icon: 'bot',
+    settingId: 'conector-ia',
+    permission: MCP_CONNECT_PERMISSION,
+  },
 ];
 
 /** `loading` and `unknown` say nothing about the connection: it could not be read yet. */

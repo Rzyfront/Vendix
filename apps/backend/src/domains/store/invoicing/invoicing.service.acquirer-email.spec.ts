@@ -292,6 +292,7 @@ describe('InvoicingController — cableado de la compuerta de correo', () => {
       {} as any,
       // PurchaseOrderSupportDocumentService (QUI-684): no participa aquí.
       {} as any,
+      {} as any,
     );
 
   it('POST store/invoicing permite guardar borrador sin correo', async () => {

@@ -32,6 +32,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components/index';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { panelDateFormat } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-ai-skills-panel',
@@ -206,7 +207,7 @@ export class AISkillsPanelComponent implements OnInit {
   ];
 
   private formatDate = (value: string | null | undefined): string =>
-    value ? (this.datePipe.transform(value, 'dd/MM/yyyy HH:mm') ?? '—') : '—';
+    value ? (this.datePipe.transform(value, panelDateFormat('dd/MM/yyyy HH:mm')) ?? '—') : '—';
   private formatStatus = (value: AISkillStatus): string =>
     AI_SKILL_STATUS_LABELS[value] ?? value;
 

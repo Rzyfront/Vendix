@@ -13,8 +13,11 @@ import {
   describeTestError,
   describeTestResult,
 } from './my-notifications.service';
+import { MyNoticeRulesComponent } from './my-notice-rules.component';
 import { MyWhatsappComponent } from './my-whatsapp.component';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
+import { NoticeSoundPreferenceService } from '../../../../core/services/notice-sound-preference.service';
+import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { environment } from '../../../../../environments/environment';
@@ -120,6 +123,11 @@ describe('MyNotificationsComponent', () => {
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: StoreSettingsFacade, useValue: { notifications: () => null } },
+        {
+          provide: NoticeSoundPreferenceService,
+          useValue: { current: () => ({ enabled: true, volume: null, sound_id: null }), isFactory: () => true },
+        },
         { provide: AuthFacade, useValue: { user } },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
         {
@@ -187,6 +195,23 @@ describe('MyNotificationsComponent', () => {
     user.set({ email_verified: false });
     fixture.detectChanges();
     expect(card()).not.toContain('Verificado');
+  });
+
+  it('«Avisos a mi manera» está una sola vez, y sus horas sin guardar cuentan al salir', () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('app-my-notice-rules').length).toBe(1);
+    expect(fixture.componentInstance.hasUnsavedChanges()).toBeFalse();
+    const rules = fixture.debugElement.query(By.directive(MyNoticeRulesComponent))
+      .componentInstance as MyNoticeRulesComponent;
+    rules.rules.set({
+      quiet: { enabled: true, days: [1], start: '21:00', end: '07:00', applies_to: 'all' },
+      paused_until: null,
+      timezone: 'America/Bogota',
+      whatsapp_connected: false,
+    });
+    rules.edit({ start: '22:00' });
+    expect(fixture.componentInstance.hasUnsavedChanges()).toBeTrue();
   });
 
   it('WhatsApp tiene su tarjeta, y desde ella se conecta', () => {

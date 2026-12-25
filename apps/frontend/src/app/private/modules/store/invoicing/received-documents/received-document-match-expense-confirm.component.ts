@@ -6,7 +6,7 @@ import { ModalComponent } from '../../../../../shared/components/modal/modal.com
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
 import type {
   ConfirmReceivedDocumentMatchInput,
@@ -188,7 +188,7 @@ export class ReceivedDocumentMatchExpenseConfirmComponent {
 
   dateLabel(value: string): string {
     const timezone = this.storeSettings.timezone() || 'America/Bogota';
-    return formatStoreDateTime(value, timezone, { dateStyle: 'short' }) || 'Fecha no disponible';
+    return formatPanelDateTime(value, timezone, { dateStyle: 'short' }) || 'Fecha no disponible';
   }
 
   money(value: string | null | undefined, currency: string | null | undefined): string {

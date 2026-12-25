@@ -19,6 +19,7 @@ import { BadgeComponent, type BadgeVariant } from '../badge/badge.component';
 import { EMBEDDED_FRAME } from './embedded-frame.token';
 import { ListUrlStateService } from '../../services/list-url-state.service';
 import { PanelHistoryService } from '../../services/panel-history.service';
+import { prefersReducedMotion } from '../../utils/panel-reading.util';
 
 export interface StickyHeaderActionButton {
   id: string;
@@ -208,7 +209,7 @@ export class StickyHeaderComponent implements AfterViewInit {
 
     if (event?.currentTarget instanceof HTMLElement) {
       event.currentTarget.scrollIntoView({
-        behavior: 'smooth',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         block: 'nearest',
         inline: 'nearest',
       });
@@ -226,7 +227,7 @@ export class StickyHeaderComponent implements AfterViewInit {
     const chunk = Math.max(el.clientWidth * 0.72, 120);
     el.scrollBy({
       left: direction === 'left' ? -chunk : chunk,
-      behavior: 'smooth',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
     });
   }
 
@@ -305,10 +306,7 @@ export class StickyHeaderComponent implements AfterViewInit {
     // ISSUE-09: honor the user's reduced-motion preference (WCAG 2.1
     // and vendix-ui-ux rule). Auto behavior snaps instantly to the
     // new position; smooth gives the polished feel on capable devices.
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduceMotion = prefersReducedMotion();
 
     tabEl.scrollIntoView({
       behavior: reduceMotion ? 'auto' : 'smooth',

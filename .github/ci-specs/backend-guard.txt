@@ -27,7 +27,9 @@ src/common/workflows/contract/workflow-contract.parity.spec.ts
 src/domains/auth/accountant-role.spec.ts
 src/domains/auth/attendance-permissions.spec.ts
 src/domains/auth/auth.controller.session-limit.spec.ts
+src/domains/auth/auth.service.banner-dismissals.spec.ts
 src/domains/auth/auth.service.owner-registration.spec.ts
+src/domains/auth/auth.service.reading-preferences.spec.ts
 src/domains/auth/auth.service.spec.ts
 src/domains/auth/auth.service.start-menu.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
@@ -59,6 +61,7 @@ src/domains/organization/settings/settings.service.ciiu.spec.ts
 src/domains/organization/settings/settings.service.dian-nit-warning.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.credit-sale-voided.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.expense-category-account.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.self-withholding.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.year-locked-null-entity.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.year-locked-period.spec.ts
 src/domains/store/accounting/auto-entries/processors/accounting-entry-retry.processor.spec.ts
@@ -67,6 +70,7 @@ src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
 src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
+src/domains/store/accounts-payable/accounts-payable.service.spec.ts
 src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts
@@ -76,8 +80,13 @@ src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-flow.service.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
+src/domains/store/invoicing/services/invoice-retry.listener.spec.ts
+src/domains/store/invoicing/support-documents/support-document-adjustment.util.spec.ts
+src/domains/store/invoicing/support-documents/support-documents.service.spec.ts
 src/domains/store/mcp/catalog/mcp-catalog.spec.ts
 src/domains/store/mcp/catalog/mcp-output.spec.ts
 src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
@@ -91,11 +100,17 @@ src/domains/store/notifications/external/notice-links.service.spec.ts
 src/domains/store/notifications/external/notice-recipients.service.spec.ts
 src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
 src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+src/domains/store/notifications/notification-deliveries.job.spec.ts
+src/domains/store/notifications/notification-dispatcher.service.spec.ts
+src/domains/store/notifications/notification-recipients.service.spec.ts
+src/domains/store/notifications/notifications-push.service.spec.ts
+src/domains/store/notifications/silence/notice-silence.spec.ts
 src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/products/products-bulk-image.service.spec.ts
 src/domains/store/products/products.service.variant-image.spec.ts
 src/domains/store/products/services/product-tax-combination.util.spec.ts
+src/domains/store/reminders/user-reminder-due.job.spec.ts
 src/domains/store/roles/role-people-count.spec.ts
 src/domains/store/security/store-security.service.spec.ts
 src/domains/store/settings/defaults/default-store-settings.spec.ts
@@ -115,6 +130,9 @@ src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts
 src/domains/store/vendix-print/vendix-print.pairing.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
+src/domains/store/withholding-tax/late-withholding.service.spec.ts
+src/domains/store/withholding-tax/practiced-withholding-lines.spec.ts
+src/domains/store/workflows/engine/workflow-email.service.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
 src/domains/superadmin/accounting/journal-entries/journal-entries.service.spec.ts

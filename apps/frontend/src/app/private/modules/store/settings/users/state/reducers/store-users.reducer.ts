@@ -1,6 +1,7 @@
 import { createReducer, on } from '@ngrx/store';
 import { StoreUsersState, initialStoreUsersState } from '../store-users.state';
 import * as StoreUsersActions from '../actions/store-users.actions';
+import { pageSizeChanged } from '../../../../../../../core/store/auth/auth.actions';
 
 export const storeUsersReducer = createReducer(
   initialStoreUsersState,
@@ -188,6 +189,8 @@ export const storeUsersReducer = createReducer(
     search,
     page: 1,
   })),
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, page: 1 })),
   on(StoreUsersActions.setPage, (state, { page }) => ({
     ...state,
     page,

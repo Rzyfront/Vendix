@@ -23,7 +23,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   ListUrlConfig,
   ListUrlStateService,
@@ -49,6 +49,7 @@ import { NoticeLinkModalComponent } from '../../components/notice-link-modal/not
 import { VARIANT_COLOR } from '../../utils/payment-center-view.util';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 /** Status filter option that maps to `needs_review` instead of a notice status. */
@@ -117,7 +118,7 @@ export class PaymentNoticesPageComponent implements OnInit {
     ...noticeFiltersFromValues(this.restored.values),
     search: this.restored.search || undefined,
     page: this.restored.page,
-    limit: PAGE_SIZE,
+    limit: initialPageSize(PAGE_SIZE),
   });
   readonly filterValues = signal<FilterValues>(this.restored.values);
   readonly rows = signal<Array<BankNotice & { display_status: string }>>([]);
@@ -237,7 +238,7 @@ export class PaymentNoticesPageComponent implements OnInit {
 
   clearFilters(): void {
     this.filterValues.set({});
-    this.filters.set({ page: 1, limit: PAGE_SIZE });
+    this.filters.set({ page: 1, limit: initialPageSize(PAGE_SIZE) });
     this.saveUrl();
     this.load();
   }
@@ -312,7 +313,7 @@ export class PaymentNoticesPageComponent implements OnInit {
   }
 
   private date(value: unknown): string {
-    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return typeof value === 'string' && value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   load(): void {

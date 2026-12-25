@@ -5,6 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components';
+import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignRecipient, CrmCampaignDetail } from '../shared/crm-segments.interface';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
@@ -96,6 +97,16 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('Plantilla: Bienvenida');
     expect(text).toContain('aproximadas');
+  });
+
+  it('QUI-1395 · asks for the recipients per page the person chose', async () => {
+    panelReading.set({ ...DEFAULT_READING_PREFERENCES, page_size: 50 });
+    try {
+      await open(campaign());
+      expect(api.campaignRecipients.calls.mostRecent().args[1].limit).toBe(50);
+    } finally {
+      panelReading.set(DEFAULT_READING_PREFERENCES);
+    }
   });
 
   it('keeps «Leídos» for the other channels', async () => {

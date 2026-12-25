@@ -64,6 +64,7 @@ import {
   toIdValue,
   uuidValidator,
 } from '../../platform-invoicing.constants';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 interface FiscalConfigFormControls {
   // Sin `platform_organization_id`, `accounting_entity_id` ni
@@ -110,6 +111,7 @@ const REQUIRED_LABELS: Record<string, string> = {
   selector: 'app-platform-dian-config',
   standalone: true,
   imports: [
+    PanelDatePipe,
     ReactiveFormsModule,
     DatePipe,
     JsonPipe,

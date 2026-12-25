@@ -73,7 +73,7 @@ import { customerDisplayName } from '../../../../../../shared/utils/customer-dis
 import {
   formatDateOnlyUTC,
   formatStoreDate,
-  formatStoreDateTime,
+  formatPanelDateTime,
 } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
@@ -1992,7 +1992,7 @@ export class InvoiceDetailComponent {
    */
   formatInvoiceDateTime(value: string | Date | null | undefined): string {
     if (!value) return '';
-    return formatStoreDateTime(value, this.storeSettingsFacade.timezone());
+    return formatPanelDateTime(value, this.storeSettingsFacade.timezone());
   }
 
   readonly resolutionBanner = computed(() => {
