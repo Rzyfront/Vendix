@@ -10,9 +10,12 @@ import {
   HttpCode,
   HttpStatus,
   ParseIntPipe,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
   Res,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import {
   ModuleFlowGuard,
@@ -45,6 +48,10 @@ import {
 import { RegisterDianEventDto } from './dto/register-dian-event.dto';
 import { NoteContextQueryDto } from './credit-notes/dto/note-context-query.dto';
 import { PurchaseOrderSupportDocumentService } from './purchase-order-support/purchase-order-support-document.service';
+import {
+  SUPPORT_ATTACHMENT_MAX_BYTES,
+  SupportDocumentsService,
+} from './support-documents/support-documents.service';
 import { CreatePurchaseOrderSupportDocumentDto } from './dto/create-purchase-order-support-document.dto';
 
 /*
@@ -70,6 +77,7 @@ export class InvoicingController {
     private readonly one_shot_emission: OneShotEmissionService,
     private readonly manual_emission: ManualInvoiceEmissionService,
     private readonly po_support_document: PurchaseOrderSupportDocumentService,
+    private readonly support_documents: SupportDocumentsService,
   ) {}
 
   @Get()
@@ -228,10 +236,24 @@ export class InvoicingController {
     );
   }
 
+  /** QUI-1382 — qué le falta al proveedor para emitirle un documento soporte. */
+  @Get('support-documents/suppliers/:supplierId/readiness')
+  @Permissions('invoicing:read')
+  async getSupportSupplierReadiness(
+    @Param('supplierId', ParseIntPipe) supplier_id: number,
+  ) {
+    return this.response_service.success(
+      await this.support_documents.supplierReadiness(supplier_id),
+    );
+  }
+
   @Post()
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() create_dto: CreateInvoiceDto) {
+    if (create_dto.invoice_type === 'support_document') {
+      await this.support_documents.assertSupplierReady(create_dto.supplier_id);
+    }
     const options = {
       require_acquirer_email: create_dto.emit_immediately === true,
     };
@@ -550,6 +572,67 @@ export class InvoicingController {
     return this.response_service.success(
       result,
       'Factura corregida. Ya puedes reenviarla a la DIAN.',
+    );
+  }
+
+  // --- Documento soporte (QUI-1382) ---
+
+  /** Corrige un documento soporte rechazado; conserva su número. */
+  @Patch(':id/correct-support')
+  @Permissions('invoicing:write')
+  async correctSupport(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateInvoiceDto,
+  ) {
+    return this.response_service.success(
+      await this.support_documents.correct(id, dto),
+      'Documento corregido. Ya puedes reenviarlo a la DIAN.',
+    );
+  }
+
+  /** Consulta la DIAN y termina un documento soporte que quedó en proceso. */
+  @Post(':id/confirm-support')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
+  @Permissions('invoicing:write')
+  @HttpCode(HttpStatus.OK)
+  async confirmSupport(@Param('id', ParseIntPipe) id: number) {
+    return this.response_service.success(
+      await this.invoice_flow_service.confirmSupportDocument(id),
+    );
+  }
+
+  @Get(':id/closed-declarations')
+  @Permissions('invoicing:read')
+  async getClosedDeclarations(@Param('id', ParseIntPipe) id: number) {
+    return this.response_service.success(
+      await this.support_documents.closedDeclarations(id),
+    );
+  }
+
+  @Get(':id/supplier-attachment')
+  @Permissions('invoicing:read')
+  async getSupplierAttachment(@Param('id', ParseIntPipe) id: number) {
+    return this.response_service.success(
+      await this.support_documents.getAttachment(id),
+    );
+  }
+
+  @Post(':id/supplier-attachment')
+  @Permissions('invoicing:write')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: SUPPORT_ATTACHMENT_MAX_BYTES },
+    }),
+  )
+  @HttpCode(HttpStatus.OK)
+  async uploadSupplierAttachment(
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.response_service.success(
+      await this.support_documents.uploadAttachment(id, file),
+      'Soporte del proveedor guardado',
     );
   }
 

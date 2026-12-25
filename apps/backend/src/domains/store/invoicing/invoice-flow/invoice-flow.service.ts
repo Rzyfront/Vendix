@@ -1,3 +1,8 @@
+import {
+  adjustPayable,
+  adjustmentWithholdingLines,
+  adjustmentWithholdingScalar,
+} from '../support-documents/support-document-adjustment.util';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -478,7 +483,34 @@ interface WithholdingBatch {
    * retención tardía pendiente.
    */
   uvt_missing?: boolean;
+  /** Las eligió la tienda en el documento: mandan aunque la lista esté vacía. */
+  chosen?: boolean;
+  /** Nota de ajuste: devuelve lo retenido en el documento original. */
+  reversal?: boolean;
+  /** Valor que devuelve la nota si el original no guardó el desglose. */
+  scalar?: number;
 }
+
+/**
+ * Códigos con los que la DIAN todavía no da un resultado: 98 «en proceso» y 66
+ * «no encontrado». No son un rechazo: el documento puede quedar aceptado.
+ */
+const DIAN_IN_PROCESS_CODES = ['98', '66'];
+const DIAN_NOT_FOUND_CODE = '66';
+/** Antes de este tiempo, «no encontrado» puede ser solo demora de la DIAN. */
+const DIAN_NOT_FOUND_GRACE_MS = 2 * 60 * 1000;
+
+const dianStatusCode = (provider_data: unknown): string =>
+  String(
+    (provider_data as { dian_status_code?: unknown } | null | undefined)
+      ?.dian_status_code ?? '',
+  ).trim();
+
+export type SupportDocumentOutcome =
+  | 'accepted'
+  | 'rejected'
+  | 'not_received'
+  | 'in_process';
 
 /**
  * Valor persistido en `invoices.aiu_regime`. Espejo local de `AiuVatRegime`
@@ -987,6 +1019,23 @@ export class InvoiceFlowService {
       const base = Number(invoice.subtotal_amount);
       const ivaAmount = Number(invoice.tax_amount);
 
+      if (invoice.invoice_type === 'support_adjustment_note') {
+        return [await this.resolveAdjustmentWithholding(invoice, year)];
+      }
+      if (is_support_document && Array.isArray(invoice.supplier_withholdings)) {
+        return [
+          {
+            role: 'practiced',
+            resolution: {
+              lines: invoice.supplier_withholdings as WithholdingLine[],
+              uvt_value_used: 0,
+              counterparty_type: null,
+            },
+            chosen: true,
+            year,
+          },
+        ];
+      }
       if (is_support_document) {
         const supplier_id =
           invoice.supplier_id != null ? Number(invoice.supplier_id) : null;
@@ -1156,6 +1205,7 @@ export class InvoiceFlowService {
           uvt_value_used: batch.resolution.uvt_value_used ?? 0,
           year: batch.year,
           lines: batch.resolution.lines,
+          ...(batch.reversal ? { reversal: true } : {}),
         });
         persisted.push(...batch.resolution.lines);
       } catch (error) {
@@ -1808,6 +1858,166 @@ export class InvoiceFlowService {
         }`,
       );
     }
+  }
+
+  /** Lo que la nota de ajuste devuelve de lo retenido en el documento original. */
+  private async resolveAdjustmentWithholding(
+    note: any,
+    year: number,
+  ): Promise<WithholdingBatch> {
+    const [original, rows] = await Promise.all([
+      this.prisma.invoices.findFirst({
+        where: { id: note.related_invoice_id },
+        select: {
+          subtotal_amount: true,
+          tax_amount: true,
+          withholding_amount: true,
+        },
+      }),
+      this.prisma.withholding_calculations.findMany({
+        where: {
+          role: 'practiced',
+          OR: [
+            { invoice_id: note.related_invoice_id },
+            {
+              invoice: {
+                related_invoice_id: note.related_invoice_id,
+                invoice_type: 'support_adjustment_note',
+              },
+            },
+          ],
+        },
+        include: {
+          concept: { select: { code: true, name: true, account_code: true } },
+        },
+        orderBy: { id: 'asc' },
+      }),
+    ]);
+    const practiced = rows.filter(
+      (row) => row.invoice_id === note.related_invoice_id,
+    );
+    const lines = original
+      ? adjustmentWithholdingLines(
+          note,
+          original,
+          practiced,
+          rows.filter((row) => row.invoice_id !== note.related_invoice_id),
+        )
+      : [];
+    return {
+      role: 'practiced',
+      resolution: { lines, uvt_value_used: 0, counterparty_type: null },
+      reversal: true,
+      scalar:
+        original && practiced.length === 0
+          ? adjustmentWithholdingScalar(note, original)
+          : 0,
+      year,
+    };
+  }
+
+  /**
+   * Contabilidad, declaración y cuenta por pagar usan las retenciones que
+   * quedaron registradas; el documento guarda ese mismo valor.
+   */
+  private async syncSupportWithholding(
+    updated: any,
+    batches: WithholdingBatch[],
+    persisted: WithholdingLine[],
+  ) {
+    const batch = batches.find((item) => item.role === 'practiced');
+    if (!persisted.length && !batch?.chosen && !batch?.reversal) return updated;
+    const amount = persisted.length
+      ? persisted.reduce(
+          (sum, line) => sum.plus(line.amount),
+          new Prisma.Decimal(0),
+        )
+      : new Prisma.Decimal(batch?.scalar ?? 0);
+    if (amount.equals(new Prisma.Decimal(updated.withholding_amount ?? 0))) {
+      return updated;
+    }
+    return this.prisma.invoices.update({
+      where: { id: updated.id },
+      data: { withholding_amount: amount },
+      include: INVOICE_INCLUDE,
+    });
+  }
+
+  /**
+   * La nota de ajuste baja la cuenta por pagar de la compra que corrige; no
+   * crea una deuda nueva.
+   */
+  private async applyAdjustmentToAccountsPayable(note: any) {
+    const reduction = Prisma.Decimal.max(
+      0,
+      new Prisma.Decimal(note.total_amount ?? 0).minus(
+        note.withholding_amount ?? 0,
+      ),
+    );
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const payable = await this.prisma.accounts_payable.findFirst({
+        where: {
+          organization_id: note.organization_id,
+          source_type: 'support_document',
+          source_id: note.related_invoice_id,
+        },
+      });
+      if (!payable) {
+        this.logger.warn(
+          `Support adjustment note #${note.id}: document #${note.related_invoice_id} has no account payable to reduce`,
+        );
+        return null;
+      }
+      const { in_favor, ...next } = adjustPayable(payable, reduction);
+      const remark =
+        `Nota de ajuste ${note.invoice_number}: -${reduction.toFixed(2)}` +
+        (in_favor.greaterThan(0)
+          ? ` (saldo a favor ${in_favor.toFixed(2)})`
+          : '');
+      // Solo si nadie registró un pago entre la lectura y la escritura.
+      const saved = await this.prisma.accounts_payable.updateMany({
+        where: {
+          id: payable.id,
+          balance: payable.balance,
+          original_amount: payable.original_amount,
+        },
+        data: {
+          ...next,
+          notes: [payable.notes, remark].filter(Boolean).join('\n'),
+          updated_at: new Date(),
+        },
+      });
+      if (saved.count === 1) return payable.id;
+    }
+    this.logger.error(
+      `Support adjustment note #${note.id}: could not reduce the account payable of document #${note.related_invoice_id}`,
+    );
+    return null;
+  }
+
+  /**
+   * Efectos de un documento soporte aceptado, con un solo valor retenido:
+   * registra las retenciones y con ellas deja la cuenta por pagar.
+   */
+  private async settleAcceptedSupport(
+    accepted: any,
+    batches: WithholdingBatch[],
+  ): Promise<{ updated: any; withholding_breakdown: WithholdingLine[] }> {
+    const withholding_breakdown = await this.persistWithholdingBatches(
+      accepted,
+      batches,
+    );
+    const updated = await this.syncSupportWithholding(
+      accepted,
+      batches,
+      withholding_breakdown,
+    );
+    if (updated.invoice_type === 'support_adjustment_note') {
+      await this.applyAdjustmentToAccountsPayable(updated);
+    } else {
+      await this.ensureSupportDocumentAccountsPayable(updated);
+    }
+    return { updated, withholding_breakdown };
   }
 
   private async ensureSupportDocumentAccountsPayable(invoice: any) {
@@ -4681,7 +4891,7 @@ export class InvoiceFlowService {
    * se renumeró porque la DIAN tenía el número. Los llamadores no lo pasan.
    */
   async send(id: number, options: { duplicate_reissues?: number } = {}) {
-    const invoice = await this.getInvoice(id);
+    let invoice = await this.getInvoice(id);
     await assertNoteOriginalHasNoAcceptedRadianEvent(this.prisma, {
       note_type: invoice.invoice_type,
       related_invoice_id: invoice.related_invoice_id,
@@ -4712,6 +4922,14 @@ export class InvoiceFlowService {
     //
     // Lo que SÍ sigue siendo un riesgo real es transmitir un documento viejo:
     // por eso el plazo de la ventana reemplaza a la comparación de fechas.
+    if (
+      invoice.status === 'rejected' &&
+      this.isSupportDocumentType(invoice.invoice_type)
+    ) {
+      const settled = await this.settleUnconfirmedSupport(invoice);
+      if (settled.status === 'accepted') return settled;
+      invoice = await this.refreshSupportSupplier(settled);
+    }
     if (invoice.status === 'rejected') {
       await this.assertResendWindowOpen(invoice);
       await this.assertFiscalDocumentEmittable(invoice, {
@@ -5108,6 +5326,9 @@ export class InvoiceFlowService {
       provider_data,
       dian_configuration_id,
       user_id: this.getContext().user_id,
+      ...(is_support_document && invoice.status === 'rejected'
+        ? { allow_corrected_payload: true }
+        : {}),
     });
 
     // Send to provider
@@ -5321,6 +5542,14 @@ export class InvoiceFlowService {
         });
         if (reissued) return reissued;
       }
+      if (
+        is_support_document &&
+        DIAN_IN_PROCESS_CODES.includes(
+          dianStatusCode(provider_response.provider_data),
+        )
+      ) {
+        return this.markSupportInProcess(id, transmission.id, provider_response);
+      }
       const rejected_fiscal_key =
         provider_response.cufe ||
         provider_response.cude ||
@@ -5512,7 +5741,7 @@ export class InvoiceFlowService {
     const acceptance_at = new Date();
 
     // Persist the accepted invoice and contract projection atomically.
-    const updated = await this.persistAcceptedInvoiceAndContract(invoice, {
+    const accepted = await this.persistAcceptedInvoiceAndContract(invoice, {
         status: 'accepted',
         send_status: 'sent_ok',
         transmission_status: 'accepted',
@@ -5543,17 +5772,18 @@ export class InvoiceFlowService {
         customer_person_type: acquirer_identity.person_type ?? undefined,
     });
 
-    if (is_support_document) {
-      await this.ensureSupportDocumentAccountsPayable(updated);
-    }
-
     // LAS MISMAS líneas que se declararon en el XML, ahora persistidas. No se
     // vuelven a resolver: el documento ya salió con ellas y el asiento tiene que
     // hablar de esas y no de las que la configuración diga dentro de un segundo.
-    const withholding_breakdown = await this.persistWithholdingBatches(
-      updated,
-      withholding_batches,
-    );
+    const { updated, withholding_breakdown } = is_support_document
+      ? await this.settleAcceptedSupport(accepted, withholding_batches)
+      : {
+          updated: accepted,
+          withholding_breakdown: await this.persistWithholdingBatches(
+            accepted,
+            withholding_batches,
+          ),
+        };
 
     await (updated.financial_account_id
       ? this.event_emitter.emitAsync.bind(this.event_emitter)
@@ -5579,6 +5809,7 @@ export class InvoiceFlowService {
         withholding_breakdown,
         total_amount: Number(updated.total_amount),
         supplier_id: updated.supplier_id,
+        expense_account_code: updated.expense_account_code ?? undefined,
         customer: updated.customer
           ? {
               id: updated.customer.id,
@@ -5700,6 +5931,260 @@ export class InvoiceFlowService {
       rules,
       checked_at: new Date().toISOString(),
     };
+  }
+
+  /** La DIAN lo recibió y aún no decide: ni aceptado ni rechazado. */
+  private async markSupportInProcess(
+    id: number,
+    transmission_id: number,
+    response: ProviderResponse,
+  ) {
+    await this.fiscal_ledger.markInProcess(transmission_id, response);
+    this.logger.log(`Support document #${id} is still being processed by the DIAN`);
+    return this.prisma.invoices.update({
+      where: { id },
+      data: {
+        status: 'sent',
+        send_status: 'sending',
+        transmission_status: 'submitted',
+        dian_status: 'pending',
+        accounting_status: 'blocked',
+        sent_at: new Date(),
+        cufe:
+          response.cufe || response.cude || response.cuds || response.cune,
+        qr_code: response.qr_code,
+        xml_document: response.xml_document,
+        provider_response: this.toProviderEvidence(response),
+      },
+      include: INVOICE_INCLUDE,
+    });
+  }
+
+  /**
+   * Pregunta a la DIAN por un documento soporte en proceso y aplica lo que
+   * conteste. No lo vuelve a enviar.
+   */
+  async confirmSupportDocument(
+    id: number,
+  ): Promise<{ invoice: any; outcome: SupportDocumentOutcome }> {
+    const invoice = await this.getInvoice(id);
+    if (!this.isSupportDocumentType(invoice.invoice_type)) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_STATUS_002,
+        'Solo los documentos soporte se confirman así.',
+        { invoice_id: id },
+      );
+    }
+    if (invoice.status === 'accepted') return { invoice, outcome: 'accepted' };
+    const unconfirmed =
+      invoice.status === 'sent' ||
+      (invoice.status === 'rejected' && this.isUnconfirmedSupport(invoice));
+    if (!unconfirmed || !invoice.cufe) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_STATUS_002,
+        'Este documento no está en proceso en la DIAN.',
+        { invoice_id: id, invoice_status: invoice.status },
+      );
+    }
+
+    const configuration_type = this.configurationType(invoice.invoice_type);
+    const provider = await this.resolver.resolve({ configuration_type });
+    let status: StatusResponse;
+    try {
+      status = await provider.checkStatus(invoice.cufe, { configuration_type });
+    } catch (error) {
+      if (error instanceof VendixHttpException) throw error;
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_PROVIDER_001,
+        'No fue posible consultar el estado en la DIAN. Inténtalo de nuevo en unos minutos.',
+        { invoice_id: id },
+      );
+    }
+
+    const verdict = dianVerdictFromStatus(status);
+    if (verdict === 'accepted') {
+      return {
+        invoice: await this.acceptConfirmedSupport(invoice, status),
+        outcome: 'accepted',
+      };
+    }
+
+    const not_received =
+      dianStatusCode(status.provider_data) === DIAN_NOT_FOUND_CODE &&
+      Date.now() - new Date(invoice.sent_at ?? 0).getTime() >
+        DIAN_NOT_FOUND_GRACE_MS;
+    if (verdict !== 'rejected' && !not_received) {
+      return { invoice, outcome: 'in_process' };
+    }
+
+    // Sin recibir también queda como «rechazado»: es el estado desde el que se
+    // corrige y se reenvía con el mismo número. `dian_status` los distingue.
+    const response: ProviderResponse = {
+      ...(invoice.provider_response as unknown as ProviderResponse),
+      success: false,
+      message: not_received
+        ? 'La DIAN no tiene este documento. Vuelve a enviarlo: conserva el mismo número.'
+        : (status.message ?? undefined),
+      provider_data: status.provider_data,
+    };
+    const dian_status = not_received ? 'error' : 'rejected';
+    const saved = await this.prisma.invoices.updateMany({
+      where: { id, status: invoice.status },
+      data: {
+        status: 'rejected',
+        send_status: 'sent_error',
+        transmission_status: dian_status,
+        dian_status,
+        accounting_status: 'blocked',
+        provider_response: {
+          ...this.toProviderEvidence(response),
+          ...(this.extractRuleRejections(response).length
+            ? { errors: this.extractRuleRejections(response) }
+            : {}),
+        },
+      },
+    });
+    if (saved.count === 1) {
+      const transmission =
+        await this.fiscal_ledger.findInvoiceTransmission(invoice);
+      if (transmission && not_received) {
+        await this.fiscal_ledger.markError(
+          transmission.id,
+          response.message,
+          'DIAN_DOCUMENT_NOT_FOUND',
+        );
+      } else if (transmission) {
+        await this.fiscal_ledger.markRejected(transmission.id, response);
+      }
+    }
+    return {
+      invoice: await this.getInvoice(id),
+      outcome: not_received ? 'not_received' : 'rejected',
+    };
+  }
+
+  private async acceptConfirmedSupport(invoice: any, status: StatusResponse) {
+    const transmission =
+      await this.fiscal_ledger.findInvoiceTransmission(invoice);
+    if (
+      !transmission ||
+      !(await this.fiscal_ledger.claimAcceptance(transmission.id))
+    ) {
+      const current = await this.getInvoice(invoice.id);
+      if (current.status === 'accepted') return current;
+      // La confirmación anterior se cortó después de guardar la respuesta de
+      // la DIAN: se termina con esa evidencia.
+      if (
+        transmission?.accepted_at &&
+        current.status === 'sent' &&
+        Date.now() - new Date(transmission.accepted_at).getTime() >
+          DIAN_NOT_FOUND_GRACE_MS
+      ) {
+        return this.accept(invoice.id);
+      }
+      throw new VendixHttpException(ErrorCodes.FISCAL_SEND_IN_PROGRESS);
+    }
+    const sent = (invoice.provider_response ?? {}) as ProviderResponse;
+    return this.applyDianAcceptance({
+      id: invoice.id,
+      invoice,
+      transmission_id: transmission.id,
+      provider_response: this.buildResponseFromStatus(
+        sent,
+        status,
+        invoice.cufe,
+        'get_status_support_document',
+        'Documento soporte confirmado válido por la DIAN',
+      ),
+      provider_data: {},
+      acquirer_identity: resolveAcquirerIdentity({
+        snapshot: invoice,
+        customer: undefined,
+      }),
+      is_support_document: true,
+      withholding_batches: await this.resolveWithholdingBatches(invoice, true),
+    });
+  }
+
+  /** Quedó como rechazado, pero la DIAN no lo rechazó: aún puede aceptarlo. */
+  private isUnconfirmedSupport(invoice: any): boolean {
+    return (
+      this.isSupportDocumentType(invoice.invoice_type) &&
+      Boolean(invoice.cufe) &&
+      invoice.dian_status !== 'error' &&
+      DIAN_IN_PROCESS_CODES.includes(
+        dianStatusCode(invoice.provider_response?.provider_data),
+      )
+    );
+  }
+
+  /**
+   * Antes de reenviar, corregir o anular un documento sin respuesta definitiva
+   * se confirma con la DIAN: podría estar aceptado.
+   */
+  private async settleUnconfirmedSupport(invoice: any): Promise<any> {
+    if (!this.isUnconfirmedSupport(invoice)) return invoice;
+    const { invoice: current, outcome } = await this.confirmSupportDocument(
+      invoice.id,
+    );
+    if (outcome === 'in_process') {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_SEND_IN_PROGRESS,
+        'La DIAN todavía está procesando este documento. Consulta su estado en unos minutos.',
+        { invoice_id: invoice.id },
+      );
+    }
+    return current;
+  }
+
+  /** Deja listo para corregir un documento soporte rechazado. */
+  async assertSupportCorrectable(id: number): Promise<void> {
+    const invoice = await this.settleUnconfirmedSupport(
+      await this.getInvoice(id),
+    );
+    if (
+      invoice.status !== 'rejected' ||
+      !this.isSupportDocumentType(invoice.invoice_type)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+        invoice.status === 'accepted'
+          ? 'La DIAN aceptó este documento: ya no se corrige. Usa una nota de ajuste.'
+          : 'Solo se corrige un documento soporte que la DIAN rechazó.',
+        { invoice_id: id, status: invoice.status },
+      );
+    }
+    const transmission =
+      await this.fiscal_ledger.findInvoiceTransmission(invoice);
+    if (transmission?.transmission_status === 'submitted') {
+      throw new VendixHttpException(ErrorCodes.FISCAL_SEND_IN_PROGRESS);
+    }
+  }
+
+  /** El reenvío lleva los datos que el proveedor tiene hoy en su ficha. */
+  private async refreshSupportSupplier(invoice: any): Promise<any> {
+    const { supplier } = invoice;
+    if (!supplier?.tax_id) return invoice;
+    // Un NIT puede venir con su dígito pegado; en el documento van aparte.
+    const is_nit = ['31', 'NIT'].includes(
+      String(supplier.document_type ?? '').trim().toUpperCase(),
+    );
+    const [number, digit] = is_nit
+      ? String(supplier.tax_id).trim().split('-')
+      : [String(supplier.tax_id).trim(), undefined];
+    const snapshot = {
+      customer_name: supplier.name,
+      customer_tax_id: number,
+      customer_document_type: supplier.document_type,
+      customer_verification_digit:
+        supplier.verification_digit || digit || null,
+      customer_address: supplier.addresses ?? undefined,
+    };
+    await this.prisma.invoices.update({
+      where: { id: invoice.id },
+      data: snapshot,
+    });
+    return { ...invoice, ...snapshot };
   }
 
   private async queryStatusSafely(
@@ -5901,7 +6386,7 @@ export class InvoiceFlowService {
 
     const acceptance_at = new Date();
 
-    const updated = await this.persistAcceptedInvoiceAndContract(invoice, {
+    const accepted = await this.persistAcceptedInvoiceAndContract(invoice, {
         status: 'accepted',
         send_status: 'sent_ok',
         transmission_status: 'accepted',
@@ -5912,16 +6397,20 @@ export class InvoiceFlowService {
     });
 
     const is_support_document = this.isSupportDocumentType(
-      updated.invoice_type,
+      accepted.invoice_type,
     );
-    if (is_support_document) {
-      await this.ensureSupportDocumentAccountsPayable(updated);
-    }
-
-    const withholding_breakdown = await this.resolveWithholdingForInvoice(
-      updated,
-      is_support_document,
-    );
+    const { updated, withholding_breakdown } = is_support_document
+      ? await this.settleAcceptedSupport(
+          accepted,
+          await this.resolveWithholdingBatches(accepted, true),
+        )
+      : {
+          updated: accepted,
+          withholding_breakdown: await this.resolveWithholdingForInvoice(
+            accepted,
+            false,
+          ),
+        };
 
     await (updated.financial_account_id
       ? this.event_emitter.emitAsync.bind(this.event_emitter)
@@ -5946,6 +6435,7 @@ export class InvoiceFlowService {
         withholding_breakdown,
         total_amount: Number(updated.total_amount),
         supplier_id: updated.supplier_id,
+        expense_account_code: updated.expense_account_code ?? undefined,
         customer: updated.customer
           ? {
               id: updated.customer.id,
@@ -6152,7 +6642,9 @@ export class InvoiceFlowService {
   }
 
   async void(id: number) {
-    const invoice = await this.getInvoice(id);
+    const invoice = await this.settleUnconfirmedSupport(
+      await this.getInvoice(id),
+    );
 
     // El caso ACEPTADO se atiende ANTES de las dos compuertas genéricas, y el
     // orden es lo único que hace útil el mensaje. Con `accepted: []` en la
