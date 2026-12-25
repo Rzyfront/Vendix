@@ -126,17 +126,22 @@ const loanWords = `(?: (?:${BANK_WORDS}|${MONTHS}|mora|moratorios|sobregiro|pres
 const SAFE_WORD = new RegExp(
   `^(?:${BANK_WORDS}|cargos?|cgo|descuentos?|dcto|db|nd|nc|notas?|reversion|reverso|devolucion|dev|ajustes?|abonos?|abn|cobros|comis(?:ion(?:es)?)?|com|costos?|gastos?|interes(?:es)?|int|rendimientos?|iva|ica|gmf|4x1000|4x|mil|gravamen|impuestos?|impto|imp|retenciones|retencion|ret|rte|rete|reteiva|reteica|retefuente|fte|fuente|sobregiro|prestamos?|cartera|obligacion|rotativo|comercial|consumo|hipotecario|libranza|vencid[ao]s?|serv|seguros?|polizas?|estudio|avaluo|mantenimiento|administracion|suscripcion|renovacion|plan|paquete|token|sms|mensajes?|alertas?|visa|mastercard|master|card|amex|tarj|deb|cred|nro|num|no|ref|valor|vr|total|saldo|tasa|usuario|clave|remesas?|talonarios?|fax|papeleria|correspondencia|garantia|fng|leasing|factoring|canje|sobre)$`,
 );
+const GMF_WORD = '4x1000';
 /** Son términos del banco, pero también apellidos o nombres. */
 const ALSO_A_NAME = /^(?:mora|fuente|oro|plata|popular|bogota)$/;
 
 /**
- * La descripción sin nada que pueda ser el nombre de alguien: solo quedan las
- * palabras que usa un banco. `null` si no queda ninguna.
+ * La descripción sin nada que pueda ser el nombre de alguien, su documento o un
+ * valor: solo quedan las palabras que usa un banco, y de los números, el 4x1000.
+ * `null` si no queda ninguna.
  */
 export function withoutNames(description: string): string | null {
-  const words = normalize(description).split(' ');
+  const words = normalize(description)
+    .replace(/\b4 ?(?:x|por) ?(?:1 ?000|mil)\b/g, GMF_WORD)
+    .split(' ');
   const safe = (word: string) =>
-    SAFE_WORD.test(word) && !/\d{5}/.test(word) && !ALSO_A_NAME.test(word);
+    word === GMF_WORD ||
+    (SAFE_WORD.test(word) && !/\d/.test(word) && !ALSO_A_NAME.test(word));
   const alone = words.every((word) => safe(word) || ALSO_A_NAME.test(word));
   const shown = words.map((word) => (alone || safe(word) ? word : '[oculto]'));
   return shown.some((word) => /^[a-z]{3}/.test(word)) ? shown.join(' ') : null;
