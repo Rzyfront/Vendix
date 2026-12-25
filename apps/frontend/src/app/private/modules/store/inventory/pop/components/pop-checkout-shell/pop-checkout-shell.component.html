@@ -324,12 +324,14 @@
 </app-modal>
 
 <!-- Va DESPUÉS del asistente: entre ventanas abiertas gana la última del DOM. -->
-<app-serial-bulk-load-modal
-  [isOpen]="serialCapture() !== null"
-  mode="collect"
-  [productId]="serialCapture()?.product_id ?? null"
-  [productVariantId]="serialCapture()?.product_variant_id ?? null"
-  [maxCount]="serialCapture()?.quantity ?? null"
-  (isOpenChange)="!$event && serialCapture.set(null)"
-  (collected)="onSerialsCollected($event)"
-></app-serial-bulk-load-modal>
+@if (serialCapture(); as line) {
+  <app-serial-bulk-load-modal
+    [isOpen]="true"
+    mode="collect"
+    [productId]="line.product_id"
+    [productVariantId]="line.product_variant_id"
+    [maxCount]="line.quantity"
+    (isOpenChange)="!$event && serialCapture.set(null)"
+    (collected)="onSerialsCollected($event)"
+  ></app-serial-bulk-load-modal>
+}

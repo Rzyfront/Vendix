@@ -113,6 +113,7 @@ describe('PopCheckoutShellComponent — números de serie antes de confirmar', (
     shell.onSerialsCollected?.(['S1', 'S2', 'S3'].map((serial_number) => ({ serial_number })));
     await settle();
     expect(root.querySelector('.serial-count')?.textContent).toContain('3/3 seriales');
+    expect(root.querySelector('app-serial-bulk-load-modal')).toBeNull();
 
     shell.attemptNextStep();
     await settle();

@@ -5971,6 +5971,21 @@ describe('PurchaseOrdersService.findNewItemConflicts()', () => {
     ]);
   });
 
+  it('avisa cuando el producto que ya existe lleva número de serie', async () => {
+    prismaService.products.findMany.mockResolvedValue([
+      { id: 5, name: 'Celular', sku: 'SKU-1', barcode: null, state: 'active', requires_serial_numbers: true },
+    ]);
+
+    const res = await service.findNewItemConflicts({
+      items: [{ line_index: 0, sku: 'SKU-1', barcode: '' }],
+    } as any);
+
+    expect(res.conflicts[0]).toMatchObject({
+      product_id: 5,
+      requires_serial_numbers: true,
+    });
+  });
+
   it('código de barras que ya existe (SKU distinto): conflicto kind=barcode', async () => {
     prismaService.products.findMany.mockResolvedValue([
       { id: 5, name: 'Ron Viejo', sku: 'OTRO', barcode: '7701234', state: 'active' },

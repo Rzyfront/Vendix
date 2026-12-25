@@ -8676,7 +8676,7 @@ export class PurchaseOrdersService {
           product_name: match.name,
           product_sku: match.sku,
           product_state: match.state,
-          requires_serial_numbers: match.requires_serial_numbers === true,
+          ...(match.requires_serial_numbers && { requires_serial_numbers: true }),
         });
         continue;
       }
@@ -8697,8 +8697,9 @@ export class PurchaseOrdersService {
           product_name: variantMatch.products.name,
           product_sku: variantMatch.products.sku,
           product_state: variantMatch.products.state,
-          requires_serial_numbers:
-            variantMatch.products.requires_serial_numbers === true,
+          ...(variantMatch.products.requires_serial_numbers && {
+            requires_serial_numbers: true,
+          }),
           is_variant: true,
           product_variant_id: variantMatch.id,
           variant_sku: variantMatch.sku,
