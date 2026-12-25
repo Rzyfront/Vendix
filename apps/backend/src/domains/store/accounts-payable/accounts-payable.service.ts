@@ -119,7 +119,7 @@ export class AccountsPayableService {
     ]);
 
     return {
-      data: await withPurchaseOrderNumber(this.prisma, rows),
+      data: await withPurchaseOrderNumber<(typeof rows)[number]>(this.prisma, rows),
       meta: {
         total,
         page,
@@ -159,7 +159,7 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${id} no encontrada`);
     }
 
-    const [with_number] = await withPurchaseOrderNumber(this.prisma, [ap]);
+    const [with_number] = await withPurchaseOrderNumber<typeof ap>(this.prisma, [ap]);
     return with_number;
   }
 

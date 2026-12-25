@@ -142,7 +142,9 @@ export class ApSchedulingService {
       orderBy: { scheduled_date: 'asc' },
     });
 
-    const accounts = await withPurchaseOrderNumber(
+    const accounts = await withPurchaseOrderNumber<
+      (typeof schedules)[number]['accounts_payable']
+    >(
       this.prisma,
       schedules.map((s) => s.accounts_payable),
     );
