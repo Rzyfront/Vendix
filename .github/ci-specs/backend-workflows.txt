@@ -65,6 +65,7 @@ src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
 src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
+src/common/services/fiscal-invoice-threshold.service.spec.ts
 src/common/services/s3.service.multipart.spec.ts
 src/common/workflows/contract/workflow-contract.parity.spec.ts
 src/common/workflows/contract/workflow-expression.spec.ts
@@ -119,6 +120,7 @@ src/domains/store/analytics/services/sale-reversals/refund-split.util.spec.ts
 src/domains/store/analytics/services/sale-reversals/sale-reversals.signals.spec.ts
 src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
 src/domains/store/analytics/utils/reversal-reason.util.spec.ts
+src/domains/store/brands/brands.service.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
 src/domains/store/cash-registers/sessions/cash-session-reversals.util.spec.ts
@@ -294,6 +296,7 @@ src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
 src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
 src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
+src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
 src/domains/store/products/products-bulk-edit.controller.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
 src/domains/store/products/products.service.spec.ts
@@ -408,6 +411,7 @@ src/domains/store/workflows/templates/workflow-templates.service.spec.ts
 src/domains/store/workflows/workflows.controllers.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts
+src/domains/superadmin/support/support.service.stats.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-alerts.service.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-metrics.service.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops.controller.spec.ts

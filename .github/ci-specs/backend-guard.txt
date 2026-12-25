@@ -85,6 +85,7 @@ src/domains/store/security/store-security.service.spec.ts
 src/domains/store/settings/defaults/default-store-settings.spec.ts
 src/domains/store/settings/settings.service.ciiu.spec.ts
 src/domains/store/settings/settings.service.dian-nit-warning.spec.ts
+src/domains/store/settings/settings.service.read.spec.ts
 src/domains/store/settings/settings.service.vexi.spec.ts
 src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts
 src/domains/store/shipping/services/store-shipping-zones.service.spec.ts
