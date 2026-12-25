@@ -229,8 +229,9 @@ export class ImportsController {
     @Query('revision') revision?: string,
   ) {
     const run = await this.access.authored(publicId);
+    const removed = await this.sourceRemoval.remove(run, intId(sourceId), optionalRevision(revision));
     return this.responseService.success(
-      await this.sourceRemoval.remove(run, intId(sourceId), optionalRevision(revision)),
+      await this.staging.refreshStockSheets(publicId, removed.revision),
       'Archivo quitado',
     );
   }
