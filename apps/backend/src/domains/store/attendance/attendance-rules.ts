@@ -431,6 +431,7 @@ export interface Judgement {
  */
 export function judge(input: {
   record: {
+    user_id: number;
     check_in_at: Date | null;
     expected_start_at: Date | null;
     late_minutes: number;
@@ -439,6 +440,8 @@ export function judge(input: {
     is_workday: boolean;
     is_partial: boolean;
     expected_start_at: Date | null;
+    roster_at: Date | null;
+    roster_user_ids: number[];
     starts_at: Date;
     ends_at: Date;
   };
@@ -468,20 +471,23 @@ export function judge(input: {
   if (!workday.is_workday) return unscored('not_workday');
   const expected = workday.expected_start_at;
   if (workday.is_partial) {
-    // Un encendido de otro día no explica este: se da el motivo general.
+    // Un encendido de otro día, o posterior a la marca, no la explica: se da el
+    // motivo general.
     const activatedLate =
       !!enabled_at &&
       !!expected &&
       enabled_at > expected &&
       enabled_at >= workday.starts_at &&
-      enabled_at < workday.ends_at;
+      enabled_at < workday.ends_at &&
+      enabled_at <= record.check_in_at;
     return unscored(activatedLate ? 'activated_late' : 'partial_day');
   }
-  return unscored(
-    person_created_at && expected && person_created_at > expected
-      ? 'new_person'
-      : 'not_listed',
-  );
+  if (person_created_at && expected && person_created_at > expected) {
+    return unscored('new_person');
+  }
+  // Sí debía marcar: lo hizo antes de que se corrigiera la hora de entrada.
+  const person = { id: record.user_id, created_at: person_created_at };
+  return unscored(isScored(person, workday) ? 'partial_day' : 'not_listed');
 }
 
 /** «a la 1:33 p. m.», «a las 8:00 a. m.». */
@@ -510,7 +516,7 @@ function reasonText(
         ? `la asistencia se activó ${atTime(enabledAt, tz)}`
         : 'la asistencia se activó después de la hora de entrada.';
     case 'partial_day':
-      return 'la asistencia o el horario cambiaron después de la hora de entrada.';
+      return 'la asistencia no estaba disponible a la hora de entrada o el horario cambió ese día.';
     case 'new_person':
       return 'la cuenta se creó después de la hora de entrada.';
     case 'not_listed':

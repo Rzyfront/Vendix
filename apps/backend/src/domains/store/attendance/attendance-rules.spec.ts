@@ -227,6 +227,8 @@ describe('¿llegó a tiempo?', () => {
     is_workday: true,
     is_partial: false,
     expected_start_at: at('08:00'),
+    roster_at: at('08:00'),
+    roster_user_ids: [2],
     starts_at: at('04:00'),
     ends_at: new Date('2027-05-04T04:00:00-05:00'),
   };
@@ -234,6 +236,7 @@ describe('¿llegó a tiempo?', () => {
   const result = (over: Partial<Input> = {}) =>
     judge({
       record: {
+        user_id: 1,
         check_in_at: at('13:34'),
         expected_start_at: null,
         late_minutes: 0,
@@ -247,6 +250,7 @@ describe('¿llegó a tiempo?', () => {
   const scored = (time: string) =>
     result({
       record: {
+        user_id: 1,
         check_in_at: at(time),
         expected_start_at: at('08:00'),
         late_minutes: lateMinutes(at(time), at('08:00'), 10),
@@ -283,6 +287,10 @@ describe('¿llegó a tiempo?', () => {
         },
         'partial_day',
       ],
+      // Se volvió a encender después de la marca.
+      [{ workday: partial, enabled_at: at('15:00') }, 'partial_day'],
+      // Marcó antes de que se corrigiera la hora de entrada.
+      [{ workday: { ...workday, roster_user_ids: [1] } }, 'partial_day'],
       [{ person_created_at: at('09:00') }, 'new_person'],
       [{}, 'not_listed'],
     ];

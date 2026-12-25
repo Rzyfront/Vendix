@@ -75,7 +75,7 @@ Pasos y criterios visibles:
 
 **Quién marca.** En orden: excluida en la fecha, no; agregada como persona, sí; con rol de dueño, solo si ese rol está en la lista; con un rol de la lista, sí. Nunca clientes ni soporte de Vendix. Quien sale de la lista con la entrada abierta todavía puede marcar su salida.
 
-**Cambio de reglas.** Aplica a la jornada en curso si sigue abierta con las reglas nuevas; si no, a la siguiente. Apagar no cierra a nadie de golpe: las sesiones se cierran a su hora, sin ausencias ese día. Una corrección usa la hora de entrada y la tolerancia que regían ese día. Pasada la hora de entrada, la tolerancia nueva vale desde la jornada siguiente. Si después de esa hora cambia la hora de entrada o el día laboral, o se apaga y se vuelve a encender, a quien falta por marcar no se le juzga ese día; quien ya marcó conserva su resultado y, si ya se cerró la entrada, también las ausencias.
+**Cambio de reglas.** Aplica a la jornada en curso si sigue abierta con las reglas nuevas; si no, a la siguiente. Apagar no cierra a nadie de golpe: las sesiones se cierran a su hora, sin ausencias ese día salvo que la entrada ya estuviera cerrada. Una corrección usa la hora de entrada y la tolerancia que regían ese día. Pasada la hora de entrada, la tolerancia nueva vale desde la jornada siguiente. Si después de esa hora cambia la hora de entrada o el día laboral, o se apaga y se vuelve a encender, a quien falta por marcar no se le juzga ese día; quien ya marcó conserva su resultado y, si ya se cerró la entrada, también las ausencias. Si la hora guardada ya había pasado al ponerla y se corrige a una que aún no llega, el día se califica con la corregida.
 
 ## Permisos
 

@@ -1094,6 +1094,88 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
       },
     );
 
+    it('corregir enseguida una hora mal puesta no quita la calificación del día', async () => {
+      const shop = await openShop();
+      const missing = await hire(shop, 'Caro', shop.role.id);
+      clock(`${MONDAY}T07:30`);
+      await settings.save(
+        shop.owner,
+        form(shop, { schedule: starting('07:00') }),
+      );
+      clock(`${MONDAY}T07:32`);
+      await settings.save(shop.owner, form(shop));
+      clock(`${MONDAY}T08:40`);
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'late',
+        late_minutes: 40,
+      });
+      clock('2027-05-04T05:00');
+      await job.run(new Date());
+      expect(await recordOf(missing, MONDAY)).toMatchObject({
+        check_in_at: null,
+        expected_start_at: bogota(`${MONDAY}T08:00`),
+      });
+    });
+
+    it('activa a las 9 y corrige la entrada a las 10: se califica con las 10', async () => {
+      const shop = await newStore();
+      const early = await hire(shop, 'Beto', shop.role.id);
+      clock(`${MONDAY}T09:00`);
+      await settings.save(shop.owner, form(shop));
+      await accept(shop.cashier);
+      await accept(early);
+      clock(`${MONDAY}T09:01`);
+      await marks.checkIn(early, NEAR);
+      clock(`${MONDAY}T09:02`);
+      await settings.save(
+        shop.owner,
+        form(shop, { schedule: starting('10:00') }),
+      );
+      clock(`${MONDAY}T10:40`);
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'late',
+        late_minutes: 40,
+      });
+      // Marcó antes de la corrección: no se le dice que no estaba en la lista.
+      expect(await everywhere(shop, early)).toMatchObject({
+        status: 'unscored',
+        unscored_reason: 'partial_day',
+      });
+    });
+
+    it('suspendida a la hora de entrada: el motivo no culpa a un cambio que nadie hizo', async () => {
+      const shop = await openShop();
+      await subscribe(shop.id, 'suspended');
+      clock(`${MONDAY}T08:05`);
+      await job.run(new Date());
+      await subscribe(shop.id, 'active');
+      clock(`${MONDAY}T09:00`);
+      await marks.checkIn(shop.cashier, NEAR);
+      const { unscored_reason, today } = await everywhere(shop, shop.cashier);
+      expect(unscored_reason).toBe('partial_day');
+      expect(today).toContain(
+        'la asistencia no estaba disponible a la hora de entrada',
+      );
+    });
+
+    it('apagar y encender después de marcar: no da una hora de activación posterior a la marca', async () => {
+      const shop = await newStore();
+      clock(`${MONDAY}T13:33`);
+      await settings.save(shop.owner, form(shop));
+      await accept(shop.cashier);
+      clock(`${MONDAY}T13:34`);
+      await marks.checkIn(shop.cashier, NEAR);
+      clock(`${MONDAY}T15:00`);
+      await settings.save(shop.owner, form(shop, { enabled: false }));
+      await settings.save(shop.owner, form(shop));
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'unscored',
+        unscored_reason: 'partial_day',
+      });
+    });
+
     it('apagar y encender antes de la entrada no quita la calificación del día', async () => {
       const shop = await openShop();
       clock(`${MONDAY}T07:00`);

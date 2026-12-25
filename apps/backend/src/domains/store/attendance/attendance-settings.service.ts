@@ -318,10 +318,13 @@ export class AttendanceSettingsService {
   ): Prisma.attendance_workdaysUpdateInput {
     const expected = plan.expected_start_at;
     // `roster_at` recuerda que ya hubo una hora de entrada hoy, aunque después
-    // se haya movido.
+    // se haya movido. En un día parcial sin ella, la hora guardada no calificó a
+    // nadie: corregirla a tiempo devuelve la calificación del día.
     const started =
       !!workday.roster_at ||
-      (!!workday.expected_start_at && workday.expected_start_at <= now);
+      (!workday.is_partial &&
+        !!workday.expected_start_at &&
+        workday.expected_start_at <= now);
     if (!started) {
       return { ...plan, is_partial: !!expected && now > expected };
     }
